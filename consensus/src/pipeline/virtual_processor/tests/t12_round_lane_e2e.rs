@@ -88,6 +88,8 @@ pub(super) use bond_free_bootstrap::{
     send as send_lifecycle,
 };
 
+use crate::pipeline::pruning_test_progress::PruningWait;
+
 const T12_GENESIS_CARDS: usize = 8;
 
 #[path = "t12_real_attempt.rs"]
@@ -424,14 +426,95 @@ impl T12Chain {
     /// [`Self::heartbeat`] whose coinbase pays `miner` — so two nodes' heartbeats at one position can be compared output for output
     /// (`rfc9_v4_chain_e2e`'s V3 counterfactual twin).
     pub(super) async fn heartbeat_paying(&mut self, miner: MinerData, step_ms: u64, txs: Vec<Transaction>) -> Block {
+        self.ctx.consensus.virtual_processor().pruning_traversal_for_test.get_or_init(Default::default);
         self.ctx.simulated_time += step_ms;
         self.nonce += 1;
         self.arm_clock();
-        let mut t = self
-            .ctx
-            .consensus
-            .build_block_template(miner, Box::new(OnetimeTxSelector::new(txs)), TemplateBuildMode::Standard)
-            .expect("a template");
+        use kaspa_consensus_core::errors::block::RuleError::LocalNativeStateContextUnavailable;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+        use std::time::{Duration, Instant};
+
+        let build = || {
+            self.ctx.consensus.build_block_template(miner.clone(), Box::new(OnetimeTxSelector::new(txs.clone())), TemplateBuildMode::Standard)
+        };
+        let mut t = match build() {
+            Ok(template) => template,
+            Err(LocalNativeStateContextUnavailable(HistoryUnavailable)) => {
+                // Pruning can publish a new generation after the preceding block is accepted.
+                // Retry this exact heartbeat, with the same parent, clock, nonce and transactions.
+                let parent = self.sink();
+                let daa = self.daa_of(parent);
+                let nonce = self.nonce;
+                let started = Instant::now();
+                let mut attempts = 1;
+                eprintln!("heartbeat template history unavailable at parent {parent}, DAA {daa}, nonce {nonce}; waiting");
+                let parent_header = self.ctx.consensus.get_header(parent).expect("heartbeat parent header");
+                let input_entries: Vec<_> = txs.iter().flat_map(|tx| &tx.inputs)
+                    .map(|input| (input.previous_outpoint, self.ctx.consensus.get_virtual_utxo_entry(input.previous_outpoint)))
+                    .collect();
+                let fail = |why: &str, attempts: u32, progress: &str| -> ! {
+                    let reason = format!("heartbeat template {why} at parent {parent}, DAA {daa}, nonce {nonce} after {attempts} attempts in {:?}; {progress}", started.elapsed());
+                    if let Some(path) = std::env::var_os("PALW_TEST_HEARTBEAT_FAILURE_CHECKPOINT") {
+                        let path = std::path::PathBuf::from(path);
+                        let context = format!("{reason}\nclock={}\nparent_utxo_commitment={}\ninputs={input_entries:?}\nminer={miner:?}\n", self.ctx.simulated_time, parent_header.utxo_commitment);
+                        // The runner assigns a fresh path private to this one test process.
+                        // RocksDB's checkpoint API creates a consistent view of its temporary DB.
+                        std::fs::write(path.with_extension("context.txt"), context).expect("save heartbeat failure context");
+                        if path.with_extension("permitted").is_file() {
+                            self.ctx.consensus.checkpoint_database(&path);
+                            eprintln!("heartbeat failure RocksDB checkpoint saved at {}", path.display());
+                        } else {
+                            eprintln!("heartbeat failure checkpoint withheld by the test-disk reserve");
+                        }
+                    }
+                    panic!("{reason}");
+                };
+                let mut wait = PruningWait::new(started);
+                let template = loop {
+                    let mut interval = Duration::from_millis(20);
+                    if started.elapsed() >= Duration::from_secs(3) {
+                        assert_eq!(self.sink(), parent, "heartbeat retry must retain the original parent");
+                        let (pruning_observed, target, completed, progress) = self.heartbeat_pruning_progress();
+                        let vp = self.ctx.consensus.virtual_processor();
+                        // Copy the sample, releasing the observer lock before reading any other store.
+                        let traversal = *vp.pruning_traversal_for_test.get().unwrap().lock().unwrap();
+                        let progress = format!("{progress} traversal={:?}", traversal.map(|s| (s.target, s.visited, s.reachable_rows)));
+                        let remaining = wait.observe(Instant::now(), target, completed, traversal)
+                            .unwrap_or_else(|reason| fail(reason, attempts, &progress));
+                        eprintln!("heartbeat template delayed at parent {parent}, DAA {daa}, nonce {nonce}, attempt {attempts}, elapsed {:?}; {progress}", started.elapsed());
+                        if !pruning_observed {
+                            // A writer may just have finished. Confirm with the standard builder
+                            // immediately before treating the stable refusal as a history fault.
+                            match build() {
+                                Ok(template) => { attempts += 1; break template; }
+                                Err(LocalNativeStateContextUnavailable(HistoryUnavailable)) => fail("history unavailable with no pruning work", attempts + 1, &progress),
+                                Err(why) => panic!("heartbeat template at parent {parent}, DAA {daa}, nonce {nonce}: {why}"),
+                            }
+                        }
+                        interval = Duration::from_secs(5).min(remaining); // normal heartbeat worker's error tick
+                    }
+                    tokio::time::sleep(interval).await;
+                    if wait.total_left(Instant::now()).is_zero() {
+                        fail("history unavailable at the fixed-parent pruning work limit", attempts, "no further template attempt");
+                    }
+                    assert_eq!(self.sink(), parent, "heartbeat retry must retain the original parent");
+                    attempts += 1;
+                    match build() {
+                        Ok(template) => break template,
+                        Err(LocalNativeStateContextUnavailable(HistoryUnavailable)) => {}
+                        Err(why) => panic!("heartbeat template at parent {parent}, DAA {daa}, nonce {nonce}, attempt {attempts}: {why}"),
+                    }
+                };
+                assert_eq!(template.selected_parent_hash, parent, "heartbeat template retry must use the original parent");
+                assert_eq!(self.ctx.consensus.get_header(parent).unwrap().utxo_commitment, parent_header.utxo_commitment);
+                for (outpoint, before) in input_entries {
+                    assert_eq!(self.ctx.consensus.get_virtual_utxo_entry(outpoint), before, "heartbeat input changed during pruning");
+                }
+                eprintln!("heartbeat template available at parent {parent}, DAA {daa}, nonce {nonce} after {attempts} attempts in {:?}", started.elapsed());
+                template
+            }
+            Err(why) => panic!("heartbeat template: {why}"),
+        };
         stamp_harness_time(&self.config.params, &mut t.block.header, self.ctx.simulated_time);
         t.block.header.nonce = self.nonce;
         t.block.header.finalize();
@@ -443,6 +526,55 @@ impl T12Chain {
         self.arm_clock();
         self.heartbeats += 1;
         self.insert_chain_block(t.block, "a heartbeat").await
+    }
+
+    /// Capture only compact, nonblocking facts used by the pruning worker itself.
+    /// A missing guard means the corresponding store could not be read now.
+    fn heartbeat_pruning_progress(&self) -> (bool, Option<(BlockHash, BlockHash)>, Option<u8>, String) {
+        use crate::model::stores::pruning::PruningStoreReader;
+        let vp = self.vp();
+        let pruning = vp.pruning_point_store.try_read().map(|store| {
+            (
+                store.pruning_point_and_index().expect("read pruning point and index"),
+                store.retention_period_root().expect("read retention root"),
+                store.retention_checkpoint().expect("read retention checkpoint"),
+            )
+        });
+        let meta = vp.pruning_meta_stores.try_read().map(|store| {
+            (
+                store.utxoset_position().expect("read pruning UTXO position"),
+                store.import_session().expect("read import session"),
+                store.try_pruning_utxoset_stable_flag().expect("read UTXO stability"),
+            )
+        });
+        let native = vp.palw_state_v2_store.try_read().map(|store| {
+            (store.tip_key().expect("read native tip"), store.pruning_snapshot_key().expect("read native snapshot"))
+        });
+        // This fixture owns its chain and does not run an import while minting.
+        if let Some((_, session, stable)) = &meta {
+            assert!(session.active.is_none() && *stable, "unexpected import during heartbeat: {meta:?}");
+        }
+        // The same durable comparisons select work in recover_pruning_workflows_if_needed.
+        let pending = pruning.zip(meta.as_ref()).is_some_and(|(((point, _), root, checkpoint), (position, _, _))| {
+            root != checkpoint || point != *position
+        });
+        // Archival and time-retained nodes may keep their retention roots when the
+        // point advances. Match palw_pruning_snapshot_missing_at_v1 without waiting on its lock.
+        let capture_pending = pruning.as_ref().zip(native.as_ref()).is_some_and(|(((point, _), _, _), (_, snapshot))| {
+            vp.palw_state_params_v2.is_some() && *point != self.config.params.genesis.hash
+                && snapshot.as_ref().is_none_or(|(saved, _)| saved != point)
+        });
+        let busy = pruning.is_none() || meta.is_none() || native.is_none();
+        let target = pruning.map(|((point, _), root, _)| (point, root));
+        // A completed phase is credited once for this target. A contended store is unknown.
+        let completed = pruning.zip(meta.as_ref()).zip(native.as_ref()).map(
+            |((((point, _), root, checkpoint), (position, _, _)), (_, snapshot))| {
+                u8::from(point == *position)
+                    | (u8::from(snapshot.as_ref().is_some_and(|(saved, _)| *saved == point)) << 1)
+                    | (u8::from(checkpoint == root) << 2)
+            },
+        );
+        (busy || pending || capture_pending, target, completed, format!("utxo/retention-pending={pending} native-capture-pending={capture_pending} point/index,retention-root/checkpoint={pruning:?} utxo-position/import/stable={meta:?} native-tip/snapshot={native:?}"))
     }
 
     /// **An attempt block (the attempt lane) by genesis card `card`**: the template the node builds,

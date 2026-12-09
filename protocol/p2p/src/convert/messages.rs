@@ -41,6 +41,8 @@ impl From<Version> for protowire::VersionMessage {
             consensus_schedule_id: item.consensus_schedule_id,
             fork_id_fired: item.fork_id_fired,
             fork_id_next: item.fork_id_next,
+            isolated_gc2_profile_id: item.isolated_gc2_profile_id,
+            gc2_certificate_relay: item.gc2_certificate_relay,
         }
     }
 }
@@ -54,7 +56,7 @@ impl From<Version> for protowire::VersionMessage {
 /// is a bound, not a guess: a field wider than this is not a fingerprint this build understands.
 pub const MAX_HANDSHAKE_FINGERPRINT_BYTES: usize = 64;
 
-fn bounded_fingerprint(name: &'static str, bytes: Vec<u8>) -> Result<Vec<u8>, ConversionError> {
+pub(super) fn bounded_fingerprint(name: &'static str, bytes: Vec<u8>) -> Result<Vec<u8>, ConversionError> {
     if bytes.len() > MAX_HANDSHAKE_FINGERPRINT_BYTES {
         return Err(ConversionError::OversizedFingerprint(name, bytes.len(), MAX_HANDSHAKE_FINGERPRINT_BYTES));
     }
@@ -84,6 +86,8 @@ impl TryFrom<protowire::VersionMessage> for Version {
             // digests one prefix at a time — an unbounded field would be an unbounded comparison.
             fork_id_fired: bounded_fingerprint("forkIdFired", msg.fork_id_fired)?,
             fork_id_next: msg.fork_id_next,
+            isolated_gc2_profile_id: bounded_fingerprint("isolatedGc2ProfileId", msg.isolated_gc2_profile_id)?,
+            gc2_certificate_relay: msg.gc2_certificate_relay,
         })
     }
 }
@@ -303,6 +307,8 @@ mod fingerprint_bound_tests {
             consensus_schedule_id: vec![3u8; 32],
             fork_id_fired: vec![],
             fork_id_next: 0,
+            isolated_gc2_profile_id: vec![],
+            gc2_certificate_relay: false,
         }
     }
 
@@ -328,6 +334,7 @@ mod fingerprint_bound_tests {
         let mut upgraded = old_peer.clone();
         upgraded.fork_id_fired = vec![0xABu8; 32];
         upgraded.fork_id_next = 2_125_000;
+        upgraded.isolated_gc2_profile_id = vec![0xCD; 64];
         let new_wire = upgraded.encode_to_vec();
 
         assert!(
@@ -356,6 +363,7 @@ mod fingerprint_bound_tests {
         let version = Version::try_from(back).expect("a full-width fork id is what an upgraded peer sends");
         assert_eq!(version.fork_id_fired, vec![0xABu8; 32]);
         assert_eq!(version.fork_id_next, 2_125_000);
+        assert_eq!(version.isolated_gc2_profile_id, vec![0xCD; 64]);
     }
 
     /// **The handshake's fingerprint fields are bounded at the boundary** (audit3 H11).
@@ -383,6 +391,8 @@ mod fingerprint_bound_tests {
             // ADR-0072 SA-2's two fields, at the defaults an old peer's bytes decode to.
             fork_id_fired: vec![],
             fork_id_next: 0,
+            isolated_gc2_profile_id: vec![],
+            gc2_certificate_relay: false,
         };
         assert!(Version::try_from(base.clone()).is_ok(), "a full-width genesis hash is exactly what a peer sends");
 
@@ -393,6 +403,7 @@ mod fingerprint_bound_tests {
             ("consensusScheduleId", base.clone()),
             // ADR-0072 SA-2's field is peer-controlled bytes like the four above it.
             ("forkIdFired", base.clone()),
+            ("isolatedGc2ProfileId", base.clone()),
         ] {
             let oversized = vec![0u8; MAX_HANDSHAKE_FINGERPRINT_BYTES + 1];
             match name {
@@ -400,6 +411,7 @@ mod fingerprint_bound_tests {
                 "consensusParamsId" => msg.consensus_params_id = oversized,
                 "consensusIdentityId" => msg.consensus_identity_id = oversized,
                 "forkIdFired" => msg.fork_id_fired = oversized,
+                "isolatedGc2ProfileId" => msg.isolated_gc2_profile_id = oversized,
                 _ => msg.consensus_schedule_id = oversized,
             }
             let Err(err) = Version::try_from(msg) else {

@@ -141,7 +141,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("heartbeat-permit.json");
         let reply = dir.path().join("heartbeat-slot.json");
-        let permit = super::super::HistoricalHeartbeatPermit { sink: Default::default(), daa: 17, transaction_id: None };
+        let permit = super::super::HistoricalHeartbeatPermit { sink: Default::default(), daa: 17, transaction_id: None, require_local_paid_packet: false };
         std::fs::write(dir.path().join(format!("heartbeat-slot-{}-16.request", permit.sink)), []).unwrap();
         report_slot_request(&path, &permit, 250_000);
         assert!(!reply.exists());

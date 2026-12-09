@@ -2,7 +2,7 @@
 //! EXEC close block. The transaction does not change the lifecycle state. Its
 //! evidence is consumed only with the close's freeze marker and checked rules.
 use super::{
-    exec_registration::{ExecInputSetBinding, ExecRegistration, ExecRegistrationError, SignedExecRegistration, registration_key},
+    exec_registration::{ExecInputSetBinding, ExecRegistration, ExecRegistrationError, SignedExecRegistration, input_set_root, registration_key},
     freeze::{Tb1MiningClosure, Tb1MiningPurpose},
 };
 use crate::{
@@ -16,6 +16,8 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 use std::collections::BTreeMap;
+
+pub mod template_packet;
 
 pub const EXEC_CLOSE_CARRIER_TAG: &[u8; 8] = b"TB1EXC01";
 const OWNER_SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
@@ -44,6 +46,11 @@ const POST_FINAL_CONTEXT_BYTES: usize = SPLIT_CONTEXT_BYTES + super::exec_regist
 const DEFERRED_AWARD_CONTEXT_BYTES: usize = POST_FINAL_CONTEXT_BYTES + super::exec_registration::DeferredAwardTerms::WIRE_BYTES;
 
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
+    match crate::palw_gc2::registration::split_wrapper(context) {
+        Ok(Some((base, _))) => return valid_context_size(base),
+        Err(_) => return false,
+        Ok(None) => {}
+    }
     (1..=LEGACY_CONTEXT_LIMIT).contains(&context.len())
         || (matches!(context.len(), TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES) && context.starts_with(super::exec_registration::HEX64_COURT_CONTEXT_DOMAIN))
         || (context.len() == POST_FINAL_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_POST_FINAL_DOMAIN))
@@ -65,6 +72,15 @@ pub enum ExecCloseCarrierError {
     Registration(ExecRegistrationError),
 }
 
+/// Capacity refusal from the selected parent before producer signing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("shared EXEC requested {requested} Court marker turns, {remaining} free: {reason}")]
+pub struct SharedCourtRefusal {
+    pub requested: usize,
+    pub remaining: usize,
+    pub reason: &'static str,
+}
+
 struct Record<'a> {
     slot: u64,
     funding_ref: [u8; 64],
@@ -84,15 +100,16 @@ fn take<'a, const N: usize>(bytes: &mut &'a [u8]) -> Result<[u8; N], ExecCloseCa
     take_ref(bytes).copied()
 }
 
-fn carrier_payload(txs: &[Transaction]) -> Result<&[u8], ExecCloseCarrierError> {
+/// Locate the one lifecycle transaction carrying this block's signed EXEC close.
+pub fn carrier_transaction(txs: &[Transaction]) -> Result<&Transaction, ExecCloseCarrierError> {
     use ExecCloseCarrierError::*;
     let mut found =
         txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
-    let payload = &found.next().ok_or(Missing)?.payload;
+    let tx = found.next().ok_or(Missing)?;
     if found.next().is_some() {
         return Err(Multiple);
     }
-    Ok(payload)
+    Ok(tx)
 }
 
 struct RecordBytes<'a> {
@@ -115,7 +132,7 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > PAID_CONTEXT_BYTES.max(DEFERRED_AWARD_CONTEXT_BYTES) {
+        if len == 0 || len > PAID_CONTEXT_BYTES.max(DEFERRED_AWARD_CONTEXT_BYTES) + crate::palw_gc2::registration::WRAPPER_OVERHEAD {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
@@ -159,7 +176,7 @@ impl<'a> ExecCloseCarrier<'a> {
     }
 
     fn header_from_block(block: &'a Block, max_bytes: usize) -> Result<Self, ExecCloseCarrierError> {
-        let payload = carrier_payload(&block.transactions)?;
+        let payload = carrier_transaction(&block.transactions)?.payload.as_slice();
         if payload.len() > max_bytes {
             return Err(ExecCloseCarrierError::Limit);
         }
@@ -169,7 +186,7 @@ impl<'a> ExecCloseCarrier<'a> {
     /// Locate the single carrier in a body already checked against its header.
     /// Looking at the coinbase alone cannot authenticate the allocation set.
     pub fn from_block(block: &'a Block, max_records: usize, max_bytes: usize) -> Result<Self, ExecCloseCarrierError> {
-        Self::decode(carrier_payload(&block.transactions)?, max_records, max_bytes)
+        Self::decode(carrier_transaction(&block.transactions)?.payload.as_slice(), max_records, max_bytes)
     }
 
     pub fn decode(payload: &'a [u8], max_records: usize, max_bytes: usize) -> Result<Self, ExecCloseCarrierError> {
@@ -205,6 +222,106 @@ impl<'a> ExecCloseCarrier<'a> {
         Ok(carrier)
     }
 
+    /// Inspect one proposed slot before publishing the paid close. This does not establish inclusion.
+    pub fn proposed_registration(&self, slot: u64) -> Result<(usize, ExecRegistration<'a>), ExecCloseCarrierError> {
+        let row = self.records.iter().find(|row| row.slot == slot).ok_or(ExecCloseCarrierError::Missing)?;
+        Ok((row.context.len(), self.decode_context(row.context)?))
+    }
+
+    /// Match the same signed registration inside another carrier for the same
+    /// EXEC close. The consumer set may grow, changing the freeze commitment.
+    /// Callers must authenticate the actual selected receipt and close.
+    pub fn contains_signed_slot(&self, expected: &ExecCloseCarrier<'_>, slot: u64) -> bool {
+        if !self.same_qualified_close(expected) {
+            return false;
+        }
+        let lookup = |rows: &[Record<'_>]| rows.binary_search_by_key(&slot, |row| row.slot).ok();
+        lookup(&self.records).zip(lookup(&expected.records)).is_some_and(|(actual, local)| {
+            let actual = &self.records[actual];
+            let local = &expected.records[local];
+            actual.context == local.context
+                && actual.funding_ref == local.funding_ref
+                && actual.owner_signature.as_slice() == local.owner_signature.as_slice()
+                && actual.quote_consent.as_ref().map(|signature| signature.as_slice())
+                    == local.quote_consent.as_ref().map(|signature| signature.as_slice())
+        })
+    }
+
+    fn same_qualified_close(&self, expected: &ExecCloseCarrier<'_>) -> bool {
+        self.preparation == expected.preparation
+            && self.qualified_rounds == expected.qualified_rounds
+            && self.closure.round.id() == expected.closure.round.id()
+            && self.closure.qual_root == expected.closure.qual_root
+            && self.closure.policy_root == expected.closure.policy_root
+    }
+
+    pub fn registration_count(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Template capacity hint. Count only registrations with the deferred
+    /// award codec. This does not authenticate a registration or grant a slot.
+    pub fn shared_slot_count(payload: &'a [u8]) -> Result<usize, ExecCloseCarrierError> {
+        let (_, count, mut bytes) = Self::read_prefix(payload, usize::from(u16::MAX))?;
+        let mut shared = 0;
+        for _ in 0..count {
+            let row = RecordBytes::read(&mut bytes)?;
+            let context = crate::palw_gc2::registration::base_context(row.context).map_err(|_| ExecCloseCarrierError::Encoding)?;
+            if context.len() == DEFERRED_AWARD_CONTEXT_BYTES && context.starts_with(super::exec_registration::HEX64_DEFERRED_AWARD_DOMAIN) {
+                shared += 1;
+            }
+        }
+        if !bytes.is_empty() { return Err(ExecCloseCarrierError::Encoding); }
+        Ok(shared)
+    }
+
+    /// Local candidate filter. The normal close still verifies all signatures,
+    /// paid terms, resource limits and the selected preparation at acceptance.
+    pub fn template_phases_fit(
+        payload: &'a [u8], state: &crate::palw_state_v2::PalwChainStateV2,
+        params: &crate::config::params::Params, blue: u64, daa: u64,
+        period: u8, width: u64, free: usize,
+    ) -> Result<bool, ExecCloseCarrierError> {
+        Self::shared_court_refusal(payload, state, params, blue, daa, period, width, free)
+            .map(|refusal| refusal.is_none())
+    }
+
+    /// Review the same batch as the template filter and retain the planner's reason.
+    pub fn shared_court_refusal(
+        payload: &'a [u8], state: &crate::palw_state_v2::PalwChainStateV2,
+        params: &crate::config::params::Params, blue: u64, daa: u64,
+        period: u8, width: u64, free: usize,
+    ) -> Result<Option<SharedCourtRefusal>, ExecCloseCarrierError> {
+        let needed = Self::shared_slot_count(payload)?;
+        let refusal = |reason| SharedCourtRefusal { requested: needed, remaining: free, reason };
+        if needed == 0 { return Ok(None); }
+        if needed > free { return Ok(Some(refusal("no remaining independent Court marker turn"))); }
+        let Some(policy) = params.palw_tb1_stage_capacity_policy().filter(|policy| policy.original_window) else { return Ok(None) };
+        let (carrier, count, mut bytes) = Self::read_prefix(payload, usize::from(u16::MAX))?;
+        let Some(id) = state.tb1_common_preparation_assignment(carrier.preparation) else { return Ok(None) };
+        let reservation = state.tb1_stage_reservation(id).map_err(|_| ExecCloseCarrierError::Freeze)?;
+        if !reservation.is_some_and(|row| row.assignment == id && row.policy == policy.id()) { return Ok(None); }
+        let mut slots = Vec::with_capacity(needed);
+        let invalid = ExecCloseCarrierError::Registration(ExecRegistrationError::Terms);
+        for _ in 0..count {
+            let record = RecordBytes::read(&mut bytes)?;
+            let context = crate::palw_gc2::registration::base_context(record.context).map_err(|_| invalid)?;
+            if context.len() != DEFERRED_AWARD_CONTEXT_BYTES
+                || !context.starts_with(super::exec_registration::HEX64_DEFERRED_AWARD_DOMAIN) { continue; }
+            let row = carrier.decode_context(record.context)?;
+            let clock = row.court_policy.ok_or(invalid)?;
+            let (hard, _) = clock.hard_deadline_window(daa, row.deadline_exclusive_daa, row.quote.ok_or(invalid)?.deadline)
+                .ok_or(invalid)?;
+            let stages = super::winner_capacity::PeriodicCourtStages::from_signed(clock,
+                row.local_evidence_policy.ok_or(invalid)?, row.split_filing_policy.ok_or(invalid)?,
+                row.post_final.ok_or(invalid)?).map_err(|_| invalid)?;
+            slots.push(Some((stages, hard)));
+        }
+        let close_bound = params.palw_prospective_court_close_bound(state, blue, daa)
+            .map_err(|_| ExecCloseCarrierError::Freeze)?;
+        Ok(state.plan_court_phases(blue, daa, period, width, &slots, close_bound).err().map(refusal))
+    }
+
     fn read_prefix(payload: &'a [u8], max_records: usize) -> Result<(Self, usize, &'a [u8]), ExecCloseCarrierError> {
         use ExecCloseCarrierError::*;
         let mut bytes = payload.strip_prefix(EXEC_CLOSE_CARRIER_TAG).ok_or(Encoding)?;
@@ -223,6 +340,37 @@ impl<'a> ExecCloseCarrier<'a> {
         Ok((Self { closure, preparation, qualified_rounds, records: Vec::new() }, count, bytes))
     }
 
+    /// Stream the literal signed preimages in a body authenticated to an accepted
+    /// native close. This is an inventory projection; it never admits a new slot.
+    /// Only a single record's borrowed context and signatures are live at once.
+    pub fn visit_accepted_registration_bytes_v1(
+        block:&Block,receipt:&super::moe2_exec_close::Moe2ExecCloseReceipt,
+        mut visit:impl FnMut(u64,[u8;64],&ExecRegistration<'_>,&[u8],&[u8],Option<&[u8]>)->std::io::Result<()>,
+    )->std::io::Result<()>{
+        let why=|e:ExecCloseCarrierError|std::io::Error::new(std::io::ErrorKind::InvalidData,format!("{e:?}"));
+        let tx=carrier_transaction(&block.transactions).map_err(why)?;
+        let (carrier,count,mut bytes)=ExecCloseCarrier::read_prefix(&tx.payload,usize::from(u16::MAX)).map_err(why)?;
+        if receipt.preparation_for(block.hash())!=Some(carrier.preparation) || receipt.freeze_id!=carrier.closure.commitment(receipt.selected_parent()){
+            return Err(why(ExecCloseCarrierError::Freeze));
+        }
+        let mut previous=None;
+        for _ in 0..count{
+            let row=RecordBytes::read(&mut bytes).map_err(why)?;
+            if previous.is_some_and(|slot|slot>=row.slot){return Err(why(ExecCloseCarrierError::SlotOrder));}
+            previous=Some(row.slot);
+            let signature=MLDSA87Signature::new(*row.owner_signature);
+            let (registered,key)=ExecRegistration::verify(row.context,&signature).map_err(|e|why(ExecCloseCarrierError::Registration(e)))?;
+            if registered.preparation!=carrier.preparation || registered.qualified_rounds!=carrier.qualified_rounds
+                || registered.quote.is_some()!=row.quote_consent.is_some()
+                || (registered.quote.is_some() && row.funding_ref!=Moe2ExecSlot::consent_ref(key,row.slot)){
+                return Err(why(ExecCloseCarrierError::Registration(ExecRegistrationError::Context)));
+            }
+            visit(row.slot,row.funding_ref,&registered,row.context,row.owner_signature.as_slice(),row.quote_consent.map(|s|s.as_slice()))?;
+        }
+        if !bytes.is_empty(){return Err(why(ExecCloseCarrierError::Encoding));}
+        Ok(())
+    }
+
     /// Recover the preimage of a reservation committed by a selected-parent
     /// state. The caller supplies the stored close payload after checking the row
     /// and the close's ancestry. The row already authenticates the signed
@@ -234,7 +382,7 @@ impl<'a> ExecCloseCarrier<'a> {
         reservation: Hash64,
     ) -> Result<(Hash64, Moe2ExecSlot), ExecCloseCarrierError> {
         let (carrier, row) = Self::read_slot(payload, wanted_slot)?;
-        let registration = Self::decode_slot(&carrier, &row)?;
+        let registration = carrier.decode_context(row.context)?;
         if row.quote_consent.is_none() || row.funding_ref != Moe2ExecSlot::consent_ref(registration.key, row.slot) {
             return Err(ExecCloseCarrierError::Registration(ExecRegistrationError::FundingReference));
         }
@@ -248,20 +396,20 @@ impl<'a> ExecCloseCarrier<'a> {
         receipt: &super::moe2_exec_close::Moe2ExecCloseReceipt,
         slot: u64,
     ) -> Result<(&'a [u8], ExecRegistration<'a>, [u8; 64]), ExecCloseCarrierError> {
-        let (carrier, row) = Self::read_slot(carrier_payload(&block.transactions)?, slot)?;
+        let (carrier, row) = Self::read_slot(carrier_transaction(&block.transactions)?.payload.as_slice(), slot)?;
         if receipt.block != block.hash()
             || receipt.preparation != carrier.preparation
             || receipt.freeze_id != carrier.closure.commitment(receipt.selected_parent)
         {
             return Err(ExecCloseCarrierError::Freeze);
         }
-        Ok((row.context, Self::decode_slot(&carrier, &row)?, row.funding_ref))
+        Ok((row.context, carrier.decode_context(row.context)?, row.funding_ref))
     }
 
-    fn decode_slot(carrier: &Self, row: &RecordBytes<'a>) -> Result<ExecRegistration<'a>, ExecCloseCarrierError> {
+    fn decode_context(&self, context: &'a [u8]) -> Result<ExecRegistration<'a>, ExecCloseCarrierError> {
         let registration =
-            ExecRegistration::decode(row.context, registration_key(row.context)).map_err(ExecCloseCarrierError::Registration)?;
-        if (registration.preparation, registration.qualified_rounds) != (carrier.preparation, carrier.qualified_rounds) {
+            ExecRegistration::decode(context, registration_key(context)).map_err(ExecCloseCarrierError::Registration)?;
+        if (registration.preparation, registration.qualified_rounds) != (self.preparation, self.qualified_rounds) {
             return Err(ExecCloseCarrierError::Registration(ExecRegistrationError::Context));
         }
         Ok(registration)
@@ -330,12 +478,68 @@ impl<'a> ExecCloseCarrier<'a> {
         u16::try_from(rows.len()).map_err(|_| Limit)?;
         let header = EXEC_CLOSE_CARRIER_TAG.len() + borsh::object_length(closure).map_err(|_| Encoding)? + 64 + 64 + 2;
         rows.into_iter().try_fold(header, |size, (context, consent)| {
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !(matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES) && consent) {
+            let gc2_size = context.checked_sub(crate::palw_gc2::registration::WRAPPER_OVERHEAD)
+                .is_some_and(|base| matches!(base, HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES));
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !((matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES) || gc2_size) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
             size.checked_add(bytes).ok_or(Limit)
         })
+    }
+
+    /// Bind independently signed single-registration drafts to one EXEC close.
+    /// A producer must still verify every row against the selected PREPARED
+    /// state and sign its own fee-bearing carrier over the resulting payload.
+    pub fn merge_signed_registrations(
+        drafts: &[Self],
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ExecCloseCarrierError> {
+        use ExecCloseCarrierError::{Freeze, Limit, Missing};
+        let first = drafts.first().ok_or(Missing)?;
+        if drafts.len() > max_records || drafts.len() > usize::from(u16::MAX) {
+            return Err(Limit);
+        }
+        let mut rows = Vec::with_capacity(drafts.len());
+        for draft in drafts {
+            if !first.same_qualified_close(draft) {
+                return Err(Freeze);
+            }
+            let [row] = draft.records.as_slice() else { return Err(Limit) };
+            rows.push(SignedExecRegistration {
+                context: row.context, owner_signature: &row.owner_signature, slot: row.slot,
+                funding_ref: row.funding_ref, quote_consent: row.quote_consent.as_ref(),
+            });
+        }
+        rows.sort_unstable_by_key(|row| row.slot);
+        let mut closure = first.closure;
+        Self::encode_signed_batch(&mut closure, first.preparation, first.qualified_rounds, &rows, max_records, max_bytes)
+    }
+
+    /// Build the common close from independently signed rows in slot order.
+    /// Candidate admission still verifies the rows and all contextual funding.
+    pub fn encode_signed_batch(
+        closure: &mut Tb1MiningClosure,
+        preparation: Hash64,
+        qualified_rounds: Hash64,
+        records: &[SignedExecRegistration<'_>],
+        max_records: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ExecCloseCarrierError> {
+        use ExecCloseCarrierError::{Limit, Registration, SlotOrder};
+        if records.len() > max_records || records.len() > usize::from(u16::MAX) {
+            return Err(Limit);
+        }
+        if records.windows(2).any(|pair| pair[0].slot >= pair[1].slot) {
+            return Err(SlotOrder);
+        }
+        let allocations = records.iter().map(|row| (row.slot, (registration_key(row.context), row.funding_ref))).collect();
+        let mut bound = *closure;
+        bound.consumer_set_root = input_set_root(preparation, qualified_rounds.as_bytes(), &allocations).map_err(Registration)?;
+        let bytes = Self::encode(&bound, preparation, qualified_rounds, records, max_records, max_bytes)?;
+        *closure = bound;
+        Ok(bytes)
     }
 
     pub fn encode(
@@ -430,6 +634,94 @@ mod registered_hex64_policy_tests {
     use crate::palw_tb1::exec_registration::{
         ExecRegistration, HEX64_PAID_CONTEXT_DOMAIN, HEX64_TICKET_QUALIFIED_DOMAIN, MOE2_QUOTE_DOMAIN, QF1_PRIVATE_PAID_CONTEXT_DOMAIN, registration_key,
     };
+
+    #[test]
+    fn template_counts_only_slots_requesting_shared_turns() {
+        use super::*;
+        use crate::palw_tb1::freeze::Tb1MiningRound;
+        let closure = Tb1MiningClosure {
+            round: Tb1MiningRound {
+                chain_id: [0; 64], roster_root: [0; 64], role_epoch: 1, logical_round: 1,
+                purpose: Tb1MiningPurpose::Exec, schedule_id: [0; 64], close_blue_score: 12,
+                release_from_daa: 10, deadline_exclusive_daa: 15,
+            },
+            qual_root: [0; 64], consumer_set_root: [0; 64], policy_root: [0; 64],
+        };
+        let mut shared = crate::palw_tb1::exec_registration::HEX64_DEFERRED_AWARD_DOMAIN.to_vec();
+        shared.resize(DEFERRED_AWARD_CONTEXT_BYTES, 0);
+        let signature = MLDSA87Signature::new([0; OWNER_SIGNATURE_BYTES]);
+        let contexts: [&[u8]; 3] = [&[1], &shared, &shared];
+        let rows: Vec<_> = contexts.iter().enumerate().map(|(slot, context)| SignedExecRegistration {
+            context: *context, owner_signature: &signature, slot: slot as u64,
+            funding_ref: [0; 64], quote_consent: Some(&signature),
+        }).collect();
+        for (n, expected) in [(0, 0), (1, 0), (2, 1), (3, 2)] {
+            let preparation = Hash64::from_u64_word(1);
+            let qualified = Hash64::from_u64_word(2);
+            let mut bound = closure;
+            let mut payload = ExecCloseCarrier::encode_signed_batch(&mut bound, preparation, qualified, &rows[..n], 3, 100_000)
+                .unwrap();
+            let allocations = rows[..n].iter().map(|row| (row.slot, (registration_key(row.context), row.funding_ref))).collect();
+            let expected_root = input_set_root(preparation, qualified.as_bytes(), &allocations).unwrap();
+            assert_eq!(bound.consumer_set_root, expected_root);
+            assert_eq!(ExecCloseCarrier::decode(&payload, 3, 100_000).unwrap().closure.consumer_set_root, expected_root);
+            assert_eq!(payload, ExecCloseCarrier::encode(&bound, preparation, qualified, &rows[..n], 3, 100_000).unwrap());
+            assert_eq!(ExecCloseCarrier::shared_slot_count(&payload), Ok(expected));
+            let state = crate::palw_state_v2::PalwChainStateV2::genesis();
+            let params = crate::config::params::palw_t12_shipped_params();
+            let detail = ExecCloseCarrier::shared_court_refusal(&payload, &state, &params, 12, 10, 4, 10, 1).unwrap();
+            assert_eq!(detail, (expected > 1).then_some(SharedCourtRefusal {
+                requested: expected, remaining: 1, reason: "no remaining independent Court marker turn",
+            }));
+            assert_eq!(ExecCloseCarrier::template_phases_fit(&payload, &state, &params, 12, 10, 4, 10, 1).unwrap(), detail.is_none());
+            payload.push(0);
+            assert!(ExecCloseCarrier::shared_slot_count(&payload).is_err());
+        }
+        let preparation = Hash64::from_u64_word(1);
+        let qualified = Hash64::from_u64_word(2);
+        let mut single_closure = closure;
+        let one = ExecCloseCarrier::encode_signed_batch(&mut single_closure, preparation, qualified, &rows[1..2], 3, 100_000)
+            .unwrap();
+        let one_payload = one.as_slice();
+        let one = ExecCloseCarrier::decode(one_payload, 3, 100_000).unwrap();
+        let mut batch_closure = closure;
+        let batch = ExecCloseCarrier::encode_signed_batch(&mut batch_closure, preparation, qualified, &rows, 3, 100_000)
+            .unwrap();
+        let batch = ExecCloseCarrier::decode(&batch, 3, 100_000).unwrap();
+        assert_ne!(batch.closure.consumer_set_root, one.closure.consumer_set_root);
+        assert!(batch.contains_signed_slot(&one, 1));
+        assert!(!batch.contains_signed_slot(&one, 2));
+
+        let mut changed_policy = closure;
+        changed_policy.policy_root[0] = 1;
+        let wrong_scope = ExecCloseCarrier::encode(&changed_policy, preparation, qualified, &rows, 3, 100_000).unwrap();
+        assert!(!ExecCloseCarrier::decode(&wrong_scope, 3, 100_000).unwrap().contains_signed_slot(&one, 1));
+
+        let separate = ExecCloseCarrier::encode(&closure, preparation, qualified, &rows[..1], 3, 100_000).unwrap();
+        let separate = ExecCloseCarrier::decode(&separate, 3, 100_000).unwrap();
+        let two = ExecCloseCarrier::merge_signed_registrations(&[ExecCloseCarrier::decode(one_payload, 3, 100_000).unwrap(), separate], 3, 100_000).unwrap();
+        let sorted = ExecCloseCarrier::decode(&two, 3, 100_000).unwrap();
+        assert_eq!(sorted.registration_count(), 2);
+        assert!(batch.contains_signed_slot(&sorted, 0));
+        assert!(batch.contains_signed_slot(&sorted, 1));
+
+        let non_single = ExecCloseCarrier::decode(&two, 3, 100_000).unwrap();
+        assert!(ExecCloseCarrier::merge_signed_registrations(&[non_single], 3, 100_000).is_err());
+
+
+        let mut rows = rows;
+        let other_signature = MLDSA87Signature::new([1; OWNER_SIGNATURE_BYTES]);
+        rows[1].owner_signature = &other_signature;
+        let wrong_row = ExecCloseCarrier::encode(&closure, preparation, qualified, &rows, 3, 100_000).unwrap();
+        assert!(!ExecCloseCarrier::decode(&wrong_row, 3, 100_000).unwrap().contains_signed_slot(&one, 1));
+        rows[1].slot = rows[0].slot;
+        let mut unbound = closure;
+        assert_eq!(
+            ExecCloseCarrier::encode_signed_batch(&mut unbound, Hash64::default(), Hash64::default(), &rows, 3, 100_000),
+            Err(ExecCloseCarrierError::SlotOrder),
+        );
+        assert_eq!(unbound.consumer_set_root, closure.consumer_set_root);
+    }
 
     #[test]
     fn post_final_profile_binds_both_network_ids_and_starts_only_at_its_cut() {

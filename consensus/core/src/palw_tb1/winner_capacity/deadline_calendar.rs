@@ -1,7 +1,107 @@
 //! Building block for deadline-based Court capacity allocation.
 //!
-//! This module is not an admission rule. A caller must supply authenticated,
-//! guaranteed selected-chain positions and reserve stock and replay separately.
+//! New paid profiles check their periodic marker windows before signing an EXEC
+//! registration. Full multi-slot allocation additionally needs the remaining
+//! per-position resources, existing obligations and retention stock.
+
+use super::PeriodicCourtStages;
+
+/// Maximum DAA span needed to encounter `count` distinct future marker
+/// opportunities in one assigned phase, independent of the starting DAA.
+/// The first *complete* phase starts at most a cycle after the anchor. Upon
+/// crossing its start, a selected-chain DAA step of at most `width` lands
+/// inside the phase. Repeated DAA scores do not count as extra opportunities.
+/// There is no wall-time or inclusion guarantee if progress or supply stops.
+fn periodic_stage_span(count: u64, period: u8, width: u64) -> Option<u64> {
+    if count == 0 || !(2..=16).contains(&period) || width == 0 { return None; }
+    let cycle = width.checked_mul(u64::from(period))?;
+    count.checked_mul(cycle)?.checked_add(width - 1)
+}
+
+/// Price the marker component of the worst serial path from the last notice.
+/// Each segment starts after its predecessor. The signed reexecution window
+/// remains available between acquisition and filing. Earlier untaken turns
+/// cannot be borrowed to satisfy a later segment.
+pub(in crate::palw_tb1) fn check_periodic_deadlines(
+    clock: super::super::winner_clock::Policy, local: super::LocalEvidencePolicy,
+    split: super::SplitFilingPolicy, period: u8, width: u64,
+) -> Result<(), &'static str> {
+    if !clock.valid() || !local.valid() || !split.valid() {
+        return Err("invalid signed Court stage terms");
+    }
+    let [acquisition, filing, decisions] = stage_counts(local, split)?;
+    for (count, window, reason) in [
+        (acquisition, clock.data, "reserved phase cannot serve requests and replies by their deadline"),
+        (filing, clock.filing, "reserved phase cannot carry the latest funded filing"),
+        (decisions, clock.adjudication, "reserved phase cannot carry all funded decisions"),
+    ] {
+        if periodic_stage_span(count, period, width).is_none_or(|span| span > window) { return Err(reason); }
+    }
+    Ok(())
+}
+
+fn stage_counts(local: super::LocalEvidencePolicy, split: super::SplitFilingPolicy) -> Result<[u64; 3], &'static str> {
+    if !local.valid() || !split.valid() { return Err("invalid signed Court stage bounds"); }
+    let cases = u64::from(local.concurrent_cases);
+    let requests = cases * u64::from(local.openings_per_case);
+    let acquisition = requests.checked_mul(2).ok_or("Court request/reply count overflow")?;
+    let pieces = cases * u64::from(local.parameter_pieces_per_case);
+    let split_cases = u64::from(split.cases_per_claim);
+    let fragments = split_cases * u64::from(split.witness_bytes.div_ceil(split.chunk_bytes));
+    let filing = pieces.checked_add(cases).and_then(|n| n.checked_add(fragments))
+        .ok_or("Court filing count overflow")?;
+    Ok([acquisition, filing, cases + split_cases])
+}
+
+impl PeriodicCourtStages {
+    #[cfg(feature = "private-integration-config")]
+    pub(crate) fn marker_counts(local: super::LocalEvidencePolicy, split: super::SplitFilingPolicy) -> Result<[u64; 3], &'static str> {
+        stage_counts(local, split)
+    }
+
+    pub fn from_signed(
+        clock: super::super::winner_clock::Policy, local: super::LocalEvidencePolicy,
+        split: super::SplitFilingPolicy, post: super::super::exec_registration::PostFinalTerms,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            notice: post.notice_until(post.last_final_daa).ok_or("invalid last Court notice")?,
+            windows: [clock.data, clock.reexecution, clock.filing, clock.adjudication],
+            markers: stage_counts(local, split)?,
+        })
+    }
+
+    /// (first complete phase start, last possible selected DAA, inclusive deadline).
+    /// Subsequent opportunities are exactly one cycle apart. No row per DAA.
+    pub fn placement(self, turn: (u8, u8, u64), hard: u64) -> Result<[[u64; 3]; 3], &'static str> {
+        self.placement_after(turn, hard, self.notice)
+    }
+
+    /// A pre-existing TB1 close may occupy the first eligible acquisition turn.
+    /// Move whole phase windows beyond it while preserving every signed deadline.
+    pub(crate) fn placement_after(self, (period, phase, width): (u8, u8, u64), hard: u64, occupied_through: u64)
+        -> Result<[[u64; 3]; 3], &'static str> {
+        let overflow = "Court placement exceeds DAA range";
+        if !(2..=16).contains(&period) || phase >= period || width == 0
+            || self.windows.contains(&0) || self.markers.contains(&0) { return Err("invalid Court placement terms"); }
+        let cycle = width.checked_mul(u64::from(period)).ok_or(overflow)?;
+        let mut anchor = self.notice;
+        let mut placements = [[0; 3]; 3];
+        for (index, window) in [self.windows[0], self.windows[2], self.windows[3]].into_iter().enumerate() {
+            if index == 1 { anchor = anchor.checked_add(self.windows[1]).ok_or(overflow)?; }
+            let deadline = anchor.checked_add(window).ok_or(overflow)?;
+            let bucket = anchor.max(occupied_through) / width;
+            let distance = (u64::from(phase) + u64::from(period) - bucket % u64::from(period)) % u64::from(period);
+            let advance = if distance == 0 { u64::from(period) } else { distance };
+            let first = bucket.checked_add(advance).and_then(|b| b.checked_mul(width)).ok_or(overflow)?;
+            let last = (self.markers[index] - 1).checked_mul(cycle).and_then(|d| first.checked_add(d))
+                .and_then(|d| d.checked_add(width - 1)).ok_or(overflow)?;
+            if last > deadline || deadline > hard { return Err("Court placement misses signed deadline"); }
+            placements[index] = [first, last, deadline];
+            anchor = deadline;
+        }
+        Ok(placements)
+    }
+}
 
 /// Marker, bytes, compute, transient, storage and verification, respectively.
 pub(super) type Resources = [u64; 6];
@@ -225,6 +325,110 @@ pub(super) fn reserve_batch_with_stock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_devnet_court_windows_fit_after_known_successor_closes() {
+        let stages = PeriodicCourtStages {
+            notice: 2140,
+            windows: [140_926, 640, 23_502, 214],
+            markers: [3436, 572, 4],
+        };
+        let turn = (4, 0, 10);
+        let hard = 170_784;
+        let retained = [[2160, 139_569, 143_066], [143_720, 166_569, 167_208], [167_240, 167_369, 167_422]];
+        assert_eq!(stages.placement(turn, hard), Ok(retained));
+        for (close_bound, next_start, next_end) in [
+            (2188, 2200, 139_609),
+            (2528, 2560, 139_969),
+            (2868, 2880, 140_289),
+        ] {
+            let mut placed = retained;
+            placed[0] = [next_start, next_end, retained[0][2]];
+            assert_eq!(stages.placement_after(turn, hard, close_bound), Ok(placed));
+        }
+        assert!(stages.placement_after(turn, hard, 6000).is_err());
+    }
+
+    #[test]
+    fn isolated_v5_court_geometry_preserves_all_windows_after_rolling_handover_bound() {
+        let stages = PeriodicCourtStages {
+            notice: 2136,
+            windows: [140_926, 640, 23_502, 214],
+            markers: [3436, 572, 4],
+        };
+        let turn = (4, 1, 10);
+        let hard = 170_780;
+        let recorded = [[2170, 139_579, 143_062], [143_730, 166_579, 167_204], [167_210, 167_339, 167_418]];
+        assert_eq!(stages.placement(turn, hard), Ok(recorded));
+        assert_eq!(
+            stages.placement_after(turn, hard, 2868),
+            Ok([[2890, 140_299, 143_062], recorded[1], recorded[2]]),
+        );
+    }
+
+    #[test]
+    fn last_notice_books_serial_windows_without_counting_skipped_scores() {
+        let stages = PeriodicCourtStages { notice: 12, windows: [14, 1, 14, 14], markers: [2, 2, 2] };
+        // Cycle six, width three. Reexecution retains its full interval.
+        assert_eq!(stages.placement((2, 0, 3), 55), Ok([[18, 26, 26], [30, 38, 41], [42, 50, 55]]));
+        assert!(stages.placement((2, 1, 3), 55).is_ok());
+        assert!(stages.placement((2, 0, 3), 54).is_err());
+        assert!(PeriodicCourtStages { windows: [13, 1, 14, 14], ..stages }.placement((2, 0, 3), 55).is_err());
+        assert!(PeriodicCourtStages { notice: u64::MAX - 3, ..stages }.placement((2, 0, 3), u64::MAX).is_err());
+    }
+
+    #[test]
+    fn complete_turns_cover_arbitrary_start_and_skipped_daa_scores() {
+        for period in 2u8..=5 {
+            for width in 1u64..=7 {
+                let cycle = u64::from(period) * width;
+                for count in 1..=5 {
+                    let bound = periodic_stage_span(count, period, width).unwrap();
+                    let mut worst = 0;
+                    for parent in 0..cycle {
+                        for phase in 0..u64::from(period) {
+                            let next = (parent + 1..=parent + cycle).find(|n| n % cycle == phase * width).unwrap();
+                            // The chain may jump from just before this phase to its last DAA.
+                            let last = next + (count - 1) * cycle + width - 1;
+                            worst = worst.max(last - parent);
+                        }
+                    }
+                    assert_eq!(bound, worst);
+                }
+            }
+        }
+        assert_eq!(periodic_stage_span(u64::MAX, 2, 1), None);
+    }
+
+    #[test]
+    fn latest_notice_requires_each_stage_to_fit_its_own_window() {
+        use crate::palw_tb1::winner_clock::Policy;
+        use crate::palw_tb1::winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy};
+        let local = LocalEvidencePolicy {
+            from_daa: 1, concurrent_cases: 1, openings_per_case: 1,
+            parameter_pieces_per_case: 1, parallel_openings: 1,
+        };
+        let split = SplitFilingPolicy {
+            from_daa: 1, cases_per_claim: 1, witness_bytes: 2,
+            chunk_bytes: 1, min_fee_per_part: 1,
+        };
+        // Two acquisition, four filing and two decision opportunities. A
+        // two-phase cycle of width three can overshoot its start by two DAA.
+        let clock = Policy {
+            from_daa: 1, notice: 6, hard: 100, material: 110, liability: 110,
+            data: 14, reexecution: 1, filing: 26, adjudication: 14, inclusion: 6,
+            daa_per_service_unit: 6, replay_units_per_daa: 1,
+            network_stock_bytes: 1 << 30, evidence_bytes: 100, source_body_bytes: 100,
+            max_position_tiles: 1,
+        };
+        let check = |clock| check_periodic_deadlines(clock, local, split, 2, 3);
+        assert_eq!(check(clock), Ok(()));
+        for short in [Policy { data: 13, ..clock }, Policy { filing: 25, ..clock },
+                      Policy { adjudication: 13, ..clock }] {
+            assert!(short.valid());
+            assert!(check(short).is_err());
+        }
+    }
 
     #[test]
     fn stage_is_atomic_and_uses_selected_positions_not_daa_distance() {

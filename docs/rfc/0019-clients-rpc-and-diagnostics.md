@@ -43,6 +43,10 @@ TB1はround/purpose/roster/freeze/公開gate/必要share/停止又は破損を�
 
 ## 5. 冪等な提出と復旧
 
+各担当は通知と有界な再照合で、元assignment・round・freeze・slotに結び付く未完了義務を発見する。元holderが公開し、publisherがbatchとcertificateの用途受理を追い、Minerが規定実行とOriginal提出を行う。選出Panel、Final提出者、受賞builder、資料供給者はそれぞれRFC-0008・0009・0015・0010の責務を引き継ぐ。運転は初期認可の用途・支払元・上限内に限る。
+
+診断は元契約、認証headerとstate_at、候補時計、元期限、原因、次動作、再試行条件を返す。公開下限、share不足、未包含、包含済み未可視、枝・freeze不一致、資金不足、marker競合、供給不足、締切超過を観測根拠に応じて区別する。証拠が不足する状態から未生成を推定しない。期限超過は同じslotの推論を止める。
+
 署名済み資金tx・claim carrier・受賞候補のbytesを保存し、再起動後は同じ内容を再提出できるようにする。txidだけを保存して再送不能にしない。
 
 RPC受理、mempool、block包含、選択鎖、決済を別に観測する。署名済み予約DAAを時計の高速化で飛び越さず、親変更で失効したcandidateは元文脈へ照合して作り直す。
@@ -91,3 +95,71 @@ Studio/Miner/Panelは署名前にnativeの契約選択を照会し、model登録
 | RuntimeConformanceUnknown / LocalRuntimeFailure | ローカルの適合未確認・故障。計算不正の裁定と区別 |
 
 field名とcodeの具体的なwire割当は対象protocolで固定する。診断には選択親・state root、元と現在のrule、proposal/decision参照、対象claim・役割・位置、下位原因、期限、再試行条件を残す。`runtime_build_id`は自己申告の非規範情報と明示する。相違の検出、申立、裁定、実slash回収を別状態とし、速度差や実装名だけで「不正」と表示しない。
+
+### EXEC close時のPANEL支払方向の引渡し
+
+通常Minerの `mine-paid-assignment --panel-signers PATH` は、初期設定した各候補の署名コマンドに、その候補のactor、bond、genesis、assignment、PREPARED、選択親、候補DAAとEXEC closureをJSONで標準入力に渡す。PATHのJSON配列は候補ごとに `program`、`args`、`actor`、`bond`、`funding`（Minerのcarrier手数料認可ファイル）を持つ。コマンドは標準出力に署名済みTB1PAY01の生バイトを返す。署名者側の通常CLIは `sign-paid-panel-direction --authority PATH`。このローカル認可のJSON項目は `genesis`、`assignment`、`actor_seed`、`bond_seed`、`bond` で、両鍵は支払先側が保持する。
+
+署名者は自ノードの選択親、元assignmentのPREPARED・EXEC、現在の候補資格と登録bondを確認し、台帳の支払先だけに同意する。Minerは両署名、元freeze、actor・bond・支払先、carrier入力の重複と予約を検査する。Ticket選出制で原資上限が正のPANEL配分を許す場合、自動採掘ではexecutor・producerを除いた全当選候補について有効な支払方向を要する。これは登録CLIの事前検査であり、抽選・G14承認・合意受付は元の契約に従う。
+
+### 選出席とFinal提出者の監視開始
+
+各担当は自分の `follow-paid-claim --assignment ID --request FILE --output-packet FILE --watch-until-daa DAA` を起動できる。初期認可は既存の `replay` または `final` 要求でslot・資料・手数料入力を指定し、close_block・original_blockは省略する。選択状態のPREPARED、EXEC close、slotのOriginal、対応するPANEL証明書と抽選を順に照合する。監視上限はローカル設定で、受付時の合意期限は元の台帳行から読む。
+
+選出席のreplay認可に `history_filing_directory` を指定すると、同じローカルディレクトリを初期設定した通常holderのpublic request workerに不一致を引き渡せる。入力ツリーの差は登録jobからEXEC入力反証を構成し、選択状態で通常のCourt検査を通過した本文をClaim・Original包含block別に保存する。Answer・Readout・Traceの差では、holderが末尾AnswerとTraceの認証資料を確認し、不足座標を通常受付へ請求する。両方が揃えば終端または記録形状の関係を検査する。内部演算へ局所化するholderは既存の `history_model` と費用入力も設定する。holderが自分の選択枝・原期限・支払認可を再確認し、選出席は裁定を監視する。再起動時は同じdutyの不一致決定と元包含blockの引渡しファイルを照合する。
+
+選出1席は既存の完全再実行を行い、一致時に署名済みgroupを保存して送信する。不一致時には比較記録を保持する。Final提出者は自分の費用認可で同じslotの承認とFinal受付条件を監視する。通常のFinal検査が成立してから署名済みgroupを送る。再起動時には保存したgroupを元のClaimと照合する。完了記録には選択親のG14受付blockまたはFinal receiptのmarker・DAAと、その状態をcommitするtip・rootを含める。
+
+### Finalから受賞原資への引渡し
+
+受賞builderは同じ `follow-paid-claim` に `operation.stage=award` の認可を与える。assignment・slot、jobの入力、3件の搬送手数料を指定し、close_block、original_block、source_blockは省略する。builderは元attemptのFinal receiptと選択状態の資金条件を照合する。選択tipが元Claim専用の正の補助金を持つ場合に、既存の受賞groupを保存して通常poolへ提出する。
+
+通常producerに原資の生成も依頼する場合、受賞認可のoperationに `source_authority` を指定する。`directory` はproducerの `MISAKA_MOE3_SOURCE_REQUEST` と共有する既存ディレクトリ、`max_requests` はそのgenesis・予約で依頼できる親位置の上限。builderは同期済みtemplateで補助金の行先を確認した後、依頼枠を永続化し、その親のファイルを一度だけ作る。同じ親では先に公開された依頼をproducerが読む。依頼枠は受賞前に消費されるため、他のブロックが先に選択されると未受賞のまま上限に達する場合がある。再起動時も依頼記録を保持する。すでに原資がある場合はこのディレクトリを必要としない。
+
+選択親に受賞receiptが現れた時点で、builderは元の予約・producer・workとattemptの消費、勝者Ticketの消費先、補助金の会計を照合し、source blockとaward blockを別々に返す。市場の後続決済とCourtの責任期間は元契約に従って進む。
+
+### 自律Minerの中断・再開
+
+有償登録とMinerを同時に起動する通常CLIは、送信するEXEC closeから対象slotのcontextを読み、初期認可のownerと選択状態のproducer bond・beneficiaryを照合する。登録、PANEL方向、将来のOriginal（供給同意を含む）と応答の各入力の重複・既存bond・Court予約を登録送信前に検査する。Originalについては初期認可の各入力額、通常の手数料計算と同じ支払後の釣銭から個別とgroupのMassを計算する。この時点の計算は認可ファイル記載の入力額を使う。将来のUTXO可用性と実包含は各段階で改めて確認する。
+
+Miner・G14・Final・受賞の通常CLIは `--assignment successor-of:<先行cohortのauthority ID>` で、先行cohortの直後の認証済み割当を待機できる。初期設定には先行cohortのauthority IDを指定する。選択状態のTB1後継行と割当側のauthorityを照合し、各workerがgenesis・先行authority・後継割当・後継authorityを出力の隣に一度だけ保存する。枝変更で行が消えれば待機し、別の割当やauthorityが現れれば認可不一致で停止する。通常のPANEL支払署名者も自身の選択状態で同じ指定を照合し、ローカル認可ファイルの隣に拘束を保存する。seriesとPANEL署名者のJSONでは `"assignment":{"successor_of":"<先行authority ID>"}` と書く。固定割当は従来の文字列のまま指定する。
+
+同じMinerが複数の割当を事前認可する入口は `mine-paid-series --manifest PATH --outbox DIR`。manifestは `genesis` と順序付きの `assignments` 配列を持つ。各要素の `assignment` は一意とし、`request`、`mine_request`、任意の `panel_signers` の各パスはmanifestの場所から解決する。既存の出力ディレクトリ内で割当ごとに署名と当落を保存する。先行登録の自然落選またはOriginalの選択包含を確認したら、先行ClaimのFinalやCourt終了を待たず次の登録を監視する。再起動時は先頭から同じ選択枝上の結果を確認する。履歴・認可・日程の検査に失敗した場合はその割当で停止する。
+
+`mine-paid-assignment` は登録の署名前に読んだ初期認可（登録・Miner・任意のPANEL署名者設定）、genesis、assignment、相対パスの基準を識別し、最初の署名済みpacketを登録出力の親ディレクトリに保存する。登録出力は同じファイルへのhard linkとして公開する。署名済み記録の保存から公開・送信までの間に停止した場合、同じ設定・作業場所・出力先で再開できる。登録親が現在のtipなら元packetを再検査して送信し、すでに進んでいれば元の登録groupと証明書を選択枝で確認する。
+
+同一のEXEC closeを共有する場合、通常の `mine-paid-series` の対象ジョブに `shared_exec: true` を指定する。Minerはローカルでowner署名・資金同意を生成し、署名済み単独登録carrierと署名済みprogram取引を、通常は接続中のNodeのwRPC `submitPaidExecDraft` に送る。状態を読むNodeと共有closeを作るproducerが別の場合、利用者は同じジョブの `producer_rpc` にproducerのwRPC接続先を指定できる。隔離有償Devnetでは、この接続先にも通常の `--rpc` と同じ数値loopbackアドレスと有効なポートを要求する。Minerは送信前にproducerの同期、genesis、parameter ID、schedule IDと、指定済みの信頼checkpointを照合する。状態観測・Original提出・報酬確認は引き続き利用者が設定したNodeを使う。秘密鍵・mnemonic・ローカル認可はMiner側に保持する。Nodeはgenesis、選択親、認証済みPREPARED、署名と資金、候補日程を検査して、親別の有限な候補集合に登録する。応答の登録keyとslotは保管を示す。実行を開始できるのは、同一の署名済み行を選択済みcloseとEXEC証明書で確認した後である。
+
+既存producerは選択親が一致する候補集合をslot順に組み、共通入力集合rootでPANEL支払方向を取得する。descriptorが同じprogramは同じ内容の1件を共有する。producerの手数料入力、重複、予約、全Mass軸、通常ブロックの候補検査は共通の入口を使う。Minerは外側のcarrier hashと別に元の登録key・slotで試行を永続化し、後続の証明書が置き換わった場合に再抽選へ進まない。登録済み行が失効・再編された時も、元の署名済み条件を受付・復旧に使う。
+
+最初の実推論の直前に元の登録取引、slot、選択EXEC close、証明書を永続化する。再起動時も同じ試行を再開し、reorgで別のclose・証明書になった登録で再抽選しない。登録packetと同じディレクトリのローカル記録を保持する。Original・G14・Final・受賞groupの再送では元の署名バイトと期限を使い、現時点の選択状態に対する受付検査を行う。
+
+連続Minerは選択先端と元の期限から当該割当の登録またはOriginal受付の失効を確定できた場合、元の署名・試行記録を保存し、次の初期認可済み割当へ進める。枝変更、履歴本文の取得失敗、既存署名と選択状態の不一致は、それだけでは失効の根拠にならない。workerの失効通知によってTicket・担保・予約の台帳状態を変更しない。
+
+G14の候補担当は、現枝で別席が選出されていても、承認未包含で元の受付期間が開いている間は選択状態を監視する。枝変更後に自席のdutyが現れれば、同じ初期認可・永続署名記録で通常の完全再実行を行う。当該ClaimがFinal前にRefutedまたはUnverifiedで終端したとき、未署名のFinal提出者・受賞builderもそのClaimの終了理由を報告できる。
+
+同一の親への同時依頼では、builder間で許可枠の永続化と親別依頼の公開を直列化する。原資依頼の許可枠を使い切ったbuilderは、その旨と選択先端を報告し、元の期限内で利用可能な原資を監視する。元のTicketの再発行や許可枠の補充は行わない。
+
+監視RPCの切断とクライアント側の応答タイムアウトは、読取引数を固定して有界に再試行する。carriageは同じblockとoffsetから再開し、全ページのcommitmentを検査する。署名済みcarrier送信への応答が失われた場合、workerはmempoolで同一IDの全署名込みhashを照合する。確認できない場合に限り、元の署名組・genesis・選択親・受付条件を再検査して再送する。照合済みの拒否や異なる署名を通信障害として扱わない。受理の最終判断は選択台帳に従う。
+
+通常のTB1 holderとpublisherは、元の割当が選んだ公開条件を再起動後も適用する。短窓の割当は選択枝のfreeze証明書を待ち、それ以外の既知の割当ではnative finalityを確認する。公開済みbatchから参照を作る際はbatchの選択親で当時の公開条件を確認する。過去の採掘割当は元の席・有償義務・期限で処理する。
+
+Native公開時、EXEC・PANELのpublisherはbatchを組む親でcloseがpruning境界に含まれ、その親のPALW settlementのfinalized履歴に属することを確認する。参照の復元時も、収録済みbatchの選択親について同じ確認を行う。ROLEは元のrecovery finalityを用いる。
+
+登録後にPREPAREDが選択枝から外れた場合、Minerは署名済み登録のEXEC公開期限まで同じ割当の復帰を監視する。選択親のDAAが元の排他的期限に達し、当該登録の証明書も保存済み試行もない場合、連続Minerは次の認可済み割当に進める。EXEC closeを発見済みの後段担当は、未署名で同じ期限まで証明書がない場合にclose・期限・判定した選択状態を報告する。既存の試行・署名・落選記録が選択枝と照合できない場合は、その事実を報告して記録を保持する。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+CLI・Studio・wallet・indexerは暫定受賞、Gate C待ち・認証不成立、認証済み未成熟、成熟済み、FaultReceiptによる停止、確定不能を区別する。経済成熟・EVM safe/finalized・外部払出しは[RFC-0015](0015-dag-blocks-and-settlement.md#gc2新規契約)の共通述語を参照する。latestを確定表示の代わりにしない。Panel参加設定・休止・退出は両役務共通。UIの担当別状況は予約・責任lot・元期限を表示する。 [RFC-0011](0011-gate-c-and-consensus-credit.md#gc2新規契約)。
+
+### GC2容量と保持の診断
+
+診断は同一profile・選択点・Claim・期間に対して、G14/Gate C役務枠、Nodeの署名・局所裁定枠、TB1各段階とCourtの搬送Mass、論理予約と実保持量、保全理由と解放境界を表示する。予約需要・実消費・実測未取得は区別し、総量からGate C単独分や全Nodeの再計算量を推定しない。
+
+### 隔離GC2の条件付き予約と選択枝の照会
+
+`palw gc2-plan quote --calendar-version 6` は `gc2-selected-calendar-v6` から元親、profile、署名対象のcommitmentと七段階・Original・G14の上限を取得する。応答の `placements` は空配列である。固定位置を使う契約は同じ入口の `--calendar-version 4` で照会する。新契約の `adopted` は実際の選択枝で認証した後継世代を示す。`signableAtCandidate` は元親と現在の親が一致し、取得した候補blue・DAAで署名を進められることを表す。入力不正、履歴の一時的な取得不能、選択親の容量不足、profileの不成立を原因別に返す。署名直前と受付時は同じ元契約を再度確認する。
+
+`gc2-selected-funding-v6` はDEAL2の署名前に、支払い済みの元PLAN・元世代・予約を資金拘束予定の親で開く。Bond所有者とディーラーの署名は各4件で、実際のUTXOと未拘束額は通常の資金拘束時に検査する。`palw gc2-plan status --tip … --reservation … --candidate-blue … --candidate-daa …` の `gc2-conditional-status-v6` は、各段階の上限・期限、実受理数、各段階を閉じたブロック、資金・有効化状態、指定候補での容量を返す。応答に示す選択親・候補時計を検査する。各段階の搬送元と手数料の受理ブロックを別に記録する。`claimUse` は同じslotのClaim IDと、実際にOriginal・G14を受理した選択ブロックを返す。未有効化の精算後に共通の小型receiptだけが残った場合は、元証跡が保持している期限・実精算DAA・予算を返し、契約版は空とする。条件付きslotの終端記録を保存している場合は版6と、記録済みのClaim・両受理ブロックも返す。

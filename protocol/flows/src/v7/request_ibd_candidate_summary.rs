@@ -61,6 +61,7 @@ impl RequestIbdCandidateSummaryFlow {
                         // without having to trust that the connection was checked elsewhere.
                         genesis_hash: self.ctx.config.genesis.hash.as_bytes().to_vec(),
                         consensus_params_id: self.ctx.boot_consensus_params_id().as_bytes().to_vec(),
+                        isolated_gc2_profile_id: self.ctx.isolated_gc2_profile_id(),
                     },
                     request_id
                 ))

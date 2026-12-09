@@ -3,11 +3,13 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
     BlockHash, // PR-9.5e: block ids (hash, parents, pruning point) are Hash64
     BlueWorkType,
-    header::{CompressedParents, Header},
+    header::{CompressedParents, Header, Gc2HeaderExtension, GC2_HEADER_VERSION},
 };
 use kaspa_hashes::Hash64; // kaspa-pq (ADR-0004 / design §12): utxo_commitment is 64-byte BLAKE2b-512
-use serde::{Deserialize, Serialize};
 use workflow_serializer::prelude::*;
+
+#[path = "header_gc2_codec.rs"]
+mod gc2_codec;
 
 pub type RpcCompressedParents = CompressedParents;
 
@@ -18,8 +20,7 @@ pub type RpcCompressedParents = CompressedParents;
 /// widened to `MerkleRoot` / `AcceptedIdMerkleRoot` (= `Hash64`)
 /// per ADR-0008; on the RPC wire this is a longer hex string
 /// (128 chars vs 64) — proto field types are unchanged.
-#[derive(Clone, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct RpcRawHeader {
     pub version: u16,
     pub parents_by_level: Vec<Vec<BlockHash>>,
@@ -57,12 +58,12 @@ pub struct RpcRawHeader {
     /// the winning nonce — so it MUST round-trip through submit_block or a mined
     /// PALW block loses its commitment (and its work never matures). Empty on
     /// every non-PALW header (validation enforces it).
-    #[serde(default)]
     pub palw_commitment: Vec<u8>,
+    /// Fixed GC2 commitments on header v3; zero and absent on all legacy wire forms.
+    pub gc2_extension: Gc2HeaderExtension,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct RpcHeader {
     /// Cached hash
     pub hash: BlockHash,
@@ -96,8 +97,9 @@ pub struct RpcHeader {
     /// preimage on V2-lineage algo ids, so it must survive the mining round-trip.
     pub palw_state_root: Hash64,
     /// MISAKA ADR-0038: the post-PoW PALW block commitment (see `RpcRawHeader`).
-    #[serde(default)]
     pub palw_commitment: Vec<u8>,
+    /// Fixed GC2 commitments on header v3; zero and absent on all legacy wire forms.
+    pub gc2_extension: Gc2HeaderExtension,
 }
 
 impl RpcHeader {
@@ -134,6 +136,7 @@ impl From<Header> for RpcHeader {
             overlay_commitment_root: header.overlay_commitment_root,
             palw_state_root: header.palw_state_root,
             palw_commitment: header.palw_commitment.clone(),
+            gc2_extension: header.gc2_extension,
         }
     }
 }
@@ -160,6 +163,7 @@ impl From<&Header> for RpcHeader {
             overlay_commitment_root: header.overlay_commitment_root,
             palw_state_root: header.palw_state_root,
             palw_commitment: header.palw_commitment.clone(),
+            gc2_extension: header.gc2_extension,
         }
     }
 }
@@ -167,7 +171,8 @@ impl From<&Header> for RpcHeader {
 impl TryFrom<RpcHeader> for Header {
     type Error = RpcError;
     fn try_from(header: RpcHeader) -> Result<Self, Self::Error> {
-        Ok(Self {
+        header.gc2_extension.check_for_version(header.version).map_err(|why| RpcError::General(why.to_string()))?;
+        let mut converted = Self {
             hash: header.hash,
             version: header.version,
             parents_by_level: header.parents_by_level.try_into()?,
@@ -190,7 +195,10 @@ impl TryFrom<RpcHeader> for Header {
             overlay_commitment_root: header.overlay_commitment_root,
             palw_state_root: header.palw_state_root,
             palw_commitment: header.palw_commitment.clone(),
-        })
+            gc2_extension: header.gc2_extension,
+        };
+        converted.try_finalize().map_err(|why| RpcError::General(why.to_string()))?;
+        Ok(converted)
     }
 }
 
@@ -198,7 +206,8 @@ impl TryFrom<&RpcHeader> for Header {
     type Error = RpcError;
 
     fn try_from(header: &RpcHeader) -> Result<Self, Self::Error> {
-        Ok(Self {
+        header.gc2_extension.check_for_version(header.version).map_err(|why| RpcError::General(why.to_string()))?;
+        let mut converted = Self {
             hash: header.hash,
             version: header.version,
             parents_by_level: header.parents_by_level.clone().try_into()?,
@@ -221,13 +230,18 @@ impl TryFrom<&RpcHeader> for Header {
             overlay_commitment_root: header.overlay_commitment_root,
             palw_state_root: header.palw_state_root,
             palw_commitment: header.palw_commitment.clone(),
-        })
+            gc2_extension: header.gc2_extension,
+        };
+        converted.try_finalize().map_err(|why| RpcError::General(why.to_string()))?;
+        Ok(converted)
     }
 }
 
 impl Serializer for RpcHeader {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &6, writer)?;
+        self.gc2_extension.check_for_version(self.version)?;
+        let wire_version: u16 = if self.version == GC2_HEADER_VERSION { 7 } else { 6 };
+        store!(u16, &wire_version, writer)?;
 
         store!(BlockHash, &self.hash, writer)?;
         store!(u16, &self.version, writer)?;
@@ -253,6 +267,7 @@ impl Serializer for RpcHeader {
         store!(Vec<u8>, &self.palw_commitment, writer)?;
         // ADR-0042 Unit C (serializer v6): the PALW V2 state root.
         store!(Hash64, &self.palw_state_root, writer)?;
+        writer.write_all(&self.gc2_extension.encode_for_version(self.version)?)?;
 
         Ok(())
     }
@@ -264,6 +279,7 @@ impl Deserializer for RpcHeader {
 
         let hash = load!(BlockHash, reader)?;
         let version = load!(u16, reader)?;
+        gc2_codec::check_workflow_version(serializer_version, version)?;
         let parents_by_level = load!(Vec<Vec<BlockHash>>, reader)?;
         // PR-9.5c: deserialised as Hash64 (64 raw bytes on the wire).
         let hash_merkle_root = load!(kaspa_hashes::Hash64, reader)?;
@@ -294,6 +310,7 @@ impl Deserializer for RpcHeader {
         // ADR-0042 Unit C: added in serializer v6; older peers ⇒ the zero root, which is exactly
         // what the preimage gate reads as "this header keeps no V2 state".
         let palw_state_root = if serializer_version >= 6 { load!(Hash64, reader)? } else { Default::default() };
+        let gc2_extension = gc2_codec::read_extension(version, reader)?;
 
         Ok(Self {
             hash,
@@ -315,6 +332,7 @@ impl Deserializer for RpcHeader {
             overlay_commitment_root,
             palw_commitment,
             palw_state_root,
+            gc2_extension,
         })
     }
 }
@@ -323,7 +341,8 @@ impl TryFrom<RpcRawHeader> for Header {
     type Error = RpcError;
 
     fn try_from(header: RpcRawHeader) -> Result<Self, Self::Error> {
-        Ok(Self::new_finalized(
+        header.gc2_extension.check_for_version(header.version).map_err(|why| RpcError::General(why.to_string()))?;
+        let mut converted = Self::new_finalized(
             header.version,
             header.parents_by_level.try_into()?,
             header.hash_merkle_root,
@@ -346,7 +365,10 @@ impl TryFrom<RpcRawHeader> for Header {
         .with_overlay_commitment(header.overlay_commitment_root)
         .with_palw_state_root(header.palw_state_root)
         // MISAKA ADR-0038: restore the post-PoW PALW commitment (submit_block path).
-        .with_palw_commitment(header.palw_commitment.clone()))
+        .with_palw_commitment(header.palw_commitment.clone());
+        converted.gc2_extension = header.gc2_extension;
+        converted.try_finalize().map_err(|why| RpcError::General(why.to_string()))?;
+        Ok(converted)
     }
 }
 
@@ -354,7 +376,8 @@ impl TryFrom<&RpcRawHeader> for Header {
     type Error = RpcError;
 
     fn try_from(header: &RpcRawHeader) -> Result<Self, Self::Error> {
-        Ok(Self::new_finalized(
+        header.gc2_extension.check_for_version(header.version).map_err(|why| RpcError::General(why.to_string()))?;
+        let mut converted = Self::new_finalized(
             header.version,
             header.parents_by_level.clone().try_into()?,
             header.hash_merkle_root,
@@ -377,7 +400,10 @@ impl TryFrom<&RpcRawHeader> for Header {
         .with_overlay_commitment(header.overlay_commitment_root)
         .with_palw_state_root(header.palw_state_root)
         // MISAKA ADR-0038: restore the post-PoW PALW commitment (submit_block path).
-        .with_palw_commitment(header.palw_commitment.clone()))
+        .with_palw_commitment(header.palw_commitment.clone());
+        converted.gc2_extension = header.gc2_extension;
+        converted.try_finalize().map_err(|why| RpcError::General(why.to_string()))?;
+        Ok(converted)
     }
 }
 
@@ -402,6 +428,7 @@ impl From<&Header> for RpcRawHeader {
             overlay_commitment_root: header.overlay_commitment_root,
             palw_state_root: header.palw_state_root,
             palw_commitment: header.palw_commitment.clone(),
+            gc2_extension: header.gc2_extension,
         }
     }
 }
@@ -427,13 +454,16 @@ impl From<Header> for RpcRawHeader {
             overlay_commitment_root: header.overlay_commitment_root,
             palw_state_root: header.palw_state_root,
             palw_commitment: header.palw_commitment.clone(),
+            gc2_extension: header.gc2_extension,
         }
     }
 }
 
 impl Serializer for RpcRawHeader {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        store!(u16, &6, writer)?;
+        self.gc2_extension.check_for_version(self.version)?;
+        let wire_version: u16 = if self.version == GC2_HEADER_VERSION { 7 } else { 6 };
+        store!(u16, &wire_version, writer)?;
 
         store!(u16, &self.version, writer)?;
         store!(Vec<Vec<BlockHash>>, &self.parents_by_level, writer)?;
@@ -458,6 +488,7 @@ impl Serializer for RpcRawHeader {
         store!(Vec<u8>, &self.palw_commitment, writer)?;
         // ADR-0042 Unit C (serializer v6): the PALW V2 state root.
         store!(Hash64, &self.palw_state_root, writer)?;
+        writer.write_all(&self.gc2_extension.encode_for_version(self.version)?)?;
 
         Ok(())
     }
@@ -468,6 +499,7 @@ impl Deserializer for RpcRawHeader {
         let serializer_version = load!(u16, reader)?;
 
         let version = load!(u16, reader)?;
+        gc2_codec::check_workflow_version(serializer_version, version)?;
         let parents_by_level = load!(Vec<Vec<BlockHash>>, reader)?;
         // PR-9.5c: deserialised as Hash64.
         let hash_merkle_root = load!(kaspa_hashes::Hash64, reader)?;
@@ -498,6 +530,7 @@ impl Deserializer for RpcRawHeader {
         // ADR-0042 Unit C: added in serializer v6; older peers ⇒ the zero root, which is exactly
         // what the preimage gate reads as "this header keeps no V2 state".
         let palw_state_root = if serializer_version >= 6 { load!(Hash64, reader)? } else { Default::default() };
+        let gc2_extension = gc2_codec::read_extension(version, reader)?;
 
         Ok(Self {
             version,
@@ -518,6 +551,7 @@ impl Deserializer for RpcRawHeader {
             overlay_commitment_root,
             palw_commitment,
             palw_state_root,
+            gc2_extension,
         })
     }
 }

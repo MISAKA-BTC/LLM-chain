@@ -30,7 +30,13 @@ pub(crate) fn resolve_network(flag_or_env: Option<String>, config_file: Option<S
     flag_or_env.or(config_file).unwrap_or_else(|| DEFAULT_NETWORK.to_string())
 }
 
+#[cfg(unix)]
+pub(crate) fn paid_devnet_rpc_is_loopback(endpoint: &str) -> bool {
+    endpoint.parse::<std::net::SocketAddr>().is_ok_and(|address| address.ip().is_loopback() && address.port() != 0)
+}
+
 /// Shared CLI context (the resolved global flags).
+#[derive(Clone)]
 pub struct Ctx {
     pub output: OutputFormat,
     pub network: String,

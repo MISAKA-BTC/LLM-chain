@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
     palw_state_v2::PalwChainStateV2,
     palw_tb1::{
         exec_close_carrier::ExecCloseCarrier,
-        exec_registration::{REGISTRATION_DOMAIN, SignedExecRegistration, input_set_root, registration_key},
+        exec_registration::{REGISTRATION_DOMAIN, SignedExecRegistration, registration_key},
         freeze::Tb1MiningClosure,
         qualification::QualifiedExecPanel,
     },
@@ -23,7 +23,42 @@ use misaka_palw_remote::tb1_exposure::{
     qf1::{Qf1Prompt, Qf1Use},
 };
 use serde::Deserialize;
+pub mod p2_opening;
+use p2_opening::{Phase, SignedOpening};
 use std::path::PathBuf;
+
+/// A Court admission check refused the selected candidate before registration
+/// signing. Only a new authenticated candidate can make the worker try again.
+#[derive(Debug)]
+pub struct CourtCapacityRefusal {
+    reason: &'static str,
+}
+
+impl CourtCapacityRefusal {
+    pub fn reason(&self) -> &'static str { self.reason }
+}
+
+impl std::fmt::Display for CourtCapacityRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason)
+    }
+}
+
+impl std::error::Error for CourtCapacityRefusal {}
+
+fn court_capacity_error(reason: &'static str) -> Box<dyn std::error::Error> {
+    match reason {
+        "winner service compute Mass exhausted"
+        | "winner service transient Mass exhausted"
+        | "winner service verification capacity exhausted"
+        | "no remaining independent Court marker turn"
+        | "native Court marker is reserved by another winner slot"
+        | "legacy winner still has an exclusive Court marker"
+        | "no distinct Court phases meet all slot deadlines"
+        | "insufficient winner material stock" => Box::new(CourtCapacityRefusal { reason }),
+        _ => reason.into(),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,8 +70,8 @@ struct SignedPanelDirection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hex64Opening {
-    preparation_rpc_block: PathBuf,
-    preparation_parent_carriage: PathBuf,
+    preparation_rpc_block: Option<PathBuf>,
+    preparation_parent_carriage: Option<PathBuf>,
     #[serde(default)]
     panel_directions: Vec<SignedPanelDirection>,
     base: PathBuf,
@@ -45,7 +80,7 @@ struct Hex64Opening {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RegistrationRequest {
+pub struct RegistrationRequest<P = Hash64> {
     hex64: Option<Hex64Opening>,
     artifact: PathBuf,
     pub tokenizer: PathBuf,
@@ -53,9 +88,11 @@ pub struct RegistrationRequest {
     #[serde(alias = "quote_borsh")]
     quote: Quote,
     pub owner_seed: PathBuf,
-    funder_seed: PathBuf,
+    funder_seed: Option<PathBuf>,
     pub accepted: Hash64,
-    pub parent: Hash64,
+    pub parent: P,
+    /// Explicitly retained, pre-EXEC P2 owner signature for this paid slot.
+    pub p2_opening: Option<PathBuf>,
     pub beneficiary: Hash64,
     pub accounting: Hash64,
     pub nonce: [u8; 32],
@@ -73,7 +110,7 @@ enum Quote {
     Encoded(PathBuf),
     Limits {
         funding_bond: TransactionOutpoint,
-        quote_anchor: Hash64,
+        quote_anchor: Option<Hash64>,
         valid_from: u64,
         deadline: u64,
         limits: kaspa_consensus_core::palw_model_market_v1::moe2::Moe2QuantityLimits,
@@ -90,7 +127,7 @@ fn preparation_snapshot(
         header::Header, palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_mode_v2::PalwConsensusMode,
         palw_state_proof_v1::state_root_of_pinned_header_v1, palw_state_v2::PalwStateCarriageV2,
     };
-    let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(&opening.preparation_rpc_block, 64 << 20)?)?;
+    let rpc: kaspa_rpc_core::RpcBlock = serde_json::from_slice(&read(opening.preparation_rpc_block.as_deref().ok_or("missing preparation block file")?, 64 << 20)?)?;
     let info = rpc.verbose_data.ok_or("missing preparation selected parent")?;
     let header: Header = rpc.header.try_into()?;
     let commitment = state_root_of_pinned_header_v1(&header, preparation)?;
@@ -98,7 +135,7 @@ fn preparation_snapshot(
         || !header.direct_parents().contains(&info.selected_parent_hash) {
         return Err("preparation RPC header or parent differs from selected block".into());
     }
-    let carriage: PalwStateCarriageV2 = borsh::from_slice(&read(&opening.preparation_parent_carriage, 64 << 20)?)?;
+    let carriage: PalwStateCarriageV2 = borsh::from_slice(&read(opening.preparation_parent_carriage.as_deref().ok_or("missing preparation carriage file")?, 64 << 20)?)?;
     let point = carriage.last_point.ok_or("missing preparation parent state point")?;
     if point.block != info.selected_parent_hash {
         return Err("preparation carriage differs from selected parent".into());
@@ -121,11 +158,11 @@ pub fn prepare(
     path: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected parent")?;
-    let request = serde_json::from_slice(&read(path, 64 << 10)?)?;
+    let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
     if !rounds.exec().registration_open_at(point.blue_score, point.daa_score) {
         return Err("EXEC registration closed at selected parent".into());
     }
-    prepare_at_clock(params, state, preparation, rounds, close_parent, point.blue_score, point.daa_score, request)
+    prepare_at_clock(params, state, preparation, rounds, close_parent, point.blue_score, point.daa_score, request, None, Phase::AtClose(None))
 }
 
 pub async fn prepare_online(
@@ -138,13 +175,60 @@ pub async fn prepare_online(
         return Err(format!("candidate blue {blue}, DAA {daa} cannot carry EXEC close at blue {} before release DAA {}",
             rounds.exec().close_blue_score, rounds.exec().release_from_daa).into());
     }
-    prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request)
+    let opening = p2_opening::selected(client, params, rounds, request.p2_opening.as_deref()).await?;
+    prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()))
 }
 
-fn prepare_at_clock(
+/// Initial authority fixes the assignment at the CLI and preserves all economic limits.
+pub struct RegistrationIntent(RegistrationRequest<Option<Hash64>>);
+
+impl RegistrationIntent {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
+        let request: RegistrationRequest<Option<Hash64>> = serde_json::from_slice(bytes)?;
+        if request.funder_seed.is_none() { return Err("automatic close requires funder authorization".into()); }
+        let opening = request.hex64.as_ref().ok_or("automatic registration requires a HEX64 opening")?;
+        if opening.preparation_rpc_block.is_some() || opening.preparation_parent_carriage.is_some() {
+            return Err("automatic registration obtains the PREPARED ledger from the selected node".into());
+        }
+        Ok(Self(request))
+    }
+
+    pub fn job_opening(&self) -> Result<crate::paid_hex64::JobOpening, Box<dyn std::error::Error>> {
+        crate::paid_hex64::JobOpening::from_files(&self.0.job, &self.0.tokenizer)
+    }
+
+    pub fn inspect_funding(&self, spent: &mut std::collections::HashSet<TransactionOutpoint>) -> Result<Hash64, Box<dyn std::error::Error>> {
+        self.0.close_funding.inspect_payer(spent)?;
+        self.0.program_funding.inspect_payer(spent)?;
+        if let Some(opening) = &self.0.hex64 {
+            for direction in &opening.panel_directions { direction.funding.inspect_payer(spent)?; }
+        }
+        seed(self.0.funder_seed.as_deref().ok_or("paid close requires funder authorization")?)?;
+        let owner = ml_dsa_87::generate_key_pair(seed(&self.0.owner_seed)?);
+        Ok(kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner.verification_key))
+    }
+
+    pub fn slot(&self) -> u64 { self.0.slot }
+    pub fn deadline(&self) -> u64 { self.0.deadline_exclusive }
+    pub fn opening_path(&self) -> Option<&std::path::Path> { self.0.p2_opening.as_deref() }
+    pub fn close_fee(&self) -> &Funding { &self.0.close_funding }
+
+    pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("candidate outside signed EXEC close".into()); }
+        prepare_at_clock(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening))
+    }
+}
+
+fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
-    close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest,
+    close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let p2 = params.isolated_gc2_profile_at(close_daa).filter(|p| p.manifest().version == 2);
+    let open_daa = phase.open_daa(p2, preparation, request.slot, close_daa)?;
+    let parent = request.parent.into().or_else(|| snapshot.as_ref().map(|_| close_parent))
+        .ok_or("missing authorized close parent")?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
     let point = state.last_point().ok_or("missing selected parent")?;
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode
@@ -163,7 +247,7 @@ fn prepare_at_clock(
     }
     let (class, inventory, descriptor, tokenizer, current) = if request.hex64.is_some() {
         if !kaspa_consensus_core::palw_tb1::mad2_admission::registration::registered_hex64_active(params, close_daa)
-            || request.parent != close_parent
+            || parent != close_parent
         {
             return Err("registered HEX64 requires active admission on the selected network and the pinned close parent".into());
         }
@@ -185,7 +269,7 @@ fn prepare_at_clock(
             model: class,
             artifact_root: inventory,
             policy: state.bond_budget().ok_or("missing native bond budget")?.header.policy_digest,
-            quote_anchor, valid_from, deadline, limits, price_limits, plan: Moe2WorkerPlan::Moe3Atoms,
+            quote_anchor: quote_anchor.or_else(|| snapshot.as_ref()?.0.last_point().map(|p| p.block)).ok_or("missing preparation quote anchor")?, valid_from, deadline, limits, price_limits, plan: Moe2WorkerPlan::Moe3Atoms,
         },
     };
     if !decision.yes
@@ -200,19 +284,28 @@ fn prepare_at_clock(
     {
         return Err("paid QF1 request differs from current admission, bounded funding or fee inputs".into());
     }
+    if [request.close_funding.point, request.program_funding.point].into_iter().any(|point| state.qf1_supplier_input_reserved(point)) {
+        return Err("EXEC registration fee input belongs to an existing supplier response".into());
+    }
+    let requires_panel_payees = ticket_qualified_panel && quote.limits.max_reward / 20 > 0;
     let court_policy = if ticket_qualified_panel {
-        kaspa_consensus_core::palw_tb1::winner_clock::registration_terms(
-            params, close_daa, request.deadline_exclusive, quote.deadline,
+        kaspa_consensus_core::palw_tb1::winner_clock::registration_terms_for_opening(
+            params, close_daa, open_daa, p2.is_some(), request.deadline_exclusive, quote.deadline,
         )?
     } else { None };
     let post_final = params.palw_post_final_policy_at(close_daa).map(|policy| {
-        policy.terms(close_daa, court_policy.ok_or("missing post-Final Court clock")?, quote.limits.max_reward)
+        policy.terms(open_daa, court_policy.ok_or("missing post-Final Court clock")?, quote.limits.max_reward)
     }).transpose()?;
     let shared_court = params.palw_post_final_policy_at(close_daa).and_then(|policy| policy.deferred_award)
         .filter(|policy| policy.from_daa <= close_daa);
+    let prepared_epoch = state.tb1_common_prepared_epoch(preparation)?;
+    if let Some(epoch) = prepared_epoch.as_ref() {
+        epoch.check_paid_window(params, close_blue, close_daa)?;
+    }
+    let original_capacity_id = prepared_epoch.as_ref().and_then(|epoch| epoch.capacity_policy);
     let deferred_award = shared_court.map(|policy| {
         policy.signed_terms(params, close_daa, court_policy.ok_or("missing shared Court clock")?,
-            post_final.ok_or("missing post-Final terms")?, quote.deadline)
+            post_final.ok_or("missing post-Final terms")?, quote.deadline, original_capacity_id)
     }).transpose()?;
     if post_final.is_some_and(|terms| rounds.panel().release_from_daa > terms.last_final_daa) {
         return Err("PANEL release starts after the last funded Final".into());
@@ -248,9 +341,14 @@ fn prepare_at_clock(
         preview["roomBeforeRegistration"] = serde_json::json!(room);
         Some(preview)
     } else { None };
-    let funder = ml_dsa_87::generate_key_pair(seed(&request.funder_seed)?);
+    let funder = match phase {
+        Phase::Review(_) => None,
+        Phase::AtClose(_) => Some(ml_dsa_87::generate_key_pair(seed(
+            request.funder_seed.as_deref().ok_or("paid close requires funder authorization")?,
+        )?)),
+    };
     let bond = state.bond(&quote.funding_bond).ok_or("missing funding bond")?;
-    if bond.pubkey.as_slice() != funder.verification_key.as_slice() {
+    if funder.as_ref().is_some_and(|f| bond.pubkey.as_slice() != f.verification_key.as_slice()) {
         return Err("funding bond key differs".into());
     }
     let artifact = misaka_palw_tir_exec::node::TirArtifactV1::open(&request.artifact)?;
@@ -259,23 +357,26 @@ fn prepare_at_clock(
     let mut panel_directions = Vec::new();
     #[cfg(feature = "private-paid-fixture")]
     let prompt;
-    let (decoder, frame, ids);
+    let (mut decoder, frame, ids);
+    let gc2_profile = params.isolated_gc2_profile_at(close_daa);
+    if gc2_profile.is_some() && request.hex64.is_none() { return Err("GC2 requires a registered numerical model".into()); }
+    let mut gc2_base = None;
     let mut winner_material = None;
     let (mode, job_tokens, vocab, max_positions, policy, program) = if let Some(opening) = request.hex64 {
         use kaspa_consensus_core::palw_tb1::{mad2_admission::registration::*, moe2_exec_close::BALLOT_PROGRAM_TAG};
-        let prepared_epoch = state.tb1_common_prepared_epoch(preparation)?;
         let short_freeze = match prepared_epoch.as_ref().and_then(|epoch| epoch.capacity_policy) {
             Some(id) => params.palw_tb1_stage_capacity_policy().filter(|p| p.id() == id)
                 .ok_or("unrecognized capacity policy at PREPARED")?.short_freeze,
             None => false,
         };
-        // A short-freeze vote needs three parent edges, then its certificate
-        // takes one block. Batch, publication, Original and PANEL close follow.
-        let minimum_gap = if short_freeze { 8 } else { 4 };
-        if rounds.panel().close_blue_score.saturating_sub(rounds.exec().close_blue_score) < minimum_gap {
-            return Err(format!("paid registration needs at least {minimum_gap} blue scores between EXEC and PANEL closes").into());
-        }
-        let (prepared, prep_daa) = preparation_snapshot(params, &opening, preparation)?;
+        kaspa_consensus_core::palw_tb1::qualification::check_original_window(
+            rounds.exec().close_blue_score, close_daa, rounds.exec().release_from_daa,
+            rounds.exec().deadline_exclusive_daa, rounds.panel().close_blue_score, short_freeze,
+        )?;
+        let (prepared, prep_daa) = match snapshot {
+            Some(snapshot) => snapshot,
+            None => preparation_snapshot(params, &opening, preparation)?,
+        };
         let prep_parent = prepared.last_point().ok_or("missing preparation parent")?.block;
         let prepared_class = prepared.class(&class).ok_or("model was not registered at preparation")?;
         kaspa_consensus_core::palw_tb1::moe2_exec_close::check_quote_window(&quote, prep_parent, prep_daa)?;
@@ -283,7 +384,7 @@ fn prepare_at_clock(
         let cut = params.palw_current_protocol_cut();
         if prepared.effective_admission_receipt_at_cut(class, prep_daa, cut) != Some((request.accepted, decision))
             || !prepared.model_mining_authorized_at_cut(class, prep_daa, cut) || prepared.moe3_market(class).is_none()
-            || prepared.bond(&quote.funding_bond).is_none_or(|b| b.pubkey.as_slice() != funder.verification_key.as_slice())
+            || prepared.bond(&quote.funding_bond).is_none_or(|b| b.pubkey != bond.pubkey)
         {
             return Err("decision, mining authorization, MOE3 market or funding key differs at preparation".into());
         }
@@ -294,6 +395,9 @@ fn prepare_at_clock(
         for direction in opening.panel_directions {
             if inputs.contains(&direction.funding.point) {
                 return Err("PANEL directions require distinct fee inputs".into());
+            }
+            if state.qf1_supplier_input_reserved(direction.funding.point) {
+                return Err("PANEL direction fee input belongs to an existing supplier response".into());
             }
             inputs.push(direction.funding.point);
             panel_directions.push((read(&direction.payload, 16 << 10)?, direction.funding));
@@ -330,6 +434,10 @@ fn prepare_at_clock(
             .ok_or("checker disclosure differs from the preparation ledger")?;
         decoder = open_registered_hex64(&decision.proposal, state, &wire, params, close_daa)
             .ok_or("checker disclosure differs from the adopted model decision")?;
+        if gc2_profile.is_some() {
+            decoder.frame_tokens = kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS;
+            gc2_base = Some(base);
+        }
         artifact.check_weights_unmodified()?;
         if artifact.inventory_root()? != (inventory, decoder.spec.inventory_leaves)
             || artifact.class()?.class_id(&inventory) != class { return Err("artifact differs from the registered model".into()); }
@@ -365,7 +473,7 @@ fn prepare_at_clock(
     let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
     let terms = ExecInputTerms {
         qf1: Some(mode),
-        registration_anchor: preparation,
+        registration_anchor: phase.registration_anchor(preparation),
         candidate_set: rounds.panel().roster_root,
         beneficiary: request.beneficiary.as_bytes(),
         model_root: inventory,
@@ -382,36 +490,76 @@ fn prepare_at_clock(
         target,
         accounting: request.accounting.as_bytes(),
         moe2_quote: Some(quote),
-        open_daa: close_daa,
+        open_daa,
         deadline_exclusive_daa: request.deadline_exclusive,
     };
-    let context = terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)?;
+    let context = if let Some(profile) = gc2_profile {
+        terms.gc2_registration_preimage(profile, preparation, rounds, &owner.verification_key, max_positions as usize,
+            &artifact.class()?, gc2_base.as_deref().ok_or("missing GC2 registered base")?)?
+    } else { terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)? };
     let winner_stage_masses = if let Some((bytes, direct)) = winner_material {
-        use kaspa_consensus_core::palw_tb1::winner_capacity::winner_contract_stage_masses;
+        use kaspa_consensus_core::palw_tb1::winner_capacity;
+        let signed = kaspa_consensus_core::palw_gc2::registration::split_wrapper(&context)
+            .map_err(|_| "invalid GC2 winner stock contract")?.map(|(_, terms)| terms);
+        let bytes = kaspa_consensus_core::palw_gc2::registration::with_fault_stock(bytes, signed)?;
         let clocked = matches!(terms.qf1, Some(Qf1Use::RegisteredHex64 { court_policy: Some(_), .. }));
-        if clocked {
-            kaspa_consensus_core::palw_tb1::winner_capacity::check_supplier_original_mass(params, context.len(), close_daa)?;
-        }
         let tokens = u32::try_from(job_tokens.len())?;
-        let stages = winner_contract_stage_masses(params, context.len(), tokens, request.max_leaves, clocked)?;
+        if clocked {
+            if gc2_profile.is_some() { winner_capacity::check_supplier_original_mass_gc2(params, context.len(), tokens, close_daa)?; }
+            else { winner_capacity::check_supplier_original_mass(params, context.len(), close_daa)?; }
+        }
+        let mut stages = if gc2_profile.is_some() {
+            winner_capacity::winner_contract_stage_masses_gc2(params, context.len(), tokens, request.max_leaves, clocked)?
+        } else { winner_capacity::winner_contract_stage_masses(params, context.len(), tokens, request.max_leaves, clocked)? }.to_vec();
         if let Some(Qf1Use::RegisteredHex64 { decoder, court_policy: Some(policy), .. }) = terms.qf1 {
-            let demand = kaspa_consensus_core::palw_tb1::winner_capacity::winner_service_rate(
-                params, context.len(), tokens, request.max_leaves, policy, direct, params.palw_split_filing_policy_at(close_daa),
-            )?;
+            let rate = if gc2_profile.is_some() { winner_capacity::winner_service_rate_gc2 } else { winner_capacity::winner_service_rate };
+            let mut demand = rate(params, context.len(), tokens, request.max_leaves, policy, direct, params.palw_split_filing_policy_at(close_daa))?;
+            if shared_court.is_some() && params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.original_window && Some(p.id()) == original_capacity_id) {
+                stages.extend(demand.include_shared_worker_groups(params, context.len(), tokens)?);
+            }
             let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("no adopted Court service capacity")?;
-            let (_, last_hard) = policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
+            let (first_hard, last_hard) = policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
                 .ok_or("no funded service window")?;
-            let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, params.palw_shared_winner_mass_at(close_daa))?;
+            let prospective = shared_court.is_some()
+                && params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.original_window && Some(p.id()) == original_capacity_id);
+            let close_bound = if prospective {
+                params.palw_prospective_court_close_bound(&state, close_blue, close_daa)?
+            } else { None };
+            let partition = if close_bound.is_some() { None } else { params.palw_shared_winner_mass_at(close_daa) };
+            let capacity = state.winner_service_room_at(close_blue, close_daa, capacity, partition)?;
             if let Some(shared) = shared_court {
                 let (period, width) = shared.marker_calendar(params, policy)?;
-                // Same predicate as EXEC close: a shared marker calendar does not
-                // add Mass across turns that cannot share a block. Split filing
-                // stays available; it is not an exclusive lock.
-                state.admit_shared_winner_service(close_daa, last_hard, demand, capacity, period, width)?;
+                let periodic = if prospective {
+                    let stages = kaspa_consensus_core::palw_tb1::winner_capacity::PeriodicCourtStages::from_signed(
+                        policy, params.palw_local_evidence_policy_at(close_daa).ok_or("missing local Court bounds")?,
+                        params.palw_split_filing_policy_at(close_daa).ok_or("missing split Court bounds")?,
+                        post_final.ok_or("missing post-Final terms")?,
+                    )?;
+                    Some((stages, first_hard))
+                } else {
+                    None
+                };
+                if p2.is_some() && kaspa_consensus_core::palw_gc2::shared_court_schedule::selected(params, open_daa) {
+                    let phases = state.preview_shared_court_admission(
+                        close_blue, close_daa, capacity, bytes, &[(last_hard, demand, period, width)], &[periodic], close_bound,
+                    ).map_err(court_capacity_error)?;
+                    let room = court_room.as_mut().ok_or("missing winner Court capacity preview")?;
+                    room["sharedCourtPhases"] = serde_json::json!(phases);
+                    room["newReservedStockBytes"] = serde_json::json!(bytes);
+                } else {
+                    state.admit_shared_winner_service(close_daa, last_hard, demand, capacity, period, width)
+                        .map_err(court_capacity_error)?;
+                    if periodic.is_some() {
+                        state.plan_court_phases(close_blue, close_daa, period, width, &[periodic], close_bound)
+                            .map_err(court_capacity_error)?;
+                    }
+                }
             } else if params.palw_split_filing_policy_at(close_daa).is_some() {
-                state.check_exclusive_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+                state.check_exclusive_winner_service_vector(close_daa, last_hard, demand, capacity)
+                    .map_err(court_capacity_error)?;
             } else {
-                state.check_winner_service_vector(close_daa, last_hard, demand, capacity)?;
+                state.check_winner_service_vector(close_daa, last_hard, demand, capacity)
+                    .map_err(court_capacity_error)?;
             }
             let room = court_room.as_mut().ok_or("missing winner Court capacity preview")?;
             let local = params.palw_local_evidence_policy_at(close_daa);
@@ -428,10 +576,16 @@ fn prepare_at_clock(
                 room["splitFilingTurnsPerClaim"] = serde_json::json!(u64::from(split.cases_per_claim) * u64::from(split.witness_bytes.div_ceil(split.chunk_bytes)));
             }
             room["modelInventoryRoot"] = serde_json::json!(inventory);
+            room["reservedNativeBytesPerMarker"] = serde_json::json!(demand.included_byte_limit());
+            room["availableNativeBytesPerMarker"] = serde_json::json!(capacity.included_byte_limit());
             room["serviceDemandPerDaa"] = serde_json::json!(demand);
             room["serviceCapacityPerDaa"] = serde_json::json!(capacity);
         }
-        state.check_winner_material_stock(close_daa, std::iter::once(bytes), params.palw_winner_material_stock_at(close_daa))?;
+        // A pre-fence Original keeps its signed stock limit even if it closes after the fence.
+        let stock = params.palw_winner_material_stock_at(close_daa)
+            .map(|total| court_policy.map_or(total, |signed| total.min(signed.network_stock_bytes)));
+        state.check_winner_material_stock(close_daa, std::iter::once(bytes), stock)
+            .map_err(court_capacity_error)?;
         Some(stages)
     } else { None };
     let key = registration_key(&context);
@@ -451,8 +605,19 @@ fn prepare_at_clock(
         Some(serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "allocationEpoch":epoch,
             "rewardSompi":ask.reward_sompi, "minimumLiabilitySompi":ask.liability_sompi.to_string(), "bondCollateralSompi":capital}))
     } else { None };
-    let signature = ml_dsa_87::sign(&owner.signing_key, &key, REGISTRATION_DOMAIN, randomness()?).map_err(|_| "owner signature")?;
+    let owner_domain = if gc2_profile.is_some() { kaspa_consensus_core::palw_gc2::registration::SIGNATURE_DOMAIN } else { REGISTRATION_DOMAIN };
+    let signature = match phase {
+        Phase::Review(source) => {
+            let disclosure = program.get(8 + 64..).ok_or("missing enrolled model disclosure")?;
+            let unsigned = p2_opening::Review::new(source, &context, disclosure)?;
+            return Ok(serde_json::to_value(unsigned)?);
+        }
+        Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,
+        Phase::AtClose(None) => ml_dsa_87::sign(&owner.signing_key, &key, owner_domain, randomness()?)
+            .map_err(|_| "owner signature")?,
+    };
     let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
+    let funder = funder.ok_or("paid close requires funder authorization")?;
     let consent = ml_dsa_87::sign(&funder.signing_key, &funding_ref, Moe2ExecSlot::CONSENT_DOMAIN, randomness()?)
         .map_err(|_| "funding signature")?;
     let row = SignedExecRegistration {
@@ -462,12 +627,14 @@ fn prepare_at_clock(
         funding_ref,
         quote_consent: Some(&consent),
     };
-    let root =
-        input_set_root(preparation, rounds.commitment(), &[(request.slot, (key, funding_ref))].into()).map_err(|_| "input root")?;
-    let closure =
-        Tb1MiningClosure { round: *rounds.exec(), qual_root: rounds.exec_qual(), consumer_set_root: root, policy_root: terms.policy };
-    let close = ExecCloseCarrier::encode(
-        &closure,
+    let mut closure = Tb1MiningClosure {
+        round: *rounds.exec(),
+        qual_root: rounds.exec_qual(),
+        consumer_set_root: [0; 64],
+        policy_root: terms.policy,
+    };
+    let close = ExecCloseCarrier::encode_signed_batch(
+        &mut closure,
         preparation,
         Hash64::from_bytes(rounds.commitment()),
         &[row],
@@ -478,7 +645,7 @@ fn prepare_at_clock(
     let config = Config::new(params.clone());
     // HEX64 binds request.parent to the reviewed close parent above. Older offline
     // requests retain their explicitly supplied freeze parent.
-    let freeze = closure.commitment(request.parent);
+    let freeze = closure.commitment(parent);
     let payees = kaspa_consensus_core::palw_tb1::panel_payee::verify_payloads(
         state, &rounds.exec().chain_id, &freeze, close_daa, panel_directions.iter().map(|(bytes, _)| bytes.as_slice()),
     )?;
@@ -486,23 +653,61 @@ fn prepare_at_clock(
     for (payload, funding) in panel_directions {
         transactions.push(fund(&config, funding, payload)?);
     }
-    let mut result = serde_json::json!({"transactions":transactions,"freezeParent":request.parent,"freeze":Hash64::from_bytes(freeze),
+    let mut result = serde_json::json!({"transactions":transactions,"freezeParent":parent,"freeze":Hash64::from_bytes(freeze),
         "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
     result["difficultySnapshot"] = serde_json::json!(difficulty);
     result["targetHex"] = serde_json::json!(faster_hex::hex_string(&target));
+    result["executorActor"] = serde_json::json!(kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner.verification_key));
+    result["candidateDaa"] = serde_json::json!(close_daa);
+    result["requiresPanelPayees"] = serde_json::json!(requires_panel_payees);
     result["ticketQualifiedPanel"] = serde_json::json!(ticket_qualified_panel);
     if let Some(preview) = funding_preview { result["fundingAtParent"] = preview; }
     if let Some(room) = court_room { result["courtBucketAtParent"] = room; }
     if let Some((bytes, _)) = winner_material {
         let (unassigned, assigned) = state.winner_work_material_totals(close_daa)?;
-        result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().map(|(stage, compute, transient)| {
-            serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient})
-        }));
+        result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().into_iter().map(|(stage, compute, transient)| {
+            serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient,
+                "nativeEstimatedBytes":transient / kaspa_consensus_core::constants::TRANSIENT_BYTE_TO_MASS_FACTOR})
+        }).collect::<Vec<_>>());
         result["maximumWorkMaterialBytes"] = serde_json::json!(bytes);
         result["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,"evaluatedAtDaa":close_daa,
             "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
     }
     result["point"] = serde_json::json!(point.block);
     Ok(result)
+}
+
+#[cfg(test)]
+mod assignment_intent_tests {
+    use super::*;
+
+    #[test]
+    fn capacity_pressure_is_distinct_from_invalid_court_state() {
+        let reason = "winner service verification capacity exhausted";
+        let error = court_capacity_error(reason);
+        assert_eq!(error.downcast_ref::<CourtCapacityRefusal>().unwrap().reason(), reason);
+
+        let reason = "winner marker phase reserved twice";
+        let error = court_capacity_error(reason);
+        assert!(error.downcast_ref::<CourtCapacityRefusal>().is_none());
+        assert_eq!(error.to_string(), reason);
+    }
+
+    #[test]
+    fn only_assignment_intent_can_omit_the_close_parent() {
+        let id = Hash64::from_u64_word(1);
+        let fee = serde_json::json!({"point":TransactionOutpoint::new(id, 3),
+            "output":{"value":123,"scriptPublicKey":"000051"},"accepting_daa":9,"payer_seed":"payer","fee_cap":4});
+        let mut input = serde_json::json!({"hex64":{"base":"base","frame":"frame"},
+            "artifact":"model","tokenizer":"tok","job":"job","quote":"signed-quote","owner_seed":"owner",
+            "funder_seed":"funder","accepted":id,"beneficiary":id,"accounting":id,"nonce":vec![1u8; 32],
+            "slot":2,"decode_limit":1,"max_leaves":8,"deadline_exclusive":100,"close_funding":fee,"program_funding":fee});
+        assert!(serde_json::from_value::<RegistrationRequest>(input.clone()).is_err());
+        let discovered = serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input.clone()).unwrap();
+        assert_eq!(discovered.parent, None);
+        input["parent"] = serde_json::json!(id);
+        assert_eq!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().parent, id);
+        assert_eq!(serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input).unwrap().parent, Some(id));
+    }
 }

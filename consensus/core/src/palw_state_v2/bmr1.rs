@@ -1,6 +1,8 @@
 //! Root the model-specific owner of the existing registry reservation in the
 //! same delta as its funding exposure. Untagged genesis reservations retain
 //! their original release contract.
+mod checked;
+pub(super) mod panel_v2;
 pub(super) mod review_hold;
 pub(super) mod common_tb1;
 pub(super) mod model_service;
@@ -218,6 +220,19 @@ fn lot_key(bond: PalwBondKeyV2, index: u64) -> Vec<u8> {
     bytes
 }
 
+/// The source sequence and its existing obligations share one namespace across
+/// roles. Check ordered ranges without walking the bond's historical lots.
+fn ensure_unused_lot(state: &PalwChainStateV2, bond: PalwBondKeyV2, next: u64) -> Result<(), PalwStateV2Error> {
+    let route = state.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("BMR1 funding ledger missing"))?;
+    if route.aux.range((TABLE, lot_key(bond, next))..=(TABLE, lot_key(bond, u64::MAX))).next().is_some()
+        || route.duty_lot_owners.range((bond, next)..=(bond, u64::MAX)).next().is_some()
+        || route.aux.range((TABLE, formula::owner(bond, next))..=(TABLE, formula::owner(bond, u64::MAX))).next().is_some()
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("BMR1 next lot collides with a retained obligation"));
+    }
+    Ok(())
+}
+
 /// One active duty per role, claim and funding outpoint. Released lots keep
 /// their original source and sequence when a redraw binds another duty.
 #[derive(Clone, Copy)]
@@ -232,6 +247,8 @@ pub enum Duty {
     Qf1Miner,
     Qf1Panel,
     Qf1Supplier,
+    Gc2G14,
+    Gc2GateC,
 }
 
 /// Source and debit limit recorded by a Court authorization for one claim duty.
@@ -247,8 +264,8 @@ impl Duty {
     fn purpose(self) -> Purpose {
         match self {
             Self::Qf1Miner | Self::Executor | Self::Producer | Self::ReceiptRights | Self::Escrow => Purpose::Mining,
-            Self::Qf1Panel | Self::PanelSeat => Purpose::Panel,
-            Self::GateCAttestor => Purpose::GateC,
+            Self::Qf1Panel | Self::PanelSeat | Self::Gc2G14 => Purpose::Panel,
+            Self::GateCAttestor | Self::Gc2GateC => Purpose::GateC,
             Self::CommonService | Self::Qf1Supplier => Purpose::CommonService,
         }
     }
@@ -265,6 +282,8 @@ impl Duty {
             Self::Qf1Miner => 8,
             Self::Qf1Panel => 9,
             Self::Qf1Supplier => 10,
+            Self::Gc2G14 => 11,
+            Self::Gc2GateC => 12,
         }
     }
 
@@ -375,6 +394,28 @@ impl PalwChainStateV2 {
         Ok(RetirementLotScope { digest: Hash64::from_bytes(hash.finalize().into()), count, registrant_sompi, mining_sompi })
     }
 
+    /// Decode the authenticated source or lot with its native owner and key grammar.
+    /// Other table entries retain their existing, independent codecs.
+    pub fn predecessor_bmr1_row_v1(&self,table:u8,k:&[u8],raw:&[u8])->std::io::Result<Option<(&'static str,serde_json::Value)>>{
+        if table!=TABLE{return Ok(None);}
+        if k.len()==69 && k.first()==Some(&b'F'){
+            let source:Source=borsh::from_slice(raw)?;
+            if source_key(source.funding)!=k{return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"BMR1 source key mismatch"));}
+            let bond=self.bond(&source.funding);
+            return Ok(Some(("bmr1Principal",serde_json::json!({"transaction":source.funding.0.transaction_id,"outputIndex":source.funding.0.index,
+                "owner":source.owner,"reservedSompi":source.reserved,"sequence":source.sequence,"registeredDaa":bond.map(|b|b.registered_daa),
+                "collateralSompi":bond.map(|b|b.collateral),"slashedSompi":bond.map(|b|b.slashed),"bondStatus":bond.map(|b|format!("{:?}",b.status))}))));
+        }
+        if k.len()==77 && k.first()==Some(&b'L'){
+            let lot:Lot=borsh::from_slice(raw)?;
+            if lot_key(lot.funding,lot.index)!=k{return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"BMR1 lot key mismatch"));}
+            return Ok(Some(("bmr1Lot",serde_json::json!({"transaction":lot.funding.0.transaction_id,"outputIndex":lot.funding.0.index,
+                "owner":lot.owner,"lotIndex":lot.index,"model":lot.model,"purpose":format!("{:?}",lot.purpose),
+                "remainingSompi":lot.remaining,"liabilityUntil":lot.liability_until,"held":lot.held,"sequence":lot.sequence}))));
+        }
+        qf1::predecessor_contract_row_v1(k,raw)
+    }
+
     pub fn bmr1_source(&self, bond: PalwBondKeyV2) -> Option<Source> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &source_key(bond))
     }
@@ -405,6 +446,12 @@ impl PalwChainStateV2 {
         &self, judgement: Hash64, distribution: Hash64, claim: Hash64, model: Hash64,
         defendant: Hash64, purpose: Purpose, ceiling: u64, duties: &[CourtLot],
     ) -> Result<(crate::palw_bmr1::RecoveryPlan, crate::palw_bmr1::Offence), crate::palw_bmr1::Refusal> {
+        self.bmr1_court_recovery_from_owner(judgement,distribution,claim,claim,model,defendant,purpose,ceiling,duties)
+    }
+
+    fn bmr1_court_recovery_from_owner(&self,judgement:Hash64,distribution:Hash64,claim:Hash64,pointer_owner:Hash64,model:Hash64,
+        defendant:Hash64,purpose:Purpose,ceiling:u64,duties:&[CourtLot])
+        ->Result<(crate::palw_bmr1::RecoveryPlan,crate::palw_bmr1::Offence),crate::palw_bmr1::Refusal>{
         use crate::palw_bmr1::{RecoveryPlan, Refusal};
         let route = self.kernel_route.as_ref().ok_or(Refusal::WrongSource)?;
         let mut liabilities = Vec::with_capacity(duties.len());
@@ -412,7 +459,7 @@ impl PalwChainStateV2 {
         for &CourtLot { duty, bond, index, maximum } in duties {
             if duty.purpose() != purpose { return Err(Refusal::WrongSource); }
             let priced = matches!(duty, Duty::Escrow) && formula::priced_court_escrow(self, bond, claim, model, index, maximum)?;
-            if !priced && route.aux_row(TABLE, &duty.key(claim, bond)) != Some((bond, index)) {
+            if !priced && route.aux_row(TABLE, &duty.key(pointer_owner, bond)) != Some((bond, index)) {
                 return Err(Refusal::WrongSource);
             }
             let lot = self.bmr1_lot(bond, index).ok_or(Refusal::WrongSource)?;
@@ -604,13 +651,14 @@ fn move_hold(
         }
         let backing = builder.state.bond(&bond).ok_or(refused("BMR1 missing lot funding"))?;
         let source =
-            builder.state.bmr1_source(bond).unwrap_or(Source { funding: bond, owner: backing.operator_id, reserved: 0, sequence: 0 });
+            builder.state.bmr1_source_checked_v1(bond)?.unwrap_or(Source { funding: bond, owner: backing.operator_id, reserved: 0, sequence: 0 });
         if source.owner != backing.operator_id || source.funding != bond {
             return Err(refused("BMR1 lot funding identity changed"));
         }
         // The caller owns the ordinary exposure. The lot tags that same reservation.
         let (source, lot) =
             source.reserve(backing.collateral, model, purpose, amount, None).map_err(|_| refused("BMR1 unfunded lot"))?;
+        ensure_unused_lot(&builder.state, bond, lot.index)?;
         (source, Lot { held: true, ..lot })
     } else {
         let (funding, index) = active.ok_or(refused("BMR1 missing active lot pointer"))?;

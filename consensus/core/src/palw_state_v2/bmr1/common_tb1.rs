@@ -188,14 +188,36 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: 
     Ok(())
 }
 
-pub(super) fn reserve_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, exposure: u64)
+impl PalwChainStateV2 {
+    pub(in crate::palw_state_v2) fn gc2_held_service_lot(&self, id: Hash64, bond: PalwBondKeyV2) -> Option<Lot> {
+        let route = self.kernel_route.as_ref()?;
+        let (funding, index): (PalwBondKeyV2, u64) = route.aux_row(TABLE, &Duty::CommonService.key(id, bond))?;
+        let lot = self.bmr1_lot(funding, index)?;
+        let source = self.bmr1_source(funding)?;
+        let backing = self.bond(&funding)?;
+        (funding == bond && lot.funding == bond && lot.index == index && lot.model == id
+            && lot.purpose == Purpose::CommonService && lot.held && lot.owner == source.owner
+            && lot.owner == backing.operator_id && source.funding == bond && source.sequence >= index
+            && source.reserved >= lot.remaining).then_some(lot)
+    }
+}
+
+pub(in crate::palw_state_v2) fn reserve_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, bond: PalwBondKeyV2, exposure: u64)
     -> Result<(), PalwStateV2Error> {
     let total = builder.state.tb1_holder_balance(bond)?.checked_add(exposure).ok_or(INVALID)?;
     move_hold(builder, id, bond, Purpose::CommonService, Duty::CommonService.key(id, bond), exposure, true)?;
     builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), Some(&total))
 }
 
-pub(super) fn release_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, operator: Hash64, bond: PalwBondKeyV2,
+/// Bounded snapshot check for the original four PLAN3 service positions.
+pub(in crate::palw_state_v2) fn gc2_closed_service_lot(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    id:Hash64,bond:PalwBondKeyV2,owner:Hash64,index:u64)->bool{
+    route.aux_row::<Lot>(TABLE,&lot_key(bond,index)).is_some_and(|lot|
+        lot.funding==bond && lot.owner==owner && lot.index==index && lot.model==id && lot.purpose==Purpose::CommonService
+            && !lot.held && lot.remaining==0 && lot.liability_until.is_none())
+        && !route.aux.contains_key(&(TABLE,Duty::CommonService.key(id,bond)))
+}
+pub(in crate::palw_state_v2) fn release_service_seat(builder: &mut TransitionBuilder<'_>, id: Hash64, operator: Hash64, bond: PalwBondKeyV2,
     exposure: u64) -> Result<(), PalwStateV2Error> {
     let route = builder.state.kernel_route.as_ref().ok_or(INVALID)?;
     let pointer = Duty::CommonService.key(id, bond);

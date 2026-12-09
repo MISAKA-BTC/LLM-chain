@@ -125,7 +125,7 @@ impl SupplierTerms {
     }
 }
 
-pub(super) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8;64], reference: &Moe2AwardReference,
+pub(crate) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8;64], reference: &Moe2AwardReference,
     registration: &[u8;64], body: &[u8;QF1_ORIGINAL_BODY_BYTES], policy: Policy, liability_until: u64)
     -> Result<Option<(SupplierTerms, Option<SupplierFunding>)>, &'static str> {
     let mut rows = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)

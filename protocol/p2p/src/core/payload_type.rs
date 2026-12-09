@@ -81,6 +81,11 @@ pub enum KaspadMessagePayloadType {
     PalwPrefixHistoryRecord,
     // RFC-0037: one pruning-point row-stream generation, on the existing IBD route.
     PruningPointPalwRowStream,
+    Gc2CertificateBroadcast,
+    Gc2CertificateInventoryRequest,
+    Gc2CertificateInventory,
+    Gc2CertificateRequest,
+
 }
 
 impl From<&KaspadMessagePayload> for KaspadMessagePayloadType {
@@ -163,6 +168,11 @@ impl From<&KaspadMessagePayload> for KaspadMessagePayloadType {
             KaspadMessagePayload::PalwPrefixHistoryRequest(_) => KaspadMessagePayloadType::PalwPrefixHistoryRequest,
             KaspadMessagePayload::PalwPrefixHistoryRecord(_) => KaspadMessagePayloadType::PalwPrefixHistoryRecord,
             KaspadMessagePayload::PruningPointPalwRowStream(_) => KaspadMessagePayloadType::PruningPointPalwRowStream,
+            KaspadMessagePayload::Gc2CertificateBroadcast(_) => KaspadMessagePayloadType::Gc2CertificateBroadcast,
+            KaspadMessagePayload::Gc2CertificateInventoryRequest(_) => KaspadMessagePayloadType::Gc2CertificateInventoryRequest,
+            KaspadMessagePayload::Gc2CertificateInventory(_) => KaspadMessagePayloadType::Gc2CertificateInventory,
+            KaspadMessagePayload::Gc2CertificateRequest(_) => KaspadMessagePayloadType::Gc2CertificateRequest,
+
         }
     }
 }

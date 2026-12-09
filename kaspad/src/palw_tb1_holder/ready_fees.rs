@@ -203,14 +203,30 @@ fn opening_file_reply(
 }
 
 fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64,
-    claim: kaspa_consensus_core::Hash64, directory: &Path, payer: kaspa_consensus_core::Hash64) -> io::Result<Option<[Vec<u8>; 2]>> {
+    claim: kaspa_consensus_core::Hash64, original: kaspa_consensus_core::Hash64, directory: &Path, payer: kaspa_consensus_core::Hash64) -> io::Result<Option<[Vec<u8>; 2]>> {
     use kaspa_consensus_core::{palw_qf1::hex64_history::{MAX_FILING_BYTES, MAX_LOCAL_FILING_BYTES},
         palw_tb1::qf1_terminal_carrier::{Qf1TerminalRelation, TAG}};
-    let mut file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(directory.join(claim.to_string()).join("history.filing")) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let root = directory;
+    let directory = root.join(claim.to_string());
+    let open = |path| OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+    let optional = |path| match open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let mut file = if let Some(file) = optional(directory.join(format!("history-{original}.filing")))? {
+        file
+    } else if let Some(request) = optional(directory.join(format!("terminal-{original}.request")))? {
+        let metadata = request.metadata()?;
+        if !metadata.is_file() || metadata.len() != 0 { return Err(invalid("invalid G14 terminal handoff")); }
+        if let Some(group) = registered_audit::audit_terminal_handoff(native, tip, claim, original, root, payer)? {
+            return Ok(Some(group));
+        }
+        let Some(file) = optional(directory.join("history.filing"))? else { return Ok(None) };
+        file
+    } else {
+        let Some(file) = optional(directory.join("history.filing"))? else { return Ok(None) };
+        file
     };
     if !file.metadata()?.is_file() { return Err(invalid("expected regular history disclosure")); }
     let mut prefix = [0; 9];
@@ -230,8 +246,15 @@ impl PanelAnswer {
         let daa = native.get_virtual_daa_score();
         let after = match &self.opening_scan {
             Some((head, scanned_daa, None)) if *head == tip && *scanned_daa == daa => return Ok(None),
-            Some((head, _, cursor)) if *head == tip || same_material_branch(native, *head, tip)? => cursor.as_deref(),
-            _ => None,
+            Some((head, scanned_daa, Some(cursor))) if *head == tip || same_material_branch(native, *head, tip)? => {
+                // A new claim or booking can sort before the cursor on a forward-moving branch.
+                self.deferred |= *head != tip || *scanned_daa != daa;
+                Some(cursor.as_slice())
+            }
+            _ => {
+                self.deferred = false;
+                None
+            }
         };
         let page = native.palw_qf1_pending_opening_page(tip, self.spec.original, after)?;
         let scheduled = page.scheduled;
@@ -621,8 +644,7 @@ impl ReadyFees {
             let after = match answer.scan {
                 Some((head, None)) if head == tip => return Ok(None),
                 Some((head, after)) if head == tip => after,
-                Some((previous, Some(cursor))) if matches!(subject, AnswerActor::Public(_))
-                    && same_material_branch(native, previous, tip)? =>
+                Some((previous, Some(cursor))) if same_material_branch(native, previous, tip)? =>
                 {
                     // Finish the pass, then rescan for claims inserted before the cursor.
                     answer.deferred = true;
@@ -759,6 +781,10 @@ impl ReadyFees {
         let after = match plan.scan {
             Some((scanned, None)) if scanned == view => return Ok(None),
             Some((scanned, after)) if scanned == view => after,
+            Some((scanned, Some(cursor))) if plan.seat.is_some() && same_material_branch(native, scanned.tip, tip)? => {
+                plan.deferred_draw = true;
+                Some(cursor)
+            }
             _ => {
                 plan.deferred_draw = false;
                 None
@@ -827,7 +853,7 @@ impl ReadyFees {
                     continue;
                 }
                 if let Some(dir) = &plan.spec.history_filing_directory {
-                    match prepared_history_filing(native, tip, claim, dir, payer) {
+                    match prepared_history_filing(native, tip, claim, block, dir, payer) {
                         Ok(Some(pair)) => {
                             request = Some((block, pair));
                             break;
@@ -1131,6 +1157,12 @@ mod tests {
         fees.material_pair(replaced.as_ref(), &config, a).unwrap();
         assert_eq!(*replaced.scans.lock().unwrap(), [(a, None)]);
 
+        // Continue into later draw pages on extension, then revisit the prefix at that same tip.
+        for tip in [b, b] {
+            assert!(fees.material_pair(replaced.as_ref(), &config, tip).unwrap().is_none());
+        }
+        assert_eq!(*replaced.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None)]);
+
         let mut spec = spec;
         spec["panel_material"]["public_request"] = true.into();
         fs::write(d.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
@@ -1145,6 +1177,42 @@ mod tests {
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
 
+    }
+
+    #[test]
+    fn indexed_answer_finishes_the_page_walk_and_rechecks_earlier_bookings() {
+        use kaspa_consensus_core::palw_tb1::panel_material::PendingOpeningPage;
+
+        struct Reader {
+            daa: std::sync::atomic::AtomicU64,
+            scans: Mutex<Vec<(Hash64, Option<Vec<u8>>)>>,
+        }
+        impl ConsensusApi for Reader {
+            fn get_virtual_daa_score(&self) -> u64 { self.daa.load(std::sync::atomic::Ordering::Relaxed) }
+            fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
+                Ok(low == Hash64::from_u64_word(1) && high == Hash64::from_u64_word(2))
+            }
+            fn palw_qf1_pending_opening_page(&self, tip: Hash64, _: Option<Hash64>, after: Option<&[u8]>) -> io::Result<PendingOpeningPage> {
+                self.scans.lock().unwrap().push((tip, after.map(<[u8]>::to_vec)));
+                Ok(PendingOpeningPage { next: after.is_none().then(|| vec![1]), ..Default::default() })
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let [a, b] = [1, 2].map(Hash64::from_u64_word);
+        let spec = serde_json::from_value(serde_json::json!({
+            "discover_original": true, "discover_openings": true, "outpoints": [format!("{a}:0"),format!("{b}:0")]
+        })).unwrap();
+        let mut answer = PanelAnswer {
+            spec, directory: directory.path().into(), points: [a,b].map(|hash| TransactionOutpoint::new(hash, 0)),
+            next_fee_pairs: vec![], retry_inputs: None, opening_scan: None, scan: None, deferred: false,
+        };
+        let reader = Reader { daa: 10.into(), scans: Default::default() };
+        let page = Some(vec![1]);
+        for (tip, daa) in [(a,10), (b,11), (b,11), (b,12), (b,12), (a,10), (a,10), (a,10)] {
+            reader.daa.store(daa, std::sync::atomic::Ordering::Relaxed);
+            assert!(answer.discovered_reply(&reader, tip).unwrap().is_none());
+        }
+        assert_eq!(*reader.scans.lock().unwrap(), [(a,None),(b,page.clone()),(b,None),(b,page.clone()),(b,None),(a,None),(a,page)]);
     }
 
     #[test]

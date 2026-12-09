@@ -136,3 +136,93 @@ Nodeは選択親の元本所有、用途、割当済み残高、未拘束枠を�
 新規の事後Court契約では、RFC-0009に従いMinerと承認Panelの責任額をそれぞれ元Bondの実残額からClaim別に予約する。未解放lotの合計を利用可能額から控除し、Finalや受賞で解放しない。期限内に受理した未解決事件は裁定・実回収まで元担保を拘束する。
 
 事後Court版で計算反証が成立したとき、選択枝に決定block、Claim、署名役割、元Bondのoperator識別子を結合した採掘停止を記録する。虚偽承認が成立したPanelも、そのoperatorが新規にMinerとなる場合の停止対象となる。同じoperatorの別Bondからの新規Originalも拒否する。供給者不提出の裁定にはこの計算違反の処分を適用しない。元の裁定がreorgで選択枝から外れた場合は対応する停止を差分で戻す。他の成立事件による停止は存続する。異なる鍵の背後にいる実人の同一性はこの判定の対象外とする。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+### GC2 共有元本台帳
+
+役割ごとの責任は別lotに記録し、同一元本の空き額は全役割を通じて計算する。
+
+\[
+\operatorname{FreePrincipal}(b)=
+\operatorname{LiveBalance}(b)
+-\sum_{\ell\in\operatorname{ActiveLiabilities}(b)}
+  \operatorname{ReservedPrincipal}(\ell)
+\]
+
+新規予約はFreePrincipalが非負となる場合だけ原子的に許可する。Miner用の元本を同時にG14・Gate C用の全額担保として数えない。市場の利用者escrow、未成熟報酬、予定Slash額を実回収可能Bondに加えない。
+
+~~~text
+LiabilityLot {
+    original_contract, offence_scope, role, actor_key,
+    WorkKey, SubjectID, assigned_positions,
+    principal_source, reserved_amount, remaining_amount,
+    notice_end, resolve_end, lock_end,
+    active_cases, established_collection_receipts,
+    release_receipt
+}
+~~~
+
+Gate C担当Panelの計算認証責任と資料保持責任は、そのPanel自身の共通Bondから担当別lotを作って結合する。Gate C専用Bond口座の追加登録を要求しない。G14 lotとGate C lotを分けるのは、同じPanelのどの承認・元本に責任があるかを識別するためである。Gate Cが採用されたことだけで、元Miner・G14担当の責任を解除しない。
+
+### GC2 個別の帰責
+
+Minerの虚偽Root、G14の虚偽承認、Gate Cの虚偽認証、供給者の供給義務違反を別offenceとして判定する。同じ計算の客観的反証を使う場合も、各人の署名・義務・元契約へ結合する。
+
+資料不供給を、LLM計算の虚偽そのものの証拠に読み替えない。誤った反証、署名のない告発、少数の否定署名だけで誰もSlashしない。
+
+### GC2 一回回収
+
+同一offenceとlotの組について回収receiptを一回作る。複数lotの回収は他の既存責任を侵食しない実残額に制限し、不足額と理由を記録する。
+
+累積実回収額をS_totalとしたとき、今回の報酬増分は、
+
+\[
+\Delta R_{\mathrm{finder}}=
+\lfloor0.49S_{\mathrm{total,new}}\rfloor
+-\lfloor0.49S_{\mathrm{total,old}}\rfloor
+\]
+
+とし、残差をburnする。
+
+\[
+\Delta\operatorname{BondDebit}
+=\Delta R_{\mathrm{finder}}+\Delta\operatorname{Burn}
+\]
+
+を同じ状態遷移で満たす。予定額・裁定フラグだけで回収成功とは判定しない。発見報酬についても正規output・支出可能性まで確認する。
+
+### GC2 Bond解除
+
+共通の解除述語は、元notice_end終了、適時事件の終端、成立済み回収・供給債務の精算、他責任の控除、未解除receiptを検査する。
+
+lock_endに到達したことを理由に、既に成立した裁定を回収せず元本を返す順序を禁止する。適時事件が立証不能のまま終わった場合は[RFC-0009のGC2規範](0009-court-and-claim-final.md#gc2新規契約)のINCONCLUSIVEとし、証拠なしの没収と永久拘束を避ける。
+
+既存claimの元期限を今回の都合で短縮・延長しない。
+
+### GC2 経済評価
+
+攻撃連合の外部利益・不正報酬をG、節約費用をC、実回収額をS、回収までの成功確率をp、連合へ戻る反証報酬をR_returnとする。
+
+\[
+\mathbb{E}[\Pi_{\mathrm{attack}}]
+\approx G+C-p(S-R_{\mathrm{return}})-\operatorname{OtherAttackCosts}
+\]
+
+49%が別名義の共謀者へ還流し得る保守的シナリオでは、回収時の純損失は0.51Sまで低下し得る。
+
+\[
+p_{\min}\,0.51S > G_{\max}+C
+\]
+
+を一つの抑止条件として評価する。反証報酬の同一主体除外があっても、還流を0と決めつけない。
+
+例としてG+C=1.5、S=8、p=0.30、還流49%なら期待純損失は1.224、他費用を無視した差は+0.276である。損益分岐pは約36.76%。これは仮定付きの算数であり、実際の攻撃収益や公開網のpを測定したものではない。
+
+不正報酬が失権する場合はGをその会計に合わせて再計算する。二重支払い・外部取引・検閲利益に上限を置けない場合、この経済式だけで台帳安全性を説明しない。
+
+Gate C費用は仕事登録時に予約するPanel共通役務escrowへ計上する。Panelの参加登録・受取先・会計を共通化した上で、担当したG14/Gate Cの実施役務を識別する。Gate C専用の検証者市場や参加報酬制度を増設しない。
+
+追加の完全再実行費用は事前quoteへ含め、実施済みの正規役務に対して支払う。単にYESを出したことへの賞金にしない。既存MOE3の50:20:20:5:5を無断で変更せず、料金・資金源・支払証拠・失敗時精算を新しい仕事契約として採択する。

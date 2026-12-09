@@ -305,6 +305,83 @@ impl<'a> Tb1Qualification<'a> {
     }
 }
 
+/// Necessary lower bound for a paid client using parent-committed carriage.
+/// A blue-score gap can exclude a schedule, but cannot promise that the
+/// selected chain will visit any particular future score.
+pub fn check_original_window(
+    exec_blue: u64, exec_daa_floor: u64, release_from: u64, release_until: u64,
+    panel_blue: u64, short_freeze: bool,
+) -> io::Result<()> {
+    let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let (freeze_edges, daa_depth) = if short_freeze {
+        // Three selected-parent edges before voting; a separate freeze carrier follows.
+        (super::short_freeze::MIN_SELECTED_EDGES + 1, super::short_freeze::MIN_DAA_DEPTH)
+    } else {
+        // No short-freeze carrier. Other native finality checks still apply.
+        (0, 0)
+    };
+    let release_floor = exec_daa_floor.checked_add(daa_depth)
+        .ok_or_else(|| invalid("EXEC stability DAA overflow"))?.max(release_from);
+    if release_floor >= release_until {
+        return Err(invalid("no EXEC release position after native stability"));
+    }
+    // Shares are exchanged in parallel. The release batch, certificate,
+    // header exposing the processed certificate, and Original need ordered positions.
+    let earliest_original = exec_blue.checked_add(freeze_edges).and_then(|b| b.checked_add(4))
+        .ok_or_else(|| invalid("EXEC to Original blue score overflow"))?;
+    if earliest_original >= panel_blue {
+        return Err(invalid("no authenticated Original candidate before PANEL close"));
+    }
+    Ok(())
+}
+
+/// The short-freeze carrier itself is gated by release DAA. Each selected
+/// edge can advance DAA by at most the ordinary merge-set bound and consumes
+/// at least one blue score. Use the clock pair of one actual anchor, including
+/// when admission precedes EXEC close. This lower bound and freeze depth may
+/// overlap, so the caller checks each against the same PANEL deadline.
+pub(super) fn check_short_release_reachable(
+    anchor_blue: u64, anchor_daa: u64, release_from: u64, panel_blue: u64, max_daa_step: u64,
+) -> io::Result<()> {
+    if max_daa_step == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "missing DAA progress bound"));
+    }
+    let edges = release_from.saturating_sub(anchor_daa).div_ceil(max_daa_step);
+    // Batch, certificate, observing header and Original follow the freeze carrier.
+    if anchor_blue.checked_add(edges).and_then(|blue| blue.checked_add(4))
+        .is_none_or(|original| original >= panel_blue) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "EXEC release DAA leaves no Original before PANEL close"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod original_window_tests {
+    use super::{check_original_window, check_short_release_reachable};
+
+    #[test]
+    fn late_release_and_close_depth_share_the_same_blue_window() {
+        // Earliest Original by freeze depth alone is 108. Moving from DAA
+        // 70 to 95 requires five edges even at maximum DAA progress.
+        assert!(check_original_window(100, 70, 95, 97, 109, true).is_ok());
+        assert!(check_short_release_reachable(100, 70, 95, 109, 5).is_err());
+        assert!(check_short_release_reachable(100, 70, 95, 110, 5).is_ok());
+        assert!(check_short_release_reachable(100, 70, 96, 110, 5).is_err());
+        assert!(check_short_release_reachable(98, 65, 95, 109, 5).is_ok());
+        assert!(check_short_release_reachable(100, 70, 95, 110, 0).is_err());
+        assert!(check_short_release_reachable(u64::MAX - 2, 70, 71, u64::MAX, 5).is_err());
+    }
+
+    #[test]
+    fn authenticated_observation_needs_another_candidate_before_panel_close() {
+        assert!(check_original_window(100, 70, 71, 72, 108, true).is_err());
+        assert!(check_original_window(100, 70, 71, 72, 109, true).is_ok());
+        assert!(check_original_window(100, 70, 70, 71, 109, true).is_err());
+        assert!(check_original_window(100, 70, 70, 71, 105, false).is_ok());
+        assert!(check_original_window(u64::MAX - 2, 70, 71, 72, u64::MAX, true).is_err());
+    }
+}
+
 pub fn check_panel_schedule(
     purpose: Tb1MiningPurpose,
     first: &Tb1MiningRound,

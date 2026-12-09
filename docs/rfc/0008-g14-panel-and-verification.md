@@ -20,6 +20,8 @@ G14は1席とする。適格poolと除外条件は固定DrawPolicyで定める�
 
 ## 3. 完全再実行
 
+元PANEL公開を認証した適格な選出1席は、producerとの分離、元duty、モデル・資料・原期限を照合して完全再実行する。一致時は元scopeで承認し、不一致時は局所反証を元Courtへ提出する。再開時も同じdutyを照合し、未応答は未応答として保持する。
+
 Panelは不変artifact、tokenizer、入力、数値profile、challenge、prefix origin、Stopを認証し、元claimと同じ全実行を再現する。回答y、採掘値z、四Root、実処理範囲、Ticket入力を照合する。
 
 公式Panelは[RFC-0002](0002-tensor-ir-kernels-and-runtime.md)の共通ランタイムを使う。モデル別ルール更新後も、最新という理由で別ruleへ置換せず、元claimに固定された実行descriptorとPanel義務を使う。独自実装の同値性と署名済み承認は運用者の責任であり、その実装名又は高速性だけを不正の証拠にしない。
@@ -82,3 +84,43 @@ Panelのtrace保持・最小担保・役務期間を対象policyで固定する�
 ## testnet-12 の新規有償契約における G14 候補順
 
 初回の当選候補限定登録では、既存の候補3席と各重みを actor ID のバイト昇順に並べた後継 policy を使用する。提供者、完全再実行1席、最大16件は引き継ぐ。後継 commitment は `ea8f2bbbc51033cf42f5538b6d27b10b21f4ccf1c91a2a1fff13572ad7a2e8ed0089b0e00ac090736cb71b567ab23f2101808c5c8d230581bc4e204c2441fd81`。EXEC 受付で候補集合を検査し、PANEL close と certificate は選択枝の元 EXEC の契約を使用する。既存の契約と履歴は元の commitment と受付規則を保持する。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+### GC2 Panel登録に両役務を統合する
+
+参加資格、本人のPanel ID、operator、稼働状態、世代、資源宣言、Bond残高は一つのPanel登録で管理する。G14とGate Cは、このPanelに割り当てる仕事の種別であり、別々に加入する役職ではない。
+
+~~~text
+PanelRegistration {
+    PanelID, operator_id, signing_key, role_generation,
+    panel_bond_source, activation_epoch, expiry_epoch,
+    supported_canonical_profiles, shared_resource_envelope,
+    service_schedule_commitment, retention_contract
+}
+
+RequiredDuties(profile_GC2) = { G14_REPLAY, GATE_C_REPLAY }
+
+PanelDutyAssignment {
+    PanelID, role_generation, DutyID,
+    duty = G14_REPLAY | GATE_C_REPLAY,
+    ClaimID, WorkKey, assignment_id,
+    frozen_resource_slot, liability_lot, original_deadlines
+}
+~~~
+
+RequiredDutiesはprotocol側の固定条件であり、参加者が片方をfalseにする設定項目ではない。有効登録には、両役務を含む事前の役務計画、有限の計算・保持容量、共有元本を要求する。
+
+各Panelが履行するのは正規に割り当てられた担当であり、全Panelが全Claimを再計算する無制限義務ではない。対象model/ruleと資源への適格条件は、同じ共通Panel登録と事前固定した判定式から導出する。G14には参加できるが、同じ適格範囲のGate Cだけを外す宣言は認めない。
+
+G14とGate Cの役務需要を合わせて新規Claimの受付量を制限する。Gate Cの予約をG14の新規仕事で使い切ってよい設計にしない。抽選後の「Gate C用容量がない」という辞退や有利な再抽選は認めない。
+
+休止・退出申請は、両役務への将来の新規割当に同じ発効境界で適用する。freeze済みの割当、既存署名責任、資料保持は元契約の終端まで残る。明確な割当義務違反は元契約と客観的証拠で扱い、通信timeoutだけで自動Slashしない。
+
+一つのPanel鍵を両役務に利用できる。ただし署名domainとDutyIDには役務種別、Claim、assignment、世代、四Root、元期限を含める。G14の署名をGate C票へ流用できないことをNodeが検査する。
+
+公開Courtの立証者はPanel登録者に限定しない。後参加の監視者が単独反証を出すために、Panelの継続役務へ加入する必要はない。
+
+公式Panelクライアントは、同じ参加設定・資格・鍵・共通PALWランタイムで両方のassignmentを処理する。開始・休止・退出は共通操作とし、画面には共通Bondの拘束合計、G14/Gate Cそれぞれの担当件数、残り資源、未終端義務を表示する。担当種別ごとの診断は提供するが、Gate Cだけを拒否できる参加スイッチにはしない。

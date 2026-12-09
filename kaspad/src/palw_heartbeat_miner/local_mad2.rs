@@ -68,13 +68,20 @@ struct PaidPacket {
 
 impl PaidPacket {
     fn into_local(self, params: &Params, daa: u64) -> io::Result<LocalMad2> {
-        use kaspa_consensus_core::palw_tb1::{exec_close_carrier::ExecCloseCarrier, moe2_exec_close::BALLOT_PROGRAM_TAG, panel_payee};
+        use kaspa_consensus_core::palw_tb1::{
+            exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier}, moe2_exec_close::BALLOT_PROGRAM_TAG,
+            panel_payee, panel_policy::{MAX_ORIGINALS, public_panel_policy},
+        };
         if self.genesis != params.genesis.hash
-            || self.source_parent == self.pinned_block || !(2..=5).contains(&self.transactions.len()) {
+            || self.source_parent == self.pinned_block || !(2..=1 + MAX_ORIGINALS + 3).contains(&self.transactions.len()) {
             return Err(io::Error::other("invalid public mining packet genesis, parent or carrier count"));
         }
         let transactions = self.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()
             .map_err(|e| io::Error::other(e.to_string()))?;
+        if transactions.len() > 5 && (!transactions[0].payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+            || self.public_final.is_some() || self.g14_approval.is_some()) {
+            return Err(io::Error::other("invalid carrier count for the signed mining stage"));
+        }
         let mut inputs = std::collections::HashSet::new();
         for tx in &transactions {
             if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.len() != 1
@@ -113,13 +120,21 @@ impl PaidPacket {
             let chain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
             qf1_original_carrier::winner_packet_terms(&chain.as_bytes(), &transactions).map_err(io::Error::other)?
         } else {
-            if !transactions[1].payload.starts_with(BALLOT_PROGRAM_TAG)
-                || transactions[2..].iter().any(|tx| !tx.payload.starts_with(panel_payee::TAG)) {
+            let limit = if params.palw_tb1_panel_policy_at(daa).is_some() {
+                usize::from(public_panel_policy(params, daa)?.max_originals)
+            } else {
+                1
+            };
+            let payload = &transactions[0].payload;
+            let close = ExecCloseCarrier::decode(payload, limit, params.max_block_mass as usize)
+                .map_err(|why| io::Error::other(format!("invalid funded EXEC close: {why:?}")))?;
+            let (programs, payees) = transactions[1..].split_at(
+                transactions[1..].partition_point(|tx| tx.payload.starts_with(BALLOT_PROGRAM_TAG)),
+            );
+            if programs.is_empty() || programs.len() > close.registration_count().max(1) || payees.len() > 3
+                || payees.iter().any(|tx| !tx.payload.starts_with(panel_payee::TAG)) {
                 return Err(io::Error::other("invalid EXEC program or Panel payment carrier"));
             }
-            let payload = &transactions[0].payload;
-            let close = ExecCloseCarrier::decode(payload, 1, payload.len())
-                .map_err(|why| io::Error::other(format!("invalid funded EXEC close: {why:?}")))?;
             let commitment = Hash64::from_bytes(close.closure.commitment(self.pinned_block));
             let deadline = close.closure.round.release_from_daa;
             (commitment, deadline)
@@ -301,10 +316,6 @@ impl super::PalwHeartbeatMinerService {
         miner_data: kaspa_consensus_core::coinbase::MinerData,
     ) -> Result<Option<(BlockTemplate, u64, bool)>, String> {
         let Some(path) = self.local_mad2_path.as_deref() else { return Ok(None) };
-        #[cfg(feature = "private-integration-clock")]
-        if self.historical_permit_path.is_some() {
-            return Ok(None);
-        }
         let packet = match LocalMad2::read(path, &self.flow_context.config.params, ordinary.block.header.daa_score) {
             Ok(Some(packet)) => packet,
             Ok(None) => return Ok(None),

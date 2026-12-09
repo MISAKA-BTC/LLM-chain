@@ -19,9 +19,10 @@ mod legacy_ingress_workspace;
 mod sweep_workspace;
 #[path = "palw_winner_service_vector_fold_v1.rs"]
 mod service_vector;
+pub(in crate::palw_state_v2) use service_vector::gc2_shared_phase;
 
 pub(super) use service_vector::{
-    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector, validate_service_vector_snapshot,
+    CLAIM_MARKER_TURN, WINNER_MARKER_TURN, WINNER_SERVICE_VECTOR, requires_service_vector, reserve_winner_service_vector, reserve_winner_service_vector_with_calendar, staged_turn_covers, validate_service_vector_snapshot,
 };
 
 fn refused(why: impl Into<String>) -> PalwStateV2Error {
@@ -321,6 +322,22 @@ pub(super) const WINNER_STOCK_SLOT: &[u8; 8] = b"G14SSLT1";
 /// ID, and its value contains the inclusive possible Court hard DAAs. Assignment
 /// replaces it with one owned stock row and the Claim's exact HARD_DUE.
 pub(super) const WINNER_SERVICE_WINDOW: &[u8; 8] = b"G14SWIN1";
+pub(super) const WINNER_ORIGINAL_CUTOFF: &[u8; 8] = b"G14OCUT1";
+
+fn original_cutoff_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
+    [WINNER_ORIGINAL_CUTOFF.as_slice(), &deadline.to_be_bytes(), reservation.as_byte_slice()].concat()
+}
+
+pub(super) fn record_original_cutoff(
+    builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64, cutoff_blue: u64,
+) -> Result<(), PalwStateV2Error> {
+    let key = original_cutoff_key(deadline, reservation);
+    let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("missing staged Original window"))?;
+    if cutoff_blue == 0 || route.aux.contains_key(&(super::qf1_terminal_court::TABLE, key.clone())) {
+        return Err(refused("invalid or duplicate staged Original cutoff"));
+    }
+    builder.write_kernel_row_encoded_v1(super::qf1_terminal_court::TABLE, &key, Some(&cutoff_blue))
+}
 
 fn service_window_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
     [WINNER_SERVICE_WINDOW.as_slice(), &deadline.to_be_bytes(), reservation.as_byte_slice()].concat()
@@ -669,6 +686,7 @@ pub(super) fn assign_winner_stock(
         }
         let tagged = requires_service_vector(&window, bytes);
         service_vector::assign(builder, deadline, reservation, now, hi, hard, claim, tagged)?;
+        remove_original_cutoff(builder, deadline, reservation)?;
         builder.write_kernel_row(table, window, None)?;
         tagged
     } else {
@@ -687,7 +705,7 @@ pub(super) fn assign_winner_stock(
     }
 }
 
-fn public_material_key(reservation: Hash64) -> [u8; 72] {
+pub(super) fn public_material_key(reservation: Hash64) -> [u8; 72] {
     let mut key = [0; 72];
     key[..8].copy_from_slice(WINNER_MATERIAL_BYTES);
     key[8..].copy_from_slice(reservation.as_byte_slice());
@@ -731,7 +749,10 @@ impl PalwChainStateV2 {
         let table = super::qf1_terminal_court::TABLE;
         let end = winner_court_slot(u64::MAX, Hash64::from_bytes([255; 64]));
         let mut registered = 0u128;
-        let mut assigned = 0u128;
+        // The first accepted Fault has taken over one funded slot. Its
+        // retained frame keeps occupying capacity after the Claim expires.
+        let mut assigned = u128::from(super::gc2_fault_receipt::permanent_stock(route)
+            .map_err(|_| "invalid permanent Court stock")?) + u128::from(super::gc2_panel_v2::permanent_stock(route).map_err(|_| "invalid permanent P2 signer recovery stock")?);
         let stock_start = [WINNER_STOCK_SLOT.as_slice(), &0u64.to_be_bytes()].concat();
         let stock_end = stock_slot(u64::MAX, Hash64::from_bytes([255; 64]));
         for ((_, key), owner_bytes) in route.aux.range((table, winner_deadline_prefix(0))..=(table, end))
@@ -817,6 +838,86 @@ pub(super) fn assign_winner_court_bucket(
     builder.write_kernel_row_encoded_v1(table, &key, Some(&Some(claim)))
 }
 
+fn remove_original_cutoff(
+    builder: &mut TransitionBuilder<'_>, deadline: u64, reservation: Hash64,
+) -> Result<(), PalwStateV2Error> {
+    let table = super::qf1_terminal_court::TABLE;
+    let key = original_cutoff_key(deadline, reservation);
+    if builder.state.kernel_route.as_ref().is_some_and(|route| route.aux.contains_key(&(table, key.clone()))) {
+        builder.write_kernel_row(table, key, None)?;
+    }
+    Ok(())
+}
+
+/// A staged slot that cannot accept an Original has no Claim or Court duty.
+/// Return its unused reward and capacity in the same selected-branch delta.
+pub(super) fn expire_unassigned_winner_slots(
+    builder: &mut TransitionBuilder<'_>, blue: u64,
+) -> Result<(), PalwStateV2Error> {
+    use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let table = super::qf1_terminal_court::TABLE;
+    let mut start = Included((table, WINNER_ORIGINAL_CUTOFF.to_vec()));
+    while let Some(route) = &builder.state.kernel_route {
+        let Some(((found, key), raw)) = route.aux.range((start, Unbounded)).next() else { break };
+        if *found != table || !key.starts_with(WINNER_ORIGINAL_CUTOFF) { break; }
+        start = Excluded((table, key.clone()));
+        let cutoff = read_original_cutoff(raw).map_err(refused)?;
+        if blue < cutoff { continue; }
+        let (deadline, reservation) = decode_original_cutoff_key(key).map_err(refused)?;
+        let window = check_staged_original_binding(route, deadline, reservation).map_err(refused)?;
+        builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
+            budget.expire_unawarded_exec_reward(&reservation, journal)
+        })?.ok_or(PalwStateV2Error::DeltaMismatch("staged Original cutoff has no bond budget"))?
+            .map_err(|why| PalwStateV2Error::BondBudgetRefused(format!("staged Original expiry: {why:?}")))?;
+        service_vector::release(builder, deadline, reservation)?;
+        builder.write_kernel_row(table, public_material_key(reservation).to_vec(), None)?;
+        builder.write_kernel_row(table, window, None)?;
+        remove_original_cutoff(builder, deadline, reservation)?;
+    }
+    Ok(())
+}
+
+fn read_original_cutoff(raw: &[u8]) -> Result<u64, &'static str> {
+    let cutoff = borsh::from_slice(raw).map_err(|_| "malformed staged Original cutoff")?;
+    if cutoff == 0 { return Err("zero staged Original cutoff"); }
+    Ok(cutoff)
+}
+
+fn check_staged_original_binding(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, deadline: u64, reservation: Hash64,
+) -> Result<Vec<u8>, &'static str> {
+    let window = service_window_key(deadline, reservation);
+    if !route.aux.get(&(super::qf1_terminal_court::TABLE, window.clone()))
+        .is_some_and(|raw| requires_service_vector(&window, raw))
+        || !service_vector::has_staged_marker_booking(route, deadline, reservation)?
+    {
+        return Err("staged Original cutoff has no unassigned service window");
+    }
+    Ok(window)
+}
+
+fn decode_original_cutoff_key(key: &[u8]) -> Result<(u64, Hash64), &'static str> {
+    let raw: &[u8; 80] = key.try_into().map_err(|_| "malformed staged Original cutoff key")?;
+    let deadline = u64::from_be_bytes(raw[8..16].try_into().expect("fixed deadline"));
+    let reservation = Hash64::from_bytes(raw[16..].try_into().expect("fixed reservation"));
+    Ok((deadline, reservation))
+}
+
+pub(super) fn check_original_cutoff_snapshot(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> Result<(), &'static str> {
+    let table = super::qf1_terminal_court::TABLE;
+    for ((_, key), raw) in route.aux.range((table, WINNER_ORIGINAL_CUTOFF.to_vec())..)
+        .take_while(|((found, key), _)| *found == table && key.starts_with(WINNER_ORIGINAL_CUTOFF))
+    {
+        let (deadline, reservation) = decode_original_cutoff_key(key)?;
+        read_original_cutoff(raw)?;
+        check_staged_original_binding(route, deadline, reservation)?;
+    }
+    Ok(())
+}
+
 /// The fee quote's hard DAA is inclusive. Retire only this capacity index
 /// once the owning Claim has also discharged all accepted material and Court obligations.
 pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>, now: u64) -> Result<(), PalwStateV2Error> {
@@ -851,6 +952,7 @@ pub(super) fn release_elapsed_winner_buckets(builder: &mut TransitionBuilder<'_>
                 builder.write_kernel_row_encoded_v1::<u64>(table, &public_material_key(reservation), None)?;
             }
             if prefix == WINNER_SERVICE_WINDOW {
+                remove_original_cutoff(builder, u64::from_be_bytes(key[8..16].try_into().expect("fixed deadline")), reservation)?;
                 builder.write_kernel_row_encoded_v1::<(u64,u64)>(table, &key, None)?;
             } else {
                 builder.write_kernel_row_encoded_v1::<Option<Hash64>>(table, &key, None)?;

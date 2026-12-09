@@ -7,12 +7,18 @@ use kaspa_consensus_core::{
     palw_tb1::{panel_material::PublicOpening, qf1_terminal_carrier::HistoryWork},
 };
 use super::material_request::LocalOriginalBody;
+
+#[path = "provider_archive.rs"]
+pub mod provider_archive;
 use std::io::{BufRead, BufReader};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Header {
     version: u32,
+    chain: Option<Hash64>,
+    close: Option<Hash64>,
+    slot: Option<u64>,
     descriptor: Hash64,
     attempt: String,
     input_tokens: Vec<u32>,
@@ -64,11 +70,19 @@ fn header(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<(He
 pub(super) fn signed_job(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<Vec<u32>> {
     use kaspa_consensus_core::palw_prompt_ids_v1::prompt_token_ids_root_v1;
     let (header, _) = header(directory, claim, work)?;
-    let first = usize::try_from(work.decoder.job_input_offset(&work.frame).map_err(invalid)?).map_err(invalid)?;
+    let first = usize::try_from(work.job_input_offset()?).map_err(invalid)?;
     let after = first.checked_add(work.job_tokens as usize).ok_or_else(|| invalid("job range overflow"))?;
     let job = header.input_tokens.get(first..after).ok_or_else(|| invalid("job outside Original input"))?;
     if job.iter().any(|id| *id >= work.decoder.vocab) || prompt_token_ids_root_v1(job).map_err(invalid)? != work.job {
         return Err(invalid("archived job differs from signed registration"));
+    }
+    // A journal's label32 and JSON metadata never select GC2 work. Rebuild
+    // the complete input from the immutable native source before using this
+    // optional local acquisition shortcut. The returned owner keeps its lease
+    // through this comparison; replay later acquires its own cache owner.
+    let expected = work.replay_input_tokens(job)?;
+    if &*expected != header.input_tokens.as_slice() {
+        return Err(invalid("archived input differs from full selected execution input"));
     }
     Ok(job.to_vec())
 }

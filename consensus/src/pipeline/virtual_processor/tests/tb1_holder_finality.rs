@@ -2042,7 +2042,7 @@ async fn exercise_prepared_exec_certificate(
         )
         .unwrap();
         let reference = Moe2AwardReference::for_slot(claim, attempt, slot);
-        let original = Qf1OriginalCarrier { body, signature: signature.as_slice().try_into().unwrap() };
+        let original = Qf1OriginalCarrier { gc2: None, body, signature: signature.as_slice().try_into().unwrap() };
         let mut payloads = vec![original.encode(), reference.encode_with_registration(registration).unwrap()];
         if std::env::var_os("MISAKA_PRIVATE_FOW1_PRODUCER_CONSENT").is_some() {
             use kaspa_consensus_core::palw_tb1::exec_registration::{PRODUCER_CONSENT_DOMAIN, producer_consent_message, producer_consent_payload};
@@ -3120,6 +3120,10 @@ async fn exercise_prepared_exec_certificate(
             let previous = revert_delta_v2(&missing, &delta, &node.bundle.state).unwrap();
             assert_eq!(previous.qf1_material_duty_for_slot(close.hash(), slot.slot, actor).unwrap(), Some(draw.clone()));
             assert!(missing.qf1_material_duty_for_slot(close.hash(), slot.slot, actor).unwrap().is_none());
+            // A submitted material request does not remove the Original from G14/Final discovery.
+            let (claim, intake) = missing.qf1_original_for_slot(close.hash(), slot.slot).unwrap().unwrap();
+            assert_eq!((claim, intake.original_block, intake.deadline), (draw.original, draw.original_block, draw.deadline));
+            assert!(missing.qf1_original_for_slot(close.hash(), u64::MAX).unwrap().is_none());
         }
         assert!(missing.qf1_panel_material_pending(original));
         assert!(missing.qf1_terminal_blocks_award(original));

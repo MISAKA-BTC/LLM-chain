@@ -73,6 +73,7 @@ fn decode_header(mut bytes: &[u8]) -> std::io::Result<crate::header::Header> {
         overlay_commitment_root: read!(),
         palw_state_root: read!(),
         palw_commitment: Vec::new(),
+        gc2_extension: Default::default(),
     };
     let len = u32::deserialize(&mut bytes)? as usize;
     // A PAV3 native custody carriage (only past `palw_monetary_material_v1`) is bounded by its own cap, not the PAV2 commitment
@@ -83,10 +84,20 @@ fn decode_header(mut bytes: &[u8]) -> std::io::Result<crate::header::Header> {
     } else {
         crate::pow_layer0::PALW_COMMITMENT_MAX_BYTES
     };
-    if len > cap || len != bytes.len() {
+    if len > cap || len > bytes.len() {
         return Err(bad());
     }
-    header.palw_commitment = bytes.to_vec();
+    let (commitment, mut suffix) = bytes.split_at(len);
+    header.palw_commitment = commitment.to_vec();
+    header.gc2_extension = match version {
+        0..=2 => Default::default(),
+        crate::header::GC2_HEADER_VERSION => BorshDeserialize::deserialize(&mut suffix)?,
+        _ => return Err(bad()),
+    };
+    if !suffix.is_empty() {
+        return Err(bad());
+    }
+    header.check_gc2_extension_shape()?;
     Ok(header)
 }
 
@@ -298,5 +309,37 @@ impl PalwChainStateV2 {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod header_codec_tests {
+    use super::*;
+    use crate::{config::params::MAINNET_PARAMS, header::{Gc2HeaderExtension, Header, GC2_HEADER_VERSION}};
+
+    #[test]
+    fn original_header_reader_keeps_legacy_bytes_and_requires_the_whole_gc2_suffix() {
+        for version in [0, 1, 2, GC2_HEADER_VERSION] {
+            let mut header: Header = (&MAINNET_PARAMS.genesis).into();
+            header.version = version;
+            header.palw_commitment = vec![0xab; 17];
+            if version == GC2_HEADER_VERSION {
+                header.gc2_extension = Gc2HeaderExtension {
+                    contract_id: Hash64::from_u64_word(1),
+                    security_parent: Hash64::from_u64_word(2),
+                    ordered_acceptance_root: Hash64::from_u64_word(3),
+                };
+            }
+            header.try_finalize().unwrap();
+            let bytes = borsh::to_vec(&header).unwrap();
+            assert_eq!(borsh::to_vec(&decode_header(&bytes).unwrap()).unwrap(), bytes);
+            let mut extra = bytes.clone();
+            extra.push(0);
+            assert!(decode_header(&extra).is_err());
+            assert!(decode_header(&bytes[..bytes.len() - 1]).is_err());
+            if version == GC2_HEADER_VERSION {
+                assert!(decode_header(&bytes[..bytes.len() - 192]).is_err());
+            }
+        }
     }
 }

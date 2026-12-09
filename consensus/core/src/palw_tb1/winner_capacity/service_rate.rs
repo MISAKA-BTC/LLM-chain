@@ -11,6 +11,35 @@ pub struct ServiceVector {
 }
 
 impl ServiceVector {
+    /// The shared-stage contract carries the consent and archive-independent award
+    /// reference on the same block as the normal worker's other transactions.
+    pub fn include_shared_worker_groups(
+        &mut self, params: &Params, context_bytes: usize, job_tokens: u32,
+    ) -> Result<[(&'static str, u64, u64); 2], &'static str> {
+        let panel = super::super::panel_reply_carrier::TAG.len() + MLDSA87_PUBKEY_LEN + MLDSA87_SIGNATURE_LEN;
+        let reference = LENGTH as u64;
+        let award_reference = reference.checked_add(u64::try_from(context_bytes).map_err(|_| "winner reference overflow")?)
+            .ok_or("winner reference overflow")?;
+        let approval = [panel as u64, reference, crate::palw_bmr1_consent::Responsibility::PAYLOAD_BYTES as u64];
+        let award = [crate::palw_state_v2::moe3_award::TAG.len() as u64, award_reference,
+            super::super::qf1_work_carrier::TAG.len() as u64 + 4 * u64::from(job_tokens)];
+        let groups = [
+            carrier_stage(params, "bondedPanelApproval", &approval, true)?,
+            carrier_stage(params, "fundedAward", &award, true)?,
+        ];
+        for (_, compute, transient) in groups {
+            self.compute_mass = self.compute_mass.max(compute);
+            self.transient_mass = self.transient_mass.max(transient);
+        }
+        Ok(groups)
+    }
+
+    /// Native estimated serialized bytes available in this stage. Consensus
+    /// computes transient Mass as this size times a network-wide constant.
+    pub fn included_byte_limit(self) -> u64 {
+        self.transient_mass / crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR
+    }
+
     pub(crate) fn includes_transport(self, compute: u64, transient: u64) -> bool {
         compute <= self.compute_mass && transient <= self.transient_mass
     }
@@ -32,9 +61,23 @@ pub(crate) fn covered_filing_fits(params: &Params, size: usize, rate: ServiceVec
 pub fn winner_service_rate(
     params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy, mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>,
 ) -> Result<ServiceVector, &'static str> {
+    winner_service_rate_for(params, context_bytes, job_tokens, trace_leaves, policy, mandatory_direct, split, false)
+}
+
+pub fn winner_service_rate_gc2(
+    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy,
+    mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>,
+) -> Result<ServiceVector, &'static str> {
+    winner_service_rate_for(params, context_bytes, job_tokens, trace_leaves, policy, mandatory_direct, split, true)
+}
+
+fn winner_service_rate_for(
+    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, policy: Policy,
+    mandatory_direct: (u64, u64), split: Option<super::SplitFilingPolicy>, gc2: bool,
+) -> Result<ServiceVector, &'static str> {
     if !policy.valid() { return Err("invalid winner service clock"); }
-    let stages = winner_contract_stage_masses(params, context_bytes, job_tokens, trace_leaves, true)?;
-    let supplier = supplier_original_stage(params, context_bytes, params.palw_qf1_supplier_attribution.is_some())?;
+    let stages = winner_contract_stage_masses_for(params, context_bytes, job_tokens, trace_leaves, true, gc2)?;
+    let supplier = supplier_original_stage_for(params, context_bytes, params.palw_qf1_supplier_attribution.is_some(), gc2.then_some(job_tokens))?;
     let (compute, transient) = mandatory_direct;
     if compute == 0 || transient == 0 || compute.max(transient) > params.max_block_mass {
         return Err("invalid mandatory Court filing Mass");
@@ -43,6 +86,14 @@ pub fn winner_service_rate(
     let limits = &crate::palw_qf1::tir_court::LIMITS;
     let verification_units = policy.replay_units_per_daa.checked_add(limits.max_elements)
         .and_then(|n| n.checked_add(limits.max_terms)).ok_or("winner verification rate overflow")?;
+    // Like independent-witness streams below, the new O2 declaration pays
+    // for its additional canonical wire bytes in the shared verification axis.
+    // This is new-contract capacity accounting; legacy vectors are unchanged.
+    let verification_units = if gc2 {
+        let annex = u64::try_from(crate::palw_gc2::original::annex_bytes_for_job(job_tokens)?)
+            .map_err(|_| "GC2 Original verification size overflow")?;
+        verification_units.checked_add(annex).ok_or("GC2 Original verification rate overflow")?
+    } else { verification_units };
     let mut rate = ServiceVector { verification_units, ..Default::default() };
     for (_, compute, transient) in stages.into_iter().chain([supplier, direct]) {
         rate.compute_mass = rate.compute_mass.max(compute);
@@ -74,6 +125,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_worker_groups_price_the_actual_approval_and_award_carriers() {
+        use crate::{Hash64, palw_bmr1_consent::Responsibility, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        let id = Hash64::default();
+        let terms = Responsibility { chain: [0;64], profile: id, claim: id, original_block: id, execution: id,
+            model: id, certificate: id, duty: [0;64], actor: id, bond: PalwBondKeyV2(TransactionOutpoint::default()),
+            lot: 1, cap: 2, until_exclusive: 3 };
+        let key = libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new([0; MLDSA87_PUBKEY_LEN]);
+        let sig = libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature::new([0; MLDSA87_SIGNATURE_LEN]);
+        let consent = terms.payload(&key, &sig, &sig);
+        assert_eq!(consent.len(), Responsibility::PAYLOAD_BYTES);
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let reply = crate::palw_tb1::panel_reply_carrier::encode_panel_replies(&[(&key, &sig)]);
+        let approved = carrier_stage(params, "approval", &[reply.len() as u64, LENGTH as u64, consent.len() as u64], true).unwrap();
+        let award = carrier_stage(params, "award", &[8, LENGTH as u64 + 25000, 8 + 4 * 23], true).unwrap();
+        let mut rate = ServiceVector::default();
+        rate.include_shared_worker_groups(params, 25000, 23).unwrap();
+        assert_eq!((rate.compute_mass, rate.transient_mass), (approved.1.max(award.1), approved.2.max(award.2)));
+    }
+
+    #[test]
+    fn byte_limit_uses_only_the_transient_axis() {
+        let factor = crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR;
+        let rate = ServiceVector { compute_mass: 1, transient_mass: factor * 17 + factor - 1, verification_units: 9 };
+        assert_eq!(rate.included_byte_limit(), 17);
+    }
+
+    #[test]
     fn slot_rate_preserves_unfragmentable_filings_and_leaves_native_capacity() {
         let params = &crate::config::params::TESTNET_PARAMS;
         let policy = Policy {
@@ -88,6 +166,9 @@ mod tests {
         assert!(rate.transient_mass < params.max_block_mass);
         let limits = &crate::palw_qf1::tir_court::LIMITS;
         assert_eq!(rate.verification_units, 9 + limits.max_elements + limits.max_terms);
+        let gc2 = winner_service_rate_gc2(params, 300, 3, 10, policy, (compute, transient), None).unwrap();
+        assert_eq!(gc2.verification_units, rate.verification_units + (4961 + 4 * 3));
+        assert!(gc2.compute_mass >= rate.compute_mass && gc2.transient_mass >= rate.transient_mass);
         for (_, c, t) in winner_contract_stage_masses(params, 300, 3, 10, true).unwrap() {
             assert!(rate.includes_transport(c, t));
         }

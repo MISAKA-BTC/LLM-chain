@@ -23,6 +23,8 @@ use std::{
 pub mod common_keys;
 pub mod delivery;
 pub mod exec_input;
+pub mod gc2_release;
+pub mod gc2_panel_vote;
 pub mod holder_key;
 pub mod mad2_ballot;
 #[cfg(feature = "tb1-recovery-rpc")]

@@ -8,7 +8,7 @@
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_state_v2::qf1_terminal_court::{CLAIM_SERVICE_RATE, CLOCKS, HARD_DUE, TABLE};
-use crate::palw_tb1::{winner_capacity::ServiceVector, winner_clock::Deadlines};
+use crate::palw_tb1::{winner_capacity::{PeriodicCourtStages, ServiceVector}, winner_clock::Deadlines};
 
 pub(in crate::palw_state_v2) const WINNER_SERVICE_VECTOR: &[u8; 8] = b"G14SVEC1";
 pub(in crate::palw_state_v2) const WINNER_MARKER_TURN: &[u8; 8] = b"G14TRSV5";
@@ -16,6 +16,9 @@ pub(in crate::palw_state_v2) const CLAIM_MARKER_TURN: &[u8; 8] = b"G14TRCL5";
 
 /// One repeating marker turn in the DAA calendar. DAA identifies the turn;
 /// actual delivery still requires a selected block in that turn.
+#[path = "palw_state_v2/gc2_shared_phase.rs"]
+pub(in crate::palw_state_v2) mod gc2_shared_phase;
+
 type MarkerTurn = (u8, u8, u64); // (period, phase, window width in DAA)
 
 fn marker_turn_key(deadline: u64, reservation: Hash64) -> Vec<u8> {
@@ -30,13 +33,143 @@ fn turn_covers((period, phase, width): MarkerTurn, daa: u64) -> bool {
     (2..=16).contains(&period) && phase < period && width > 0 && (daa / width) % u64::from(period) == u64::from(phase)
 }
 
-fn read_marker_turn(raw: &[u8]) -> Result<MarkerTurn, &'static str> {
-    let (period, phase, width) = borsh::from_slice(raw).map_err(|_| "invalid Court marker turn")?;
-    if !(2..=16).contains(&period) || phase >= period || width == 0 { return Err("invalid Court marker period, phase or width"); }
-    Ok((period, phase, width))
+/// First DAA at or after the requested point in the signed phase. Do not
+/// materialize a cycle: period * width can exceed the numeric DAA range.
+fn next_turn_daa((period, phase, width): MarkerTurn, daa: u64) -> Option<u64> {
+    let bucket = daa / width;
+    let current = bucket % u64::from(period);
+    let distance = (u64::from(phase) + u64::from(period) - current) % u64::from(period);
+    if distance == 0 { return Some(daa); }
+    bucket.checked_add(distance)?.checked_mul(width)
 }
 
-fn available_marker_phase(period: u8, width: u64, turns: impl IntoIterator<Item = Option<MarkerTurn>>) -> Result<MarkerTurn, &'static str> {
+/// Include only buckets actually owned by this phase, including their endpoints.
+fn placement_hits(turn: MarkerTurn, placement: [[u64; 3]; 3], from: u64, through: u64) -> bool {
+    placement.iter().any(|&[first, last, _]| {
+        next_turn_daa(turn, first.max(from)).is_some_and(|daa| daa <= last.min(through))
+    })
+}
+
+/// Match distinct phases in bounded slot order. Following the previous owner
+/// allows a flexible slot to move when another slot has only one legal phase.
+fn match_marker_phases(eligible: &[u16]) -> Result<Vec<u8>, &'static str> {
+    fn place(slot: usize, eligible: &[u16], owners: &mut [Option<usize>; 16], seen: &mut u16) -> bool {
+        for phase in 0..16 {
+            let bit = 1u16 << phase;
+            if eligible[slot] & bit == 0 || *seen & bit != 0 { continue; }
+            *seen |= bit;
+            if owners[phase].is_none_or(|prior| place(prior, eligible, owners, seen)) {
+                owners[phase] = Some(slot);
+                return true;
+            }
+        }
+        false
+    }
+    if eligible.len() > 16 { return Err("too many shared Court slots"); }
+    let mut owners = [None; 16];
+    for slot in (0..eligible.len()).rev() {
+        let mut seen = 0u16;
+        if !place(slot, eligible, &mut owners, &mut seen) {
+            return Err("no distinct Court phases meet all slot deadlines");
+        }
+    }
+    let mut phases = vec![0; eligible.len()];
+    for (phase, slot) in owners.into_iter().enumerate() {
+        if let Some(slot) = slot { phases[slot] = phase as u8; }
+    }
+    Ok(phases)
+}
+
+/// Try to retain an alternating two-phase dealer service interval. Two adjacent
+/// phases cannot carry consecutive full strips with a selected acceptance block
+/// between them. Existing signed Court deadlines remain the final authority.
+fn match_shared_court_phases(eligible:&[u16],free:u16)->Result<Vec<u8>,&'static str> {
+    for dealer_mask in [0b0101u16, 0b1010] {
+        if free & dealer_mask != dealer_mask {continue;}
+        let protected:Vec<_>=eligible.iter().map(|&choices|choices & !dealer_mask).collect();
+        if let Ok(turns)=match_marker_phases(&protected){return Ok(turns);}
+    }
+    match_marker_phases(eligible)
+}
+
+#[cfg(test)]
+#[test]
+fn prospective_shared_court_preserves_two_alternating_dealer_phases() {
+    assert_eq!(match_shared_court_phases(&[0b1101],0b1101).unwrap(),vec![3]);
+    assert_eq!(match_shared_court_phases(&[0b0111],0b0111).unwrap(),vec![1]);
+    assert_eq!(match_shared_court_phases(&[0b1110],0b1110).unwrap(),vec![2]);
+    assert_eq!(match_shared_court_phases(&[0b0100],0b1101).unwrap(),vec![2]);
+    let batch=match_shared_court_phases(&[0b1010,0b1010],0b1111).unwrap();
+    assert!(batch.contains(&1) && batch.contains(&3));
+    assert!(match_shared_court_phases(&[0b0100,0b0100],0b1111).is_err());
+}
+
+fn read_marker_turn(raw: &[u8]) -> Result<MarkerTurn, &'static str> {
+    read_marker_booking(raw).map(|(turn, _)| turn)
+}
+
+#[derive(Clone, Copy)]
+struct BookedStages {
+    terms: PeriodicCourtStages,
+    /// First acquisition phase when a prior TB1 close displaced the default.
+    first: Option<u64>,
+}
+
+impl BookedStages {
+    fn placement(self, turn: MarkerTurn, hard: u64) -> Result<[[u64; 3]; 3], &'static str> {
+        let initial = self.terms.placement(turn, hard)?;
+        let Some(first) = self.first else { return Ok(initial) };
+        if first <= initial[0][0] { return Err("redundant or early Court placement"); }
+        let shifted = self.terms.placement_after(turn, hard, first - 1)?;
+        if shifted[0][0] != first { return Err("unaligned Court placement"); }
+        Ok(shifted)
+    }
+}
+
+fn read_marker_booking(raw: &[u8]) -> Result<(MarkerTurn, Option<BookedStages>), &'static str> {
+    let invalid = "invalid Court stage reservation";
+    let (turn, stages) = match raw.len() {
+        10 => (borsh::from_slice::<MarkerTurn>(raw).map_err(|_| invalid)?, None),
+        74 => {
+            let (turn, terms) = borsh::from_slice::<(MarkerTurn, PeriodicCourtStages)>(raw).map_err(|_| invalid)?;
+            (turn, Some(BookedStages { terms, first: None }))
+        }
+        82 => {
+            let (turn, terms, first) = borsh::from_slice::<(MarkerTurn, PeriodicCourtStages, u64)>(raw).map_err(|_| invalid)?;
+            (turn, Some(BookedStages { terms, first: Some(first) }))
+        }
+        _ => return Err(invalid),
+    };
+    let (period, phase, width) = turn;
+    if !(2..=16).contains(&period) || phase >= period || width == 0 { return Err("invalid Court marker period, phase or width"); }
+    Ok((turn, stages))
+}
+
+pub(super) fn has_staged_marker_booking(
+    route: &PalwKernelRouteStateV1, deadline: u64, reservation: Hash64,
+) -> Result<bool, &'static str> {
+    match route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))) {
+        Some(raw) => Ok(read_marker_booking(raw)?.1.is_some()),
+        None => Ok(false),
+    }
+}
+
+fn claim_booking(raw: &[u8]) -> Result<((u64, Hash64, MarkerTurn), bool), &'static str> {
+    if raw.len() == 82 {
+        return borsh::from_slice(raw).map(|booking| (booking, false)).map_err(|_| "invalid Claim marker booking");
+    }
+    let (booking, staged) = borsh::from_slice::<((u64, Hash64, MarkerTurn), bool)>(raw)
+        .map_err(|_| "invalid Claim stage booking")?;
+    if !staged { return Err("invalid Claim stage booking version"); }
+    Ok((booking, true))
+}
+
+pub(in crate::palw_state_v2) fn staged_turn_covers(route: &PalwKernelRouteStateV1, claim: Hash64, daa: u64) -> bool {
+    route.aux.get(&(TABLE, claim_turn_key(claim))).and_then(|raw| claim_booking(raw).ok())
+        .is_some_and(|((_, _, turn), staged)| staged && turn_covers(turn, daa))
+}
+
+fn free_marker_phases(period: u8, width: u64, turns: impl IntoIterator<Item = Option<MarkerTurn>>) -> Result<u16, &'static str> {
     if !(2..=16).contains(&period) || width == 0 { return Err("invalid Court marker period or width"); }
     let mut used = 0u16;
     for turn in turns {
@@ -46,8 +179,12 @@ fn available_marker_phase(period: u8, width: u64, turns: impl IntoIterator<Item 
         if used & bit != 0 { return Err("Court marker phase reserved twice"); }
         used |= bit;
     }
-    (0..period).find(|phase| used & (1u16 << *phase) == 0).map(|phase| (period, phase, width))
-        .ok_or("no remaining independent Court marker turn")
+    Ok((u16::MAX >> (16 - period)) & !used)
+}
+
+fn first_marker_turn(free: u16, period: u8, width: u64) -> Result<MarkerTurn, &'static str> {
+    if free == 0 { return Err("no remaining independent Court marker turn"); }
+    Ok((period, free.trailing_zeros() as u8, width))
 }
 
 
@@ -141,33 +278,53 @@ pub(in crate::palw_state_v2) fn validate_service_vector_snapshot(route: &PalwKer
             }
         }
     }
-    let mut marker_intervals = std::collections::BTreeMap::<MarkerTurn, Vec<(u64, u64)>>::new();
+    let mut marker_intervals = Vec::new();
     for (key, raw) in rows(route, WINNER_MARKER_TURN) {
         let (deadline, reservation) = identity(key)?;
-        let turn = read_marker_turn(raw)?;
+        let (turn, stages) = read_marker_booking(raw)?;
         let vector = route.aux.get(&(TABLE, vector_key(deadline, reservation))).ok_or("marker turn missing service vector")?;
         let (close, hard, _, _, _) = read_row(vector, deadline)?;
-        marker_intervals.entry(turn).or_default().push((close, hard));
+        if let Some(stages) = stages {
+            let window = service_window_key(deadline, reservation);
+            let earliest_hard = match route.aux.get(&(TABLE, window.clone())) {
+                Some(bytes) => decode_service_window(&window, bytes)?.0,
+                None => hard,
+            };
+            if stages.terms.notice < close { return Err("Court notice predates its reservation"); }
+            stages.placement(turn, earliest_hard)?;
+        }
+        marker_intervals.push((close, hard, turn));
         if let Some(claim) = checked_owner(route, deadline, reservation, close, hard)?
-            && route.aux_row(TABLE, &claim_turn_key(claim)) != Some((deadline, reservation, turn))
+            && route.aux.get(&(TABLE, claim_turn_key(claim))).and_then(|raw| claim_booking(raw).ok()) != Some(((deadline, reservation, turn), stages.is_some()))
         {
             return Err("winner marker turn differs from its assigned Claim");
         }
     }
-    for intervals in marker_intervals.values_mut() {
-        intervals.sort_unstable();
-        if intervals.windows(2).any(|pair| pair[0].1 >= pair[1].0) {
-            return Err("overlapping Court reservations share a marker turn");
+    // Admission fixes one (period, width) among all simultaneous turns.
+    // Check in time order so a later non-overlapping contract may change both.
+    marker_intervals.sort_unstable();
+    let mut active: Vec<(u64, MarkerTurn)> = Vec::new();
+    for (close, hard, turn) in marker_intervals {
+        active.retain(|(end, _)| *end >= close);
+        for &(_, other) in &active {
+            if (other.0, other.2) != (turn.0, turn.2) {
+                return Err("incompatible Court marker calendars");
+            }
+            if other.1 == turn.1 {
+                return Err("overlapping Court reservations share a marker turn");
+            }
         }
+        // read_marker_turn bounds the number of simultaneous phases to 16.
+        active.push((hard, turn));
     }
     for (key, raw) in rows(route, CLAIM_MARKER_TURN) {
         let claim = Hash64::from_bytes(key[8..].try_into().map_err(|_| "invalid Claim marker turn key")?);
-        let (deadline, reservation, turn): (u64, Hash64, MarkerTurn) =
-            borsh::from_slice(raw).map_err(|_| "invalid Claim marker turn value")?;
+        let ((deadline, reservation, turn), staged) = claim_booking(raw)?;
         let vector = route.aux.get(&(TABLE, vector_key(deadline, reservation))).ok_or("Claim marker turn missing service vector")?;
         let (close, hard, _, _, _) = read_row(vector, deadline)?;
         if checked_owner(route, deadline, reservation, close, hard)? != Some(claim)
-            || route.aux_row(TABLE, &marker_turn_key(deadline, reservation)) != Some(turn)
+            || route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))).and_then(|raw| read_marker_booking(raw).ok())
+                .map(|(turn, stages)| (turn, stages.is_some())) != Some((turn, staged))
         {
             return Err("Claim marker turn has no matching owned reservation");
         }
@@ -231,6 +388,19 @@ impl PalwChainStateV2 {
             }
             _ => Err("missing or unexpected winner service vector"),
         }
+    }
+
+    pub(crate) fn gc2_legacy_court_load(&self, now: u64) -> Result<(ServiceVector, bool), &'static str> {
+        let Some(route) = &self.kernel_route else { return Ok((ServiceVector::default(), false)) };
+        let occupied = self.service_occupancy(route, now, ServiceVector::default(), false)?;
+        let unit = ServiceVector { compute_mass: 1, transient_mass: 1, verification_units: 1 };
+        let maximum = ServiceVector { compute_mass: u64::MAX, transient_mass: u64::MAX, verification_units: u64::MAX };
+        let marker_occupied = match self.check_service_vector_at_close(now, now, unit, maximum, None, false, false) {
+            Ok(()) => occupied.other_live,
+            Err("historical winner still holds unquantified Court service" | "GC2 occupies the shared Court marker window") => true,
+            Err(error) => return Err(error),
+        };
+        Ok((occupied.used, marker_occupied))
     }
 
     pub fn winner_service_room_at(&self, blue: u64, daa: u64, cap: ServiceVector, shared: Option<[u64; 2]>)
@@ -316,7 +486,7 @@ impl PalwChainStateV2 {
     /// Their Mass stays on separate turns. Their verification units add.
     pub fn preview_shared_winner_slots(
         &self, now: u64, limit: ServiceVector, slots: &[(u64, ServiceVector, u8, u64)],
-    ) -> Result<(), &'static str> {
+    ) -> Result<Vec<MarkerTurn>, &'static str> {
         let mut extra_verification = 0u64;
         let mut taken = Vec::new();
         for &(last_hard, demand, period, width) in slots {
@@ -327,14 +497,96 @@ impl PalwChainStateV2 {
             extra_verification = extra_verification.checked_add(demand.verification_units)
                 .ok_or("winner service verification capacity exhausted")?;
         }
-        Ok(())
+        Ok(taken)
+    }
+
+    /// Use the original signed dealer positions and ordinary reserve on prospective
+    /// Court contracts. The ordinary caller supplies the authenticated batch.
+    pub fn preview_shared_court_admission(&self,blue:u64,now:u64,limit:ServiceVector,stock:u64,
+        slots:&[(u64,ServiceVector,u8,u64)],stages:&[Option<(PeriodicCourtStages,u64)>],planned_close:Option<u64>
+    )->Result<Vec<MarkerTurn>,&'static str>{
+        let mut dealer=crate::palw_state_v2::gc2_dealer_lifecycle::shared_supply::DealerCalendar::load(self,None).map_err(|_|"invalid paid dealer calendar")?;
+        self.preview_court_with_dealer(blue,now,limit,stock,slots,stages,planned_close,&mut dealer)
+    }
+    pub(in crate::palw_state_v2) fn preview_court_with_dealer(&self,blue:u64,now:u64,limit:ServiceVector,stock:u64,
+        slots:&[(u64,ServiceVector,u8,u64)],stages:&[Option<(PeriodicCourtStages,u64)>],planned_close:Option<u64>,
+        dealer:&mut crate::palw_state_v2::gc2_dealer_lifecycle::shared_supply::DealerCalendar
+    )->Result<Vec<MarkerTurn>,&'static str>{
+        use crate::palw_gc2::shared_court_schedule::{PERIOD,UNIT_WIDTH};
+        if slots.len()!=stages.len() || slots.is_empty() || slots.len()>16 || stock==0 {
+            return Err("invalid prospective Court batch");
+        }
+        let until=slots.iter().map(|s|s.0).max().ok_or("missing shared Court horizon")?;
+        let (verification,mass)=dealer.court_bounds(self,now,until,stock).map_err(|_|"shared stock or ordinary supply exhausted")?;
+        let shared=ServiceVector{compute_mass:limit.compute_mass.min(mass[0]),transient_mass:limit.transient_mass.min(mass[1]),
+            verification_units:limit.verification_units.min(verification)};
+        let close=crate::palw_tb1::stage_capacity::latest_reserved_mining_close(self,blue,now,UNIT_WIDTH)
+            .map_err(|_|"invalid active TB1 close reservations")?.max(planned_close).unwrap_or(now);
+        let free=self.free_winner_marker_phases(now,PERIOD,UNIT_WIDTH,&[])?;
+        let mut eligible=Vec::with_capacity(slots.len());
+        let mut verification=0;
+        for (&(last,demand,period,width),staged) in slots.iter().zip(stages) {
+            if (period,width)!=(PERIOD,UNIT_WIDTH){return Err("shared Court uses a different native phase period");}
+            self.check_service_vector_with_calendar(now,last,demand,shared,None,false,true,true)?;
+            verification=u64::checked_add(verification,demand.verification_units).ok_or("shared Court verifier overflows")?;
+            let mut mask=free;
+            for phase in 0..period {
+                let turn=(period,phase,width);
+                if mask&(1<<phase)==0 {continue;}
+                if !dealer.court_turn_fits(turn,now,last).map_err(|_|"invalid shared dealer window")?
+                    || staged.is_some_and(|(s,h)|s.notice<now||s.placement_after(turn,h,close).is_err()){
+                    mask &= !(1<<phase);
+                }
+            }
+            eligible.push(mask);
+        }
+        let old=match self.kernel_route.as_ref(){Some(r)=>self.service_occupancy(r,now,ServiceVector::default(),true)?.used.verification_units,None=>0};
+        if old.checked_add(verification).is_none_or(|n|n>shared.verification_units){return Err("shared ordinary and Court verification capacity exhausted");}
+        Ok(match_shared_court_phases(&eligible,free)?.into_iter().map(|p|(PERIOD,p,UNIT_WIDTH)).collect())
+    }
+
+    /// Select phases for a single verified batch after aggregate service admission.
+    /// Keep the historical first-free assignment for batches without staged slots.
+    pub fn plan_court_phases(
+        &self, blue: u64, daa: u64, period: u8, width: u64,
+        slots: &[Option<(PeriodicCourtStages, u64)>], planned_close_bound: Option<u64>,
+    ) -> Result<Vec<MarkerTurn>, &'static str> {
+        let free = self.free_winner_marker_phases(daa, period, width, &[])?;
+        if slots.len() > free.count_ones() as usize { return Err("no remaining independent Court marker turn"); }
+        let close = crate::palw_tb1::stage_capacity::latest_reserved_mining_close(self, blue, daa, width)
+            .map_err(|_| "invalid active TB1 close reservations")?.max(planned_close_bound);
+        let mut eligible = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let mut mask = free;
+            if let Some((stages, hard)) = slot {
+                if stages.notice < daa { return Err("Court notice predates close"); }
+                for phase in 0..period {
+                    let turn = (period, phase, width);
+                    if mask & (1 << phase) != 0 && stages.placement_after(turn, *hard, close.unwrap_or(daa)).is_err() {
+                        mask &= !(1 << phase);
+                    }
+                }
+            }
+            eligible.push(mask);
+        }
+        Ok(match_marker_phases(&eligible)?.into_iter().map(|phase| (period, phase, width)).collect())
     }
 
     fn winner_marker_turn_with(
         &self, now: u64, period: u8, width: u64, extra: &[MarkerTurn],
     ) -> Result<MarkerTurn, &'static str> {
+        first_marker_turn(self.free_winner_marker_phases(now, period, width, extra)?, period, width)
+    }
+
+    pub fn remaining_winner_marker_turns(&self, now: u64, period: u8, width: u64) -> Result<usize, &'static str> {
+        Ok(self.free_winner_marker_phases(now, period, width, &[])?.count_ones() as usize)
+    }
+
+    fn free_winner_marker_phases(
+        &self, now: u64, period: u8, width: u64, extra: &[MarkerTurn],
+    ) -> Result<u16, &'static str> {
         let Some(route) = &self.kernel_route else {
-            return available_marker_phase(period, width, extra.iter().copied().map(Some));
+            return free_marker_phases(period, width, extra.iter().copied().map(Some));
         };
         let mut occupied = [None; 16];
         let mut count = 0;
@@ -353,14 +605,86 @@ impl PalwChainStateV2 {
             *occupied.get_mut(count).ok_or("too many live Court marker turns")? = Some(*turn);
             count += 1;
         }
-        available_marker_phase(period, width, occupied.into_iter().take(count))
+        free_marker_phases(period, width, occupied.into_iter().take(count))
     }
 
     /// Whether this candidate DAA belongs to the Claim's reserved marker turn.
     pub fn qf1_marker_turn_at(&self, claim: Hash64, daa: u64) -> bool {
-        let Some(route) = &self.kernel_route else { return true };
-        let Some(raw) = route.aux.get(&(TABLE, claim_turn_key(claim))) else { return true };
-        borsh::from_slice::<(u64, Hash64, MarkerTurn)>(raw).is_ok_and(|(_, _, turn)| turn_covers(turn, daa))
+        self.qf1_next_marker_daa(claim, daa) == Some(daa)
+    }
+
+    pub(crate) fn court_stages_overlap(&self, from: u64, through: u64) -> Result<bool, &'static str> {
+        let Some(route) = &self.kernel_route else { return Ok(false) };
+        let prefix = [WINNER_MARKER_TURN.as_slice(), &from.to_be_bytes()].concat();
+        for ((table, key), raw) in route.aux.range((TABLE, prefix)..) {
+            if *table != TABLE || !key.starts_with(WINNER_MARKER_TURN) { break; }
+            let (turn, stages) = read_marker_booking(raw)?;
+            let Some(stages) = stages else { continue };
+            let (deadline, _) = identity(key)?;
+            if placement_hits(turn, stages.placement(turn, deadline)?, from, through) { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    pub(in crate::palw_state_v2) fn check_stage_close_markers(
+        &self, point: &PalwBlockContextV2, turn: MarkerTurn, stages: PeriodicCourtStages, hard: u64,
+        planned_close_bound: Option<u64>,
+    ) -> Result<Option<u64>, &'static str> {
+        let booked = stages.placement(turn, hard)?;
+        let last = crate::palw_tb1::stage_capacity::latest_reserved_mining_close(self, point.blue_score, point.daa_score, turn.2)
+            .map_err(|_| "invalid active TB1 close reservations")?.max(planned_close_bound);
+        let shifted = stages.placement_after(turn, hard, last.unwrap_or(point.daa_score))?;
+        Ok((shifted[0][0] != booked[0][0]).then_some(shifted[0][0]))
+    }
+
+    /// New stage contracts pin the mergeset DAA step as their marker width.
+    pub(in crate::palw_state_v2) fn staged_marker_step(&self, claim: Hash64) -> Result<Option<u64>, &'static str> {
+        let Some(raw) = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, claim_turn_key(claim)))) else {
+            return Ok(None);
+        };
+        let ((_, _, (_, _, width)), staged) = claim_booking(raw)?;
+        Ok(staged.then_some(width))
+    }
+
+    pub(crate) fn staged_claim_reservation(&self, claim: Hash64) -> Option<Hash64> {
+        let raw = self.kernel_route.as_ref()?.aux.get(&(TABLE, claim_turn_key(claim)))?;
+        let ((_, reservation, _), staged) = claim_booking(raw).ok()?;
+        staged.then_some(reservation)
+    }
+
+    pub(in crate::palw_state_v2) fn qf1_next_marker_daa(&self, claim: Hash64, daa: u64) -> Option<u64> {
+        let raw = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, claim_turn_key(claim))));
+        let Some(raw) = raw else { return Some(daa) };
+        let ((_, _, turn), _) = claim_booking(raw).ok()?;
+        let (period, phase, width) = turn;
+        if !(2..=16).contains(&period) || phase >= period || width == 0 { return None; }
+        next_turn_daa(turn, daa)
+    }
+
+    pub(in crate::palw_state_v2) fn registered_periodic_court_stages(
+        &self, deadline: u64, reservation: Hash64,
+    ) -> Result<Option<PeriodicCourtStages>, &'static str> {
+        let raw = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))));
+        match raw {
+            Some(raw) => read_marker_booking(raw).map(|(_, stages)| stages.map(|booking| booking.terms)),
+            None => Ok(None),
+        }
+    }
+
+    /// Recover the same latest-notice booking after ownership transfer or
+    /// replay. Kept on the source reservation until its ordinary release.
+    pub fn qf1_periodic_court_stages(&self, claim: Hash64)
+        -> Result<Option<([[u64; 3]; 3], [u64; 3], u64)>, &'static str> {
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some(raw) = route.aux.get(&(TABLE, claim_turn_key(claim))) else { return Ok(None) };
+        let ((deadline, reservation, turn), staged) = claim_booking(raw)?;
+        let raw = route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))).ok_or("missing original marker reservation")?;
+        let (booked, stages) = read_marker_booking(raw)?;
+        if turn != booked || stages.is_some() != staged { return Err("Claim phase differs from original reservation"); }
+        let Some(stages) = stages else { return Ok(None) };
+        let clock = self.qf1_deadlines(claim).ok_or("missing assigned Court deadline")?;
+        let cycle = u64::from(turn.0).checked_mul(turn.2).ok_or("Court cycle overflow")?;
+        Ok(Some((stages.placement(turn, clock.hard_until)?, stages.terms.markers, cycle)))
     }
 
     /// Another live reservation already owns this DAA's single primary marker.
@@ -396,7 +720,11 @@ impl PalwChainStateV2 {
         self.check_service_vector_at_close(now, last_hard, demand, limit, None, true, false)
     }
 
-    fn check_service_vector_at_close(
+    fn check_service_vector_at_close(&self,now:u64,last_hard:u64,demand:ServiceVector,limit:ServiceVector,
+        installing:Option<&[u8]>,exclusive_marker:bool,candidate_phased:bool)->Result<(),&'static str>{
+        self.check_service_vector_with_calendar(now,last_hard,demand,limit,installing,exclusive_marker,candidate_phased,false)
+    }
+    fn check_service_vector_with_calendar(
         &self,
         now: u64,
         last_hard: u64,
@@ -405,9 +733,13 @@ impl PalwChainStateV2 {
         installing: Option<&[u8]>,
         exclusive_marker: bool,
         candidate_phased: bool,
+        dealer_phase_checked: bool,
     ) -> Result<(), &'static str> {
         if now > last_hard || demand.compute_mass == 0 || demand.transient_mass == 0 || demand.verification_units == 0 {
             return Err("empty winner service vector or interval");
+        }
+        if !dealer_phase_checked && self.gc2_marker_overlaps(now, last_hard).map_err(|_| "invalid GC2 shared calendar")? {
+            return Err("GC2 occupies the shared Court marker window");
         }
         // The candidate's own rate must fit before an older exclusive row can
         // be the reason for refusal.
@@ -527,24 +859,34 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
     last_hard: u64,
     demand: ServiceVector,
     limit: ServiceVector,
-    shared_marker_calendar: Option<(u8, u64)>,
+    marker_turn: Option<MarkerTurn>,
+    stages: Option<PeriodicCourtStages>,
+    planned_close_bound: Option<u64>,
 ) -> Result<(), PalwStateV2Error> {
+    reserve_winner_service_vector_with_calendar(builder,point,deadline,reservation,last_hard,demand,limit,marker_turn,stages,planned_close_bound,false)
+}
+pub(in crate::palw_state_v2) fn reserve_winner_service_vector_with_calendar(
+    builder:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,deadline:u64,reservation:Hash64,last_hard:u64,
+    demand:ServiceVector,limit:ServiceVector,marker_turn:Option<MarkerTurn>,stages:Option<PeriodicCourtStages>,
+    planned_close_bound:Option<u64>,dealer_phase_checked:bool
+)->Result<(),PalwStateV2Error>{
+    let dedicated = limit;
     let limit = builder.state.winner_service_room_at(point.blue_score, point.daa_score, limit, builder.extras.winner_tb1_mass_partition).map_err(refused)?;
     let window = service_window_key(deadline, reservation);
     // Split filing makes witness carriage available. It does not by itself
     // exclusive-lock the Court. Only a close without a shared marker calendar
     // keeps the legacy overlap refusal.
-    let marker_turn = if let Some((period, width)) = shared_marker_calendar {
-        Some(builder.state.admit_shared_winner_service_at(
-            point.daa_score, last_hard, demand, limit, period, width, Some(&window), 0, &[],
-        ).map_err(refused)?)
+    if let Some((period, phase, width)) = marker_turn {
+        builder.state.check_service_vector_with_calendar(point.daa_score, last_hard, demand, limit, Some(&window), false, true, dealer_phase_checked)
+            .map_err(refused)?;
+        let free = builder.state.free_winner_marker_phases(point.daa_score, period, width, &[]).map_err(refused)?;
+        if phase >= period || free & (1 << phase) == 0 { return Err(refused("no remaining independent Court marker turn")); }
     } else {
         let legacy_exclusive = builder.extras.winner_exclusive_marker;
         builder.state.check_service_vector_at_close(
             point.daa_score, last_hard, demand, limit, Some(&window), legacy_exclusive, false,
         ).map_err(refused)?;
-        None
-    };
+    }
     let route = builder.state.kernel_route.as_ref().ok_or_else(|| refused("winner service vector has no registered slot"))?;
     let key = vector_key(deadline, reservation);
     let raw = route.aux.get(&(TABLE, window.clone())).ok_or_else(|| refused("winner service vector requires an unassigned window"))?;
@@ -556,10 +898,42 @@ pub(in crate::palw_state_v2) fn reserve_winner_service_vector(
     {
         return Err(refused("winner service vector window mismatch or duplicate"));
     }
+    let displaced_first = if let Some(stages) = stages {
+        let turn = marker_turn.ok_or_else(|| refused("Court stage reservation has no phase"))?;
+        if stages.notice < point.daa_score { return Err(refused("Court notice predates close")); }
+        let displaced = builder.state.check_stage_close_markers(point, turn, stages, first, planned_close_bound).map_err(refused)?;
+        if planned_close_bound.is_some() {
+            // Future assignments may use the whole TB1 partition. The Court
+            // booking must fit without borrowing their unassigned room.
+            fits(dedicated, demand).map_err(refused)?;
+        } else if let Some(partition) = builder.extras.winner_tb1_mass_partition {
+            use crate::palw_tb1::stage_capacity::{SelectedPositionBounds, selected_position_upper_bounds};
+            let layout = BookedStages { terms: stages, first: displaced }.placement(turn, first).map_err(refused)?;
+            let bounds = layout.map(|[daa_min, daa_max, _]| SelectedPositionBounds {
+                blue_min: point.blue_score, blue_max: u64::MAX, daa_min, daa_max,
+            });
+            let occupied = selected_position_upper_bounds(&builder.state, &bounds)
+                .map_err(|_| refused("invalid TB1 capacity at reserved Court positions"))?;
+            for used in occupied {
+                let room = shared_room(dedicated, partition, [used.0[0], used.0[1]]).map_err(refused)?;
+                fits(room, demand).map_err(refused)?;
+            }
+        }
+        displaced
+    } else { None };
     let row: WireRow = (point.daa_score, last_hard, demand.compute_mass, demand.transient_mass, demand.verification_units);
     builder.write_kernel_row_encoded_v1(TABLE, &window, Some(&(first, last, true)))?;
     if let Some(turn) = marker_turn {
-        builder.write_kernel_row_encoded_v1(TABLE, &marker_turn_key(deadline, reservation), Some(&turn))?;
+        let key = marker_turn_key(deadline, reservation);
+        if let Some(stages) = stages {
+            if let Some(first) = displaced_first {
+                builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(turn, stages, first)))?;
+            } else {
+                builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(turn, stages)))?;
+            }
+        } else {
+            builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&turn))?;
+        }
     }
     builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&row))
 }
@@ -584,8 +958,14 @@ pub(super) fn assign(
                 return Err(refused("winner service vector assignment exceeds registered interval"));
             }
             if let Some(raw) = route.aux.get(&(TABLE, marker_turn_key(deadline, reservation))) {
-                let turn = read_marker_turn(raw).map_err(refused)?;
-                builder.write_kernel_row_encoded_v1(TABLE, &claim_turn_key(claim), Some(&(deadline, reservation, turn)))?;
+                let (turn, stages) = read_marker_booking(raw).map_err(refused)?;
+                let booking = (deadline, reservation, turn);
+                if let Some(stages) = stages {
+                    stages.placement(turn, hard).map_err(refused)?;
+                    builder.write_kernel_row_encoded_v1(TABLE, &claim_turn_key(claim), Some(&(booking, true)))?;
+                } else {
+                    builder.write_kernel_row_encoded_v1(TABLE, &claim_turn_key(claim), Some(&booking))?;
+                }
             }
             builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&(close, hard, compute, transient, verification)))
         }
@@ -618,14 +998,44 @@ mod tests {
     use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
 
     #[test]
+    fn shared_phases_match_all_slots_or_refuse() {
+        assert_eq!(match_marker_phases(&[0b11, 0b01]), Ok(vec![1, 0]));
+        assert_eq!(match_marker_phases(&[0b01, 0b11, 0b110]), Ok(vec![0, 1, 2]));
+        assert!(match_marker_phases(&[0b11; 3]).is_err());
+        assert_eq!(match_marker_phases(&[u16::MAX; 16]).unwrap(), (0..16).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn marker_phase_jump_matches_first_eligible_daa() {
+        for period in 2u8..=16 {
+            for phase in 0..period {
+                for width in 1..=4 {
+                    let turn = (period, phase, width);
+                    let cycle = u64::from(period) * width;
+                    for start in 0..2 * cycle {
+                        assert_eq!(next_turn_daa(turn, start),
+                            (start..=start + cycle).find(|&daa| turn_covers(turn, daa)));
+                    }
+                }
+            }
+        }
+        assert_eq!(next_turn_daa((16, 1, u64::MAX), 0), Some(u64::MAX));
+        assert_eq!(next_turn_daa((16, 2, u64::MAX), 0), None);
+    }
+
+    #[test]
     fn shared_marker_turns_are_deterministic_and_keep_legacy_exclusivity() {
-        assert_eq!(available_marker_phase(2, 3, []), Ok((2, 0, 3)));
-        assert_eq!(available_marker_phase(2, 3, [Some((2, 0, 3))]), Ok((2, 1, 3)));
-        assert_eq!(available_marker_phase(2, 3, [Some((2, 1, 3))]), Ok((2, 0, 3)));
-        assert!(available_marker_phase(2, 3, [None]).is_err());
-        assert!(available_marker_phase(2, 3, [Some((2, 0, 3)), Some((2, 1, 3))]).is_err());
-        assert!(available_marker_phase(2, 3, [Some((2, 0, 3)), Some((2, 0, 3))]).is_err());
-        assert!(available_marker_phase(2, 3, [Some((3, 0, 3))]).is_err());
+        let first = |turns: &[Option<MarkerTurn>]| {
+            first_marker_turn(free_marker_phases(2, 3, turns.iter().copied())?, 2, 3)
+        };
+        assert_eq!(first(&[]), Ok((2, 0, 3)));
+        assert_eq!(first(&[Some((2, 0, 3))]), Ok((2, 1, 3)));
+        assert_eq!(first(&[Some((2, 1, 3))]), Ok((2, 0, 3)));
+        assert!(first(&[None]).is_err());
+        assert!(first(&[Some((2, 0, 3)), Some((2, 1, 3))]).is_err());
+        assert!(first(&[Some((2, 0, 3)), Some((2, 0, 3))]).is_err());
+        assert!(first(&[Some((3, 0, 3))]).is_err());
+        assert_eq!(free_marker_phases(16, 1, []), Ok(u16::MAX));
     }
 
     fn state_with_window(close: u64, first: u64, last: u64, deadline: u64) -> (PalwChainStateV2, Hash64) {
@@ -638,6 +1048,31 @@ mod tests {
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(route);
         (state, reservation)
+    }
+
+    #[test]
+    fn displaced_acquisition_remains_protected_after_snapshot_read() {
+        let (mut state, reservation) = state_with_window(8, 56, 58, 60);
+        let turn: MarkerTurn = (2, 0, 3);
+        let terms = PeriodicCourtStages { notice: 12, windows: [20, 1, 10, 12], markers: [2, 1, 1] };
+        let key = marker_turn_key(60, reservation);
+        let initial = terms.placement(turn, 56).unwrap();
+        let shifted = terms.placement_after(turn, 56, 20).unwrap();
+        assert_eq!(initial[0], [18, 26, 32]);
+        assert_eq!(shifted[0], [24, 32, 32]);
+        assert_eq!(initial[1..], shifted[1..]);
+        assert!(terms.placement_after(turn, 56, 24).is_err());
+        let set = |state: &mut PalwChainStateV2, first: u64| {
+            state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key.clone()), borsh::to_vec(&(turn, terms, first)).unwrap());
+        };
+        set(&mut state, 24);
+        validate_service_vector_snapshot(state.kernel_route.as_ref().unwrap()).unwrap();
+        assert!(!state.court_stages_overlap(18, 20).unwrap());
+        assert!(state.court_stages_overlap(30, 32).unwrap());
+        for invalid in [0, 18, 25, 30] {
+            set(&mut state, invalid);
+            assert!(validate_service_vector_snapshot(state.kernel_route.as_ref().unwrap()).is_err());
+        }
     }
 
     #[test]
@@ -659,6 +1094,17 @@ mod tests {
         let route = state.kernel_route.as_mut().unwrap();
         route.aux.insert((TABLE, marker_turn_key(13, second)), borsh::to_vec(&(2u8, 0u8, 3u64)).unwrap());
         assert!(validate_service_vector_snapshot(route).is_err());
+        for incompatible in [(3u8, 1u8, 3u64), (2, 1, 4)] {
+            route.aux.insert((TABLE, marker_turn_key(13, second)), borsh::to_vec(&incompatible).unwrap());
+            assert_eq!(validate_service_vector_snapshot(route), Err("incompatible Court marker calendars"));
+        }
+        // The original reservation occupies DAA 9 inclusively.
+        for close in [9u64, 10] {
+            route.aux.insert((TABLE, service_window_key(13, second)), borsh::to_vec(&(close, 11u64, true)).unwrap());
+            let vector: WireRow = (close, 11, 3, 5, 7);
+            route.aux.insert((TABLE, vector_key(13, second)), borsh::to_vec(&vector).unwrap());
+            assert_eq!(validate_service_vector_snapshot(route).is_ok(), close == 10);
+        }
     }
 
     #[test]

@@ -37,7 +37,7 @@ use kaspa_consensus::{
     consensus::factory::MultiConsensusManagementStore, model::stores::headers::DbHeadersStore, pipeline::monitor::ConsensusMonitor,
 };
 use kaspa_consensus::{
-    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
+    consensus::factory::{Factory as ConsensusFactory, LATEST_DB_VERSION, PRE_GC2_HEADER_DB_VERSION, UNTAGGED_UTXO_STATE_DB_VERSION},
     params::{OverrideParams, Params},
     pipeline::ProcessingCounters,
 };
@@ -966,10 +966,10 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
             println!("Cannot read the node database version: {error}. Database reset was not attempted.");
             exit(1);
         });
-        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | LATEST_DB_VERSION) {
+        if !matches!(version, UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION | LATEST_DB_VERSION) {
             println!(
                 "Refusing to open node database version {version} with this build (version {LATEST_DB_VERSION}). \
-                 Only version {UNTAGGED_UTXO_STATE_DB_VERSION} has a compatible metadata-only upgrade. \
+                 Only versions {UNTAGGED_UTXO_STATE_DB_VERSION} and {PRE_GC2_HEADER_DB_VERSION} have compatible metadata-only upgrades. \
                  Use a compatible binary or restore a matching backup. The database will not be deleted or relabeled."
             );
             exit(1);
@@ -980,7 +980,7 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
         });
         if upgraded {
             info!(
-                "Node database metadata upgraded from version {UNTAGGED_UTXO_STATE_DB_VERSION} to {LATEST_DB_VERSION}; \
+                "Node database metadata upgraded from version {version} to {LATEST_DB_VERSION}; \
                  consensus generations and UTXO rows were retained. Returning to an older binary requires a pre-upgrade database backup."
             );
         }

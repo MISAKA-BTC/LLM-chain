@@ -27,6 +27,7 @@ impl BlockProcessingMessage {
 
 pub enum VirtualStateProcessingMessage {
     Exit,
+    ReevaluateGc2,
     Process(BlockTask, BlockResultSender),
 }
 

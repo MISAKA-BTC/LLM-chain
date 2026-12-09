@@ -280,7 +280,7 @@ impl ScheduleRound {
                     Ok(())
                 })?;
             }
-            let prev = native.get_ghostdag_data(header.hash).map_err(Error::other)?.selected_parent;
+            let prev = native.get_selected_parent_hash(header.hash).map_err(Error::other)?;
             let prior = native.get_header(prev).map_err(Error::other)?;
             if prior.hash != prev || prior.blue_score >= header.blue_score { return Err(invalid("invalid SCHEDULE Ready ancestry")); }
             header = prior;
@@ -633,7 +633,7 @@ impl ScheduleStability {
             return Err(invalid("SCHEDULE v1 requires the fixed four-seat roster"));
         }
         let prepared_keys = roster.holder_keys.try_into().map_err(|_| invalid("invalid SCHEDULE roster length"))?;
-        let predecessor = native.get_ghostdag_data(self.carrier).map_err(Error::other)?.selected_parent;
+        let predecessor = native.get_selected_parent_hash(self.carrier).map_err(Error::other)?;
         short_freeze::check_selected_depth(native, freeze_block, predecessor)?;
         if self.carrier == self.accepted_in || !native.is_chain_ancestor_of(self.carrier, self.accepted_in).map_err(Error::other)? {
             return Err(invalid("SCHEDULE freeze certificate outside selected history"));
@@ -696,7 +696,7 @@ impl ScheduleBatch<'_> {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate outside signed anchor prefix"));
         }
         let blue = native.get_header(certificate_block).map_err(Error::other)?.blue_score;
-        let predecessor = native.get_ghostdag_data(certificate_block).map_err(Error::other)?.selected_parent;
+        let predecessor = native.get_selected_parent_hash(certificate_block).map_err(Error::other)?;
         let (marker, seed) = self.reconstruct(native, predecessor, blue, prepared, limits)?;
         if !native.palw_coinbase_commits_to(self.freeze.network.as_bytes(), certificate_block, &marker).map_err(Error::other)? {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE certificate commitment missing"));
@@ -736,7 +736,7 @@ impl ScheduleBatch<'_> {
             return Err(invalid("SCHEDULE freeze outside committed Ready and release bounds"));
         }
         let (_, payload) = accepted_publication(native, carrier, accepting, batch_tx)?;
-        let carrier_parent = native.get_ghostdag_data(carrier).map_err(Error::other)?.selected_parent;
+        let carrier_parent = native.get_selected_parent_hash(carrier).map_err(Error::other)?;
         if score(carrier_parent)? < release_from
             || !(release_from..deadline_exclusive).contains(&score(carrier)?) {
             return Err(invalid("invalid SCHEDULE release carrier or publication window"));

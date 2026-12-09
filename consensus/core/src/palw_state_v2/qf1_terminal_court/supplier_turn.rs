@@ -1,15 +1,37 @@
 //! Assign one native inclusion opportunity inside the coordinate's funded interval.
 
-/// The marker and its inclusion delay must fit inside this coordinate's interval. Each unsuccessful probe consumes
-/// an occupied point, so sparse calendars cost no work proportional to their span.
+/// Both the marker and its inclusion delay precede the exclusive cutoff.
 pub(super) fn earliest_available(
-    start: u64,
-    end_exclusive: u64,
-    inclusion_delay: u64,
-    mut occupied: impl FnMut(u64) -> bool,
+    start: u64, end_exclusive: u64, inclusion_delay: u64, mut find_free: impl FnMut(u64, u64) -> Option<u64>,
 ) -> Option<u64> {
-    let limit = end_exclusive.checked_sub(inclusion_delay)?;
-    (start..limit).find(|&daa| !occupied(daa))
+    let last = end_exclusive.checked_sub(inclusion_delay)?.checked_sub(1)?;
+    find_free(start, last)
+}
+
+/// Place an unanswered coordinate after the observed candidate, inside both
+/// its original inclusive interval and the case's exclusive deadline.
+pub(super) fn retry_after(
+    observed: u64, through: u64, deadline: u64, delay: u64,
+    mut find_free: impl FnMut(u64, u64) -> Option<u64>,
+) -> Option<u64> {
+    let first = observed.checked_add(1)?;
+    let last = through.min(deadline.checked_sub(1)?).checked_sub(delay)?;
+    if first > last { return None; }
+    find_free(first, last)
+}
+
+/// Search only the claim's eligible phase inside inclusive bounds. The
+/// occupancy predicate still checks concrete supplier, legacy and other bookings.
+pub(super) fn available_in_phase(
+    mut start: u64, last: u64, mut next_phase: impl FnMut(u64) -> Option<u64>, mut occupied: impl FnMut(u64) -> bool,
+) -> Option<u64> {
+    while start <= last {
+        let daa = next_phase(start)?;
+        if daa < start || daa > last { return None; }
+        if !occupied(daa) { return Some(daa); }
+        start = daa.checked_add(1)?;
+    }
+    None
 }
 
 /// Shift an entire batch until each coordinate has its own inclusion opportunity.
@@ -21,7 +43,7 @@ pub(super) fn available_batch_end(
     interval: u64,
     count: usize,
     delay: u64,
-    mut occupied: impl FnMut(u64) -> bool,
+    mut find_free: impl FnMut(u64, u64) -> Option<u64>,
 ) -> Option<u64> {
     const MAX: usize = crate::palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL;
     if count == 0 || count > MAX || nominal_end > latest_end || interval <= delay {
@@ -41,7 +63,7 @@ pub(super) fn available_batch_end(
                 Some(previous) if previous >= first => previous,
                 _ => {
                     let latest_marker = latest_start.checked_add(offset)?.checked_add(last_offset)?;
-                    let next = (first..=latest_marker).find(|&daa| !occupied(daa))?;
+                    let next = find_free(first, latest_marker)?;
                     *cached = Some(next);
                     next
                 }
@@ -56,33 +78,95 @@ pub(super) fn available_batch_end(
     }
 }
 
+/// Legacy and initial bookings carry only the pair. A retry is tagged so a
+/// restored due row cannot lose its reverse index or acquire default authority.
+pub(super) fn due_booking(raw: &[u8]) -> std::io::Result<((crate::Hash64, crate::Hash64), bool)> {
+    if raw.len() == 128 { return borsh::from_slice(raw).map(|pair| (pair, false)); }
+    let (pair, retry) = borsh::from_slice::<((crate::Hash64, crate::Hash64), bool)>(raw)?;
+    if !retry { return Err(std::io::ErrorKind::InvalidData.into()); }
+    Ok((pair, true))
+}
+
+/// Validate both directions of a pending retry. The original turn remains
+/// available for attributing an observation at the originally assigned DAA.
+pub(super) fn validate_retries(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> std::io::Result<()> {
+    use super::{MATERIAL_TURN_DUE, PanelMaterialCase, REQUEST_RETRY, REQUEST_TURN, SUPPLIER_FUNDING, TABLE, material_key, public_key};
+    use crate::{Hash64, palw_tb1::material_supplier::SupplierFunding};
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "inconsistent Court response retry");
+    for ((_, key), raw) in route.aux.range((TABLE, REQUEST_RETRY.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(REQUEST_RETRY)) {
+        let key: &[u8; 136] = key.as_slice().try_into().map_err(|_| invalid())?;
+        let claim = Hash64::from_bytes(key[8..72].try_into().map_err(|_| invalid())?);
+        let actor = Hash64::from_bytes(key[72..].try_into().map_err(|_| invalid())?);
+        let retry: u64 = borsh::from_slice(raw)?;
+        let turn = [REQUEST_TURN.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+        let (first, through): (u64, u64) = route.aux_row(TABLE, &turn).ok_or_else(invalid)?;
+        let case: PanelMaterialCase = route.aux_row(TABLE, &material_key(claim, actor)).ok_or_else(invalid)?;
+        let funding: SupplierFunding = route.aux_row(TABLE, &public_key(SUPPLIER_FUNDING, claim)).ok_or_else(invalid)?;
+        let due = [MATERIAL_TURN_DUE.as_slice(), &retry.to_be_bytes()].concat();
+        if !case.pending || retry <= first || !super::super::palw_court_capacity_fold_v1::staged_turn_covers(route, claim, retry)
+            || retry.checked_add(funding.attribution.inclusion_delay_daa)
+            .is_none_or(|end| end > through || end >= case.deadline)
+            || route.aux_row(TABLE, &due) != Some(((claim, actor), true)) { return Err(invalid()); }
+    }
+    for ((_, key), raw) in route.aux.range((TABLE, MATERIAL_TURN_DUE.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(MATERIAL_TURN_DUE)) {
+        let ((claim, actor), is_retry) = due_booking(raw)?;
+        if !is_retry { continue; }
+        let daa = u64::from_be_bytes(key[8..].try_into().map_err(|_| invalid())?);
+        let retry = [REQUEST_RETRY.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+        if route.aux_row::<u64>(TABLE, &retry) != Some(daa) { return Err(invalid()); }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unphased_marker(start: u64, end: u64, delay: u64, mut occupied: impl FnMut(u64) -> bool) -> Option<u64> {
+        earliest_available(start, end, delay, |first, last| available_in_phase(first, last, Some, &mut occupied))
+    }
+
+    fn unphased_batch_end(
+        nominal: u64, latest: u64, interval: u64, count: usize, delay: u64, mut occupied: impl FnMut(u64) -> bool,
+    ) -> Option<u64> {
+        available_batch_end(nominal, latest, interval, count, delay,
+            |start, last| available_in_phase(start, last, Some, &mut occupied))
+    }
+
+    #[test]
+    fn retry_stays_inside_the_original_interval_after_a_skipped_turn() {
+        let free = |first: u64, last: u64| (first..=last).find(|&daa| daa != 14);
+        assert_eq!(retry_after(13, 19, 24, 4, free), Some(15));
+        assert_eq!(retry_after(13, 19, 19, 4, free), None);
+        assert_eq!(retry_after(15, 19, 24, 4, free), None);
+        assert_eq!(retry_after(u64::MAX, u64::MAX, u64::MAX, 0, free), None);
+    }
 
     #[test]
     fn preserves_existing_markers_and_legacy_bookings() {
         let other_markers = [8, 10];
         let legacy_bookings = [9, 10];
         let occupied = |daa: u64| other_markers.contains(&daa) || legacy_bookings.contains(&daa);
-        assert_eq!(earliest_available(8, 14, 2, occupied), Some(11));
-        assert_eq!(earliest_available(8, 13, 2, occupied), None);
+        assert_eq!(unphased_marker(8, 14, 2, occupied), Some(11));
+        assert_eq!(unphased_marker(8, 13, 2, occupied), None);
     }
 
     #[test]
     fn protects_the_full_inclusion_delay_before_the_response_deadline() {
-        assert_eq!(earliest_available(10, 15, 4, |_| false), Some(10));
-        assert_eq!(earliest_available(10, 15, 4, |daa| daa == 10), None);
-        assert_eq!(earliest_available(10, 10, 1, |_| false), None);
-        assert_eq!(earliest_available(0, 1, 2, |_| false), None);
-        assert_eq!(earliest_available(u64::MAX - 1, u64::MAX, 1, |_| false), None);
+        assert_eq!(unphased_marker(10, 15, 4, |_| false), Some(10));
+        assert_eq!(unphased_marker(10, 15, 4, |daa| daa == 10), None);
+        assert_eq!(unphased_marker(10, 10, 1, |_| false), None);
+        assert_eq!(unphased_marker(0, 1, 2, |_| false), None);
+        assert_eq!(unphased_marker(u64::MAX - 1, u64::MAX, 1, |_| false), None);
     }
 
     #[test]
     fn work_depends_on_occupied_prefix_instead_of_deadline_distance() {
         let mut probes = Vec::new();
         assert_eq!(
-            earliest_available(1, u64::MAX, 1, |daa| {
+            unphased_marker(1, u64::MAX, 1, |daa| {
                 probes.push(daa);
                 [1, 2, u64::MAX - 2].contains(&daa)
             }),
@@ -105,7 +189,7 @@ mod tests {
                                 (first..first + interval - delay).any(|daa| !booked(daa))
                             })
                         }).map(|start| start + span);
-                        assert_eq!(available_batch_end(span, span + 5, interval, count, delay, booked), expected);
+                        assert_eq!(unphased_batch_end(span, span + 5, interval, count, delay, booked), expected);
                     }
                 }
             }
@@ -114,14 +198,14 @@ mod tests {
 
     #[test]
     fn batch_search_stops_at_the_signed_limit_and_handles_large_horizons() {
-        assert_eq!(available_batch_end(6, 7, 3, 2, 2, |daa| daa == 3 || daa == 1), None);
-        assert_eq!(available_batch_end(6, 8, 3, 2, 2, |daa| daa == 3 || daa == 1), Some(8));
-        assert_eq!(available_batch_end(1, 10, 3, 1, 0, |_| false), None);
-        assert_eq!(available_batch_end(2, 10, 2, 1, 2, |_| false), None);
-        assert_eq!(available_batch_end(u64::MAX, u64::MAX, u64::MAX, 2, 1, |_| false), None);
+        assert_eq!(unphased_batch_end(6, 7, 3, 2, 2, |daa| daa == 3 || daa == 1), None);
+        assert_eq!(unphased_batch_end(6, 8, 3, 2, 2, |daa| daa == 3 || daa == 1), Some(8));
+        assert_eq!(unphased_batch_end(1, 10, 3, 1, 0, |_| false), None);
+        assert_eq!(unphased_batch_end(2, 10, 2, 1, 2, |_| false), None);
+        assert_eq!(unphased_batch_end(u64::MAX, u64::MAX, u64::MAX, 2, 1, |_| false), None);
         let mut checks = 0;
         assert_eq!(
-            available_batch_end(u64::MAX - 2, u64::MAX, 2, 1, 1, |daa| {
+            unphased_batch_end(u64::MAX - 2, u64::MAX, 2, 1, 1, |daa| {
                 checks += 1;
                 daa == u64::MAX - 4
             }),

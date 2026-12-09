@@ -62,17 +62,30 @@ pub struct DeferredAwardPolicy {
 impl DeferredAwardPolicy {
     pub fn signed_terms(
         self, params: &crate::config::params::Params, close_daa: u64, clock: super::winner_clock::Policy,
-        post_final: PostFinalTerms, quote_deadline: u64,
+        post_final: PostFinalTerms, quote_deadline: u64, original_capacity_id: Option<Hash64>,
     ) -> Result<DeferredAwardTerms, &'static str> {
         if close_daa < self.from_daa { return Err("deferred award before activation"); }
         let calendar = self.marker_calendar(params, clock)?;
         let local = params.palw_local_evidence_policy_at(close_daa).ok_or("missing shared Court evidence bounds")?;
         let split = params.palw_split_filing_policy_at(close_daa).ok_or("missing shared Court split bounds")?;
         let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("missing shared Court service capacity")?;
+        let schedule_policy = params.palw_tb1_stage_capacity_policy().filter(|policy| policy.original_window && Some(policy.id()) == original_capacity_id);
+        if schedule_policy.is_some() {
+            super::winner_capacity::check_periodic_deadlines(clock, local, split, calendar.0, calendar.1)?;
+            let stages = super::winner_capacity::PeriodicCourtStages::from_signed(clock, local, split, post_final)?;
+            let first_hard = close_daa.checked_add(clock.hard).ok_or("Court hard deadline overflow")?;
+            for phase in 0..calendar.0 {
+                stages.placement((calendar.0, phase, calendar.1), first_hard)?;
+            }
+        }
         let policy = borsh::to_vec(&(self.from_daa, self.economic_depth, calendar, clock, local, split, capacity))
             .map_err(|_| "invalid deferred award policy encoding")?;
-        let digest = Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v1")
-            .chain_update(params.genesis.hash.as_byte_slice()).chain_update(policy).finalize().into();
+        let hash = match schedule_policy {
+            Some(schedule) => Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v2")
+                .chain_update(schedule.id().as_byte_slice()),
+            None => Sha3_512::new().chain_update(b"MISAKA/PALW/deferred-award/policy/v1"),
+        };
+        let digest = hash.chain_update(params.genesis.hash.as_byte_slice()).chain_update(policy).finalize().into();
         DeferredAwardTerms::from_policy(Hash64::from_bytes(digest), post_final, quote_deadline, self.economic_depth)
             .ok_or("no funded interval for a deferred award")
     }
@@ -180,6 +193,7 @@ pub struct ExecRegistration<'a> {
     pub key: [u8; 64],
     pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
+    pub gc2_terms: Option<crate::palw_gc2::registration::RegistrationTerms>,
     pub ticket_qualified_panel: bool,
     pub post_final: Option<PostFinalTerms>,
     pub deferred_award: Option<DeferredAwardTerms>,
@@ -268,9 +282,23 @@ impl<'a> ExecRegistration<'a> {
         Ok(target.admits_ticket_be(ticket))
     }
 
+    /// Parse signed-context terms without granting signature, reservation or model authority.
+    pub fn inspect_context(bytes: &'a [u8]) -> Result<Self, ExecRegistrationError> {
+        Self::decode(bytes, registration_key(bytes))
+    }
+
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
         let context_bytes = bytes.len();
+        if let Some((base, terms)) = crate::palw_gc2::registration::split_wrapper(bytes).map_err(|_| Encoding)? {
+            let mut row = Self::decode(base, key)?;
+            if !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } if descriptor == terms.model_descriptor) {
+                return Err(Terms);
+            }
+            row.gc2_terms = Some(terms);
+            row.context_bytes = context_bytes;
+            return Ok(row);
+        }
         let deferred_award_domain = bytes.starts_with(HEX64_DEFERRED_AWARD_DOMAIN);
         let post_final_domain = deferred_award_domain || bytes.starts_with(HEX64_POST_FINAL_DOMAIN);
         let timed = post_final_domain || bytes.starts_with(HEX64_COURT_CONTEXT_DOMAIN);
@@ -417,6 +445,7 @@ impl<'a> ExecRegistration<'a> {
             key,
             context_bytes,
             profile,
+            gc2_terms: None,
             ticket_qualified_panel,
             post_final,
             deferred_award,
@@ -454,7 +483,8 @@ impl<'a> ExecRegistration<'a> {
     pub fn verify(bytes: &'a [u8], signature: &MLDSA87Signature) -> Result<(Self, [u8; 64]), ExecRegistrationError> {
         let key = registration_key(bytes);
         let row = Self::decode(bytes, key)?;
-        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*row.owner), &key, REGISTRATION_DOMAIN, signature)
+        let domain = if row.gc2_terms.is_some() { crate::palw_gc2::registration::SIGNATURE_DOMAIN } else { REGISTRATION_DOMAIN };
+        ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*row.owner), &key, domain, signature)
             .map_err(|_| ExecRegistrationError::OwnerSignature)?;
         Ok((row, key))
     }

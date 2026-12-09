@@ -90,7 +90,8 @@ impl PalwChainStateV2 {
             let (owner, horizon) = permit(route, receipt.reservation)?.ok_or("funded award missing permit")?;
             if owner != claim { return Err("funded permit owner differs from award"); }
             if let Some((subject, expected)) = super::super::qf1_terminal_court::post_final_permit_horizon(route, claim)? {
-                if self.qf1_final_attempt_owner(&funding.attempt) != Some(subject) || horizon != expected {
+                if self.qf1_final_attempt_owner_for_claim(claim, &funding.attempt)
+                    .map_err(|_| "invalid full-width funded Final owner")? != Some(subject) || horizon != expected {
                     return Err("funded permit differs from post-Final liability horizon");
                 }
                 continue;
@@ -100,7 +101,8 @@ impl PalwChainStateV2 {
                 if block != original { return Err("public Original differs from funded award"); }
                 deadline
             } else {
-                let subject = self.qf1_final_attempt_owner(&funding.attempt).ok_or("funded permit missing Final")?;
+                let subject = self.qf1_final_attempt_owner_for_claim(claim, &funding.attempt)
+                    .map_err(|_| "invalid full-width funded Final owner")?.ok_or("funded permit missing Final")?;
                 let certification: PalwClaimCertificationRowV1 = route.aux_row(PALW_SECURITY_CERTIFICATION_TABLE_V1,
                     &certification_fow1_key_v1(&subject.as_bytes())).ok_or("funded permit missing certification")?;
                 if certification.claim != claim.as_bytes() || certification.final_daa < deadline

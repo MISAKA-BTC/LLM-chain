@@ -78,6 +78,62 @@ impl ScheduleOpening {
     }
 }
 
+/// An isolated profile opens the first successor schedule committed by the
+/// initial recovery. Later openings come from selected handover receipts.
+#[cfg(feature = "private-integration-config")]
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+pub(crate) struct CourtSchedule {
+    pub first_terms: CommonRoleTerms,
+    pub first_opening: ScheduleOpening,
+    pub protected_successors: u8,
+}
+
+#[cfg(feature = "private-integration-config")]
+impl CourtSchedule {
+    pub const BYTES: usize = 1 + (2 * 64 + 4 * 8 + 4) + (3 * (8 * 8 + 64) + 2 * 8);
+
+    pub fn valid(&self) -> bool {
+        (1..=16).contains(&self.protected_successors)
+            && self.first_opening.successor(&self.first_terms).is_some()
+    }
+
+    pub fn close_bound(&self, state: &PalwChainStateV2, blue: u64, daa: u64, step: u64)
+        -> io::Result<Option<u64>>
+    {
+        let opening = if let Some(round) = state.tb1_current_common_handover()? {
+            let handover = state.tb1_common_handover(round)?
+                .filter(|receipt| receipt.round() == round)
+                .ok_or_else(|| io::Error::other("missing selected Court schedule handover"))?;
+            handover.opening.next().ok_or_else(|| io::Error::other("TB1 schedule exhausted"))?
+        } else {
+            let recovery = state.tb1_common_initial_recovery()?
+                .ok_or_else(|| io::Error::other("missing selected first cohort for Court schedule"))?;
+            if recovery.terms.plan.rounds[2].freeze_policy != self.first_terms.policy_root() {
+                return Err(io::Error::other("initial Court schedule differs from signed ROLE terms"));
+            }
+            self.first_opening.clone()
+        };
+        self.bound_from(opening, blue, daa, step)
+    }
+
+    fn bound_from(&self, mut opening: ScheduleOpening, blue: u64, daa: u64, step: u64)
+        -> io::Result<Option<u64>>
+    {
+        let mut last = None;
+        for generation in 0..self.protected_successors {
+            last = last.max(opening.rounds[..2].iter().filter_map(|round| {
+                super::super::stage_capacity::mining_close_daa_bound(
+                    blue, daa, step, round.vss_and_freeze_blue[5], round.release_from_daa,
+                )
+            }).max());
+            if generation + 1 < self.protected_successors {
+                opening = opening.next().ok_or_else(|| io::Error::other("TB1 schedule exhausted"))?;
+            }
+        }
+        Ok(last)
+    }
+}
+
 #[derive(Clone, BorshSerialize, BorshDeserialize)]
 pub struct Handover {
     pub epoch_number: u64,
@@ -169,6 +225,31 @@ mod tests {
         rounds[1].release_from_daa = 52;
         rounds[2].freeze_policy = Hash64::default();
         ScheduleOpening { rounds, blue_stride: 20, daa_stride: 10 }
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    #[test]
+    fn court_bound_covers_only_the_committed_successors_and_both_mining_rounds() {
+        let first_opening = opening();
+        let first_terms = CommonRoleTerms {
+            next_suite: Hash64::from_bytes([3; 64]),
+            next_schedule: first_opening.commitment(),
+            service_from_daa: 50,
+            service_until_exclusive: 57,
+            evidence_until_exclusive: 75,
+            exposure_sompi: 135,
+            max_candidates: 10,
+        };
+        let profile = CourtSchedule { first_terms, first_opening, protected_successors: 2 };
+        assert!(profile.valid());
+        assert_eq!(borsh::to_vec(&profile).unwrap().len(), CourtSchedule::BYTES);
+        assert_eq!(profile.bound_from(profile.first_opening.clone(), 3, 30, 10).unwrap(), Some(61));
+        assert_eq!(profile.bound_from(profile.first_opening.clone(), 39, 30, 10).unwrap(), None);
+        assert_eq!(profile.bound_from(profile.first_opening.clone(), 3, 62, 10).unwrap(), None);
+        assert!(!CourtSchedule { protected_successors: 0, ..profile.clone() }.valid());
+        let mut different = profile;
+        different.first_opening.rounds[0].release_from_daa += 1;
+        assert!(!different.valid());
     }
 
     #[test]

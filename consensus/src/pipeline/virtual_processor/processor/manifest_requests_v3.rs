@@ -54,6 +54,10 @@ impl NativeManifestReplayBudgetV3 {
         Self { remaining: passes }
     }
 
+    pub(super) fn remaining_v3(&self) -> usize {
+        self.remaining
+    }
+
     pub(super) fn charge_v3(&mut self) -> Result<(), NativeCoverageV1> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(|| fault("UTXO replay allowance exhausted"))?;
         Ok(())

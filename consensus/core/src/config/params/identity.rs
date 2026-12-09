@@ -1449,6 +1449,9 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
             evm_pq_launch: _,
+            // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: _,
         } = self;
         vec![
             ("palw_bootstrap_activation", *palw_bootstrap_activation),
@@ -3549,6 +3552,9 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch,
+            // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: _,
         } = self;
 
         fork(crescendo_activation, visit);
@@ -5277,6 +5283,9 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch,
+            // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: _,
         } = self;
 
         let mut h = ConsensusParamsId::new();

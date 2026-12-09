@@ -744,6 +744,7 @@ impl RpcApi for KaspaRpcClient {
             SubmitBlock,
             SubmitEvmDepositClaim,
             SubmitEvmTransaction,
+            SubmitPaidExecDraft,
             SubmitTransaction,
             SubmitTransactionReplacement,
             Unban,

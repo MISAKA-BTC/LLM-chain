@@ -129,3 +129,11 @@ that it is on the right one.
 - **The ARM64 Linux leg has not run yet.** It is a native glibc build on `ubuntu-24.04-arm`. Its
   first test is the first dry run, not a release.
 - **The SBOM describes the source tree** (the Cargo dependency graph), not a scan of each binary.
+
+## 5. T12更新候補の隔離リハーサル
+
+1. 最終ソースの40桁commit、作業ツリーとCargo.lock、toolchain、target、feature、各成果物のSHA-256を記録する。配布用の通常featureでビルドし、Linux x86_64のネイティブ環境で実行する。起動時のgenesis、parameter ID、schedule ID、境界を採択記録と照合し、隔離専用時計・source・試験用資金や容量設定の混入を検査する。
+2. 公開T12の保存済み正規履歴を隔離した環境で開く。旧バイナリ・設定・起動引数と更新前の選択tip、DAA、UTXO・PALW・EVMのcommitmentを記録する。元のClaim・Ticket・Court期限と予約、Bond、TB1、MAD2、POSITION、報酬予約を照合する。旧契約の処理に必要なDB、署名journal、share曝露記録を保全する。
+3. 同じ履歴で旧版から候補へ切り替え、採択済み境界の直前・境界・直後で新規受付を確認する。既受理の契約は元の版・期限で履行できることを確認する。同じ選択tipで4ノードの資産・未決義務・状態rootを比較し、restart、reorg、pruned・archival IBD後にも照合する。保存履歴が欠落した区間は未検証として記録する。
+4. 不一致が出た場合は該当ノードとworkerの署名・送信を停止し、障害発生時点のDB、ログ、署名journalを保全する。境界前は互換性を検証済みの旧版・設定・保存DBから復元し、署名journalとshare曝露記録は最新世代を使う。境界後は発効済み契約を扱える候補で正規履歴を再生する。旧版で境界後のDBを開く場合は、別途検証済みの互換手順を使う。4ノードで選択枝・資産・責任が一致してからworkerを再開する。
+5. 更新と復旧の開始・終了tip、試験結果、実行バイナリのSHA-256、発効境界、残存リスクを[PLANS.md](../../../PLANS.md)に記録する。G01〜G13の合格を公開判断の前提とし、公開への配備・発効・署名送信は別途承認を得て行う。

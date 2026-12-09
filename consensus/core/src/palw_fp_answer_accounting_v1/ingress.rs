@@ -101,6 +101,9 @@ impl std::ops::Deref for PalwFpAnswerExtrasV1 {
     }
 }
 impl PalwFpAnswerExtrasV1 {
+    /// Install the fixed-size Court proof after validating the complete candidate.
+    pub fn set_gc2_claim_quota(&mut self,proof:Option<crate::palw_state_v2::gc2_dealer_lifecycle::ClaimQuotaProof>){self.extras.gc2_claim_quota=proof;}
+
     /// After the fold, keep the admitted raw carriers through DB staging.
     /// Their own transport tickets cover the carriers and the schedule slots.
     pub fn into_assignment_actions_v2(self) -> Vec<crate::palw_state_v2::PositiveAssignmentScheduledActionV2> {

@@ -98,6 +98,10 @@ pub struct Moe2ExecCloseReceipt {
 }
 
 impl Moe2ExecCloseReceipt {
+    pub fn selected_parent(&self) -> Hash64 {
+        self.selected_parent
+    }
+
     pub fn preparation_for(&self, close: Hash64) -> Option<Hash64> {
         (self.block == close).then_some(self.preparation)
     }
@@ -261,8 +265,12 @@ pub fn verify_exec_close_with_rules(
         super::panel_policy::check_registration_capacity(&policy, config.palw_tb1_panel_policy_at(point.daa_score), competing)?;
     }
     let mut slots = Vec::new();
+    let mut shared_court_slots=std::collections::BTreeSet::new();
     let mut winner_slots = BTreeMap::new();
+    let mut preceding_stock: Option<(u64, u64)> = None;
+    let mut gc2_panel_reservations = BTreeMap::new();
     let mut winner_service_windows = BTreeMap::new();
+    let mut winner_periodic_stages = BTreeMap::new();
     let mut winner_marker_calendars = BTreeMap::new();
     let mut mining_eligibility = Ok(());
     let intent_count = exec_disclosure_count(config, point.daa_score, rows.values().map(|row| row.profile))?;
@@ -274,13 +282,16 @@ pub fn verify_exec_close_with_rules(
     let mut checked_intents = BTreeSet::new();
     let mut hex64_decisions = BTreeMap::new();
     let mut checked_paid_models = BTreeMap::new();
-    let recovered_schedule = if let Some(epoch) = parent.tb1_common_prepared_epoch(carrier.preparation)? {
+    let prepared_epoch = parent.tb1_common_prepared_epoch(carrier.preparation)?;
+    let original_capacity_id = prepared_epoch.as_ref().and_then(|epoch| epoch.capacity_policy);
+    let recovered_schedule = if let Some(epoch) = prepared_epoch.as_ref() {
         let pinned = parent.tb1_prepared_mining_pair(carrier.preparation, selected_parent)?
             .ok_or_else(|| invalid("missing common PREPARED roots"))?;
         if !config.palw_tb1_common_roles_active_at(preparation.daa_score) || pinned.commitment() != rounds.commitment()
             || epoch.plan.rounds[0].freeze_policy.as_bytes() != closure.policy_root {
             return Err(invalid("common EXEC close differs from its reserved PREPARED pair or freeze policy"));
         }
+        epoch.check_paid_window(config, point.blue_score, point.daa_score)?;
         true
     } else if config.palw_t12_initial_recovery_active_at(preparation.daa_score) {
         let before = preparation_state.tb1_initial_recovery()?;
@@ -313,7 +324,7 @@ pub fn verify_exec_close_with_rules(
                 let court = row.court_policy.ok_or_else(|| invalid("deferred award requires a signed Court clock"))?;
                 let post_final = row.post_final.ok_or_else(|| invalid("deferred award requires signed post-Final terms"))?;
                 let deadline = row.quote.ok_or_else(|| invalid("deferred award requires funded quote"))?.deadline;
-                policy.signed_terms(config, point.daa_score, court, post_final, deadline).map_err(invalid)
+                policy.signed_terms(config, point.daa_score, court, post_final, deadline, original_capacity_id).map_err(invalid)
             }).transpose()?;
         if !row.accepts_mining_policy(winner_only, post_final_policy, expected_award) {
             return Err(invalid("signed paid mining policy differs from its registration boundary"));
@@ -327,6 +338,16 @@ pub fn verify_exec_close_with_rules(
         {
             return Err(invalid("EXEC input outside its registration history or policy"));
         }
+        if let Some(terms) = row.gc2_terms {
+            let profile = config.isolated_gc2_profile_at(point.daa_score)
+                .ok_or_else(|| invalid("GC2 EXEC requires the independently installed active profile"))?;
+            terms.check_new_registration(profile, &row, point.daa_score)
+                .map_err(|_| invalid("GC2 EXEC differs from its signed profile or reservation activation"))?;
+            if !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { .. })
+                || !row.ticket_qualified_panel || row.court_policy.is_none() || row.quote.is_none() {
+                return Err(invalid("GC2 EXEC requires a funded registered decoder and winner Court contract"));
+            }
+        }
         let Some(quote) = row.quote else { continue };
         if let Some(terms) = row.post_final {
             let (_, ask) = quote.budget_ask_at(config, parent, point.daa_score).map_err(|_| invalid("post-Final funding unavailable"))?;
@@ -336,8 +357,27 @@ pub fn verify_exec_close_with_rules(
             }
         }
         if row.ticket_qualified_panel {
-            let terms = super::winner_clock::registration_terms(config, point.daa_score, row.deadline_exclusive_daa, quote.deadline)
-                .map_err(invalid)?;
+            let is_p2 = row.gc2_terms.is_some();
+            let opening_daa = if is_p2 && config.isolated_court_schedule_active_at(point.daa_score) {
+                // Its ancestry has already been established. Bind the signed opening DAA
+                // to this actual selected header before using it to choose contract terms.
+                let header = native.get_header(row.registration_anchor).map_err(io::Error::other)?;
+                if (config.isolated_court_schedule_active_at(header.daa_score)
+                    || config.isolated_court_schedule_active_at(row.open_daa)) && row.open_daa != header.daa_score {
+                    return Err(invalid("P2 signed opening DAA differs from its selected anchor"));
+                }
+                header.daa_score
+            } else {
+                row.open_daa
+            };
+            if is_p2 && crate::palw_gc2::shared_court_schedule::selected(config, opening_daa) {
+                if !crate::palw_gc2::shared_court_schedule::on_held_history(native,row.registration_anchor)? {
+                    return Err(invalid("shared Court signed Original is outside adopted R11 history"));
+                }
+                shared_court_slots.insert(slot);
+            }
+            let terms = super::winner_clock::registration_terms_for_opening(config, point.daa_score, opening_daa, is_p2,
+                row.deadline_exclusive_daa, quote.deadline).map_err(invalid)?;
             if row.split_filing_policy != config.palw_split_filing_policy_at(point.daa_score)
                 || row.local_evidence_policy != config.palw_local_evidence_policy_at(point.daa_score) || row.court_policy != terms || terms.is_some_and(|policy| close_bytes.is_none_or(|size| size > policy.source_body_bytes)) {
                 return Err(invalid("winner contract differs from adopted Court terms or source body capacity"));
@@ -404,7 +444,7 @@ pub fn verify_exec_close_with_rules(
                     return Err(invalid("paid EXEC resource bound, difficulty snapshot or funding window differs"));
                 }
                 // Share validation only across identical signed model openings.
-                let terms = (accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens, row.ticket_qualified_panel);
+                let terms = ((accepted, descriptor, row.class_id, row.model_root, row.tokenizer, row.max_leaves, hex64, row.vocab, row.max_positions, row.job_tokens, row.decode_tokens, row.ticket_qualified_panel), row.gc2_terms.map(|_| row.key));
                 let material = if let Some(verified) = checked_paid_models.get(&terms) {
                     *verified
                 } else {
@@ -427,17 +467,53 @@ pub fn verify_exec_close_with_rules(
                             return Err(invalid("paid EXEC context codec differs from the registered checker"));
                         }
                         if hex64 {
-                            let decoder = crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
+                            let class = state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?;
+                            // GC2 recomputes signed runtime terms from the real program and
+                            // layout. Admit all cloning/decoder scratch before either open.
+                            let gc2_disclosure = if row.gc2_terms.is_some() {
+                                Some(crate::palw_tb1::mad2_admission::registration::split_hex64_program(program)
+                                    .ok_or_else(|| invalid("GC2 registered decoder disclosure is malformed"))?)
+                            } else { None };
+                            let mut gc2_workspace = if let Some((layout, _, _)) = gc2_disclosure {
+                                crate::palw_gc2::runtime::reserve_input_workspace(&class.program, layout, row.job_tokens)
+                                    .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?
+                            } else { None };
+                            let registered = crate::palw_tb1::mad2_admission::registration::open_registered_hex64(
                                 &decision.proposal, state, program, config, daa,
                             ).ok_or_else(|| invalid("missing paid HEX64 disclosure"))?;
-                            if model.tokenizer != state.tir_class_v1(&model.class).ok_or_else(|| invalid("missing HEX64 class"))?.tokenizer_id
+                            let runtime = if let Some((layout, base, frame)) = gc2_disclosure {
+                                use crate::palw_tir_class_v1::{PalwTirClassV1, PALW_TIR_CLASS_VERSION_V1};
+                                let profile = config.isolated_gc2_profile()
+                                    .ok_or_else(|| invalid("GC2 runtime profile is unavailable"))?;
+                                let fence = config.palw_tir_v1_fence().filter(|f| f.activation.is_active(daa))
+                                    .ok_or_else(|| invalid("GC2 registered TIR rules are inactive"))?;
+                                if class.prim_set_id != fence.prim_set_id || class.check_program_v1().is_err() {
+                                    return Err(invalid("GC2 class program differs from the active registered primitive set"));
+                                }
+                                let opened_class = PalwTirClassV1 {
+                                    version: PALW_TIR_CLASS_VERSION_V1,
+                                    program: class.program.as_ref().clone(),
+                                    layout: borsh::from_slice(layout).map_err(|_| invalid("GC2 registered layout opening is malformed"))?,
+                                    tokenizer_id: class.tokenizer_id,
+                                };
+                                if opened_class.layout_digest() != class.layout_digest {
+                                    return Err(invalid("GC2 registered layout opening differs from its native class record"));
+                                }
+                                let runtime = crate::palw_gc2::runtime::Runtime::from_verified_registration(
+                                    profile, &row, &opened_class, base, frame,
+                                ).map_err(|_| invalid("GC2 signed numerical/runtime/input terms differ from the actual registered program"))?;
+                                if let Some(owner) = &mut gc2_workspace { owner.materialized_v1(); }
+                                Some(runtime)
+                            } else { None };
+                            let decoder = runtime.as_ref().map_or(&registered, |runtime| runtime.decoder());
+                            if model.tokenizer != class.tokenizer_id
                                 || row.max_leaves < decoder.required_trace_capacity(row.job_tokens, row.ticket_qualified_panel)
                                 || !decoder.accepts_exec(row.vocab, row.max_positions, row.job_tokens, row.decode_tokens)
                             { return Err(invalid("paid HEX64 disclosure differs from active registered decision")); }
                             if row.ticket_qualified_panel {
                                 let class = state.tir_class_v1(&row.class_id).ok_or_else(|| invalid("missing winner TIR program"))?;
                                 material = Some(super::winner_capacity::check_registered_winner(
-                                    config, &decoder, row.job_tokens, program, &class.program, row.court_policy, row.local_evidence_policy, row.split_filing_policy,
+                                    config, decoder, row.job_tokens, program, &class.program, row.court_policy, row.local_evidence_policy, row.split_filing_policy,
                                 ).map_err(invalid)?);
                             }
                             hex64_decisions.insert(accepted, descriptor);
@@ -450,23 +526,75 @@ pub fn verify_exec_close_with_rules(
                     checked_paid_models.insert(terms, material);
                     material
                 };
-                if let Some((bytes, direct)) = material {
+                if let Some((mut bytes, direct)) = material {
                     if let Some(policy) = row.court_policy {
                         let window = policy.hard_deadline_window(point.daa_score, row.deadline_exclusive_daa, quote.deadline)
                             .ok_or_else(|| invalid("winner Court service window exceeds the signed horizons"))?;
-                        super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
-                        let demand = super::winner_capacity::winner_service_rate(
-                            config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct, row.split_filing_policy,
-                        ).map_err(invalid)?;
+                        if row.gc2_terms.is_some() {
+                            super::winner_capacity::check_supplier_original_mass_gc2(config, row.context_bytes, row.job_tokens, point.daa_score)
+                                .map_err(invalid)?;
+                        } else {
+                            super::winner_capacity::check_supplier_original_mass(config, row.context_bytes, point.daa_score).map_err(invalid)?;
+                        }
+                        let mut demand = if row.gc2_terms.is_some() {
+                            super::winner_capacity::winner_service_rate_gc2(
+                                config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct, row.split_filing_policy,
+                            )
+                        } else {
+                            super::winner_capacity::winner_service_rate(
+                                config, row.context_bytes, row.job_tokens, row.max_leaves, policy, direct, row.split_filing_policy,
+                            )
+                        }.map_err(invalid)?;
+                        if row.deferred_award.is_some() && config.palw_tb1_stage_capacity_policy().is_some_and(|p| p.original_window && Some(p.id()) == original_capacity_id) {
+                            demand.include_shared_worker_groups(config, row.context_bytes, row.job_tokens).map_err(invalid)?;
+                        }
+                        if row.gc2_terms.is_some() {
+                            let quote_slot = slots.last().ok_or_else(|| invalid("missing signed P2 EXEC slot"))?;
+                            let program = programs.get(&descriptor).ok_or_else(|| invalid("missing P2 registered program"))?;
+                            if let Some(booking) = crate::palw_state_v2::gc2_panel_v2::prepare_exec_reservation_v2(
+                                config, parent, point, quote_slot, &row, program, rounds.exec(), bytes, demand, window.0, window.1,
+                            )? {
+                                bytes = booking.material_bytes();
+                                demand = booking.service();
+                                gc2_panel_reservations.insert(slot, booking);
+                            }
+                        }
                         winner_service_windows.insert(slot, (window.0, window.1, demand));
                         if row.deferred_award.is_some() {
                             let shared = config.palw_post_final_policy_at(point.daa_score).and_then(|p| p.deferred_award)
                                 .filter(|p| p.from_daa <= point.daa_score).ok_or_else(|| invalid("shared Court calendar is inactive"))?;
+                            if config.palw_tb1_stage_capacity_policy().is_some_and(|p| p.original_window && Some(p.id()) == original_capacity_id) {
+                                let stages = super::winner_capacity::PeriodicCourtStages::from_signed(policy,
+                                    row.local_evidence_policy.ok_or_else(|| invalid("missing local Court bounds"))?,
+                                    row.split_filing_policy.ok_or_else(|| invalid("missing split Court bounds"))?,
+                                    row.post_final.ok_or_else(|| invalid("missing post-Final Court terms"))?).map_err(invalid)?;
+                                winner_periodic_stages.insert(slot, stages);
+                            }
                             winner_marker_calendars.insert(slot, shared.marker_calendar(config, policy).map_err(invalid)?);
                         }
                     } else {
-                        super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, false)
-                            .map_err(invalid)?;
+                        if row.gc2_terms.is_some() {
+                            super::winner_capacity::winner_contract_stage_masses_gc2(config, row.context_bytes, row.job_tokens, row.max_leaves, false)
+                        } else {
+                            super::winner_capacity::winner_contract_stage_masses(config, row.context_bytes, row.job_tokens, row.max_leaves, false)
+                        }.map_err(invalid)?;
+                    }
+                    if row.gc2_terms.is_some() && config.isolated_gc2_profile_at(point.daa_score).is_some_and(|p|p.manifest().version==2)
+                        && !gc2_panel_reservations.contains_key(&slot) {
+                        return Err(invalid("P2 original lacks protected pre-EXEC stock and service"));
+                    }
+                    let bytes = if gc2_panel_reservations.contains_key(&slot) { bytes } else {
+                        crate::palw_gc2::registration::with_fault_stock(bytes, row.gc2_terms).map_err(invalid)?
+                    };
+                    // A pending old opening can survive the fork, but its batch may
+                    // only use the stock authorized by its own signed resource terms.
+                    if config.isolated_court_schedule_active_at(point.daa_score)
+                        && let Some(clock) = row.court_policy
+                        && Some(clock) == config.palw_winner_court_clock
+                    {
+                        let (subtotal, _) = preceding_stock.unwrap_or((0, clock.network_stock_bytes));
+                        preceding_stock = Some((subtotal.checked_add(bytes).ok_or_else(|| invalid("pre-fence Court stock overflows"))?,
+                            clock.network_stock_bytes));
                     }
                     winner_slots.insert(slot, bytes);
                 }
@@ -481,6 +609,9 @@ pub fn verify_exec_close_with_rules(
     // Older evaluation closes may retain their receipt without funding. A batch
     // promising winner intake must book all its mining slots before EXEC release.
     if !winner_slots.is_empty() { mining_eligibility.map_err(invalid)?; }
+    let planned_court_close_bound = if winner_periodic_stages.is_empty() { None } else {
+        config.palw_prospective_court_close_bound(parent, point.blue_score, point.daa_score)?
+    };
     Ok(VerifiedMoe2ExecClose {
         hex64_decisions,
         roots: ExecCloseRoots { consumer_set: closure.consumer_set_root, policy: closure.policy_root },
@@ -493,9 +624,14 @@ pub fn verify_exec_close_with_rules(
             daa_score: point.daa_score,
             private_from,
             timed_winner_contracts: config.palw_winner_court_clock.is_some_and(|policy| point.daa_score >= policy.from_daa),
+            gc2_panel_reservations,
+            shared_court_slots,
             winner_service_windows,
             winner_marker_calendars,
+            winner_periodic_stages,
+            planned_court_close_bound,
             winner_slots,
+            preceding_stock,
             slots,
         },
         mining_eligibility,

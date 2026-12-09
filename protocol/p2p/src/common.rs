@@ -40,6 +40,9 @@ pub enum ProtocolError {
     )]
     WrongConsensusParams(String, String, String),
 
+    #[error("isolated GC2 profile mismatch - local: {0}, remote: {1}")]
+    WrongIsolatedGc2Profile(String, String),
+
     /// **Same network, same genesis, same rules — a different position on the fence schedule**
     /// (ADR-0072 SA-2). The one case `WrongConsensusParams` structurally cannot catch: the identity
     /// id is computed with every fence normalised away, so two builds that disagree about a fence

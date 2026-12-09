@@ -97,6 +97,10 @@ PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は
 
 ## 11. 事後Court付き有償G14の受賞と経済成熟（2026-12-05 採択、公開未有効化）
 
+通常網で事後Court付きFinalを受け付ける場合、RFC-0020の新規有償契約境界に属する元assignmentと、Originalで受理された事後Court契約の両方を照合する。後から日程profileを切り替えたことだけでは既存slotの受付条件を変更できない。Finalの共通判定は元G14 dutyと承認、Miner/Panel双方の存続lot、未解決の係争、署名済み最終期限を再検査する。
+
+受賞builderは選択枝の成功Finalから元Ticket、Miner/Panelの元責任lot、Court状態、予算と支出可能な原資を再照合する。原資不足は同じ契約で有効期限内に再照合する。受賞受付で一回消費・receipt・原資拘束・予算消費を一括し、reorgで同じ組を取り消す。経済成熟と成熟後の支出/exportは別に追跡する。
+
 本節を新契約の共通規則とする。ネットワーク、genesis、発効境界、契約版とpolicy digestを合意設定に固定し、EXEC登録の署名とcloseで選択する。境界をまたいでも受付済みの契約を再分類しない。旧契約の署名、期限、経済規則、未決責任、解除済みlotは元規則で扱う。未知版、前提の欠けた設定、未対応の履歴・checkpointは拒否する。
 
 | 遷移 | 選択状態で検査する条件 | 書き込む結果 |
@@ -124,6 +128,250 @@ PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は
 
 対象Claimに未決義務・適格な係争がある間は成熟を止める。後発反証で無効になった拘束原資は元契約の失権会計に一回移す。受賞済みTicketは選択枝上で消費済みのままにする。責任lotの個別slashと拘束報酬の処分を別に計上する。通常責任の終了後も経済成熟前の拘束は残る。release/reorg処理は区別し、別枝では受賞、消費、原資、アンカー、成熟、支払いの差分を選択枝の順序で再計算する。
 
+### 11.2.1 有界成熟選定と探索継続（2026-12-07 隔離実装規範）
+
+本項は独立G05 terms（from_daa、max_original_depth、max_custody_bytes、max_progress_bytes）を隔離profileへ明示して固定する。GC2の発効とG05の発効は別条件であり、旧params identityと旧bootstrap rootを再解釈しない。terms無し又はfrom_daa未満ではcursor・探索・成熟・debitを一切書かず旧byte列を再生する。事前と復元時に未受賞Originalを含む全元契約の深度、全Lと関連行のbyte上限を照合し、上限不足の設定を採用しない。本項は新しいブロック処理の有効化境界と資源profileをネットワーク設定へ固定して導入する。元assignment、原資発行版、署名済み期限、責任lot、配分と経済深度を変更しない。既存4 DBの継承点と有効化DAAは、旧義務の棚卸しと同一候補の境界試験後に固定する。公開発効を兼ねない。
+
+対象集合は親状態の既存MOE3拘束原資行（key `MOE3L || Claim ID`）とする。認証cursor直後のClaim IDをbyte昇順に一件だけ選び、末尾に達したときだけ先頭へ戻る。初回は先頭から始める。空集合では何も選ばない。成熟済み、係争中、価格不成立、探索未完了の場合もcursorを選んだClaimへ進める。候補ブロック内の新受賞をこの選定へ割り込ませない。別の未移行indexを前提にせず、元の拘束行を保持したまま履歴再生できる。
+
+元契約の経済深度dは正値で、当該元policyについて認証された最大値以下を要する。一回の選定で検査するアンカー候補行は最大 `2d+1`。最終成熟gateの再検査d件を予約し、既存候補の再検査を先に行い、その残りで新しい行を読む。最終gateを含めて2d+1を超えない。不適格行、重複行、Court保留行も読取数に数える。積・加算・usize変換はcheckedとし、元policyの上限、serialized byte上限、独立した有界system-work枠とtyped keepメモリ予約を満たせない設定は有効化しない。このsystem-work枠は既存transaction Massや架空のblock-wide work meterへ換算しない。1回の選定・2d+1のanchor照合・親/候補各9個以下のcustody record・親/候補各1個のprogress読取を上限とし、課金callbackはこの専用枠の上限と一回性を照合する。native RAMはallocation-free codec走査、nested原資plan、typed Anchor Vec/BTree identity set/receipt/source解決workspaceから事前予約し、state/deltaのretained ownerまでleaseを保持する。経済深度30を公開の安全値として採択する規則ではない。
+
+Claimごとの探索行は版1、元award、元policy、元深度、次に読むexclusive ordinal、走査終端フラグ、最大d件の候補を保存する。ordinal 0は新しい走査の開始を表し、有効アンカーには用いない。各候補はordinal:u64、Claim:64 B、Final subject:64 B、Final block:64 B、DAA:u64、blue:u64の216 B。整数はBorshのlittle-endianとし、検索行は固定150 Bと候補数×216 Bの厳密長を検査してから復元する。未検査Vec長による割当を行わない。
+
+走査は親状態のordinal indexを新しい方から古い方へ進め、次位置と得られた候補を同じPALW journalへ保存する。新アンカーの到着だけで途中の走査を先頭へ戻さない。元award以前へ到達した走査は終端し、不足していれば次回の選定で現在の最新位置から新しい一巡を開始する。途中で見つかった適格候補は失わずに保持する。候補は支払い前だけでなく各再開時にも、親とCourt適用後状態の同一ordinal・元Final・Claim・選択系列・厳密な後続位置・元期限・未決義務に照合する。失格候補を除き、別の候補を探す。探索途中を「成熟した」「適格アンカーが存在しない」のどちらにも読み替えない。
+
+cursorと探索行は既存MOE3のkernel table 212の `MOE3/v5/maturity-cursor` と `MOE3/v5/maturity-search/ || Claim ID` に保存する。これは選択状態の一部であり、ローカルファイル、gossip到着順、wall clock、RPCの候補指定を入力にしない。undo/redoとpruned復元は元award/policyへの結合、件数・bytes、ordinal順序、重複を再検査する。
+
+### 11.2.2 成熟証跡と原子的な原資処理
+
+最初に成熟条件が成立した候補で、版1のMaturityReceiptを `MOE3/v5/maturity/ || Claim ID` に一度だけ記録する。元Claim・WorkKey・award・Final subject・policy、元EXEC close/slot/reservation、元funding outpoint/額/source DAA/原資版、実UTXOのblock DAA、成熟block/DAA、選択親で既に確定したsafe frontierのblue/hashと厳密にd件の適格アンカーを結合する。候補自身のown-work/nonceで進んだfrontierは当該候補の成熟には使わない。一方、同候補Courtの反証・保留・停止はClaimと元アンカーの資格再検査へ反映する。保存形式は固定506 B（Vec長を含む）とd×216 Bである。receipt自身を含むpost-state rootを内部へ置かず、外側のPALW rootで認証する。
+
+役務支払、市場reserve振替、v2期限後burnは別の用途で一回ずつ記録する。用途別debit receiptは元MaturityReceipt、前入力outpointと額、実UTXO属性、今回の支出額、残余outpointと額、処理blockを結合する。役務を先に、その後に市場成立又は許可された期限処理を適用する。同じClaimの市場成立と期限後burnは排他的である。支払queueへ入れた額と実原資から引いた額、市場reserveの増加と市場debit、burn累計と実減少を別々に一致させる。原資版ごとの残額保全はRFC-0016 §10の規則に従う。
+
+通常processor、template、受理・再生はいずれも、選択親の候補選定、同batchのCourt・取消・回収、親frontierによる成熟再検査、原資計画、PALW更新とUTXO/MuHash更新、commitment検査の順を使う。PALW journalだけ、UTXO差分だけ、multisetだけを先に公開しない。composed UTXO viewで入力を再照合し、残余outpointの重複も確認する。エラー時は候補全体を破棄する。同じ有効profileの通常受理・template投影・再生で適用順を一致させる。G05未発効の旧処理順は保持する。残余outpointは元入力outpointとClaimからのみ導出し、candidate block/hashを用いない。
+
+元LockedAwardは初期契約と受取planの証跡として保持する。終端復元では、元の初期AwardReceiptへ戻した開き、MaturityReceipt、用途別debitの連鎖、最終AwardReceipt、市場・POSITION・役務queue・burn累計、残余UTXOの全対応を検査する。未成熟専用assertionを緩めるだけで終端snapshotを受理しない。原資UTXOのblock DAAとIssuedFunding.source_daaは異なる時計なので等号を要求しない。前者は残余UTXOへ保持し、後者は元原資版・役務policyの照合に使う。
+
+2026-12-07に別途承認された新GC2登録専用worker購入予算Dの失権は、元契約への明示承諾markerを必要とする別の処理とする（T12_REWARD_FORFEITURE_PROPOSAL.md、RFC-0016新GC2節）。本項の成熟処理だけで旧Lへ報酬没収・別人への配分を追加しない。係争又は不正の成立で未実行の成熟・支出を停止し、元Ticket消費、拘束原資、未決責任、成立済み役務権を保持する。
+
 ### 11.3 発効前の照合
 
 資源に余剰がある隔離4ノードで、事後Court期間の重なる実SmolLM2 Claimを通常経路で連続受賞させる。各ブロックのhash、元Final、Ticket一回消費、原資、拘束出力、UTXO commitmentとPALW rootを4ノードで照合する。0件でも正常受賞し、成熟深度未満・対象位置未到達・適格係争中の支出は拒否され、正規成熟後に一回だけ決済されることを確認する。失効直前と同境界、重複、同ブロックの申立優先、後発有罪と正当な最遅反証、並行容量の超過、別枝での競合、restart・reorg・archival/pruned IBDも対象とする。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+### GC2 隔離v3のヘッダーとcodec
+
+独立した隔離GC2 manifestを採択したnetwork/genesisだけで、発効DAA以後のheader versionを3とする。旧v0/v1/v2は従来のbyte列・hash・PoW前画像を保持する。v3は既存フィールド列の後ろに、次の固定192 bytesをこの順で持つ。
+
+~~~text
+contract_id[64] | SecurityParent[64] | ordered_acceptance_root[64]
+~~~
+
+contract_idはRFC-0020の全体raw manifestのIDであり、dealerだけのprofile IDではない。三つの値は全て非零とする。空の実効取引列でも正規domain付きdigestを用い、零値を代用しない。旧版に付加拡張、新版の欠落・長さ違反・零値、未知版を拒否する。in-memoryの旧版は全零の固定型を持つが、旧版のBorsh・DB・wireにOption tagや追加長を置かない。
+
+Block IDと各pre-PoW入口は、既存の各前画像末尾へ同じ192 bytesを加える。既存PALW post-PoW commitmentの除外規則は維持する。parents cache経由も同じwriterを使い、不完全なv3を旧hashへfallbackしない。受信全fieldを復元し、形状を検査してからhashを確定する。v3の導入はEVMの発効を意味しない。EVM fieldの許可と実行は元のEVM発効条件で独立に判定する。
+
+HeaderのBorshとserde/bincodeはversionを読んで、旧19fieldのみ、または旧19fieldと固定拡張1fieldを読む。DBのHeaderWithBlockLevelや連続Headerでは、旧版の次のfieldを拡張として読まない。EOF fallbackは禁止する。Hash64の通常binary serdeに付く長さprefixは既存fieldで維持し、新拡張自身は192個のu8 tupleとして固定幅保存する。JSONの新拡張はcontractId、securityParent、orderedAcceptanceRootを持つgc2Extension objectとする。
+
+P2P BlockHeaderのfield21とgRPC RpcBlockHeaderのfield22はbytes gc2Extensionとする。WRPCは旧headerのserializer版6と旧bytesを保持し、新headerだけ版7で固定拡張を末尾に置く。各decoderは未知serializer版、版と拡張の不一致を拒否する。template、submit、block/header relay、IBD、JS/WASM、DBからの再構築で同じ192 bytesを保持する。
+
+### GC2 SecurityParent起点の実効順序v1
+
+正規実行の取り込みblock集合を次で定める。Pastは検証済みDAGの原parentsによる厳密祖先集合であり、SecurityParentを後から旧GHOSTDAG選択親へ置換しない。
+
+~~~text
+{SecurityParent} ∪ (PastInclusive(raw parents) − PastInclusive(SecurityParent))
+~~~
+
+SecurityParent自身を先頭に置く。残るblockは原parentsの先行制約によるtopological順とし、同時に実行可能な候補間はcanonical hash bytesの昇順で一意に決める。raw parentsの列順、blue work、受信・並列完了順をこの比較に用いない。SecurityParentはraw parents内に存在しなければならない。原parentsの重複、cycle、identity不一致、profile不一致を拒否する。
+
+集合の計算には採択済みmax_merge_groups、max_parent_reads、max_parent_edgesを適用する。headerやreachabilityの不足はVerificationPendingであり、空parents、空merge-set、旧選択親による成功に置換しない。同じplanのblock列をUTXO・PALW・有効なEVM laneへ渡す。宣言したrootを実際のfold結果として再入力してはならない。
+
+実効順序rootの前画像は、SHA3-512へ以下をこの順で入力したものとする。
+
+~~~text
+"MISAKA/PALW/GC2/effective-acceptance-order/v1"
+| contract_id[64] | SecurityParent[64] | group_count:u32LE
+| 各groupの (source_block[64] | accepted_count:u32LE
+             | 各受理取引の (index_within_block:u32LE | transaction_id[64]))
+~~~
+
+groupは前記planの全blockを同順で含み、受理取引0件のgroupも残す。先頭SecurityParent groupは元coinbaseをindex0として先頭に含む。他groupのcoinbaseは含めない。group内indexは厳密昇順、受理transaction_idは全groupを通じて一意とし、採択済みmax_accepted_transactionsを超える列を拒否する。未受理取引をaccepted列に入れない。既存のsort済みaccepted-ID Merkle rootは別のcommitmentとして維持し、順序rootの代用にしない。
+
+### GC2 Header取得と実fold認証の境界
+
+Header-only取得はprofile、版、発効、hash、raw parents内のSecurityParent宣言までを認証する。通常acceptanceで同じSecurityParent起点の実UTXO commitment、親PALW post-state root、前記実効順序を照合してから、型付けされたaccepted linkを公開する。未検証候補、失敗したfee projection、Header-onlyの宣言から選択storeを更新しない。採掘時の取引再選定でplanやfoldが変わる場合は、順序root・header・pre-PoWを再作成する。
+
+palw_state_rootはSecurityParentのpost-state rootとする。現在blockのpost-stateは自分のhashを含むため、自分のHeaderへ直接入れない。ExecutionAnchorのpost-stateは、そのanchorを実際のSecurityParentとする検証済み直接子から開く。旧native selected-parent readerによるローカルpre-share検査は、GC2 accepted linkの代用にならない。
+
+accepted linkの保存recordにはversion1、profile、block、parent、parent PALW root、UTXO root、ordered acceptance rootを保持する。raw recordのdecodeだけではaccepted linkを作れない。再生時は同じfoldと照合し、pruned復元では当該recordを含む認証済み状態・checkpointを検証する。認証された根拠のない行は保留または拒否する。
+
+### GC2 Gate Cを接続するだけでは不十分な箇所
+
+現行comparatorはsafe frontierのblue score、safe weight、live total、hashの順で比較する。未認証仕事が間接的にfrontier、blue score、anticone、pruning候補へ影響するなら、weightの加算箇所だけをguardしても安全性境界が閉じない。
+
+GC2では「全ての安全性比較は同じ認証仕事集合から導出する」を必須とする。
+
+### GC2 初版の具体的な選択規則
+
+本案の初版は、**明示的な親系列上の認証仕事量を比較する保守的なprofile**とする。DAGの並行搬送・参照は維持できるが、GHOSTDAGの旧安全性順序をそのまま維持する小修正ではない。この変更はRFC-0015の独立した採択事項とする。
+
+1. 新headerはSecurityParentを明示し、生成時に固定する。raw blue workを見て後からSecurityParentを変更しない。
+2. 正規ledgerの親系列とSecurityParent系列を一致させる。Node内部に二つの「正規チェーン」を作らない。
+3. DAG mergeで取り込む取引集合・順序・実効state rootはheader文脈に固定する。祖先であるだけでは、UTXO消費や受賞が実効状態に残ったとみなさない。
+4. Gate C認証仕事wの支持先a(w)は、EXEC前に固定したExecutionAnchorとする。
+5. wをどのcarrierへ掲載してもa(w)は変わらない。
+
+各anchor Aについて、
+
+\[
+\operatorname{Own}(A)=
+\sum_{\substack{w:\ a(w)=A\\w\text{が有効・一意}}}v(w)
+\]
+
+\[
+\operatorname{Score}(A)=
+\sum_{X\in\operatorname{SecurityAncestors}(A)\cup\{A\}}
+\operatorname{Own}(X)
+\]
+
+とする。比較候補はOwn(A)>0のanchor、およびbootstrap起点に限定する。
+
+~~~text
+compare(A, B):
+    first compare Score(A), Score(B)
+    if equal compare the fixed anchor hashes by canonical byte order
+~~~
+
+frontier高さ、carrier個数、raw blue score、未認証live量、未認証子のhashを上位比較keyやfallbackに使わない。
+
+即時受賞したOwn=0のblockも、現在のsecure headの先にある検証済み暫定拡張として保持・生成でき、次のExecutionAnchorに使える。そのanchorへ正規仕事が付いた段階で初めて安全性の比較候補になる。これにより、未支持の受賞blockを次の仕事で保護する起動経路を確保する。
+
+暫定拡張の選択は、認証されたheadを上書きする別の正規チェーンではない。資源上限内のparent-validな拡張から選択できるが、そのローカル選択、carrier数、暫定深度をsafe/settled・外部確定へ入力しない。新しいsecure headと両立しない暫定作業は通常の孤立作業として扱う。
+
+### GC2 v(w)と仕事量
+
+GC2の安全性比較に用いる初期の規範重みを、事前固定された共通Ticket閾値thetaについて、
+
+\[
+v(w)=\left\lfloor\frac{2^{256}}{\theta(w)}\right\rfloor,
+\quad 1\le\theta(w)\le2^{256},\quad T(w)<\theta(w)
+\]
+
+とする案を採用する。全モデル係数は1であり、実測GPU秒、自己申告FLOPs、Gate C署名者数を掛けない。theta=0は新規当選試行停止とし、除算もcreditも発生させない。
+
+これは**期待される正規Ticket試行数に対応する整数重み**であり、物理的計算量・消費電力・必須演算回数の証明ではない。model・jobごとの正しい一試行の費用差は残る。異なるtarget世代を比較する際の規範正規化として明示し、既存pwu、MOE3報酬、MWA1のCCUへ暗黙変換しない。
+
+thetaは256bit値と上端2^256を区別できる正規表現とする。v、Own、Scoreの初版整数型はunsigned 512bit、checked加算とし、飽和加算・wraparound・浮動小数比較を禁止する。上限を超える入力は事前上界検査で拒否する。thetaは検証された元契約の値だけを読み、certificateの自己申告値で置換しない。
+
+この新しい重み単位の採択を見送る場合、GC2の公開有効化も見送る。別の重み式を実装者が任意に補完してはならない。元profileのtarget生成・更新を使う箇所は、未認証carrierの速度から攻撃者がtargetを操作できないことを別途検証する。
+
+正しい計算の生成能力についての安全性評価はこの単位で行う。安価な正当モデルが重み生成を支配できる場合は、モデル認可・将来profile・目標値の設計問題として評価する。署名多数やSlashで費用下界を証明したとはしない。
+
+### GC2 搬送からの独立と一回性
+
+Gate C証明は専用の有界gossip・取得経路でも伝播でき、現在選択中のcarrierへの包含だけをfork-choice indexへの取込条件にしない。必要な履歴、元登録、割当、元本予約、署名条件は証明の参照から検証する。未知の前提履歴はVerificationPendingとする。
+
+加点に必要な登録権・試行slot・事前拘束枠は、ExecutionAnchorの固定済みSecurityParent履歴から導出する。将来のGate C抽選は、事前拘束済みの一意slotへ決定論的に割り当てる。anchor後の競合枝で同じ権利を別々に予約した証明を、共通anchorのOwnへ合算してはならない。そのような後付け予約は、gossip証明のcredit資格を与えない。
+
+Own/Scoreは観測済み有効証明から再構成するfork-choice indexである。証明の到着ごとに、過去ブロックのstate rootを書き換えない。経済状態・支払い・認証receiptは、選択枝に掲載された正規取引で原子的に更新する。
+
+同じWorkKeyを共通祖先AからB/Cの両枝へ転載しても、加点はAへの同じ一件であり、B/Cの優劣を変えない。Bを支持する新しい仕事には、Bを含む履歴に結合した新しい規範計算が必要である。
+
+過去の署名の時刻・拘束を、署名中の自己申告時刻だけで判定しない。認証文脈と受付世代を元履歴で検証し、[RFC-0018のGC2規範](0018-storage-pruning-and-ibd.md#gc2新規契約)の古い鍵・古いsnapshotの規則を併用する。
+
+### GC2 全consumerへの適用
+
+以下は共通のGC2 eligibility・比較器を使う。
+
+- virtual selected parent、候補探索、block acceptance、miner template。
+- safe frontier、settled frontier、EXEC生成credit、経済成熟。
+- archival/pruned IBD、pruning point、restart、reorgのundo/redo。
+- RPC、EVM safe/finalized、wallet、Studio、indexer、外部払出しgate。
+
+header-only blue workは取得順のhintに限定する。意味上未検証の候補を正規採用しない。未取得は不正とは異なり、保留・資源上限・再取得の状態として扱う。
+
+### GC2 残る証明義務
+
+この選択式は決定的に実装できるが、それだけでcommon-prefix、chain growth、chain qualityが証明されたとは扱わない。
+
+LLMの正しい仕事生成過程、計算再利用、認証遅延、target更新、並行登録、公開順序、partition、mergesetの実効順序を含む安全性分析が必要である。[RFC-0020のGC2規範](0020-devnet-release-and-migration.md#gc2新規契約)の実動試験に加え、この分析が未了なら「安全な公開候補の完成」と判定しない。
+
+### GC2 後続認証の意味
+
+受賞receipt Rを守る後続仕事wは、以下を全て満たす。
+
+1. a(w)の実効ledger状態に、正規のRが存在する。
+2. そのanchorと入力文脈を固定した後に、wの未知EXEC値が公開された。
+3. その計算のGate Cが成立している。
+4. 仕事が一意であり、同じものの転載・再署名でない。
+5. wの支持先が、選択された同じSecurityParent系列にある。
+
+Rの後のcarrierに含まれただけの仕事、Rより前に計算済みの仕事、共通祖先だけを支持する仕事は、Rの後続確認へ数えない。
+
+### GC2 確認量と成熟述語
+
+受賞Rについて、規定の後続認証仕事重みと、独立した後続anchorの最小深度を満たすことを要求する。同じanchorに並列仕事を大量に置くだけで、必要な順序上の深度を代替しない。
+
+~~~text
+mature_eligible(R, selected_state):
+    original_contract_is_valid
+    AND own_work_has_valid_GateC
+    AND R_is_effective_on_selected_security_history
+    AND certified_descendant_work(R) >= confirmation_work
+    AND certified_anchor_depth(R) >= confirmation_depth
+    AND Court_state(R) == CLEAN_CLOSED
+    AND no_unpaid_supply_or_established_liability_for_R
+    AND original_budget_and_Ticket_receipts_are_consistent
+    AND no_maturity_receipt_already_exists
+    AND no_applicable_SAFETY_FAULT
+~~~
+
+confirmation_work/depthの公開値は、仕事生成・遅延・攻撃能力の分析から採択する。30という旧試験値を、そのまま安全性定理や公開値にしない。
+
+成熟・支払い・解除の合意述語は、当該blockと選択親から決定論的に得られる認証receipt・証拠集合だけを読む。certified_descendant_work/depthもこの集合から求める。fork-choice indexのローカルgossip集合、未包含証拠、初回受信時刻、ローカルSafetyFaultフラグを台帳状態遷移へ混入させない。no_applicable_SAFETY_FAULTは合意上のFaultReceiptを参照する。
+
+### GC2 支出と外部API
+
+AwardLockedの全出力・派生権利は成熟receiptまで支出不可とする。元本、POSITION、EVM、bridge、内部振替を使う迂回も同じgateを使う。
+
+通常のUTXO送金は暫定履歴上で受付・再送できる。ただし外部サービスに対する確定判定は、対象送金を含む同じ保護履歴の確認から導出する。受賞だけを保護し、通常入金の「確定」表示をlatestに置いたままにしない。
+
+このprofileは台帳BFTによる絶対finalityを新設しない。safe/settledは採択した資源・通信仮定の下での確認状態である。外部APIが厳密な不可逆finalityを要求する場合、その根拠が未採択の間はfinalizedを提供済みと表示しない。latestへのfallbackは禁止する。
+
+### GC2 一回決済
+
+MaturityReceiptには元WorkKey、受賞block/位置、元source、対象出力、正規MOE3配分、解放額、前後state root、契約版を結合する。
+
+再起動・再送・別carrier・reorgで二重mint、二重支払い、二重burnを起こさない。資料だけで成熟可と診断するRPCと、実際に支出できるUTXOの遷移を混同しない。
+
+
+### GC2 観測済み認証集合の再構成
+
+fork-choice用indexは、bounded archiveの全行をcanonical certificate ID順に読み、各行の同じ原本・共有Panel割当・元予約・独立release・完全署名を歴史ownerで再認証してから再構成する。raw行の保存済という事実は認証ではない。現在の受信DAAや署名subset、carrier hash、DB挿入順をOwn/Scoreの入力としない。同じsemantic certificateは一件であり、承認subsetが変わっても追加加点しない。
+
+全native照合を通ったにもかかわらず同一WorkKey又はAttemptContextKeyに別のcreditが競合する場合、到着順で一方を選ばない。再構成全体をSafetyFaultとして保留し、成功したprefixから候補枝や確定表示を公開しない。これは既存block/rootの自動巻戻しや元本処分ではなく、後発の矛盾を隠して確定を続けないための停止条件である。native assignment以前の偽の元本・別履歴・後付け予約は、この段階へ来る前に元権限の検証で拒否する。
+
+max_observed_certificatesと各frame上限を使い、indexのtyped BTree群とcanonical root writerの記憶域を事前予約し、index自身がleaseを保持する。取得容量が足りないときに証明を捨てた部分集合で勝者を出さない。経済receiptは従来どおり選択SecurityParentの同batch適用と元effect窓に従い、このglobal index更新では期限・拘束・支払いを変更しない。
+
+
+### T12 GC2: 同じ観測集合の確認 frontier
+
+選出済み secure head から厳密な SecurityParent を遡り、candidate より後の
+正の Own を持つ anchor の合計 work が manifest の confirmation_work、
+その異なる anchor 数が confirmation_depth の両方を満たす最も新しい anchor を
+confirmed head とする。Own=0 の provisional block は深さにも work にも加えない。
+同じ anchor 上の複数証明は work を加算するが anchor 数は一つである。
+candidate 自身の Own はその candidate の確認量へ加えない。採択済み bootstrap
+を下限とし、不足する履歴や上限超過から部分的 frontier を返さない。
+
+secure head・confirmed head・observed-index root・ledger tip は同じ local virtual
+publication に固定する。safe/settled/EVM 公開読者が別の観測集合や raw blue depth から
+独自に frontier を前進させてはならない。
+
+### GC2の資料配置と合意weight
+
+資料をオフチェーンから供給する場合も、正規のGate C認証が成立するまで当該仕事の合意weightは0とする。正常なG14承認、暫定受賞、経過時間、資料の存在は認証を代替しない。認証後は元の一意仕事を選択履歴で再構成し、確認仕事量・深度と経済成熟はそれぞれの述語で評価する。

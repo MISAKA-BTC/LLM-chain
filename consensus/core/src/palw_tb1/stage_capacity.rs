@@ -1,7 +1,10 @@
 //! Common TB1 service reservations. Policy slices are per-purpose, per-phase
 //! simultaneous resource ceilings within a TB1-only partition. The owner of
 //! the partition must separately preserve the existing Court and ledger lanes.
-use super::rebootstrap::RecoveryPlan;
+use super::{
+    rebootstrap::{RecoveryPlan, RecoveryPurpose},
+    split_windows::{Service, SplitWindows, exec_original_can_precede_panel},
+};
 use crate::{Hash64, config::params::Params, palw_state_v2::PalwChainStateV2};
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeMap, io};
@@ -38,6 +41,9 @@ pub struct Policy {
     pub short_freeze: bool,
     #[borsh(skip)]
     pub authenticated_handover: bool,
+    /// The Original observation and inclusion bound is signed in the policy domain.
+    #[borsh(skip)]
+    pub original_window: bool,
 }
 
 /// RFC-0006 testnet-12 initial recovery. The activation cut and base params ID
@@ -85,7 +91,11 @@ pub const TESTNET12_INITIAL_POLICY: Policy = Policy {
     max_open_assignments: 3,
     short_freeze: true,
     authenticated_handover: true,
+    original_window: false,
 };
+
+/// Authenticated native rates of the isolated original-window contract.
+pub(crate) const ORIGINAL_WINDOW_POLICY: Policy = Policy {original_window:true,..TESTNET12_INITIAL_POLICY};
 
 const VSS_ENVELOPE: u64 = 8 + 64 + 64 + 4 + 4 + 1 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64;
 const PUBLIC_VSS: [(usize, u64, u64); 4] = [
@@ -100,6 +110,20 @@ const RELEASE_MESSAGE_BYTES: u64 = 4 + 3 * 64 + 4 + 4 + 4 * (4 + 66);
 const RELEASE_BATCH_BYTES: u64 = 8 + 4 + 4 * (4 + RELEASE_MESSAGE_BYTES + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN as u64);
 const PUBLICATION_REFERENCE_BYTES: u64 = 8 + 2 * 64;
 const JOINT_READY_BYTES: u64 = 8 + 64;
+
+/// Necessary minima from the existing four-seat native VSS formats. The
+/// isolated GC2 policy supplies calibrated resource prices above these floors.
+pub(crate) fn gc2_dealer_carrier_minima() -> [(u16, u64, u64); 7] {
+    [
+        (PUBLIC_VSS[0].1 as u16, PUBLIC_VSS[0].2, 1),
+        (PUBLIC_VSS[1].1 as u16, PUBLIC_VSS[1].2, 1),
+        (PUBLIC_VSS[2].1 as u16, PUBLIC_VSS[2].2, 1),
+        (PUBLIC_VSS[3].1 as u16, PUBLIC_VSS[3].2, 1),
+        (1, 64, 1),
+        (1, RELEASE_BATCH_BYTES, 4),
+        (1, PUBLICATION_REFERENCE_BYTES, 4),
+    ]
+}
 // Two retained cuts (round, cut, four optional ends and holder masks) and
 // the separate PREPARED row (assignment, ROLE round, marker).
 const JOINT_READY_STATE_BYTES: u64 = 3 * 64 + 2 * (2 * 64 + 4 * (1 + 2 * 64) + 4) + 3 * 64;
@@ -118,6 +142,18 @@ impl Policy {
     /// Each purpose retains its distinct canonical public VSS records through its evidence window.
     /// ROLE also owns the initial certificate, four key commitments and authority ID.
     pub(crate) fn reserves_public_evidence(&self, max_candidates: u32) -> bool {
+        self.reserves_public_evidence_with_role_rows(max_candidates, 0)
+    }
+
+    /// New opt-in consent is stored in the predecessor's already funded ROLE
+    /// evidence reserve. Each of four seats owns one encoded aux row: table,
+    /// key length, 8-byte prefix, assignment, seat, value length and digest.
+    pub(crate) fn reserves_split_consents(&self, max_candidates: u32) -> bool {
+        const FOUR_CONSENT_ROWS: u64 = 4 * (1 + 4 + 8 + 64 + 1 + 4 + 64);
+        self.reserves_public_evidence_with_role_rows(max_candidates, FOUR_CONSENT_ROWS)
+    }
+
+    fn reserves_public_evidence_with_role_rows(&self, max_candidates: u32, extra_role: u64) -> bool {
         let vss: u64 = PUBLIC_VSS.iter().map(|&(_, count, bytes)| count * bytes).sum();
         let proof = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64;
         let common = vss + super::short_freeze::CERTIFICATE_BYTES as u64 + RELEASE_BATCH_BYTES + PUBLICATION_REFERENCE_BYTES;
@@ -131,7 +167,7 @@ impl Policy {
         // The four operators share one roster across the three purposes.
         // Each seat has its own binding row and (accepting block, blue score) row.
         let key_rows = 4 * (super::common_keys::BODY_LEN as u64 + 64 + 8);
-        let role = key_rows + freeze_row + assignment_row + filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64;
+        let role = key_rows + freeze_row + assignment_row + filings + ROLE_FREEZE_BYTES + super::common_role::handover::authorization::CERTIFICATE_BYTES as u64 + proof as u64 + extra_role;
         // All three evidence windows begin at assignment acceptance. Even one
         // assignment must fit its declared reservations in the shared partition.
         let mut remaining = self.partition.0[5];
@@ -149,7 +185,8 @@ impl Policy {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(
             Sha3_512::new()
-                .chain_update(if self.authenticated_handover { b"MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1".as_slice() }
+                .chain_update(if self.original_window { b"MISAKA/TB1/stage-capacity-policy/authenticated-original/v1".as_slice() }
+                              else if self.authenticated_handover { b"MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1".as_slice() }
                               else if self.short_freeze { b"MISAKA/TB1/stage-capacity-policy/short-freeze/v1".as_slice() }
                               else { b"MISAKA/TB1/stage-capacity-policy/v1".as_slice() })
                 .chain_update(borsh::to_vec(self).expect("fixed TB1 capacity profile"))
@@ -187,6 +224,158 @@ impl Reservation {
         )
     }
 
+    /// An old split or original row always starts strictly after admission.
+    /// The new, unanimously signed EXEC/PANEL encoding keeps the original
+    /// outer bounds in lane 7 and marks both lane-6 starts with admission DAA.
+    pub fn event_linked(&self) -> bool {
+        self.windows[..2].iter().all(|w| w[6].start == self.accepted_daa && w[6].end == w[7].end && w[7].start > self.accepted_daa)
+    }
+
+    pub fn event_permits(&self, purpose: RecoveryPurpose, service: Service, blue: u64, daa: u64) -> bool {
+        if !self.event_linked() || matches!(purpose, RecoveryPurpose::Role) {
+            return false;
+        }
+        let phases = &self.windows[purpose.ordinal() as usize];
+        let offset = match service {
+            Service::ShortFreeze => 4,
+            Service::Release => 5,
+            Service::Certificate => 6,
+            Service::Handover => return false,
+        };
+        self.accepted_daa <= daa
+            && daa < phases[7].end
+            && phases[5].end.checked_sub(1).and_then(|close| close.checked_add(offset)).is_some_and(|first| blue >= first)
+    }
+
+    pub(crate) fn check_event_plan(&self, plan: &RecoveryPlan, evidence_end: u64) -> io::Result<()> {
+        let inconsistent = || io::Error::new(io::ErrorKind::InvalidData, "event resource row differs from signed native cuts");
+        if !self.event_linked() || self.split_windows()? != Some(SplitWindows::from_rounds(&plan.rounds)?) {
+            return Err(inconsistent());
+        }
+        for (lanes, round) in self.windows.iter().zip(&plan.rounds) {
+            let mut start = self.accepted_blue;
+            for (lane, cut) in lanes[..6].iter().zip(round.vss_and_freeze_blue) {
+                let end = cut.checked_add(1).ok_or_else(inconsistent)?;
+                if lane.start != start || lane.end != end || start >= end {
+                    return Err(inconsistent());
+                }
+                start = end;
+            }
+            if (lanes[7].start, lanes[7].end) != (round.release_from_daa, round.deadline_exclusive_daa)
+                || (lanes[8].start, lanes[8].end) != (self.accepted_daa, evidence_end)
+            {
+                return Err(inconsistent());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn event_resources(&self, purpose: RecoveryPurpose, service: Service) -> Option<Resources> {
+        let phase = service.stage();
+        (self.event_linked() && !matches!(purpose, RecoveryPurpose::Role) && !matches!(service, Service::Handover))
+            .then_some(self.windows[purpose.ordinal() as usize][phase].resources)
+    }
+
+    /// Signed KEY05 service uses one funded input and one change output, and
+    /// caps contextual storage at the larger of the two reserved native Mass
+    /// components for that exact purpose and phase.
+    pub fn event_carrier_envelope(
+        &self,
+        purpose: RecoveryPurpose,
+        service: Service,
+    ) -> Option<crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22> {
+        if !self.event_linked() || matches!(purpose, RecoveryPurpose::Role) {
+            return None;
+        }
+        let (phase, payload) = match service {
+            Service::ShortFreeze => (7, super::short_freeze::CERTIFICATE_BYTES as u64),
+            Service::Release => (6, RELEASE_BATCH_BYTES),
+            Service::Certificate => (7, PUBLICATION_REFERENCE_BYTES),
+            Service::Handover => return None,
+        };
+        let rate = self.windows[purpose.ordinal() as usize][phase].resources.0;
+        Some(crate::palw_native_carriage_v22::NativeCarrierEnvelopeV22 {
+            max_payload_bytes: payload,
+            max_storage_mass: rate[0].max(rate[1]),
+            ..super::winner_capacity::funded_control_envelope()
+        })
+    }
+
+    /// Legacy rows reserve the full signed range for both lanes. A new row
+    /// commits to the narrower batch range while preserving the original
+    /// outer bounds in stage seven. The fixed encoding and legacy row ID stay
+    /// valid over replay. Mixed or noncanonical encodings cannot reduce load.
+    pub fn split_windows(&self) -> io::Result<Option<SplitWindows>> {
+        let outer = self.windows.each_ref().map(|w| (w[7].start, w[7].end));
+        let batch = self.windows.each_ref().map(|w| (w[6].start, w[6].end));
+        if outer == batch {
+            return Ok(None);
+        }
+        let split = SplitWindows::from_outer(outer)?;
+        let event = self.event_linked();
+        for (purpose, (start, end)) in RecoveryPurpose::ORDERED.into_iter().zip(batch) {
+            if event && !matches!(purpose, RecoveryPurpose::Role) { continue; }
+            if split.window(purpose, Service::Release) != Some(start..end) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "noncanonical split TB1 reservation"));
+            }
+        }
+        Ok(Some(split))
+    }
+
+    fn bind_signed_split(&mut self, split: &SplitWindows) -> io::Result<()> {
+        let outer = self.windows.each_ref().map(|w| (w[7].start, w[7].end));
+        if SplitWindows::from_outer(outer)?.ne(split) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "signed TB1 split differs from original round"));
+        }
+        for (purpose, lanes) in RecoveryPurpose::ORDERED.into_iter().zip(&mut self.windows) {
+            let batch = split.window(purpose, Service::Release)
+                .ok_or_else(|| io::Error::other("missing signed TB1 release interval"))?;
+            (lanes[6].start, lanes[6].end) = (batch.start, batch.end);
+        }
+        Ok(())
+    }
+
+    fn bind_event(&mut self, split: &SplitWindows) -> io::Result<()> {
+        self.bind_signed_split(split)?;
+        for phases in &mut self.windows[..2] {
+            let close = phases[5].end.checked_sub(1).ok_or_else(|| io::Error::other("invalid event freeze cut"))?;
+            close.checked_add(7).ok_or_else(|| io::Error::other("event publication overflows blue score"))?;
+            phases[6].start = self.accepted_daa;
+            phases[6].end = phases[7].end;
+        }
+        Ok(())
+    }
+
+    /// Enumerate the exact physical capacity intervals, retaining phase 8 as
+    /// one continuous stock booking even when evidence is subject to a hold.
+    fn visit_capacity_windows(&self, mut visit: impl FnMut(RecoveryPurpose, usize, &Window, bool)) -> io::Result<()> {
+        let split = self.split_windows()?;
+        for (purpose, lanes) in RecoveryPurpose::ORDERED.into_iter().zip(&self.windows) {
+            for (phase, lane) in lanes.iter().enumerate() {
+                if self.event_linked() && !matches!(purpose, RecoveryPurpose::Role) && matches!(phase,6|7) {
+                    // The new service is contingent on an actually free
+                    // candidate. Its whole future interval owns no marker.
+                    continue;
+                }
+                if let Some(terms) = &split {
+                    if phase == 6 {
+                        for (price, interval) in terms.round(purpose).priced_windows() {
+                            visit(purpose, price, &Window { start: interval.start, end: interval.end, resources: lanes[price].resources },false);
+                        }
+                        continue;
+                    }
+                    if phase == 7 { continue; }
+                }
+                visit(purpose, phase, lane, phase < 6);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn last_possible_service_daa(&self) -> u64 {
+        self.windows.iter().map(|purpose| purpose[7].end.saturating_sub(1)).max().unwrap_or(0)
+    }
+
     pub fn purpose_commitment(&self, purpose: super::rebootstrap::RecoveryPurpose) -> Hash64 {
         use sha3::{Digest, Sha3_512};
         Hash64::from_bytes(
@@ -197,6 +386,15 @@ impl Reservation {
                 .finalize()
                 .into(),
         )
+    }
+
+    /// A future EXEC or PANEL close requires its exact signed blue score and a
+    /// DAA strictly before release. With no positive DAA progress guarantee,
+    /// both possible DAA intervals begin at the observed DAA.
+    pub(crate) fn last_possible_mining_close(&self, blue: u64, daa: u64, max_step: u64) -> Option<u64> {
+        self.windows[..2].iter().filter_map(|stages| {
+            mining_close_daa_bound(blue, daa, max_step, stages[5].end.checked_sub(1)?, stages[7].start)
+        }).max()
     }
 
     /// Necessary lower bounds for the public carriers of one four-seat VSS
@@ -268,7 +466,31 @@ impl Reservation {
         mass.compute_mass <= slice[0] && mass.transient_mass <= slice[1] && payload <= slice[4]
     }
 
-    fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64) -> Option<Self> {
+    #[cfg(test)]
+    fn make(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64, max_daa_step: u64) -> Option<Self> {
+        Self::make_for_clock(policy,assignment,plan,blue,daa,evidence_end,max_daa_step,false)
+    }
+
+    fn make_for_clock(policy: &Policy, assignment: Hash64, plan: &RecoveryPlan, blue: u64, daa: u64, evidence_end: u64, max_daa_step: u64,event:bool) -> Option<Self> {
+        if event {
+            let [exec,panel,_]=&plan.rounds;
+            if !policy.original_window || !policy.short_freeze || !policy.authenticated_handover
+                || exec.vss_and_freeze_blue[5].checked_add(8)? >= panel.vss_and_freeze_blue[5] {
+                return None;
+            }
+        } else if policy.original_window {
+            let [exec, panel, _] = &plan.rounds;
+            if !policy.short_freeze || !policy.authenticated_handover {
+                return None;
+            }
+            super::qualification::check_short_release_reachable(
+                blue, daa, exec.release_from_daa, panel.vss_and_freeze_blue[5], max_daa_step,
+            ).ok()?;
+            super::qualification::check_original_window(
+                exec.vss_and_freeze_blue[5], daa, exec.release_from_daa,
+                exec.deadline_exclusive_daa, panel.vss_and_freeze_blue[5], true,
+            ).ok()?;
+        }
         let blank = Window { start: 0, end: 0, resources: Resources([0; DIMENSIONS]) };
         let mut windows = [[blank; PHASES]; 3];
         for (p, round) in plan.rounds.iter().enumerate() {
@@ -335,19 +557,22 @@ struct Calendar {
 }
 
 impl Calendar {
-    fn add(&mut self, reservation: &Reservation, blue: u64, daa: u64, pending_case: bool) -> bool {
+    fn add(&mut self, reservation: &Reservation, blue: u64, daa: u64, pending_case: bool) -> io::Result<bool> {
+        self.add_in_range(reservation, SelectedPositionBounds { blue_min: blue, blue_max: u64::MAX, daa_min: daa, daa_max: u64::MAX }, pending_case)
+    }
+
+    fn add_in_range(&mut self, reservation: &Reservation, bounds: SelectedPositionBounds, pending_case: bool) -> io::Result<bool> {
         let mut live = false;
-        for stages in &reservation.windows {
-            for (phase, row) in stages.iter().enumerate() {
-                let (axis, now) = if phase < 6 { (&mut self.blue, blue) } else { (&mut self.daa, daa) };
-                let hold = phase == 8 && pending_case;
-                if row.end > now || hold {
-                    add_window(axis, row, now, hold);
-                    live = true;
-                }
+        reservation.visit_capacity_windows(|_, phase, row, blue_axis| {
+            let (axis, min, max) = if blue_axis { (&mut self.blue, bounds.blue_min, bounds.blue_max) }
+                else { (&mut self.daa, bounds.daa_min, bounds.daa_max) };
+            let hold = phase == 8 && pending_case;
+            if row.start <= max && (row.end > min || hold) {
+                add_window(axis, row, min, hold);
+                live = true;
             }
-        }
-        live
+        })?;
+        Ok(live)
     }
 
     fn peaks(self) -> Delta {
@@ -377,21 +602,97 @@ fn range_upper_bound(
     if bounds.blue_min > bounds.blue_max || bounds.daa_min > bounds.daa_max {
         return Err(io::Error::other("invalid TB1 selected-position bounds"));
     }
-    let mut total = [0u64; DIMENSIONS];
+    let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
     for (reservation, pending_case) in rows {
-        for stages in &reservation.windows {
-            for (phase, row) in stages.iter().enumerate() {
-                let (min, max) = if phase < 6 { (bounds.blue_min, bounds.blue_max) } else { (bounds.daa_min, bounds.daa_max) };
-                let held = phase == 8 && *pending_case;
-                if row.start <= max && (held || row.end > min) {
-                    for (sum, amount) in total.iter_mut().zip(row.resources.0) {
-                        *sum = sum.checked_add(amount).ok_or_else(|| io::Error::other("TB1 range capacity overflow"))?;
-                    }
-                }
-            }
-        }
+        calendar.add_in_range(reservation, bounds, *pending_case)?;
     }
+    let peak = calendar.peaks();
+    let mut total = [0u64; DIMENSIONS];
+    for (out, value) in total.iter_mut().zip(peak) { *out = value.try_into().map_err(io::Error::other)?; }
     Ok(Resources(total))
+}
+
+pub(super) fn mining_close_daa_bound(blue: u64, daa: u64, step: u64, close_blue: u64, release: u64) -> Option<u64> {
+    let edges = close_blue.checked_sub(blue).filter(|edges| *edges > 0)?;
+    let before_release = release.checked_sub(1)?;
+    let last = daa.saturating_add(edges.saturating_mul(step)).min(before_release);
+    (last >= daa).then_some(last)
+}
+
+pub(crate) fn latest_reserved_mining_close(
+    state: &PalwChainStateV2, blue: u64, daa: u64, step: u64,
+) -> io::Result<Option<u64>> {
+    let mut latest = None;
+    for id in state.tb1_open_stage_assignments()? {
+        let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing TB1 close reservation"))?;
+        if row.assignment != id { return Err(io::Error::other("TB1 close reservation identity mismatch")); }
+        latest = latest.max(row.last_possible_mining_close(blue, daa, step));
+    }
+    Ok(latest)
+}
+
+/// A bounded snapshot of booked TB1 service used by prospective isolated
+/// marker planning. Each range still includes every unresolved blue-clock duty.
+pub(crate) struct SelectedRangeReader {
+    rows: Vec<(Reservation, bool)>,
+    blue: u64,
+    daa: u64,
+    remaining: usize,
+}
+impl SelectedRangeReader {
+    pub(crate) fn new(state: &PalwChainStateV2) -> io::Result<Self> {
+        let point = state.last_point().ok_or_else(|| io::Error::other("missing selected TB1 capacity point"))?;
+        let ids = state.tb1_open_stage_assignments()?;
+        if ids.len() > usize::from(u16::MAX) || ids.windows(2).any(|pair| pair[0] >= pair[1]) {return Err(io::Error::other("invalid active TB1 reservation index"));}
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing active TB1 reservation"))?;
+            if row.assignment != id { return Err(io::Error::other("invalid TB1 reservation identity")); }
+            rows.push((row,state.tb1_stage_has_open_case(id)));
+        }
+        Ok(Self {rows,blue:point.blue_score,daa:point.daa_score,remaining:65_536})
+    }
+    pub(crate) fn include(&mut self,row:&Reservation)->io::Result<()> {
+        if self.rows.iter().any(|(p,_)|p.assignment==row.assignment) {return Err(io::Error::other("shared TB1 reservation already booked"));}
+        self.rows.push((row.clone(),false)); Ok(())
+    }
+    pub(crate) fn upper(&mut self, low: u64, high: u64) -> io::Result<[u64; 6]> {
+        self.upper_at(SelectedPositionBounds { blue_min: self.blue, blue_max: u64::MAX, daa_min: low, daa_max: high })
+    }
+
+    /// Preserve every other native marker owner while opening a position
+    /// backed by this generation's own ROLE phase.
+    pub(crate) fn role_marker_free(
+        &mut self, assignment: Hash64, own: Option<usize>, bounds: SelectedPositionBounds,
+    ) -> io::Result<bool> {
+        self.remaining = self.remaining.checked_sub(self.rows.len().max(1))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ROLE marker work exceeds the shared calendar bound"))?;
+        for (booking, _) in &self.rows {
+            let mut busy = false;
+            booking.visit_capacity_windows(|purpose, phase, window, blue_axis| {
+                if phase == 8 || (window.resources.0[0] == 0 && window.resources.0[1] == 0) { return; }
+                let (low, high) = if blue_axis { (bounds.blue_min, bounds.blue_max) } else { (bounds.daa_min, bounds.daa_max) };
+                if window.start > high || low >= window.end { return; }
+                // The same generation's own publication carriers are all
+                // ordered separately in the joint offer. Its other signed
+                // windows continue to protect GC2 admission independently.
+                if booking.assignment == assignment && matches!(purpose, RecoveryPurpose::Role)
+                    && own.is_some_and(|p| p == phase || (p >= 6 && phase >= 6)) { return; }
+                busy = true;
+            })?;
+            if busy { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn upper_at(&mut self, bounds: SelectedPositionBounds) -> io::Result<[u64; 6]> {
+        self.remaining = self.remaining.checked_sub(self.rows.len().max(1))
+            .ok_or_else(|| io::Error::other("shared TB1 range calculation bound exceeded"))?;
+        if bounds.blue_min < self.blue || bounds.daa_min < self.daa {
+            return Err(io::Error::other("shared TB1 range before selected state"));
+        }
+        Ok(range_upper_bound(&self.rows, bounds)?.0)
+    }
 }
 
 /// Upper bounds selected TB1 obligations for each candidate position, without
@@ -436,9 +737,9 @@ pub(crate) fn future_mass_peak(
         if row.assignment != id || proposed.is_some_and(|r| r.assignment == id) {
             return Err(io::Error::other("invalid or duplicate TB1 calendar identity"));
         }
-        calendar.add(&row, blue, daa, state.tb1_stage_has_open_case(id));
+        calendar.add(&row, blue, daa, state.tb1_stage_has_open_case(id))?;
     }
-    if let Some(row) = proposed { calendar.add(row, blue, daa, false); }
+    if let Some(row) = proposed { calendar.add(row, blue, daa, false)?; }
     let peak = calendar.peaks();
     Ok([peak[0].try_into().map_err(io::Error::other)?, peak[1].try_into().map_err(io::Error::other)?])
 }
@@ -455,7 +756,7 @@ pub(crate) fn existing_duties_fit(state: &PalwChainStateV2, remaining: Resources
     for id in active {
         let row = state.tb1_stage_reservation(id)?.ok_or_else(|| io::Error::other("missing selected TB1 capacity row"))?;
         if row.assignment != id { return Err(io::Error::other("selected TB1 capacity identity differs")); }
-        calendar.add(&row, point.blue_score, point.daa_score, state.tb1_stage_has_open_case(id));
+        calendar.add(&row, point.blue_score, point.daa_score, state.tb1_stage_has_open_case(id))?;
     }
     Ok(calendar.fits(remaining))
 }
@@ -466,8 +767,38 @@ pub(crate) fn existing_duties_fit(state: &PalwChainStateV2, remaining: Resources
 #[derive(Clone)]
 pub struct Allocation {
     pub(crate) reservation: Reservation,
+    pub(crate) marker_step: Option<u64>,
+    pub(crate) shared_supply: bool,
     pub(crate) prior: Vec<Hash64>,
     pub(crate) next: Vec<Hash64>,
+}
+
+/// A valid state can refuse a new TB1 reservation for any of these reasons.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AllocationRefusal {
+    PolicyUnavailable,
+    InvalidPolicy,
+    AlreadyReserved,
+    ScheduleInfeasible,
+    CarrierCapacity,
+    CourtMarkerConflict,
+    SharedResources,
+    OpenAssignmentLimit,
+}
+
+impl AllocationRefusal {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::PolicyUnavailable => "no active TB1 stage capacity policy",
+            Self::InvalidPolicy => "TB1 policy cannot cover the required authenticated duties",
+            Self::AlreadyReserved => "TB1 assignment already has a reservation",
+            Self::ScheduleInfeasible => "TB1 schedule has no feasible reservation window",
+            Self::CarrierCapacity => "TB1 carrier exceeds its phase capacity",
+            Self::CourtMarkerConflict => "TB1 close conflicts with a reserved Court marker",
+            Self::SharedResources => "TB1 and Court obligations exceed the shared resource partition",
+            Self::OpenAssignmentLimit => "TB1 open assignment capacity exhausted",
+        }
+    }
 }
 
 impl Allocation {
@@ -480,17 +811,60 @@ impl Allocation {
         daa: u64,
         evidence_end: u64,
     ) -> io::Result<Option<Self>> {
-        let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(None) };
-        if (policy.authenticated_handover && (!policy.short_freeze || !policy.reserves_verification_work() || !policy.reserves_public_evidence(4))) || state.tb1_stage_reservation(assignment)?.is_some() {
-            return Ok(None);
+        Ok(Self::review(params, state, assignment, plan, blue, daa, evidence_end)?.ok())
+    }
+
+    pub fn review(
+        params: &Params,
+        state: &PalwChainStateV2,
+        assignment: Hash64,
+        plan: &RecoveryPlan,
+        blue: u64,
+        daa: u64,
+        evidence_end: u64,
+    ) -> io::Result<Result<Self, AllocationRefusal>> {
+        use AllocationRefusal::*;
+        let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(Err(PolicyUnavailable)) };
+        if policy.authenticated_handover && (!policy.short_freeze || !policy.reserves_verification_work() || !policy.reserves_public_evidence(4)) {
+            return Ok(Err(InvalidPolicy));
         }
-        let Some(reservation) = Reservation::make(policy, assignment, plan, blue, daa, evidence_end) else { return Ok(None) };
-        if !reservation.admits_public_carriers(params, policy.partition, policy.authenticated_handover) || (policy.short_freeze && !reservation.admits_short_freeze(params)) { return Ok(None); }
-        if policy.authenticated_handover && !reservation.admits_handover(params) { return Ok(None); }
+        if state.tb1_stage_reservation(assignment)?.is_some() {
+            return Ok(Err(AlreadyReserved));
+        }
+        let shared_supply = crate::palw_gc2::shared_court_schedule::selected(params, daa);
+        let event=shared_supply && state.tb1_unanimous_event_intent(assignment)?.is_some();
+        let Some(mut reservation) = Reservation::make_for_clock(
+            policy, assignment, plan, blue, daa, evidence_end, params.mergeset_size_limit_history().upper_bound(),event,
+        ) else { return Ok(Err(ScheduleInfeasible)) };
+        if shared_supply && let Some(split) = state.tb1_split_for_new_allocation(assignment, &plan.rounds)? {
+            let exec = &plan.rounds[0];
+            let panel = &plan.rounds[1];
+            if !policy.original_window || !policy.short_freeze || !policy.authenticated_handover
+                || !event && !exec_original_can_precede_panel(exec.release_from_daa, exec.deadline_exclusive_daa, blue, daa,
+                    exec.vss_and_freeze_blue[5], panel.vss_and_freeze_blue[5], params.mergeset_size_limit_history().upper_bound()) {
+                return Ok(Err(ScheduleInfeasible));
+            }
+            if event {
+                reservation.bind_event(&split)?;
+            } else {
+                reservation.bind_signed_split(&split)?;
+            }
+        }
+        if !reservation.admits_public_carriers(params, policy.partition, policy.authenticated_handover)
+            || (policy.short_freeze && !reservation.admits_short_freeze(params))
+            || (policy.authenticated_handover && !reservation.admits_handover(params))
+        {
+            return Ok(Err(CarrierCapacity));
+        }
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
         let prior = state.tb1_open_stage_assignments()?;
         if prior.windows(2).any(|w| w[0] >= w[1]) || prior.len() > usize::from(u16::MAX) {
             return Err(io::Error::other("invalid TB1 reservation index"));
+        }
+        let marker_step = policy.original_window.then(|| params.mergeset_size_limit_history().upper_bound());
+        if state.dealer_blocks_tb1(&reservation,daa,shared_supply)?
+            || marker_step.is_some_and(|step| state.tb1_close_overlaps_material_turn(&reservation, step)) {
+            return Ok(Err(CourtMarkerConflict));
         }
         let mut next = Vec::new();
         for &id in &prior {
@@ -498,15 +872,15 @@ impl Allocation {
             if old.assignment != id {
                 return Err(io::Error::other("TB1 reservation identity differs"));
             }
-            if calendar.add(&old, blue, daa, state.tb1_stage_has_open_case(id)) {
+            if calendar.add(&old, blue, daa, state.tb1_stage_has_open_case(id))? {
                 next.push(id);
             }
         }
-        let Err(insert) = next.binary_search(&assignment) else { return Ok(None) };
+        let Err(insert) = next.binary_search(&assignment) else { return Ok(Err(AlreadyReserved)) };
         next.insert(insert, assignment);
-        calendar.add(&reservation, blue, daa, false);
+        calendar.add(&reservation, blue, daa, false)?;
         let partition = if let Some(schedule) = params.palw_winner_schedule_policy() {
-            let Some(remaining) = policy.partition.subtract(schedule.schedule_partition) else { return Ok(None) };
+            let Some(remaining) = policy.partition.subtract(schedule.schedule_partition) else { return Ok(Err(SharedResources)) };
             remaining
         } else { policy.partition };
         if let Some(shared_mass) = params.palw_shared_winner_mass_at(daa) {
@@ -514,13 +888,12 @@ impl Allocation {
             let capacity = params.palw_winner_service_capacity_at(daa).ok_or_else(|| io::Error::other("missing shared Court capacity"))?;
             let used = [peak[0].try_into().map_err(io::Error::other)?, peak[1].try_into().map_err(io::Error::other)?];
             if !(0..DIMENSIONS).all(|i| peak[i] <= i128::from(partition.0[i]))
-                || !state.tb1_mass_fits_winners(daa, capacity, shared_mass, used).map_err(io::Error::other)? { return Ok(None); }
-        } else if !calendar.fits(partition) { return Ok(None); }
-        Ok((next.len() <= usize::from(policy.max_open_assignments)).then_some(Self {
-            reservation,
-            prior,
-            next,
-        }))
+                || !state.tb1_mass_fits_winners(daa, capacity, shared_mass, used).map_err(io::Error::other)? { return Ok(Err(SharedResources)); }
+        } else if !calendar.fits(partition) { return Ok(Err(SharedResources)); }
+        if next.len() > usize::from(policy.max_open_assignments) {
+            return Ok(Err(OpenAssignmentLimit));
+        }
+        Ok(Ok(Self { reservation, marker_step, shared_supply, prior, next }))
     }
 }
 
@@ -544,8 +917,52 @@ mod tests {
             max_open_assignments: 2,
             short_freeze: false,
             authenticated_handover: false,
+            original_window: false,
         };
-        Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30).unwrap()
+        Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30, 1).unwrap()
+    }
+
+    #[test]
+    fn mining_close_marker_uses_future_blue_and_exclusive_release() {
+        let mut row = example();
+        row.windows[1][5].end = 24; // PANEL close blue 23
+        row.windows[1][6].start = 35;
+        row.windows[1][7].start = 35;
+        assert_eq!(row.last_possible_mining_close(15, 18, 1), Some(26));
+        assert_eq!(row.last_possible_mining_close(17, 33, 3), Some(34));
+        assert_eq!(row.last_possible_mining_close(17, 35, 3), None);
+        assert_eq!(row.last_possible_mining_close(23, 18, 3), None);
+        assert_eq!(row.last_possible_mining_close(16, 18, u64::MAX), Some(34));
+    }
+
+    #[test]
+    fn reservation_uses_the_signed_original_window_policy() {
+        let round = RecoveryRound {
+            vss_and_freeze_blue: [10, 11, 12, 13, 14, 17],
+            release_from_daa: 20, deadline_exclusive_daa: 26,
+            freeze_policy: Hash64::default(),
+        };
+        let mut plan = RecoveryPlan {
+            suite: Hash64::default(), roster: Hash64::default(),
+            rounds: std::array::from_fn(|_| round.clone()),
+        };
+        let mut policy = TESTNET12_INITIAL_POLICY;
+        plan.rounds[1].vss_and_freeze_blue[5] = 25;
+        let make = |policy: &Policy, plan: &RecoveryPlan| {
+            Reservation::make(policy, Hash64::default(), plan, 9, 10, 30, 1)
+        };
+        assert!(make(&policy, &plan).is_some());
+        policy.original_window = true;
+        assert!(make(&policy, &plan).is_none());
+        plan.rounds[1].vss_and_freeze_blue[5] += 1;
+        assert_eq!(make(&policy, &plan).unwrap().policy, policy.id());
+        // The anchor is blue 9, DAA 10. Thirteen edges reach DAA 23,
+        // leaving Original exactly at the signed PANEL close of 26.
+        plan.rounds[0].release_from_daa = 23;
+        assert!(make(&policy, &plan).is_none());
+        assert!(make(&TESTNET12_INITIAL_POLICY, &plan).is_some());
+        plan.rounds[0].release_from_daa = 22;
+        assert!(make(&policy, &plan).is_some());
     }
 
     #[test]
@@ -648,13 +1065,161 @@ mod tests {
     }
 
     #[test]
+    fn bounded_peak_sums_only_overlapping_phases_on_each_clock() {
+        let mut row = example();
+        for window in row.windows.iter_mut().flatten() { window.resources = Resources([0; DIMENSIONS]); }
+        let phase = |start, end, value| Window { start, end, resources: Resources([value; DIMENSIONS]) };
+        row.windows[0][0] = phase(5, 7, 3);
+        row.windows[0][1] = phase(7, 10, 5);
+        row.windows[1][6] = phase(20, 23, 7);
+        row.windows[1][7] = phase(20, 23, 0);
+        row.windows[2][8] = phase(18, 20, 11);
+        let rows = [(row, false)];
+        let bound = |lo, hi| range_upper_bound(&rows, SelectedPositionBounds {
+            blue_min: 5, blue_max: 9, daa_min: lo, daa_max: hi,
+        }).unwrap();
+        assert_eq!(bound(20, 22), Resources([12; DIMENSIONS]));
+        assert_eq!(bound(19, 20), Resources([16; DIMENSIONS]));
+        assert_eq!(bound(23, 25), Resources([5; DIMENSIONS]));
+    }
+
+    // A real Gen3-shaped input used as a prospective contract fixture. No
+    // historical assignment ID or paid duty is converted by this test.
+    fn publication_fixture() -> Reservation {
+        let mut row = example();
+        for (lanes, (start, end)) in row.windows.iter_mut().zip([(2163, 2184), (2189, 2213), (2277, 2309)]) {
+            for window in lanes.iter_mut() { window.resources = Resources([0; DIMENSIONS]); }
+            lanes[6] = Window { start, end, resources: Resources([0, 111_852, 7, 11, 13, 0]) };
+            lanes[7] = Window { start, end, resources: Resources([0, 87_072, 17, 19, 23, 0]) };
+            lanes[8] = Window { start: 1970, end: 2374, resources: Resources([0, 0, 0, 0, 0, 97]) };
+        }
+        row.windows[2][7].resources.0[1] = 87_132;
+        row.windows[0][2] = Window { start: 4211, end: 4235, resources: Resources([0, 50_124, 0, 0, 0, 0]) };
+        row.windows[0][5].end = 4323;
+        row.windows[1][5].end = 4371;
+        row
+    }
+
+    fn split_fixture(row: &mut Reservation) -> SplitWindows {
+        let terms = SplitWindows::from_outer(row.windows.each_ref().map(|w| (w[7].start, w[7].end))).unwrap();
+        row.bind_signed_split(&terms).unwrap();
+        terms
+    }
+
+    #[test]
+    fn new_and_original_wire_forms_remain_fixed_and_distinct() {
+        let old = publication_fixture();
+        let original_bytes = borsh::to_vec(&old).unwrap();
+        let original_id = old.id();
+        let original: Reservation = borsh::from_slice(&original_bytes).unwrap();
+        assert!(original.split_windows().unwrap().is_none());
+        assert_eq!(borsh::to_vec(&original).unwrap(), original_bytes);
+        assert_eq!(original.id(), original_id);
+        let mut new = old.clone();
+        let terms = split_fixture(&mut new);
+        let bytes = borsh::to_vec(&new).unwrap();
+        assert_eq!((bytes.len(), original_bytes.len()), (WIRE_BYTES, WIRE_BYTES));
+        assert_ne!(new.id(), original_id);
+        let restored: Reservation = borsh::from_slice(&bytes).unwrap();
+        assert_eq!(restored.split_windows().unwrap(), Some(terms));
+        assert_eq!(restored.id(), new.id());
+        assert_eq!(restored.last_possible_mining_close(4321, 2187, 10), Some(2188));
+        assert_eq!(old.last_possible_mining_close(4321, 2187, 10), Some(2188));
+        assert_eq!(restored.last_possible_service_daa(), 2308);
+        let foreign = SplitWindows::from_outer([(2164, 2185), (2189, 2213), (2277, 2309)]).unwrap();
+        assert!(new.bind_signed_split(&foreign).is_err());
+        assert_eq!(borsh::to_vec(&new).unwrap(), bytes);
+    }
+
+    #[test]
+    fn event_wire_keeps_legacy_bytes_and_retries_conditional_publication_without_holding_future_markers() {
+        let old=publication_fixture();
+        let mut ev=old.clone();
+        let split=SplitWindows::from_outer(old.windows.each_ref().map(|w|(w[7].start,w[7].end))).unwrap();
+        ev.bind_event(&split).unwrap();
+        assert!(ev.event_linked() && !old.event_linked());
+        assert_eq!(ev.split_windows().unwrap(),Some(split));
+        assert_ne!(ev.id(),old.id());
+        let bytes=borsh::to_vec(&ev).unwrap();
+        assert_eq!(bytes.len(),WIRE_BYTES);
+        let restored:Reservation=borsh::from_slice(&bytes).unwrap();
+        for purpose in [RecoveryPurpose::Exec,RecoveryPurpose::Panel] {
+            let phases=&ev.windows[purpose.ordinal() as usize];
+            let close=phases[5].end-1;
+            for (service,offset,phase) in [(Service::ShortFreeze,4,7),(Service::Release,5,6),(Service::Certificate,6,7)] {
+                assert!(restored.event_permits(purpose,service,close+offset,ev.accepted_daa));
+                assert!(!restored.event_permits(purpose,service,close+offset-1,ev.accepted_daa));
+                assert!(!restored.event_permits(purpose,service,close+offset,phases[7].end));
+                let e=ev.event_carrier_envelope(purpose,service).unwrap();
+                assert_eq!((e.max_inputs,e.max_outputs,e.max_sig_ops),(1,1,1));
+                assert!(e.max_payload_bytes>0 && e.max_signature_script_bytes>7000 && e.max_output_script_bytes>0);
+                assert_eq!(e.max_storage_mass,phases[phase].resources.0[0].max(phases[phase].resources.0[1]));
+                assert!(old.event_carrier_envelope(purpose,service).is_none());
+            }
+        }
+        let mut visited=Vec::new();
+        ev.visit_capacity_windows(|p,i,w,blue|if p==RecoveryPurpose::Exec && i>=6 && i<=7 {
+            visited.push((i,w.start,w.end,blue));
+        }).unwrap();
+        let close=ev.windows[0][5].end-1;
+        assert!(visited.is_empty());
+        assert!(ev.event_permits(RecoveryPurpose::Exec,Service::Release,close+25,ev.accepted_daa));
+        assert!(!ev.event_permits(RecoveryPurpose::Role,Service::ShortFreeze,close+4,ev.accepted_daa));
+        assert!(ev.event_carrier_envelope(RecoveryPurpose::Role,Service::Release).is_none());
+        let mut malformed=ev.clone();malformed.windows[1][6]=old.windows[1][6];
+        assert!(malformed.split_windows().is_err());
+    }
+
+    #[test]
+    fn both_capacity_readers_charge_signed_supply_and_preserve_old_overlaps() {
+        let old = publication_fixture();
+        let mut new = old.clone();
+        split_fixture(&mut new);
+        let bound = |rows: &[(Reservation, bool)], from, until| {
+            range_upper_bound(rows, SelectedPositionBounds {
+                blue_min: 4200, blue_max: u64::MAX, daa_min: from, daa_max: until,
+            }).unwrap()
+        };
+        let old_rows = [(old.clone(), false)];
+        let new_rows = [(new.clone(), false)];
+        assert_eq!(bound(&old_rows, 2166, 2172).0, [0, 249_048, 24, 30, 36, 291]);
+        assert_eq!(bound(&new_rows, 2166, 2172).0, [0, 161_976, 7, 11, 13, 291]);
+        assert_eq!(bound(&new_rows, 2163, 2165).0, [0, 137_196, 17, 19, 23, 291]);
+        assert_eq!(bound(&new_rows, 2173, 2183).0, [0, 137_196, 17, 19, 23, 291]);
+        assert_eq!(bound(&new_rows, 2298, 2308).0, [0, 137_256, 17, 19, 23, 291]);
+        assert_eq!(bound(&new_rows, 2309, 2373).0, [0, 50_124, 0, 0, 0, 291]);
+        assert_eq!(bound(&new_rows, 2163, 2308).0[1] + 100_000 + 219_472, 481_448);
+        assert_eq!(bound(&[(old.clone(), false), (new.clone(), false)], 2166, 2172).0[1], 411_024);
+        for (row, expected) in [(old, 249_108), (new, 161_976)] {
+            let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+            assert!(calendar.add(&row, 4200, 2163, false).unwrap());
+            assert_eq!(calendar.peaks()[1], expected);
+            let held = bound(&[(row, true)], 2700, 2710);
+            assert_eq!(held.0[5], 291);
+        }
+    }
+
+    #[test]
+    fn malformed_or_mixed_split_rows_fail_all_peak_readers() {
+        let mut row = publication_fixture();
+        split_fixture(&mut row);
+        row.windows[1][6].start = row.windows[1][7].start;
+        assert!(row.split_windows().is_err());
+        let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
+        assert!(calendar.add(&row, 4200, 2163, false).is_err());
+        assert!(calendar.blue.is_empty() && calendar.daa.is_empty());
+        let bounds = SelectedPositionBounds { blue_min: 0, blue_max: u64::MAX, daa_min: 0, daa_max: u64::MAX };
+        assert!(range_upper_bound(&[(row, false)], bounds).is_err());
+    }
+
+    #[test]
     fn unresolved_duty_retains_stock_and_wire_is_fixed_width() {
         let reservation = example();
         assert_eq!(borsh::to_vec(&reservation).unwrap().len(), WIRE_BYTES);
         assert_ne!(reservation.purpose_commitment(RecoveryPurpose::Exec), reservation.purpose_commitment(RecoveryPurpose::Panel));
         let mut calendar = Calendar { blue: BTreeMap::new(), daa: BTreeMap::new() };
-        assert!(!calendar.add(&reservation, 40, 40, false));
-        assert!(calendar.add(&reservation, 40, 40, true));
+        assert!(!calendar.add(&reservation, 40, 40, false).unwrap());
+        assert!(calendar.add(&reservation, 40, 40, true).unwrap());
         assert_eq!(peak(calendar.daa), [3; DIMENSIONS]);
     }
 }
@@ -663,6 +1228,28 @@ mod tests {
 mod joint_ready_storage_tests {
     use super::*;
     use crate::palw_tb1::vss_public::successor_ready::{JointReadyReceipt, RetainedReadyCut};
+
+    #[test]
+    fn split_consent_charges_four_complete_rows_above_legacy_role_stock() {
+        let mut policy = TESTNET12_INITIAL_POLICY;
+        let (mut low, mut high) = (0, policy.phases[2][8].0[5]);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            policy.phases[2][8].0[5] = middle;
+            if policy.reserves_public_evidence(4) { high = middle; } else { low = middle + 1; }
+        }
+        let original = low;
+        let row = (0u8, vec![0u8; 8 + 64 + 1], vec![0u8; 64]);
+        let all_seats = 4 * borsh::to_vec(&row).unwrap().len() as u64;
+        assert_eq!(all_seats, 584);
+        policy.phases[2][8].0[5] = original;
+        assert!(policy.reserves_public_evidence(4));
+        assert!(!policy.reserves_split_consents(4));
+        policy.phases[2][8].0[5] += all_seats - 1;
+        assert!(!policy.reserves_split_consents(4));
+        policy.phases[2][8].0[5] += 1;
+        assert!(policy.reserves_split_consents(4));
+    }
 
     #[test]
     fn reserve_both_encoded_rows_when_all_dealers_are_ready() {

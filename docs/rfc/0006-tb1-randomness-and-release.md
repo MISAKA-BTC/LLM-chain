@@ -164,6 +164,14 @@ VSS終了時、正直holderはRoundRef、dealer、VSS終了までの公開transc
 
 ### 6.1 EXECからPANELまで
 
+有償計画のPREPAREDは、close安定性の選択親辺、freeze、share公開、release batch、certificateの用途受理、Minerの認証付き観測、規定実行、Original包含を依存順に検査する。独立holderのshare生成は並行できる。headerが親状態をcommitするprofileでは、certificateを収録したblockの処理後状態を認証する後継headerと、その観測後のOriginal候補を別の位置として数える。候補blueは元PANEL close未満を要する。登録とEXEC closeでも残余窓・既予約を再検査する。成立しないときのバッチ拒否は全予約を変更しない。
+
+親状態を認証するMiner用の短時間freeze契約では、EXEC closeの後に既定の安定深度を満たす親、freeze carrier、release batch、certificate、認証用header、Originalの順で選択位置を必要とする。share交換は並列であり、holder数を位置数に加算しない。既存の3辺深度では最小OriginalはEXEC closeのblue + 8であり、これと等しいPANEL closeは受付不能である。この下界を満たしても将来のblue飛越・通信遅延・実行時間・既予約による不成立は残る。
+
+新しい短時間freeze契約では、検査位置の同じheaderのblue・DAAを用いる。公開下限までのDAA差を各選択辺の最大DAA増分で割り、切り上げた辺数がfreeze収録までの下界となる。その位置からOriginalまでにさらに4辺を要する。安定深度の確保はDAA待ちと並行し得るので、両下界の大きい方が元PANEL close未満に収まることを要求する。DAAが停滞した場合の期限内供給は別途実績で確認する。
+
+元assignmentのholderは受理済みcloseから元round・freeze・公開窓を復元する。世代交代またはOriginal失効の後も元の公開義務を履行する。公開区間は認証状態のDAA、Original締切は候補blueで判定する。
+
 | 順序 | nativeで確定する事実 |
 | --- | --- |
 | A | EXEC/PANEL双方のPREPARED、roster/Q、TimingPlan、容量と担保 |
@@ -419,3 +427,37 @@ TB1HCR01では、各用途の私信交換、苦情、訂正、整合確認、Rea
 testnet-12のTB1HCR01では[採択済み段階表](../evidence/palw/testnet12-tb1-stage-policy-ready-replay-candidate.json)を使用する。stagePolicyId は `c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830`。開いた割当は最大3件。partition は compute Mass 100,000、transient Mass 260,000、検証作業16,384、論理I/O 128 MiB、搬送4 MiB、保持9 MiBとする。既存Courtを含む予約を保持し、新規割当が上限に収まらなければ受付を待つ。有効化DAA・対象anchor・後継計画の認可は別途確定する。
 
 初回testnet-12の共通役務、初回復旧、現行プロトコル（`palw_current_protocol_v1`）には同じ発効DAAを使う。MAD2・MOE3市場移行、旧DNS投票終了、Finalの公開資料検査、旧POSITION償還、新規受賞原資照合がこの切替に従う。既発行原資には元契約が適用される。実装統合・ビルド許可時に4台から観測した最大virtual DAA＋512を固定し、試験・配備が間に合わない場合は境界を再審査する。具体値と公開有効化は未確定。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+Gate C用途のTB1はEXEC・G14 PANELとは独立の秘密材料と用途別domainを使う。対象Original、元G14承認、母集団、割当・費用・期限を最初の正直なshare公開前に固定する。abortも一試行を消費し、公開済みの他用途seedや対象Claim自身の将来creditで代替しない。凍結・曝露journalは元世代に保持する。 [RFC-0011](0011-gate-c-and-consensus-credit.md#gc2新規契約)。
+
+
+### 隔離R13の新規TB1役務契約
+
+対象は隔離P2のR12保存点（blue 3,951、DAA 1,975）を祖先とする新規後継契約である。候補境界は隔離DAA 1,976。既存の外枠、6個のblue cut、登録期限、Bond、証拠保全、前任3席の世代引継ぎ承認を従前の署名で検証する。次世代に選出された各席は、Bond所有者と役務鍵で元の鍵登録内容と細分日程のdigestに署名できる。元の外枠での役務を引き受けた4席すべてが同じ内容に同意すると、初回の新規予約でその細分日程を拘束する。1席でも従来の日程を選ぶと元の外枠を全量予約する。署名済みの既存世代・成立済みの予約は元の記録で処理する。
+
+EXECとPANELは元のrelease開始を起点に、short-freeze証明、release batch、publication証明の順で非重複のDAA半開区間を使う。境界オフセットはEXECが3・10、PANELが3・12。ROLEは3・11・21で分け、最後の区間を後継認可に用いる。short-freeze、publication、後継認可は元のstage 7資源を、batchはstage 6資源を使う。固定した外側の期限までに全役務の区間を取れない契約は細分方式に同意できない。候補の本体を載せるDAAと祖先の元batchを個別に検証する。窓の幅から選択ブロック数を推定しない。前段の正規証拠・選択祖先・署名者数・資金を従来どおり必要とする。将来の実履行は実際の選択履歴で測る。
+
+一時Massの物理上限500,000、通常処理分100,000、1ブロック1マーカーを維持する。公認した各窓の予約量と既存TB1・Court・Gate Cを照合する。4席分の新規同意行を元ROLEの保管枠から確保できる場合にのみ新版を使用できる。再起動と同期では選択された鍵登録、元の前任・割当・外枠、同意digestと正規化した予約を照合する。
+
+### GC2の段階別搬送予約
+
+short-freeze、release batch、publication certificate、必要な後継認可は、署名済みの順序・依存関係に従い個別に予約する。別の選択ブロックで期限内に履行できる段階は、非重複の半開区間に割り当てられる。各窓に実取引、付随署名、検証・保持の上界を含める。同時に使える窓の需要はRFC-0014に従い合算し、通常処理と既存Courtを含めて受付時に検査する。独立乱数、元の外側期限、近接する窓での包含条件は維持する。隔離R13の数値は当該隔離契約に適用する。
+
+### GC2と共用するROLE・世代引継ぎの枠
+
+選択枝共通マーカー予約を採用した新規契約は、[RFC-0014の共有暦](0014-exec-schedule-and-capacity.md#tb1gc2の選択枝共通マーカー予約)にROLEのfreeze、release、publication、後継認証、切替に必要な搬送枠を段階別に確保する。各段階のblue条件、DAA区間、前段の実受理、後継鍵登録、前任3席による同一計画の認証をそれぞれ検査する。予約済みの枠があっても、選出や鍵認証に先行して秘密材料を公開しない。
+
+第4世代の署名済み日程と元のEXEC受付機会は元契約に従う。共通暦への新規受付に必要な保護枠を確保できない場合は、その契約を受け付けない。次の未署名世代を準備できる場合は、後継選出・鍵認証の依存関係が許す範囲でROLE準備を早め、後継切替までの枠とGC2完了までの担当席の有効期間を署名前に照合する。署名済み外枠、選出結果、定足数、用途ごとの乱数と曝露journalを維持する。
+
+
+### 隔離TB1KEY05のEXEC・PANEL公開条件
+
+保管済み第4世代の次の未署名割当から、選出された4席がTB1KEY05を選択できる。各席のBond所有者と運用鍵は、選択枝の前任、割当、席、元日程、役務条件、GC2PLAN6の方式に署名する。旧方式の鍵登録がある割当に新方式を適用することはできない。前任3/4席は元計画と4席の同意digestから算出した後継計画IDに署名する。後継の役務開始にはこの認証と通常の世代切替の実受理を要する。
+
+EXEC・PANELの元freezeは元のblue cutと一致し、元のrelease開始DAAより前であることを要する。short-freezeは元のfreezeに続く実際の選択祖先3辺を確認した後に搬送できる。releaseには同じ枝のshort-freeze、certificateには先行して受理した有償batchが必要である。最も早いblueは順にcut +4、+5、+6となる。先行役務の受理が遅れた場合や実ブロックの共通枠に空きがない場合、元のDAA上限未満の後続の候補で再検査する。DAAの増加を各辺の必須条件にしない。元の厳密なfreeze blueを飛ばした場合に別のblueでfreezeを作り直すことはできない。
+
+1入力・1出力の有償取引について用途別payload、ML-DSA-87署名、計算・一時Mass、実UTXOからのstorage Massを検査する。storage Massの上限はその用途・phaseの署名済みcompute/transient Massの大きい方である。実際の搬送時にTB1の専用分、通常処理、Court、他の有償枠を差し引いて照合する。将来の空きブロック全てにこの役務のMassやマーカーを計上しない。ROLE・後継鍵・HCR・切替は従来の有償日程を持ち、既存TB1KEY02・TB1KEY03は署名時の条件に従う。復元では同意、元予約、後継の元計画と3署名、前任からの選択枝の辺を検査する。

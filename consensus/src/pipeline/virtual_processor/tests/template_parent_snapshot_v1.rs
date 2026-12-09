@@ -523,6 +523,51 @@ async fn template_parent_snapshot_missing_compact_root_keeps_prebuilt_legacy_res
 }
 
 #[tokio::test]
+async fn template_parent_snapshot_missing_palw_parent_retries_then_commits_the_restored_root() {
+    use kaspa_consensus_core::errors::block::RuleError;
+    use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
+
+    let catalog = palw_v2_test_catalog();
+    let bundle = palw_v2_test_bundle_funded_for(&catalog, 8);
+    let config = ConfigBuilder::new(MAINNET_PARAMS)
+        .skip_proof_of_work()
+        .edit_consensus_params(|p| {
+            p.palw_consensus_mode = PalwConsensusMode::ConsensusV2(bundle.clone());
+            *p = p.clone().with_palw_v2_cadence();
+        })
+        .build();
+    let mut ctx = TestContext::new(TestConsensus::new(&config));
+    for _ in 0..2 {
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+    }
+    let vp = ctx.consensus.virtual_processor().clone();
+    let (parent, saved) = vp.palw_state_v2_store.read().load_tip(&bundle.state).unwrap().unwrap();
+    assert_eq!(parent, ctx.consensus.get_sink());
+    assert_ne!(saved.state_root(), kaspa_hashes::ZERO_HASH64);
+    // A cold read at the selected parent must consult the store. Keep a legitimate
+    // memo at its predecessor, then withhold only the local materialized tip.
+    let predecessor = vp.ghostdag_store.get_selected_parent(parent).unwrap();
+    vp.palw_template_parent_checked_v1(predecessor).unwrap();
+    vp.palw_state_v2_store.write().delete_tip_for_tests().unwrap();
+    assert!(vp.palw_template_parent_checked_v1(parent).is_err());
+    assert!(vp.old_template_parent_for_tests_v1(parent).is_none());
+    let result = ctx.consensus.build_block_template(
+        ctx.miner_data.clone(),
+        Box::new(OnetimeTxSelector::new(vec![])),
+        TemplateBuildMode::Standard,
+    );
+    assert!(matches!(result, Err(RuleError::LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))));
+    assert_eq!(ctx.consensus.get_sink(), parent);
+
+    vp.palw_state_v2_store.write().set_tip_for_tests(parent, &saved).unwrap();
+    let retry = ctx.build_block_template(7, ctx.simulated_time + 1);
+    assert_eq!(retry.block.header.palw_state_root, saved.state_root());
+    let child = retry.block.header.hash;
+    ctx.validate_and_insert_block(retry.block.to_immutable()).await;
+    assert_eq!(ctx.consensus.get_sink(), child);
+}
+
+#[tokio::test]
 async fn template_parent_snapshot_non_palw_entry_keeps_baseline() {
     let config = ConfigBuilder::new(MAINNET_PARAMS).skip_proof_of_work().build();
     let mut ctx = TestContext::new(TestConsensus::new(&config));

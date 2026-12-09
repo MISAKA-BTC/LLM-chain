@@ -15,6 +15,7 @@ use kaspa_utils::{
     mem_size::MemSizeEstimator,
 };
 use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Write};
 use std::mem::size_of;
 
 /// An efficient run-length encoding for the parent-by-level vector in the block header.
@@ -152,8 +153,21 @@ impl From<&CompressedParents> for Vec<Vec<BlockHash>> {
 }
 
 /// @category Consensus
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-#[serde(rename_all = "camelCase")]
+/// Isolated GC2 header format. Activation is checked by the consensus profile.
+pub const GC2_HEADER_VERSION: u16 = 3;
+pub const GC2_HEADER_EXTENSION_BYTES: usize = 192;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct Gc2HeaderExtension {
+    pub contract_id: Hash64,
+    pub security_parent: Hash64,
+    pub ordered_acceptance_root: Hash64,
+}
+
+mod gc2;
+mod versioned_codec;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     /// Cached hash
     pub hash: BlockHash,
@@ -264,6 +278,95 @@ pub struct Header {
     /// malleability. Empty on every non-PALW network forever; PALW soak
     /// networks adopt it via re-genesis (ADR-0038 "does not decide").
     pub palw_commitment: Vec<u8>,
+
+    /// All-zero internally on v0/v1/v2 and absent from their encoded bytes.
+    /// V3 encodes all three nonzero commitments in a fixed 192-byte suffix.
+    pub gc2_extension: Gc2HeaderExtension,
+}
+
+impl BorshSerialize for Header {
+    fn serialize<W: Write>(&self, writer: &mut W) -> io::Result<()> {
+        self.check_gc2_extension_shape()?;
+        BorshSerialize::serialize(&self.hash, writer)?;
+        BorshSerialize::serialize(&self.version, writer)?;
+        BorshSerialize::serialize(&self.parents_by_level, writer)?;
+        BorshSerialize::serialize(&self.hash_merkle_root, writer)?;
+        BorshSerialize::serialize(&self.accepted_id_merkle_root, writer)?;
+        BorshSerialize::serialize(&self.utxo_commitment, writer)?;
+        BorshSerialize::serialize(&self.timestamp, writer)?;
+        BorshSerialize::serialize(&self.bits, writer)?;
+        BorshSerialize::serialize(&self.nonce, writer)?;
+        BorshSerialize::serialize(&self.pow_algo_id, writer)?;
+        BorshSerialize::serialize(&self.daa_score, writer)?;
+        BorshSerialize::serialize(&self.blue_work, writer)?;
+        BorshSerialize::serialize(&self.blue_score, writer)?;
+        BorshSerialize::serialize(&self.pruning_point, writer)?;
+        BorshSerialize::serialize(&self.evm_payload_hash, writer)?;
+        BorshSerialize::serialize(&self.evm_commitment_root, writer)?;
+        BorshSerialize::serialize(&self.overlay_commitment_root, writer)?;
+        BorshSerialize::serialize(&self.palw_state_root, writer)?;
+        BorshSerialize::serialize(&self.palw_commitment, writer)?;
+        if self.version == GC2_HEADER_VERSION {
+            writer.write_all(&self.gc2_extension.to_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+impl BorshDeserialize for Header {
+    fn deserialize_reader<R: Read>(reader: &mut R) -> io::Result<Self> {
+        let hash = <BlockHash as BorshDeserialize>::deserialize_reader(reader)?;
+        let version = <u16 as BorshDeserialize>::deserialize_reader(reader)?;
+        Gc2HeaderExtension::encoded_len_for_version(version)?;
+        let parents_by_level = <CompressedParents as BorshDeserialize>::deserialize_reader(reader)?;
+        let hash_merkle_root = <crate::MerkleRoot as BorshDeserialize>::deserialize_reader(reader)?;
+        let accepted_id_merkle_root = <crate::AcceptedIdMerkleRoot as BorshDeserialize>::deserialize_reader(reader)?;
+        let utxo_commitment = <Hash64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let timestamp = <u64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let bits = <u32 as BorshDeserialize>::deserialize_reader(reader)?;
+        let nonce = <u64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let pow_algo_id = <u8 as BorshDeserialize>::deserialize_reader(reader)?;
+        let daa_score = <u64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let blue_work = <BlueWorkType as BorshDeserialize>::deserialize_reader(reader)?;
+        let blue_score = <u64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let pruning_point = <PruningPoint as BorshDeserialize>::deserialize_reader(reader)?;
+        let evm_payload_hash = <Hash64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let evm_commitment_root = <Hash64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let overlay_commitment_root = <Hash64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let palw_state_root = <Hash64 as BorshDeserialize>::deserialize_reader(reader)?;
+        let palw_commitment = <Vec<u8> as BorshDeserialize>::deserialize_reader(reader)?;
+        let gc2_extension = if version == GC2_HEADER_VERSION {
+            let mut bytes = [0; Gc2HeaderExtension::ENCODED_LEN];
+            reader.read_exact(&mut bytes)?;
+            Gc2HeaderExtension::from_bytes(&bytes)?
+        } else {
+            Gc2HeaderExtension::default()
+        };
+        let header = Self {
+            hash,
+            version,
+            parents_by_level,
+            hash_merkle_root,
+            accepted_id_merkle_root,
+            utxo_commitment,
+            timestamp,
+            bits,
+            nonce,
+            pow_algo_id,
+            daa_score,
+            blue_work,
+            blue_score,
+            pruning_point,
+            evm_payload_hash,
+            evm_commitment_root,
+            overlay_commitment_root,
+            palw_state_root,
+            palw_commitment,
+            gc2_extension,
+        };
+        header.check_gc2_extension_shape()?;
+        Ok(header)
+    }
 }
 
 impl Header {
@@ -315,6 +418,7 @@ impl Header {
             // headers); the PALW mining path sets it via `with_palw_commitment`
             // after the winning nonce is known.
             palw_commitment: Vec::new(),
+            gc2_extension: Gc2HeaderExtension::default(),
         };
         header.finalize();
         header
@@ -412,6 +516,7 @@ impl Header {
             palw_state_root: Default::default(),
             // ADR-0038: kHeavyHash ctor — empty is the only legal value.
             palw_commitment: Vec::new(),
+            gc2_extension: Gc2HeaderExtension::default(),
         }
     }
 }
@@ -429,6 +534,9 @@ impl MemSizeEstimator for Header {
             + self.parents_by_level.0.len() * size_of::<(u8, Vec<BlockHash>)>()
     }
 }
+
+#[cfg(test)]
+mod gc2_codec_tests;
 
 #[cfg(test)]
 mod tests {

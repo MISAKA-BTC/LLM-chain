@@ -65,6 +65,8 @@ struct HistoricalHeartbeatPermit {
     sink: kaspa_consensus_core::BlockHash,
     daa: u64,
     transaction_id: Option<kaspa_consensus_core::TransactionId>,
+    #[serde(default)]
+    require_local_paid_packet: bool,
 }
 
 #[cfg(feature = "private-integration-clock")]
@@ -626,7 +628,33 @@ impl PalwHeartbeatMinerService {
                 }
             }
         }
-        let (mut template, earliest, local_packet) = match self.local_mad2_heartbeat(session, &template, miner_data).await? {
+        #[cfg(feature = "private-integration-clock")]
+        let allow_local_packet = match permit {
+            Some(permit) if permit.require_local_paid_packet => {
+                if !self.flow_context.config.params.is_paid_devnet() || permit.transaction_id.is_some() {
+                    return Err("local paid packet permit requires paid Devnet and no transaction filter".into());
+                }
+                true
+            }
+            Some(_) => false,
+            None => true,
+        };
+        #[cfg(not(feature = "private-integration-clock"))]
+        let allow_local_packet = true;
+        let local_candidate = if allow_local_packet {
+            self.local_mad2_heartbeat(session, &template, miner_data).await?
+        } else {
+            None
+        };
+        #[cfg(feature = "private-integration-clock")]
+        if permit.is_some_and(|permit| permit.require_local_paid_packet)
+            && !local_candidate.as_ref().is_some_and(|(_, _, exact)| *exact)
+        {
+            self.say_hold(Some("private heartbeat waiting for its exact signed paid packet".to_owned()));
+            self.wait_for_slot(MIN_WAIT_MS).await;
+            return Ok(PassOutcomeV1::Waited);
+        }
+        let (mut template, earliest, local_packet) = match local_candidate {
             Some(adapted) => adapted,
             None => {
                 let (template, earliest) = session.heartbeat_adapt_block_template(template)

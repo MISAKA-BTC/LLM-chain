@@ -23,6 +23,13 @@ pub struct RecoveryRound {
     pub freeze_policy: Hash64,
 }
 
+impl RecoveryRound {
+    /// ROLE freeze takes effect only at the signed close, before share release.
+    pub fn accepts_role_freeze_at(&self, candidate_blue: u64, candidate_daa: u64) -> bool {
+        candidate_blue == self.vss_and_freeze_blue[5] && candidate_daa < self.release_from_daa
+    }
+}
+
 #[derive(Clone, BorshDeserialize, BorshSerialize)]
 pub struct RecoveryPlan {
     pub suite: Hash64,
@@ -31,7 +38,7 @@ pub struct RecoveryPlan {
 }
 
 impl RecoveryPlan {
-    pub(super) fn commitments(&self) -> Result<(Hash64, Hash64), &'static str> {
+    pub(crate) fn commitments(&self) -> Result<(Hash64, Hash64), &'static str> {
         if self.suite == Hash64::default() || self.roster == Hash64::default() {
             return Err("missing recovery suite or roster");
         }
@@ -190,7 +197,7 @@ pub struct RecoveryReceipt {
 }
 
 /// Domain of the first three VSS sessions authorized by a generation-one receipt.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum RecoveryPurpose {
     Exec,
     Panel,
@@ -382,6 +389,21 @@ fn verify_roster(keys: &[[u8; 2592]; 4], message: &[u8], votes: &[(u8, &[u8])]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_freeze_accepts_only_the_signed_close_before_release() {
+        let role = RecoveryRound {
+            vss_and_freeze_blue: [3694, 3742, 3766, 3790, 3814, 3852],
+            release_from_daa: 1937,
+            deadline_exclusive_daa: 1969,
+            freeze_policy: Hash64::default(),
+        };
+        assert!(!role.accepts_role_freeze_at(3815, 1907));
+        assert!(!role.accepts_role_freeze_at(3851, 1925));
+        assert!(role.accepts_role_freeze_at(3852, 1925));
+        assert!(!role.accepts_role_freeze_at(3853, 1925));
+        assert!(!role.accepts_role_freeze_at(3852, 1937));
+    }
     use libcrux_ml_dsa::ml_dsa_87::{generate_key_pair, sign};
 
     #[test]

@@ -29327,6 +29327,14 @@ mod evm_market {
 
     fn extras(actions: Vec<PalwEvmMarketActionV1>) -> PalwTransitionExtrasV1 {
         PalwTransitionExtrasV1 {
+            gc2_dealer_activation: None,
+            gc2_dealer_funding: None,
+            gc2_dealer_plan: None,
+            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
+            gc2_panel_enrollments: Vec::new(),
+            gc2_protocol_profile: None,
+            gc2_selected_certification: None,
+            gc2_selected_frames: Vec::new(),
             paid_devnet_rules: PaidDevnetTransitionRulesV1::Disabled,
             private_common_admission: false,
             current_protocol_cut: None,
@@ -29686,6 +29694,14 @@ mod evm_market {
         assert_eq!(st[0].escrow_sompi, 10 * MSK, "a refused buy's escrow is the refund the child pays");
         // Below the fence the same actions write nothing.
         let dormant = PalwTransitionExtrasV1 {
+            gc2_dealer_activation: None,
+            gc2_dealer_funding: None,
+            gc2_dealer_plan: None,
+            gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None, gc2_dealer_stage_debits: Vec::new(),
+            gc2_panel_enrollments: Vec::new(),
+            gc2_protocol_profile: None,
+            gc2_selected_certification: None,
+            gc2_selected_frames: Vec::new(),
             paid_devnet_rules: PaidDevnetTransitionRulesV1::Disabled,
             private_common_admission: false,
             current_protocol_cut: None,

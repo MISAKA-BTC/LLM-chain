@@ -24,7 +24,7 @@ use sha3::{Digest, Sha3_512};
 use std::io;
 
 pub const PANEL_CLOSE_TAG: &[u8; 8] = b"TB1PNC01";
-const MAX_ORIGINALS: usize = 16;
+pub const MAX_ORIGINALS: usize = 16;
 const ASSIGNMENT_BYTES: usize = 64 + SIGNATURE_BYTES;
 pub const MATERIAL_DOMAIN: &[u8] = b"MISAKA/private/TB1/PANEL/material-assignment/v1";
 
@@ -396,6 +396,11 @@ fn pinned_panel_close(
         }
     }
     let materials = checked_material_assignments(state, parent, chain, close, &policy, payload, candidate.header.daa_score)?;
+    for &(original, _) in &materials {
+        if state.gc2_common_g14_pool(original)?.is_some_and(|(_, pool)| pool.iter().any(|(actor,_)| *actor == provider_id)) {
+            return Err(invalid("G14 material provider reuses a common Panel identity"));
+        }
+    }
 
     let legacy_history = match exec_source {
         PanelExecSource::History(native) => Some(native),
@@ -472,7 +477,13 @@ pub fn draw_pinned_panel(
         }
         // These exclusions belong to the Original's admission generation, even if
         // its certificate arrives after a protocol change.
-        let candidates = draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?;
+        let common = state.gc2_common_g14_pool(original)?;
+        let uses_common = common.is_some();
+        let candidates = match common {
+            Some((_, candidates)) if draw.seats == 1 => candidates,
+            Some(_) => return Err(invalid("P2 Original requires one G14 replay seat")),
+            None => draw.eligible_candidates(state.qf1_winner_trace_descriptor(original).is_some(), state.g14_excluded_actors(original))?,
+        };
         draws.push(
             PanelReplayCut {
                 closure: &close.closure,
@@ -484,7 +495,7 @@ pub fn draw_pinned_panel(
                 candidates: &candidates,
                 seats: draw.seats,
             }
-            .draw(cert.certificate, seed)?,
+            .draw_with_capital(cert.certificate, seed, uses_common)?,
         );
     }
     if intake.next().is_some() {

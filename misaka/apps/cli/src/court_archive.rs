@@ -131,6 +131,39 @@ fn duty_alias(dir: &Path, alias: &fs::Metadata) -> io::Result<String> {
     Err(invalid("Panel archive has no matching original duty journal"))
 }
 
+// The flat v1 name contains two 128-digit hashes and exceeds common
+// per-component limits. The v1 inventory bytes and their external pin stay exact.
+fn inventory_name(genesis: Hash64, claim: Hash64) -> String {
+    let mut hash = blake2b_simd::State::new();
+    hash.update(b"misaka/palw/court-archive/inventory-path/v1");
+    hash.update(genesis.as_byte_slice());
+    hash.update(claim.as_byte_slice());
+    format!("archive-{}.json", hash.finalize().to_hex())
+}
+
+fn inventory_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    regular(path)?.take(4097).read_to_end(&mut raw)?;
+    if raw.len() > 4096 { return Err(invalid("oversized archive inventory")); }
+    Ok(raw)
+}
+
+// A volume which supports the historical flat name may already have an
+// operator-pinned copy. If both names exist they must identify the same bytes.
+fn resolve_inventory(current: PathBuf, old: PathBuf) -> io::Result<PathBuf> {
+    let legacy = match inventory_bytes(&old) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ENAMETOOLONG) => return Ok(current),
+        Err(e) => return Err(e),
+    };
+    match inventory_bytes(&current) {
+        Ok(bytes) if bytes == legacy => Ok(current),
+        Ok(_) => Err(invalid("conflicting current and historical Court archive inventories")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(old),
+        Err(e) => Err(e),
+    }
+}
+
 struct Archive {
     dir: PathBuf,
     cold: PathBuf,
@@ -145,17 +178,17 @@ impl Archive {
         if dir == cold || !dir.is_dir() || !cold.is_dir() {
             return Err(invalid("expected separate journal and backup directories"));
         }
-        let pin = dir.join(format!("archive-{}-{}.json", a.genesis, a.claim));
+        let pin = dir.join(inventory_name(a.genesis, a.claim));
         Ok(Self { dir, cold, pin, claim: a.claim, genesis: a.genesis })
     }
 
-    fn load(&self) -> io::Result<Inventory> {
-        let mut raw = Vec::new();
-        regular(&self.pin)?.take(4097).read_to_end(&mut raw)?;
-        if raw.len() > 4096 {
-            return Err(invalid("oversized local archive inventory"));
-        }
-        let inv: Inventory = serde_json::from_slice(&raw)?;
+    fn inventory_at(&self, dir: &Path) -> io::Result<PathBuf> {
+        let name = self.pin.file_name().ok_or_else(|| invalid("missing inventory name"))?;
+        resolve_inventory(dir.join(name), dir.join(format!("archive-{}-{}.json", self.genesis, self.claim)))
+    }
+
+    fn decode(&self, raw: &[u8]) -> io::Result<Inventory> {
+        let inv: Inventory = serde_json::from_slice(raw)?;
         let allowed = names(self.claim);
         let mut seen = std::collections::BTreeSet::new();
         if inv.version != 1
@@ -192,12 +225,10 @@ impl Archive {
         Ok(file)
     }
 
-    fn cold_pin(&self) -> PathBuf {
-        self.cold.join(format!("archive-{}-{}.json", self.genesis, self.claim))
-    }
-
     fn save(&self) -> io::Result<String> {
         let _guard = self.lock()?;
+        let pin = self.inventory_at(&self.dir)?;
+        let cold_pin = self.inventory_at(&self.cold)?;
         let mut inv = Inventory { version: 1, genesis: self.genesis, claim: self.claim, entries: Vec::new() };
         for (index, name) in names(self.claim).into_iter().enumerate() {
             let hot = self.dir.join(&name);
@@ -219,43 +250,44 @@ impl Archive {
         let mut tmp = NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(tmp.as_file_mut(), &inv)?;
         tmp.as_file().sync_all()?;
-        match tmp.persist_noclobber(&self.pin) {
+        match tmp.persist_noclobber(&pin) {
             Ok(_) => File::open(&self.dir)?.sync_all(),
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && self.load()? == inv => Ok(()),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && self.decode(&inventory_bytes(&pin)?)? == inv => Ok(()),
             Err(e) => Err(e.error),
         }?;
-        let (_, digest) = copy_to(&self.pin, &self.cold_pin(), None)?;
+        let (_, digest) = copy_to(&pin, &cold_pin, None)?;
         Ok(digest)
     }
 
     fn restore(&self, expected: Option<&str>) -> io::Result<()> {
         let _guard = self.lock()?;
+        let pin = self.inventory_at(&self.dir)?;
         if let Some(digest) = expected {
             if digest.len() != 128 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(invalid("invalid archive inventory digest"));
             }
-            match regular(&self.pin) {
+            match regular(&pin) {
                 Ok(mut file) => {
                     if file.metadata()?.len() > 4096 || !hash_copy(&mut file, io::sink())?.1.eq_ignore_ascii_case(digest) {
                         return Err(invalid("local inventory differs from supplied digest"));
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let mut raw = Vec::new();
-                    regular(&self.cold_pin())?.take(4097).read_to_end(&mut raw)?;
-                    if raw.len() > 4096 || !blake2b_simd::blake2b(&raw).to_hex().as_str().eq_ignore_ascii_case(digest) {
+                    let raw = inventory_bytes(&self.inventory_at(&self.cold)?)?;
+                    if !blake2b_simd::blake2b(&raw).to_hex().as_str().eq_ignore_ascii_case(digest) {
                         return Err(invalid("cold inventory differs from supplied digest"));
                     }
+                    self.decode(&raw)?;
                     let mut tmp = NamedTempFile::new_in(&self.dir)?;
                     tmp.write_all(&raw)?;
                     tmp.as_file().sync_all()?;
-                    tmp.persist_noclobber(&self.pin).map_err(|e| e.error)?;
+                    tmp.persist_noclobber(&pin).map_err(|e| e.error)?;
                     File::open(&self.dir)?.sync_all()?;
                 }
                 Err(e) => return Err(e),
             }
         }
-        for e in &self.load()?.entries {
+        for e in &self.decode(&inventory_bytes(&pin)?)?.entries {
             let cold = self.cold.join(&e.name);
             let hot = self.dir.join(&e.name);
             if let Some(duty) = &e.duty_journal {
@@ -281,7 +313,11 @@ impl Archive {
 
     fn gc(&self) -> io::Result<()> {
         let _guard = self.lock()?;
-        let inv = self.load()?;
+        let local = inventory_bytes(&self.inventory_at(&self.dir)?)?;
+        let inv = self.decode(&local)?;
+        if inventory_bytes(&self.inventory_at(&self.cold)?)? != local {
+            return Err(invalid("backup inventory differs from sealed local inventory"));
+        }
         for e in &inv.entries {
             check(&self.cold.join(&e.name), e)?;
         }
@@ -355,6 +391,28 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
 mod tests {
     use super::*;
     #[test]
+    fn archive_pin_names_preserve_scope_and_reopen_legacy_bytes_without_shadowing_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let genesis = Hash64::from_u64_word(1);
+        let claim = Hash64::from_u64_word(2);
+        let bounded = inventory_name(genesis, claim);
+        assert!(bounded.len() <= 255);
+        assert_ne!(bounded, inventory_name(claim, genesis));
+        assert_ne!(bounded, inventory_name(genesis, genesis));
+        let current = dir.path().join(bounded);
+        // A short stand-in exercises both-name behavior on NAME_MAX=255 hosts.
+        let old = dir.path().join("legacy.json");
+        let resolved = || resolve_inventory(current.clone(), old.clone());
+        assert_eq!(resolved().unwrap(), current);
+        fs::write(&old, b"original bytes").unwrap();
+        assert_eq!(resolved().unwrap(), old);
+        fs::write(&current, b"original bytes").unwrap();
+        assert_eq!(resolved().unwrap(), current);
+        fs::write(&current, b"changed").unwrap();
+        assert_eq!(resolved().unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn conflicting_backup_retains_source_and_restore_rebinds_the_panel_alias() {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let claim = Hash64::from_bytes([1; 64]);
@@ -375,6 +433,12 @@ mod tests {
         fs::write(a.dir.join(&duty), b"panel").unwrap();
         fs::hard_link(a.dir.join(&duty), a.dir.join(&panel)).unwrap();
         let digest = a.save().unwrap();
+        let cold_pin = a.inventory_at(&a.cold).unwrap();
+        let original_pin = fs::read(&cold_pin).unwrap();
+        fs::write(&cold_pin, b"different inventory").unwrap();
+        assert!(a.gc().is_err());
+        assert!(a.dir.join(&tiles).exists());
+        fs::write(&cold_pin, original_pin).unwrap();
         fs::write(a.cold.join(&panel), b"other").unwrap();
         assert!(a.gc().is_err());
         assert!(a.dir.join(&tiles).exists());

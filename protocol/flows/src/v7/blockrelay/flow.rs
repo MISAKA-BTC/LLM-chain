@@ -558,6 +558,7 @@ impl HandleRelayInvsFlow {
         // a candidate at all, whatever it claims about its weight.
         if summary.genesis_hash != self.ctx.config.genesis.hash.as_bytes()
             || summary.consensus_params_id != self.ctx.boot_consensus_params_id().as_bytes()
+            || summary.isolated_gc2_profile_id != self.ctx.isolated_gc2_profile_id()
         {
             record_stage(
                 RecoveryStage::Rejected,
@@ -565,9 +566,9 @@ impl HandleRelayInvsFlow {
                 None,
                 Some(self.router.to_string()),
                 self.ctx.chain_participation().state().as_str(),
-                "summary rejected: different genesis or consensus params",
+                "summary rejected: different genesis, consensus params, or isolated profile",
             );
-            debug!("Ignoring candidate summary from {}: different genesis or consensus params", self.router);
+            debug!("Ignoring candidate summary from {}: different genesis, consensus params, or isolated profile", self.router);
             return Ok(());
         }
 

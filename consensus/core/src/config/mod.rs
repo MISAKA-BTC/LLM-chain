@@ -10,6 +10,8 @@ pub mod premine;
 pub mod private_population;
 #[cfg(feature = "private-integration-config")]
 pub mod paid_devnet;
+#[cfg(feature = "private-integration-config")]
+pub mod gc2_isolated;
 pub mod trusted_checkpoint;
 
 use kaspa_utils::networking::{ContextualNetAddress, NetAddress};

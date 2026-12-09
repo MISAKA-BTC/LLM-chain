@@ -11,7 +11,21 @@ use crate::{
 
 mod local_evidence;
 mod deadline_calendar;
+pub mod gc2_budget;
+pub(super) use deadline_calendar::check_periodic_deadlines;
 pub use local_evidence::LocalEvidencePolicy;
+
+/// Fixed-size description of the last admissible notice and its serial tail.
+/// Each stage uses distinct complete turns of the slot's immutable phase.
+/// Relative to earlier notices these positions are still reserved capacity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+pub struct PeriodicCourtStages {
+    pub notice: u64,
+    pub windows: [u64; 4], // data, reexecution, filing and adjudication, in DAA
+    pub markers: [u64; 3], // acquisition, filing and decisions
+}
+
+crate::palw_native_resource_v1::wire::wire_struct!(PeriodicCourtStages; u64, [u64; 4], [u64; 3]);
 
 /// Independent paid witness transport reserved at the original EXEC close.
 /// The bytes and fees never come from the shared opening quota.
@@ -44,7 +58,7 @@ impl SplitFilingPolicy {
     }
 }
 mod service_rate;
-pub use service_rate::{ServiceVector, winner_service_rate};
+pub use service_rate::{ServiceVector, winner_service_rate, winner_service_rate_gc2};
 pub(super) use service_rate::covered_filing_fits;
 
 /// One funded lifecycle transaction, one ML-DSA-87 input and one change output.
@@ -134,12 +148,51 @@ pub fn check_supplier_original_mass(params: &Params, context_bytes: usize, close
     supplier_original_stage(params, context_bytes, funded).map(|_| ())
 }
 
-fn supplier_original_stage(params: &Params, context_bytes: usize, funded: bool) -> Result<(&'static str, u64, u64), &'static str> {
+/// The GC2 annex is on the Original transaction, never its reference packet.
+pub fn check_supplier_original_mass_gc2(params: &Params, context_bytes: usize, job_tokens: u32, close_daa: u64) -> Result<(), &'static str> {
+    let funded = params.palw_qf1_supplier_attribution.is_some_and(|policy| close_daa >= policy.from_daa);
+    supplier_original_stage_for(params, context_bytes, funded, Some(job_tokens)).map(|_| ())
+}
+
+fn original_payloads(context_bytes: usize) -> Result<[u64; 3], &'static str> {
+    original_payloads_for(context_bytes, None)
+}
+
+fn original_payloads_for(context_bytes: usize, gc2_job_tokens: Option<u32>) -> Result<[u64; 3], &'static str> {
+    let reference = (LENGTH as u64).checked_add(u64::try_from(context_bytes).map_err(|_| "winner reference overflow")?)
+        .ok_or("winner reference overflow")?;
     let signature = MLDSA87_SIGNATURE_LEN as u64;
-    let reference = (LENGTH as u64).checked_add(context_bytes as u64).ok_or("winner reference overflow")?;
+    let annex = gc2_job_tokens.map(crate::palw_gc2::original::annex_bytes_for_job).transpose()?.unwrap_or(0) as u64;
+    Ok([8 + QF1_ORIGINAL_BODY_BYTES as u64 + signature + annex, reference, 8 + 64 + 4 + signature])
+}
+
+/// Fixed funded carrier sizes in the order used by the normal miner.
+pub fn miner_original_carrier_masses(params: &Params, context_bytes: usize, supplier: bool)
+    -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
+    miner_original_carrier_masses_for(params, context_bytes, supplier, None)
+}
+
+pub fn miner_original_carrier_masses_gc2(params: &Params, context_bytes: usize, job_tokens: u32, supplier: bool)
+    -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
+    miner_original_carrier_masses_for(params, context_bytes, supplier, Some(job_tokens))
+}
+
+fn miner_original_carrier_masses_for(params: &Params, context_bytes: usize, supplier: bool, gc2_job_tokens: Option<u32>)
+    -> Result<Vec<crate::mass::NonContextualMasses>, &'static str> {
+    original_payloads_for(context_bytes, gc2_job_tokens)?.into_iter().chain(supplier.then_some(super::material_supplier::FUNDED_PAYLOAD_BYTES as u64))
+        .map(|size| carrier_stage(params, "original", &[size], true)
+            .map(|(_, compute, transient)| crate::mass::NonContextualMasses::new(compute, transient))).collect()
+}
+
+fn supplier_original_stage(params: &Params, context_bytes: usize, funded: bool) -> Result<(&'static str, u64, u64), &'static str> {
+    supplier_original_stage_for(params, context_bytes, funded, None)
+}
+
+fn supplier_original_stage_for(params: &Params, context_bytes: usize, funded: bool, gc2_job_tokens: Option<u32>) -> Result<(&'static str, u64, u64), &'static str> {
+    let [original, reference, producer] = original_payloads_for(context_bytes, gc2_job_tokens)?;
     let consent = if funded { super::material_supplier::FUNDED_PAYLOAD_BYTES } else { super::material_supplier::PAYLOAD_BYTES };
     carrier_stage(params, "supplierOriginal", &[
-        8 + QF1_ORIGINAL_BODY_BYTES as u64 + signature, reference, 8 + 64 + 4 + signature, consent as u64,
+        original, reference, producer, consent as u64,
     ], true)
 }
 
@@ -161,17 +214,28 @@ pub fn winner_contract_stage_masses(
     trace_leaves: u64,
     clocked: bool,
 ) -> Result<[(&'static str, u64, u64); 10], &'static str> {
+    winner_contract_stage_masses_for(params, context_bytes, job_tokens, trace_leaves, clocked, false)
+}
+
+pub fn winner_contract_stage_masses_gc2(
+    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, clocked: bool,
+) -> Result<[(&'static str, u64, u64); 10], &'static str> {
+    winner_contract_stage_masses_for(params, context_bytes, job_tokens, trace_leaves, clocked, true)
+}
+
+fn winner_contract_stage_masses_for(
+    params: &Params, context_bytes: usize, job_tokens: u32, trace_leaves: u64, clocked: bool, gc2: bool,
+) -> Result<[(&'static str, u64, u64); 10], &'static str> {
     if trace_leaves == 0 {
         return Err("empty winner Trace");
     }
     let signature = MLDSA87_SIGNATURE_LEN as u64;
     let key = MLDSA87_PUBKEY_LEN as u64;
     let reference = LENGTH as u64;
-    let original_reference = reference.checked_add(context_bytes as u64).ok_or("winner reference overflow")?;
+    let original = original_payloads_for(context_bytes, gc2.then_some(job_tokens))?;
     let depth = trace_leaves.checked_next_power_of_two().ok_or("winner Trace depth exceeds wire")?.ilog2() as usize;
     // Court can require a committed record even when the producer's computation was incorrect.
     let material_reply = super::panel_material::material_reply_max_bytes(depth) as u64;
-    let original = [8 + QF1_ORIGINAL_BODY_BYTES as u64 + signature, original_reference, 8 + 64 + 4 + signature];
     let panel = [8 + key + signature, reference];
     let request = [8 + 8 + key + signature, reference];
     let reply = [material_reply, reference];
@@ -376,5 +440,32 @@ mod tests {
         assert_eq!(winner_stage_masses(&params, 4000, 100, 102).unwrap(), stages);
         params.max_block_mass = peak - 1;
         assert!(winner_stage_masses(&params, 4000, 100, 102).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod gc2_mass_tests {
+    use super::*;
+
+    #[test]
+    fn gc2_mass_prices_the_annex_on_original_and_preserves_other_carriers() {
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let context = 700;
+        let old_payloads = original_payloads(context).unwrap();
+        let new_payloads = original_payloads_for(context, Some(3)).unwrap();
+        assert_eq!(new_payloads[0] - old_payloads[0], crate::palw_gc2::original::annex_bytes_for_job(3).unwrap() as u64);
+        assert_eq!(&new_payloads[1..], &old_payloads[1..]);
+        let old = miner_original_carrier_masses(params, context, true).unwrap();
+        let new = miner_original_carrier_masses_gc2(params, context, 3, true).unwrap();
+        assert_eq!(new.len(), 4);
+        for (before, after) in old.iter().zip(&new).skip(1) {
+            assert_eq!((before.compute_mass, before.transient_mass), (after.compute_mass, after.transient_mass));
+        }
+        let (_, compute, transient) = carrier_stage(params, "Original", &[new_payloads[0]], true).unwrap();
+        assert_eq!((new[0].compute_mass, new[0].transient_mass), (compute, transient));
+        assert!(new[0].compute_mass > old[0].compute_mass);
+        assert!(new[0].transient_mass > old[0].transient_mass);
+        assert!(original_payloads_for(usize::MAX, Some(3)).is_err());
     }
 }

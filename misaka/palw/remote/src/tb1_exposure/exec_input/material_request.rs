@@ -348,7 +348,7 @@ impl LocalOriginalBody {
     pub fn publication_payload(&self, signature: &MLDSA87Signature) -> Vec<u8> {
         let mut body = [0; QF1_ORIGINAL_BODY_BYTES];
         borsh::BorshSerialize::serialize(self, &mut body.as_mut_slice()).expect("fixed-size QF1 Original body");
-        Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
+        Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().expect("fixed-size ML-DSA-87 signature") }
             .encode()
     }
 }

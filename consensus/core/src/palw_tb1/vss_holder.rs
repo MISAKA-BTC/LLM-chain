@@ -224,6 +224,70 @@ impl<'a> VssHolder<'a> {
         Ok(self.ready_from_transcript(&transcripts[self.dealer as usize], &cuts, timing.ready_after))
     }
 
+    /// The independently funded GC2 round uses the same VSS mathematics and
+    /// public wire suite. It receives only a native-read transcript, never a
+    /// caller's assertion that dealer exchange or complaints have completed.
+    pub fn with_gc2_messages(
+        &self,
+        history: &super::vss_public::gc2::Gc2VssHistory,
+        local_coefficients: Option<[Tb1Field; 4]>,
+        mut emit: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<usize, super::vss_public::gc2::Gc2VssError> {
+        use super::vss_public::gc2::Gc2VssStage;
+        use crate::palw_native_resource_v1::{NativeDecodeErrorV1, reserve_native_pending_requests_v1};
+        if !history.matches(&self.round, self.roster) {
+            return Err(NativeDecodeErrorV1::Decode(invalid("GC2 public phase differs from private custody")));
+        }
+        // A four-seat holder emits at most three complaints or one reveal or
+        // Consistent message. Retain this workspace through the emit callback.
+        let bytes = 6 * (size_of::<Vec<u8>>() + super::vss_public::funding::MAX_PACKET_BYTES);
+        let lease = reserve_native_pending_requests_v1(bytes as u64).map_err(NativeDecodeErrorV1::Resource)?;
+        let transcript = &history.transcripts[self.dealer as usize];
+        let cuts = history.cuts();
+        let messages = match history.stage() {
+            Gc2VssStage::Complaint => self.complaint_messages(cuts[0]),
+            Gc2VssStage::Consistent => {
+                self.require_complete_exchange().map_err(NativeDecodeErrorV1::Decode)?;
+                self.consistent_from_transcript(transcript, cuts[2]).map(|row| row.into_iter().collect())
+            }
+            Gc2VssStage::Reveal if self.dealer == self.holder => {
+                let coeff = local_coefficients.ok_or_else(|| NativeDecodeErrorV1::Decode(invalid("missing GC2 dealer polynomial")))?;
+                let mut accused = None;
+                for (&(holder, peer), values) in &transcript.complaints {
+                    let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+                    let actual = cross_check_values(&row, &column, self.roster.coordinates[peer]);
+                    if actual == *values { continue; }
+                    if accused.is_some_and(|prior| prior != holder) {
+                        return Err(NativeDecodeErrorV1::Decode(invalid("GC2 dealer correction exceeds original disclosure budget")));
+                    }
+                    accused = Some(holder);
+                }
+                Ok(accused.map(|holder| {
+                    let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+                    vss_broadcast_message(&self.round, self.dealer, self.holder, cuts[1],
+                        VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column })
+                }).into_iter().collect())
+            }
+            Gc2VssStage::Reveal => Ok(Vec::new()),
+            _ => return Err(NativeDecodeErrorV1::Decode(invalid("GC2 public signing requires its original public phase"))),
+        }.map_err(NativeDecodeErrorV1::Decode)?;
+        if let Some(lease) = &lease { lease.materialized_v1(); }
+        for message in &messages { emit(message).map_err(NativeDecodeErrorV1::Decode)?; }
+        Ok(messages.len())
+    }
+
+    pub fn gc2_ready(
+        &self, history: &super::vss_public::gc2::Gc2VssHistory,
+    ) -> Result<Option<(Tb1Field, Tb1Ready<'_>)>, super::vss_public::gc2::Gc2VssError> {
+        use super::vss_public::gc2::Gc2VssStage;
+        use crate::palw_native_resource_v1::NativeDecodeErrorV1;
+        if history.stage() != Gc2VssStage::Ready || !history.matches(&self.round, self.roster) {
+            return Err(NativeDecodeErrorV1::Decode(invalid("GC2 Ready differs from original private round or phase")));
+        }
+        self.require_complete_exchange().map_err(NativeDecodeErrorV1::Decode)?;
+        Ok(self.ready_from_transcript(&history.transcripts[self.dealer as usize], &history.cuts(), history.end_position()?))
+    }
+
     fn ready_from_transcript(
         &self, transcript: &PublicTranscript, cuts: &[Hash64; 4], end_score: u64,
     ) -> Option<(Tb1Field, Tb1Ready<'_>)> {

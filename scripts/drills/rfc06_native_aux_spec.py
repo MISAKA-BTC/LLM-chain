@@ -405,6 +405,26 @@ MINING39 = [
 for n, kind, value, kr, note in MINING39:
     ns(112, P2(n, 39, kind), value, [(MI39, kr)], 'm39', note)
 
+# G-N2's owning39 post-Final rows use the same table as the mining commit.
+COURT39 = r'palw_native_mining_court_fold_v39'
+for kind, value, writers, note in [
+    (115, f'{NM}::NativeMiningConvictionV39', [(COURT39, r'^mk\(MINING_CONVICTED_KIND_V39, ')], 'mining conviction tombstone'),
+    (116, 'u128', [(MI39, r'^k\(MINING_RECEIPT_GRANTED_KIND_V39, '), (COURT39, r'^mk\(MINING_RECEIPT_GRANTED_KIND_V39, ')], 'safe weight granted to a receipt'),
+    (117, f'({D},u64)', [(MI39, r'^k\(MINING_JOB_HOLD_KIND_V39, '), (COURT39, r'^mk\(MINING_JOB_HOLD_KIND_V39, ')], 'component job -> mining claim and liability deadline'),
+    (118, f'{NM}::NativeMiningAccusationCountsV39', [(COURT39, r'^mk\(MINING_ACCUSATION_COUNT_KIND_V39, ')], 'post-Final accusation counts'),
+    (119, f'{NM}::NativeMiningDemandV39', [(COURT39, r'^mk\(MINING_ACCUSATION_DEMAND_KIND_V39, ')], 'post-Final accusation demand'),
+]:
+    ns(112, P2(66, 39, kind), value, writers, 'm39', note)
+# write_kernel_row stores raw part data and, after successful assembly, a raw public reply at u16::MAX.
+reply_key = P2(68, 39, 120)
+part_bytes = f'{NM}::MINING_ACCUSATION_PART_BYTES_V39'
+max_parts = f'{NM}::MINING_ACCUSATION_PARTS_MAX_V39'
+ns(112, reply_key + f' && u32::from(u16::from_le_bytes([k[66],k[67]])) < {max_parts} && n > 0',
+   'raw:' + part_bytes, [(COURT39, r'^mk\(MINING_ACCUSATION_REPLY_KIND_V39, &\(d\.id, index\)')], 'm39', 'bounded accusation answer part')
+ns(112, reply_key + ' && k[66..] == u16::MAX.to_le_bytes() && n > 0',
+   f'raw:{part_bytes} * {max_parts} as usize', [(COURT39, r'^mk\(MINING_ACCUSATION_REPLY_KIND_V39, &\(d\.id, u16::MAX\)')], 'm39', 'assembled public accusation reply')
+
+
 RESERVED = {42: 'reserved by the chunk lane (41–42); no fold writes it', 101: 'EXECUTION_SEAL_COUNT_TABLE_V11: allocated, never written'}
 TABLES = sorted(set(n['table'] for n in NS) | set(RESERVED))
 

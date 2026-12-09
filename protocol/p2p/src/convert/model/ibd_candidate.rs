@@ -11,4 +11,5 @@ pub struct IbdCandidateSummary {
     pub pruning_point: BlockHash,
     pub genesis_hash: Vec<u8>,
     pub consensus_params_id: Vec<u8>,
+    pub isolated_gc2_profile_id: Vec<u8>,
 }

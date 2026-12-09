@@ -54,7 +54,7 @@ impl NativeWireScanV1 for crate::evm::model_market::PalwEvmSettlementOutcomeV1 {
 }
 wire_struct!(crate::evm::model_market::PalwEvmSettlementV1; u32, crate::evm::EvmAddress, crate::Hash64, u32, u64, crate::evm::model_market::PalwEvmSettlementOutcomeV1);
 wire_struct!(crate::header::CompressedParents; Vec<(u8, Vec<crate::BlockHash>)>);
-wire_struct!(crate::header::Header; crate::BlockHash, u16, crate::header::CompressedParents, crate::MerkleRoot, crate::AcceptedIdMerkleRoot, crate::Hash64, u64, u32, u64, u8, u64, crate::BlueWorkType, u64, crate::PruningPoint, crate::Hash64, crate::Hash64, crate::Hash64, crate::Hash64, Vec<u8>);
+wire_struct!(crate::header::Gc2HeaderExtension; crate::Hash64, crate::Hash64, crate::Hash64);
 wire_struct!(crate::palw_activation_pool_v1::PalwActivationCreditV1; crate::Hash64, crate::palw_state_v2::PalwBondKeyV2, crate::Hash64);
 wire_struct!(crate::palw_activation_pool_v1::PalwActivationPoolCountersV1; u128, u128, u128, u128, u128, u128);
 wire_struct!(crate::palw_activation_pool_v1::PalwActivationPoolTermsV1; u64, u16, u16, u64, u16, u16, u64, u64);
@@ -155,6 +155,9 @@ impl NativeWireScanV1 for crate::palw_bisect::PalwBisectTurnV1 {
     }
 }
 wire_struct!(crate::palw_bisect::PalwBisectVerdictV1; u16, crate::Hash64, u32, bool);
+wire_struct!(crate::palw_bmr1_consent::FinderOpening; crate::palw_state_v2::PalwBondKeyV2, [u8; 32], [u8; 32]);
+wire_struct!(crate::palw_bmr1_consent::Policy; u64, u64, u64, u64, u64, u32, u64);
+wire_struct!(crate::palw_bmr1_consent::Responsibility; [u8; 64], crate::Hash64, crate::Hash64, crate::Hash64, crate::Hash64, crate::Hash64, crate::Hash64, [u8; 64], crate::Hash64, crate::palw_state_v2::PalwBondKeyV2, u64, u64, u64);
 wire_struct!(crate::palw_bond_budget_v1::PalwAllocationEpochV1; u64, u64, crate::palw_bond_budget_v1::PalwAllocationWeightV1, u64);
 wire_struct!(crate::palw_bond_budget_v1::PalwBondBudgetHeaderV1; u16, u64, crate::Hash64, Option<crate::palw_bond_budget_v1::PalwAllocationEpochV1>);
 wire_struct!(crate::palw_bond_budget_v1::PalwBudgetBondRowV1; crate::palw_bond_budget_v1::PalwBudgetVectorV1, u32, u64, u128, u128, u64);
@@ -3460,7 +3463,10 @@ impl NativeWireScanV1 for crate::palw_native_master_v39::NativeMetadataTargetV39
 }
 wire_struct!(crate::palw_native_master_v39::NativeMetadataUploadStartV39; u16, crate::palw_native_master_v39::NativeMetadataTargetV39, [u8;64], u32, u16, u64, u64, [u8;64]);
 wire_struct!(crate::palw_native_mining_v39::NativeInferenceWorkV39; u16, [u8;64], u32, u32, u128, u128, u128);
+wire_struct!(crate::palw_native_mining_v39::NativeMiningAccusationCountsV39; u32, u32);
 wire_struct!(crate::palw_native_mining_v39::NativeMiningClaimRecordV39; u16, [u8;64], [u8;64], [u8;64], [u8;64], u64, [u8;64], Vec<u16>, crate::palw_state_v2::PalwBondKeyV2, [u8;64], u64, u64, [u8;64], crate::palw_native_mining_v39::NativeInferenceWorkV39, crate::palw_native_mining_v39::NativeMiningPriceV39, Option<(u64, bool)>);
+wire_struct!(crate::palw_native_mining_v39::NativeMiningConvictionV39; u16, [u8;64], u16, [u8;64], u64, u64, Option<crate::palw_state_v2::PalwBondKeyV2>, u64, u128, u64);
+wire_struct!(crate::palw_native_mining_v39::NativeMiningDemandV39; u16, [u8;64], [u8;64], u16, [u8;64], Vec<u8>, crate::palw_state_v2::PalwBondKeyV2, [u8;64], crate::Hash64, u64, u64, u64, bool);
 wire_struct!(crate::palw_native_mining_v39::NativeMiningModelRecordV39; u16, [u8;64], [u8;64], [u8;64], [u8;64], [u8;64], [u8;64], [u8;64], Vec<[u8;64]>, [u8;64], Vec<u32>, crate::palw_state_v2::PalwBondKeyV2, [u8;64], u16, u64, [u8;64], [u8;64], u16, u32, u32, Option<u64>);
 wire_struct!(crate::palw_native_mining_v39::NativeMiningPolicyV39; u16, [u8;64], [u8;64], u32, u32, u16, u16, u16, [u8;64], u64, u64, u128, u64, u64, u64, u16, u64, u64, u64, u16, u16, u16, u64, [u8;64]);
 wire_struct!(crate::palw_native_mining_v39::NativeMiningPriceV39; u16, [u8;64], [u8;64], [u8;64], u128, u64, u64, u128);
@@ -7948,7 +7954,6 @@ impl NativeWireScanV1 for crate::palw_state_v2::PalwVoidReasonV2 {
         }
     }
 }
-wire_struct!(crate::palw_state_v2::private_moe2_settlement::Moe2ExecCloseV1; crate::Hash64, crate::Hash64, crate::Hash64, u64, u64, u64, Vec<crate::palw_model_market_v1::moe2::settlement::Moe2ExecSlot>);
 wire_struct!(crate::palw_step::PalwContractionFactV1; crate::palw_step::PalwContractionSiteV1, u8);
 impl NativeWireScanV1 for crate::palw_step::PalwContractionSiteV1 {
     fn scan_native_wire_v1<R: std::io::Read>(reader: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
@@ -8119,6 +8124,7 @@ wire_struct!(crate::palw_step_refute::routing_v2::PalwRoutedLeafEvidenceV2; crat
 wire_struct!(crate::palw_step_refute::routing_v2::PalwRoutedStepRefutationV2; u16, crate::palw_step_refute::PalwExecutionStepRefutationV1);
 wire_struct!(crate::palw_task_heads_v1::PalwGenHeadBodyV1; crate::palw_gen_job_v1::PalwGenEmbeddingInputV1, u8, u32, u8);
 wire_struct!(crate::palw_task_heads_v1::PalwGenHeadOffersV1; u8, u8, u32, crate::Hash64, Vec<u32>, Option<u32>, Option<u8>);
+wire_struct!(crate::palw_tb1::winner_capacity::ServiceVector; u64, u64, u64);
 wire_struct!(crate::palw_terminal_carriage_v1::PalwPendingTerminalV1; crate::palw_terminal_carriage_v1::PalwTerminalDeclarationV1, u64, BTreeMap<u8, Vec<u8>>);
 wire_struct!(crate::palw_terminal_carriage_v1::PalwTerminalDeclarationV1; u16, crate::Hash64, crate::palw_state_v2::PalwBondKeyV2, u64, crate::palw_offence_v1::PalwOffenceKindV1, crate::palw_state_v2::PalwBondKeyV2, crate::Hash64, u32, u64, u32, Vec<crate::Hash64>, Vec<u8>);
 wire_struct!(crate::palw_terminal_carriage_v1::PalwTerminalPartV1; crate::Hash64, crate::palw_state_v2::PalwBondKeyV2, crate::Hash64, u8, Vec<u8>);

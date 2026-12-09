@@ -485,3 +485,38 @@ None時は全shipped fingerprint/root/wireを不変にする。`CooperativeV1 / 
 ## 10. 後発検証者への供給
 
 claim受付時に、静的artifactとclaim固有資料それぞれのroot・revision・範囲、供給者の署名義務、要求・応答期限、費用と最大bytesを確定する。後発者は選択履歴から要求を出し、第三者も同じrootへの正しいopeningを供給できる。応答の包含を確認してから再実行する。計算の矛盾と、署名済み供給義務の客観的不履行は個別に裁定する。帰責不能の取得失敗では成功を保留し、元期限で未検証終端とする。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+### GC2 取得・保持対象
+
+少なくともmodel artifact、元prompt/入力導出資料、seedの認証、runtime/rule、四Rootと件数、TRACE commitment、openingを構築するための資料、元署名、Original、役務・期限契約を取得可能にする。
+
+Merkle rootは内容への結合であり、内容を取得できる保証ではない。資料可用性と計算妥当性は別々に確認する。 [参考資料](https://arxiv.org/abs/1809.09044)
+
+### GC2 正直なGate C席の義務
+
+- 取得・完全再実行を完了する前に肯定署名しない。
+- 正規manifestとcommitmentを照合し、保持役務に必要な資料を実際に保持する。
+- 対象Claim、manifest、署名済み結果を公開gossipへ送る。集約者だけに秘密送付することを正規運用にしない。
+- 集約者が完成certificateを隠しても、公開された肯定署名から誰でも同じCertificateIDを構成できる。
+- 元の保持期限、適時の未決要求、reorg保持条件を満たすまで資料をGCしない。
+- 元Panelの許可や秘密鍵を、後参加検証者の資料取得条件にしない。
+
+署名者が資料を保持したことは、全世界で常に取得できることの証明ではない。正直な保持者の存在・接続・応答を明示的な前提とする。
+
+### GC2 秘匿枝と申立時計
+
+GC2の認証・合意weightは、申立期間の満了から発生しない。private branch内で7日相当のDAAやheartbeatを進めても、q席の正規認証を代替できない。
+
+新しい経済申立期間の基準は、Claim・Gate C認証・manifestへの参照を含むPublicationReceiptとする。receiptの位置は通常合意経路で固定し、対象の正規入力として全Nodeが再現する。ローカルの初回受信時刻やRPC受領時刻は合意stateへ入れない。
+
+PublicationReceiptは「全ての正直参加者が既に見た」ことの証明ではない。正直なGate C席による公開と、採択した伝播・包含条件を併用する。枝内のreceiptだけから世界への公開を推定しない。
+
+EXEC前に固定するのは、申立幅・upload/裁定期間、PublicationReceiptの最終許容位置、および責任の絶対外側期限である。初回の正規PublicationReceiptが選択枝に受理されたとき、元の署名済み計算式からnotice_endとresolve_endを一回だけ導出する。導出期限は予約済みの外側期限を越えない。再掲・別certificate・別payerで原点を更新しない。reorg時は選択枝の正規receiptと元契約から再構成する。
+
+Gate C未成立のまま終わるClaimにも、G14公開から始まる元の責任期間・不成立終端を定め、同じ事前固定の外側期限に収める。Gate Cが永遠に成立しないことを理由に、元本を永久拘束しない。
+
+公開期限までに経済用PublicationReceiptが成立しなければ、Gate C未成立の仕事はNOT_CERTIFIED、既に正規認証された仕事はCERTIFIED_UNSETTLEDから不成功精算へ進む。後者の正しい計算に付与済みのcreditを、経済公開取引の未包含だけで遡及的に減算しない。計算認証と成功報酬の条件は別である。

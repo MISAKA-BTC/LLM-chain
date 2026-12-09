@@ -111,6 +111,8 @@ message RpcBlockHeader {
   // header-hash preimage on V2-lineage algo ids — MUST survive the mining round-trip or a mined
   // V2 block loses the root its own chain committed to. Zero on non-V2 headers.
   string palwStateRoot = 21;
+  // GC2 header v3 only: fixed contract/security-parent/ordered-root bytes.
+  bytes gc2Extension = 22;
 }
 
 message RpcBlockLevelParents {
@@ -1235,6 +1237,8 @@ message RpcOptionalHeader {
   optional string blueWork = 12;
   optional uint64 blueScore = 13;
   optional string pruningPoint = 14;
+  // Present together with header version 3; absent from legacy optional views.
+  optional bytes gc2Extension = 15;
 }
 
 message RpcOptionalTransactionOutpoint {

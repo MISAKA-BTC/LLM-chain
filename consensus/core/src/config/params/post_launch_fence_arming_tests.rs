@@ -26,7 +26,7 @@ fn ids(p: &Params) -> (String, String, String) {
 /// **The phase-1 audit's LOW, under the armed release: whatever an entry was set to after pass 2
 /// of `palw_t12_base_params` — before the bundle exists — the assembly arms the release's height
 /// over it, every mirror included.** Setting any entry but lane A's on the base at another height
-/// (500) and assembling is byte-identical (`Debug`) to the shipped release: no stale mirror of the
+/// (500) and assembling yields the same assembled profile: no stale mirror of the
 /// base's height survives (the registry-resilience mirror is re-made at 750). Lane A's needs the
 /// genesis registry and refuses a bundle-less base loudly rather than leave the rule dormant.
 #[test]
@@ -34,7 +34,9 @@ fn an_entry_set_after_pass_2_is_armed_at_the_release_height_by_the_assembly() {
     if PALW_RC_GENESIS_ARTIFACT_ROOT == crate::Hash64::from_bytes([0u8; 64]) {
         return;
     }
-    let release = palw_t12_shipped_params();
+    // Compare the same assembly stage. The shipped constructor installs a
+    // separate, frozen common-duty capacity after assembling this profile.
+    let release = palw_t12_public_params_over_v1(palw_t12_base_params());
     let other = Some(ForkActivation::new(500));
     // Lane A needs the genesis registry (below); bind-deadlock needs lane A at or below it, which a
     // bundle-less base cannot carry, so the assembly's own validation refuses it there (below).
@@ -104,6 +106,10 @@ fn the_shipped_ruleset_arms_every_post_launch_fence_at_750_and_validates() {
     release.validate_palw_v2().expect("the armed release is a runnable testnet-12 ruleset");
     launch.validate_palw_v2().expect("the launch release still validates");
     assert_eq!(ids(&from_net), ids(&release), "the network id's ruleset is the shipped one");
+    assert_eq!(
+        release.palw_tb1_common_capacity.map(|(base, policy)| (base, policy.id())),
+        Some((PALW_T12_PRE_RECOVERY_PARAMS_ID, crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()))
+    );
     for fence in PALW_T12_POST_LAUNCH_FENCES_V1 {
         assert_eq!(height(&release, fence.name), Some(ForkActivation::new(AT)), "{} at exactly 750", fence.name);
         assert_eq!(height(&from_net, fence.name), Some(ForkActivation::new(AT)), "{} at 750 via Params::from", fence.name);
@@ -173,10 +179,15 @@ fn the_shipped_ruleset_arms_every_post_launch_fence_at_750_and_validates() {
     expected_schedule.extend(PALW_T12_INT11_RHO1000_DAA);
     expected_schedule.extend(PALW_T12_INT13_DAA);
     expected_schedule.push(PALW_T12_G14_17000_DAA_V1);
-    expected_schedule.push(PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1);
+    expected_schedule.extend([
+        PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1,
+        PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1,
+        PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1,
+        PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1,
+    ]);
     expected_schedule.sort_unstable();
     expected_schedule.dedup();
-    assert_eq!(release.fence_schedule_v1(), expected_schedule, "historical flag days, the all-model G14 migration");
+    assert_eq!(release.fence_schedule_v1(), expected_schedule, "historical flag days, G14 migration and public duty rollout");
     // The DAA-3,600 flag day's one fence: dormant below it, in force from it, on the shipped ruleset only; the
     // model court window rides no flag day (the coordinator's decision of 2026-10-01).
     let flag_day = PALW_T12_TIR_FENCE2_DAA.expect("the DAA-3,600 flag day");
@@ -221,6 +232,9 @@ fn the_shipped_ruleset_arms_every_post_launch_fence_at_750_and_validates() {
             && Some(*height) != PALW_T12_INT11_RHO1000_DAA
             && *height != PALW_T12_G14_17000_DAA_V1
             && *height != PALW_T12_MODEL_PANEL_ONE_FENCE_DAA_V1
+            && *height != PALW_T12_MODEL_PANEL_ONE_RETENTION_FENCE_DAA_V1
+            && *height != PALW_T12_COMMON_ADMISSION_FENCE_DAA_V1
+            && *height != PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1
     });
     assert_eq!(pre_flag_day.fence_schedule_v1(), pre_flag_schedule, "the pre-flag release omits only the later flag days' heights");
     assert_eq!(
@@ -236,6 +250,24 @@ fn the_shipped_ruleset_arms_every_post_launch_fence_at_750_and_validates() {
     }
     let why = at_maturity.validate_palw_v2().expect_err("never at 1,000");
     assert!(format!("{why:?}").contains("palw_bond_maturity_early"), "{why:?}");
+}
+
+#[test]
+fn gc2_dealer_has_no_shipped_public_or_unpinned_devnet_cut() {
+    let shipped = palw_t12_shipped_params();
+    let mut common_duty = shipped.clone();
+    // The observed public common-duty cut belongs to a prior rollout.
+    // Arming those legacy fields does not authorize isolated GC2.
+    let cut = Some(ForkActivation::new(24_618));
+    common_duty.palw_current_protocol_v1 = cut;
+    common_duty.palw_t12_initial_recovery_v1 = cut;
+    common_duty.palw_tb1_common_roles_v1 = cut;
+    for params in [shipped, common_duty, mainnet_shipped_params(), devnet_shipped_params()] {
+        assert!(params.isolated_gc2_dealer_descriptor().is_none(), "{}", params.net);
+        for daa in [0, PALW_T12_FULL_PROTOCOL_FENCE_DAA_V1, 24_617, 24_618, 24_619, u64::MAX] {
+            assert!(!params.isolated_gc2_dealer_active_at(daa), "{} at DAA {daa}", params.net);
+        }
+    }
 }
 
 /// **The int-4 audit's LOW: `palw_anchor_at_ceiling` validates only with lane A

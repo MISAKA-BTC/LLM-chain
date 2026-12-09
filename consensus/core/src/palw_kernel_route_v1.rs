@@ -820,6 +820,7 @@ impl PalwKernelRouteStateV1 {
         selected: Option<(&BTreeMap<Hash64, crate::palw_state_v2::PalwPayoutV2>, Option<Hash64>)>,
     ) -> std::io::Result<()> {
         crate::palw_state_v2::exec_carrier::restore::check_snapshot(self)?;
+        crate::palw_state_v2::moe3_award::check_maturity_snapshot(self)?;
         crate::palw_state_v2::qf1_terminal_court::check_winner_stock_snapshot(self)?;
         crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
@@ -877,12 +878,16 @@ impl PalwKernelRouteStateV1 {
             let retry_key = [expiry::PENDING, claim.as_byte_slice()].concat();
             let retry_v2 = aux.get(&(TABLE, retry_key));
             let locked = aux.get(&(TABLE, row(b'L', claim.as_byte_slice())));
-            let pending_legs = usize::from(pending_claim == Some(claim)) + usize::from(retry_v2.is_some()) + usize::from(locked.is_some());
-            if pending_legs != usize::from(receipt.market_terminal.is_none()) { return Err(corrupt()); }
+            let market_pending = receipt.market_terminal.is_none()
+                && !crate::palw_state_v2::moe3_award::is_worker_forfeiture_terminal(self, claim);
+            let pending_legs = usize::from(pending_claim == Some(claim)) + usize::from(retry_v2.is_some())
+                + usize::from(locked.is_some() && market_pending);
+            if pending_legs != usize::from(market_pending) { return Err(corrupt()); }
             if let Some(raw) = locked {
                 let locked: LockedAward = borsh::from_slice(raw)?;
                 let binding: IssuedFunding = self.aux_row(TABLE, &row(b'U', claim.as_byte_slice())).ok_or_else(corrupt)?;
-                locked.check(self, claim, &receipt, &binding).map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
+                crate::palw_state_v2::moe3_award::check_maturity_opening(self, claim, &locked, &receipt, &binding)
+                    .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
             }
             if let Some(raw) = retry_v2 {
                 let (last_attempt, retry): (u64, PendingMarket) = borsh::from_slice(raw)?;

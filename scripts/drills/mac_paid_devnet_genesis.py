@@ -57,7 +57,7 @@ def smollm2_opening():
             + layout + bytes.fromhex(candidate["tokenizerId"]))
 
 
-def prepare(state, smollm2=False):
+def prepare(state, smollm2=False, short_court=False):
     custody = [state / f"node-{i}" / "keys" for i in range(1, 5)]
     if not all(d.is_dir() for d in custody):
         raise ValueError("expected four existing seat custody directories")
@@ -89,6 +89,9 @@ def prepare(state, smollm2=False):
             raise ValueError("unexpected SmolLM2-1.7B genesis class opening")
         manifest = b"MSKPDV02" + struct.pack("<IQQ", 1, 16, 40) + terms + opening
         path = state / "paid-genesis-v2.borsh"
+        if short_court:
+            manifest = b"MSKPDV04" + manifest[8:]
+            path = state / "paid-genesis-short-court.borsh"
     if install(path, manifest) != manifest:
         raise ValueError("retained manifest differs from the current seat keys or genesis terms")
     plan_id = hashlib.sha3_512(b"MISAKA/private/TB1/isolated-bootstrap/v1" + plan).hexdigest()
@@ -130,18 +133,104 @@ def prepare_deferred_award_manifest(state, source, source_pin):
     return hashlib.sha256(new).hexdigest()
 
 
+def prepare_multi_claim_short_court(state, source, source_pin):
+    """Pin an isolated four-Original profile while keeping the v4 ledger readable."""
+    old = source.read_bytes()
+    if len(old) != 85812 + 14002 or not old.startswith(b"MSKPDV04") or hashlib.sha256(old).hexdigest() != source_pin:
+        raise ValueError("expected a pinned short Court v4 manifest")
+    nonce_start = 8 + struct.calcsize("<IQQ") + 32
+    nonce_end = nonce_start + 64
+    nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/multi-claim-short-court/v1" + old[nonce_start:nonce_end]).digest()
+    manifest = b"MSKPDV05" + old[8:nonce_start] + nonce + old[nonce_end:]
+    path = state / "paid-genesis-multi-claim-short-court.borsh"
+    if install(path, manifest) != manifest:
+        raise ValueError("retained multi-Claim manifest differs from the pinned v4 input")
+    return hashlib.sha256(manifest).hexdigest()
+
+
+def prepare_rolling_court(state, source, source_pin, terms, opening, protected_successors):
+    """Commit the initial ROLE opening and the prospective horizon in a separate isolated genesis."""
+    old = source.read_bytes()
+    if len(old) != 85812 + 14002 or not old.startswith(b"MSKPDV05") or hashlib.sha256(old).hexdigest() != source_pin:
+        raise ValueError("expected a pinned short Court v5 manifest")
+    terms = terms.read_bytes()
+    opening = opening.read_bytes()
+    if len(terms) != 164 or len(opening) != 400 or not 1 <= protected_successors <= 16:
+        raise ValueError("invalid initial ROLE opening or successor horizon")
+    commitment = hashlib.sha3_512(b"MISAKA/TB1/common-role/rolling-schedule/v1" + opening).digest()
+    if terms[64:128] != commitment:
+        raise ValueError("schedule differs from the committed ROLE terms")
+    descriptor = terms + opening + bytes([protected_successors])
+    nonce_start = 8 + struct.calcsize("<IQQ") + 32
+    nonce_end = nonce_start + 64
+    nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/rolling-court/v1" + old[nonce_start:nonce_end] + descriptor).digest()
+    manifest = b"MSKPDV07" + old[8:nonce_start] + nonce + old[nonce_end:] + descriptor
+    if install(state / "paid-genesis-rolling-court.borsh", manifest) != manifest:
+        raise ValueError("retained rolling Court manifest differs from the pinned inputs")
+    return hashlib.sha256(manifest).hexdigest()
+
+
+def prepare_gc2_rolling_court(state, source, source_pin, dealer_file, dealer_pin):
+    """Derive a new isolated genesis from the pinned v7 and pinned GC2 dealer terms."""
+    old = source.read_bytes()
+    if len(old) != 85812 + 14002 + 565 or old[:8] != b"MSKPDV07" or hashlib.sha256(old).hexdigest() != source_pin:
+        raise ValueError("expected a pinned rolling Court v7 manifest")
+    dealer = dealer_file.read_bytes()
+    layout = struct.Struct("<QQHI64s")
+    if len(dealer) != layout.size or hashlib.sha256(dealer).hexdigest() != dealer_pin:
+        raise ValueError("GC2 isolated dealer descriptor length or pin mismatch")
+    first, until, slots, trials, policy = layout.unpack(dealer)
+    full_daa, = struct.unpack_from("<Q", old, 12)
+    if not full_daa <= first < until or not 0 < slots <= trials or not any(policy):
+        raise ValueError("invalid GC2 isolated dealer activation bounds")
+    nonce_start = struct.calcsize("<8sIQQ32s")
+    nonce_end = nonce_start + 64
+    nonce = hashlib.sha3_512(b"MISAKA/isolated-devnet/gc2-rolling-court/v1" + bytes.fromhex(source_pin) + dealer).digest()
+    manifest = b"MSKPDV08" + old[8:nonce_start] + nonce + old[nonce_end:] + dealer
+    if install(state / "paid-genesis-gc2-rolling-court.borsh", manifest) != manifest:
+        raise ValueError("retained combined manifest differs from the pinned inputs")
+    return hashlib.sha256(manifest).hexdigest()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path)
     parser.add_argument("--smollm2", action="store_true", help="commit the SmolLM2-1.7B TIR class at genesis")
-    parser.add_argument("--deferred-award-from", type=Path, help="derive a separate v3 manifest from pinned v2 public inputs")
-    parser.add_argument("--source-pin", help="SHA-256 of the v2 manifest")
+    parser.add_argument("--short-court", action="store_true", help="prepare a separate SmolLM2 genesis with deadline-based Court")
+    derived = parser.add_mutually_exclusive_group()
+    derived.add_argument("--deferred-award-from", type=Path, help="derive a separate v3 manifest from pinned v2 public inputs")
+    derived.add_argument("--multi-claim-from", type=Path, help="derive a separate four-Original short Court manifest from pinned v4 inputs")
+    derived.add_argument("--rolling-court-from", type=Path, help="derive an isolated rolling Court manifest from pinned v5 inputs")
+    derived.add_argument("--gc2-rolling-court-from", type=Path, help="derive a new isolated genesis from pinned v7 and GC2 terms")
+    parser.add_argument("--gc2-dealer-descriptor", type=Path, help="Borsh-encoded isolated GC2 dealer terms")
+    parser.add_argument("--gc2-dealer-pin", help="adopted SHA-256 of the isolated GC2 dealer terms")
+    parser.add_argument("--initial-role-terms", type=Path)
+    parser.add_argument("--initial-role-opening", type=Path)
+    parser.add_argument("--protected-successors", type=int)
+    parser.add_argument("--source-pin", help="SHA-256 of the source manifest")
     args = parser.parse_args()
-    if args.deferred_award_from is not None:
-        if not args.source_pin or args.smollm2:
+    rolling_options = (args.initial_role_terms, args.initial_role_opening, args.protected_successors)
+    if args.gc2_rolling_court_from is not None:
+        if not (args.source_pin and args.gc2_dealer_descriptor and args.gc2_dealer_pin) or args.smollm2 or args.short_court or any(v is not None for v in rolling_options):
+            parser.error("combined v8 requires --source-pin, --gc2-dealer-descriptor and --gc2-dealer-pin")
+        print(prepare_gc2_rolling_court(args.state, args.gc2_rolling_court_from, args.source_pin, args.gc2_dealer_descriptor, args.gc2_dealer_pin))
+    elif args.gc2_dealer_descriptor is not None or args.gc2_dealer_pin is not None:
+        parser.error("GC2 descriptor options require --gc2-rolling-court-from")
+    elif args.rolling_court_from is not None:
+        if not args.source_pin or args.smollm2 or args.short_court or any(value is None for value in rolling_options):
+            parser.error("--rolling-court-from requires --source-pin, --initial-role-terms, --initial-role-opening and --protected-successors")
+        print(prepare_rolling_court(args.state, args.rolling_court_from, args.source_pin, *rolling_options))
+    elif any(value is not None for value in rolling_options):
+        parser.error("initial ROLE and protected-successor options require --rolling-court-from")
+    elif args.multi_claim_from is not None:
+        if not args.source_pin or args.smollm2 or args.short_court:
+            parser.error("--multi-claim-from requires --source-pin and already includes SmolLM2 and short Court")
+        print(prepare_multi_claim_short_court(args.state, args.multi_claim_from, args.source_pin))
+    elif args.deferred_award_from is not None:
+        if not args.source_pin or args.smollm2 or args.short_court:
             parser.error("--deferred-award-from requires --source-pin and already includes SmolLM2")
         print(prepare_deferred_award_manifest(args.state, args.deferred_award_from, args.source_pin))
     else:
         if args.source_pin:
-            parser.error("--source-pin requires --deferred-award-from")
-        print(prepare(args.state, args.smollm2))
+            parser.error("--source-pin requires a source manifest")
+        print(prepare(args.state, args.smollm2 or args.short_court, args.short_court))

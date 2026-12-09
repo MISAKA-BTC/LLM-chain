@@ -183,6 +183,14 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(profile) = self.isolated_gc2 {
+            if crate::palw_gc2::profile::Gc2Profile::adopt(self, *profile.manifest()) != Ok(profile) {
+                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "isolated GC2 profile no longer matches the paid genesis and legacy rule pins",
+                ));
+            }
+        }
         if let Some(profile) = &self.evm_pq_launch {
             if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
                 || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())
@@ -2105,7 +2113,7 @@ impl Params {
         // choice a base is allowed to make), and `finality_depth` / `pruning_depth` are raised by
         // the assembly to cover the claim lattice — both already carry their own bounds above.
         {
-            let canonical = BlockrateParams::new_two_minute_bps();
+            let canonical = self.canonical_v2_blockrate();
             let mismatch = (self.blockrate.ghostdag_k != canonical.ghostdag_k)
                 || (self.blockrate.mergeset_size_limit != canonical.mergeset_size_limit)
                 || (self.blockrate.merge_depth != canonical.merge_depth)
@@ -2115,8 +2123,7 @@ impl Params {
                 || (self.blockrate.max_block_parents < canonical.max_block_parents);
             if mismatch {
                 return Err(PalwModeV2Error::Invalid(
-                    "a ConsensusV2 network runs the 120 s DAG parameters, not just the 120 s clock: k, mergeset, \
-                     merge depth and maturity are derived from the same rate and must come from new_two_minute_bps",
+                    "a ConsensusV2 network requires the canonical 120 s DAG parameters for its genesis profile",
                 ));
             }
         }

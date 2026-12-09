@@ -30,7 +30,7 @@ pub struct MarketBurn {
     pub source_daa: u64,
 }
 
-fn remainder(domain: &[u8], source: TransactionOutpoint, claim: Hash64, input: u64, debit: u64) -> Option<(TransactionOutpoint, u64)> {
+pub(super) fn remainder(domain: &[u8], source: TransactionOutpoint, claim: Hash64, input: u64, debit: u64) -> Option<(TransactionOutpoint, u64)> {
     use sha3::{Digest, Sha3_512};
     let amount = input.checked_sub(debit)?;
     if amount == 0 { return None; }

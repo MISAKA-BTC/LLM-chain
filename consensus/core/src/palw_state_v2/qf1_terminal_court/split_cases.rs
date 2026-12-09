@@ -50,7 +50,7 @@ fn case_key(tag: &[u8; 8], claim: Hash64, case: Hash64) -> Vec<u8> {
 fn piece_key(claim: Hash64, case: Hash64, index: u32) -> Vec<u8> {
     [case_key(CHUNK, claim, case), index.to_be_bytes().to_vec()].concat()
 }
-fn counts(route: &PalwKernelRouteStateV1, claim: Hash64) -> Result<(u32, u32), &'static str> {
+pub(super) fn counts(route: &PalwKernelRouteStateV1, claim: Hash64) -> Result<(u32, u32), &'static str> {
     match route.aux.get(&(TABLE, public_key(COUNTS, claim))) {
         Some(raw) => borsh::from_slice(raw).map_err(|_| "invalid split case counts"),
         None => Ok((0, 0)),
@@ -84,7 +84,33 @@ fn part<'a>(route: &'a PalwKernelRouteStateV1, m: &Manifest, case: Hash64, index
     Ok((borsh::from_slice(meta).map_err(|_| "invalid split evidence payment")?, bytes))
 }
 
+fn refutation_notice(route: &PalwKernelRouteStateV1, claim: Hash64, refutation: &Qf1RefutationReceipt) -> Result<Option<u64>, PalwStateV2Error> {
+    let bad = || PalwStateV2Error::DeltaMismatch("P2 split refutation differs from its original paid opening");
+    let prefix = public_key(CASE, claim);
+    let mut eligible = None;
+    for ((_, k), raw) in route.aux.range((TABLE, prefix.clone())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(&prefix)) {
+        let h: Header = borsh::from_slice(raw).map_err(|_| bad())?;
+        if h.status != REFUTED || h.last != refutation.decision { continue; }
+        let case = h.manifest.case(&h.chain);
+        if k != &case_key(CASE, claim, case) || h.manifest.claim != claim || h.next != h.manifest.parts || h.next == 0
+            || h.opened_daa > h.last_daa || h.last_daa > h.manifest.hard_until { return Err(bad()); }
+        let ((block, daa, paid, _), _) = part(route, &h.manifest, case, h.next - 1).map_err(|_| bad())?;
+        if block != refutation.decision || daa != h.last_daa || paid.transaction != refutation.filing.transaction
+            || paid.payer != h.manifest.payer || refutation.filing.funding != Some((paid.input, paid.payer))
+            || eligible.replace(h.opened_daa).is_some() { return Err(bad()); }
+    }
+    Ok(eligible)
+}
+
 impl PalwChainStateV2 {
+    /// Recover the notice opening for the exact fully paid split witness whose last
+    /// authenticated transaction caused this selected computational refutation.
+    pub(in crate::palw_state_v2) fn qf1_split_refutation_notice(
+        &self, claim: Hash64, refutation: &Qf1RefutationReceipt,
+    ) -> Result<Option<u64>, PalwStateV2Error> {
+        self.kernel_route.as_ref().map(|r| refutation_notice(r, claim, refutation)).transpose().map(Option::flatten)
+    }
+
     pub(crate) fn qf1_split_usage(&self, claim: Hash64) -> Result<(u32, u32, u32, u64), &'static str> {
         let p = self.qf1_split_filing_policy(claim).ok_or("missing signed split filing contract")?;
         let route = self.kernel_route.as_ref().ok_or("missing split filing state")?;
@@ -493,6 +519,37 @@ mod tests {
         validate_snapshot(&route).unwrap();
         assert_eq!(split_case_stock_bytes(40, 20), Some((80 + 136 + HEADER_BYTES + 2 * (140 + PART_META) + 40) as u64));
         let before = route.clone();
+        let mut terminal = h.clone();
+        terminal.status = REFUTED;
+        terminal.next = terminal.manifest.parts;
+        terminal.last = id(15);
+        terminal.last_daa = clock.hard_until;
+        let last_paid = paid(21, 10);
+        let reference = paid(23, 2);
+        let mut last_chunk = borsh::to_vec(&(terminal.last, terminal.last_daa, last_paid, reference)).unwrap();
+        last_chunk.extend([0; 20]);
+        let mut receipt = Qf1RefutationReceipt {
+            case: terminal.last, decision: terminal.last, verdict_marker: [33; 64],
+            filing: crate::palw_tb1::qf1_terminal_carrier::Qf1FilingSource {
+                transaction: last_paid.transaction, funding: Some((last_paid.input, payer)),
+            },
+        };
+        assert_eq!(refutation_notice(&route, claim, &receipt).unwrap(), None);
+        let header_key = (TABLE, case_key(CASE, claim, case));
+        let last_key = (TABLE, piece_key(claim, case, 1));
+        route.aux.insert(header_key.clone(), borsh::to_vec(&terminal).unwrap());
+        assert!(refutation_notice(&route, claim, &receipt).is_err());
+        route.aux.insert(last_key.clone(), last_chunk);
+        assert_eq!(refutation_notice(&route, claim, &receipt).unwrap(), Some(h.opened_daa));
+        let replay = route.clone();
+        receipt.filing.funding = Some((last_paid.input, id(99)));
+        assert!(refutation_notice(&replay, claim, &receipt).is_err());
+        receipt.filing.funding = Some((last_paid.input, payer));
+        terminal.last_daa += 1;
+        route.aux.insert(header_key, borsh::to_vec(&terminal).unwrap());
+        assert!(refutation_notice(&route, claim, &receipt).is_err());
+        assert_eq!(refutation_notice(&replay, claim, &receipt).unwrap(), Some(h.opened_daa));
+        route = before.clone();
         route.aux.remove(&(TABLE, k.clone()));
         assert!(validate_snapshot(&route).is_err());
         route.aux.insert((TABLE, k), part);

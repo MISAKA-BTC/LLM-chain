@@ -111,6 +111,40 @@ mod tests {
     }
 
     #[test]
+    fn supplier_template_keeps_only_the_booked_reference_and_reply() {
+        use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+        use crate::Hash64;
+        let reference = |claim| {
+            let payload = Moe2AwardReference { claim: Hash64::from_u64_word(claim), attempt: [1; 32],
+                close: Hash64::from_u64_word(2), slot: claim, reservation: Hash64::from_u64_word(3) }.encode();
+            Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload.to_vec())
+        };
+        let own = reference(4);
+        let other = reference(5);
+        let mut reply = carrier(panel_material::REPLY_TAG);
+        reply.finalize();
+        use crate::tx::{TransactionInput, TransactionOutpoint};
+        let inputs = [TransactionOutpoint::new(reply.id(), 0), TransactionOutpoint::new(own.id(), 1)];
+        let pair = panel_material::ScheduledSupplierPair { reply: reply.id(), reference: own.id(), inputs };
+        for input in inputs {
+            let mut spends_reserved = carrier(super::super::panel_payee::TAG);
+            spends_reserved.inputs.push(TransactionInput::new(input, vec![], 0, 1));
+            spends_reserved.finalize();
+            assert!(pair.conflicts(&spends_reserved, false));
+        }
+        let mut competing = carrier(exec_close_carrier::EXEC_CLOSE_CARRIER_TAG);
+        competing.finalize();
+        let mut payee = carrier(super::super::panel_payee::TAG);
+        payee.finalize();
+        let candidates = [other, competing, reply, payee, own];
+        let kept: Vec<_> = candidates.into_iter().filter(|tx|
+            !pair.conflicts(tx, transaction_primary_tag(tx, true, true, true, true, true).is_some())).collect();
+        assert_eq!(kept.len(), 3);
+        assert_eq!(Moe2AwardReference::from_transactions(&kept).unwrap().slot, 4);
+        assert_eq!(transition_tag_with_split(&kept, true, true, true, true, true).unwrap(), Some(panel_material::REPLY_TAG));
+    }
+
+    #[test]
     fn admission_and_template_share_one_primary_marker_per_block() {
         let flags = (true, true, true, true, true);
         let exec = carrier(exec_close_carrier::EXEC_CLOSE_CARRIER_TAG);

@@ -20,9 +20,49 @@ pub struct CommonVssEpoch {
     /// Accepted key-bound initial authorization or authenticated predecessor edge, checked on load.
     pub authority_id: Option<Hash64>,
     authority_block: Option<Hash64>,
+    event_service: bool,
 }
 
 impl CommonVssEpoch {
+    /// The original assignment selects the publication gate across restarts and reorgs.
+    pub fn requires_short_freeze(&self, params: &crate::config::params::Params) -> io::Result<bool> {
+        let Some(original) = self.capacity_policy else { return Ok(false) };
+        params.palw_tb1_stage_capacity_policy().filter(|policy| policy.id() == original)
+            .map(|policy| policy.short_freeze)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unrecognized original TB1 capacity policy"))
+    }
+
+    /// Re-evaluate the signed schedule at PREPARED and close. Existing assignments
+    /// retain the acceptance rules selected by their original policy digest.
+    pub fn check_paid_window(&self, params: &crate::config::params::Params, blue: u64, daa: u64) -> io::Result<()> {
+        let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(()) };
+        if !policy.original_window || Some(policy.id()) != self.capacity_policy {
+            return Ok(());
+        }
+        let [exec, panel, _] = &self.plan.rounds;
+        if daa >= exec.release_from_daa {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "EXEC close must precede release"));
+        }
+        if self.event_service {
+            let original=exec.vss_and_freeze_blue[5].checked_add(8);
+            if !policy.short_freeze || original.is_none_or(|n|n>=panel.vss_and_freeze_blue[5])
+                || daa>=exec.deadline_exclusive_daa {
+                return Err(io::Error::other("event-linked EXEC cannot leave an Original before PANEL"));
+            }
+            return Ok(());
+        }
+        if policy.short_freeze {
+            crate::palw_tb1::qualification::check_short_release_reachable(
+                blue, daa, exec.release_from_daa, panel.vss_and_freeze_blue[5],
+                params.mergeset_size_limit_history().upper_bound(),
+            )?;
+        }
+        crate::palw_tb1::qualification::check_original_window(
+            exec.vss_and_freeze_blue[5], daa, exec.release_from_daa, exec.deadline_exclusive_daa,
+            panel.vss_and_freeze_blue[5], policy.short_freeze,
+        )
+    }
+
     pub fn from_state(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
         if let Some(round) = state.tb1_current_common_handover()? {
             let receipt = state.tb1_common_handover(round)?.ok_or_else(|| io::Error::other("missing selected TB1 handover"))?;
@@ -79,7 +119,8 @@ impl CommonVssEpoch {
             None => None,
             Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
         };
-        Ok(Some(Self { epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, authority_id, authority_block,
+        let event_service=state.tb1_event_service(assignment)?;
+        Ok(Some(Self { event_service, epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, authority_id, authority_block,
             activated_at: opening.map_or(activated_at, |h| h.block) }))
     }
 
@@ -104,9 +145,12 @@ impl CommonVssEpoch {
         };
         let statement = Statement::from_predecessor(initial.terms.genesis, capacity_policy.ok_or_else(invalid)?,
             state, &handover.opening, previous, generation, deadline)?;
+        let base=handover.plan.commitments().map_err(|_| invalid())?.0;
+        let expected=state.tb1_unanimous_event_intent(assignment)?.map_or(base, |intent|
+            crate::palw_tb1::split_contract::authorized_event_plan(base,intent));
         if statement.role_round != handover.source_round || statement.generation != handover.epoch_number
             || statement.freeze != assignment || statement.key_commitments != *keys || statement.id() != id
-            || statement.plan != handover.plan.commitments().map_err(|_| invalid())?.0 { return Err(invalid()); }
+            || statement.plan != expected { return Err(invalid()); }
         match state.tb1_cohort_successor(statement.parent_authority)? {
             Some([selected, cohort, block]) if selected == assignment && cohort == id => Ok(block),
             _ => Err(invalid()),
@@ -124,9 +168,15 @@ impl CommonVssEpoch {
 
     /// Check the native point containing the quorum authorization and every opening before consuming the cohort.
     pub fn authenticated_at(&self, native: &dyn ConsensusApi, point: Hash64) -> io::Result<bool> {
+        self.authenticated_at_by(point, |origin, tip| native.is_chain_ancestor_of(origin, tip).map_err(io::Error::other))
+    }
+
+    pub(crate) fn authenticated_at_by(
+        &self, point: Hash64, mut selected_ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         let Some(block) = self.authority_block else { return Ok(false) };
         for origin in self.key_blocks.iter().copied().chain([block, self.activated_at]) {
-            if origin != point && !native.is_chain_ancestor_of(origin, point).map_err(io::Error::other)? {
+            if origin != point && !selected_ancestor(origin, point)? {
                 return Ok(false);
             }
         }
@@ -490,7 +540,7 @@ mod common_ready_tests {
         let branch = History { selected: (1..=10).map(h).collect() };
         let policy = h(80);
         let mut epoch = CommonVssEpoch {
-            epoch_number: 2, assignment: h(90), capacity_policy: Some(policy), plan: RecoveryPlan {
+            event_service:false, epoch_number: 2, assignment: h(90), capacity_policy: Some(policy), plan: RecoveryPlan {
                 roster: h(32), suite: h(33), rounds: std::array::from_fn(|_| RecoveryRound {
                     vss_and_freeze_blue: [1,2,3,4,5,6], release_from_daa: 7, deadline_exclusive_daa: 12, freeze_policy: h(35),
                 }),

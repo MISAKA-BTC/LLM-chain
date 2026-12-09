@@ -5,6 +5,9 @@ may enforce stricter bounded/semantic subsets. Allocation proof never supplies
 semantic authority. Adapters spell codecs with version tails/variable lanes.
 """
 PINNED = {
+# GC2 v3: legacy 19-field sequence, then exactly 192 bytes only for version 3.
+# Unknown versions and zero extension commitments are rejected by the owner/scanner.
+'crate::header::Header': ('adapter', '12a1e4e20562df99826a58f128f5e170cde41c416f28b8f81d54f358e64bef83'),
 # Protected frame v1/v2: u16 version, two separately u32-length-capped bodies,
 # FramePinsV1, a nonzero Hash64 service graph only for v2, then identity.
 # The owner scanner checks exactly the same version, length bounds and graph;
@@ -39,7 +42,13 @@ PINNED = {
 # map collection; the shape adapter additionally checks literal VALUE identity.
 # The three encoded fields remain header, ledger rows, and aux. The restore
 # decoder rebuilds two skipped BMR1 indexes, budgeted by the table 212 adapter.
-'crate::palw_kernel_route_v1::PalwKernelRouteStateV1': ('adapter','d0090296d627ab1d99d3657d39526e4f33387c38c7d78f3d73b28d83d1f2f8d8'),
+# T12 integration review: serialized fields remain header, ledger rows, aux;
+# all retirement/duty/Positive indexes and ledger cache remain borsh(skip).
+# Aux212 is scanned through its owner before acceptance; restored MOE3 custody,
+# GC2 profiles/sources and worker-loss receipts receive semantic checks after
+# the same byte layout is read. The wire adapter retains pre-allocation shape
+# accounting and delegates aux212 to that same bounded owner scanner.
+'crate::palw_kernel_route_v1::PalwKernelRouteStateV1': ('adapter','ea17dbeb16fbe0e5ecddf5ed6f2eb4b4752adbdb5d15fe51e7bac0d3e38a97e0'),
 # Claude 2026-10-22: shared request intent: derived order; signature length exactly ML-DSA-87.
 'crate::palw_court_shared_tir_frontier_v1::SignedSharedRequestV1': ('reviewed-field-layout','71cf3dc5061b5f7d67717d6aa541b520a745f8183aa7e62af6585738e9afae8d'),
 # Claude 2026-10-22: tag 178 shared op: derived enum framing (u8 variant, fields in order, u32-length vecs); every bound checked before allocation.

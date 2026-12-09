@@ -1,0 +1,286 @@
+//! The full GC2 protocol scope is independent of the narrower TB1 dealer
+//! scope. A native checkpoint pins raw terms, never a locally reinterpreted ID.
+use super::{
+    PalwBlockContextV2, PalwChainStateV2, PalwStateV2Error, TransitionBuilder,
+    gc2_dealer_reader::{DealerProfile, PROFILE_KEY as DEALER_PROFILE_KEY},
+    qf1_terminal_court::TABLE,
+};
+use crate::{
+    Hash64,
+    palw_gc2::{
+        WorkContext,
+        profile::{Gc2Profile, IsolatedGc2Manifest},
+    },
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use std::io;
+
+pub const PROFILE_KEY: &[u8] = b"gc2/protocol-profile/v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub(super) struct ProtocolProfileRow {
+    pub version: u16,
+    pub manifest: IsolatedGc2Manifest,
+}
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "inconsistent GC2 protocol profile checkpoint",
+    )
+}
+
+impl ProtocolProfileRow {
+    pub fn check(&self) -> io::Result<()> {
+        if self.version != 1 {
+            return Err(invalid());
+        }
+        self.manifest.validate().map_err(|_| invalid())
+    }
+    pub fn id(&self) -> io::Result<Hash64> {
+        self.manifest.contract_id().map_err(|_| invalid())
+    }
+    pub fn matches_work(&self, work: &WorkContext) -> io::Result<bool> {
+        Ok(work.protocol_profile == self.id()?
+            && work.network_id == self.manifest.network
+            && work.genesis_hash == self.manifest.genesis)
+    }
+}
+
+pub(super) fn read(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> io::Result<Option<ProtocolProfileRow>> {
+    let Some(raw) = route.aux.get(&(TABLE, PROFILE_KEY.to_vec())) else {
+        return Ok(None);
+    };
+    if raw.len() > crate::palw_gc2::profile::MAX_MANIFEST_BYTES {
+        return Err(invalid());
+    }
+    let row: ProtocolProfileRow = borsh::from_slice(raw)?;
+    row.check()?;
+    if let Some(raw) = route.aux.get(&(TABLE, DEALER_PROFILE_KEY.to_vec())) {
+        let dealer: DealerProfile = borsh::from_slice(raw)?;
+        let descriptor = row.manifest.dealer;
+        if dealer.genesis != row.manifest.genesis
+            || dealer.network != row.manifest.network
+            || dealer.id != row.manifest.dealer_profile_id().map_err(|_| invalid())?
+            || dealer.from_daa != descriptor.from_daa
+            || dealer.max_active_slots != descriptor.max_active_slots
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(Some(row))
+}
+
+pub(super) fn validate_snapshot(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> io::Result<()> {
+    read(route).map(|_| ())
+}
+
+impl PalwChainStateV2 {
+    /// Startup/import owners call this before exposing a decoded checkpoint.
+    /// A raw manifest row is not authority to enable an unconfigured profile.
+    pub fn check_gc2_protocol_profile(&self, expected: Option<Gc2Profile>) -> io::Result<()> {
+        let retained = self.gc2_protocol_manifest()?;
+        match expected {
+            None if retained.is_none() => Ok(()),
+            None => Err(invalid()),
+            Some(profile) => {
+                let active = self.last_point().is_some_and(|point| profile.active_at(point.daa_score));
+                if (active && retained == Some(*profile.manifest())) || (!active && retained.is_none()) {
+                    Ok(())
+                } else { Err(invalid()) }
+            }
+        }
+    }
+
+    pub fn gc2_protocol_manifest(&self) -> io::Result<Option<IsolatedGc2Manifest>> {
+        self.kernel_route
+            .as_ref()
+            .map_or(Ok(None), |route| Ok(read(route)?.map(|row| row.manifest)))
+    }
+}
+
+/// Called only by the ordinary accepting fold under its independently pinned
+/// manifest and audited bootstrap. Legacy/default transitions write no row.
+pub(super) fn fold(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    profile: Gc2Profile,
+) -> Result<(), PalwStateV2Error> {
+    let mismatch = || {
+        PalwStateV2Error::DeltaMismatch("GC2 protocol profile differs from the original activation")
+    };
+    if !profile.active_at(point.daa_score) {
+        return Err(mismatch());
+    }
+    let expected = ProtocolProfileRow {
+        version: 1,
+        manifest: *profile.manifest(),
+    };
+    let route = builder.state.kernel_route.as_ref().ok_or_else(mismatch)?;
+    if let Some(old) = read(route).map_err(|_| mismatch())? {
+        return if old == expected {
+            Ok(())
+        } else {
+            Err(mismatch())
+        };
+    }
+    if let Some(raw) = route.aux.get(&(TABLE, DEALER_PROFILE_KEY.to_vec())) {
+        let old: DealerProfile = borsh::from_slice(raw).map_err(|_| mismatch())?;
+        if (
+            old.genesis,
+            old.network,
+            old.id,
+            old.from_daa,
+            old.max_active_slots,
+        ) != (
+            profile.manifest().genesis,
+            profile.manifest().network,
+            profile.dealer_id(),
+            profile.manifest().dealer.from_daa,
+            profile.manifest().dealer.max_active_slots,
+        ) {
+            return Err(mismatch());
+        }
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, PROFILE_KEY, Some(&expected))
+}
+
+crate::palw_native_resource_v1::native_struct!(ProtocolProfileRow; version, manifest);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::params::palw_t12_shipped_params,
+        palw_gc2::profile::fixture_profile,
+        palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1},
+        palw_mode_v2::PalwConsensusMode,
+        palw_state_v2::{
+            PalwStateDeltaV2, PalwTransitionExtrasV1, apply_delta_v2, revert_delta_v2,
+        },
+    };
+
+    #[test]
+    fn gc2_protocol_profile_has_separate_scope_and_is_not_a_dealer_alias() {
+        let h = Hash64::from_u64_word;
+        let profile = fixture_profile(h(42));
+        let mut route = PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(h(41), h(42)),
+            None,
+            Default::default(),
+        );
+        let mut dealer = DealerProfile {
+            genesis: profile.manifest().genesis,
+            network: profile.manifest().network,
+            id: profile.dealer_id(),
+            from_daa: profile.manifest().dealer.from_daa,
+            max_active_slots: profile.manifest().dealer.max_active_slots,
+        };
+        route.aux.insert(
+            (TABLE, DEALER_PROFILE_KEY.to_vec()),
+            borsh::to_vec(&dealer).unwrap(),
+        );
+        assert_eq!(read(&route).unwrap(), None);
+        let row = ProtocolProfileRow {
+            version: 1,
+            manifest: *profile.manifest(),
+        };
+        route
+            .aux
+            .insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&row).unwrap());
+        assert_eq!(read(&route).unwrap(), Some(row));
+        dealer.id = profile.id();
+        route.aux.insert(
+            (TABLE, DEALER_PROFILE_KEY.to_vec()),
+            borsh::to_vec(&dealer).unwrap(),
+        );
+        assert!(validate_snapshot(&route).is_err());
+        route.aux.remove(&(TABLE, DEALER_PROFILE_KEY.to_vec()));
+        assert_eq!(read(&route).unwrap(), Some(row));
+        route
+            .aux
+            .get_mut(&(TABLE, PROFILE_KEY.to_vec()))
+            .unwrap()
+            .push(0);
+        assert!(validate_snapshot(&route).is_err());
+    }
+
+    #[test]
+    fn gc2_protocol_profile_journal_is_prospective_immutable_and_reversible() {
+        let h = Hash64::from_u64_word;
+        let profile = fixture_profile(h(42));
+        let params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            panic!("expected v2")
+        };
+        let extras = PalwTransitionExtrasV1::default();
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(h(41), h(42)),
+            None,
+            Default::default(),
+        ));
+        let mut builder =
+            TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
+        let point = PalwBlockContextV2 {
+            block: h(50),
+            daa_score: 20,
+            blue_score: 20,
+            subsidy: 0,
+        };
+        assert!(
+            fold(
+                &mut builder,
+                &PalwBlockContextV2 {
+                    daa_score: 19,
+                    ..point
+                },
+                profile
+            )
+            .is_err()
+        );
+        assert!(builder.entries.is_empty());
+        fold(&mut builder, &point, profile).unwrap();
+        fold(&mut builder, &point, profile).unwrap();
+        assert_eq!(builder.entries.len(), 1);
+        assert_eq!(
+            builder.state.gc2_protocol_manifest().unwrap(),
+            Some(*profile.manifest())
+        );
+        let delta = PalwStateDeltaV2 {
+            point,
+            entries: builder.entries,
+        };
+        let child = apply_delta_v2(&parent, &delta, &bundle.state).unwrap();
+        assert_eq!(
+            child.gc2_protocol_manifest().unwrap(),
+            Some(*profile.manifest())
+        );
+        let reverted = revert_delta_v2(&child, &delta, &bundle.state).unwrap();
+        assert_eq!(reverted.kernel_route, parent.kernel_route);
+        assert_eq!(reverted.gc2_protocol_manifest().unwrap(), None);
+    }
+    #[test]
+    fn gc2_checkpoint_requires_local_profile_and_the_exact_activation_side() {
+        let h = Hash64::from_u64_word;
+        let profile = fixture_profile(h(42));
+        let mut state = PalwChainStateV2::genesis();
+        state.check_gc2_protocol_profile(None).unwrap();
+        state.check_gc2_protocol_profile(Some(profile)).unwrap();
+        state.last_point = Some(PalwBlockContextV2 { block: h(50), daa_score: 20, blue_score: 20, subsidy: 0 });
+        assert!(state.check_gc2_protocol_profile(Some(profile)).is_err());
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
+        let row = ProtocolProfileRow { version: 1, manifest: *profile.manifest() };
+        route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&row).unwrap());
+        state.kernel_route = Some(route);
+        state.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert!(state.check_gc2_protocol_profile(None).is_err());
+        assert!(state.check_gc2_protocol_profile(Some(fixture_profile(h(43)))).is_err());
+        state.last_point.as_mut().unwrap().daa_score = 19;
+        assert!(state.check_gc2_protocol_profile(Some(profile)).is_err());
+    }
+
+}

@@ -111,6 +111,7 @@ impl From<HeaderWithBlockLevel2> for HeaderWithBlockLevel {
                 // ADR-0042 Unit C: pre-V2 data keeps no PALW state; the zero root is also what
                 // the preimage gate reads as "absent", so this shim cannot move a hash.
                 palw_state_root: Default::default(),
+                gc2_extension: Default::default(),
             }
             .into(),
             block_level: value.block_level,

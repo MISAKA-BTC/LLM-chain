@@ -29,6 +29,10 @@ pub struct Responsibility {
 }
 
 impl Responsibility {
+    /// Tag, nine 64-byte identities, bond outpoint, lot/cap/deadline, key and two signatures.
+    pub const PAYLOAD_BYTES: usize = TAG.len() + 9 * 64 + (64 + 4) + 3 * 8
+        + crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN + 2 * crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
+
     pub fn message(&self, approval_key: &MLDSA87VerificationKey, bond_key: &MLDSA87VerificationKey) -> [u8; 64] {
         Sha3_512::new().chain_update(DOMAIN)
             .chain_update(borsh::to_vec(self).expect("fixed responsibility encoding"))

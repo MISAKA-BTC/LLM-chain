@@ -1,6 +1,6 @@
 use crate::protowire;
 use crate::{from, try_from};
-use kaspa_consensus_core::header::Header;
+use kaspa_consensus_core::header::{Header, Gc2HeaderExtension};
 use kaspa_rpc_core::{FromRpcHex, RpcError, RpcHash, RpcResult, ToRpcHex};
 use std::str::FromStr;
 
@@ -32,6 +32,8 @@ from!(item: &kaspa_rpc_core::RpcHeader, protowire::RpcBlockHeader, {
         palw_state_root: item.palw_state_root.to_string(),
         // MISAKA ADR-0038: the post-PoW PALW commitment (hex bytes; empty = none).
         palw_commitment: item.palw_commitment.to_rpc_hex(),
+        gc2_extension: item.gc2_extension.encode_for_version(item.version)
+            .expect("validated outgoing RPC header GC2 shape"),
     }
 });
 
@@ -59,6 +61,8 @@ from!(item: &kaspa_rpc_core::RpcRawHeader, protowire::RpcBlockHeader, {
         palw_state_root: item.palw_state_root.to_string(),
         // MISAKA ADR-0038: the post-PoW PALW commitment (hex bytes; empty = none).
         palw_commitment: item.palw_commitment.to_rpc_hex(),
+        gc2_extension: item.gc2_extension.encode_for_version(item.version)
+            .expect("validated outgoing RPC header GC2 shape"),
     }
 });
 
@@ -82,11 +86,14 @@ from!(item: &[RpcHash], protowire::RpcBlockLevelParents, { Self { parent_hashes:
 // ----------------------------------------------------------------------------
 
 try_from!(item: &protowire::RpcBlockHeader, kaspa_rpc_core::RpcHeader, {
+    let version: u16 = item.version.try_into()?;
+    let gc2_extension = Gc2HeaderExtension::decode_for_version(version, &item.gc2_extension)
+        .map_err(|why| RpcError::General(why.to_string()))?;
     // We re-hash the block to remain as most trustless as possible.
     // PR-9.5c/f: hash_merkle_root / accepted_id_merkle_root are now
     // Hash64 (128-char hex on the wire); the rest stay 32-byte RpcHash.
-    let header = Header::new_finalized(
-        item.version.try_into()?,
+    let mut header = Header::new_finalized(
+        version,
         item.parents.iter().map(Vec::<RpcHash>::try_from).collect::<RpcResult<Vec<Vec<RpcHash>>>>()?.try_into()?,
         kaspa_consensus_core::Hash64::from_str(&item.hash_merkle_root)?,
         kaspa_consensus_core::Hash64::from_str(&item.accepted_id_merkle_root)?,
@@ -114,13 +121,18 @@ try_from!(item: &protowire::RpcBlockHeader, kaspa_rpc_core::RpcHeader, {
     // MISAKA ADR-0038: include the PALW commitment in the trustless re-hash —
     // on a PALW header it is part of the block-identity preimage.
     .with_palw_commitment(bytes_or_empty(&item.palw_commitment)?);
+    header.gc2_extension = gc2_extension;
+    header.try_finalize().map_err(|why| RpcError::General(why.to_string()))?;
 
     header.into()
 });
 
 try_from!(item: &protowire::RpcBlockHeader, kaspa_rpc_core::RpcRawHeader, {
+    let version: u16 = item.version.try_into()?;
+    let gc2_extension = Gc2HeaderExtension::decode_for_version(version, &item.gc2_extension)
+        .map_err(|why| RpcError::General(why.to_string()))?;
     Self {
-        version: item.version.try_into()?,
+        version,
         parents_by_level: item.parents.iter().map(Vec::<RpcHash>::try_from).collect::<RpcResult<Vec<Vec<RpcHash>>>>()?,
         // PR-9.5c/f: merkle roots widened to Hash64.
         hash_merkle_root: kaspa_consensus_core::Hash64::from_str(&item.hash_merkle_root)?,
@@ -143,14 +155,18 @@ try_from!(item: &protowire::RpcBlockHeader, kaspa_rpc_core::RpcRawHeader, {
         palw_state_root: hash64_or_zero(&item.palw_state_root)?,
         // MISAKA ADR-0038: the post-PoW PALW commitment (submit_block path).
         palw_commitment: bytes_or_empty(&item.palw_commitment)?,
+        gc2_extension,
     }
 });
 
 try_from!(item: &protowire::RpcBlockHeader, kaspa_rpc_core::RpcOptionalHeader, {
+    let version: u16 = item.version.try_into()?;
+    let gc2_extension = Gc2HeaderExtension::decode_for_version(version, &item.gc2_extension)
+        .map_err(|why| RpcError::General(why.to_string()))?;
     // We re-hash the block to remain as most trustless as possible.
     // PR-9.5c/f: merkle roots widened to Hash64.
-    let header = Header::new_finalized(
-        item.version.try_into()?,
+    let mut header = Header::new_finalized(
+        version,
         item.parents.iter().map(Vec::<RpcHash>::try_from).collect::<RpcResult<Vec<Vec<RpcHash>>>>()?.try_into()?,
         kaspa_consensus_core::Hash64::from_str(&item.hash_merkle_root)?,
         kaspa_consensus_core::Hash64::from_str(&item.accepted_id_merkle_root)?,
@@ -173,7 +189,10 @@ try_from!(item: &protowire::RpcBlockHeader, kaspa_rpc_core::RpcOptionalHeader, {
     .with_evm_commitment(hash64_or_zero(&item.evm_commitment_root)?)
     // kaspa-pq ADR-0022: include the overlay commitment in the trustless re-hash.
     .with_overlay_commitment(hash64_or_zero(&item.overlay_commitment_root)?)
-    .with_palw_state_root(hash64_or_zero(&item.palw_state_root)?);
+    .with_palw_state_root(hash64_or_zero(&item.palw_state_root)?)
+    .with_palw_commitment(bytes_or_empty(&item.palw_commitment)?);
+    header.gc2_extension = gc2_extension;
+    header.try_finalize().map_err(|why| RpcError::General(why.to_string()))?;
 
     kaspa_rpc_core::RpcOptionalHeader::from(header)
 });
@@ -344,5 +363,51 @@ mod tests {
 
         assert_eq!(consensus_block.hash(), consensus_block_reconverted.hash());
         assert_eq!(proto_block, proto_block_reconverted);
+    }
+
+    #[test]
+    fn gc2_grpc_full_raw_and_optional_views_preserve_the_same_identity() {
+        use kaspa_consensus_core::header::{Gc2HeaderExtension, GC2_HEADER_VERSION};
+        use kaspa_rpc_core::{RpcRawHeader, RpcOptionalHeader};
+        let mut header = Header::from_precomputed_hash(new_unique(), vec![new_unique()]);
+        header.version = GC2_HEADER_VERSION;
+        header.gc2_extension = Gc2HeaderExtension {
+            contract_id: new_unique(), security_parent: new_unique(), ordered_acceptance_root: new_unique(),
+        };
+        header.try_finalize().unwrap();
+        let rpc = RpcHeader::from(&header);
+        let wire = protowire::RpcBlockHeader::from(&rpc);
+        assert_eq!(wire.gc2_extension, header.gc2_extension.to_bytes());
+        let back = RpcHeader::try_from(&wire).unwrap();
+        assert_eq!(back.hash, header.hash);
+        assert_eq!(Header::try_from(back).unwrap().gc2_extension, header.gc2_extension);
+        let raw = RpcRawHeader::try_from(&wire).unwrap();
+        assert_eq!(Header::try_from(raw).unwrap().hash, header.hash);
+        let optional = RpcOptionalHeader::try_from(&wire).unwrap();
+        assert_eq!(optional.hash, Some(header.hash));
+        assert_eq!(optional.gc2_extension, Some(header.gc2_extension));
+        let partial_wire = protowire::RpcOptionalHeader::from(&optional);
+        let optional = RpcOptionalHeader::try_from(&partial_wire).unwrap();
+        assert_eq!(optional.gc2_extension, Some(header.gc2_extension));
+
+        for bytes in [vec![], vec![1; 191], vec![1; 193], vec![0; 192]] {
+            let mut bad = wire.clone();
+            bad.gc2_extension = bytes;
+            assert!(RpcHeader::try_from(&bad).is_err());
+            assert!(RpcRawHeader::try_from(&bad).is_err());
+            assert!(RpcOptionalHeader::try_from(&bad).is_err());
+        }
+        let mut bad = wire.clone();
+        bad.version = 2;
+        assert!(RpcHeader::try_from(&bad).is_err());
+        bad.gc2_extension.clear();
+        bad.version = 4;
+        assert!(RpcHeader::try_from(&bad).is_err());
+        let mut missing = partial_wire.clone();
+        missing.gc2_extension = None;
+        assert!(RpcOptionalHeader::try_from(&missing).is_err());
+        let mut unknown = partial_wire;
+        unknown.version = Some(u32::MAX);
+        assert!(RpcOptionalHeader::try_from(&unknown).is_err());
     }
 }

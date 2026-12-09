@@ -576,7 +576,8 @@ impl VirtualStateProcessor {
         let gate = Arc::new(PalwMempoolBondGate {
             locked: self.palw_v2_locked_bond_outpoints(&state, now_daa)?,
             burns: self.palw_v2_bond_burn_obligations(&state, now_daa)?,
-            case_source_parent: (self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
+            case_source_parent: (self.native_redemption_params_v33.isolated_gc2_profile_at(now_daa).is_some_and(|p|p.manifest().version==2)
+                || self.evm_pq_launch.is_some_and(|p| now_daa >= p.activation_daa)
                 || positive_case.as_ref().is_ok_and(|locks| !locks.is_empty())
                 || assignment.as_ref().is_ok_and(|locks| !locks.is_empty()))
             .then(|| (tip, Arc::clone(&state))),
@@ -5021,10 +5022,17 @@ impl VirtualStateProcessor {
         ctx: &UtxoProcessingContext,
     ) -> std::collections::HashSet<TransactionOutpoint> {
         use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
-        let mut mergeset_txs: Vec<kaspa_consensus_core::tx::Transaction> = std::iter::once(ctx.selected_parent())
-            .chain(ctx.ghostdag_data.consensus_ordered_mergeset_without_selected_parent(self.ghostdag_store.deref()))
-            .flat_map(|b| (*self.block_transactions_store.get(b).unwrap()).clone())
-            .collect();
+        // Check every source whose ordinary inputs can be accepted on this
+        // SecurityParent, including principal declared by an effective GC2 sibling.
+        let blocks=if let Some(order)=ctx.gc2_order() {
+            order.blocks().to_vec()
+        } else {
+            std::iter::once(ctx.selected_parent())
+                .chain(ctx.ghostdag_data.consensus_ordered_mergeset_without_selected_parent(self.ghostdag_store.deref()))
+                .collect()
+        };
+        let mut mergeset_txs:Vec<_>=blocks.into_iter()
+            .flat_map(|block| (*self.block_transactions_store.get(block).unwrap()).clone()).collect();
         // Positive's reserved carrier can never be a legacy BondRegistered.
         // This raw mergeset scan has no admission clock; do not decode its body
         // even on a future private Positive branch just to find bond outputs.
@@ -5105,9 +5113,6 @@ impl VirtualStateProcessor {
         state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
         now_daa: u64,
     ) -> Result<std::collections::HashSet<TransactionOutpoint>, PalwLocalTransitionFaultV1> {
-        let Some(_bond_params) = self.palw_bond_params_v2.as_ref() else {
-            return Ok(Default::default());
-        };
         // Both clocks, after the liveness escape; past the fence the gate also reads what the bond
         // still stands behind — its reservations and its live slashable locks (2026-09-24 DoS
         // audit, fix #1). One predicate for the lock and the burn beside it.
@@ -5115,6 +5120,12 @@ impl VirtualStateProcessor {
         // liability horizon, its budget window to `d + W` and liability hold) hold its collateral even below the audit fence.
         let duty_gate = self.palw_audit_2026_09_23_at(now_daa) || self.palw_kernel_opv_fence().is_some();
         let mut out = std::collections::HashSet::new();
+        if self.native_redemption_params_v33.isolated_gc2_dealer_active_at(now_daa) {
+            out.extend(state.gc2_native_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+            ))?);
+        }
+        if self.palw_bond_params_v2.is_none() {return Ok(out);}
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
                 out.insert(key.0);
@@ -5590,20 +5601,26 @@ impl VirtualStateProcessor {
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
-        let sink = self.lkg_virtual_state.load().ghostdag_data.selected_parent;
+        let captured = self.lkg_virtual_state.load_full();
+        let sink = self.gc2_virtual_ledger_tip_v1(&captured)
+            .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         if let Some((at, state)) = self.palw_reader_snapshot.lock().as_ref()
             && *at == sink
         {
+            state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+                .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             return Ok(Some((sink, Arc::clone(state))));
         }
         // Read the pruning boundary before taking the PALW store lock: pruning
         // writes acquire these locks in that order as well.
         let pruning = self.pruning_point_store.read().pruning_point()?;
         let boundary_blue = self.headers_store.get_blue_score(pruning)?;
-        let store = self.palw_state_v2_store.read();
+        let store = self.palw_state_v2_store.read().clone();
         let Some((tip_block, tip_state)) = store.load_tip_cached(params)? else { return Ok(None) };
         self.validate_reader_native_checkpoint_v1(&tip_state, params, boundary_blue)?;
         if tip_block == sink {
+            tip_state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+                .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             // The common case: the store's own cache holds it; keep no second copy.
             *self.palw_reader_snapshot.lock() = None;
             return Ok(Some((tip_block, tip_state)));
@@ -5613,17 +5630,19 @@ impl VirtualStateProcessor {
                 "native reader cannot authenticate sink {sink} from tip {tip_block}: reachability unavailable"
             )));
         }
-        let path = self.dag_traversal_manager.calculate_chain_path(tip_block, sink, None);
-        let (removed, added): (Vec<BlockHash>, Vec<BlockHash>) = (path.removed.to_vec(), path.added.to_vec());
+        let path = self.ledger_chain_path_v1(tip_block, sink)
+            .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
             &store,
             params,
             tip_state.try_clone_v1().map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?,
-            &removed,
-            &added,
+            &path.removed,
+            &path.added,
         ) {
             Ok(state) => {
                 self.validate_reader_native_checkpoint_v1(&state, params, boundary_blue)?;
+                state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+                    .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
                 let state = Arc::new(state);
                 *self.palw_reader_snapshot.lock() = Some((sink, Arc::clone(&state)));
                 Ok(Some((sink, state)))
@@ -5663,14 +5682,15 @@ impl VirtualStateProcessor {
         at: BlockHash,
     ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)> {
         let params = self.palw_state_params_v2.as_ref()?;
-        let store = self.palw_state_v2_store.read();
+        let store = self.palw_state_v2_store.read().clone();
         let (tip_block, tip_state) = store.load_tip_cached(params).ok().flatten()?;
         if tip_block == at {
+            tip_state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
             return Some((tip_block, tip_state));
         }
-        let path = self.dag_traversal_manager.calculate_chain_path(tip_block, at, None);
-        let removed: Vec<BlockHash> = path.removed.to_vec();
-        let added: Vec<BlockHash> = path.added.to_vec();
+        let path = self.ledger_chain_path_v1(tip_block, at).ok()?;
+        let removed = &path.removed;
+        let added = &path.added;
         match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
             &store,
             params,
@@ -5684,13 +5704,14 @@ impl VirtualStateProcessor {
                     removed.len(),
                     added.len()
                 );
+                state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
                 Some((at, Arc::new(state)))
             }
             Err(e) => match store.load_pruning_snapshot_retained_v1(params) {
                 Ok(Some((snap_block, snap_state))) => {
-                    let snap_path = self.dag_traversal_manager.calculate_chain_path(snap_block, at, None);
-                    let snap_removed: Vec<BlockHash> = snap_path.removed.to_vec();
-                    let snap_added: Vec<BlockHash> = snap_path.added.to_vec();
+                    let snap_path = self.ledger_chain_path_v1(snap_block, at).ok()?;
+                    let snap_removed = &snap_path.removed;
+                    let snap_added = &snap_path.added;
                     match crate::processes::palw_state_walk::walk_chain_path_retained_v1(
                         &store,
                         params,
@@ -5702,6 +5723,7 @@ impl VirtualStateProcessor {
                             warn!(
                                 "PALW V2 state tip stands at {tip_block}, template selected parent is {at}, and the path between them cannot be walked ({e}); rebuilt the parent state from the pruning snapshot at {snap_block}"
                             );
+                            state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
                             Some((at, Arc::new(state)))
                         }
                         Err(snap_err) => {

@@ -144,6 +144,13 @@ fn transfer_bound(
     dir: &Path, round: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
     keys: [MLDSA87VerificationKey;2], own: &MLDSA87KeyPair, storage: &[u8;32], stream: &mut (impl Read + Write),
 ) -> io::Result<()> {
+    transfer_bound_in_scope(dir, round, round, cross_dealer, sender, recipient, local, keys, own, storage, stream)
+}
+
+fn transfer_bound_in_scope(
+    dir: &Path, round: Hash64, wire_scope: Hash64, cross_dealer: Option<usize>, sender: usize, recipient: usize, local: usize,
+    keys: [MLDSA87VerificationKey; 2], own: &MLDSA87KeyPair, storage: &[u8; 32], stream: &mut (impl Read + Write),
+) -> io::Result<()> {
     let dealer = cross_dealer.unwrap_or(sender);
     if dealer >= 4 || sender >= 4 || recipient >= 4 || sender == recipient || (local != sender && local != recipient) {
         return Err(invalid("invalid private VSS route"));
@@ -153,7 +160,7 @@ fn transfer_bound(
     }
     let cross = cross_dealer.is_some();
     let record = Record::new(
-        round.as_bytes(),
+        wire_scope.as_bytes(),
         dealer as u32,
         sender as u32,
         recipient as u32,
@@ -197,6 +204,7 @@ fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8
 }
 
 pub mod correction;
+pub mod gc2;
 pub mod schedule;
 pub fn retained_ready(
     native: &dyn ConsensusApi,

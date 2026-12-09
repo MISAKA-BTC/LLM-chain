@@ -18,11 +18,15 @@ use crate::palw_settlement_liability_v1::PalwSettlementTermsSourcedV1;
 use crate::palw_tb1::qf1_work_carrier::{CertifiedQf1Work, work_disclosure};
 use crate::tx::TransactionOutput;
 
+mod gc2;
+pub(super) use gc2::{check_gc2_settlement_record, assert_gc2_settlement_consistency};
+
 /// Block-owned input. The owner verifies the closure, signed set and effective
 /// mining eligibility before constructing it. The fold binds it to its exact
 /// parent and candidate and journals all reservations or refuses the block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Moe2ExecCloseV1 {
+    pub gc2_panel_reservations: std::collections::BTreeMap<u64, super::gc2_panel_v2::PanelExecReservationV2>,
     pub selected_parent: Hash64,
     pub parent_state_root: Hash64,
     pub block: Hash64,
@@ -33,6 +37,12 @@ pub struct Moe2ExecCloseV1 {
     pub timed_winner_contracts: bool,
     pub winner_service_windows: std::collections::BTreeMap<u64, (u64, u64, crate::palw_tb1::winner_capacity::ServiceVector)>,
     pub winner_slots: std::collections::BTreeMap<u64, u64>,
+    /// (combined old-opening demand, original signed stock limit), only in a
+    /// post-fence close. This is verified candidate input, never a stored row.
+    pub preceding_stock: Option<(u64, u64)>,
+    pub shared_court_slots:std::collections::BTreeSet<u64>,
+    pub winner_periodic_stages: std::collections::BTreeMap<u64, crate::palw_tb1::winner_capacity::PeriodicCourtStages>,
+    pub planned_court_close_bound: Option<u64>,
     pub winner_marker_calendars: std::collections::BTreeMap<u64, (u8, u64)>,
 }
 
@@ -60,7 +70,10 @@ pub(super) fn fold_exec_close_v1(
         || parent.state_root() != close.parent_state_root
         || (close.timed_winner_contracts && !close.winner_service_windows.keys().eq(close.winner_slots.keys()))
         || (!close.timed_winner_contracts && !close.winner_service_windows.is_empty())
-        || close.winner_marker_calendars.keys().any(|slot| !close.winner_service_windows.contains_key(slot))
+        || close.shared_court_slots.iter().any(|slot| !close.gc2_panel_reservations.contains_key(slot) || !close.winner_marker_calendars.contains_key(slot))
+        || close.gc2_panel_reservations.keys().any(|slot| !close.winner_service_windows.contains_key(slot))
+        || close.winner_periodic_stages.keys().any(|slot| !close.winner_marker_calendars.contains_key(slot))
+        || close.winner_marker_calendars.keys().any(|slot| !close.winner_slots.contains_key(slot) || !close.winner_service_windows.contains_key(slot))
         || close.winner_slots.keys().any(|slot| close.slots.binary_search_by_key(slot, |s| s.slot).is_err())
         || close.slots.windows(2).any(|pair| pair[0].slot >= pair[1].slot)
         || close.slots.iter().any(|slot| (slot.close, slot.close_daa) != (close.block, close.daa_score))
@@ -74,9 +87,14 @@ pub(super) fn fold_exec_close_v1(
         } else {
             builder.extras.winner_material_stock_bytes
         };
+        if let Some((demand, ceiling)) = close.preceding_stock {
+            builder.state.check_winner_material_stock(point.daa_score, [demand].into_iter(), Some(ceiling))
+                .map_err(PalwStateV2Error::DeltaMismatch)?;
+        }
         builder.state.check_winner_material_stock(point.daa_score, close.winner_slots.values().copied(), stock)
             .map_err(PalwStateV2Error::DeltaMismatch)?;
     }
+    let mut planned_turns = std::collections::BTreeMap::new();
     if close.timed_winner_contracts {
         let mut batch = Vec::new();
         for slot in &close.slots {
@@ -91,10 +109,47 @@ pub(super) fn fold_exec_close_v1(
             let limit = builder.state.winner_service_room_at(
                 point.blue_score, point.daa_score, capacity, builder.extras.winner_tb1_mass_partition,
             ).map_err(|why| PalwStateV2Error::CourtCapacityRefused(why.into()))?;
-            builder.state.preview_shared_winner_slots(point.daa_score, limit, &batch)
-                .map_err(|why| PalwStateV2Error::CourtCapacityRefused(why.into()))?;
+            let use_shared=!close.shared_court_slots.is_empty();
+            let mut turns=if use_shared {
+                // Pending pre-fence originals keep their historical acceptance
+                // path, including the complete dealer exclusion interval.
+                for (slot_id,(last,demand,period,width)) in close.winner_marker_calendars.keys().zip(&batch) {
+                    if !close.shared_court_slots.contains(slot_id) {
+                        builder.state.admit_shared_winner_service(point.daa_score,*last,*demand,limit,*period,*width)
+                            .map_err(|why|PalwStateV2Error::CourtCapacityRefused(why.into()))?;
+                    }
+                }
+                let stages:Vec<_>=close.winner_marker_calendars.keys().map(|id|close.winner_periodic_stages.get(id).map(|s|(*s,close.winner_service_windows[id].0))).collect();
+                let bytes=close.winner_slots.values().try_fold(0u64,|n,&b|n.checked_add(b))
+                    .ok_or(PalwStateV2Error::DeltaMismatch("shared Court stock overflows"))?;
+                builder.state.preview_shared_court_admission(point.blue_score,point.daa_score,limit,bytes,&batch,&stages,close.planned_court_close_bound)
+            }else {builder.state.preview_shared_winner_slots(point.daa_score, limit, &batch)}.map_err(|why|PalwStateV2Error::CourtCapacityRefused(why.into()))?;
+            if !use_shared && !close.winner_periodic_stages.is_empty() {
+                let (_, _, period, width) = batch[0];
+                let slots: Vec<_> = close.winner_marker_calendars.keys().map(|slot|
+                    close.winner_periodic_stages.get(slot).map(|stages| (*stages, close.winner_service_windows[slot].0))
+                ).collect();
+                turns = builder.state.plan_court_phases(point.blue_score, point.daa_score, period, width, &slots, close.planned_court_close_bound)
+                    .map_err(|why| PalwStateV2Error::CourtCapacityRefused(why.into()))?;
+            }
+            planned_turns.extend(close.winner_marker_calendars.keys().copied().zip(turns));
         }
     }
+    let staged_original_cutoff = if close.winner_periodic_stages.is_empty() {
+        None
+    } else {
+        let receipt = builder.state.tb1_exec_close_receipt(close.block)
+            .filter(|receipt| receipt.selected_parent() == close.selected_parent)
+            .ok_or(PalwStateV2Error::DeltaMismatch("staged Original window has no EXEC close receipt"))?;
+        let rounds = parent.tb1_prepared_mining_pair(receipt.preparation, close.selected_parent)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid staged Original preparation"))?
+            .ok_or(PalwStateV2Error::DeltaMismatch("missing staged Original preparation"))?;
+        let cutoff = rounds.panel().close_blue_score;
+        if cutoff <= point.blue_score {
+            return Err(PalwStateV2Error::DeltaMismatch("staged Original cutoff does not follow EXEC close"));
+        }
+        Some(cutoff)
+    };
     for slot in &close.slots {
         if let Some(&material_bytes) = close.winner_slots.get(&slot.slot) {
             // The signed close was checked on its selected parent. Recheck the
@@ -113,10 +168,15 @@ pub(super) fn fold_exec_close_v1(
                 super::palw_court_capacity_fold_v1::reserve_winner_stock(
                     builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes, first_hard, last_hard,
                 )?;
-                super::palw_court_capacity_fold_v1::reserve_winner_service_vector(
+                super::palw_court_capacity_fold_v1::reserve_winner_service_vector_with_calendar(
                     builder, point, slot.quote.deadline, slot.reservation_key(), last_hard, demand, capacity,
-                    close.winner_marker_calendars.get(&slot.slot).copied(),
+                    planned_turns.get(&slot.slot).copied(), close.winner_periodic_stages.get(&slot.slot).copied(), close.planned_court_close_bound, close.shared_court_slots.contains(&slot.slot),
                 )?;
+                if let Some(cutoff) = staged_original_cutoff.filter(|_| close.winner_periodic_stages.contains_key(&slot.slot)) {
+                    super::palw_court_capacity_fold_v1::record_original_cutoff(
+                        builder, slot.quote.deadline, slot.reservation_key(), cutoff,
+                    )?;
+                }
             } else {
                 super::palw_court_capacity_fold_v1::reserve_winner_court_bucket(builder, point, slot.quote.model, slot.quote.deadline, slot.reservation_key(), material_bytes)?;
             }
@@ -130,6 +190,9 @@ pub(super) fn fold_exec_close_v1(
             })?
             .ok_or(PalwStateV2Error::DeltaMismatch("MOE2 EXEC has no native budget"))?
             .map_err(refuse)?;
+        if let Some(booking) = close.gc2_panel_reservations.get(&slot.slot) {
+            super::gc2_panel_v2::fold_exec_reservation_v2(builder, parent, point, slot, booking)?;
+        }
     }
     if !close.winner_marker_calendars.is_empty() {
         if let Some(route) = builder.state.kernel_route.as_ref() {
@@ -354,9 +417,9 @@ pub(super) fn fold_exec_award_v1(
     }
     let mismatch = PalwStateV2Error::DeltaMismatch;
     let recorded_close = parent.tb1_exec_close_receipt(award.slot.close).is_some();
+    let reference = Moe2AwardReference::for_slot(award.claim, attempt, award.slot);
     if recorded_close {
         let work = certified_work.as_ref().ok_or_else(|| mismatch("MOE2 award is missing verified QF1 work"))?;
-        let reference = Moe2AwardReference::for_slot(award.claim, attempt, award.slot);
         let disclosure = work_disclosure(&block.transactions).map_err(mismatch)?;
         work.check_binding(price.parent, reference, disclosure, award.work).map_err(mismatch)?;
         let expected = work.panel_reward_outputs(parent, award.release.panel_now).map_err(mismatch)?;
@@ -373,7 +436,7 @@ pub(super) fn fold_exec_award_v1(
         parent, &builder.state, builder.params, point.daa_score, award.claim,
         certified_work.as_ref().map(CertifiedQf1Work::certification_subject), award.payees.miner,
     )?;
-    if builder.state.private_moe2_attempt_work(&attempt).is_some() || builder.state.moe3_attempt_consumed(&attempt) {
+    if gc2::attempt_consumed(&builder.state, reference)? {
         return Err(refuse(Moe2SettlementError::AttemptAlreadyConsumed));
     }
     if builder.native_writers_tracking_v1() {
@@ -476,6 +539,9 @@ pub(super) fn fold_exec_award_v1(
         })?
         .ok_or_else(|| refuse(Moe2SettlementError::ReservationMismatch))?
         .map_err(refuse)?;
+    // Full-width consumption is a separate authenticated aux row in this
+    // same native journal. Its position precedes the work receipt for redo/undo.
+    let gc2 = super::gc2_original_receipt::retain_attempt_consumption(builder, source.reference, work)?;
     builder.reserve_final_journal_v1(2)?;
     builder.state.write_private_moe2_settlement(
         &mut builder.entries,
@@ -485,7 +551,7 @@ pub(super) fn fold_exec_award_v1(
         reward,
         Some(slot),
         Some(work),
-        Some(attempt),
+        (!gc2).then_some(attempt),
     );
     Ok(())
 }
@@ -619,11 +685,12 @@ impl PalwChainStateV2 {
         let record = self.private_moe2_exec_settlement(&award.claim).ok_or(ReservationMismatch)?;
         let source = Moe2AwardReference::from_transactions(block.transactions.iter()).map_err(|_| ReservationMismatch)?;
         source.check_execution_slot(award.claim, attempt, award.slot).map_err(|_| ReservationMismatch)?;
+        let attempt_work = gc2::attempt_work(self, source).map_err(|_| ReservationMismatch)?;
         if record.position != award.position || record.reservation != source.reservation || !record.has_matching_reservation_key()
             || !record.has_consistent_reward() || record.total_reward() != Some(award.release.reward)
             || (record.reward.miner_now, record.reward.panel_now, record.reward.vest_until)
                 != (award.release.miner_now, award.release.panel_now, award.release.vest_until)
-            || self.private_moe2_attempt_work(&attempt) != Some(&award.work) || self.private_moe2_work_claim(&award.work) != Some(&award.claim)
+            || attempt_work != Some(award.work) || self.private_moe2_work_claim(&award.work) != Some(&award.claim)
             || !self.private_moe2_settled_reservations.contains(&source.reservation)
             || self.bond_budget().and_then(|budget| budget.claim_row(&source.reservation)).is_some_and(|r| !record.matches_consumed_reservation(r))
         {
@@ -942,6 +1009,11 @@ impl PalwChainStateV2 {
         undo: &Moe2SettlementUndo,
     ) -> Result<(), Moe2SettlementError> {
         use Moe2SettlementError::UndoMismatch;
+        // A GC2 native settlement disconnects through its complete block
+        // delta, including the full-width consumption row.
+        if self.gc2_original_source(undo.claim()).map_err(|_| UndoMismatch)?.is_some() {
+            return Err(UndoMismatch);
+        }
         if config.private_moe2_registration_from().is_none_or(|from| delta.point.daa_score < from)
             || self.last_point() != Some(&delta.point)
             || delta.point != undo.point()
@@ -1012,6 +1084,11 @@ impl PalwChainStateV2 {
         slot: Option<&Moe2ExecSlot>,
         work: Option<Hash64>,
     ) -> Result<(Moe2SettledReward, Moe2SettlementUndo), Moe2SettlementError> {
+        // These legacy accounting helpers do not own a TransitionBuilder or
+        // its authenticated GC2 aux journal. GC2 uses fold_exec_award_v1.
+        if self.gc2_original_source(claim).map_err(|_| Moe2SettlementError::ReservationMismatch)?.is_some() {
+            return Err(Moe2SettlementError::UnknownClaimContext);
+        }
         let (before, funding) =
             self.private_moe2_funding(config, book, delta.point, &delta.entries, claim, position, release, slot, work)?;
         let mut writes = Vec::new();

@@ -56,3 +56,35 @@ PALW実装完成、Pruned Node対応、Testnet公開準備を進める。保存�
 | 新旧契約と復元 | [署名済み登録](consensus/core/src/palw_tb1/exec_registration.rs)、[事件と断片](consensus/core/src/palw_state_v2/qf1_terminal_court/split_cases.rs)、[snapshot読込](consensus/core/src/palw_kernel_route_v1.rs) | 新契約は登録時に固定。復元は所有者・事件数・断片・両手数料を照合し、期限後の保持義務も再構成する |
 
 料金、容量、期限の採択候補とSmolLM2の算定根拠は [PLANS.md](PLANS.md) に記載。試験ソースの追加と静的確認までを記録した。ビルド・実機復元・公開testnetの結果は未取得。
+
+## 通常workerによる有償登録から連続受賞まで
+
+[Goal全文](GOAL.md)を適用する。初期設定後に元の担当が自動で進み、先行責任期間中に後続登録が受賞すること、restart・reorg後も4台の予約・責任・Ticket・会計・rootが一致することを合格条件とする。文書、ソース、コンパイル、回帰、隔離4台の各段階をPLANSで追跡する。
+
+共有Court（RFC/ADR-0014）の第2回実装。新規の段階別slotの競合を、登録CLIと通常のtemplate/refill・EXEC closeで検査し、別位相への再配置をバッチ受付へ接続した。対象回帰はclaim_court_admission_workspace_v2とpalw_winner_service_vector_fold_v1。第2回時点の記録は静的確認まで。以後の結果はPLANS.md。
+
+RFC/ADR-0018・0019・0020 の隔離検証入口は [4台の起動manifest](docs/devnet/palw-autonomous-four.md) に記載。`--award-report` は通常builderの受賞出力を入口に、4台の選択履歴で先行責任・後続登録・2件の受賞・Ticket消費・原資・会計を比較し、その結果を保存する。公開網の操作は含まない。この起動入口の文書化時点の証拠はソースと静的確認まで。実行結果はPLANS.md。
+
+### T12更新候補の隔離検証
+
+単一worktreeと単一の隔離4ノードを使う。更新候補の完了には下表の全条件を満たす。試験の合格範囲、使用したbinary、実動で未確認の項目は [PLANS.md](PLANS.md) に記録する。
+
+| 判定 | 必要な証跡 |
+| --- | --- |
+| G01 ビルド・対象回帰 | 候補のソースと実binaryの同定、通常workerと隔離ノードの対象回帰 |
+| G02 自律連続受賞 | 通常workerによる先行責任期間中の後続有償登録、Original、G14、Final、2件のPALW受賞 |
+| G03 Court共有容量 | 3件以上の同時受付、期限別予約、容量超過の拒否、元期限到達時の解放 |
+| G04 Court・実回収 | 元契約内の分割申立、裁定、Slash、選択枝での資産回収 |
+| G05 経済・市場 | 受賞原資、Ticket一回消費、原子的会計、経済成熟、POSITION |
+| G06 ネイティブ送金・EVM | 送金、入出金、deploy/call/revert、gas・nonce・receiptの台帳照合 |
+| G07 障害復元 | restart・reorg・通信回復後の署名済み処理の再開、pruned/archival IBD・GC、4台の照合 |
+| G08 容量・通常速度 | 実ブロック生成速度、役務・保持資料・DB/WALの実測、通常プロファイルでの成立性 |
+| G09 既存T12履歴 | 保存済み公開履歴の隔離再生、発効境界を前後した資産・未決契約の保全 |
+| G10 Linux公開候補 | 配布対象ABIでのビルド・照合と、採択した境界に対する隔離更新・復旧リハーサル |
+| G11 Studio | 2ユーザーが別の鍵・認可・journalで通常Studioから実推論し、同一隔離網で受賞と報酬を取得。再起動・RPC切断・peer変更・期限・reorg後の帰属照合 |
+| G12 GC2事後Court | 同一のGC2 Claimを暫定受賞から独立した後参加の反証、裁定、責任Bondの実回収と配分まで4台の選択枝で追跡 |
+| G13 GC2認証仕事・履歴選択 | 通常受付で認証した仕事、SecurityParent、選択履歴、成熟条件を照合し、再起動・reorg・IBD後にも4台で一致。GC01〜GC26と該当するCT試験の結果を記録 |
+
+採択した境界での更新・復旧は[隔離リハーサル手順](docs/operations/releases/release-process.md#5-t12更新候補の隔離リハーサル)を使用する。G12・G13の規範は[RFC-0020](docs/rfc/0020-devnet-release-and-migration.md#gc2新規契約)を参照する。
+
+公開T12への配備、署名・送信、公開ピアへの接続は今回の隔離検証の対象外とする。

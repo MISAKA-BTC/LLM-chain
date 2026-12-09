@@ -688,6 +688,22 @@ impl PruningProcessor {
         // The most efficient way to traverse the entire DAG from the bottom-up is via the reachability tree
         let mut queue = VecDeque::<BlockHash>::from_iter(reachability_read.get_children(ORIGIN).unwrap().iter().copied());
         let (mut counter, mut traversed) = (0, 0);
+        #[cfg(test)]
+        let observer = self.virtual_processor.pruning_traversal_for_test.get();
+        #[cfg(test)]
+        if let Some(observer) = observer {
+            // Count once under the worker's existing reachability guard, in opted-in tests only.
+            let reachable_rows = reachability_read.count().expect("count this pruning pass's reachable rows") as u64;
+            let now = Instant::now();
+            *observer.lock().unwrap() = Some(crate::pipeline::pruning_test_progress::Traversal {
+                target: (new_pruning_point, retention_period_root),
+                reachable_rows,
+                visited: 0,
+                started_at: now,
+                continuously_active_since: now,
+                changed_at: now,
+            });
+        }
         info!("Header and Block pruning: starting traversal from: {} (genesis: {})", queue.iter().reusable_format(", "), genesis);
         while let Some(current) = queue.pop_front() {
             if reachability_read.try_is_dag_ancestor_of(retention_period_root, current).unwrap() {
@@ -895,6 +911,11 @@ impl PruningProcessor {
                 drop(palw_write);
 
                 reachability_read = self.reachability_store.upgradable_read();
+            }
+            #[cfg(test)]
+            if let Some(observer) = observer {
+                // Publish only after this actual tree row has been processed.
+                observer.lock().unwrap().as_mut().unwrap().finish_row(traversed as u64, Instant::now());
             }
         }
 

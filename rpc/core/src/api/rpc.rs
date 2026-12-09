@@ -204,6 +204,17 @@ pub trait RpcApi: Sync + Send + AnySync {
     }
     async fn add_peer_call(&self, connection: Option<&DynRpcConnection>, request: AddPeerRequest) -> RpcResult<AddPeerResponse>;
 
+    /// Stage a signed registration on the remote node for its shared EXEC producer.
+    async fn submit_paid_exec_draft(&self, request: SubmitPaidExecDraftRequest) -> RpcResult<SubmitPaidExecDraftResponse> {
+        self.submit_paid_exec_draft_call(None, request).await
+    }
+
+    async fn submit_paid_exec_draft_call(
+        &self, _connection: Option<&DynRpcConnection>, _request: SubmitPaidExecDraftRequest,
+    ) -> RpcResult<SubmitPaidExecDraftResponse> {
+        Err(RpcError::General("shared EXEC draft staging is unavailable on this transport".into()))
+    }
+
     /// Submits a transaction to the mempool.
     async fn submit_transaction(&self, transaction: RpcTransaction, allow_orphan: bool) -> RpcResult<RpcTransactionId> {
         Ok(self.submit_transaction_call(None, SubmitTransactionRequest { transaction, allow_orphan }).await?.transaction_id)

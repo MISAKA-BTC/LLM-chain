@@ -17,6 +17,8 @@ use crate::palw_user_views_v1::{PalwUserViewClockV1, palw_bond_key_text_v1, palw
 use kaspa_hashes::Hash64;
 use serde_json::{Value, json};
 
+mod deferred_custody;
+
 /// The documents' schema version (each carries `"version"`).
 pub const PALW_USER_STATUS_VERSION_V1: u32 = 1;
 /// The cap on the rows a list view returns (classes, models, waivers per fence are counted whole).
@@ -674,7 +676,37 @@ pub fn palw_status_view_json_v1(
     palw_status_view_with_cut_v1(state, params, view, clock, None)
 }
 
+/// Compatibility entry point. The node uses the fallible read so an invalid
+/// custody record becomes a selected-state error, not a payment estimate.
 pub fn palw_status_view_with_cut_v1(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1, cut: Option<u64>,
+) -> Option<Value> {
+    palw_status_view_checked_with_cut_v1(state, params, view, clock, cut).ok().flatten()
+}
+
+pub fn palw_status_view_checked_with_cut_v1(
+    state: &PalwChainStateV2, params: &PalwStateParamsV2, view: PalwStatusViewV1,
+    clock: &PalwUserViewClockV1, cut: Option<u64>,
+) -> Result<Option<Value>, crate::palw_state_v2::PalwStateV2Error> {
+    let custody = match view {
+        PalwStatusViewV1::Moe3Award(claim) => state.moe3_deferred_custody_view(claim)?,
+        _ => None,
+    };
+    let total = custody.as_ref().map(|_| state.moe3_total_worker_forfeit()).transpose()?;
+    let mut doc = palw_status_view_unchecked_with_cut_v1(state, params, view, clock, cut);
+    if let (Some(doc), Some(custody), Some(total)) = (doc.as_mut(), custody, total) {
+        deferred_custody::apply(doc, custody, total);
+    }
+    if let (PalwStatusViewV1::Moe3Award(claim), Some(doc)) = (view, doc.as_mut())
+        && let Some(facts) = state.moe3_gc2_award_observation(claim)
+            .map_err(crate::palw_state_v2::PalwStateV2Error::DeltaMismatch)? {
+        doc["gc2Reward"] = facts;
+    }
+    Ok(doc)
+}
+
+fn palw_status_view_unchecked_with_cut_v1(
     state: &PalwChainStateV2,
     params: &PalwStateParamsV2,
     view: PalwStatusViewV1,

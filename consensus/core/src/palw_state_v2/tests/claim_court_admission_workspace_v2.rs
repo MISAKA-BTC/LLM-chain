@@ -540,7 +540,7 @@ fn pre_exec_service_cover_checks_an_interior_full_bucket_before_writing() {
 
 #[test]
 fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
-    use crate::palw_tb1::winner_capacity::ServiceVector;
+    use crate::palw_tb1::winner_capacity::{PeriodicCourtStages, ServiceVector};
     let (state, params, legacy_claim) = source();
     let extras = PalwTransitionExtrasV1 {
         kernel_route: Some(crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1 {
@@ -553,21 +553,40 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     let width = policy.admission_bucket_daa(params.turn_deadline_daa(), params.window_court());
     let old_hard = crate::palw_court_clock_v2::palw_claim_court_reserve_hard_v2(
         &params, &state.claims[&legacy_claim], palw_da_disclose_window_daa_v1(&params));
-    let first = (old_hard.max(close.daa_score + 3) / width + 1) * width;
+    let first = (old_hard.max(close.daa_score + 32) / width + 1) * width;
     let last = first + width;
     let deadline = last + 5;
     let slots = [h64(6100), h64(6101)];
     let rate = ServiceVector { compute_mass: 3, transient_mass: 5, verification_units: 7 };
     let cap = ServiceVector { compute_mass: 6, transient_mass: 10, verification_units: 14 };
     let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
-    for slot in slots {
+    let stages = PeriodicCourtStages { notice: close.daa_score + 1, windows: [9, 1, 9, 9], markers: [1, 1, 1] };
+    // DAA 84..=86 is the only complete acquisition phase before 86.
+    // Reserve it for the constrained slot even though the other slot sorts first.
+    let constrained = PeriodicCourtStages { windows: [5, 1, 9, 9], ..stages };
+    let plan = |slots: &[Option<(PeriodicCourtStages, u64)>]| {
+        builder.state.plan_court_phases(close.blue_score, close.daa_score, 2, 3, slots, None)
+    };
+    assert_eq!(plan(&[None, Some((constrained, first))]).unwrap(), [(2, 1, 3), (2, 0, 3)]);
+    assert!(plan(&[Some((constrained, first)); 2]).is_err());
+    let turns = plan(&[None, Some((stages, first))]).unwrap();
+    for (slot, &turn) in slots.into_iter().zip(&turns) {
         court::reserve_winner_stock(&mut builder, &close, h64(1), deadline, slot, 17, first, last).unwrap();
-        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some((2, 3))).unwrap();
+        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some(turn),
+            (slot == slots[1]).then_some(stages), None).unwrap();
     }
+    let cutoff = close.blue_score + 2;
+    court::record_original_cutoff(&mut builder, deadline, slots[1], cutoff).unwrap();
     let route = builder.state.kernel_route.as_ref().unwrap();
     for (phase, slot) in slots.into_iter().enumerate() {
         let key = [b"G14TRSV5".as_slice(), &deadline.to_be_bytes(), slot.as_byte_slice()].concat();
-        let turn: (u8, u8, u64) = route.aux_row(qf1_terminal_court::TABLE, &key).unwrap();
+        let turn: (u8, u8, u64) = if slot == slots[0] {
+            route.aux_row(qf1_terminal_court::TABLE, &key).unwrap()
+        } else {
+            let (turn, restored): (_, PeriodicCourtStages) = route.aux_row(qf1_terminal_court::TABLE, &key).unwrap();
+            assert_eq!(restored, stages);
+            turn
+        };
         assert_eq!(turn, (2, phase as u8, 3));
         assert_eq!(builder.state.registered_winner_service_rate(deadline, slot), Ok(Some(rate)));
     }
@@ -579,6 +598,42 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     qf1_terminal_court::check_winner_stock_snapshot(restored.kernel_route.as_ref().unwrap()).unwrap();
     let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
     assert_eq!(reverted.kernel_route, state.kernel_route);
+
+    // A sibling with no Original reaches PANEL close under the same funded
+    // clock. Only the new staged slot frees its capacity and unused reward.
+    use crate::palw_bond_budget_v1::{PalwBondBudgetPolicyV1, PalwBondBudgetStateV1, PalwBudgetOriginV1, PalwBudgetVectorV1};
+    let policy = PalwBondBudgetPolicyV1::unapproved_probe_v1();
+    let mut budget = PalwBondBudgetStateV1::new(close.daa_score, &policy);
+    let reward = 17;
+    budget.reserve(&policy, 10_000_000_000, slots[1], bond_key(1), None, close.daa_score,
+        PalwBudgetVectorV1 { reward_sompi: reward, ..PalwBudgetVectorV1::ZERO },
+        PalwBudgetOriginV1::Moe2ExecBound { close: close.block, slot: 1, expires_at: deadline }, false,
+        &mut Vec::new()).unwrap();
+    let mut unassigned = restored.clone();
+    unassigned.bond_budget = Some(budget);
+    let cutoff_point = ctx(8, close.daa_score + 2, cutoff);
+    let mut elapsed = TransitionBuilder::new(&unassigned, &params, false, false, false, false, &extras);
+    court::expire_unassigned_winner_slots(&mut elapsed, cutoff - 1).unwrap();
+    assert!(elapsed.entries.is_empty());
+    court::expire_unassigned_winner_slots(&mut elapsed, cutoff).unwrap();
+    let writes = elapsed.entries.len();
+    assert!(writes > 0);
+    court::expire_unassigned_winner_slots(&mut elapsed, cutoff + 1).unwrap();
+    assert_eq!(elapsed.entries.len(), writes);
+    assert_eq!(elapsed.state.winner_work_material_bytes(slots[1]), None);
+    assert!(elapsed.state.registered_winner_service_rate(deadline, slots[1]).is_err());
+    assert_eq!(elapsed.state.registered_winner_service_rate(deadline, slots[0]), Ok(Some(rate)));
+    assert_eq!(elapsed.state.winner_marker_turn(cutoff_point.daa_score, 2, 3), Ok(turns[1]));
+    let expired = elapsed.state.bond_budget().unwrap().claim_row(&slots[1]).unwrap();
+    assert!(!expired.live);
+    assert_eq!(expired.consumed, PalwBudgetVectorV1::ZERO);
+    assert_eq!(expired.reserved.reward_sompi, 0);
+    let expiry_delta = PalwStateDeltaV2 { point: cutoff_point, entries: elapsed.entries };
+    let expired_state = apply_delta_v2(&unassigned, &expiry_delta, &params).unwrap();
+    assert_eq!(expired_state.kernel_route, elapsed.state.kernel_route);
+    assert_eq!(expired_state.bond_budget, elapsed.state.bond_budget);
+    let undone = revert_delta_v2(&expired_state, &expiry_delta, &params).unwrap();
+    assert_eq!(undone.state_root(), unassigned.state_root());
 
     // Exercise both ownership transfers and their marker bindings. These are
     // synthetic transition fixtures, not signed Originals or real Claims.
@@ -605,13 +660,94 @@ fn shared_marker_slots_reserve_capacity_together_and_replay_atomically() {
     let assigned_state = apply_delta_v2(&restored, &assigned_delta, &params).unwrap();
     assert_eq!(assigned_state.kernel_route, assigned.state.kernel_route);
     qf1_terminal_court::check_winner_stock_snapshot(assigned_state.kernel_route.as_ref().unwrap()).unwrap();
+    let mut after_cutoff = TransitionBuilder::new(&assigned_state, &params, false, false, false, false, &extras);
+    court::expire_unassigned_winner_slots(&mut after_cutoff, cutoff).unwrap();
+    assert!(after_cutoff.entries.is_empty());
     for (phase, claim) in claims.into_iter().enumerate() {
         let key = [b"G14TRCL5".as_slice(), claim.as_byte_slice()].concat();
-        let turn: (u64, Hash64, (u8, u8, u64)) = assigned_state.kernel_route.as_ref().unwrap()
-            .aux_row(TABLE, &key).unwrap();
+        let route = assigned_state.kernel_route.as_ref().unwrap();
+        let turn: (u64, Hash64, (u8, u8, u64)) = if phase == 0 {
+            route.aux_row(TABLE, &key).unwrap()
+        } else {
+            let (booking, staged): (_, bool) = route.aux_row(TABLE, &key).unwrap();
+            assert!(staged);
+            booking
+        };
         assert_eq!(turn, (deadline, slots[phase], (2, phase as u8, 3)));
+        let expected = (phase == 1).then(|| (stages.placement(turn.2, first).unwrap(), stages.markers, 6));
+        assert_eq!(assigned_state.qf1_periodic_court_stages(claim).unwrap(), expected);
     }
+    let phase = (2, 1, 3);
+    let layout = stages.placement(phase, first).unwrap();
+    for [start, end, _] in layout {
+        for state in [&restored, &assigned_state] {
+            assert!(state.court_stages_overlap(start, start).unwrap());
+            assert!(state.court_stages_overlap(end, end).unwrap());
+            assert!(!state.court_stages_overlap(start - 1, start - 1).unwrap());
+        }
+    }
+    check_skipped_response_retry(&assigned_state, &params, &extras, claims[1]);
+    let mut corrupt = assigned_state.kernel_route.as_ref().unwrap().clone();
+    let marker_key = [b"G14TRSV5".as_slice(), &deadline.to_be_bytes(), slots[1].as_byte_slice()].concat();
+    corrupt.aux.insert((TABLE, marker_key), borsh::to_vec(&(2u8, 1u8, 3u64)).unwrap());
+    assert!(qf1_terminal_court::check_winner_stock_snapshot(&corrupt).is_err());
     assert_eq!(revert_delta_v2(&assigned_state, &assigned_delta, &params).unwrap().kernel_route, restored.kernel_route);
+}
+
+// Exercise the normal expiry fold and its reversible due-row writes with the
+// assigned phase from the two-slot fixture. The block jumps over DAA 87.
+fn check_skipped_response_retry(
+    assigned: &PalwChainStateV2, params: &PalwStateParamsV2, extras: &PalwTransitionExtrasV1, claim: Hash64,
+) {
+    use crate::palw_tb1::{material_supplier::{AttributionPolicy, SupplierFunding}, panel_material::PanelMaterialCase};
+    use qf1_terminal_court::TABLE;
+    let actor = h64(7300);
+    let case = PanelMaterialCase { request: h64(7299), deadline: 94, attempt: [0; 32], root: h64(7298),
+        count: 1, index: 0, pending: true };
+    let mut setup = TransitionBuilder::new(assigned, params, false, false, false, false, extras);
+    setup.write_kernel_row_encoded_v1(TABLE, &[b"M".as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat(), Some(&case)).unwrap();
+    let original = [b"G14MTRN1".as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
+    setup.write_kernel_row_encoded_v1(TABLE, &original, Some(&(87u64, 93u64))).unwrap();
+    let funding = SupplierFunding { attribution: AttributionPolicy { from_daa: 1, inclusion_delay_daa: 1,
+        protected_pair_mass: 1, relay_sompi_per_kg: 1 }, inputs: [stored_outpoint(10), stored_outpoint(11)],
+        fees: [1, 1], reuse_response_change: true };
+    setup.write_kernel_row_encoded_v1(TABLE, &[b"G14SFND2".as_slice(), claim.as_byte_slice()].concat(), Some(&funding)).unwrap();
+    let remaining = [b"G14SFEE1".as_slice(), claim.as_byte_slice()].concat();
+    setup.write_kernel_row_encoded_v1(TABLE, &remaining, Some(&2u64)).unwrap();
+    for point in funding.inputs {
+        let key = [b"G14SOWN2".as_slice(), point.transaction_id.as_byte_slice(), &point.index.to_be_bytes()].concat();
+        setup.write_kernel_row_encoded_v1(TABLE, &key, Some(&claim)).unwrap();
+    }
+    setup.write_kernel_row_encoded_v1(TABLE, &[b"G14MTD01".as_slice(), &87u64.to_be_bytes()].concat(), Some(&(claim, actor))).unwrap();
+    let parent = apply_delta_v2(assigned, &PalwStateDeltaV2 { point: ctx(5, 84, 5), entries: setup.entries }, params).unwrap();
+    let point = ctx(6, 88, 6);
+    let mut underfunded = TransitionBuilder::new(&parent, params, false, false, false, false, extras);
+    underfunded.write_kernel_row_encoded_v1(TABLE, &remaining, Some(&1u64)).unwrap();
+    qf1_terminal_court::close_elapsed_winner_cases(&mut underfunded, &point).unwrap();
+    assert_eq!(underfunded.state.qf1_reserved_material_turn_at(89), None);
+    assert!(underfunded.state.qf1_pending_material_case_at(claim, actor, 89).unwrap().is_some());
+    let mut fold = TransitionBuilder::new(&parent, params, false, false, false, false, extras);
+    qf1_terminal_court::close_elapsed_winner_cases(&mut fold, &point).unwrap();
+    let delta = PalwStateDeltaV2 { point, entries: fold.entries };
+    let recovered = apply_delta_v2(&parent, &delta, params).unwrap();
+    assert_eq!(recovered.qf1_material_request_turn(claim, actor), Some((87, 93)));
+    assert_eq!(recovered.qf1_material_retry_turn(claim, actor), Some(89));
+    assert_eq!(recovered.qf1_reserved_material_turn_at(87), None);
+    assert_eq!(recovered.qf1_reserved_material_turn_at(89), Some((claim, actor)));
+    assert_eq!(recovered.qf1_original_material_turn_at(89), None);
+    qf1_terminal_court::check_winner_stock_snapshot(recovered.kernel_route.as_ref().unwrap()).unwrap();
+    assert_eq!(revert_delta_v2(&recovered, &delta, params).unwrap().kernel_route, parent.kernel_route);
+    let retry_point = ctx(7, 89, 7);
+    let mut retry_extras = extras.clone();
+    retry_extras.qf1_empty_service_block = Some(retry_point.block);
+    retry_extras.qf1_service_input_values = Some((retry_point.block, [100, 100]));
+    let mut second = TransitionBuilder::new(&recovered, params, false, false, false, false, &retry_extras);
+    qf1_terminal_court::close_elapsed_winner_cases(&mut second, &retry_point).unwrap();
+    assert_eq!(second.state.qf1_material_empty_block(claim, actor), None);
+    assert_eq!(second.state.qf1_material_retry_turn(claim, actor), None);
+    assert_eq!(second.state.qf1_reserved_material_turn_at(89), None);
+    assert_eq!(second.state.qf1_material_turn_funding(claim, actor), None);
+    assert!(second.state.qf1_pending_material_case_at(claim, actor, 90).unwrap().is_some());
 }
 
 #[test]
@@ -641,7 +777,7 @@ fn two_shared_slots_reserve_when_only_one_slots_mass_fits() {
     let mut builder = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
     for slot in slots {
         court::reserve_winner_stock(&mut builder, &close, h64(1), deadline, slot, 17, first, last).unwrap();
-        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some((2, 180))).unwrap();
+        court::reserve_winner_service_vector(&mut builder, &close, deadline, slot, last, rate, cap, Some((2, u8::from(slot == slots[1]), 180)), None, None).unwrap();
     }
     let route = builder.state.kernel_route.as_ref().unwrap();
     for (phase, slot) in slots.into_iter().enumerate() {
@@ -652,7 +788,7 @@ fn two_shared_slots_reserve_when_only_one_slots_mass_fits() {
     assert!(matches!(
         court::reserve_winner_service_vector(
             &mut builder, &close, deadline, h64(6202), last,
-            ServiceVector { transient_mass: rate.transient_mass * 2, ..rate }, cap, Some((2, 180)),
+            ServiceVector { transient_mass: rate.transient_mass * 2, ..rate }, cap, Some((2, 0, 180)), None, None,
         ),
         Err(PalwStateV2Error::CourtCapacityRefused(ref why)) if why == "winner service transient Mass exhausted"
             || why == "no remaining independent Court marker turn"
@@ -703,12 +839,12 @@ fn timed_slot_rates_follow_registration_assignment_and_release_deltas() {
             let tight = ServiceVector { verification_units: cap.verification_units - 1, ..cap };
             let entries = register.entries.len();
             assert!(matches!(
-                court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, tight, None),
+                court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, tight, None, None, None),
                 Err(PalwStateV2Error::CourtCapacityRefused(ref why)) if why == "winner service verification capacity exhausted"
             ));
             assert_eq!(register.entries.len(), entries);
         }
-        court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, cap, None).unwrap();
+        court::reserve_winner_service_vector(&mut register, &close, funded, slot, last, rate, cap, None, None, None).unwrap();
         assert_eq!(register.state.registered_winner_service_rate(funded, slot), Ok(Some(rate)));
     }
     let registered = replay(&state, &register, close);

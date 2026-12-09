@@ -5,6 +5,14 @@ use std::{fs::OpenOptions, io::{self, Read}, os::unix::fs::OpenOptionsExt, path:
 fn invalid(reason: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.to_string())
 }
+/// Capacity is a local retry condition, never a fabricated invalid filing.
+fn filing_error(reason: kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1<String>) -> io::Error {
+    use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+    match reason {
+        NativeDecodeErrorV1::Resource(reason) => io::Error::new(io::ErrorKind::WouldBlock, reason.to_string()),
+        NativeDecodeErrorV1::Decode(reason) => invalid(reason),
+    }
+}
 use kaspa_consensus_core::{Hash64, palw_qf1::TreeKind, palw_tb1::panel_material::PublicOpening};
 use misaka_palw_tir_exec::node::decoder_court::{CourtWeightFile, history};
 use crate::tb1_exposure::exec_input::material_request::audit_history_tile;
@@ -12,6 +20,31 @@ use crate::tb1_exposure::exec_input::material_request::audit_history_tile;
 #[path = "history_discovery.rs"]
 mod discovery;
 pub use discovery::Replay;
+
+/// A P2 positive decision requires every numerical position from the signed O2
+/// input and the independently determined stop. Court's partial discovery cache
+/// and supplier archives cannot satisfy this function.
+pub(crate) fn replay_selected_gc2_match(
+    model: &Path, history: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    context: &kaspa_consensus_core::palw_gc2::WorkContext, subject: &kaspa_consensus_core::palw_gc2::CertificationSubject,
+    original_block: Hash64,
+) -> io::Result<bool> {
+    use misaka_palw_tir_exec::node::{TirArtifactV1, decoder_spec::DecoderSpec};
+    if history.original_block != original_block || history.counts != subject.counts || history.roots != subject.roots
+        || history.ticket != subject.ticket || history.descriptor != context.model_descriptor
+        || history.decoder.spec.inventory_root != context.model_artifact.as_bytes() {
+        return Err(invalid("P2 history differs from accepted Original, weights or registered decoder"));
+    }
+    kaspa_consensus_core::palw_gc2::work_weight(&context.ticket_target, &subject.ticket)
+        .map_err(|_| invalid("P2 ticket misses original EXEC target"))?;
+    let input = history.selected_gc2_replay_tokens(subject.attempt,subject.work_key)?;
+    let artifact = TirArtifactV1::open(model).map_err(invalid)?;
+    let spec = DecoderSpec::from_artifact(&artifact,history.limit,history.eos).map_err(invalid)?;
+    spec.verify_registered_frame(&artifact, &history.decoder.class_id.to_string(), &context.model_descriptor.as_bytes(), &history.frame)
+        .map_err(invalid)?;
+    let replay = discovery::replay_live_original(&artifact,history,subject.original_id,input)?;
+    Ok(replay.matches_original(subject.original_id,original_block))
+}
 
 type AuthenticatedOpening = (Vec<u8>, Vec<[u8; 64]>);
 
@@ -70,6 +103,21 @@ pub fn audit_live_original_for(native: &dyn ConsensusApi, tip: Hash64, claim: Ha
     -> io::Result<Option<[Vec<u8>; 2]>> {
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let result = next_pair(native, tip, epoch, claim, model, directory, cache, payer)?;
+    super::check_audit_view(native, tip, epoch)?;
+    Ok(result)
+}
+
+/// Resolve the selected seat's terminal-material handoff on the holder's own chain.
+pub fn audit_terminal_handoff(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, original: Hash64,
+    directory: &Path, payer: Hash64) -> io::Result<Option<[Vec<u8>; 2]>> {
+    let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
+    let Some(work) = native.palw_qf1_history_work(tip, claim)? else { return Ok(None) };
+    if work.original_block != original { return Ok(None); }
+    let result = match discovery::terminal_openings(native, tip, claim, &work, Some(directory))? {
+        discovery::Finding::Request(openings) => native.palw_qf1_public_opening_request(tip, claim, &openings)?,
+        discovery::Finding::Filing(wire) => native.palw_qf1_history_filing_for(tip, claim, &wire, Some(payer))?,
+        _ => return Err(invalid("unexpected terminal investigation step")),
+    };
     super::check_audit_view(native, tip, epoch)?;
     Ok(result)
 }
@@ -148,10 +196,11 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
         }
     };
     let result = history::prepare(&model, work.limit, work.eos, &work.frame, &q, &mut load)
+        .map_err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode)
         .and_then(|params| {
-            use kaspa_consensus_core::palw_qf1::hex64_history::{local_filing, retained_filing};
-            let filing = if work.local_cache_until.is_some() { local_filing(&params, &q, &mut load)? }
-                else { retained_filing(&params, &q, &mut load)? };
+            use kaspa_consensus_core::palw_qf1::hex64_history::{local_filing_native_v1, retained_filing_native_v1};
+            let filing = if work.local_cache_until.is_some() { local_filing_native_v1(&params, &q, &mut load)? }
+                else { retained_filing_native_v1(&params, &q, &mut load)? };
             Ok(filing.map(|wire| (params, wire)))
         });
     if let Some(error) = read_error { return Err(error); }
@@ -159,7 +208,7 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
         if let Some(replay) = cache.as_mut() { replay.pending_operand = Some(PendingOperand { tip, epoch, opening }); }
         return native.palw_qf1_public_opening_request(tip, claim, &[opening]);
     }
-    match result.map_err(invalid)? {
+    match result.map_err(filing_error)? {
         Some((_, filing)) if work.local_cache_until.is_some() => native.palw_qf1_history_filing_for(tip, claim, &filing, payer),
         Some((params, filing)) => native.palw_qf1_next_history_step(tip, claim, &params, &filing),
         None => Ok(None),
@@ -169,6 +218,15 @@ fn next_pair(native: &dyn ConsensusApi, tip: Hash64, epoch: u64, claim: Hash64, 
 #[cfg(test)]
 mod pending_operand_tests {
     use super::*;
+
+    #[test]
+    fn local_filing_capacity_is_retryable_and_malformed_input_is_not() {
+        use kaspa_consensus_core::palw_native_resource_v1::{NativeCoverageV1, NativeDecodeErrorV1};
+        let capacity = NativeDecodeErrorV1::Resource(NativeCoverageV1::unsupported::<Replay>(
+            "Court inventory", "local allocation unavailable"));
+        assert_eq!(filing_error(capacity).kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(filing_error(NativeDecodeErrorV1::Decode("bad operand".to_owned())).kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn only_the_same_import_and_selected_descendants_keep_the_wait() {

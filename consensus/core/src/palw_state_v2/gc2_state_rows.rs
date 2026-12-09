@@ -1,0 +1,135 @@
+//! GC2 state rows share the native Court table. Both snapshot import and the
+//! resource preflight use this typed reader before accepting retained state.
+use super::{gc2_dealer_economic as economic, gc2_dealer_fold as fold, gc2_dealer_funding as funding,
+    gc2_dealer_lifecycle as lifecycle, gc2_dealer_reader as dealer, gc2_shared_calendar as calendar};
+use crate::{Hash64, palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1}};
+use std::io::{self, Read};
+
+use crate::{
+    palw_native_carriage_v22::NativeCarrierEnvelopeV22, palw_native_resource_v1::wire::wire_struct,
+    palw_state_v2::PalwBondKeyV2, palw_tb1::{publication::gc2::GateCRound, winner_capacity::gc2_budget::ReservedStage},
+    tx::TransactionOutpoint,
+};
+
+use crate::palw_gc2::{CertificationSubject, WorkContext};
+use super::gc2_original_receipt::{OriginalOpening, PREFIX as ORIGINAL_PREFIX};
+use super::gc2_certification::{self, SelectedCertificationReceipt};
+
+use crate::palw_gc2::profile::{BootstrapCommitments, HistoryLimits, CertificationRules, MaturityRules, ForfeitureRules, IsolatedGc2Manifest};
+wire_struct!(BootstrapCommitments; Hash64, u64, u64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, kaspa_hashes::Hash, kaspa_hashes::Hash);
+wire_struct!(HistoryLimits; u32, u32, u32, u32);
+wire_struct!(CertificationRules; u16, u16, u32, u16, u64, u64, u32, u16, u32);
+wire_struct!(MaturityRules; u64, u64, u64, u64);
+wire_struct!(ForfeitureRules; u16, u64);
+wire_struct!(fold::IsolatedDealerDescriptor; u64, u64, u16, u32, Hash64);
+wire_struct!(IsolatedGc2Manifest; u16, Hash64, Hash64, u16, u64, BootstrapCommitments, HistoryLimits,
+    CertificationRules, fold::IsolatedDealerDescriptor, [u8; 64], u32, Option<MaturityRules>, Option<ForfeitureRules>);
+wire_struct!(super::gc2_protocol_profile::ProtocolProfileRow; u16, IsolatedGc2Manifest);
+
+wire_struct!(gc2_certification::DatedReceipt; u16, Hash64, Hash64, Hash64, Hash64, u64);
+wire_struct!(SelectedCertificationReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, [u8; 64]);
+wire_struct!(super::gc2_fault_receipt::Gc2FaultReceipt; u16, Hash64, Hash64, Hash64,
+    SelectedCertificationReceipt, Hash64, Hash64, u64, crate::palw_tb1::qf1_terminal_carrier::Qf1RefutationReceipt);
+
+wire_struct!(WorkContext; Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64,
+    Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, u64, Hash64, [u8; 33], Hash64, Hash64);
+wire_struct!(CertificationSubject; Hash64, Hash64, Hash64, [Hash64; 4], [u64; 4], [u8; 32]);
+wire_struct!(OriginalOpening; WorkContext, CertificationSubject, Hash64, Hash64, Hash64);
+wire_struct!(crate::palw_gc2::CanonicalComputation; Hash64, Hash64, Hash64, Hash64);
+wire_struct!(crate::palw_gc2::registration::AcceptedForfeitureTerms; Hash64, Hash64, u64);
+wire_struct!(super::gc2_original_receipt::OriginalSource; u16, WorkContext, crate::palw_gc2::CanonicalComputation,
+    Hash64, CertificationSubject, Hash64, u64, u64, Hash64, Hash64, Option<crate::palw_gc2::registration::AcceptedForfeitureTerms>);
+
+
+wire_struct!(GateCRound; Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, u64, u64, u64);
+wire_struct!(dealer::DealerProfile; Hash64, Hash64, Hash64, u64, u16);
+wire_struct!(dealer::DealerGrant; GateCRound, Hash64, Hash64, u64, u64, [[u8; 2592]; 4], [[u8; 2592]; 4]);
+wire_struct!(fold::DealerCapacityReservation; Hash64, Hash64, Hash64, Hash64, u64);
+wire_struct!(economic::OriginalLots; Hash64, [(PalwBondKeyV2, u64, Hash64); 4], u64, u64);
+wire_struct!(funding::StageWindow; u64, u64);
+wire_struct!(funding::StagePolicy; NativeCarrierEnvelopeV22, u16, u64, u64, u64, u64);
+wire_struct!(funding::FundingTerms; Hash64, Hash64, Hash64, Hash64, Hash64, [PalwBondKeyV2; 4], u64, [funding::StageWindow; 7]);
+wire_struct!(ReservedStage; Vec<u64>, Vec<[u64; 2]>, [u64; 6], u64, u64);
+wire_struct!(funding::FundingRecord; Hash64, funding::FundingTerms, Vec<ReservedStage>, u64, u64);
+wire_struct!(calendar::SharedSupply; u16, [u64; 6], [u64; 6], u64, u64, u64);
+wire_struct!(funding::FundingPolicy; u64, u64, u64, u64, u64, NativeCarrierEnvelopeV22, calendar::SharedSupply, [funding::StagePolicy; 7]);
+wire_struct!(calendar::PendingFunding; dealer::DealerGrant, funding::FundingPolicy, Hash64, u64, Vec<TransactionOutpoint>);
+wire_struct!(lifecycle::DealerPlan; calendar::PendingFunding, funding::FundingTerms, [u8; 2592]);
+
+pub(super) fn scan<R: Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    if let Some(result) = lifecycle::selected_slots::scan(key, frame) { return result; }
+    if let Some(result) = super::gc2_panel_v2::scan(key, frame) { return result; }
+    if let Some(result) = super::gc2_dealer_publication::scan(key, frame) { return result; }
+    let has_suffix = |prefix: &[u8], len| key.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == len);
+    if has_suffix(super::gc2_original_receipt::CONSUMED_ATTEMPT, 64) { return <(Hash64, Hash64)>::scan_native_wire_v1(frame); }
+    if has_suffix(super::gc2_original_receipt::FINAL_ATTEMPT, 64) { return <(Hash64, Hash64)>::scan_native_wire_v1(frame); }
+    if has_suffix(ORIGINAL_PREFIX, 64) { return OriginalOpening::scan_native_wire_v1(frame); }
+    if has_suffix(super::gc2_original_receipt::SOURCE_PREFIX, 64) {
+        return super::gc2_original_receipt::OriginalSource::scan_native_wire_v1(frame);
+    }
+    if has_suffix(gc2_certification::WORK, 64) {
+        return if frame.remaining() == crate::palw_gc2::registration::DATED_CERTIFICATE_BYTES as u64 {
+            gc2_certification::DatedReceipt::scan_native_wire_v1(frame)
+        } else {
+            SelectedCertificationReceipt::scan_native_wire_v1(frame)
+        };
+    }
+    if has_suffix(gc2_certification::ATTEMPT, 64) { return Hash64::scan_native_wire_v1(frame); }
+    if has_suffix(super::gc2_fault_receipt::PREFIX, 64) {
+        return super::gc2_fault_receipt::Gc2FaultReceipt::scan_native_wire_v1(frame);
+    }
+    if key == super::gc2_protocol_profile::PROFILE_KEY { return super::gc2_protocol_profile::ProtocolProfileRow::scan_native_wire_v1(frame); }
+    if key == dealer::PROFILE_KEY { return dealer::DealerProfile::scan_native_wire_v1(frame); }
+    if key == fold::TRIALS_KEY || key == lifecycle::PLAN_COUNT { return u32::scan_native_wire_v1(frame); }
+    if has_suffix(dealer::ACTIVE_SLOT_PREFIX, 64) { return dealer::DealerGrant::scan_native_wire_v1(frame); }
+    if has_suffix(fold::CAPACITY_RESERVATION_PREFIX, 64) { return fold::DealerCapacityReservation::scan_native_wire_v1(frame); }
+    if has_suffix(economic::ORIGINAL_LOTS, 64) { return economic::OriginalLots::scan_native_wire_v1(frame); }
+    if has_suffix(funding::FUNDING_KEY, 64) { return funding::FundingRecord::scan_native_wire_v1(frame); }
+    if has_suffix(funding::consent::AUTHORIZATION_KEY, 64) { return funding::FreezeFundingAuthorization::scan_native_wire_v1(frame); }
+    if has_suffix(calendar::PENDING_FUNDING, 64) { return calendar::PendingFunding::scan_native_wire_v1(frame); }
+    if has_suffix(lifecycle::shared_units::PREFIX, 64) {
+        return lifecycle::shared_units::BookedUnits::scan_native_wire_v1(frame);
+    }
+    if has_suffix(lifecycle::conditional::PREFIX, 64) {
+        return lifecycle::conditional::ConditionalBooking::scan_native_wire_v1(frame);
+    }
+    if has_suffix(lifecycle::plan2::AUTHORIZATION_KEY, 64) {
+        return lifecycle::plan2::PlanAuthorizationV2::scan_native_wire_v1(frame);
+    }
+    if has_suffix(lifecycle::TERMINAL_RECEIPT, 64) { return <(u64, u64, Hash64)>::scan_native_wire_v1(frame); }
+    if [fold::USED_SLOT_PREFIX, fold::USED_RESERVATION_PREFIX, funding::FUNDING_USE, lifecycle::SLOT_USE, lifecycle::plan2::SLOT_USE_V2]
+        .into_iter().any(|prefix| has_suffix(prefix, 64))
+        || has_suffix(calendar::SERVICE_FEE_LOCK, 68) || has_suffix(lifecycle::UNACTIVATED_DUE, 72)
+    {
+        return Hash64::scan_native_wire_v1(frame);
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, "unallocated GC2 state row"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_state_v2::qf1_terminal_court::scan_row;
+
+    fn accepts(key: &[u8], raw: &[u8]) -> bool {
+        let mut frame = NativeWireReaderV1::new(raw, raw.len() as u64);
+        scan_row(key, &mut frame).is_ok() && frame.remaining() == 0
+    }
+
+    #[test]
+    fn restored_gc2_dealer_state_accepts_only_allocated_native_shapes() {
+        let h = Hash64::from_u64_word(1);
+        let profile = dealer::DealerProfile { genesis: h, network: h, id: h, from_daa: 7, max_active_slots: 4 };
+        let raw = borsh::to_vec(&profile).unwrap();
+        assert!(accepts(dealer::PROFILE_KEY, &raw));
+        assert!(!accepts(dealer::PROFILE_KEY, &raw[1..]));
+        assert!(accepts(fold::TRIALS_KEY, &7u32.to_le_bytes()));
+        let fee = [calendar::SERVICE_FEE_LOCK, &[0; 68]].concat();
+        assert!(accepts(&fee, h.as_byte_slice()));
+        assert!(!accepts(&fee[..fee.len()-1], h.as_byte_slice()));
+        assert!(!accepts(&fee, &[0; 65]));
+        assert!(!accepts(b"gc2/unassigned/v1", &raw));
+        let legacy = [b"gc2/".as_slice(), &[0; 61]].concat();
+        assert!(accepts(&legacy, h.as_byte_slice()));
+    }
+}

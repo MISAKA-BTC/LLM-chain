@@ -135,6 +135,11 @@ impl VirtualStateProcessor {
         if let Some(refusal) = self.palw_slashing_evidence_mempool_refusal(tx, virtual_state.daa_score) {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::PalwSlashingEvidenceNotGenuine(refusal));
         }
+        if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some_and(|p|p.manifest().version==2)
+            && let Some(gate)=self.palw_mempool_bond_gate(virtual_state.daa_score).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)? {
+            let parent=self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
+            self.check_gc2_relay_lock(tx,utxo_view,virtual_state.ghostdag_data.blue_score,virtual_state.daa_score,parent,&gate)?;
+        }
         let state = self.evm_pq_launch.filter(|p| virtual_state.daa_score >= p.activation_daa)
             .and_then(|_| self.palw_v2_state_at(virtual_state.ghostdag_data.selected_parent));
         let registry = self.native_registry(virtual_state.daa_score, state.as_ref().map(|(_, s)| &***s))
@@ -200,7 +205,7 @@ impl VirtualStateProcessor {
         // payload by `evm_template_fields`; ignored pre-activation.
         evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
-        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, move |_, _| tx_selector)
+        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, None, move |_, _| tx_selector)
     }
 
     pub fn build_block_template_with_selector_factory(
@@ -210,7 +215,7 @@ impl VirtualStateProcessor {
         build_mode: TemplateBuildMode,
         evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
     ) -> Result<BlockTemplate, RuleError> {
-        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, |latest_ready_epoch, native| {
+        self.build_block_template_with_selector_provider(miner_data, build_mode, evm_template_data, Some(tx_selector_factory), |latest_ready_epoch, native| {
             tx_selector_factory.build_selector_with_native_carriage(latest_ready_epoch, native)
         })
     }
@@ -356,6 +361,16 @@ impl VirtualStateProcessor {
         coinbase.finalize();
         template.block.header.hash_merkle_root = calc_hash_merkle_root(template.block.transactions.iter());
         template.block.header.finalize();
+        if self.native_redemption_params_v33.isolated_gc2_profile_at(template.block.header.daa_score).is_some()
+            || self.native_redemption_params_v33.isolated_maturity_rules_at(template.block.header.daa_score).is_some()
+        {
+            // This lane has no PALW own work by definition. Nonce PoW remains
+            // the miner's next step; the full projection publishes no state.
+            template = self.finalize_maturity_signed_template_v1(template, &mut |header| {
+                debug_assert_eq!(header.pow_algo_id, hb::PALW_HEARTBEAT_ALGO_ID);
+                debug_assert!(header.palw_commitment.is_empty());
+            })?;
+        }
         Ok((template, earliest))
     }
 
@@ -403,6 +418,7 @@ impl VirtualStateProcessor {
         miner_data: MinerData,
         build_mode: TemplateBuildMode,
         evm_template_data: kaspa_consensus_core::evm::EvmTemplateData,
+        selector_factory: Option<&dyn TemplateTransactionSelectorFactory>,
         tx_selector_provider: F,
     ) -> Result<BlockTemplate, RuleError>
     where
@@ -419,6 +435,18 @@ impl VirtualStateProcessor {
         let warm_virtual = self.virtual_stores.read().state.get().unwrap();
         let prepared = self.prepare_template_parent_v1(&warm_virtual).map_err(template_parent_fault_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&warm_virtual, &prepared)?;
+        // Historical native state restoration is forbidden under virtual_read.
+        // Warm only bounded registered slot contexts; full Original verification
+        // still consumes the selector's one shared 32-check budget below.
+        let gc2_original_contexts = if self.native_redemption_params_v33.isolated_gc2_profile_at(warm_virtual.daa_score).is_some() {
+            let parent = self.gc2_template_security_parent(&warm_virtual).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let rows = selector_factory.map(|factory| factory.funded_original_candidates()).unwrap_or_default();
+            match prepared.state.as_ref() {
+                Some((_, state)) => Some(self.gc2_warm_original_contexts_v1(state, parent, rows.iter().map(|tx| tx.as_ref()))
+                    .map_err(RuleError::LocalNativeCapacityUnavailable)?),
+                None => None,
+            }
+        } else { None };
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
@@ -443,7 +471,7 @@ impl VirtualStateProcessor {
         let template_bond_view = self.initial_active_bond_view();
         let latest_ready_epoch = self.latest_ready_epoch_for_template_snapshot(&virtual_state);
         let native = self.native_carriage_for_template_snapshot_v22(&virtual_state, &prepared);
-        let mut tx_selector = tx_selector_provider(latest_ready_epoch, native);
+        let mut tx_selector = tx_selector_provider(latest_ready_epoch, native.clone());
         let mut txs = tx_selector.select_transactions();
         let mut calculated_fees = Vec::with_capacity(txs.len());
         // kaspa-pq DNS-finality (§6.5): per-reason drop counters for diagnostics.
@@ -593,20 +621,22 @@ impl VirtualStateProcessor {
             ).copied()
         };
         let primary_tx = |tx: &kaspa_consensus_core::tx::Transaction| primary_tag(tx).is_some();
-        // A shared close cannot take the block's only primary marker when no
-        // Court turn remains. Leave it for a later template so Final or an award
-        // selected behind it can use this block.
-        let defer_unusable_exec = marker_gate && prepared.state.as_ref().is_some_and(|(_, state)| {
+        // Check the whole carrier. An empty close needs no Court turn, and a
+        // multi-slot close cannot fit merely because one turn is still free.
+        let shared_calendar = prepared.state.as_ref().and_then(|(_, state)| {
             let params = &self.native_redemption_params_v33;
             params.palw_post_final_policy_at(marker_daa)
                 .and_then(|policy| policy.deferred_award)
-                .filter(|policy| policy.from_daa <= marker_daa)
+                .filter(|policy| marker_gate && policy.from_daa <= marker_daa)
                 .zip(params.palw_winner_court_clock.filter(|clock| marker_daa >= clock.from_daa))
                 .and_then(|(shared, clock)| shared.marker_calendar(params, clock).ok())
-                .is_some_and(|(period, width)| state.winner_marker_turn(marker_daa, period, width).is_err())
+                .map(|(period, width)| (state, period, width, state.remaining_winner_marker_turns(marker_daa, period, width).unwrap_or(0)))
         });
         let exec_waiting = |tx: &kaspa_consensus_core::tx::Transaction| {
-            defer_unusable_exec && primary_tag(tx) == Some(*kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG)
+            use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
+            primary_tag(tx) == Some(*EXEC_CLOSE_CARRIER_TAG) && shared_calendar.is_some_and(|(state, period, width, free)|
+                !ExecCloseCarrier::template_phases_fit(&tx.payload, state, &self.native_redemption_params_v33,
+                    virtual_state.ghostdag_data.blue_score, marker_daa, period, width, free).unwrap_or(false))
         };
         let court_off_turn = |kept: &[kaspa_consensus_core::tx::Transaction], extra: &[kaspa_consensus_core::tx::Transaction]| {
             use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
@@ -625,7 +655,6 @@ impl VirtualStateProcessor {
             // not the block's primary marker.
             defer && primary_tag(tx).is_some_and(|tag| is_court_transport_tag(&tag))
         };
-        let defer_court_now = court_off_turn(&txs, &[]);
         // Every retained body must fit its source partition, including refill
         // selections. Refusal leaves the meter unchanged and keeps the tx in
         // the pool for a later body.
@@ -640,7 +669,184 @@ impl VirtualStateProcessor {
             tokenizer_budget.as_mut().is_none_or(|meter| meter.charge_v1(tx).is_ok())
                 && plain_output_budget.as_mut().is_none_or(|meter| meter.charge_v2(tx).is_ok())
         };
-        let results = self.validate_block_template_transactions_in_parallel(&txs, &virtual_state, &virtual_utxo_view);
+        let mut results = self.validate_block_template_transactions_in_parallel(&txs, &virtual_state, &virtual_utxo_view);
+        let book_supplier_reply = |txs: &[Transaction], results: &[TxResult<u64>]| {
+            prepared.state.as_ref().filter(|_| marker_gate).and_then(|(_, state)| {
+                let valid = txs.iter().zip(results).filter_map(|(tx, result)| result.is_ok().then_some(tx));
+                kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
+                    &self.native_redemption_params_v33, state, marker_daa, valid, |point| virtual_utxo_view.get(point),
+                )
+            })
+        };
+        let mut booked_reply = book_supplier_reply(&txs, &results);
+        // Funded Original auxiliaries are not standalone template choices.
+        use kaspa_consensus_core::{
+            palw_state_v2::PalwChainStateV2,
+            palw_tb1::qf1_original_carrier::{self, template_packet::FundedOriginalTemplatePacket},
+        };
+        let paid_params = &self.native_redemption_params_v33;
+        let mut original_packet_gate = marker_gate
+            && paid_params.palw_local_evidence_policy_at(marker_daa).is_some()
+            && paid_params.palw_post_final_policy_at(marker_daa).is_some_and(|policy| policy.deferred_award.is_some());
+        let mut original_packet = None;
+        if original_packet_gate && booked_reply.is_none() && prepared.checked.is_ok()
+            && let Some((_, state)) = prepared.state.as_ref()
+        {
+            let parent = match gc2_original_contexts.as_ref() {
+                Some(cache) => cache.selected_parent(),
+                None if paid_params.isolated_gc2_profile_at(marker_daa).is_none() => virtual_state.ghostdag_data.selected_parent,
+                None => return Err(RuleError::LocalNativeCapacityUnavailable(
+                    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "GC2 Original template", "missing warmed semantic context"))),
+            };
+            let read_close = |close| {
+                let state: &PalwChainStateV2 = state;
+                let certificate = state.tb1_exec_certificate(close)?;
+                if ![close, certificate.certificate()].into_iter().all(|anchor|
+                    self.gc2_is_chain_ancestor_of_v1(anchor, parent).ok() == Some(true))
+                {
+                    return None;
+                }
+                let block = self.qf1_source_block_at(state, close).ok()?;
+                kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, close).ok()?;
+                Some(block)
+            };
+            let choose_packet = |valid: &[&Transaction]| {
+                qf1_original_carrier::template_packet::select_funded_original_packet_with_gc2(
+                    valid.iter().copied(), paid_params, state, batch_point.blue_score, marker_daa,
+                    read_close, |point| virtual_utxo_view.get(point),
+                    |close, reference, original| self.gc2_original_packet_from_warmed_v1(state,
+                        gc2_original_contexts.as_ref()?, close, reference, original).ok(),
+                )
+            };
+            let valid: Vec<_> = txs.iter().zip(&results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+            let primary = valid.iter().copied().find(|tx| primary_tx(tx));
+            if primary.is_some_and(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
+                original_packet = choose_packet(&valid);
+                if original_packet.is_none()
+                    && qf1_original_carrier::template_packet::has_legacy_original_contract(&valid, paid_params, state, read_close)
+                {
+                    original_packet_gate = false;
+                }
+            }
+            // The ordinary batch decides which lifecycle stage goes first.
+            // A shortlist can supply missing rows for that same Original, or
+            // introduce one when no primary was drawn. It cannot replace the
+            // winning primary or steal a booked material reply.
+            if original_packet_gate && original_packet.is_none()
+                && primary.is_none_or(|tx| tx.payload.starts_with(qf1_original_carrier::TAG))
+                && let Some(factory) = selector_factory
+            {
+                let candidates = factory.funded_original_candidates();
+                let candidates: Vec<_> = candidates
+                    .iter()
+                    .filter(|tx| primary.is_none_or(|original| {
+                        !tx.payload.starts_with(qf1_original_carrier::TAG) || tx.id() == original.id()
+                    }))
+                    .map(|tx| tx.as_ref().clone())
+                    .collect();
+                let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
+                let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+                if let Some(packet) = choose_packet(&valid)
+                    && primary.is_none_or(|tx| packet.contains(tx))
+                    && let Some(mut supplied) = factory.build_selector_with_funded_original(latest_ready_epoch, native.as_ref(), &packet)
+                {
+                    let supplied_txs = supplied.select_transactions();
+                    let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
+                    let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+                    let primary = valid.iter().copied().find(|tx| primary_tx(tx));
+                    if primary.is_some_and(|tx| packet.contains(tx) && tx.payload.starts_with(qf1_original_carrier::TAG))
+                        && packet.all_members_present(&valid)
+                        && book_supplier_reply(&supplied_txs, &supplied_results).is_none()
+                    {
+                        tx_selector = supplied;
+                        txs = supplied_txs;
+                        results = supplied_results;
+                        original_packet = Some(packet);
+                    }
+                }
+            }
+        }
+
+        // A paid common EXEC owns its program disclosures and all selected
+        // PANEL payees. Pool arrival order cannot turn its auxiliaries into
+        // independently mined lifecycle rows.
+        use kaspa_consensus_core::palw_tb1::exec_close_carrier::template_packet::{
+            self as exec_packet_policy, ExecTemplateRole, PaidExecTemplatePacket,
+        };
+        let mut exec_packet_gate = marker_gate
+            && paid_params.palw_tb1_common_roles_active_at(marker_daa)
+            && paid_params.palw_ticket_qualified_panel_active_at(marker_daa);
+        let mut exec_packet = None;
+        if exec_packet_gate && booked_reply.is_none() && prepared.checked.is_ok()
+            && let Some((_, state)) = prepared.state.as_ref()
+        {
+            let parent = virtual_state.ghostdag_data.selected_parent;
+            let choose_packet = |valid: &[&Transaction]| {
+                exec_packet_policy::select_paid_exec_packet(
+                    valid.iter().copied(), paid_params, state, parent, batch_point.blue_score, marker_daa,
+                    |point| virtual_utxo_view.get(point),
+                    |group| self.template_paid_exec_group_eligible(&batch_point, parent, state, group),
+                )
+            };
+            let valid: Vec<_> = txs.iter().zip(&results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+            let primary = valid.iter().copied().find(|tx| primary_tx(tx));
+            if primary.is_some_and(|tx| exec_packet_policy::has_legacy_nonpaid_exec(tx, paid_params)) {
+                exec_packet_gate = false;
+            } else if let Some(close) = primary.filter(|tx| exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close)) {
+                let same_close: Vec<_> = valid.iter().copied().filter(|tx| {
+                    exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id()
+                }).collect();
+                exec_packet = choose_packet(&same_close).filter(|packet| packet.contains(close));
+            }
+            // Keep the ordinary winner, booked material pair and adopted
+            // native service priority. Supply only this close's missing roles,
+            // or introduce a close when no primary was drawn.
+            if exec_packet_gate && exec_packet.is_none() && original_packet.is_none()
+                && primary.is_none_or(|tx| exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close))
+                && let Some(factory) = selector_factory
+            {
+                let candidates = factory.paid_exec_candidates();
+                let mut candidates: Vec<_> = candidates.iter().filter(|tx| primary.is_none_or(|close| {
+                    exec_packet_policy::exec_template_role(tx) != Some(ExecTemplateRole::Close) || tx.id() == close.id()
+                })).map(|tx| tx.as_ref().clone()).collect();
+                // The first ordinary close may be beyond the index's local
+                // shortlist. Its priority still owns the missing auxiliaries.
+                if let Some(close) = primary
+                    && !candidates.iter().any(|tx| tx.id() == close.id())
+                {
+                    candidates.push(close.clone());
+                }
+                let checked = self.validate_block_template_transactions_in_parallel(&candidates, &virtual_state, &virtual_utxo_view);
+                let valid: Vec<_> = candidates.iter().zip(&checked).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+                if let Some(packet) = choose_packet(&valid)
+                    && primary.is_none_or(|tx| packet.contains(tx))
+                    && let Some(mut supplied) = factory.build_selector_with_paid_exec(latest_ready_epoch, native.as_ref(), &packet)
+                {
+                    let supplied_txs = supplied.select_transactions();
+                    let supplied_results = self.validate_block_template_transactions_in_parallel(&supplied_txs, &virtual_state, &virtual_utxo_view);
+                    let valid: Vec<_> = supplied_txs.iter().zip(&supplied_results).filter_map(|(tx, result)| result.is_ok().then_some(tx)).collect();
+                    let primary = valid.iter().copied().find(|tx| primary_tx(tx));
+                    if primary.is_some_and(|tx| packet.contains(tx)
+                        && exec_packet_policy::exec_template_role(tx) == Some(ExecTemplateRole::Close))
+                        && packet.all_members_present(&valid)
+                        && book_supplier_reply(&supplied_txs, &supplied_results).is_none()
+                    {
+                        tx_selector = supplied;
+                        txs = supplied_txs;
+                        results = supplied_results;
+                        exec_packet = Some(packet);
+                    }
+                }
+            }
+        }
+        let exec_packet_permits = |tx: &Transaction| {
+            !exec_packet_gate || PaidExecTemplatePacket::permits(exec_packet.as_ref(), tx)
+        };
+        let defer_court_now = court_off_turn(&txs, &[]);
+        let original_packet_permits = |tx: &Transaction| {
+            !original_packet_gate || FundedOriginalTemplatePacket::permits(original_packet.as_ref(), tx)
+        };
         for (tx, res) in txs.iter().zip(results) {
             match res {
                 Err(e) => {
@@ -649,7 +855,8 @@ impl VirtualStateProcessor {
                 }
                 Ok(fee) => {
                     let primary = primary_tx(tx);
-                    if exec_waiting(tx) || hold_court(tx, defer_court_now) || (primary && primary_kept) {
+                    if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
+                        || (primary && primary_kept) || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
                         marker_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !batch_slot_due(tx) {
@@ -711,6 +918,15 @@ impl VirtualStateProcessor {
             let next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
             let defer_court_refill = court_off_turn(&txs, &next_batch);
+            if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept {
+                booked_reply = prepared.state.as_ref().and_then(|(_, state)| {
+                    let valid = next_batch.iter().zip(next_batch_results.iter()).filter_map(|(tx, result)| result.is_ok().then_some(tx));
+                    let pair = kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
+                        &self.native_redemption_params_v33, state, marker_daa, txs.iter().chain(valid), |point| virtual_utxo_view.get(point))?;
+                    // Refill may add to the kept body, but cannot replace its reference.
+                    txs.iter().all(|tx| !pair.conflicts(tx, primary_tx(tx))).then_some(pair)
+                });
+            }
             for (tx, res) in next_batch.into_iter().zip(next_batch_results) {
                 match res {
                     Err(e) => {
@@ -720,7 +936,8 @@ impl VirtualStateProcessor {
                     }
                     Ok(fee) => {
                         let primary = primary_tx(&tx);
-                        if exec_waiting(&tx) || hold_court(&tx, defer_court_refill) || (primary && primary_kept) {
+                        if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
+                            || (primary && primary_kept) || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !batch_slot_due(&tx) {
@@ -759,6 +976,105 @@ impl VirtualStateProcessor {
                     }
                 }
             }
+        }
+
+        // Any later producer constraint that removed one member must
+        // remove the entire package, keeping fees aligned and the remaining
+        // transactions in the pool for a future template. Refill has ended and
+        // the selector only accepts rejections from its most recent batch.
+        if let Some((_, state)) = prepared.state.as_ref()
+            && kaspa_consensus_core::palw_tb1::split_contract::active(&self.native_redemption_params_v33, marker_daa)
+            && kaspa_consensus_core::palw_tb1::release_batch_carrier::has_timed_service(&txs)
+        {
+            use kaspa_consensus_core::{palw_tb1::release_batch_carrier, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+                palw_native_carriage_v22::NativeCarriageMassParamsV22, tx::PopulatedTransaction};
+            let unavailable = |_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable);
+            let mut event_ids = std::collections::BTreeSet::new();
+            let mut winner = None;
+            let mut other_lifecycle = false;
+            let mass = NativeCarriageMassParamsV22::from_consensus_params(&self.native_redemption_params_v33);
+            for tx in txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE) {
+                let Some((id, purpose, service)) = release_batch_carrier::event_service(state, tx).map_err(unavailable)? else {
+                    other_lifecycle = true;
+                    continue;
+                };
+                event_ids.insert(tx.id());
+                if winner.is_some() || !state.tb1_service_permits_at(id, purpose, service, batch_point.blue_score, marker_daa).map_err(unavailable)? { continue; }
+                let Some(terms) = state.tb1_stage_reservation(id).map_err(unavailable)? else { continue };
+                let Some(envelope) = terms.event_carrier_envelope(purpose, service) else { continue };
+                if tx.inputs.is_empty() || tx.inputs.len() > envelope.max_inputs as usize { continue; }
+                let Some(entries) = tx.inputs.iter().map(|i| virtual_utxo_view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>() else { continue };
+                if mass.check_transaction(&envelope, &PopulatedTransaction::new(tx, entries)).is_ok() { winner = Some((tx.id(), id, purpose, service)); }
+            }
+            if other_lifecycle { winner = None; }
+            if !event_ids.is_empty() {
+                (txs, calculated_fees) = txs.into_iter().zip(calculated_fees)
+                    .filter(|(tx,_)| !event_ids.contains(&tx.id()) || winner.is_some_and(|w| w.0 == tx.id())).unzip();
+                if let Some((source, id, purpose, service)) = winner {
+                    let room = match state.gc2_background_bandwidth(&self.native_redemption_params_v33, &txs,
+                        Some(source), |p| virtual_utxo_view.get(p)) {
+                        Some([io, transport]) => state.tb1_service_permits_with_background(id, purpose, service,
+                            batch_point.blue_score, marker_daa, io, transport).map_err(unavailable)?,
+                        None => false,
+                    };
+                    if !room { (txs, calculated_fees) = txs.into_iter().zip(calculated_fees).filter(|(tx,_)| tx.id() != source).unzip(); }
+                }
+            }
+        }
+        if let Some((parent,state))=prepared.state.as_ref() && state.gc2_has_conditional_services(){
+            use kaspa_consensus_core::{palw_state_v2::gc2_dealer_publication as publication,subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+            let previous=state.gc2_conditional_last_served().map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?;
+            let mut candidates=std::collections::BTreeSet::new();let mut winner=None;
+            let mut other=false;
+            for tx in txs.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE){
+                match publication::conditional_stage_owner(&self.native_redemption_params_v33,state,*parent,tx){
+                    Ok(Some((id,stage)))=>{
+                        candidates.insert(tx.id());
+                        let rank=(previous.is_some_and(|p|id<=p),id,tx.id(),stage);
+                        if winner.is_none_or(|w|rank<w){winner=Some(rank);}
+                    }
+                    Ok(None)=>other=true,
+                    Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>return Err(template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable)),
+                    Err(_)=>{candidates.insert(tx.id());}
+                }
+            }
+            if !candidates.is_empty(){
+                let keep=winner.filter(|_|!other).map(|(_,_,tx,_)|tx);
+                (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|!candidates.contains(&tx.id())||Some(tx.id())==keep).unzip();
+                if let (Some(id),Some((_,reservation,_,stage)))=(keep,winner) && !match state.gc2_background_bandwidth(
+                    &self.native_redemption_params_v33,&txs,Some(id),|p|virtual_utxo_view.get(p)){
+                        Some(cost)=>state.gc2_stage_with_background_at(reservation,batch_point.blue_score,marker_daa,stage,cost)
+                            .map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?,
+                        None=>false,
+                    }{
+                    (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|tx.id()!=id).unzip();
+                }
+            }
+        }
+        if let Some((_, state)) = prepared.state.as_ref()
+            && state.gc2_known_conditional_slots()
+            && txs.iter().any(|tx| primary_tag(tx)==Some(*kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG))
+            && let Ok(source)=kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource::from_transactions(txs.iter())
+            && !state.gc2_g14_template_fits(&self.native_redemption_params_v33,source.reference.claim,batch_point.blue_score,marker_daa,&txs,
+                |outpoint| virtual_utxo_view.get(outpoint)).map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?
+        {
+            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+            (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|
+                primary_tag(tx)!=Some(*kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG)
+                && !Moe2AwardReference::is_carrier(tx)
+                && !(tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(b"G14LOT01"))).unzip();
+        }
+        if let Some(packet) = original_packet {
+            if let Some((_,state))=prepared.state.as_ref()
+                && !packet.physical_template_fits(&self.native_redemption_params_v33,state,batch_point.blue_score,marker_daa,&txs,|o|virtual_utxo_view.get(o))
+                    .map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))? {
+                (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|!packet.contains(tx)).unzip();
+            }else{
+                packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
+            }
+        }
+        if let Some(packet) = exec_packet {
+            packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
         }
 
         if market_deferred > 0 {
@@ -1213,6 +1529,37 @@ impl VirtualStateProcessor {
             virtual_state.ghostdag_data.blue_score,
             header_pruning_point,
         );
+        // The first active template already needs its v3 identity for the ordinary
+        // producer projection. Its initial order is the executed virtual fold's
+        // commitment. Projection subsequently verifies the actual candidate body.
+        let header = if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score) {
+            let unavailable = |reason: &str| RuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("GC2 template header", reason),
+            );
+            let (_, published, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+            let row = sidecar.ok_or_else(|| unavailable("virtual publication is missing"))?;
+            if !Arc::ptr_eq(&published, &virtual_state)
+                || self.gc2_virtual_sidecar_v1().map_err(RuleError::LocalNativeCapacityUnavailable)? != Some(row)
+            {
+                return Err(unavailable("virtual publication changed during header construction"));
+            }
+            row.check_view(profile, &virtual_state).map_err(|why| unavailable(&why.to_string()))?;
+            let (parent, state) = prepared.state.as_ref().ok_or_else(|| unavailable("prepared PALW parent is missing"))?;
+            if *parent != row.ledger_tip || self.palw_committed_root_v1(state) != row.parent_palw_commitment
+                || !header.direct_parents().contains(parent)
+            {
+                return Err(unavailable("prepared parent differs from the executed virtual fold"));
+            }
+            let mut header = header;
+            header.version = kaspa_consensus_core::header::GC2_HEADER_VERSION;
+            header.with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
+                contract_id: profile.id(),
+                security_parent: row.ledger_tip,
+                ordered_acceptance_root: row.effective_order,
+            }).map_err(|why| unavailable(&why.to_string()))?
+        } else {
+            header
+        };
         // kaspa-pq EVM Lane v0.4 (§15): on an evm-active template, execute the
         // mergeset acceptance NOW (the producer-side run of the exact verifier
         // code) and commit both EVM header fields. The own payload is empty
@@ -1234,12 +1581,9 @@ impl VirtualStateProcessor {
         } else {
             header
         };
-        // ADR-0042 Unit C step 5: the template commits the PARENT's root — the state this block's
-        // transition starts from — computed from the SAME walked state the validation path holds
-        // at the selected parent, so a block mined from this template reproduces the root
-        // byte-for-byte (construction == validation). Inert (header unchanged, root stays zero)
-        // wherever the mode carries no V2 bundle or the parent state cannot be established,
-        // where the preimage gate reads zero as absent.
+        // ADR-0042 Unit C step 5: ConsensusV2 commits the selected parent's state
+        // with the same function as validation. Preparation returns a local error
+        // if that state is unavailable. Modes without a V2 bundle leave the root unset.
         let header = match palw_at_selected_parent.as_ref() {
             Some((_, parent_state)) => {
                 // The PARENT's root: what this block's transition starts from. Non-circular by
@@ -1251,7 +1595,11 @@ impl VirtualStateProcessor {
             }
             None => header,
         };
-        let selected_parent_hash = virtual_state.ghostdag_data.selected_parent;
+        let selected_parent_hash = if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
+            header.gc2_extension.security_parent
+        } else {
+            virtual_state.ghostdag_data.selected_parent
+        };
         let selected_parent_timestamp = self.headers_store.get_timestamp(selected_parent_hash).unwrap();
         let selected_parent_daa_score = self.headers_store.get_daa_score(selected_parent_hash).unwrap();
         let mut template_block = MutableBlock::new(header, txs);

@@ -56,6 +56,8 @@ pruned Nodeの30GB等の資源目標は、対象状態量・保持期間・負�
 
 ## 7. 削除してはいけないjournal
 
+契約別readerでreceipt・予約・Final・Ticket消費・会計をundo/redo/importする。署名lockとshare曝露の記録は枝変更を跨いで保持する。cursorとqueueは認証した選択枝から有界に再構築し、outboxには元署名bytes・支払入力・対象scopeを残す。依存が外れた提出は止め、再照合後も有効な同一bytesだけを再送する。
+
 TB1の公開済み秘密、署名済みVoteKey/PermitId、二重署名防止、元責任は通常のchain undoと寿命が異なる。rootに戻せたことだけを理由にこれらを未使用へ戻さない。同期資料から過去の秘密漏洩がなかったことを推定しない。
 
 MODEL_RULE_UPDATEの投票journalも対象とする。更新proposalの相反票防止をsnapshot巻き戻しで失わせず、chain上の発効mappingのundoと、既署名・既公開情報の保持を分ける。保存不足で旧ruleを読めない場合は型付きの取得・互換性エラーにし、最新ruleでの代用や無違反扱いをしない。
@@ -116,3 +118,51 @@ V2はV1の要素入口にある256-bit圧縮を除く。4096-byteのXOF出力、
 ## 10. 後発検証を保つ境界
 
 初回申立、係争、供給、署名者の責任、支払いの元期限と未解決義務から保持境界を導く。Pruned同期後の新規参加者が元claim・Panel署名・認証済み必要資料・case・回収元を復元または期限内に取得できることを検査する。Archivalとのreorg・再適用でroot、未決責任、回収と受取UTXOが一致することを確認する。
+
+有償Minerの再起動時は、署名済み登録のgenesis・取引hash・slotに対応する試行記録、または元のEXEC roundの短窓freeze記録からcloseを特定できる。採掘の再開には現選択台帳のclose receipt（親・準備・freeze）、EXEC公開、元の署名済み取引組を含む認証済み本文の照合を要する。枝の変更で元試行に対応する証明書を失った場合も、同一登録で別の抽選を開始しない。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+### GC2 古い署名だけでは歴史を認証しない
+
+Gate Cの正直性仮定は、署名時に元本が拘束されている委員会について評価する。退出・解放後に古い秘密鍵が集められた場合、攻撃者が過去epochの証明を後から作り得る。
+
+署名にepochと期限を書くことは、署名が実際にその時期に作られた証明ではない。Nodeが現在知っている選択枝とは別の偽履歴から得た「まだBond拘束中」を、独立した担保根拠にしない。
+
+署名依存の同期で最近の信頼できる起点を必要とする問題は、weak subjectivityとして他のプロトコルでも明示されている。本案に同じ解決を無説明で輸入するのではなく、GC2の追加仮定として定める。 [参考資料](https://ethereum.org/developers/docs/consensus-mechanisms/pos/weak-subjectivity/)
+
+### GC2 本案のbootstrap方針
+
+**GC2の公開・pruned運用では、明示的に採用した最近のbootstrap checkpointを要求する方式を主案とする。**
+
+checkpointはnetwork、genesis、profile、block hash、実効state root、認証index root、未決責任・資料保持rootを含む。取得元・採択手続き・最大経過期間を運用契約に記載する。攻撃者が送ったcandidate chain自身から、自分を正当化するcheckpointを選ばない。
+
+checkpointの提供者への追加信頼が生じる。モデルBFTをcheckpoint finalityの権威へ転用しない。署名閾値があるからcheckpointなしでも古い歴史を安全に同期できるとは表示しない。
+
+信頼起点を使わない完全検証モードは、必要な過去仕事をcanonicalに完全再実行し、TB1・履歴・資本・一回性も検査する。これには大きな計算・資料取得費がある。未実装の間は「genesisからtrustless sync可能」と宣言しない。
+
+長期オフライン、許容期間を越えるpartition、古いcheckpoint、資料欠落は明示的な同期保留・外部確定停止とする。どの状態でもlatestを確定済みの代わりにしない。
+
+### GC2 保持と復元
+
+少なくとも次を、元保持終端・最遅事件・reorg・bootstrap条件を満たすまで保持する。
+
+- WorkContext、Original、四Root、Ticket、G14署名。
+- Gate C名簿snapshot、抽選証明、席割当、肯定署名、元責任lot。
+- ExecutionAnchor、実効順序、credit一回性、認証index再構成資料。
+- Court本文・終端receipt、資料要求・応答・供給義務。
+- AwardLocked、成熟receipt、回収、報酬、burn、解除の可逆delta。
+
+TB1秘密材料の曝露journalと相反署名防止journalは、通常のchain undoから独立して永続化する。古いDB、ディレクトリ複製、鍵復元により既公開乱数を未使用扱いに戻さない。
+
+曝露履歴を確認できないholder/roundは隔離し、正規の新epoch・新材料で復旧する。再起動したという理由で新しい同一権利を発行しない。
+
+snapshot importは各rootの一致だけでなく、lot・receipt・未決事件・参照資料・一回権利の相互整合を照合する。保持すべき資料がなくなったsnapshotを、正常なpruned stateとして認証しない。
+
+### GC2のオフチェーン保存と予約解放
+
+全TRACEはMiner・Panel・正規providerが認証可能な形で保持・配信する。モデル資材はartifact root単位で共有し、再利用可能な断片と認証経路を重複排除する。Nodeの通常保持をRFC-0009の期限で解放する際は、元契約、全参照、未決Court、資料供給、復元上の保全義務を照合する。共有資材は最後の参照義務まで保持する。取得経路の成立やFinalの可否を各Nodeのローカルキャッシュで判定しない。
+
+選択枝上の論理予約の解放は可逆な状態遷移として保存し、物理GCは復元可能性を確認した後に行う。restart・reorg・pruned/archival IBDで、元の期限・参照・予約を再構成し、早期削除や二重解放が起きないことを確認する。

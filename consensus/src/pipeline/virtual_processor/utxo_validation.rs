@@ -41,6 +41,7 @@ use kaspa_consensus_core::palw_native_resource_v1::{
 };
 use kaspa_consensus_core::{
     BlockHashMap, BlockHashSet, HashMapCustomHasher,
+    block::Block,
     acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
     api::args::TransactionValidationArgs,
     coinbase::*,
@@ -79,6 +80,9 @@ use misaka_palw_positive_contract::rows::{AcceptedOrigin, NativeHash64};
 use rayon::prelude::*;
 use smallvec::{SmallVec, smallvec};
 use std::iter::once;
+
+mod gc2_stage;
+use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
 
 pub(super) struct CandidateCoinbaseInputsV3 {
     pub(super) validator_reward_outputs: Vec<TransactionOutput>,
@@ -132,6 +136,8 @@ pub(crate) mod crescendo {
 /// Note this can also be the virtual block.
 pub(super) struct UtxoProcessingContext<'a> {
     pub ghostdag_data: Refs<'a, GhostdagData>,
+    /// Executed GC2 order, distinct from raw GHOSTDAG's difficulty inputs.
+    gc2_order: Option<kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder>,
     pub multiset_hash: MuHash,
     pub mergeset_diff: UtxoDiff,
     pub moe3_reserve_debits: Vec<kaspa_consensus_core::palw_state_v2::moe3_award::market_expiry::ReserveDebit>,
@@ -144,6 +150,12 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub accepted_tx_ids: Vec<TransactionId>,
     /// Actual accepting block only, set by the owning chain walk. No virtual,
     /// mempool or selected-parent snapshot may manufacture this provenance.
+    /// Actual native candidate only. The virtual UTXO owner can classify a
+    /// pending source but never hands a synthetic acceptance to the PALW fold.
+    pub gc2_stage_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
+    pub gc2_stage_debits: Vec<Gc2StageDebit>,
+    pub gc2_observed_frames: Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
+    pub gc2_declared_principal: std::collections::HashSet<TransactionOutpoint>,
     pub positive_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
     /// Disposable reward calculation only. Never forwarded to the accepted fold.
     pub positive_relay_preview_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
@@ -566,9 +578,14 @@ impl<'a> UtxoProcessingContext<'a> {
         let mergeset_size = ghostdag_data.mergeset_size();
         Self {
             ghostdag_data,
+            gc2_order: None,
             multiset_hash: selected_parent_multiset_hash,
             mergeset_diff: UtxoDiff::default(),
             evm_staged: None,
+            gc2_stage_accepting_point: None,
+            gc2_stage_debits: Vec::new(),
+            gc2_observed_frames: Vec::new(),
+            gc2_declared_principal: Default::default(),
             positive_accepting_point: None,
             positive_relay_preview_point: None,
             positive_native_carriers: Default::default(),
@@ -611,6 +628,29 @@ impl<'a> UtxoProcessingContext<'a> {
         }
     }
 
+    pub(super) fn new_gc2(
+        raw_ghostdag: Refs<'a, GhostdagData>,
+        parent_multiset: MuHash,
+        order: kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder,
+    ) -> Self {
+        let mut ctx = Self::new(raw_ghostdag, parent_multiset);
+        ctx.gc2_order = Some(order);
+        ctx
+    }
+
+    pub(super) fn gc2_order(&self) -> Option<&kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder> {
+        self.gc2_order.as_ref()
+    }
+
+    pub(super) fn require_gc2_order_v1(&self, profile: Option<BlockHash>) -> Result<(), NativeCoverageV1> {
+        if profile != self.gc2_order().map(|order| order.profile()) {
+            return Err(NativeCoverageV1::unsupported::<Self>(
+                "GC2 UTXO execution", "isolated profile requires its exact explicit SecurityParent order",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn require_no_evm_stage_v3(&self) -> Result<(), NativeCoverageV1> {
         if self.evm_staged.is_some() {
             return Err(NativeCoverageV1::unsupported::<Self>(
@@ -622,7 +662,7 @@ impl<'a> UtxoProcessingContext<'a> {
     }
 
     pub fn selected_parent(&self) -> BlockHash {
-        self.ghostdag_data.selected_parent
+        self.gc2_order.as_ref().map_or(self.ghostdag_data.selected_parent, |order| order.security_parent())
     }
 }
 
@@ -715,6 +755,7 @@ pub(crate) struct BondSpendFilter<'a> {
     worker_spends: Option<
         &'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
     >,
+    gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
 }
@@ -729,7 +770,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -805,9 +846,9 @@ impl<'a> BondSpendFilter<'a> {
     /// `true` iff `outpoint` is a known bond that is NOT releasable at `self.daa_score` (i.e. its
     /// locked output-0 must not be spent). Mirrors the legacy [`bond_spend_gate`] releasable test.
     fn locks(&self, outpoint: &TransactionOutpoint) -> bool {
-        if self.palw_locked.contains(outpoint) {
-            return true;
-        }
+        self.palw_locked.contains(outpoint) || self.dns_locks(outpoint)
+    }
+    fn dns_locks(&self, outpoint: &TransactionOutpoint) -> bool {
         self.bond_view.is_some_and(|view| {
             view.get(outpoint).is_some_and(|bond| {
                 let releasable = effective_bond_status(bond, self.daa_score) == BondStatus::Unbonding
@@ -1251,6 +1292,8 @@ impl VirtualStateProcessor {
                 "parent accumulator mapping differs from the accepting header's profile",
             ));
         }
+        let gc2 = self.native_redemption_params_v33.isolated_gc2_profile().filter(|profile| profile.active_at(pov_daa_score));
+        ctx.require_gc2_order_v1(gc2.map(|profile| profile.id()))?;
         let batch_material_schedule = self.palw_material_schedule_v3(pov_daa_score).ok();
         let collectible_fee = |tx: &Transaction, fee: u64, burned: u64, source_daa: u64| {
             let remaining = self.palw_fee_before_batch_v1(tx, fee, burned, pov_daa_score);
@@ -1311,7 +1354,11 @@ impl VirtualStateProcessor {
         // Lane accept-order: the order this block applies its mergeset in — the consensus order, made
         // parents-first past `palw_lane_accept_parents_first` at this block's DAA score. Read once, and
         // by both loops below, so the gate view and the acceptance walk see one order.
-        let acceptance_order = self.acceptance_ordered_mergeset_without_selected_parent(&ctx.ghostdag_data, pov_daa_score);
+        let acceptance_order = if let Some(order) = ctx.gc2_order() {
+            order.blocks().iter().skip(1).copied().collect::<Vec<_>>()
+        } else {
+            self.acceptance_ordered_mergeset_without_selected_parent(&ctx.ghostdag_data, pov_daa_score)
+        };
 
         // kaspa-pq (ADR-0016 §D.2, bond spend-gate mergeset hardening): above the fence, build the
         // POST-ACCEPTANCE bond view the per-tx spend-skip is evaluated against = the selected-parent
@@ -1425,6 +1472,12 @@ impl VirtualStateProcessor {
                     }
                 }
             }
+            let gc2_stage = if let (Some(profile),Some(state)) = (gc2,case_source_state) {
+                if profile.manifest().version == 2 {
+                    self.gc2_stage_admission(state,selected_parent,ctx.gc2_stage_accepting_point,
+                        merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
+                } else { None }
+            } else {None};
             let escrow_locked = !ctx.palw_escrow_locks.is_empty();
             let bond_filter = (bond_gate_view.is_some()
                 || !ctx.palw_v2_locked_bonds.is_empty()
@@ -1436,7 +1489,7 @@ impl VirtualStateProcessor {
                     palw_locked: &ctx.palw_v2_locked_bonds,
                     palw_burns: &ctx.palw_v2_bond_burns,
                     worker_spends: Some(&worker_spends),
-                    case_spends: Some(&case_spends),
+                    gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer), case_spends: Some(&case_spends),
                     escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
                 });
             let (mut validated_transactions, mut inner_multiset) =
@@ -1688,7 +1741,7 @@ impl VirtualStateProcessor {
                             palw_locked: &ctx.palw_v2_locked_bonds,
                             palw_burns: &ctx.palw_v2_bond_burns,
                             worker_spends: Some(&worker_spends),
-                            case_spends: Some(&case_spends),
+                            gc2_stage: None, case_spends: Some(&case_spends),
                             escrow: locked.then_some(&ctx.palw_escrow_locks),
                         });
                     ctx.positive_native_carriers.capture(
@@ -1744,6 +1797,12 @@ impl VirtualStateProcessor {
                             }
                         }
                     }
+                }
+                if let Some(admission) = &gc2_stage
+                    && admission.transfer().transaction_id() == validated_tx.tx.id()
+                    && admission.transfer().matches(validated_tx.tx,&validated_tx.entries) {
+                    new_provisional_escrows.extend(admission.transfer().change());
+                    if let gc2_stage::Admission::Actual(debit) = admission { ctx.gc2_stage_debits.push(debit.clone()); }
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
                     if let Some(continued) = spend.continuation_v2() {
@@ -2349,6 +2408,17 @@ impl VirtualStateProcessor {
         header: &Header,
         parent_state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
     ) -> BlockProcessResult<()> {
+        self.verify_expected_utxo_commitments_v3(ctx, header)?;
+        self.verify_expected_utxo_rules_with_parent_v3(
+            ctx, selected_parent_utxo_view, selected_parent_bond_view, header, parent_state,
+        )
+    }
+
+    /// Check only after every candidate-local ledger effect is staged. Nothing
+    /// from that candidate is published on mismatch.
+    pub(super) fn verify_expected_utxo_commitments_v3(
+        &self, ctx: &mut UtxoProcessingContext, header: &Header,
+    ) -> BlockProcessResult<()> {
         if let Some(pass) = &ctx.palw_manifest_requests_v3 {
             pass.require_reconciled_v3().map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
         }
@@ -2373,6 +2443,48 @@ impl VirtualStateProcessor {
             return Err(BadAcceptedIDMerkleRoot(header.hash, header.accepted_id_merkle_root, expected_accepted_id_merkle_root));
         }
 
+        Ok(())
+    }
+
+    /// Coinbase, pruning, transaction and authorization rules that prepare the
+    /// candidate before its PALW/Court/maturity fold. Legacy callers still check
+    /// commitments first through the wrapper above.
+    pub(super) fn verify_expected_utxo_rules_with_parent_v3<V: UtxoView + Sync>(
+        &self,
+        ctx: &mut UtxoProcessingContext,
+        selected_parent_utxo_view: &V,
+        // kaspa-pq Phase 10/11 (ADR-0009 Addendum B): the bond set as-of this
+        // block's selected parent. Consumed by the Model-B reward-eligibility
+        // rule (PR-10.5′-b2b); the coinbase reward fan-out reader lands in b3.
+        selected_parent_bond_view: &ActiveBondView,
+        header: &Header,
+        parent_state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+    ) -> BlockProcessResult<()> {
+        let missing = |_| LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+        let txs = self.block_transactions_store.get(header.hash).map_err(missing)?;
+        let raw_non_daa = self.daa_excluded_store.get_mergeset_non_daa(header.hash).map_err(missing)?;
+        let non_daa = self.palw_exec_v2_non_daa(&raw_non_daa, &ctx.ghostdag_data, header.daa_score);
+        self.verify_expected_utxo_rules_from_body_v1(
+            ctx, selected_parent_utxo_view, selected_parent_bond_view, header, parent_state, &txs, &non_daa,
+        )
+    }
+
+    /// The exact same transaction/authorization rules over a producer-owned
+    /// immutable body. A body view is not permission to publish its fold.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify_expected_utxo_rules_from_body_v1<V: UtxoView + Sync>(
+        &self,
+        ctx: &mut UtxoProcessingContext,
+        selected_parent_utxo_view: &V,
+        selected_parent_bond_view: &ActiveBondView,
+        header: &Header,
+        parent_state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+        txs: &[Transaction],
+        mergeset_non_daa: &BlockHashSet,
+    ) -> BlockProcessResult<()> {
+        if let Some(pass) = &ctx.palw_manifest_requests_v3 {
+            pass.require_reconciled_v3().map_err(crate::errors::RuleError::LocalNativeCapacityUnavailable)?;
+        }
         // kaspa-pq ADR-0022: verify the DNS/PoS-v2 overlay-state commitment (as-of the
         // selected parent). The block-template builder committed the identical snapshot
         // (construction == validation); a pruned-IBD node imports the overlay stores at
@@ -2426,8 +2538,6 @@ impl VirtualStateProcessor {
                 return Err(BadOverlayCommitment(header.hash, header.overlay_commitment_root, expected_overlay));
             }
         }
-
-        let txs = self.block_transactions_store.get(header.hash).unwrap();
 
         if self.private_moe2_registration_from.is_some_and(|from| header.daa_score >= from)
             || self.palw_tb1_bootstrap_plan_at(header.daa_score).is_some()
@@ -2628,11 +2738,6 @@ impl VirtualStateProcessor {
         // overlay is active and the fan-out runs from genesis everywhere. The rewarded
         // `(bond, epoch)` keys are stashed for `commit_utxo_state` (§B.3(c)).
         // RFC-0008 v2: the stored set is the DAG's own; the EXEC blocks this block's anchor covered join it (they are outside the DAA).
-        let mergeset_non_daa = self.palw_exec_v2_non_daa(
-            &self.daa_excluded_store.get_mergeset_non_daa(header.hash).unwrap(),
-            &ctx.ghostdag_data,
-            header.daa_score,
-        );
         // The validation walk still holds the selected parent until this candidate commits.
         // Reuse it for inclusion pricing even when the block carries no Manifest request.
         let CandidateCoinbaseInputsV3 { validator_reward_outputs, carve, inclusion, own_subsidy } =
@@ -2682,12 +2787,20 @@ impl VirtualStateProcessor {
         &self, ctx: &UtxoProcessingContext<'_>, parent: &PalwChainStateV2,
         header: &Header, non_daa: &BlockHashSet,
     ) -> BlockProcessResult<Option<kaspa_consensus_core::palw_state_v2::moe3_award::Award>> {
+        if !self.palw_common_admission_active_at(header.daa_score) { return Ok(None); }
+        let txs = self.block_transactions_store.get(header.hash)
+            .map_err(|_| LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        self.prepare_moe3_award_from_body_v1(ctx, parent, header, non_daa, &txs)
+    }
+
+    pub(super) fn prepare_moe3_award_from_body_v1(
+        &self, ctx: &UtxoProcessingContext<'_>, parent: &PalwChainStateV2,
+        header: &Header, non_daa: &BlockHashSet, txs: &[Transaction],
+    ) -> BlockProcessResult<Option<kaspa_consensus_core::palw_state_v2::moe3_award::Award>> {
         use kaspa_consensus_core::palw_state_v2::moe3_award::{Award, TAG};
         use kaspa_consensus_core::palw_tb1::{candidate_carriage::profile_transition_tag, panel_payee::PayeeError, qf1_work_carrier};
         use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
         if !self.palw_common_admission_active_at(header.daa_score) { return Ok(None); }
-        let txs = self.block_transactions_store.get(header.hash)
-            .map_err(|_| LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
         if !txs.iter().any(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG)) {
             return Ok(None);
         }
@@ -2751,8 +2864,28 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         funding_view: &impl UtxoView,
     ) -> Result<Option<kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        if self.private_moe2_registration_from.is_none_or(|from| header.daa_score < from)
+            && !self.palw_common_admission_active_at(header.daa_score)
+        {
+            return Ok(None);
+        }
+        let txs = self.block_transactions_store.get(header.hash)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        let candidate = kaspa_consensus_core::block::Block::from_arcs(header.clone(), txs);
+        self.prepare_private_qf1_court_from_block_v1(&candidate, selected_parent, state, funding_view)
+    }
+
+    /// Decode and authenticate the literal candidate (including its marker)
+    /// through the normal Court resolver, without looking up its unsaved hash.
+    pub(super) fn prepare_private_qf1_court_from_block_v1(
+        &self,
+        candidate: &kaspa_consensus_core::block::Block,
+        selected_parent: BlockHash,
+        state: &PalwChainStateV2,
+        funding_view: &impl UtxoView,
+    ) -> Result<Option<kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        let header = &candidate.header;
         use kaspa_consensus_core::{
-            block::Block,
             coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
             palw_state_v2::Qf1TerminalUpdate,
             palw_tb1::{
@@ -2766,8 +2899,6 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
-        let txs = self.block_transactions_store.get(header.hash).map_err(missing)?;
-        let candidate = Block::from_arcs(header.clone(), txs);
         // A common joint Ready is also PREPARED. Its coinbase commits to both
         // authenticated cuts, so dispatch the tagged carrier before marker-only paths.
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(header.daa_score)
@@ -2874,16 +3005,26 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::palw_tb1::split_filing;
             let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
             let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(missing);
-            let result = split_filing::prepare(&self.native_redemption_params_v33, chain, state, selected_parent,
-                &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point));
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            let result = match split_filing::prepare_native_v1(&self.native_redemption_params_v33, chain, state, selected_parent,
+                &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point)) {
+                Ok(result) => result,
+                Err(NativeDecodeErrorV1::Decode(_)) => None,
+                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why)),
+            };
             return Ok(result.filter(|(_, expected)| *expected == marker).map(|(part, _)| Qf1TerminalUpdate::SplitFiling(Box::new(part))));
         }
         if panel_enabled && self.native_redemption_params_v33.palw_final_material_validation_at(header.daa_score)
             && kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::transaction(&candidate).is_some() {
             let Some((origin, _)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
             let fetch = |hash| self.qf1_source_block_at(state, hash).map_err(missing);
-            let receipt = kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::prepare(&self.native_redemption_params_v33, chain, state, selected_parent,
-                &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point));
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            let receipt = match kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::ParameterPiece::prepare_native_v1(&self.native_redemption_params_v33, chain, state, selected_parent,
+                &candidate, &fetch(origin)?, &fetch(source.reference.close)?, |point| funding_view.get(point)) {
+                Ok(result) => result,
+                Err(NativeDecodeErrorV1::Decode(_)) => None,
+                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why)),
+            };
             return Ok(receipt.filter(|(_, expected)| *expected == marker).map(|(piece, _)| Qf1TerminalUpdate::ParameterPiece(piece)));
         }
         if panel_enabled {
@@ -2928,7 +3069,7 @@ impl VirtualStateProcessor {
         }
         let history = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
         if admitting_original {
-            if !self.reachability_service.try_is_chain_ancestor_of(source.reference.close, selected_parent).map_err(history)? {
+            if !self.gc2_is_chain_ancestor_of_v1(source.reference.close, selected_parent).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                 return Ok(None);
             }
             let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
@@ -2938,12 +3079,25 @@ impl VirtualStateProcessor {
                 let Some(certificate) = state.tb1_exec_certificate(source.reference.close) else {
                     return Ok(None);
                 };
-                if !self.reachability_service.try_is_chain_ancestor_of(certificate.certificate(), selected_parent).map_err(history)? {
+                if !self.gc2_is_chain_ancestor_of_v1(certificate.certificate(), selected_parent).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                     return Ok(None);
                 }
                 let body = self.qf1_source_transactions(source.reference.close).map_err(missing)?;
                 let close = Block::from_arcs(close, body);
-                Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
+                let receipt = state.tb1_exec_close_receipt(close.hash()).expect("recorded close checked above");
+                let registration = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::read_accepted_registration(
+                    &close, &receipt, economic_reference.slot,
+                );
+                if registration.as_ref().is_ok_and(|(_, row, _)| row.gc2_terms.is_some()) {
+                    use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
+                    match self.gc2_original_admission_input_v1(state, selected_parent, &close, economic_reference, &candidate) {
+                        Ok(input) => Qf1OriginalAdmission::prepare_certified_gc2(&chain, state, source, &close, &candidate, &input),
+                        Err(Gc2OriginalInputFaultV1::Invalid(_)) => Err("invalid full-width GC2 Original input"),
+                        Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable)),
+                    }
+                } else {
+                    Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
+                }
             } else {
                 Qf1OriginalAdmission::prepare(&chain, state, source, close_daa, &candidate)
             };
@@ -2978,7 +3132,14 @@ impl VirtualStateProcessor {
         let responsibility = state.qf1_bmr1_requires_consent(source.reference.claim);
         let ruling = if recorded_close {
             let close = self.qf1_source_block_at(state, source.reference.close).map_err(missing)?;
-            Qf1TerminalRuling::prepare_certified(&self.native_redemption_params_v33, chain, state, source, &close, &original, &candidate)
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            match Qf1TerminalRuling::prepare_certified_native_v1(
+                &self.native_redemption_params_v33, chain, state, source, &close, &original, &candidate,
+            ) {
+                Ok(ruling) => Ok(ruling),
+                Err(NativeDecodeErrorV1::Decode(why)) => Err(why),
+                Err(NativeDecodeErrorV1::Resource(why)) => return Err(PalwLocalTransitionFaultV1::Resource(why)),
+            }
         } else {
             let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
             if !source.open_registration(close.daa_score).is_ok_and(|preimage| preimage.is_some()) { return Ok(None); }
@@ -3021,8 +3182,9 @@ impl VirtualStateProcessor {
         let Ok(source) = Moe2AwardSource::from_transactions(candidate.transactions.iter()) else { return Ok(None) };
         let daa = candidate.header.daa_score;
         let Some((_, deadline)) = state.qf1_original_receipt(source.reference.claim) else { return Ok(None) };
-        let post_final = self.native_redemption_params_v33.is_paid_devnet()
-            && state.qf1_has_post_final_contract(source.reference.claim);
+        let post_final = daa < deadline && state.permits_early_paid_final(
+            &self.native_redemption_params_v33, source.reference.claim, source.reference.close,
+        ).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?;
         if !state.last_point().is_some_and(|p| p.block == parent && p.daa_score <= daa)
             || (daa < deadline && !post_final) || source.reference.check_parent_reservation(state, daa).is_err()
             || state.tb1_exec_certificate(source.reference.close).is_none()
@@ -4015,7 +4177,7 @@ impl VirtualStateProcessor {
     /// which passed the validation along with their original index within the containing block
     pub(crate) fn validate_transactions_in_parallel<'a, V: UtxoView + Sync>(
         &self,
-        txs: &'a Vec<Transaction>,
+        txs: &'a [Transaction],
         utxo_view: &V,
         pov_daa_score: u64,
         registry: Option<&kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1>,
@@ -4124,8 +4286,15 @@ impl VirtualStateProcessor {
         // kaspa-pq bond spend-gate (mergeset hardening): reject — so the caller skips, NOT rejecting
         // the whole block — any tx whose input spends a known non-releasable bond's locked output-0.
         // Inert when `bond_filter` is `None` (every path except fence-active mergeset acceptance).
+        let gc2 = bond_filter.and_then(|filter|filter.gc2_stage)
+            .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
         if let Some(filter) = bond_filter
-            && let Some(input) = transaction.inputs.iter().find(|input| filter.locks(&input.previous_outpoint))
+            && let Some(input) = transaction.inputs.iter().find(|input| {
+                let point = &input.previous_outpoint;
+                // Rooted PALW principal and every fresh declaration are rejected
+                // by the stage verifier. DNS retains its own independent gate.
+                filter.locks(point) && (filter.dns_locks(point) || !gc2.is_some_and(|proof|proof.permits_input(*point)))
+            })
         {
             return Err(TxRuleError::SpendsNonReleasableBond(input.previous_outpoint));
         }
@@ -4154,6 +4323,7 @@ impl VirtualStateProcessor {
         // byte-identical to the base maturity rule at ANY knob value; the settlement is enforced
         // at mempool admission (see `validate_mempool_transaction_impl`), where policy divergence
         // cannot split acceptance.
+        let flags = if gc2.is_some() { TxValidationFlags::Full } else { flags };
         let res =
             self.transaction_validator.validate_with_native_registry(&populated_tx, pov_daa_score, flags, None, None, registry);
         match res {
@@ -4885,6 +5055,21 @@ mod tests {
     use itertools::Itertools;
 
     use super::*;
+
+    #[test]
+    fn gc2_profile_cannot_execute_a_legacy_context_without_its_order() {
+        let parent = BlockHash::from_u64_word(71);
+        let raw = GhostdagData::new_with_selected_parent(parent, 1);
+        let ctx = UtxoProcessingContext::new((&raw).into(), MuHash::new());
+        assert_eq!(ctx.selected_parent(), parent);
+        assert!(ctx.gc2_order().is_none());
+        assert!(ctx.require_gc2_order_v1(None).is_ok());
+        assert!(ctx.require_gc2_order_v1(Some(BlockHash::from_u64_word(72))).is_err());
+        // Refusing an unproved profile cannot rewrite the raw legacy context.
+        assert_eq!(ctx.selected_parent(), parent);
+        assert_eq!(ctx.ghostdag_data.selected_parent, parent);
+        assert!(ctx.require_gc2_order_v1(None).is_ok());
+    }
 
     #[test]
     fn unreserved_buy_does_not_spend_inputs_collect_fees_or_contribute_to_the_multiset() {
@@ -5718,7 +5903,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
 
@@ -5750,7 +5935,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -5765,7 +5950,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -5778,7 +5963,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -5806,7 +5991,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
 
@@ -5839,7 +6024,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -5877,7 +6062,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -5942,7 +6127,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -5958,7 +6143,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -5979,7 +6164,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -5992,7 +6177,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -6070,7 +6255,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -6133,7 +6318,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                case_spends: None,
+                gc2_stage: None, case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);

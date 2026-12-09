@@ -10,7 +10,8 @@ use crate::{
     block::Block,
     config::params::Params,
     palw_model_market_v1::moe2::award_reference::{Moe2AwardReference, Moe2AwardSource},
-    palw_qf1::hex64_history,
+    palw_qf1::{hex64_history, hex64_input::selected_gc2::{SelectedGc2Input, authentication_error}},
+    palw_native_resource_v1::NativeDecodeErrorV1,
     palw_state_v2::{PalwChainStateV2, Qf1CourtOutcome},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
@@ -128,40 +129,56 @@ fn position(state: &PalwChainStateV2, chain: &[u8; 64], m: Manifest, p: SplitFil
     }
 }
 
-fn judge(
+fn judge_native_v1(
     chain: &[u8; 64],
     state: &PalwChainStateV2,
     origin: &Block,
     close: &Block,
     m: Manifest,
     raw: &[u8],
-) -> Result<Option<bool>, &'static str> {
-    let source = Moe2AwardSource::from_transactions(origin.transactions.iter()).map_err(|e| e.reason())?;
+) -> Result<Option<bool>, NativeDecodeErrorV1<&'static str>> {
+    use NativeDecodeErrorV1::Decode;
+    let source = Moe2AwardSource::from_transactions(origin.transactions.iter()).map_err(|e| Decode(e.reason()))?;
     let r = source.reference;
     if m.claim != r.claim || m.original != origin.hash() || r.close != close.hash() {
-        return Err("different split Court Original");
+        return Err(Decode("different split Court Original"));
     }
-    let (orig, reg, _, _) = authenticate_certified_original(chain, state, source, close, origin)?;
+    let (orig, reg, _, _) = authenticate_certified_original(chain, state, source, close, origin).map_err(authentication_error)?;
     if !reg.ticket_qualified_panel {
-        return Err("split filing requires a certified winning Original");
+        return Err(Decode("split filing requires a certified winning Original"));
     }
-    let spec = certified_hex64_descriptor(state, r.close, &reg)?.ok_or("missing certified HEX64 descriptor")?;
-    let class = state.tir_class_v1(&reg.class_id).ok_or("missing certified model class")?;
+    let spec = certified_hex64_descriptor(state, r.close, &reg).map_err(Decode)?.ok_or(Decode("missing certified HEX64 descriptor"))?;
+    let class = state.tir_class_v1(&reg.class_id).ok_or(Decode("missing certified model class"))?;
+    // The final split part is a Court entry in its own right. Hold the same
+    // full-width input authority and native reservation as ordinary filings.
+    let _gc2 = if reg.gc2_terms.is_some() {
+        Some(SelectedGc2Input::open(state, r, origin.hash(), &orig, close, spec, &reg)?)
+    } else { None };
     let (counts, roots) = orig.counts_and_roots();
     let selected = hex64_history::SelectedParts { state, claim: r.claim, close, counts, roots };
-    Ok(hex64_history::judge_split(&spec.as_bytes(), &r.attempt, orig.ticket(), &reg, class, selected, raw).ok())
+    match hex64_history::judge_split_native_v1(&spec.as_bytes(), &r.attempt, orig.ticket(), &reg, class, selected, raw) {
+        Ok(outcome) => Ok(Some(outcome)),
+        Err(NativeDecodeErrorV1::Decode(_)) => Ok(None),
+        Err(NativeDecodeErrorV1::Resource(why)) => Err(NativeDecodeErrorV1::Resource(why)),
+    }
 }
 
 pub fn next(
-    chain: [u8; 64],
-    state: &PalwChainStateV2,
-    claim: Hash64,
-    origin: &Block,
-    close: &Block,
-    raw: &[u8],
-    payer: Hash64,
-    daa: u64,
+    chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, origin: &Block, close: &Block,
+    raw: &[u8], payer: Hash64, daa: u64,
 ) -> Result<Option<[Vec<u8>; 2]>, &'static str> {
+    next_native_v1(chain, state, claim, origin, close, raw, payer, daa).map_err(|error| match error {
+        NativeDecodeErrorV1::Decode(why) => why,
+        NativeDecodeErrorV1::Resource(_) => "local split Court replay capacity unavailable",
+    })
+}
+
+pub fn next_native_v1(
+    chain: [u8; 64], state: &PalwChainStateV2, claim: Hash64, origin: &Block, close: &Block,
+    raw: &[u8], payer: Hash64, daa: u64,
+) -> Result<Option<[Vec<u8>; 2]>, NativeDecodeErrorV1<&'static str>> {
+    use NativeDecodeErrorV1::Decode;
+    let Some((m, index, range)) = (|| -> Result<_, &'static str> {
     let Some(policy) = state.qf1_split_filing_policy(claim) else { return Ok(None) };
     if policy.chunk_bytes == 0 || raw.len() > policy.witness_bytes as usize || raw.len() > hex64_history::MAX_LOCAL_FILING_BYTES {
         return Ok(None);
@@ -185,10 +202,12 @@ pub fn next(
     };
     let Some(index) = position(state, &chain, m, policy, daa) else { return Ok(None) };
     let range = extent(m, policy, index).ok_or("invalid split extent")?;
-    if judge(&chain, state, origin, close, m, raw)? != Some(true) {
+        Ok(Some((m, index, range)))
+    })().map_err(Decode)? else { return Ok(None) };
+    if judge_native_v1(&chain, state, origin, close, m, raw)? != Some(true) {
         return Ok(None);
     }
-    let reference = Moe2AwardReference::from_transactions(origin.transactions.iter()).map_err(|e| e.reason())?;
+    let reference = Moe2AwardReference::from_transactions(origin.transactions.iter()).map_err(|e| Decode(e.reason()))?;
     let wire = [TAG.as_slice(), &borsh::to_vec(&m).expect("fixed manifest"), &index.to_le_bytes(), &raw[range]].concat();
     Ok(Some([wire, reference.encode().to_vec()]))
 }
@@ -206,34 +225,24 @@ pub fn transaction(block: &Block) -> Option<&Transaction> {
 }
 
 pub fn prepare(
-    params: &Params,
-    chain: [u8; 64],
-    state: &PalwChainStateV2,
-    parent: Hash64,
-    candidate: &Block,
-    origin: &Block,
-    close: &Block,
-    mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+    params: &Params, chain: [u8; 64], state: &PalwChainStateV2, parent: Hash64, candidate: &Block,
+    origin: &Block, close: &Block, lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
 ) -> Option<(Update, [u8; 64])> {
-    if state.last_point()?.block != parent || !candidate.header.direct_parents().contains(&parent) {
-        return None;
-    }
-    let tx = transaction(candidate)?;
-    let (source, rtx) = Moe2AwardSource::from_transactions_with_carrier(candidate.transactions.iter()).ok()?;
-    check_pair(
-        params,
-        chain,
-        state,
-        parent,
-        candidate.hash(),
-        candidate.header.daa_score,
-        origin,
-        close,
-        tx,
-        rtx,
-        source.reference,
-        &mut lookup,
-    )
+    prepare_native_v1(params, chain, state, parent, candidate, origin, close, lookup).ok().flatten()
+}
+
+pub fn prepare_native_v1(
+    params: &Params, chain: [u8; 64], state: &PalwChainStateV2, parent: Hash64, candidate: &Block,
+    origin: &Block, close: &Block, mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
+) -> Result<Option<(Update, [u8; 64])>, NativeDecodeErrorV1<&'static str>> {
+    let Some((tx, source, rtx)) = (|| {
+        if state.last_point()?.block != parent || !candidate.header.direct_parents().contains(&parent) { return None; }
+        let tx = transaction(candidate)?;
+        let (source, rtx) = Moe2AwardSource::from_transactions_with_carrier(candidate.transactions.iter()).ok()?;
+        Some((tx, source, rtx))
+    })() else { return Ok(None) };
+    check_pair_native_v1(params, chain, state, parent, candidate.hash(), candidate.header.daa_score,
+        origin, close, tx, rtx, source.reference, &mut lookup)
 }
 
 pub fn can_submit_pair(
@@ -249,7 +258,7 @@ pub fn can_submit_pair(
     let Some(point) = state.last_point() else { return false };
     let Ok((source, reference)) = Moe2AwardSource::from_transactions_with_carrier(pair.iter()) else { return false };
     reference.id() == pair[1].id()
-        && check_pair(
+        && check_pair_native_v1(
             params,
             chain,
             state,
@@ -263,7 +272,7 @@ pub fn can_submit_pair(
             source.reference,
             lookup,
         )
-        .is_some()
+        .ok().flatten().is_some()
 }
 
 // A native block has separate ceilings on its three Mass axes. The Claim
@@ -277,7 +286,7 @@ fn pair_fits(reserved: super::winner_capacity::ServiceVector, block_limit: u64, 
     reserved.includes_transport(compute, transient) && compute.max(transient).max(storage) <= block_limit
 }
 
-fn check_pair(
+fn check_pair_native_v1(
     params: &Params,
     chain: [u8; 64],
     state: &PalwChainStateV2,
@@ -290,7 +299,9 @@ fn check_pair(
     rtx: &Transaction,
     r: Moe2AwardReference,
     mut lookup: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-) -> Option<(Update, [u8; 64])> {
+) -> Result<Option<(Update, [u8; 64])>, NativeDecodeErrorV1<&'static str>> {
+    let mut resource = None;
+    let outcome = (|| -> Option<(Update, [u8; 64])> {
     let (m, index, part) = decode(&tx.payload)?;
     if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
         || rtx.payload.as_slice() != r.encode().as_slice()
@@ -355,7 +366,12 @@ fn check_pair(
         if !m.witness_matches(&raw) {
             return None;
         }
-        if judge(&chain, state, origin, close, m, &raw).ok()? == Some(true) {
+        let refuted = match judge_native_v1(&chain, state, origin, close, m, &raw) {
+            Ok(outcome) => outcome,
+            Err(NativeDecodeErrorV1::Decode(_)) => return None,
+            Err(NativeDecodeErrorV1::Resource(why)) => { resource = Some(why); return None; }
+        };
+        if refuted == Some(true) {
             evidence = Some(Hash64::from_bytes(
                 Sha3_512::new()
                     .chain_update(b"MISAKA/QF1/evidence/v1")
@@ -402,6 +418,11 @@ fn check_pair(
         },
         marker,
     ))
+    })();
+    match resource {
+        Some(why) => Err(NativeDecodeErrorV1::Resource(why)),
+        None => Ok(outcome),
+    }
 }
 
 #[cfg(test)]

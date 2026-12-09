@@ -9,6 +9,9 @@ use misaka_palw_tir::{TirError, TirErrorKind, TirProgramV1, TirResult,
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 pub(crate) mod packed;
+mod native;
+use crate::palw_native_resource_v1::{NativeDecodeErrorV1, NativeRetainedV1};
+use native::{HistoryFailure, legacy_reason};
 
 pub type Reader<'a> = dyn FnMut(u16, Option<u16>, usize) -> Result<i128, String> + 'a;
 
@@ -57,16 +60,28 @@ fn read_piece<'a>(p: &TirProgramV1, index: &PalwTirInventoryIndexV1, root: Hash6
     Ok((leaf, start, bytes))
 }
 
-pub fn verify_parameter_piece(program: &[u8], root: Hash64, mut wire: &[u8]) -> Result<u32, String> {
+pub fn verify_parameter_piece(program: &[u8], root: Hash64, wire: &[u8]) -> Result<u32, String> {
+    verify_parameter_piece_native_v1(program, root, wire).map_err(legacy_reason)
+}
+pub fn verify_parameter_piece_native_v1(program: &[u8], root: Hash64, wire: &[u8]) -> Result<u32, NativeDecodeErrorV1<String>> {
+    verify_parameter_piece_impl_v1(program, root, wire).map_err(HistoryFailure::into_native)
+}
+fn verify_parameter_piece_impl_v1(program: &[u8], root: Hash64, mut wire: &[u8]) -> Result<u32, HistoryFailure> {
     if wire.len() > PARAM_FRAGMENT_BYTES { return Err("parameter fragment too large".into()); }
     let p = TirProgramV1::decode_canonical(program).map_err(|e| e.to_string())?;
-    let index = PalwTirInventoryIndexV1::new_native_v1(&p).map_err(|_| "inventory outside verifier budget")?;
+    let index = PalwTirInventoryIndexV1::new_native_v1(&p)?;
     let (leaf, _, _) = read_piece(&p, &index, root, &mut wire)?;
     if !wire.is_empty() { return Err("trailing parameter fragment bytes".into()); }
     Ok(leaf)
 }
 
-pub fn split_parameters<'a>(mut wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(u32, &'a [u8])>, String> {
+pub fn split_parameters<'a>(wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(u32, &'a [u8])>, String> {
+    split_parameters_native_v1(wire, spec).map_err(legacy_reason)
+}
+pub fn split_parameters_native_v1<'a>(wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(u32, &'a [u8])>, NativeDecodeErrorV1<String>> {
+    split_parameters_impl_v1(wire, spec).map_err(HistoryFailure::into_native)
+}
+fn split_parameters_impl_v1<'a>(mut wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(u32, &'a [u8])>, HistoryFailure> {
     if wire.len() > MAX_COURT_BYTES || take(&mut wire, 8)? != b"PALWHIS1" { return Err("invalid parameter stream".into()); }
     let base = read_field(&mut wire)?;
     let frame = read_field(&mut wire)?;
@@ -74,7 +89,7 @@ pub fn split_parameters<'a>(mut wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(
     let program = read_field(&mut wire)?;
     if blake2b_simd::blake2b(program).as_bytes() != desc.program_digest { return Err("incorrect history program".into()); }
     let p = TirProgramV1::decode_canonical(program).map_err(|e| e.to_string())?;
-    let index = PalwTirInventoryIndexV1::new_native_v1(&p).map_err(|_| "invalid history inventory")?;
+    let index = PalwTirInventoryIndexV1::new_native_v1(&p)?;
     let n = usize::from(take(&mut wire, 1)?[0]);
     if n > MAX_PIECES || desc.inventory_leaves != index.leaf_count() { return Err("invalid parameter inventory shape".into()); }
     let mut pieces = Vec::with_capacity(n);
@@ -89,11 +104,24 @@ pub fn split_parameters<'a>(mut wire: &'a [u8], spec: &[u8; 64]) -> Result<Vec<(
 }
 
 pub fn with_parameters<T>(
+    spec: &[u8; 64], evidence: &[u8], tag: &[u8; 8],
+    evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    with_parameters_native_v1(spec, evidence, tag, evaluate).map_err(legacy_reason)
+}
+pub fn with_parameters_native_v1<T>(
+    spec: &[u8; 64], evidence: &[u8], tag: &[u8; 8],
+    evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
+) -> Result<T, NativeDecodeErrorV1<String>> {
+    with_parameters_index_v1(spec, evidence, tag, evaluate, PalwTirInventoryIndexV1::new_native_v1).map_err(HistoryFailure::into_native)
+}
+fn with_parameters_index_v1<T>(
     spec: &[u8; 64],
     mut evidence: &[u8],
     tag: &[u8; 8],
     evaluate: impl FnOnce(&TirProgramV1, &mut Reader<'_>) -> Result<T, String>,
-) -> Result<T, String> {
+    index: impl FnOnce(&TirProgramV1) -> Result<NativeRetainedV1<PalwTirInventoryIndexV1>, NativeDecodeErrorV1<String>>,
+) -> Result<T, HistoryFailure> {
     if evidence.len() > MAX_COURT_BYTES || take(&mut evidence, 8)? != tag {
         return Err("invalid parameter evidence".into());
     }
@@ -105,7 +133,7 @@ pub fn with_parameters<T>(
         return Err("incorrect TIR program".into());
     }
     let p = TirProgramV1::decode_canonical(program).map_err(|e| e.to_string())?;
-    let index = PalwTirInventoryIndexV1::new_native_v1(&p).map_err(|_| "invalid inventory or inventory resource budget")?;
+    let index = index(&p)?;
     if index.leaf_count() != desc.inventory_leaves {
         return Err("inventory count mismatch".into());
     }
@@ -301,7 +329,10 @@ pub fn evaluate(p: &TirProgramV1, q: &Request, read: &mut Reader<'_>, load: Opti
 }
 
 pub fn check(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(i128, i128), String> {
-    with_parameters(&q.spec, params, b"PALWHIS1", |p, read| {
+    check_native_v1(params, q, load).map_err(legacy_reason)
+}
+pub fn check_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(i128, i128), NativeDecodeErrorV1<String>> {
+    with_parameters_native_v1(&q.spec, params, b"PALWHIS1", |p, read| {
         let result = evaluate(p, q, read, Some(load))?;
         let bytes = load(q.position, result.output.index(q.lane)?)?;
         let values = result.output.values(&q.attempt, &q.ticket, q.lane, &bytes)?;
@@ -317,7 +348,7 @@ pub const MAX_FILING_BYTES: usize = super::tir_court::MAX_DISCLOSURE_BYTES;
 /// Every operand is requested at most once by evaluate, followed by the target.
 pub const MAX_HISTORY_STREAM_BYTES: usize = MAX_COURT_BYTES + (MAX_TILES + 1) * super::hex64_tiles::MAX_TICKET_TILE_BYTES;
 
-fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(bool, [u8; 64]), String> {
+fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<(bool, [u8; 64]), HistoryFailure> {
     use sha3::{Digest, Sha3_512};
     let mut digest = Sha3_512::new().chain_update(b"MISAKA/PALW/HEX64/history-openings/v1")
         .chain_update(q.spec).chain_update(q.attempt).chain_update(q.ticket)
@@ -326,7 +357,7 @@ fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Re
         .chain_update((params.len() as u64).to_le_bytes()).chain_update(params);
     let mut seen = BTreeSet::new();
     let mut total = params.len();
-    let (expected, claimed) = check(params, q, &mut |pos, tile| {
+    let (expected, claimed) = check_native_v1(params, q, &mut |pos, tile| {
         if !seen.insert((pos, tile)) || seen.len() > MAX_TILES + 1 { return Err("duplicate or excessive history opening".into()); }
         let part = load(pos, tile)?;
         total = total.checked_add(part.len()).filter(|&n| n <= MAX_HISTORY_STREAM_BYTES).ok_or("history stream oversized")?;
@@ -343,12 +374,21 @@ fn committed_accesses(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Re
 
 /// Compact final transaction after the independently authenticated public replies.
 pub fn retained_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, String> {
-    assemble_filing(params, q, load, PARAM_FRAGMENT_BYTES)
+    retained_filing_native_v1(params, q, load).map_err(legacy_reason)
+}
+pub fn retained_filing_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, NativeDecodeErrorV1<String>> {
+    assemble_filing(params, q, load, PARAM_FRAGMENT_BYTES).map_err(HistoryFailure::into_native)
 }
 
 /// Build a bounded self-contained witness from directly acquired material.
 /// Native submission authenticates it and selects the next admissible carrier.
 pub fn local_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, String> {
+    local_filing_native_v1(params, q, load).map_err(legacy_reason)
+}
+pub fn local_filing_native_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, NativeDecodeErrorV1<String>> {
+    local_filing_impl_v1(params, q, load).map_err(HistoryFailure::into_native)
+}
+fn local_filing_impl_v1(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Result<Option<Vec<u8>>, HistoryFailure> {
     let wire = assemble_filing(params, q, load, MAX_LOCAL_FILING_BYTES)?;
     if wire.as_ref().is_some_and(|bytes| !bytes.starts_with(b"PALWHCW1")) {
         return Err("local arithmetic witness exceeds the profile limit".into());
@@ -356,7 +396,7 @@ pub fn local_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>) -> Resu
     Ok(wire)
 }
 
-fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_limit: usize) -> Result<Option<Vec<u8>>, String> {
+fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_limit: usize) -> Result<Option<Vec<u8>>, HistoryFailure> {
     let mut direct = b"PALWHCW1".to_vec();
     direct.extend(q.position.to_le_bytes());
     direct.extend(q.layer.to_le_bytes());
@@ -388,7 +428,7 @@ fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_l
     wire.extend(q.node.to_le_bytes());
     wire.extend(q.lane.to_le_bytes());
     if indirect {
-        let pieces = split_parameters(params, &q.spec)?;
+        let pieces = split_parameters_native_v1(params, &q.spec)?;
         wire.push(pieces.len() as u8);
         for (leaf, _) in pieces { wire.extend(leaf.to_le_bytes()); }
     } else {
@@ -403,15 +443,20 @@ fn assemble_filing(params: &[u8], q: &Request, load: &mut LoadTile<'_>, inline_l
 /// Transport uses separately bounded native transactions.
 pub const MAX_LOCAL_FILING_BYTES: usize = MAX_HISTORY_STREAM_BYTES + 24 + 4 * (MAX_TILES + 1);
 
-pub(crate) fn unpack_direct_filing<'a>(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, mut raw: &'a [u8],
+pub(crate) fn unpack_direct_filing_native_v1<'a>(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, raw: &'a [u8],
+    visit: impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>)
+    -> Result<Option<(&'a [u8], Vec<u8>)>, NativeDecodeErrorV1<String>> {
+    unpack_direct_filing_impl_v1(work, raw, visit).map_err(HistoryFailure::into_native)
+}
+fn unpack_direct_filing_impl_v1<'a>(work: &crate::palw_tb1::qf1_terminal_carrier::HistoryWork, mut raw: &'a [u8],
     mut visit: impl FnMut(crate::palw_tb1::panel_material::PublicOpening, &[u8], &[u8]) -> Result<(), String>)
-    -> Result<Option<(&'a [u8], Vec<u8>)>, String> {
+    -> Result<Option<(&'a [u8], Vec<u8>)>, HistoryFailure> {
     if raw.len() > MAX_LOCAL_FILING_BYTES || take(&mut raw, 8)? != b"PALWHCW1" { return Err("invalid local witness".into()); }
     let q = Request { spec: work.descriptor.as_bytes(), attempt: work.attempt, ticket: work.ticket,
         position: word(&mut raw)?, layer: u16::from_le_bytes(super::hex64_terminal::array(&mut raw)?),
         node: u16::from_le_bytes(super::hex64_terminal::array(&mut raw)?), lane: word(&mut raw)? };
     let params = read_field(&mut raw)?;
-    let filing = retained_filing(params, &q, &mut |pos, tile| {
+    let filing = retained_filing_native_v1(params, &q, &mut |pos, tile| {
         let wire = read_field(&mut raw)?;
         if tile == TOKEN_OPERAND {
             let token = verify_token(&q, pos, wire)?;
@@ -436,13 +481,18 @@ pub struct SelectedParts<'a> {
 impl SelectedParts<'_> {
     /// Check a locally assembled indirect filing against the selected public replies
     /// before the submitter spends a fee on the first model fragment.
-    pub(crate) fn checks_staged_filing(&self, spec: [u8; 64], attempt: [u8; 32], ticket: [u8; 32],
-        params: &[u8], evidence: &[u8]) -> Result<bool, String> {
+    pub(crate) fn checks_staged_filing_native_v1(&self, spec: [u8; 64], attempt: [u8; 32], ticket: [u8; 32],
+        params: &[u8], evidence: &[u8]) -> Result<bool, NativeDecodeErrorV1<String>> {
+        self.checks_staged_filing_impl_v1(spec, attempt, ticket, params, evidence).map_err(HistoryFailure::into_native)
+    }
+
+    fn checks_staged_filing_impl_v1(&self, spec: [u8; 64], attempt: [u8; 32], ticket: [u8; 32],
+        params: &[u8], evidence: &[u8]) -> Result<bool, HistoryFailure> {
         let mut fields = evidence.strip_prefix(b"PALWHCR2").ok_or("invalid indirect history tag")?;
         let request = Request { spec, attempt, ticket, position: word(&mut fields)?,
             layer: u16::from_le_bytes(super::hex64_terminal::array(&mut fields)?),
             node: u16::from_le_bytes(super::hex64_terminal::array(&mut fields)?), lane: word(&mut fields)? };
-        let canonical = retained_filing(params, &request, &mut |position, tile| self.load(position, tile))?;
+        let canonical = retained_filing_native_v1(params, &request, &mut |position, tile| self.load(position, tile))?;
         Ok(canonical.as_deref() == Some(evidence))
     }
 
@@ -481,23 +531,32 @@ pub fn judge(
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
 ) -> Result<bool,String> {
-    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_FILING_BYTES)
+    judge_native_v1(spec, attempt, ticket, registration, class, selected, wire).map_err(legacy_reason)
 }
 
-pub(crate) fn judge_split(
+pub fn judge_native_v1(
     spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
-) -> Result<bool,String> {
-    if !wire.starts_with(b"PALWHCW1") { return Err("split Court requires full HEX64 witness".into()); }
-    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES)
+) -> Result<bool, NativeDecodeErrorV1<String>> {
+    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_FILING_BYTES).map_err(HistoryFailure::into_native)
+}
+
+
+pub(crate) fn judge_split_native_v1(
+    spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
+    registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
+    class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, wire: &[u8],
+) -> Result<bool, NativeDecodeErrorV1<String>> {
+    if !wire.starts_with(b"PALWHCW1") { return Err(NativeDecodeErrorV1::Decode("split Court requires full HEX64 witness".into())); }
+    judge_bounded(spec, attempt, ticket, registration, class, selected, wire, MAX_LOCAL_FILING_BYTES).map_err(HistoryFailure::into_native)
 }
 
 fn judge_bounded(
     spec: &[u8; 64], attempt: &[u8; 32], ticket: &[u8; 32],
     registration: &crate::palw_tb1::exec_registration::ExecRegistration<'_>,
     class: &crate::palw_tir_admission_v1::PalwTirClassRecordV1, selected: SelectedParts<'_>, mut wire: &[u8], max_bytes: usize,
-) -> Result<bool,String> {
+) -> Result<bool, HistoryFailure> {
     if wire.starts_with(packed::TAG) { return packed::judge(spec, attempt, ticket, registration, class, selected, wire); }
     let indirect = wire.starts_with(b"PALWHCR2");
     let compact = indirect || wire.starts_with(b"PALWHCR1");
@@ -547,7 +606,7 @@ fn judge_bounded(
         if digest != committed { return Err("different ordered history fragments".into()); }
         return Ok(refuted);
     }
-    let (computed, recorded) = check(params, &q, &mut |_, _| Ok(read_field(&mut wire)?.to_vec()))?;
+    let (computed, recorded) = check_native_v1(params, &q, &mut |_, _| Ok(read_field(&mut wire)?.to_vec()))?;
     if !wire.is_empty() { return Err("trailing HEX64 history opening".into()); }
     Ok(computed != recorded)
 }

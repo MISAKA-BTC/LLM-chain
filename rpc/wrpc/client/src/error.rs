@@ -126,6 +126,7 @@ pub(crate) fn from_transport_error(error: RpcError) -> kaspa_rpc_core::error::Rp
     use kaspa_rpc_core::error::{DiagnosticCode, RetryClass, RpcDiagnostic, RpcError as CoreError};
     use workflow_rpc::error::ServerError;
     match &error {
+        RpcError::Timeout => CoreError::ClientRequestTimeout,
         RpcError::Disconnect | RpcError::WebSocketError(WebSocketError::NotConnected) =>
             CoreError::Diagnostic(Box::new(RpcDiagnostic::new(DiagnosticCode::Disconnected, RetryClass::Reconnect, error.to_string()))),
         RpcError::RpcCall(ServerError::Text(text)) | RpcError::ServerError(ServerError::Text(text)) =>
@@ -139,6 +140,11 @@ pub(crate) fn from_transport_error(error: RpcError) -> kaspa_rpc_core::error::Rp
 
 pub fn rpc_error_is_connection_loss(error: &kaspa_rpc_core::error::RpcError) -> bool {
     matches!(error, kaspa_rpc_core::error::RpcError::Diagnostic(d) if d.code == kaspa_rpc_core::error::DiagnosticCode::Disconnected)
+}
+
+/// Only locally classified transport errors are eligible for a read retry.
+pub fn rpc_error_is_transient_transport(error: &kaspa_rpc_core::error::RpcError) -> bool {
+    matches!(error, kaspa_rpc_core::error::RpcError::ClientRequestTimeout) || rpc_error_is_connection_loss(error)
 }
 
 #[cfg(test)]
@@ -159,6 +165,7 @@ mod tests {
             rpc_error_is_connection_loss(&flattened(RpcError::WebSocketError(WebSocketError::NotConnected))),
             "issued after it closed"
         );
+        assert!(matches!(flattened(RpcError::Timeout), KaspaRpcError::ClientRequestTimeout));
         assert!(!rpc_error_is_connection_loss(&flattened(RpcError::Timeout)), "a slow node is not an old node");
         assert!(!rpc_error_is_connection_loss(&KaspaRpcError::General("name at most one of bond, payoutAddress and claimId".into())));
         assert!(

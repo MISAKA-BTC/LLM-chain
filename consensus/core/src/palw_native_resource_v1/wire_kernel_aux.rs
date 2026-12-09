@@ -1172,6 +1172,30 @@ pub(crate) fn scan_native_aux_row_v1<R: Read>(
         112 if k.len() == 66 && k[0] == 39 && k[1] == 114 => {
             <([u8; 64], Option<(u64, bool)>, u64) as NativeWireScanV1>::scan_native_wire_v1(frame)?
         }
+        112 if k.len() == 66 && k[0] == 39 && k[1] == 115 => {
+            <crate::palw_native_mining_v39::NativeMiningConvictionV39 as NativeWireScanV1>::scan_native_wire_v1(frame)?
+        }
+        112 if k.len() == 66 && k[0] == 39 && k[1] == 116 => <u128 as NativeWireScanV1>::scan_native_wire_v1(frame)?,
+        112 if k.len() == 66 && k[0] == 39 && k[1] == 117 => <([u8; 64], u64) as NativeWireScanV1>::scan_native_wire_v1(frame)?,
+        112 if k.len() == 66 && k[0] == 39 && k[1] == 118 => {
+            <crate::palw_native_mining_v39::NativeMiningAccusationCountsV39 as NativeWireScanV1>::scan_native_wire_v1(frame)?
+        }
+        112 if k.len() == 66 && k[0] == 39 && k[1] == 119 => {
+            <crate::palw_native_mining_v39::NativeMiningDemandV39 as NativeWireScanV1>::scan_native_wire_v1(frame)?
+        }
+        112 if k.len() == 68
+            && k[0] == 39
+            && k[1] == 120
+            && u32::from(u16::from_le_bytes([k[66], k[67]])) < crate::palw_native_mining_v39::MINING_ACCUSATION_PARTS_MAX_V39
+            && n > 0 =>
+        {
+            raw_aux_row_v1(frame, (crate::palw_native_mining_v39::MINING_ACCUSATION_PART_BYTES_V39) as u64)?
+        }
+        112 if k.len() == 68 && k[0] == 39 && k[1] == 120 && k[66..] == u16::MAX.to_le_bytes() && n > 0 => raw_aux_row_v1(
+            frame,
+            (crate::palw_native_mining_v39::MINING_ACCUSATION_PART_BYTES_V39
+                * crate::palw_native_mining_v39::MINING_ACCUSATION_PARTS_MAX_V39 as usize) as u64,
+        )?,
         42 | 101 => return Err(wire::wire_bad("reserved aux table holds no rows")),
         46 => return Err(wire::wire_bad("unallocated aux table 46 row namespace")),
         47 => return Err(wire::wire_bad("unallocated aux table 47 row namespace")),
@@ -1397,14 +1421,14 @@ pub(crate) fn scan_native_aux_row_v1<R: Read>(
         } else {
             crate::palw_state_v2::qf1_terminal_court::scan_row(k, frame)?
         })
-            .allocation(
-                u64::from(crate::palw_bmr1::is_lot_row(table, key)),
-                size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::RetirementLotKey, ()>>(),
-            )?
-            .allocation(
-                u64::from(crate::palw_bmr1::is_duty_pointer(table, key)),
-                size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>>(),
-            )?,
+        .allocation(
+            u64::from(crate::palw_bmr1::is_lot_row(table, key)),
+            size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::RetirementLotKey, ()>>(),
+        )?
+        .allocation(
+            u64::from(crate::palw_bmr1::is_duty_pointer(table, key)),
+            size_of::<typed::BTreeNodeEnvelopeV1<crate::palw_bmr1::DutyLot, crate::palw_bmr1::DutyOwner>>(),
+        )?,
         145 => return Err(wire::wire_bad("unallocated receipt pause row namespace")),
         misaka_palw_positive_contract::native::KERNEL_AUX_TABLE => super::positive_rows::scan_positive_aux_row_v1(key, frame)?
             .allocation(

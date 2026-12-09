@@ -547,7 +547,7 @@ impl Fow1CertificationSubjectV1 {
                 || receipt.payout != payout || !self.matches_original_receipt(state)
                 || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) != self.beneficiary
                 || state.qf1_final_work_owner(self.work) != Some(owner)
-                || state.qf1_final_attempt_owner(&self.source.attempt) != Some(owner)
+                || state.qf1_final_attempt_owner_for(self.source).ok()? != Some(owner)
                 || !state.paid_work_authorized(self, now, None) || !state.qf1_award_court_ready(self.source.claim, now) {
                 return None;
             }
@@ -565,7 +565,7 @@ impl Fow1CertificationSubjectV1 {
             let owner = Some(Hash64::from_bytes(*self.id()));
             if receipt.final_daa > now || receipt.final_daa < self.original_deadline || current != receipt
                 || !state.paid_work_authorized(self, now, None) || state.qf1_final_work_owner(self.work) != owner
-                || state.qf1_final_attempt_owner(&self.source.attempt) != owner
+                || state.qf1_final_attempt_owner_for(self.source).ok()? != owner
             {
                 return None;
             }
@@ -606,7 +606,7 @@ impl Fow1CertificationSubjectV1 {
         let policy = &mirror.certification;
         let owner = Some(Hash64::from_bytes(self.id));
         let certified = state.qf1_final_work_owner(self.work) == owner
-            && state.qf1_final_attempt_owner(&self.source.attempt) == owner
+            && state.qf1_final_attempt_owner_for(self.source).ok()? == owner
             && fow1_certification_final_stands_v1(state, &row, now)
             && self.matches_original_receipt(state)
             && row.claim == self.source.claim.as_bytes()

@@ -1,5 +1,5 @@
 use super::*;
-use kaspa_consensus_core::{config::params::MAINNET_PARAMS, header::CompressedParents};
+use kaspa_consensus_core::{config::params::MAINNET_PARAMS, header::{CompressedParents, Gc2HeaderExtension, GC2_HEADER_VERSION}};
 use kaspa_database::{create_temp_db, prelude::ConnBuilder};
 
 fn fixture(runs: usize, commitment: usize) -> Header {
@@ -19,9 +19,12 @@ fn fixture(runs: usize, commitment: usize) -> Header {
 fn current_header_measure_matches_actual_borsh_without_materialization() {
     for runs in [0, 1, 2, 31, 255] {
         for commitment in [0, 1, 4097, 16385] {
-            for version in [0, 1, 2] {
+            for version in [0, 1, 2, GC2_HEADER_VERSION] {
                 let mut header = fixture(runs, commitment);
                 header.version = version;
+                if version == GC2_HEADER_VERSION {
+                    header.gc2_extension = gc2_extension();
+                }
                 let expected = borsh::object_length(&header).unwrap() as u64;
                 let bytes = bincode::serialize(&HeaderWithBlockLevel { header: Arc::new(header), block_level: 3 }).unwrap();
                 assert_eq!(measure_current(&bytes).unwrap(), expected);
@@ -121,4 +124,58 @@ fn historical_measure_capacity_child() {
         matches!(store.historical_header_borsh_len_v2(legacy_hash), Err(StoreError::LocalResourceUnavailable(_))),
         "legacy owning decode refuses before allocation"
     );
+}
+
+fn gc2_extension() -> Gc2HeaderExtension {
+    Gc2HeaderExtension {
+        contract_id: Hash64::from_u64_word(901),
+        security_parent: Hash64::from_u64_word(902),
+        ordered_acceptance_root: Hash64::from_u64_word(903),
+    }
+}
+
+#[test]
+fn versioned_measure_cannot_consume_block_level_as_a_missing_extension() {
+    let mut legacy = fixture(3, 17);
+    legacy.version = 2;
+    let old_bytes = bincode::serialize(&HeaderWithBlockLevel { header: Arc::new(legacy.clone()), block_level: 0xa5 }).unwrap();
+    let mut gc2 = legacy.clone();
+    gc2.version = GC2_HEADER_VERSION;
+    gc2.gc2_extension = gc2_extension();
+    let new_bytes = bincode::serialize(&HeaderWithBlockLevel { header: Arc::new(gc2), block_level: 0xa5 }).unwrap();
+    assert_eq!(new_bytes.len(), old_bytes.len() + 192);
+    assert_eq!(old_bytes.last(), Some(&0xa5));
+    assert_eq!(new_bytes.last(), Some(&0xa5));
+    let mut missing = new_bytes.clone();
+    missing.drain(missing.len() - 193..missing.len() - 1);
+    assert!(measure_current(&missing).is_err());
+    let mut extra = old_bytes.clone();
+    extra.splice(extra.len() - 1..extra.len() - 1, [7u8; 192]);
+    assert!(measure_current(&extra).is_err());
+    let version_at = bincode::serialized_size(&legacy.hash).unwrap() as usize;
+    let mut unknown = old_bytes;
+    unknown[version_at..version_at + 2].copy_from_slice(&4u16.to_le_bytes());
+    assert!(measure_current(&unknown).is_err());
+}
+
+#[test]
+fn gc2_measure_keeps_mixed_header_rows_cold_through_native_read() {
+    let (_life, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let store = DbHeadersStore::new(db.clone(), CachePolicy::Empty, CachePolicy::Empty);
+    for version in [2, GC2_HEADER_VERSION] {
+        let mut header = fixture(11, 257);
+        header.version = version;
+        if version == GC2_HEADER_VERSION {
+            header.gc2_extension = gc2_extension();
+        }
+        header.try_finalize().unwrap();
+        let hash = header.hash;
+        let expected = borsh::object_length(&header).unwrap() as u64;
+        store.insert(hash, Arc::new(header), 0x2a).unwrap();
+        assert_eq!(store.historical_header_borsh_len_v2(hash).unwrap(), expected);
+        assert!(store.headers_access.read_from_cache(hash).is_none());
+        let cold = store.clone_with_new_cache(CachePolicy::Empty, CachePolicy::Empty);
+        assert_eq!(cold.get_header(hash).unwrap().version, version);
+        assert_eq!(cold.historical_header_borsh_len_v2(hash).unwrap(), expected);
+    }
 }

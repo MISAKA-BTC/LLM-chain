@@ -2394,6 +2394,7 @@ pub(super) fn tick_bond_budget_v1(builder: &mut TransitionBuilder<'_>, ctx: &Pal
     builder.bond_budget_op(PalwBudgetGrowthV1::rows(reporter_rows), |budget, _, j| {
         budget.release_reporter_income_v1(&mirror.policy, now, j)
     })?;
+    super::palw_court_capacity_fold_v1::expire_unassigned_winner_slots(builder, ctx.blue_score)?;
     let due_rows = builder.state.bond_budget.as_ref().map_or(0, |b| {
         b.releases
             .iter()

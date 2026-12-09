@@ -317,8 +317,13 @@ pub(super) async fn check_exec_settlement_rewind(
         slots: vec![slot, alias_slot],
         timed_winner_contracts: false,
         winner_service_windows: Default::default(),
+        winner_periodic_stages: Default::default(),
+        planned_court_close_bound: None,
         winner_marker_calendars: Default::default(),
+        gc2_panel_reservations: Default::default(),
         winner_slots: Default::default(),
+        preceding_stock: None,
+        shared_court_slots: Default::default(),
     };
     let fold_close = |input, enabled| {
         let extras =
@@ -531,7 +536,7 @@ pub(super) async fn check_exec_settlement_rewind(
         )
         .unwrap();
         let original_tx =
-            funded_carrier(Qf1OriginalCarrier { body: &body, signature: signature.as_slice().try_into().unwrap() }.encode(), 1);
+            funded_carrier(Qf1OriginalCarrier { gc2: None, body: &body, signature: signature.as_slice().try_into().unwrap() }.encode(), 1);
         let source = Moe2AwardReference::for_slot(original, attempt, &slot);
         let original_reference = funded_carrier(source.encode_with_registration(&court_registration).unwrap(), 5);
 

@@ -93,6 +93,10 @@ message KaspadMessage {
     PalwPrefixHistoryRecordMessage palwPrefixHistoryRecord = 81;
     // RFC-0037: one authenticated pruning-point row-stream generation on the existing IBD flow.
     PruningPointPalwRowStreamMessage pruningPointPalwRowStream = 82;
+    Gc2CertificateBroadcastMessage gc2CertificateBroadcast = 83;
+    Gc2CertificateInventoryRequestMessage gc2CertificateInventoryRequest = 84;
+    Gc2CertificateInventoryMessage gc2CertificateInventory = 85;
+    Gc2CertificateRequestMessage gc2CertificateRequest = 86;
   }
 }
 

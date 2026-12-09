@@ -451,6 +451,10 @@ pub enum PalwMonetaryMaterialDemandV1 {
     Segmented { position: u32, part: u32 },
 }
 impl PalwMonetaryMaterialProviderStoreV1 {
+    /// Exact signed generation after physical bundle recovery, including every dependency.
+    pub fn has_exact_original_manifest(&self, consent: Hash64, expected: &PalwMaterialManifestV1) -> bool {
+        self.contracts.get(&consent).is_some_and(|(id, manifest, _)| *id == expected.id() && manifest == expected)
+    }
     pub fn holds_material_consent_v4(&self, consent: Hash64) -> bool {
         self.contracts.contains_key(&consent)
     }

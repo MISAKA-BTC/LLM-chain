@@ -9,6 +9,9 @@ pub mod epoch_accumulator;
 // kaspa-pq Selected-Parent EVM Lane (ADR-0020): per-block EVM header / state
 // snapshot + canonical-heads stores (prefixes 201/206/209).
 pub mod evm;
+pub(crate) mod gc2_ledger;
+pub mod gc2_bootstrap;
+pub(crate) mod gc2_certificates;
 pub mod ghostdag;
 pub mod headers;
 pub mod headers_selected_tip;

@@ -11,20 +11,68 @@ pub fn fund_holder_carrier(
     packet: Vec<u8>,
     cap: u64,
 ) -> Result<Transaction, String> {
+    fund_holder_carrier_at_least(config, payer_key, point, entry, packet, cap, 0)
+}
+
+/// Price a separately approved native admission minimum and the ordinary relay fee
+/// against the same named payer cap.
+pub fn fund_holder_carrier_at_least(
+    config: &Config, payer_key: &ml_dsa_87::MLDSA87KeyPair, point:TransactionOutpoint,
+    entry:&UtxoEntry, packet:Vec<u8>, cap:u64, minimum:u64,
+)->Result<Transaction,String>{
     let payer = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
         &kaspa_hashes::blake2b_512_address_payload(payer_key.verification_key.as_ref()).as_bytes(),
     );
     if entry.script_public_key != payer {
         return Err("TB1 Ready funding does not belong to configured payer".into());
     }
-    let minimum = kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0);
-    if minimum > cap { return Err("split filing price exceeds authorized cap".into()); }
+    let minimum = minimum.max(kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0));
+    if minimum > cap { return Err("carrier minimum fee exceeds authorized cap".into()); }
     let tx = signed_carrier(config, payer_key, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None, None, minimum)?;
     let fee = entry.amount.checked_sub(tx.outputs[0].value).ok_or("invalid Ready change")?;
     if fee > cap {
         return Err("TB1 Ready relay fee exceeds authorized cap".into());
     }
     Ok(tx)
+}
+
+/// Price and sign only a pre-authorized GC2 source subset. The caller selects
+/// eligible coins from the original reservation and verifies the final signed
+/// native envelope before exposing the transaction.
+pub fn fund_gc2_sponsor_group(config:&Config,key:&ml_dsa_87::MLDSA87KeyPair,packet:&[u8],
+    coins:&[(TransactionOutpoint,UtxoEntry)],cap:u64)->Result<Option<Transaction>,String> {
+    let params=&config.params;
+    if coins.is_empty() || coins.len()>64 || cap==0{return Err("invalid GC2 finite sponsor request".into());}
+    let script=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&blake2b_512_address_payload(key.verification_key.as_ref()).as_bytes());
+    if coins.iter().enumerate().any(|(i,(p,e))|e.script_public_key!=script || coins[..i].iter().any(|(prior,_)|prior==p)){
+        return Err("GC2 sponsor group repeats a source or changes the original owner".into());
+    }
+    let total=coins.iter().try_fold(0u64,|n,(_,e)|n.checked_add(e.amount)).ok_or("GC2 sponsor value overflows")?;
+    let make_script=|signature:&[u8]|kaspa_txscript::script_builder::ScriptBuilder::new().add_data(signature)
+        .and_then(|b|b.add_data(key.verification_key.as_slice())).map(|b|b.drain()).map_err(|e|e.to_string());
+    let dummy=make_script(&vec![0;kaspa_txscript::MLDSA87_SIG_LEN+1])?;
+    let mut tx=Transaction::new(TX_VERSION,coins.iter().map(|(p,_)|TransactionInput::new(*p,dummy.clone(),MAX_TX_IN_SEQUENCE_NUM,1)).collect(),
+        vec![TransactionOutput::new(total,script)],0,SUBNETWORK_ID_PALW_LIFECYCLE.clone(),0,packet.to_vec());
+    let calculator=MassCalculator::new(params.mass_per_tx_byte,params.mass_per_script_pub_key_byte,params.mass_per_sig_op,params.storage_mass_parameter);
+    let fee=relay_fee_for_compute_mass(calculator.calc_non_contextual_masses(&tx).compute_mass);
+    if total<=fee || fee>cap{return Ok(None);}
+    tx.outputs[0].value=total-fee;
+    for i in &mut tx.inputs{i.signature_script.clear();}
+    tx.finalize();
+    let mtx=MutableTransaction::with_entries(tx,coins.iter().map(|(_,e)|e.clone()).collect());
+    let storage=calculator.calc_contextual_masses(&mtx.as_verifiable()).ok_or("GC2 sponsor final storage mass unavailable")?.storage_mass;
+    mtx.tx.set_mass(storage);
+    let reused=Mldsa87SigHashReusedValuesUnsync::new();let mut scripts=Vec::with_capacity(coins.len());
+    for i in 0..coins.len(){
+        let digest=calc_mldsa87_signature_hash(&mtx.as_verifiable(),i,SIG_HASH_ALL,&reused);
+        let mut sig=ml_dsa_87::sign(&key.signing_key,digest.as_byte_slice(),MLDSA87_TX_CONTEXT,[0;32])
+            .map_err(|e|format!("GC2 sponsor signing: {e:?}"))?.as_ref().to_vec();
+        sig.push(SIG_HASH_ALL.to_u8());scripts.push(make_script(&sig)?);
+    }
+    let mut tx=mtx.tx;
+    for (i,signature) in tx.inputs.iter_mut().zip(scripts){i.signature_script=signature;}
+    tx.finalize();
+    Ok(Some(tx))
 }
 
 /// **The fee a replacement pays** so the pool takes it over the carrier it replaces: the relay floor,
@@ -154,6 +202,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gc2_sponsor_prices_actual_two_input_subset_and_rejects_insufficient_cap() {
+        let config=Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
+        let key=ml_dsa_87::generate_key_pair([42;32]);
+        let script=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&blake2b_512_address_payload(key.verification_key.as_ref()).as_bytes());
+        let coin=|i| (TransactionOutpoint::new(Hash64::from_u64_word(9),i),UtxoEntry::new(2_000_000,script.clone(),1,false));
+        let coins=[coin(1),coin(4)];
+        let tx=fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&coins,1_000_000).unwrap().unwrap();
+        assert_eq!(tx.inputs.len(),2);assert_ne!(tx.inputs[0].signature_script,tx.inputs[1].signature_script);
+        let actual=4_000_000-tx.outputs[0].value;assert!(actual>0 && actual<=1_000_000);
+        assert!(fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&coins,actual-1).unwrap().is_none());
+        assert!(fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&[coin(1),coin(1)],1_000_000).is_err());
+    }
+
+    #[test]
     fn common_tb1_control_fees_match_the_operator_budget() {
         let config = Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
         let payer = ml_dsa_87::generate_key_pair([42; 32]);
@@ -198,5 +260,9 @@ mod tests {
         assert!(final_mass > 0);
         assert_eq!(tx.mass(), final_mass);
         assert!(fund_holder_carrier(&config, &key, point, &entry, vec![0; 24_346], cap - 1).is_err());
+        let minimum=cap+100;
+        let paid=fund_holder_carrier_at_least(&config,&key,point,&entry,vec![0;24_346],minimum,minimum).unwrap();
+        assert_eq!(entry.amount-paid.outputs[0].value,minimum);
+        assert!(fund_holder_carrier_at_least(&config,&key,point,&entry,vec![0;24_346],minimum-1,minimum).is_err());
     }
 }

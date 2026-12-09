@@ -411,7 +411,7 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
     use crate::palw_tb1::stage_capacity::{Policy, Resources};
     const TEST_POLICY: Policy = Policy {
         partition: Resources([200_000, 200_000, 32, 32, 32, 2_000_000]), phases: [[Resources([1, 1, 1, 1, 1, 606_539]); 9]; 3],
-        max_open_assignments: 2, short_freeze: true, authenticated_handover: true,
+        max_open_assignments: 2, short_freeze: true, authenticated_handover: true, original_window: false,
     };
     for purpose in 0..3 {
         let mut policy = TEST_POLICY;
@@ -482,6 +482,12 @@ fn initial_tb1_recovery_has_its_own_advertised_boundary() {
 
 #[test]
 fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
+    for original_window in [false, true] {
+        check_paid_mainnet_genesis(original_window);
+    }
+}
+
+fn check_paid_mainnet_genesis(original_window: bool) {
     use crate::{Hash, Hash64, palw_tb1::{mad2_profile::test_profile, paid_profile::PaidTb1Profile, panel_policy, stage_capacity}};
     let cut = 100;
     let governance = crate::palw_tb1::mad2_profile::ModelGovernanceProfile { pause_sompi: 7, resume_sompi: 9, ..test_profile(cut, cut) };
@@ -497,6 +503,9 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     panel.max_originals = 2;
     let mut stage = stage_capacity::TESTNET12_INITIAL_POLICY;
     stage.max_open_assignments = 1;
+    let historical_policy = stage.id();
+    stage.original_window = original_window;
+    assert_eq!(stage.id() != historical_policy, original_window);
     let mut target = [0; 33];
     target[1] = 127;
     let card = PaidTb1Profile {
@@ -517,6 +526,7 @@ fn mainnet_paid_profile_uses_its_own_capacity_target_and_committee() {
     assert!(!params.palw_t12_initial_recovery_active_at(cut));
     assert!(params.palw_common_recovery_active_at(cut));
     assert_eq!(params.palw_tb1_bootstrap_plan_at(cut), Some(card.predecessor_plan));
+    assert_eq!(params.palw_tb1_stage_capacity_policy().unwrap().original_window, original_window);
     assert_eq!(params.palw_tb1_stage_capacity_policy().unwrap().id(), card.stage_capacity.id());
     assert_eq!(panel_policy::public_panel_policy(&params, cut).unwrap().id(), card.panel.id());
     assert!(params.palw_paid_registration_target(cut).is_none());

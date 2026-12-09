@@ -98,7 +98,7 @@ impl Tb1ExposureJournal {
         Ok((end, share))
     }
 
-    fn retain_ready_share(&self, share: Tb1Field, ready: &Tb1Ready<'_>, storage_key: &[u8; 32]) -> io::Result<()> {
+    pub(super) fn retain_ready_share(&self, share: Tb1Field, ready: &Tb1Ready<'_>, storage_key: &[u8; 32]) -> io::Result<()> {
         let path = self.share_path(ready.round_ref, ready.dealer_slot)?;
         let context = self.share_context(ready.dealer_slot, ready.end);
         // All writers hold the round journal's exclusive lease. A killed

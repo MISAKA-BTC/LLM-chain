@@ -111,10 +111,12 @@ impl PrivateHistoricalClockV1 {
                             if next != last {
                                 kaspa_core::time::test_clock::advance_to(next);
                                 HEARTBEAT_CLOCK_CHANGED.notify_one();
-                                eprintln!(
-                                    "[private-historical-clock] requested_ms={next} observed_ms={}",
+                                let acknowledgement = format!(
+                                    "[private-historical-clock] requested_ms={next} observed_ms={}\n",
                                     kaspa_core::time::unix_now()
                                 );
+                                // Format the complete record before writing to the shared log.
+                                eprint!("{acknowledgement}");
                                 last = next;
                             }
                             last_error = None;
@@ -126,7 +128,8 @@ impl PrivateHistoricalClockV1 {
                             }
                         }
                     }
-                    thread::sleep(Duration::from_millis(100));
+                    // The isolated controller waits for all four acknowledgements before the next slot.
+                    thread::sleep(Duration::from_millis(25));
                 }
             })
             .map_err(|e| e.to_string())?;

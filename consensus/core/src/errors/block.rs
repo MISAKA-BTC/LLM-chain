@@ -53,6 +53,9 @@ pub enum RuleError {
     #[error("wrong block version: got {0} but expected {1}")]
     WrongBlockVersion(u16, u16),
 
+    #[error("invalid isolated GC2 header binding: {0}")]
+    InvalidGc2Header(String),
+
     #[error("unknown pow_algo_id {0}: Phase 1 admits only kHeavyHash (POW_ALGO_ID_KHEAVYHASH = 1)")]
     UnknownPowAlgoId(u8),
 

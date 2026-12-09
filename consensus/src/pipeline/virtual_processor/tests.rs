@@ -8838,7 +8838,7 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     // same way the verifier will (mergeset = [genesis], no payloads ⇒ no
     // accepted txs; EVM parent = none ⇒ genesis state).
     let payload1 = EvmExecutionPayload::default();
-    let mut b1 = consensus.build_utxo_valid_block_with_parents(1.into(), vec![genesis], miner_data.clone(), vec![]);
+    let mut b1 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![genesis], miner_data.clone(), vec![]);
     b1.header.version = EVM_HEADER_VERSION;
     b1.header.evm_payload_hash = payload1.payload_hash();
     let input1 = EvmBlockInput {
@@ -8860,11 +8860,13 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     let (exp1, snap1) = kaspa_evm::snapshot::execute_block_from_snapshot(&EvmStateSnapshot::default(), &input1).unwrap();
     b1.header.evm_commitment_root = exp1.header.commitment_root();
     b1.evm_payload = payload1;
+    b1.header.finalize();
+    let b1_hash = b1.header.hash;
     consensus.validate_and_insert_block(b1.to_immutable()).virtual_state_task.await.unwrap();
 
-    assert_eq!(storage.evm_header_store.get(1.into()).unwrap(), exp1.header, "b1's EVM result persisted by the pipeline");
+    assert_eq!(storage.evm_header_store.get(b1_hash).unwrap(), exp1.header, "b1's EVM result persisted by the pipeline");
     assert_eq!(exp1.header.evm_number, 1);
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(1u64), "heads moved to the sink");
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b1_hash, "heads moved to the sink");
 
     // ---- b2: carries its OWN non-empty payload (a declared coinbase + extra
     // data) — proving payload persistence at body commit and EVM state chaining
@@ -8876,14 +8878,14 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
         extra_data: vec![0x4D, 0x53, 0x4B],
         ..Default::default()
     };
-    let mut b2 = consensus.build_utxo_valid_block_with_parents(2.into(), vec![1.into()], miner_data.clone(), vec![]);
+    let mut b2 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![b1_hash], miner_data.clone(), vec![]);
     b2.header.version = EVM_HEADER_VERSION;
     b2.header.evm_payload_hash = payload2.payload_hash();
     let input2 = EvmBlockInput {
         market: Default::default(),
         parent: Some(&exp1.header),
         header_timestamp_ms: b2.header.timestamp,
-        selected_parent_hash: BlockHash::from(1u64).as_bytes(),
+        selected_parent_hash: b1_hash.as_bytes(),
         blue_work_be: b2.header.blue_work.to_be_bytes().to_vec(),
         daa_score: b2.header.daa_score,
         payload: &payload2,
@@ -8898,14 +8900,16 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     let (exp2, _snap2) = kaspa_evm::snapshot::execute_block_from_snapshot(&snap1, &input2).unwrap();
     b2.header.evm_commitment_root = exp2.header.commitment_root();
     b2.evm_payload = payload2.clone();
+    b2.header.finalize();
+    let b2_hash = b2.header.hash;
     consensus.validate_and_insert_block(b2.to_immutable()).virtual_state_task.await.unwrap();
 
-    let stored2 = storage.evm_header_store.get(2.into()).unwrap();
+    let stored2 = storage.evm_header_store.get(b2_hash).unwrap();
     assert_eq!(stored2, exp2.header);
     assert_eq!(stored2.evm_number, 2);
     assert_eq!(stored2.parent_state_root, exp1.header.state_root, "EVM state chains selected-parent-wise");
-    assert_eq!(storage.evm_payload_store.get(2.into()).unwrap(), payload2, "own payload persisted at body commit");
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(2u64));
+    assert_eq!(storage.evm_payload_store.get(b2_hash).unwrap(), payload2, "own payload persisted at body commit");
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b2_hash);
 
     // ADR-0109 Decision 4 (I-4): `safe` is the DNS-confirmed anchor when it is a chain ancestor of the
     // sink that carries an EVM result — b1 here — and the sink when the anchor carries none.
@@ -8917,43 +8921,45 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
             state.last_dns_confirmed_anchor = anchor;
             vp.dns_state_store.write().set(state).unwrap();
             let mut batch = rocksdb::WriteBatch::default();
-            vp.update_evm_canonical_heads(&mut batch, 2.into());
+            vp.update_evm_canonical_heads(&mut batch, b2_hash);
             vp.db.write(batch).unwrap();
             storage.evm_heads_store.read().get().unwrap()
         };
-        let heads = point_anchor_at(1.into());
-        assert_eq!((heads.latest, heads.safe), (BlockHash::from(2u64), BlockHash::from(1u64)), "safe = the DNS-confirmed anchor b1");
+        let heads = point_anchor_at(b1_hash);
+        assert_eq!((heads.latest, heads.safe), (b2_hash, b1_hash), "safe = the DNS-confirmed anchor b1");
         let heads = point_anchor_at(BlockHash::from(0xDEADu64));
-        assert_eq!(heads.safe, BlockHash::from(2u64), "an anchor with no EVM result leaves safe at the sink, as before");
+        assert_eq!(heads.safe, b2_hash, "an anchor with no EVM result leaves safe at the sink, as before");
     }
 
     // ---- b3: a commitment FAULT (producer lied about the acceptance result).
     // The block enters the DAG but is disqualified from the chain — exactly the
     // UTXO-fault shape — and no EVM rows are written for it.
     let payload3 = EvmExecutionPayload::default();
-    let mut b3 = consensus.build_utxo_valid_block_with_parents(3.into(), vec![2.into()], miner_data.clone(), vec![]);
+    let mut b3 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![b2_hash], miner_data.clone(), vec![]);
     b3.header.version = EVM_HEADER_VERSION;
     b3.header.evm_payload_hash = payload3.payload_hash();
     b3.header.evm_commitment_root = Hash64::from_bytes([0xEE; 64]);
     b3.evm_payload = payload3.clone();
+    b3.header.finalize();
+    let b3_hash = b3.header.hash;
     let _ = consensus.validate_and_insert_block(b3.to_immutable()).virtual_state_task.await;
-    assert_eq!(consensus.block_status(3.into()), BlockStatus::StatusDisqualifiedFromChain, "commitment mismatch ⇒ chain-disqualified");
-    assert!(!storage.evm_header_store.has(3.into()).unwrap(), "no EVM rows for a disqualified block");
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(2u64), "heads did NOT follow the faulty block");
+    assert_eq!(consensus.block_status(b3_hash), BlockStatus::StatusDisqualifiedFromChain, "commitment mismatch ⇒ chain-disqualified");
+    assert!(!storage.evm_header_store.has(b3_hash).unwrap(), "no EVM rows for a disqualified block");
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b2_hash, "heads did NOT follow the faulty block");
 
     // ---- b4: a valid sibling continuation on b2 — the chain recovers past the
     // disqualified b3 (b3 ∉ past(b4), so b3's payload is NOT accepted by b4)
     // and the heads advance. b1/b2 results are reused (their diffs exist ⇒ the
     // KeyNotFound execution arm is never re-entered: no re-execution on reorg).
     let payload4 = EvmExecutionPayload::default();
-    let mut b4 = consensus.build_utxo_valid_block_with_parents(4.into(), vec![2.into()], miner_data, vec![]);
+    let mut b4 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![b2_hash], miner_data, vec![]);
     b4.header.version = EVM_HEADER_VERSION;
     b4.header.evm_payload_hash = payload4.payload_hash();
     let input4 = EvmBlockInput {
         market: Default::default(),
         parent: Some(&exp2.header),
         header_timestamp_ms: b4.header.timestamp,
-        selected_parent_hash: BlockHash::from(2u64).as_bytes(),
+        selected_parent_hash: b2_hash.as_bytes(),
         blue_work_be: b4.header.blue_work.to_be_bytes().to_vec(),
         daa_score: b4.header.daa_score,
         payload: &payload4,
@@ -8973,12 +8979,14 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     let (exp4, _) = kaspa_evm::snapshot::execute_block_from_snapshot(&snap2, &input4).unwrap();
     b4.header.evm_commitment_root = exp4.header.commitment_root();
     b4.evm_payload = payload4;
+    b4.header.finalize();
+    let b4_hash = b4.header.hash;
     consensus.validate_and_insert_block(b4.to_immutable()).virtual_state_task.await.unwrap();
 
-    assert_eq!(storage.evm_header_store.get(4.into()).unwrap().evm_number, 3, "b4 is EVM block 3 on the selected chain");
+    assert_eq!(storage.evm_header_store.get(b4_hash).unwrap().evm_number, 3, "b4 is EVM block 3 on the selected chain");
     assert_eq!(
         storage.evm_heads_store.read().get().unwrap().latest,
-        BlockHash::from(4u64),
+        b4_hash,
         "heads recovered past the disqualified block"
     );
 
@@ -8997,11 +9005,11 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     assert_eq!(template.block.header.version, EVM_HEADER_VERSION, "evm-active template declares v2");
     assert_eq!(template.block.header.evm_payload_hash, EvmExecutionPayload::default().payload_hash());
     assert_ne!(template.block.header.evm_commitment_root, Hash64::default(), "the template committed a real acceptance result");
-    let mut b5 = template.block;
-    b5.header.hash = 5u64.into(); // test identity (PoW skipped)
+    let b5 = template.block;
+    let b5_hash = b5.header.hash;
     consensus.validate_and_insert_block(b5.to_immutable()).virtual_state_task.await.unwrap();
-    assert!(storage.evm_header_store.has(5.into()).unwrap(), "the self-mined block executed + persisted");
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(5u64));
+    assert!(storage.evm_header_store.has(b5_hash).unwrap(), "the self-mined block executed + persisted");
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b5_hash);
 
     // ---- b6 (§16-1): a template with an EVM-mempool candidate — the §15
     // step-6 own-payload path. The fixture is a signed EIP-1559 transfer on
@@ -9035,10 +9043,10 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
         template.block.evm_payload.payload_hash(),
         "the header commits the NON-empty payload"
     );
-    let mut b6 = template.block;
-    b6.header.hash = 6u64.into();
+    let b6 = template.block;
+    let b6_hash = b6.header.hash;
     consensus.validate_and_insert_block(b6.to_immutable()).virtual_state_task.await.unwrap();
-    assert!(storage.evm_payload_store.has(6.into()).unwrap(), "the non-empty own payload persisted at commit_body");
+    assert!(storage.evm_payload_store.has(b6_hash).unwrap(), "the non-empty own payload persisted at commit_body");
 
     // ---- b7: the NEXT template accepts b6's payload (mergeset delayed
     // acceptance): the unfunded sender makes the tx a deterministic class-2
@@ -9052,13 +9060,13 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
             TemplateBuildMode::Standard,
         )
         .unwrap();
-    let mut b7 = template.block;
-    b7.header.hash = 7u64.into();
+    let b7 = template.block;
+    let b7_hash = b7.header.hash;
     consensus.validate_and_insert_block(b7.to_immutable()).virtual_state_task.await.unwrap();
-    let h7 = storage.evm_header_store.get(7.into()).unwrap();
+    let h7 = storage.evm_header_store.get(b7_hash).unwrap();
     assert_eq!(h7.skipped_tx_count, 1, "b6's unfunded payload tx was class-2 skipped at acceptance");
     assert_eq!(h7.accepted_tx_count, 0);
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(7u64));
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b7_hash);
 
     // §16-3: the tx-lookup index recorded the journey — included in b6 (DA
     // visibility), never accepted, last skip = class 2 (unfunded sender). The
@@ -9069,7 +9077,7 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
         raw
     });
     let row = storage.evm_tx_index_store.get_or_default(fixture_hash).unwrap();
-    assert_eq!(row.included_in, vec![BlockHash::from(6u64)], "DA visibility: the payload block carrying the tx");
+    assert_eq!(row.included_in, vec![b6_hash], "DA visibility: the payload block carrying the tx");
     assert!(row.accepted_in.is_empty(), "never executed (unfunded)");
     assert_eq!(row.last_skip_class, Some(2));
 
@@ -9078,7 +9086,7 @@ async fn evm_active_chain_executes_persists_and_moves_heads() {
     // eth_getTransactionByHash/receipt adapter now uses.
     let stored = storage.evm_raw_tx_store.get(fixture_hash).unwrap().expect("raw tx indexed by hash");
     assert_eq!(stored.raw, raw_n0, "raw EIP-2718 bytes round-trip by hash");
-    assert_eq!(stored.payload_block, BlockHash::from(6u64), "carrying payload block recorded");
+    assert_eq!(stored.payload_block, b6_hash, "carrying payload block recorded");
     assert_eq!(
         consensus.consensus_clone().get_evm_raw_tx(fixture_hash).unwrap(),
         Some(raw_n0.clone()),
@@ -9119,7 +9127,7 @@ async fn evm_active_canonical_number_map_follows_reorg() {
 
     // ---- b1 (#1): empty payload on genesis (mirrors the EVM-active test).
     let payload1 = EvmExecutionPayload::default();
-    let mut b1 = consensus.build_utxo_valid_block_with_parents(1.into(), vec![genesis], miner_data.clone(), vec![]);
+    let mut b1 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![genesis], miner_data.clone(), vec![]);
     b1.header.version = EVM_HEADER_VERSION;
     b1.header.evm_payload_hash = payload1.payload_hash();
     let input1 = EvmBlockInput {
@@ -9141,18 +9149,20 @@ async fn evm_active_canonical_number_map_follows_reorg() {
     let (exp1, snap1) = kaspa_evm::snapshot::execute_block_from_snapshot(&EvmStateSnapshot::default(), &input1).unwrap();
     b1.header.evm_commitment_root = exp1.header.commitment_root();
     b1.evm_payload = payload1;
+    b1.header.finalize();
+    let b1_hash = b1.header.hash;
     consensus.validate_and_insert_block(b1.to_immutable()).virtual_state_task.await.unwrap();
 
     // ---- b2 (#2): on b1.
     let payload2 = EvmExecutionPayload::default();
-    let mut b2 = consensus.build_utxo_valid_block_with_parents(2.into(), vec![1.into()], miner_data.clone(), vec![]);
+    let mut b2 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![b1_hash], miner_data.clone(), vec![]);
     b2.header.version = EVM_HEADER_VERSION;
     b2.header.evm_payload_hash = payload2.payload_hash();
     let input2 = EvmBlockInput {
         market: Default::default(),
         parent: Some(&exp1.header),
         header_timestamp_ms: b2.header.timestamp,
-        selected_parent_hash: BlockHash::from(1u64).as_bytes(),
+        selected_parent_hash: b1_hash.as_bytes(),
         blue_work_be: b2.header.blue_work.to_be_bytes().to_vec(),
         daa_score: b2.header.daa_score,
         payload: &payload2,
@@ -9167,20 +9177,21 @@ async fn evm_active_canonical_number_map_follows_reorg() {
     let (exp2, snap2) = kaspa_evm::snapshot::execute_block_from_snapshot(&snap1, &input2).unwrap();
     b2.header.evm_commitment_root = exp2.header.commitment_root();
     b2.evm_payload = payload2;
+    b2.header.finalize();
+    let b2_hash = b2.header.hash;
     consensus.validate_and_insert_block(b2.to_immutable()).virtual_state_task.await.unwrap();
-    assert_eq!(storage.evm_number_store.get(2).unwrap(), Some(BlockHash::from(2u64)), "b2 claims #2");
+    assert_eq!(storage.evm_number_store.get(2).unwrap(), Some(b2_hash), "b2 claims #2");
 
-    // ---- x3 (#3) on b2 — the initial sink. Hash 9 wins the equal-blue-work
-    // tiebreak vs y3 (hash 5), so x3 stays canonical at #3 until y4 reorgs.
+    // The greater finalized sibling hash wins the equal-work tie until the other branch extends.
     let payloadx = EvmExecutionPayload::default();
-    let mut x3 = consensus.build_utxo_valid_block_with_parents(9.into(), vec![2.into()], miner_data.clone(), vec![]);
+    let mut x3 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![b2_hash], miner_data.clone(), vec![]);
     x3.header.version = EVM_HEADER_VERSION;
     x3.header.evm_payload_hash = payloadx.payload_hash();
     let inputx = EvmBlockInput {
         market: Default::default(),
         parent: Some(&exp2.header),
         header_timestamp_ms: x3.header.timestamp,
-        selected_parent_hash: BlockHash::from(2u64).as_bytes(),
+        selected_parent_hash: b2_hash.as_bytes(),
         blue_work_be: x3.header.blue_work.to_be_bytes().to_vec(),
         daa_score: x3.header.daa_score,
         payload: &payloadx,
@@ -9192,25 +9203,23 @@ async fn evm_active_canonical_number_map_follows_reorg() {
         typed_receipt_root_activation_daa_score: inert,
         user_gas_cap: kaspa_consensus_core::evm::MAX_EVM_ACCEPTED_GAS_PER_CHAIN_BLOCK,
     };
-    let (expx, _snapx) = kaspa_evm::snapshot::execute_block_from_snapshot(&snap2, &inputx).unwrap();
+    let (expx, snapx) = kaspa_evm::snapshot::execute_block_from_snapshot(&snap2, &inputx).unwrap();
     assert_eq!(expx.header.evm_number, 3);
     x3.header.evm_commitment_root = expx.header.commitment_root();
     x3.evm_payload = payloadx;
-    consensus.validate_and_insert_block(x3.to_immutable()).virtual_state_task.await.unwrap();
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(9u64), "x3 is the sink");
-    assert_eq!(storage.evm_number_store.get(3).unwrap(), Some(BlockHash::from(9u64)), "x3 canonical at #3 before the reorg");
+    x3.header.nonce = 19;
+    x3.header.finalize();
 
-    // ---- y3 (#3) on b2 — a sibling of x3. Equal blue work, lower hash (5 < 9)
-    // ⇒ x3 keeps the sink; y3 is inserted but not yet selected/validated.
+    // Build the sibling before choosing which equal-work branch to submit first.
     let payloady3 = EvmExecutionPayload::default();
-    let mut y3 = consensus.build_utxo_valid_block_with_parents(5.into(), vec![2.into()], miner_data.clone(), vec![]);
+    let mut y3 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![b2_hash], miner_data.clone(), vec![]);
     y3.header.version = EVM_HEADER_VERSION;
     y3.header.evm_payload_hash = payloady3.payload_hash();
     let inputy3 = EvmBlockInput {
         market: Default::default(),
         parent: Some(&exp2.header),
         header_timestamp_ms: y3.header.timestamp,
-        selected_parent_hash: BlockHash::from(2u64).as_bytes(),
+        selected_parent_hash: b2_hash.as_bytes(),
         blue_work_be: y3.header.blue_work.to_be_bytes().to_vec(),
         daa_score: y3.header.daa_score,
         payload: &payloady3,
@@ -9225,20 +9234,33 @@ async fn evm_active_canonical_number_map_follows_reorg() {
     let (expy3, snapy3) = kaspa_evm::snapshot::execute_block_from_snapshot(&snap2, &inputy3).unwrap();
     y3.header.evm_commitment_root = expy3.header.commitment_root();
     y3.evm_payload = payloady3;
+    y3.header.nonce = 27;
+    y3.header.finalize();
+    let ((x3, _, _), (y3, expy3, snapy3)) = if x3.header.hash > y3.header.hash {
+        ((x3, expx, snapx), (y3, expy3, snapy3))
+    } else {
+        ((y3, expy3, snapy3), (x3, expx, snapx))
+    };
+    let x3_hash = x3.header.hash;
+    let y3_hash = y3.header.hash;
+    assert!(x3_hash > y3_hash);
+    consensus.validate_and_insert_block(x3.to_immutable()).virtual_state_task.await.unwrap();
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, x3_hash, "x3 is the sink");
+    assert_eq!(storage.evm_number_store.get(3).unwrap(), Some(x3_hash), "x3 canonical at #3 before the reorg");
     consensus.validate_and_insert_block(y3.to_immutable()).virtual_state_task.await.unwrap();
-    assert_eq!(storage.evm_number_store.get(3).unwrap(), Some(BlockHash::from(9u64)), "x3 still canonical at #3 (y3 not selected)");
+    assert_eq!(storage.evm_number_store.get(3).unwrap(), Some(x3_hash), "x3 still canonical at #3 (y3 not selected)");
 
     // ---- y4 (#4) on y3 — the heavier branch (2 blocks past b2) reorgs the sink
     // from x3 to y4. The selected chain is now ...b2, y3(#3), y4(#4).
     let payloady4 = EvmExecutionPayload::default();
-    let mut y4 = consensus.build_utxo_valid_block_with_parents(6.into(), vec![5.into()], miner_data, vec![]);
+    let mut y4 = consensus.build_utxo_valid_block_with_parents(blockhash::NONE, vec![y3_hash], miner_data, vec![]);
     y4.header.version = EVM_HEADER_VERSION;
     y4.header.evm_payload_hash = payloady4.payload_hash();
     let inputy4 = EvmBlockInput {
         market: Default::default(),
         parent: Some(&expy3.header),
         header_timestamp_ms: y4.header.timestamp,
-        selected_parent_hash: BlockHash::from(5u64).as_bytes(),
+        selected_parent_hash: y3_hash.as_bytes(),
         blue_work_be: y4.header.blue_work.to_be_bytes().to_vec(),
         daa_score: y4.header.daa_score,
         payload: &payloady4,
@@ -9254,20 +9276,22 @@ async fn evm_active_canonical_number_map_follows_reorg() {
     assert_eq!(expy4.header.evm_number, 4);
     y4.header.evm_commitment_root = expy4.header.commitment_root();
     y4.evm_payload = payloady4;
+    y4.header.finalize();
+    let y4_hash = y4.header.hash;
     consensus.validate_and_insert_block(y4.to_immutable()).virtual_state_task.await.unwrap();
 
     // The reorg detached x3 and attached y3(#3) + y4(#4):
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(6u64), "sink reorged to y4");
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, y4_hash, "sink reorged to y4");
     assert_eq!(
         storage.evm_number_store.get(3).unwrap(),
-        Some(BlockHash::from(5u64)),
+        Some(y3_hash),
         "#3 now resolves to y3 (canonical), not the detached x3"
     );
-    assert_eq!(storage.evm_number_store.get(4).unwrap(), Some(BlockHash::from(6u64)), "y4 claimed #4");
-    assert_eq!(storage.evm_number_store.get(2).unwrap(), Some(BlockHash::from(2u64)), "#2 (below the fork) is unchanged");
-    assert_ne!(storage.evm_number_store.get(3).unwrap(), Some(BlockHash::from(9u64)), "the detached x3 no longer owns #3");
+    assert_eq!(storage.evm_number_store.get(4).unwrap(), Some(y4_hash), "y4 claimed #4");
+    assert_eq!(storage.evm_number_store.get(2).unwrap(), Some(b2_hash), "#2 (below the fork) is unchanged");
+    assert_ne!(storage.evm_number_store.get(3).unwrap(), Some(x3_hash), "the detached x3 no longer owns #3");
     // The detached x3 stays queryable by L1 hash (immutable rows survive).
-    assert!(storage.evm_header_store.has(9.into()).unwrap(), "x3's immutable EVM rows survive the reorg (hash-queryable)");
+    assert!(storage.evm_header_store.has(x3_hash).unwrap(), "x3's immutable EVM rows survive the reorg (hash-queryable)");
 
     consensus.shutdown(wait_handles);
 }
@@ -9432,10 +9456,10 @@ async fn evm_y9_full_cap_payload_block_validates_and_executes() {
     assert!(assembled <= MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK, "assembled payload within the cap");
     assert!(assembled > MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK - per_tx, "assembled payload NEAR the cap");
 
-    let mut b1 = template.block;
-    b1.header.hash = 1u64.into();
+    let b1 = template.block;
+    let b1_hash = b1.header.hash;
     consensus.validate_and_insert_block(b1.to_immutable()).virtual_state_task.await.unwrap();
-    assert!(storage.evm_payload_store.has(1.into()).unwrap(), "full-cap payload persisted at commit_body");
+    assert!(storage.evm_payload_store.has(b1_hash).unwrap(), "full-cap payload persisted at commit_body");
 
     // The next chain block accepts b1's payload: every copy is a deterministic
     // skip (unfunded sender), the block stays valid, the heads advance — a
@@ -9447,13 +9471,13 @@ async fn evm_y9_full_cap_payload_block_validates_and_executes() {
             TemplateBuildMode::Standard,
         )
         .unwrap();
-    let mut b2 = template.block;
-    b2.header.hash = 2u64.into();
+    let b2 = template.block;
+    let b2_hash = b2.header.hash;
     consensus.validate_and_insert_block(b2.to_immutable()).virtual_state_task.await.unwrap();
-    let h2 = storage.evm_header_store.get(2.into()).unwrap();
+    let h2 = storage.evm_header_store.get(b2_hash).unwrap();
     assert_eq!(h2.skipped_tx_count, n as u32, "the full-cap payload was processed: every copy skipped, none accepted");
     assert_eq!(h2.accepted_tx_count, 0);
-    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, BlockHash::from(2u64));
+    assert_eq!(storage.evm_heads_store.read().get().unwrap().latest, b2_hash);
 
     consensus.shutdown(wait_handles);
 }

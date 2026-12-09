@@ -159,6 +159,25 @@ impl ExecInputTerms<'_> {
             .ok_or_else(|| invalid("invalid private EXEC target"))
     }
 
+    /// Explicit new GC2 contract. The legacy inner codec/descriptor remains
+    /// byte-identical; the outer wrapper authenticates new runtime semantics.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gc2_registration_preimage(
+        &self, profile: kaspa_consensus_core::palw_gc2::profile::Gc2Profile,
+        preparation: Hash64, rounds: &QualifiedExecPanel, owner: &MLDSA87VerificationKey,
+        max_tokens: usize, class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1, base: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        let Some(super::qf1::Qf1Use::RegisteredHex64 { decoder, frame, ticket_qualified_panel: true, court_policy: Some(_), .. }) = self.qf1
+            else { return Err(invalid("GC2 registration requires a funded registered winner contract")); };
+        if decoder.frame_tokens != kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS {
+            return Err(invalid("GC2 registration must use the explicit full64 input geometry"));
+        }
+        let inner = self.registration_preimage(preparation, rounds, owner, max_tokens)?;
+        let terms = kaspa_consensus_core::palw_gc2::runtime::derive_terms(profile, &inner, class, base, frame)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration runtime differs: {e:?}")))?;
+        kaspa_consensus_core::palw_gc2::registration::wrap(&inner, terms).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("GC2 registration wrapper: {e:?}")))
+    }
+
     /// Canonical owner-signed preimage committed by the EXEC registration key.
     pub fn registration_preimage(
         &self,
@@ -594,8 +613,8 @@ impl<'a> ExecInputBatch<'a> {
         slot: u64,
         max_close_bytes: usize,
     ) -> io::Result<BranchExecInput<'a>> {
-        let parent = state.last_point().ok_or_else(|| invalid("missing native EXEC parent"))?.block;
-        let (receipt, certificate) = state.tb1_certified_exec(parent, close).ok_or_else(|| invalid("missing certified native EXEC close"))?;
+        let parent = state.last_point().ok_or(kaspa_consensus_core::palw_state_v2::CertifiedExecReadError::MissingPoint { close })?.block;
+        let (receipt, certificate) = state.read_certified_exec(parent, close)?;
         let closure = if native.get_sink() == parent {
             match native.palw_tb1_certified_exec(parent, close) {
                 Ok((accepted, seed)) => {
@@ -852,6 +871,9 @@ impl<'a> ExecInputBatch<'a> {
     ) -> io::Result<DerivedExecInput<'a>> {
         let entry = self.entries.get(&slot).ok_or_else(|| invalid("unknown closed EXEC slot"))?;
         let (c, terms) = (&entry.context, entry.terms);
+        if kaspa_consensus_core::palw_gc2::registration::split_wrapper(c).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("invalid GC2 wrapper: {e:?}")))?.is_some() {
+            return Err(invalid("GC2 input requires the full-width runtime and native anchor, not a legacy EXEC seed"));
+        }
         let (attempt, tokens) = if let Some(mode) = terms.qf1 {
             let attempt = kaspa_consensus_core::palw_qf1::attempt(c, seed).map_err(invalid)?;
             let tokens = match mode {

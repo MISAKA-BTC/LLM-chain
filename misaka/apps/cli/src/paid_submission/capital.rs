@@ -187,7 +187,7 @@ pub(crate) async fn prepare(
         return Err(error("selected sink changed while preparing the assignment"));
     }
     let id = Transaction::try_from(tx.clone()).map_err(error)?.id();
-    save(output, pinned, node.params.genesis.hash, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
+    save(output, pinned, &node.params, &serde_json::json!({"point":view.parent,"transactions":[tx]}))?;
     println!(
         "{}",
         serde_json::json!({"transactionId":id,"pinnedBlock":pinned,"model":model,"descriptor":descriptor,

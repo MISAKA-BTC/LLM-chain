@@ -87,7 +87,11 @@ impl VirtualStateProcessor {
         let gas_cap = kaspa_consensus_core::evm::evm_user_gas_cap_v1(self.palw_execution_lane_at(header.daa_score).map(|_| {
             ctx.palw_round_verdicts.as_ref().map(|v| kaspa_consensus_core::evm::evm_distinct_permitted_rounds_v1(&v.uses)).unwrap_or(0)
         }));
-        let ordered = self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score);
+        let ordered = if let Some(order) = ctx.gc2_order() {
+            order.blocks().to_vec()
+        } else {
+            self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
+        };
         let (result, child_snapshot, _, _, parent_snapshot) = crate::processes::evm::evm_execute_acceptance_with_parent(
             &self.evm_header_store,
             &self.evm_state_store,
@@ -146,19 +150,20 @@ impl VirtualStateProcessor {
             .unwrap_or_else(|| ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }))
     }
 
-    /// Only after native fees converge may bridge inputs be checked against
-    /// the resulting UTXOs. Rebuild commitments without producing a DB stage.
+    /// Execute the same EVM projection and ordinary deposit/settlement rules,
+    /// then apply its bridge effects to this disposable native candidate. It
+    /// produces no EVM DB stage and cannot publish a snapshot.
     #[cfg(feature = "evm")]
-    pub(super) fn recommit_manifest_template_evm_v3<V: UtxoView>(
+    pub(super) fn project_template_evm_state_v1<V: UtxoView>(
         &self,
-        header: &mut Header,
+        header: &Header,
         ctx: &mut UtxoProcessingContext<'_>,
         selected_parent_utxo_view: &V,
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
-    ) -> Result<(), EvmChainContextFaultV2> {
-        let Some((result, _)) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
-            return Ok(());
+    ) -> Result<(ManifestEvmProjection, Option<(Hash64, Hash64)>), EvmChainContextFaultV2> {
+        let Some((result, vacant)) = self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))? else {
+            return Ok((ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }, None));
         };
         let claim_view = selected_parent_utxo_view.compose(&ctx.mergeset_diff);
         let locks = crate::processes::evm::validate_evm_deposit_claims(payload, &claim_view, header.daa_score)?;
@@ -180,23 +185,40 @@ impl VirtualStateProcessor {
             parent,
             settlements,
         )?;
-        header.evm_payload_hash = payload.payload_hash();
-        header.evm_commitment_root = result.header.commitment_root();
-        header.utxo_commitment = ctx.multiset_hash.clone().finalize();
-        header.finalize();
-        Ok(())
+        let roots = (payload.payload_hash(), result.header.commitment_root());
+        Ok((ManifestEvmProjection { actions: result.market_actions, vacant }, Some(roots)))
     }
 
     #[cfg(not(feature = "evm"))]
-    pub(super) fn recommit_manifest_template_evm_v3<V: UtxoView>(
+    pub(super) fn project_template_evm_state_v1<V: UtxoView>(
         &self,
-        header: &mut Header,
+        header: &Header,
         ctx: &mut UtxoProcessingContext<'_>,
         _selected_parent_utxo_view: &V,
         state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
         payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
-    ) -> Result<(), EvmChainContextFaultV2> {
+    ) -> Result<(ManifestEvmProjection, Option<(Hash64, Hash64)>), EvmChainContextFaultV2> {
         self.execute_manifest_evm_projection_v3(header.hash, header, ctx, state, Some(payload))?;
+        Ok((ManifestEvmProjection { actions: Vec::new(), vacant: Default::default() }, None))
+    }
+
+    /// Only after native fees converge may bridge inputs be checked against
+    /// the resulting UTXOs. Rebuild commitments without producing a DB stage.
+    pub(super) fn recommit_manifest_template_evm_v3<V: UtxoView>(
+        &self,
+        header: &mut Header,
+        ctx: &mut UtxoProcessingContext<'_>,
+        selected_parent_utxo_view: &V,
+        state: &kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
+        payload: &kaspa_consensus_core::evm::EvmExecutionPayload,
+    ) -> Result<(), EvmChainContextFaultV2> {
+        let (_, roots) = self.project_template_evm_state_v1(header, ctx, selected_parent_utxo_view, state, payload)?;
+        if let Some((payload_hash, commitment_root)) = roots {
+            header.evm_payload_hash = payload_hash;
+            header.evm_commitment_root = commitment_root;
+            header.utxo_commitment = ctx.multiset_hash.clone().finalize();
+            header.finalize();
+        }
         Ok(())
     }
 
@@ -292,7 +314,11 @@ impl VirtualStateProcessor {
                 // AcceptedEvmTxs(B) source: the consensus-ordered mergeset (selected
                 // parent first, then ascending blue work — §3.1 canonical order).
                 // Lane accept-order: past its fence, parents-first at this block's DAA score.
-                let sorted_mergeset: Vec<BlockHash> = self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score);
+                let sorted_mergeset: Vec<BlockHash> = if let Some(order) = ctx.gc2_order() {
+                    order.blocks().to_vec()
+                } else {
+                    self.acceptance_ordered_mergeset(&ctx.ghostdag_data, header.daa_score)
+                };
                 let map_err = market_owned_v2::execution_fault_v2;
                 // The validated flat/reconstruct seed (S9), or None ⇒ seed from 206 (the default,
                 // and the fallback for pre-activation / Unavailable parents).

@@ -1,6 +1,8 @@
 pub mod cache_policy_builder;
 pub mod ctl;
 mod exec_carrier;
+mod gc2_dealer_funding;
+mod gc2_original_history;
 pub mod factory;
 pub mod services;
 pub mod storage;
@@ -253,14 +255,28 @@ impl Consensus {
             let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 params.net.to_string().as_bytes(), Some(params.genesis.hash));
             let packet = (if preparation.is_empty() {
-                Qf1TerminalCarrier::prepared_history_filing_for(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa, payer)
+                Qf1TerminalCarrier::prepared_history_filing_for_native_v1(network.as_bytes(), state, claim, &origin, &close, evidence, params, daa, payer)
             } else {
-                Qf1TerminalCarrier::next_history_step(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa)
+                Qf1TerminalCarrier::next_history_step_native_v1(network.as_bytes(), state, claim, &origin, &close, preparation, evidence, params, daa)
             })
-                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+                .map_err(|error| match error {
+                    kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => Error::new(ErrorKind::InvalidData, why),
+                    kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => Error::new(ErrorKind::WouldBlock, why.to_string()),
+                })?;
             if self.get_virtual_daa_score() != daa { return Err(ErrorKind::WouldBlock.into()); }
             Ok(packet)
         })
+    }
+
+    /// A fresh signature is useful only while the real candidate and its selected parent
+    /// remain unchanged throughout the read. The generation also catches away-and-back changes.
+    fn with_gc2_candidate_clock<T>(&self, tip: BlockHash,
+        read: impl FnOnce(u64, u64) -> std::io::Result<T>) -> std::io::Result<T> {
+        let (generation, before) = self.lkg_virtual_state.load_versioned();
+        if before.ghostdag_data.selected_parent != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+        let result = read(before.ghostdag_data.blue_score, before.daa_score);
+        if self.lkg_virtual_state.load_versioned().0 != generation { return Err(std::io::ErrorKind::WouldBlock.into()); }
+        result
     }
 
     fn read_holder_state<T>(
@@ -289,20 +305,29 @@ impl Consensus {
     ) -> std::io::Result<T>) -> std::io::Result<T> {
         use crate::model::stores::virtual_state::VirtualStateStoreReader;
         use std::io::{Error, ErrorKind};
-        self.read_holder_state(tip, |state, _| {
+        let installed = self.config.params.isolated_gc2_profile();
+        let generation = installed.map(|_| self.lkg_virtual_state.load_versioned().0);
+        let result = self.read_holder_state(tip, |state, _| {
             let stores = self.virtual_stores.read();
-            let current = stores.state.get().map_err(Error::other)?;
-            if current.ghostdag_data.selected_parent != tip || state.last_point().is_none_or(|point| point.block != tip) {
-                return Err(Error::new(ErrorKind::WouldBlock, "selected TB1 funding view changed"));
+            let current = stores.state.get().map_err(reader_store_io_error)?;
+            if state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(Error::new(ErrorKind::WouldBlock, "selected TB1 native funding view changed"));
             }
+            stores.state.checked_funding_parent(&current, installed, tip, || {
+                self.virtual_processor.palw_committed_root_v1(state)
+            }).map_err(reader_store_io_error)?;
             let mut funding_error = None;
             let result = read(state, &mut |outpoint| match stores.selected_parent_amount(&current, outpoint) {
                 Ok(amount) => amount,
-                Err(error) => { funding_error = Some(Error::other(error)); None }
+                Err(error) => { funding_error = Some(reader_store_io_error(error)); None }
             });
             if let Some(error) = funding_error { return Err(error); }
             result
-        })
+        });
+        if generation.is_some_and(|before| before != self.lkg_virtual_state.load_versioned().0) {
+            return Err(Error::new(ErrorKind::WouldBlock, "GC2 funding publication changed during the read"));
+        }
+        result
     }
 
     pub fn new(
@@ -395,7 +420,7 @@ impl Consensus {
 
         let body_processor = Arc::new(BlockBodyProcessor::new(
             body_receiver,
-            virtual_sender,
+            virtual_sender.clone(),
             block_processors_pool,
             params,
             db.clone(),
@@ -408,6 +433,7 @@ impl Consensus {
 
         let virtual_processor = Arc::new(VirtualStateProcessor::new(
             virtual_receiver,
+            virtual_sender,
             is_consensus_exiting.clone(),
             pruning_sender,
             pruning_receiver.clone(),
@@ -549,6 +575,9 @@ impl Consensus {
 
         // Run database upgrades if any
         this.run_database_upgrades();
+        if db_has_history {
+            this.virtual_processor.validate_maturity_cold_start_v1()?;
+        }
 
         Ok(this)
     }
@@ -1066,6 +1095,10 @@ impl Consensus {
         // Resetting virtual, including at the SAME point, invalidates a prior
         // stream's completion. Serialize it with begin and every import mutation.
         let _import_mutation = self.virtual_processor.pruning_import_session_lock.lock();
+        // Use the negotiated, stored target under the import mutation guard. A
+        // peer's earlier relay header is not authority to reset native state.
+        self.virtual_processor.gc2_check_intrusive_import_v1(new_pruning_point)
+            .map_err(|error| ConsensusError::GeneralOwned(error.to_string()))?;
         // All fallible traversal/session reads precede writers that stage caches.
         let mut anticone = self.services.dag_traversal_manager.anticone(new_pruning_point, [syncer_sink].into_iter(), None)?;
         anticone.push(new_pruning_point);
@@ -1352,6 +1385,14 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.finalize_palw_receipt_template_v3(template, sign)
     }
 
+    fn project_palw_signed_template_v1(
+        &self,
+        template: BlockTemplate,
+        budget: &mut kaspa_consensus_core::block::PalwTemplateProjectionBudgetV1,
+    ) -> Result<kaspa_consensus_core::block::PalwTemplateProjectionResultV1, RuleError> {
+        self.virtual_processor.project_palw_signed_template_v1(template, budget)
+    }
+
     fn heartbeat_adapt_block_template(&self, template: BlockTemplate) -> Result<(BlockTemplate, u64), RuleError> {
         self.virtual_processor.heartbeat_adapt_block_template(template)
     }
@@ -1559,6 +1600,18 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.tb1_recovery_anchor_at_parent(tip, anchor)
     }
 
+    fn palw_tb1_batch_parent_stable(&self, tip: BlockHash, parent: BlockHash, close: BlockHash,
+        purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose) -> std::io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+        let _guard = self.pruning_lock.blocking_read();
+        self.read_holder_state(tip, |state, _| {
+            match purpose {
+                RecoveryPurpose::Role => self.virtual_processor.tb1_recovery_anchor_at_parent(parent, close).map(|(_, stable)| stable),
+                RecoveryPurpose::Exec | RecoveryPurpose::Panel => self.virtual_processor.tb1_mining_batch_parent_stable(state, parent, close),
+            }
+        })
+    }
+
     fn palw_tb1_common_candidates(&self, tip: BlockHash, exposure: u64, limit: u32)
         -> std::io::Result<(u64, Vec<kaspa_consensus_core::palw_tb1::common_role::CommonRoleSeat>)>
     {
@@ -1634,6 +1687,68 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_tb1_check_exec_draft(
+        &self, tip: BlockHash, source_parent: BlockHash, candidate_daa: u64, payload: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, BlockHash, u8)> {
+        use kaspa_consensus_core::palw_tb1::{
+            exec_close_carrier::ExecCloseCarrier, exec_registration::ExecRegistrationProfile,
+            moe2_exec_close::{check_quote_window, check_registered_quote}, panel_policy::public_panel_policy,
+        };
+        use kaspa_consensus_core::{palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+            palw_state_proof_v1::state_root_of_pinned_header_v1};
+        use std::io::Error;
+        let params = &self.config.params;
+        let close = ExecCloseCarrier::decode(payload, 1, params.max_block_mass as usize)
+            .map_err(|e| Error::other(format!("invalid singleton EXEC draft: {e:?}")))?;
+        let actual_parent = self.get_ghostdag_data(tip).map_err(Error::other)?.selected_parent;
+        let header = self.get_header(tip).map_err(Error::other)?;
+        if actual_parent != source_parent || !close.closure.round.registration_open_at(header.blue_score, header.daa_score)
+            || candidate_daa < header.daa_score || !close.closure.round.accepts_exec_close_at(close.closure.round.close_blue_score, candidate_daa)
+        {
+            return Err(Error::other("EXEC draft is outside the selected parent or close window"));
+        }
+        let policy = public_panel_policy(params, candidate_daa)?;
+        if policy.max_originals < 2 || policy.seats != 1 {
+            return Err(Error::other("selected PANEL profile does not allow shared EXEC"));
+        }
+        self.read_holder_state(tip, |state, _| {
+            let epoch = state.tb1_common_prepared_epoch(close.preparation)?.ok_or_else(|| Error::other("missing selected common PREPARED"))?;
+            let rounds = state.tb1_prepared_mining_pair(close.preparation, tip)?.ok_or_else(|| Error::other("missing qualified EXEC round"))?;
+            if close.qualified_rounds.as_bytes() != rounds.commitment()
+                || close.closure.round.id() != rounds.exec().id()
+                || close.closure.qual_root != rounds.exec_qual()
+                || close.closure.policy_root != epoch.plan.rounds[0].freeze_policy.as_bytes()
+                || !self.is_chain_ancestor_of(close.preparation, tip).map_err(Error::other)?
+            {
+                return Err(Error::other("EXEC draft differs from the selected qualification"));
+            }
+            epoch.check_paid_window(params, rounds.exec().close_blue_score, candidate_daa)?;
+            let prep_parent = self.get_ghostdag_data(close.preparation).map_err(Error::other)?.selected_parent;
+            let prep_header = self.get_header(close.preparation).map_err(Error::other)?;
+            let (_, prepared) = self.virtual_processor.palw_v2_state_at(prep_parent)
+                .ok_or_else(|| Error::other("missing selected prepared funding ledger"))?;
+            let opening = PalwCommittedOpeningV2::of(&prepared, params).ok_or_else(|| Error::other("missing prepared state opening"))?;
+            if opening.committed_root() != state_root_of_pinned_header_v1(&prep_header, close.preparation).map_err(Error::other)? {
+                return Err(Error::other("prepared funding ledger disagrees with the committed state"));
+            }
+            let rows = close.verify(tip, rounds.exec().close_blue_score, candidate_daa, close.closure.commitment(tip), |quote| {
+                prepared.bond(&quote.funding_bond).map(|row| row.pubkey.as_slice())
+            }).map_err(|e| Error::other(format!("invalid EXEC draft signatures: {e:?}")))?;
+            let (slot, row) = rows.into_iter().next().ok_or_else(|| Error::other("missing signed EXEC row"))?;
+            let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = row.profile else {
+                return Err(Error::other("shared EXEC requires paid HEX64 registration"));
+            };
+            if !row.ticket_qualified_panel || row.deferred_award.is_none() {
+                return Err(Error::other("shared EXEC requires a signed deadline calendar"));
+            }
+            let quote = row.quote.ok_or_else(|| Error::other("missing signed EXEC funding quote"))?;
+            let class = prepared.class(&row.class_id).ok_or_else(|| Error::other("missing prepared model registration"))?;
+            check_quote_window(&quote, prep_parent, prep_header.daa_score)?;
+            check_registered_quote(&quote, class.artifact_root, class.registered_daa)?;
+            Ok((slot, Hash64::from_bytes(row.key), descriptor, policy.max_originals))
+        })
+    }
+
     fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
             palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_tb1::common_keys::CommonDutyKeyBinding};
@@ -1646,7 +1761,11 @@ impl ConsensusApi for Consensus {
                 return Err(Error::new(ErrorKind::InvalidInput, "inactive common TB1 roles"));
             }
             let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            let verified = CommonDutyKeyBinding::verify_payload(payload, state, network, daa)
+            use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SPLIT_TAG}, split_contract};
+            if (payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG)) && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) {
+                return Err(Error::new(ErrorKind::InvalidInput, "TB1 split window outside its adopted history"));
+            }
+            let verified = CommonDutyKeyBinding::verify_at(params, payload, state, network, daa)
                 .map_err(|why| Error::new(ErrorKind::InvalidInput, why))?;
             let binding = verified.binding();
             if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
@@ -1656,6 +1775,86 @@ impl ConsensusApi for Consensus {
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing TB1 key registration parent opening"))?;
             Ok((point.daa_score, opening.committed_root()))
         })
+    }
+
+    fn palw_gc2_work_proposal(
+        &self, selected_header: BlockHash, state_point: BlockHash, close: BlockHash, slot: u64, reservation: BlockHash,
+    ) -> std::io::Result<kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1> {
+        self.virtual_processor.gc2_work_proposal_v1(selected_header, state_point, close, slot, reservation)
+    }
+
+    fn palw_gc2_selected_calendar_quote(&self, tip: BlockHash, anchor: BlockHash, accepted_daa: u64, version: u16, request: &[u8])
+        -> std::io::Result<(u64, Hash64, bool, kaspa_consensus_core::palw_gc2::selected_calendar::SelectedAllocation, Option<(u64, u64, bool)>)> {
+        use kaspa_consensus_core::palw_state_v2::{
+            gc2_dealer_funding::{FundingPolicy, StageWindow}, gc2_dealer_reader::DealerGrant, gc2_dealer_lifecycle::selected_history,
+        };
+        use std::io::{Error, ErrorKind};
+        // Each decoded field has fixed extent. Fee inputs, consent signatures and keys for signing are absent.
+        if request.len() > 24 * 1024 { return Err(ErrorKind::InvalidInput.into()); }
+        let (grant, policy, windows): (DealerGrant, FundingPolicy, [StageWindow; 7]) = borsh::from_slice(request)?;
+        let review = |clock: Option<(u64, u64)>| self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip)
+                .ok_or_else(|| Error::new(ErrorKind::WouldBlock, "selected GC2 quote state unavailable"))?;
+            let profile = self.config.params.isolated_gc2_profile_at(point.daa_score)
+                .ok_or_else(|| Error::new(ErrorKind::Unsupported, "isolated GC2 profile unavailable"))?;
+            let (assignment, source, _) = selected_history::quote(&self.config.params, self, state, anchor,
+                accepted_daa, &grant, &policy, &windows, None, version)?;
+            let adopted = if version == kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::EVENT_VERSION {
+                // quote() verified the original and accepting cohort and their selected ancestry.
+                selected_history::event_selected(&self.config.params, state, accepted_daa)?
+            } else {
+                selected_history::adopted_at_source(profile, self, source, accepted_daa, version)?
+            };
+            let candidate = clock.map(|(blue, daa)| (blue, daa, adopted && anchor == tip && daa == accepted_daa
+                && blue > point.blue_score && blue < grant.exchange_from_blue && daa >= point.daa_score && daa < grant.round.release_from_daa));
+            Ok((point.daa_score, profile.id(), adopted, assignment, candidate))
+        }));
+        if version == kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::EVENT_VERSION {
+            self.with_gc2_candidate_clock(tip, |blue, daa| review(Some((blue, daa))))
+        } else { review(None) }
+    }
+
+    fn palw_gc2_claim_service(&self, tip: BlockHash, key: BlockHash, g14: bool)
+        -> std::io::Result<(u64, u64, u64, Option<(BlockHash, bool, bool)>)> {
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.read_holder_state(tip, |state, _| {
+            let at = state.last_point().filter(|p| p.block == tip).ok_or(std::io::ErrorKind::WouldBlock)?;
+            let owner = if g14 { state.gc2_conditional_g14_id(key)? } else { state.gc2_conditional_original_id(key)? };
+            let result = if let Some(id) = owner {
+                let open = state.gc2_selected_service_status(id)?.ok_or(std::io::ErrorKind::InvalidData)?;
+                let available = open && state.gc2_conditional_service_at(id, blue, daa, if g14 { 8 } else { 7 })?;
+                Some((id, open, available))
+            } else { None };
+            Ok((at.daa_score, blue, daa, result))
+        }))
+    }
+
+    fn palw_gc2_conditional_status(&self, tip: BlockHash, reservation: BlockHash, blue: u64, daa: u64)
+        -> std::io::Result<(u64, Option<String>)> {
+        self.read_holder_state(tip, |state, _| {
+            let v = kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::selected_history::
+                conditional_status(state, tip, reservation, blue, daa)?;
+            let at = state.last_point().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, "no GC2 status point"))?;
+            Ok((at.daa_score, v.map(|row| row.to_string())))
+        })
+    }
+
+    fn palw_gc2_event_funding_review(&self, tip: BlockHash, reservation: BlockHash, expected_candidate_daa: Option<u64>)
+        -> std::io::Result<(u64, u64, u64, BlockHash, BlockHash, BlockHash)> {
+        self.with_gc2_candidate_clock(tip, |blue, daa| self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::WouldBlock, "selected funding state unavailable"))?;
+            if expected_candidate_daa.is_some_and(|expected| expected != daa) || blue <= point.blue_score || daa < point.daa_score {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            let (profile, original, commitment) = kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::selected_history::
+                review_event_funding(&self.config.params, self, state, tip, reservation, blue, daa)?;
+            Ok((point.daa_score, blue, daa, profile, original, commitment))
+        })))
+    }
+
+    fn palw_gc2_original_review(&self, tip: BlockHash, blue: u64, daa: u64, packet: &[u8])
+        -> std::io::Result<(u64, Hash64, Hash64, [Hash64; 4])> {
+        self.virtual_processor.gc2_original_review_v1(tip, blue, daa, packet)
     }
 
     fn palw_tb1_common_panel_intake(&self, tip: BlockHash, close: BlockHash, daa: u64, packet: &[u8])
@@ -1861,7 +2060,9 @@ impl ConsensusApi for Consensus {
                 || !state.tb1_mining_duty_backed(assignment,usize::from(seat),daa,unspent).map_err(std::io::Error::other)? {
                 return Ok(false);
             }
-            let keys = CommonDutyKeyBinding::verify_payload(packet,state,network,daa).map_err(std::io::Error::other)?;
+            use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SPLIT_TAG}, split_contract};
+            if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG)) && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) { return Ok(false); }
+            let keys = CommonDutyKeyBinding::verify_at(params,packet,state,network,daa).map_err(std::io::Error::other)?;
             Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
         })
     }
@@ -1874,9 +2075,12 @@ impl ConsensusApi for Consensus {
         let source = RoleSource::Common(epoch);
         let schedule = source.schedule();
         let blue = self.get_header_blue_score(tip).map_err(std::io::Error::other)?;
-        if blue < schedule.vss_and_freeze_blue[4] || blue >= schedule.vss_and_freeze_blue[5] {return Ok(None);}
-        let Some(ready) = selected_role_ready_cut(self, tip, blue.saturating_sub(schedule.vss_and_freeze_blue[0]))? else {return Ok(None)};
         let daa = self.get_virtual_daa_score();
+        let Some(candidate_blue) = blue.checked_add(1) else { return Ok(None) };
+        // The Ready cut becomes visible earlier than the one blue position
+        // where consensus applies a ROLE freeze. Keep its fee input until then.
+        if !schedule.accepts_role_freeze_at(candidate_blue, daa) { return Ok(None); }
+        let Some(ready) = selected_role_ready_cut(self, tip, blue.saturating_sub(schedule.vss_and_freeze_blue[0]))? else {return Ok(None)};
         self.read_funded_tb1_state(tip, |state,unspent| {
             let round = source.round();
             if state.tb1_common_role_freeze(round)?.is_some() || state.tb1_common_role_assignment(round)?.is_some() {
@@ -1893,7 +2097,7 @@ impl ConsensusApi for Consensus {
                 terms.clone()
             };
             let frozen = CommonRoleFreeze::from_parent(&self.config.params, state, &source, &ready, terms,
-                BlockHash::default(), schedule.vss_and_freeze_blue[5], daa, unspent).map_err(std::io::Error::other)?;
+                BlockHash::default(), candidate_blue, daa, unspent).map_err(std::io::Error::other)?;
             let mut bytes = b"TB1CRF01".to_vec();
             bytes.extend_from_slice(ready.cut.as_byte_slice());
             borsh::to_writer(&mut bytes, &frozen.terms)?;
@@ -1930,12 +2134,73 @@ impl ConsensusApi for Consensus {
             &self.config.params, state, assignment, purpose, close, seat, packet))
     }
 
-    fn palw_tb1_assemble_release_batch(&self, tip: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
-        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
-        self.read_holder_state(tip, |state, _| kaspa_consensus_core::palw_tb1::release_batch_carrier::assemble_successor_batch(
-            &self.config.params, state, purpose, close, packets))
+    fn palw_tb1_service_permits(&self, tip: BlockHash, assignment: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        service: kaspa_consensus_core::palw_tb1::split_windows::Service, daa: u64) -> std::io::Result<bool> {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+        self.read_holder_state(tip, |state, _| {
+            let parent = state.last_point().filter(|p| p.block == tip).ok_or(std::io::ErrorKind::WouldBlock)?;
+            if purpose == RecoveryPurpose::Role || !state.tb1_event_service(assignment)? {
+                let blue = parent.blue_score.checked_add(1).ok_or(std::io::ErrorKind::InvalidData)?;
+                return state.tb1_service_permits_at(assignment, purpose, service, blue, daa);
+            }
+            let before = self.lkg_virtual_state.load();
+            if before.ghostdag_data.selected_parent != tip || before.daa_score != daa { return Ok(false); }
+            let allowed = state.tb1_service_permits_at(assignment, purpose, service, before.ghostdag_data.blue_score, daa)?;
+            let after = self.lkg_virtual_state.load();
+            Ok(allowed && before.parents == after.parents && before.daa_score == after.daa_score
+                && before.ghostdag_data.blue_score == after.ghostdag_data.blue_score)
+        })
     }
 
+    fn palw_tb1_assemble_release_batch(&self, tip: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        use kaspa_consensus_core::palw_tb1::{release_batch_carrier::{assemble_successor_batch_at_point, worker_service_point}, split_windows::Service};
+        self.read_holder_state(tip, |state, _| {
+            let before = self.lkg_virtual_state.load();
+            let (blue, daa) = worker_service_point(state, purpose, close, before.ghostdag_data.blue_score, before.daa_score)?;
+            let packet = assemble_successor_batch_at_point(&self.config.params, state, purpose, close, packets, Service::Release, blue, daa)?;
+            let after = self.lkg_virtual_state.load();
+            if before.parents != after.parents || before.daa_score != after.daa_score
+                || before.ghostdag_data.blue_score != after.ghostdag_data.blue_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            Ok(packet)
+        })
+    }
+
+
+    fn palw_tb1_event_freeze_packet(&self, tip: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>]) -> std::io::Result<Vec<u8>> {
+        self.read_holder_state(tip, |state, _| {
+            let before = self.lkg_virtual_state.load();
+            if before.ghostdag_data.selected_parent != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            let packet = kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze::prepare_event_certificate(
+                &self.config.params, self, state, purpose, close, before.ghostdag_data.blue_score, before.daa_score, packets)?;
+            let after = self.lkg_virtual_state.load();
+            if before.parents != after.parents || before.daa_score != after.daa_score
+                || before.ghostdag_data.blue_score != after.ghostdag_data.blue_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            Ok(packet)
+        })
+    }
+
+    fn palw_tb1_reopen_release_batch(&self, tip: BlockHash, purpose: kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose,
+        close: BlockHash, packets: &[Vec<u8>], source_block: BlockHash) -> std::io::Result<Vec<u8>> {
+        use kaspa_consensus_core::palw_tb1::{release_batch_carrier::{assemble_successor_batch_at_point, worker_service_point}, split_windows::Service};
+        self.read_holder_state(tip, |state, _| {
+            let before = self.lkg_virtual_state.load();
+            let (blue, daa) = worker_service_point(state, purpose, close, before.ghostdag_data.blue_score, before.daa_score)?;
+            let header = self.get_header(source_block).map_err(|e| std::io::Error::new(std::io::ErrorKind::WouldBlock, e.to_string()))?;
+            if header.hash != source_block || kaspa_consensus_core::hashing::header::hash(&header) != source_block
+                || !self.is_chain_ancestor_of(source_block, tip).map_err(std::io::Error::other)?
+                || !kaspa_consensus_core::palw_tb1::release_batch_carrier::release_source_permits(
+                    self, state, purpose, close, &header)? {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "batch outside its signed release window"));
+            }
+            let packet = assemble_successor_batch_at_point(&self.config.params, state, purpose, close, packets, Service::Certificate, blue, daa)?;
+            let after = self.lkg_virtual_state.load();
+            if before.parents != after.parents || before.daa_score != after.daa_score
+                || before.ghostdag_data.blue_score != after.ghostdag_data.blue_score { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            Ok(packet)
+        })
+    }
 
     fn palw_schedule_mass_parameters(&self) -> std::io::Result<kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22> {
         Ok(kaspa_consensus_core::palw_native_carriage_v22::NativeCarriageMassParamsV22::from_consensus_params(&self.config.params))
@@ -1950,6 +2215,15 @@ impl ConsensusApi for Consensus {
                 }
             }
             Ok(true)
+        })
+    }
+
+    fn palw_tb1_prepared_mining_epoch(&self, tip: BlockHash, assignment: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::vss_public::successor_ready::CommonVssEpoch>> {
+        self.read_holder_state(tip, |state, _| {
+            let Some(ready) = state.tb1_common_joint_ready(assignment)? else { return Ok(None) };
+            Ok(state.tb1_common_prepared_epoch(ready.block)?
+                .filter(|epoch| epoch.assignment == assignment && ready.matches_common(epoch)))
         })
     }
 
@@ -2020,11 +2294,15 @@ impl ConsensusApi for Consensus {
             };
             if source.assignment != assignment || state.tb1_cohort_successor(statement.parent_authority)?.is_some()
                 || !(source.plan.rounds[2].release_from_daa..statement.deadline_exclusive_daa).contains(&point.daa_score)
+                || !state.tb1_split_permits(source.assignment, kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose::Role,
+                    kaspa_consensus_core::palw_tb1::split_windows::Service::Handover, point.daa_score)?
                 || !state.tb1_mining_duty_backed(assignment, seat, point.daa_score, &mut *unspent).map_err(Error::other)?
             { return Ok(None); }
-            if state.tb1_cohort_authority(statement.freeze)?.is_some()
-                || !statement.successor_ready(&self.config.params, state, &opening, point.blue_score, point.daa_score, unspent)?
-            { return Ok(None); }
+            if state.tb1_cohort_authority(statement.freeze)?.is_some() { return Ok(None); }
+            if let Some(reason) = statement.successor_hold(&self.config.params, state, &opening, point.blue_score, point.daa_score, unspent)? {
+                kaspa_core::debug!("[palw-tb1] successor {} awaiting authorization at {}: {reason}", statement.freeze, point.block);
+                return Ok(None);
+            }
             Ok(Some((statement, opening)))
         })
     }
@@ -2209,8 +2487,11 @@ impl ConsensusApi for Consensus {
             let params = &self.config.params;
             let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                 params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            HistoryWork::from_original(network.as_bytes(), state, claim, &origin, &close)
-                .map_err(|e| Error::new(ErrorKind::InvalidData, e))
+            HistoryWork::from_original_native_v1(network.as_bytes(), state, claim, &origin, &close)
+                .map_err(|error| match error {
+                    kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why) => Error::new(ErrorKind::InvalidData, why),
+                    kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => Error::new(ErrorKind::WouldBlock, why.to_string()),
+                })
         })
     }
 
@@ -2249,6 +2530,110 @@ impl ConsensusApi for Consensus {
                 && state.qf1_court_outcome(claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted))
                 .then_some(block))
         })
+    }
+
+    fn palw_gc2_verify_funding_v1(&self, tip: BlockHash, slot: BlockHash) -> std::io::Result<bool> {
+        self.gc2_verify_funding_at_v1(tip, slot)
+    }
+
+    fn palw_gc2_public_vss_v1(&self, tip: BlockHash, slot: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::vss_public::gc2::Gc2VssHistory>> {
+        self.gc2_public_vss_at_v1(tip, slot)
+    }
+
+    fn palw_gc2_stage_funding_v1(&self, tip: BlockHash, slot: BlockHash, payload: &[u8],
+        input: kaspa_consensus_core::tx::TransactionOutpoint)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StageFunding>>
+    {
+        self.gc2_stage_funding_at_v1(tip, slot, payload, input)
+    }
+
+    fn palw_gc2_publication_payload_v1(&self, tip: BlockHash, slot: BlockHash,
+        action: kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2PublicationAction)
+        -> std::io::Result<Option<Vec<u8>>> {
+        self.gc2_publication_payload_at_v1(tip, slot, action)
+    }
+
+    fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
+        terms: &kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::FundingTerms,
+        visit: &mut dyn FnMut(kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StagePayment) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let owner = self.virtual_processor.palw_historical_state_checked_v1(tip)?;
+        let result = owner.state().visit_shared_vss_payments(&self.config.params, tip, slot, terms, visit);
+        self.virtual_processor.check_palw_historical_state_v1(&owner)?;
+        result
+    }
+    fn palw_gc2_paid_vss_action_v1(&self,tip:Hash64,accepting:Hash64,source:Hash64,tx:Hash64,slot:Hash64,reservation:Hash64,phase:u8)->std::io::Result<bool>{
+        let owner=self.virtual_processor.palw_historical_state_checked_v1(tip)?;
+        let result=kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::paid_vss_action(owner.state(),accepting,source,tx,slot,reservation,phase);
+        self.virtual_processor.check_palw_historical_state_v1(&owner)?;
+        result
+    }
+    fn palw_gc2_freeze_statement_v1(&self,tip:Hash64,slot:Hash64)->std::io::Result<Option<kaspa_consensus_core::palw_tb1::publication::gc2::freeze_consent::FreezeConsentStatement>>{
+        self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_|
+            kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::freeze_statement(&self.config.params,self,state,tip,slot)))
+    }
+    fn palw_gc2_with_publication_v1(&self,tip:Hash64,slot:Hash64,
+        visit:&mut dyn FnMut(&kaspa_consensus_core::palw_tb1::publication::gc2::GateCPublication<'_>)->std::io::Result<()>)->std::io::Result<bool>{
+        self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_|
+            kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_publication(&self.config.params,self,state,tip,slot,visit)
+                .map(|value|value.is_some())))
+    }
+    fn palw_gc2_with_gate_c_assignment_v1(&self,tip:BlockHash,slot:BlockHash,
+        visit:&mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::gc2_panel_v2::Gc2PanelFreeze,
+            &kaspa_consensus_core::palw_gc2::attestation::GateCAssignment<'_>)->std::io::Result<()>)->std::io::Result<bool>{
+        self.virtual_processor.gc2_checked_history_read_v1(||{
+            let (generation,state,sidecar)=self.lkg_virtual_state.load_gc2_versioned();
+            let Some(profile)=self.config.params.isolated_gc2_profile_at(state.daa_score) else{return Ok(false);};
+            let row=sidecar.ok_or_else(||std::io::Error::new(std::io::ErrorKind::WouldBlock,"GC2 assignment virtual unavailable"))?;
+            row.check_view(profile,&state).map_err(reader_store_io_error)?;
+            if row.ledger_tip!=tip{return Err(std::io::ErrorKind::WouldBlock.into());}
+            self.virtual_processor.gc2_verified_bootstrap_v1(profile)?;
+            let parent=self.virtual_processor.palw_historical_state_checked_v1(tip)?;
+            if parent.committed_root()!=row.parent_palw_commitment{return Err(std::io::ErrorKind::InvalidData.into());}
+            let result=kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::with_paid_gate_c_assignment(
+                &self.config.params,self,parent.state(),tip,slot,visit);
+            self.virtual_processor.check_palw_historical_state_v1(&parent)?;
+            if self.lkg_virtual_state.load_versioned().0!=generation{return Err(std::io::ErrorKind::WouldBlock.into());}
+            result.map(|opening|opening.is_some())
+        })
+    }
+    fn palw_gc2_panel_replay_work_v2(&self,tip:BlockHash,slot:BlockHash)
+        ->std::io::Result<Option<kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork>>{
+        use kaspa_consensus_core::{palw_native_resource_v1::NativeDecodeErrorV1,palw_tb1::qf1_terminal_carrier::HistoryWork};
+        let mut result=None;
+        let available=self.palw_gc2_with_gate_c_assignment_v1(tip,slot,&mut |freeze,_|{
+            if result.is_some(){return Err(std::io::ErrorKind::InvalidData.into());}
+            let owner=self.virtual_processor.palw_historical_state_checked_v1(tip)?;
+            let read=||{
+                let origin=self.virtual_processor.qf1_source_block_at(owner.state(),freeze.history().original).map_err(reader_store_io_error)?;
+                let close=self.virtual_processor.qf1_source_block_at(owner.state(),freeze.work().execution_anchor).map_err(reader_store_io_error)?;
+                HistoryWork::for_gate_c_assignment_v2(owner.state(),freeze,&origin,&close).map_err(|why|match why{
+                    NativeDecodeErrorV1::Decode(reason)=>std::io::Error::new(std::io::ErrorKind::InvalidData,reason),
+                    NativeDecodeErrorV1::Resource(reason)=>std::io::Error::new(std::io::ErrorKind::WouldBlock,reason.to_string()),
+                })
+            };
+            let work=read();self.virtual_processor.check_palw_historical_state_v1(&owner)?;
+            result=Some(work?);Ok(())
+        })?;
+        if !available{return Ok(None);}
+        result.ok_or_else(||std::io::ErrorKind::WouldBlock.into())
+    }
+    fn gc2_has_certificate_v1(&self,profile:Hash64,id:Hash64)->std::io::Result<bool>{
+        Ok(self.virtual_processor.gc2_certificate_frame_v1(profile,id)?.is_some())
+    }
+    fn gc2_submit_certificate_v1(&self,original:BlockHash,bytes:&[u8])->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateSubmitV1>{
+        self.virtual_processor.gc2_submit_certificate_v1(original,bytes)
+    }
+    fn gc2_certificate_inventory_v1(&self,profile:Hash64,after:Hash64,limit:u8)->std::io::Result<kaspa_consensus_core::palw_gc2::relay::CertificateInventoryV1>{
+        self.virtual_processor.gc2_certificate_inventory_v1(profile,after,limit)
+    }
+    fn gc2_certificate_frame_v1(&self,profile:Hash64,id:Hash64)->std::io::Result<Option<kaspa_consensus_core::palw_gc2::relay::CertificateFrameV1>>{
+        self.virtual_processor.gc2_certificate_frame_v1(profile,id)
+    }
+    fn palw_gc2_original_receipt(&self, close: BlockHash, original: BlockHash)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::publication::gc2::SelectedOriginalReceipt>> {
+        self.gc2_original_receipt_at_v1(close, original)
     }
 
     fn palw_qf1_original_block(&self, tip: BlockHash, original: BlockHash) -> std::io::Result<Option<BlockHash>> {
@@ -2296,12 +2681,16 @@ impl ConsensusApi for Consensus {
                 let close = state.qf1_source_close(claim);
                 for hash in std::iter::once(block).chain(close) {
                     if !seen.insert(hash) { continue; }
-                    let cached = if close.is_some() { state.qf1_has_source_body(hash) || self.virtual_processor.qf1_source_bodies.read().contains_key(&hash) }
-                        else { self.virtual_processor.qf1_imported_material.read().contains_key(&hash) };
-                    if self.storage.block_transactions_store.has(hash).map_err(std::io::Error::other)? { continue; }
-                    if !cached {
+                    let have_transactions = self.storage.block_transactions_store.has(hash).map_err(std::io::Error::other)?;
+                    let have_material = have_transactions || if close.is_some() {
+                        state.qf1_has_source_body(hash) || self.virtual_processor.qf1_source_bodies.read().contains_key(&hash)
+                    } else {
+                        self.virtual_processor.qf1_imported_material.read().contains_key(&hash)
+                    };
+                    if !have_material {
                         missing.push((claim, hash));
                     } else if close.is_some() {
+                        // Transactions and EVM payloads have separate stores and pruning lifetimes.
                         use crate::model::stores::evm::EvmPayloadStoreReader;
                         if self.storage.evm_payload_store.has(hash).map_err(std::io::Error::other)? { continue; }
                         let header = match self.storage.headers_store.get_header(hash).optional().map_err(std::io::Error::other)? {
@@ -2356,8 +2745,10 @@ impl ConsensusApi for Consensus {
                     batch.put([prefix.as_slice(), hash.as_byte_slice()].concat(), []);
                     self.db.write(batch).map_err(Error::other)?;
                 }
-                if state.qf1_has_source_body(hash) { return Ok(()); }
-                let limit = self.config.params.palw_winner_court_clock.ok_or(ErrorKind::InvalidData)?.network_stock_bytes;
+                if state.qf1_has_source_body(hash) || self.storage.block_transactions_store.has(hash).map_err(Error::other)? {
+                    return Ok(());
+                }
+                let limit = self.config.params.palw_winner_material_stock_at(daa).ok_or(ErrorKind::InvalidData)?;
                 let mut bodies = self.virtual_processor.qf1_source_bodies.write();
                 bodies.retain(|_, entry| entry.0 > daa);
                 if let Some(entry) = bodies.get_mut(&hash) {
@@ -2410,8 +2801,7 @@ impl ConsensusApi for Consensus {
         &self, tip: BlockHash, close: BlockHash,
     ) -> std::io::Result<(kaspa_consensus_core::palw_tb1::moe2_exec_close::Moe2ExecCloseReceipt,
         kaspa_consensus_core::palw_tb1::publication::ExecCertificateReceipt)> {
-        self.read_holder_state(tip, |state, _| state.tb1_certified_exec(tip, close)
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing or inconsistent TB1 certified EXEC")))
+        self.read_holder_state(tip, |state, _| state.read_certified_exec(tip, close).map_err(std::io::Error::from))
     }
 
     fn palw_mad2_admission_authority(
@@ -4374,8 +4764,32 @@ impl ConsensusApi for Consensus {
         self.get_virtual_merge_depth_root().map_or(BlueWorkType::ZERO, |root| self.ghostdag_store.get_blue_work(root).unwrap())
     }
 
+    fn get_checked_sink_v1(&self) -> ConsensusResult<BlockHash> {
+        let (_, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        match (self.config.params.isolated_gc2_profile_at(state.daa_score), sidecar) {
+            (None, None) => Ok(state.ghostdag_data.selected_parent),
+            (Some(profile), Some(row)) => {
+                row.check_view(profile, &state)
+                    .map_err(|e| ConsensusError::GeneralOwned(format!("published GC2 ledger unavailable: {e}")))?;
+                Ok(row.ledger_tip)
+            }
+            _ => Err(ConsensusError::GeneralOwned("published virtual state lacks its matching GC2 profile/sidecar".into())),
+        }
+    }
+
     fn get_sink(&self) -> BlockHash {
-        self.lkg_virtual_state.load().ghostdag_data.selected_parent
+        // This infallible legacy interface reads only the already published
+        // pair. Startup and the virtual writer reject an active state without
+        // its sidecar. Fallible public/canonicality consumers use the method above.
+        let captured = self.lkg_virtual_state.load();
+        match (self.config.params.isolated_gc2_profile_at(captured.daa_score), captured.gc2_sidecar()) {
+            (None, None) => captured.ghostdag_data.selected_parent,
+            (Some(profile), Some(row)) => {
+                row.check_profile(profile).expect("published GC2 profile invariant");
+                row.ledger_tip
+            }
+            _ => panic!("unpublished GC2 state reached the infallible sink interface"),
+        }
     }
 
     fn get_sink_timestamp(&self) -> u64 {
@@ -4734,6 +5148,27 @@ impl ConsensusApi for Consensus {
 
         // Verify that the block exists
         self.validate_block_exists(low)?;
+
+        let (generation, state, _) = self.lkg_virtual_state.load_gc2_versioned();
+        if let Some(profile) = self.config.params.isolated_gc2_profile() {
+            let queried = self.headers_store.get_header(low)
+                .map_err(|error| ConsensusError::GeneralOwned(format!("GC2 queried header: {error}")))?;
+            queried.check_gc2_extension_shape().map_err(|error| ConsensusError::GeneralOwned(format!("GC2 queried header shape: {error:?}")))?;
+            if queried.hash != low || kaspa_consensus_core::hashing::header::hash(&queried) != low {
+                return Err(ConsensusError::General("GC2 queried header identity differs"));
+            }
+            if profile.active_at(state.daa_score) || profile.active_at(queried.daa_score)
+                || queried.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
+            {
+                let result = self.virtual_processor.gc2_rpc_chain_path_v1(
+                    self.get_retention_period_root(), low, self.get_checked_sink_v1()?, chain_path_added_limit,
+                ).map_err(|error| ConsensusError::GeneralOwned(format!("GC2 virtual chain: {error}")));
+                if self.lkg_virtual_state.load_versioned().0 != generation {
+                    return Err(ConsensusError::General("GC2 virtual chain changed during the read"));
+                }
+                return result;
+            }
+        }
 
         // Verify that retention root is on chain(block)
         self.services
@@ -5690,10 +6125,15 @@ impl ConsensusApi for Consensus {
                     state, params, model.as_ref(), clock.next_daa, Some(&self.config.params),
                 ).map(|doc| doc.to_string()));
             }
-            let mut doc = views::palw_status_view_with_cut_v1(state, params, view, clock, self.config.params.palw_current_protocol_cut());
+            let mut doc = views::palw_status_view_checked_with_cut_v1(
+                state, params, view, clock, self.config.params.palw_current_protocol_cut(),
+            ).map_err(|reason| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
+                state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()
-                && let Some(custody) = state.moe3_deferred_award_status(claim).map_err(|reason|
+                && let Some(custody) = state.moe3_deferred_award_status_with_history(claim, |low, high| {
+                    self.is_chain_ancestor_of(low, high).unwrap_or(false)
+                }).map_err(|reason|
                     kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
                         state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason)))?
             {
@@ -5746,11 +6186,19 @@ impl ConsensusApi for Consensus {
             return self.read_holder_state(tip, |state, _| {
                 let current = state.qf1_archive_release(claim).map_err(std::io::Error::other)?;
                 let point = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?;
-                let approved = settled.is_some() && current == settled;
+                let retention = state.gc2_trace_retention(claim, point.daa_score)?;
+                let confirmed_retention = finalized.last_point()
+                    .map(|p| finalized.gc2_trace_retention(claim, p.daa_score)).transpose()?.flatten();
+                let cache = state.gc2_trace_cache_release(claim).map_err(std::io::Error::other)?;
+                let confirmed_cache = finalized.gc2_trace_cache_release(claim).map_err(std::io::Error::other)?;
+                let cache_release = cache.filter(|_| cache == confirmed_cache && retention == confirmed_retention);
+                let approved = settled.is_some() && current == settled && retention == confirmed_retention;
                 Ok(Some((point.daa_score, Some(serde_json::json!({
                     "kind": "palwCourtArchiveRelease", "version": 1, "claimId": claim,
                     "genesis": self.config.params.genesis.hash, "selectedBlock": tip,
                     "finalizedAnchor": anchor, "release": approved,
+                    "traceRetention": retention, "finalizedTraceRetention": confirmed_retention,
+                    "ordinaryTraceCacheRelease": cache_release.is_some(), "cacheOriginalBlock": cache_release,
                     "originalBlock": settled.map(|(original, _)| original), "awardBlock": settled.map(|(_, award)| award),
                 }).to_string()))))
             });
@@ -6616,10 +7064,8 @@ impl ConsensusApi for Consensus {
         let _guard = self.pruning_lock.blocking_read();
         self.validate_block_exists(low)?;
         self.validate_block_exists(high)?;
-        self.services
-            .reachability_service
-            .try_is_chain_ancestor_of(low, high)
-            .map_err(|e| ConsensusError::GeneralOwned(format!("native chain reachability read: {e}")))
+        self.virtual_processor.gc2_is_chain_ancestor_of_v1(low, high)
+            .map_err(|e| ConsensusError::GeneralOwned(format!("native semantic chain read: {e}")))
     }
 
     // max_blocks has to be greater than the merge set size limit
@@ -6873,6 +7319,7 @@ impl ConsensusApi for Consensus {
     fn get_native_settlement_snapshot(
         &self,
     ) -> ConsensusResult<Option<kaspa_consensus_core::palw_native_settlement_v1::NativeSettlementSnapshotV1>> {
+        if self.config.params.isolated_gc2_profile_at(self.lkg_virtual_state.load().daa_score).is_some(){return Ok(None);}
         let sink = self.get_sink();
         if !self.pruning_meta_stores.read().pruning_utxoset_stable_flag() {
             return Err(ConsensusError::General("pruning import is incomplete; native settlement is unavailable"));
@@ -6929,6 +7376,7 @@ impl ConsensusApi for Consensus {
     fn get_native_safe_readiness(
         &self,
     ) -> ConsensusResult<Option<kaspa_consensus_core::palw_native_readiness_v1::NativeSafeReadinessV1>> {
+        if self.config.params.isolated_gc2_profile_at(self.lkg_virtual_state.load().daa_score).is_some(){return Ok(None);}
         // The same gate as the snapshot: nothing before the retirement fence is active at the sink.
         if self
             .config
@@ -6942,6 +7390,11 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_evm_canonical_heads(&self) -> ConsensusResult<Option<kaspa_consensus_core::evm::CanonicalEvmHeads>> {
+        if let Some(profile)=self.config.params.isolated_gc2_profile_at(self.lkg_virtual_state.load().daa_score){
+            return self.virtual_processor.gc2_checked_publication_v1(profile).map(|(_,heads)|heads)
+                .map_err(|why|ConsensusError::GeneralOwned(format!("checked GC2 EVM publication: {why}")));
+        }
+
         use crate::model::stores::evm::{EvmCanonicalHeadsStoreReader, EvmHeaderStoreReader};
         if !self.pruning_meta_stores.read().pruning_utxoset_stable_flag() {
             return Err(ConsensusError::General("pruning import is incomplete; canonical EVM heads are unavailable"));
@@ -7491,6 +7944,13 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn get_selected_parent_hash(&self, hash: BlockHash) -> ConsensusResult<BlockHash> {
+        let _guard = self.pruning_lock.blocking_read();
+        self.validate_block_exists(hash)?;
+        self.virtual_processor.gc2_security_parent_at_v1(hash)
+            .map_err(|e| ConsensusError::GeneralOwned(format!("native semantic parent unavailable: {e}")))
+    }
+
     fn get_ghostdag_data(&self, hash: BlockHash) -> ConsensusResult<ExternalGhostdagData> {
         match self.statuses_store.read().get(hash).optional()
             .map_err(|e| ConsensusError::GeneralOwned(format!("reading block status {hash}: {e}")))? {
@@ -7527,6 +7987,27 @@ impl ConsensusApi for Consensus {
             .ok_or(ConsensusError::MissingData(hash))
     }
 
+    fn palw_gc2_read_parent_state_v1(&self,tip:BlockHash,child:BlockHash,
+        visit:&mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2)->std::io::Result<()>) -> std::io::Result<()> {
+        self.virtual_processor.gc2_read_parent_state_v1(tip,child,visit)
+    }
+    fn palw_gc2_check_panel_origin_v2(&self, tip: BlockHash,
+        origin: &kaspa_consensus_core::palw_state_v2::gc2_panel_v2::PanelEnrollmentOriginV2) -> std::io::Result<()> {
+        self.virtual_processor.gc2_check_panel_origin_v2(tip, origin)
+    }
+    fn palw_gc2_checked_ancestor_v1(&self, low: BlockHash, high: BlockHash) -> std::io::Result<bool> {
+        self.virtual_processor.gc2_is_chain_ancestor_checked_v1(low, high)
+    }
+    fn palw_with_gc2_acceptance_v1(
+        &self,
+        accepting: BlockHash,
+        limits: kaspa_consensus_core::palw_gc2::profile::HistoryLimits,
+        visit: &mut dyn FnMut(&AcceptanceData) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.acceptance_data_store.with_gc2_acceptance_v1(accepting, limits, |data| visit(data))
+            .map_err(reader_store_io_error)?
+    }
+
     fn get_blocks_acceptance_data(
         &self,
         hashes: &[BlockHash],
@@ -7556,7 +8037,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn is_chain_block(&self, hash: BlockHash) -> ConsensusResult<bool> {
-        self.is_chain_ancestor_of(hash, self.get_sink())
+        self.is_chain_ancestor_of(hash, self.get_checked_sink_v1()?)
     }
 
     fn get_missing_block_body_hashes(&self, high: BlockHash) -> ConsensusResult<Vec<BlockHash>> {

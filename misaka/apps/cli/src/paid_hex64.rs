@@ -1,5 +1,6 @@
 //! Produce or independently replay a registered HEX64 Original at a pinned public chain point.
 use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
+use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::io::Read;
 use kaspa_consensus_core::{
     Hash64,
@@ -25,9 +26,40 @@ use misaka_palw_tir_exec::{
 use serde::Deserialize;
 use std::{fs::File, io::{BufWriter, Write}, path::{Path, PathBuf}};
 
-#[derive(Deserialize)]
+// Producer proposals and immutable selected replay inputs remain different
+// types. Both retain all 512 bits; only legacy execution renders attempt32.
+enum WorkerInput {
+    Legacy(Vec<u32>),
+    Proposed { runtime: kaspa_consensus_core::palw_gc2::runtime::Runtime, input: kaspa_consensus_core::palw_gc2::runtime::ProposedInput },
+    Selected { _runtime: kaspa_consensus_core::palw_gc2::runtime::Runtime, input: kaspa_consensus_core::palw_gc2::runtime::DerivedInput },
+}
+impl WorkerInput {
+    fn tokens(&self) -> &[u32] {
+        match self { Self::Legacy(ids) => ids, Self::Proposed { input, .. } => input.tokens(), Self::Selected { input, .. } => input.tokens() }
+    }
+    fn gc2_journal(&self) -> Option<serde_json::Value> {
+        let (context, attempt, work) = match self {
+            Self::Legacy(_) => return None,
+            Self::Proposed { input, .. } => (input.context_id(), input.canonical_attempt(), input.work_key()),
+            Self::Selected { input, .. } => (input.context_id(), input.canonical_attempt(), input.work_key()),
+        };
+        Some(serde_json::json!({"inputProfile":"gc2-byte64-v1","canonicalAttempt":attempt,"executionContext":context,"workKey":work}))
+    }
+    fn proposed_binding(&self, claim: Hash64, body: &LocalOriginalBody)
+        -> Result<Option<kaspa_consensus_core::palw_gc2::runtime::OriginalBinding>, Box<dyn std::error::Error>> {
+        match self {
+            Self::Legacy(_) => Ok(None),
+            Self::Proposed { runtime, input } => Ok(Some(runtime.proposed_original_binding(input, claim, body.counts, body.roots, body.ticket)
+                .map_err(|e| format!("GC2 owner declaration differs from actual work: {e:?}"))?)),
+            Self::Selected { .. } => Err("selected replay input cannot create a new Original declaration".into()),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default)]
     close_block: SourceBody,
     slot: u64,
     artifact: Option<PathBuf>,
@@ -41,9 +73,12 @@ struct Request {
 
 /// Existing requests name a JSON block file. A hash selects authenticated
 /// retained Court material, or the node's verified block body when online.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(untagged, deny_unknown_fields)]
 enum SourceBody {
+    #[default]
+    #[serde(skip)]
+    Discover,
     File(PathBuf),
     Selected { block_hash: Hash64 },
     #[serde(skip)]
@@ -66,6 +101,7 @@ impl SourceBody {
 
     fn open(self, state: &PalwChainStateV2) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
         match self {
+            Self::Discover => Err("close_block is required outside registered miner discovery".into()),
             Self::File(path) => accepted_body(&path, 64 << 20),
             Self::Loaded(block) => Ok(*block),
             Self::Selected { block_hash } => state.qf1_retained_source_body(block_hash)?
@@ -74,13 +110,47 @@ impl SourceBody {
     }
 }
 
+/// Public commitments used to match independent worker authorizations before registration.
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobOpening {
+    token_root: Hash64,
+    source: Option<Hash64>,
+    tokenizer: Option<Hash64>,
+}
+
+impl JobOpening {
+    pub fn from_files(job: &Path, tokenizer: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let job = read(job, 32 << 10)?;
+        let tokenizer = read(tokenizer, 32 << 20)?;
+        let ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer)?
+            .encode_without_specials(std::str::from_utf8(&job)?)?;
+        Ok(Self {
+            token_root: prompt_token_ids_root_v1(&ids)?,
+            source: Some(Hash64::from_bytes(*blake2b_simd::blake2b(&job).as_array())),
+            tokenizer: Some(palw_tokenizer_raw_commitment_v1(&tokenizer)),
+        })
+    }
+}
+
 impl Request {
+    fn job_opening(&self) -> Result<JobOpening, Box<dyn std::error::Error>> {
+        if let Operation::Final { job_token_ids: Some(ids), .. } | Operation::Award { job_token_ids: Some(ids), .. } = &self.operation {
+            if self.job.is_some() || self.tokenizer.is_some() {
+                return Err("choose the prior job token opening or the original job and tokenizer".into());
+            }
+            return Ok(JobOpening { token_root: prompt_token_ids_root_v1(ids)?, source: None, tokenizer: None });
+        }
+        JobOpening::from_files(self.job.as_deref().ok_or("missing signed job source")?,
+            self.tokenizer.as_deref().ok_or("missing registered tokenizer")?)
+    }
+
     fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(serde_json::from_slice(&read(path, 64 << 10)?)?)
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PanelResponsibilityFunding {
     bond: TransactionOutpoint,
@@ -88,7 +158,7 @@ struct PanelResponsibilityFunding {
     fee: Funding,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SupplierOffer {
     signer_seed: PathBuf,
@@ -106,7 +176,7 @@ struct SupplierOffer {
     publication_fee: Funding,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     MaterialRequestStatus { claim: Hash64, actor: Hash64 },
@@ -133,22 +203,43 @@ enum Operation {
         supplier: Option<SupplierOffer>,
         fees: [Funding; 3],
     },
-    Award { original_block: SourceBody, source_block: Option<PathBuf>, job_token_ids: Option<Vec<u32>>, fees: [Funding; 3] },
+    Award {
+        #[serde(default)]
+        original_block: SourceBody,
+        source_block: Option<PathBuf>,
+        source_authority: Option<SourceAuthority>,
+        job_token_ids: Option<Vec<u32>>,
+        fees: [Funding; 3],
+    },
     Final {
+        #[serde(default)]
         original_block: SourceBody,
         job_token_ids: Option<Vec<u32>>,
         fees: [Funding; 3],
     },
     Replay {
+        #[serde(default)]
         original_block: SourceBody,
         panel_seed: PathBuf,
         replay_directory: Option<PathBuf>,
+        history_filing_directory: Option<PathBuf>,
         responsibility: Option<PanelResponsibilityFunding>,
         fees: [Funding; 2],
     },
 }
 
 pub fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<(), &'static str> {
+    check_stage_inputs(state, fees, None)
+}
+
+fn check_stage_inputs(state: &PalwChainStateV2, fees: &[Funding], reply: Option<Hash64>) -> Result<(), &'static str> {
+    if fees.iter().any(|fee| state.qf1_supplier_input_reserved(fee.point)) {
+        let funding = reply.and_then(|claim| state.qf1_current_supplier_reply_funding(claim))
+            .ok_or("fee input is reserved for a pending supplier response")?;
+        if !fees.iter().map(|fee| fee.point).eq(funding.inputs) {
+            return Err("signed reply and reference must use the owning Claim's current pair");
+        }
+    }
     for (i, fee) in fees.iter().enumerate() {
         if state.bond(&PalwBondKeyV2(fee.point)).is_some() {
             return Err("paid HEX64 fees require UTXOs outside registered bonds");
@@ -160,7 +251,7 @@ pub fn check_fee_inputs(state: &PalwChainStateV2, fees: &[Funding]) -> Result<()
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case", deny_unknown_fields)]
 enum Challenge {
     TirLane { witness: PathBuf },
@@ -353,6 +444,33 @@ fn retain_record(file: tempfile::NamedTempFile, directory: &Path, name: &str) ->
     Ok(path)
 }
 
+#[derive(Debug)]
+pub struct CourtHandoff {
+    pub terminal_request: bool,
+    pub claim: Hash64,
+    pub original: Hash64,
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for CourtHandoff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Court handoff for {} retained at {}", self.claim, self.path.display())
+    }
+}
+impl std::error::Error for CourtHandoff {}
+
+fn retain_court_handoff(root: &Path, claim: Hash64, original: Hash64, filing: Option<&[u8]>) -> std::io::Result<PathBuf> {
+    let directory = root.join(claim.to_string());
+    std::fs::create_dir_all(&directory)?;
+    File::open(root)?.sync_all()?;
+    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+    let name = if let Some(payload) = filing {
+        file.write_all(payload)?;
+        format!("history-{original}.filing")
+    } else { format!("terminal-{original}.request") };
+    retain_record(file, &directory, &name)
+}
+
 // Keep the signing decision with the seat's key, independently of where an
 // operator puts a large trace or the request JSON.
 fn reserve_panel_result(seed_path: &Path, duty: &[u8; 64], approves: bool) -> std::io::Result<()> {
@@ -407,6 +525,16 @@ fn retained_panel_approval(
 }
 
 /// Reopen the G14 work and Court state at the DAA used for this Final review.
+#[derive(Debug)]
+pub struct FinalNotReady;
+
+impl std::fmt::Display for FinalNotReady {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Final requires approved replay, satisfied Original contract and eligible funded work")
+    }
+}
+impl std::error::Error for FinalNotReady {}
+
 pub fn review_final(
     params: &Params, state: &PalwChainStateV2, parent: Hash64, daa: u64, source: Moe2AwardSource<'_>,
     close: &kaspa_consensus_core::block::Block, original: &kaspa_consensus_core::block::Block, disclosure: &[u8],
@@ -416,12 +544,10 @@ pub fn review_final(
         return Err("public FOW1 Final is inactive".into());
     }
     let (_, deadline) = state.qf1_original_receipt(source.reference.claim).ok_or("missing Final Original")?;
-    let post_final = daa < deadline && params.is_paid_devnet()
-        && state.tb1_certified_exec(parent, source.reference.close)
-            .and_then(|(receipt, _)| ExecCloseCarrier::read_accepted_registration(close, &receipt, source.reference.slot).ok())
-            .is_some_and(|(_, registration, _)| registration.post_final.is_some());
+    let post_final = daa < deadline
+        && state.permits_early_paid_final(params, source.reference.claim, source.reference.close)?;
     if (daa < deadline && !post_final) || state.tb1_exec_certificate(source.reference.close).is_none() {
-        return Err("Final requires the EXEC certificate and a closed Court window".into());
+        return Err(FinalNotReady.into());
     }
     source.reference.check_parent_reservation(state, daa)?;
     if state.private_moe2_attempt_work(&source.reference.attempt).is_some() {
@@ -431,7 +557,7 @@ pub fn review_final(
     let work = resolve_final_work(&network.as_bytes(), state, source, close, original, disclosure)
         .map_err(|why| format!("invalid HEX64 Final disclosure: {why:?}"))?;
     Qf1TerminalUpdate::fow1_final_marker(state, parent, daa, &work, params.palw_current_protocol_cut())
-        .ok_or_else(|| "Final requires approved replay, satisfied Original contract and eligible funded work".into())
+        .ok_or_else(|| FinalNotReady.into())
 }
 
 pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -441,34 +567,41 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
 /// Online callers also pin the selected child that commits the supplied parent state.
 pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, None, None)
+    prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, None, None, None)
 }
 
 pub fn prepare_at_header(params: &Params, state: &PalwChainStateV2, path: &Path, header: &kaspa_rpc_core::RpcHeader)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some(InclusionClock::after(header.blue_score, header.daa_score)), None)
+    prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some(InclusionClock::after(header.blue_score, header.daa_score)), None, None)
 }
 
 pub async fn fetch_authenticated_body(
     client: &kaspa_wrpc_client::KaspaRpcClient, hash: Hash64,
 ) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
-    let block = kaspa_consensus_core::block::Block::try_from(client.get_block(hash, true).await?)?;
+    let block = kaspa_consensus_core::block::Block::try_from(read_with_transport_retry(|| client.get_block(hash, true)).await?)?;
     kaspa_consensus_core::palw_tb1::verify_accepted_body(&block, hash)
         .map_err(|e| format!("cannot authenticate the requested block {hash}: {e:?}"))?;
     Ok(block)
 }
+
+#[derive(Debug)]
+pub struct CandidateTipChanged;
+impl std::fmt::Display for CandidateTipChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("selected tip changed during template review") }
+}
+impl std::error::Error for CandidateTipChanged {}
 
 pub async fn candidate_clock(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
     let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
-    let template = client.get_block_template(address, Vec::new()).await?;
+    let template = read_with_transport_retry(|| client.get_block_template(address.clone(), Vec::new())).await?;
     let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
+    if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != header.hash { return Err(CandidateTipChanged.into()); }
     if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
         || block.header.blue_score <= header.blue_score || block.header.daa_score < header.daa_score
-        || client.get_block_dag_info().await?.sink != header.hash
     {
         return Err("paid HEX64 preparation requires a synchronized candidate following the selected tip".into());
     }
@@ -480,7 +613,11 @@ async fn read_supplier_inputs(
     bond: PalwBondKeyV2, inputs: [TransactionOutpoint; 2], tip: Hash64,
 ) -> Result<[UtxoEntry; 2], Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
-    if inputs[0] == inputs[1] || client.get_block_dag_info().await?.sink != tip { return Err("invalid response pair or changed tip".into()); }
+    if inputs[0] == inputs[1] { return Err("supplier response inputs must be distinct".into()); }
+    if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != tip { return Err(CandidateTipChanged.into()); }
+    if inputs.iter().any(|&point| state.qf1_supplier_input_reserved(point)) {
+        return Err("response funding is already assigned to a selected Claim".into());
+    }
     let owner = state.bond(&bond).ok_or("missing material supplier bond")?;
     let payload = kaspa_hashes::blake2b_512_address_payload(&owner.pubkey);
     let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
@@ -488,7 +625,7 @@ async fn read_supplier_inputs(
     let mut found = [None, None];
     let mut cursor = String::new();
     loop {
-        let page = client.get_utxos_by_address_page(address.clone(), cursor.clone(), 128).await?;
+        let page = read_with_transport_retry(|| client.get_utxos_by_address_page(address.clone(), cursor.clone(), 128)).await?;
         for row in page.entries {
             let point = TransactionOutpoint::from(row.outpoint);
             if let Some(i) = inputs.iter().position(|input| *input == point)
@@ -498,7 +635,7 @@ async fn read_supplier_inputs(
         if page.next_cursor == cursor { return Err("response input index cursor stalled".into()); }
         cursor = page.next_cursor;
     }
-    if client.get_block_dag_info().await?.sink != tip { return Err("selected tip changed during response funding review".into()); }
+    if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != tip { return Err(CandidateTipChanged.into()); }
     let [Some(response), Some(reference)] = found else { return Err("both signed supplier inputs must be unspent".into()); };
     Ok([response, reference])
 }
@@ -523,7 +660,278 @@ pub async fn prepare_online(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let mut request = Request::load(path)?;
+    prepare_online_request(client, params, state, path, header, Request::load(path)?).await
+}
+
+/// The miner's local authorization selects a slot and funding. The selected close
+/// is supplied by the worker only after matching the signed registration transaction.
+#[derive(Clone)]
+pub struct MinerAuthorization {
+    request: Request,
+    path: PathBuf,
+}
+
+impl MinerAuthorization {
+    pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::from_bytes(path, &read(path, 64 << 10)?)
+    }
+
+    pub fn from_bytes(path: &Path, bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
+        let request: Request = serde_json::from_slice(bytes)?;
+        if !matches!(&request.close_block, SourceBody::Discover) {
+            return Err("followed miner request must leave close_block to selected registration discovery".into());
+        }
+        if !matches!(&request.operation, Operation::Mine { .. }) {
+            return Err("following a registration requires a mine authorization".into());
+        }
+        Ok(Self { request, path: path.to_owned() })
+    }
+
+    pub fn job_opening(&self) -> Result<JobOpening, Box<dyn std::error::Error>> {
+        self.request.job_opening()
+    }
+
+    pub fn inspect_funding(&self, registration_owner: Hash64, spent: &mut std::collections::HashSet<TransactionOutpoint>)
+        -> Result<Hash64, Box<dyn std::error::Error>> {
+        let Operation::Mine { owner_seed, producer_seed, producer_bond, supplier, fees } = &self.request.operation else {
+            return Err("expected miner authorization".into());
+        };
+        let owner = ml_dsa_87::generate_key_pair(seed(owner_seed)?);
+        if actor_id(&owner.verification_key) != registration_owner { return Err("registration and miner authorize different owners".into()); }
+        let producer = ml_dsa_87::generate_key_pair(seed(producer_seed)?);
+        for fee in fees { fee.inspect_payer(spent)?; }
+        if let Some(offer) = supplier {
+            seed(&offer.signer_seed)?;
+            offer.publication_fee.inspect_payer(spent)?;
+            for input in offer.response_inputs {
+                if !spent.insert(input) { return Err("supplier response input overlaps initial fee authority".into()); }
+            }
+            if spent.contains(&offer.bond) { return Err("supplier bond used for carrier fees".into()); }
+        }
+        if spent.contains(producer_bond) { return Err("producer bond used for carrier fees".into()); }
+        Ok(actor_id(&producer.verification_key))
+    }
+
+    pub fn archive_owner_seed(&self) -> Result<[u8; 32], Box<dyn std::error::Error>> {
+        let Operation::Mine { owner_seed, .. } = &self.request.operation else {
+            return Err("expected miner authorization".into());
+        };
+        seed(owner_seed)
+    }
+
+    pub fn slot(&self) -> u64 { self.request.slot }
+
+    /// A paid EXEC close and its program/payee carriers precede the Original.
+    /// None may consume an input the miner still needs when its ticket wins.
+    pub fn check_registration_funding(
+        &self, state: &PalwChainStateV2, registration_inputs: impl IntoIterator<Item = TransactionOutpoint>,
+    ) -> Result<(), &'static str> {
+        let Operation::Mine { producer_bond, fees, supplier, .. } = &self.request.operation else {
+            return Err("expected miner authorization");
+        };
+        let supplier = supplier.as_ref();
+        let later = fees.iter().map(|fee| fee.point)
+            .chain(supplier.map(|offer| offer.publication_fee.point))
+            .chain(supplier.into_iter().flat_map(|offer| offer.response_inputs));
+        let mut used = std::collections::HashSet::new();
+        for point in registration_inputs.into_iter().chain(later) {
+            if !used.insert(point) {
+                return Err("EXEC registration, Original and supplier response require distinct funding inputs");
+            }
+            if point == *producer_bond || supplier.is_some_and(|offer| point == offer.bond)
+                || state.bond(&PalwBondKeyV2(point)).is_some() || state.qf1_supplier_input_reserved(point) {
+                return Err("miner funding input is a bond or reserved for Court");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_proposed_slot(&self, params: &Params, state: &PalwChainStateV2, close: &ExecCloseCarrier<'_>)
+        -> Result<(), Box<dyn std::error::Error>> {
+        let (bytes, registration) = close.proposed_registration(self.slot()).map_err(|e| format!("invalid proposed miner slot: {e:?}"))?;
+        let (owner, _, bond_key) = self.mining_actors(state)?;
+        let bond = state.bond(&bond_key).ok_or("missing Original producer bond")?;
+        if owner != actor_id(&ml_dsa_87::MLDSA87VerificationKey::new(*registration.owner))
+            || registration.beneficiary != bonded_beneficiary(&bond_key, bond.payout_payload) {
+            return Err("proposed registration differs from authorized miner owner or producer beneficiary".into());
+        }
+        self.check_original_mass(params, bytes, registration.gc2_terms.map(|_| registration.job_tokens))?;
+        Ok(())
+    }
+
+    /// Price the miner's single-input, single-change Original carriers before paying for registration.
+    fn check_original_mass(&self, params: &Params, context_bytes: usize, gc2_tokens: Option<u32>) -> Result<(), &'static str> {
+        use kaspa_consensus_core::mass::{UtxoCell, calc_storage_mass};
+        let Operation::Mine { fees, supplier, .. } = &self.request.operation else { return Err("expected miner authorization"); };
+        let masses = match gc2_tokens {
+            Some(tokens) => kaspa_consensus_core::palw_tb1::winner_capacity::miner_original_carrier_masses_gc2(params, context_bytes, tokens, supplier.is_some())?,
+            None => kaspa_consensus_core::palw_tb1::winner_capacity::miner_original_carrier_masses(params, context_bytes, supplier.is_some())?,
+        };
+        let mut totals = [0u64; 3];
+        for (funding, mass) in fees.iter().chain(supplier.iter().map(|offer| &offer.publication_fee)).zip(masses) {
+            if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&funding.output.script_public_key).is_none() {
+                return Err("Original carrier requires ML-DSA-87 payer change");
+            }
+            let fee = kaspa_pq_validator_core::relay_fee_for_compute_mass(mass.compute_mass);
+            if fee > funding.fee_cap { return Err("Original carrier fee exceeds its initial authorization"); }
+            let input = kaspa_consensus_core::tx::TransactionOutput::new(funding.output.value, funding.output.script_public_key.clone());
+            let mut change = input.clone();
+            change.value = input.value.checked_sub(fee).filter(|value| *value > 0).ok_or("Original fee leaves no change")?;
+            let storage = calc_storage_mass(false, [UtxoCell::from(&input)].into_iter(), [UtxoCell::from(&change)].into_iter(),
+                params.storage_mass_parameter).ok_or("Original storage Mass unavailable")?;
+            if storage > kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS {
+                return Err("Original carrier exceeds standard storage Mass");
+            }
+            for (sum, axis) in totals.iter_mut().zip([mass.compute_mass, mass.transient_mass, storage]) {
+                *sum = sum.checked_add(axis).ok_or("Original group Mass overflow")?;
+                if *sum > params.max_block_mass { return Err("Original group exceeds native block Mass"); }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mining_actors(&self, state: &PalwChainStateV2) -> Result<(Hash64, Hash64, PalwBondKeyV2), Box<dyn std::error::Error>> {
+        let Operation::Mine { owner_seed, producer_seed, producer_bond, .. } = &self.request.operation else {
+            return Err("expected miner authorization".into());
+        };
+        let owner = ml_dsa_87::generate_key_pair(seed(owner_seed)?);
+        let producer = ml_dsa_87::generate_key_pair(seed(producer_seed)?);
+        let bond = PalwBondKeyV2(*producer_bond);
+        if state.bond(&bond).is_none_or(|row| row.pubkey.as_slice() != producer.verification_key.as_slice()) {
+            return Err("Original producer differs from its selected bond".into());
+        }
+        Ok((actor_id(&owner.verification_key), actor_id(&producer.verification_key), bond))
+    }
+}
+
+pub async fn mine_selected_registration(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    authorization: MinerAuthorization, header: &kaspa_rpc_core::RpcHeader, close: kaspa_consensus_core::block::Block,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let MinerAuthorization { mut request, path } = authorization;
+    request.close_block = SourceBody::Loaded(Box::new(close));
+    prepare_online_request(client, params, state, &path, header, request).await
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceAuthority {
+    pub directory: PathBuf,
+    pub max_requests: u16,
+}
+
+/// Initial role authority fixes local keys, fees and slot. Both block identities
+/// are resolved from the authorized assignment at each selected state.
+pub struct AssignmentClaimAuthorization {
+    bytes: Vec<u8>,
+    path: PathBuf,
+    pub slot: u64,
+    pub actor: Option<Hash64>,
+    pub award: bool,
+    pub source_authority: Option<SourceAuthority>,
+}
+
+impl AssignmentClaimAuthorization {
+    pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let bytes = read(path, 64 << 10)?;
+        let request: Request = serde_json::from_slice(&bytes)?;
+        let award = matches!(&request.operation, Operation::Award { .. });
+        let mut source_authority = None;
+        let actor = match &request.operation {
+            Operation::Replay { original_block: SourceBody::Discover, panel_seed, .. } => {
+                let panel = ml_dsa_87::generate_key_pair(seed(panel_seed)?);
+                Some(actor_id(&panel.verification_key))
+            }
+            Operation::Final { original_block: SourceBody::Discover, .. } => None,
+            Operation::Award { original_block: SourceBody::Discover, source_block: None, source_authority: authority, .. } => {
+                if authority.as_ref().is_some_and(|a| a.max_requests == 0) { return Err("empty source request allowance".into()); }
+                source_authority = authority.clone();
+                None
+            }
+            _ => return Err("expected replay, Final or award authorization with discovered blocks".into()),
+        };
+        if !matches!(&request.close_block, SourceBody::Discover) {
+            return Err("assignment watcher discovers the certified EXEC close".into());
+        }
+        Ok(Self { bytes, path: path.to_owned(), slot: request.slot, actor, award, source_authority })
+    }
+
+    pub fn job_opening(&self) -> Result<JobOpening, Box<dyn std::error::Error>> {
+        serde_json::from_slice::<Request>(&self.bytes)?.job_opening()
+    }
+
+    pub fn inspect_funding(&self) -> Result<Vec<TransactionOutpoint>, Box<dyn std::error::Error>> {
+        let request: Request = serde_json::from_slice(&self.bytes)?;
+        let mut spent = std::collections::HashSet::new();
+        match request.operation {
+            Operation::Replay { fees, responsibility, .. } => {
+                for fee in fees { fee.inspect_payer(&mut spent)?; }
+                if let Some(consent) = responsibility {
+                    seed(&consent.owner_seed)?;
+                    consent.fee.inspect_payer(&mut spent)?;
+                    if spent.contains(&consent.bond) { return Err("G14 bond used for carrier fees".into()); }
+                }
+            }
+            Operation::Final { fees, .. } | Operation::Award { fees, .. } => {
+                for fee in fees { fee.inspect_payer(&mut spent)?; }
+            }
+            _ => return Err("unexpected assignment authority".into()),
+        }
+        let mut points: Vec<_> = spent.into_iter().collect();
+        points.sort_by_key(|p| (p.transaction_id, p.index));
+        Ok(points)
+    }
+
+    pub fn retained_court_handoff(&self, claim: Hash64, original: Hash64, duty: &[u8; 64])
+        -> Result<Option<CourtHandoff>, Box<dyn std::error::Error>> {
+        use std::{io::ErrorKind, os::unix::fs::OpenOptionsExt};
+        let request: Request = serde_json::from_slice(&self.bytes)?;
+        let Operation::Replay { panel_seed, history_filing_directory: Some(root), .. } = request.operation else { return Ok(None) };
+        let key = panel_seed.canonicalize()?;
+        let decision = key.parent().ok_or("missing signer directory")?.join(format!("g14-decision-{}", hex(duty)));
+        let open = |path| File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+        let file = match open(decision) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if !file.metadata()?.is_file() { return Err("invalid G14 signer decision file".into()); }
+        let mut result = Vec::new();
+        file.take(9).read_to_end(&mut result)?;
+        if result != b"mismatch" { return Ok(None); }
+        let directory = root.join(claim.to_string());
+        for (terminal_request, name) in [(false, format!("history-{original}.filing")), (true, format!("terminal-{original}.request"))] {
+            let path = directory.join(name);
+            let file = match open(path.clone()) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let meta = file.metadata()?;
+            if !meta.is_file() || terminal_request != (meta.len() == 0) { return Err("invalid retained G14 Court handoff".into()); }
+            return Ok(Some(CourtHandoff { claim, original, terminal_request, path }));
+        }
+        Ok(None)
+    }
+
+    pub async fn prepare(&self, client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params,
+        state: &PalwChainStateV2, header: &kaspa_rpc_core::RpcHeader, close: Hash64, original: Hash64,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let mut request: Request = serde_json::from_slice(&self.bytes)?;
+        match &mut request.operation {
+            Operation::Replay { original_block, .. } | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } =>
+                *original_block = SourceBody::Selected { block_hash: original },
+            _ => return Err("unexpected assignment operation".into()),
+        }
+        request.close_block = SourceBody::Selected { block_hash: close };
+        prepare_online_request(client, params, state, &self.path, header, request).await
+    }
+}
+
+async fn prepare_online_request(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
+    path: &Path, header: &kaspa_rpc_core::RpcHeader, mut request: Request,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     request.close_block.resolve_online(client, state).await?;
     if let Operation::Mine { supplier: Some(offer), .. } | Operation::Original { supplier: Some(offer), .. } = &mut request.operation {
         let close = request.close_block.open(state)?;
@@ -561,7 +969,36 @@ pub async fn prepare_online(
     } else {
         InclusionClock::after(header.blue_score, header.daa_score)
     };
-    prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref())
+    let gc2_proposal = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
+        let close = request.close_block.clone().open(state)?;
+        let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
+        let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
+            .map_err(|_| "invalid selected EXEC registration")?;
+        if registration.gc2_terms.is_some() {
+            use kaspa_rpc_core::api::rpc::RpcApi;
+            let point = state.last_point().ok_or("missing pinned GC2 state point")?;
+            let slot = Moe2ExecSlot { registration: registration.key, slot: request.slot, close: close.hash(),
+                close_daa: close.header.daa_score, quote: registration.quote.ok_or("missing GC2 quote")? };
+            let key = format!("{}/{}/{}/{}/{}", header.hash, point.block, close.hash(), request.slot, slot.reservation_key());
+            let response = read_with_transport_retry(|| client.get_palw_fence_schedule(
+                kaspa_rpc_core::GetPalwFenceScheduleRequest { view: "gc2-work-proposal-v1".into(), key: key.clone() },
+            )).await?;
+            if !response.available || !response.found || response.view_json.len() > 16 * 1024 {
+                return Err("bounded GC2 work proposal is unavailable".into());
+            }
+            let proposal: kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1 = serde_json::from_str(&response.view_json)?;
+            proposal.check_selected(params, state, header.hash, &close, &registration, request.slot, slot.reservation_key())
+                .map_err(|e| format!("GC2 work proposal differs from pinned request: {e:?}"))?;
+            Some(proposal)
+        } else { None }
+    } else { None };
+    prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref(), gc2_proposal.as_ref())
+}
+
+pub fn gc2_tip_mentions_slot(tip: &kaspa_consensus_core::block::Block, close: Hash64, slot: u64) -> bool {
+    Moe2AwardSource::from_transactions(tip.transactions.iter()).is_ok_and(|source|
+        source.reference.close == close && source.reference.slot == slot
+            && Qf1OriginalCarrier::from_block(tip).is_ok_and(|original| original.gc2.is_some()))
 }
 
 struct InclusionClock {
@@ -580,6 +1017,7 @@ impl InclusionClock {
 fn prepare_with_tip(
     params: &Params, state: &PalwChainStateV2, path: &Path, request: Request, pinned_block: Option<Hash64>,
     clock: Option<InclusionClock>, tip_body: Option<&kaspa_consensus_core::block::Block>,
+    gc2_proposal: Option<&kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
@@ -588,9 +1026,19 @@ fn prepare_with_tip(
         Operation::MaterialReply { fees, .. } | Operation::Challenge { fees, .. } | Operation::Replay { fees, .. } => fees,
         Operation::Mine { fees, .. } | Operation::Original { fees, .. } | Operation::Final { fees, .. } | Operation::Award { fees, .. } => fees,
     };
-    check_fee_inputs(state, fees)?;
+    let reply_claim = match &request.operation { Operation::MaterialReply { claim, .. } => Some(*claim), _ => None };
+    check_stage_inputs(state, fees, reply_claim)?;
     let close = request.close_block.open(state)?;
-    let (receipt, cert) = state.tb1_certified_exec(point.block, close.hash()).ok_or("missing selected EXEC certificate")?;
+    // The selected header commits its parent state. A new Original can only
+    // be included after the header itself, even if that parent still had time.
+    let clock = clock.unwrap_or_else(|| InclusionClock::after(point.blue_score, point.daa_score));
+    let intake_daa = clock.daa;
+    let preparing_original = matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. });
+    if preparing_original {
+        let earliest_blue = clock.earliest_blue.ok_or("no possible child blue score")?;
+        Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+    }
+    let (receipt, cert) = state.read_certified_exec(point.block, close.hash())?;
     let (context, registration, _) =
         ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot).map_err(|_| "invalid certified EXEC slot")?;
     let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, accepted, source } = registration.profile else {
@@ -599,7 +1047,6 @@ fn prepare_with_tip(
     if state.tb1_hex64_descriptor(close.hash(), accepted) != Some(descriptor) {
         return Err("registration differs from the certified descriptor".into());
     }
-    let attempt = attempt(context, &cert.beacon_seed())?;
     let slot = Moe2ExecSlot {
         registration: registration.key,
         slot: request.slot,
@@ -607,22 +1054,50 @@ fn prepare_with_tip(
         close_daa: close.header.daa_score,
         quote: registration.quote.ok_or("missing paid quote")?,
     };
-    // The selected header commits its parent state. A new Original can only
-    // be included after the header itself, even if that parent still had time.
-    let clock = clock.unwrap_or_else(|| InclusionClock::after(point.blue_score, point.daa_score));
-    let intake_daa = clock.daa;
-    if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
-        let earliest_blue = clock.earliest_blue.ok_or("no possible child blue score")?;
-        Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
+    let gc2_profile = registration.gc2_terms.map(|terms| {
+        let profile = params.isolated_gc2_profile_at(registration.open_daa).ok_or("missing original GC2 profile")?;
+        terms.check_profile(profile, &registration).map_err(|_| "signed GC2 profile differs")?;
+        Ok::<_, Box<dyn std::error::Error>>(profile)
+    }).transpose()?;
+    let gc2_selected_original = if gc2_profile.is_some() && !preparing_original {
+        Some(match &request.operation {
+            Operation::Replay { original_block, .. } | Operation::Challenge { original_block, .. }
+            | Operation::Final { original_block, .. } | Operation::Award { original_block, .. } => original_block.clone().open(state)?,
+            Operation::MaterialRequestStatus { claim, .. } | Operation::MaterialReply { claim, .. } => {
+                let (block, _) = state.qf1_original_receipt(*claim).ok_or("missing selected GC2 Original")?;
+                SourceBody::Selected { block_hash: block }.open(state)?
+            }
+            _ => unreachable!("preparing Original was excluded"),
+        })
+    } else { None };
+    let attempt = if gc2_profile.is_some() {
+        if preparing_original {
+            let proposal = gc2_proposal.ok_or("new GC2 work requires an online native proposal pinned to the selected context")?;
+            let work = proposal.check_selected(params, state, pinned_block.ok_or("GC2 proposal requires a pinned header")?,
+                &close, &registration, request.slot, slot.reservation_key()).map_err(|e| format!("GC2 proposal pins differ: {e:?}"))?;
+            kaspa_consensus_core::palw_gc2::container_attempt_label(work.attempt_context_key(proposal.authenticated_exec)
+                .map_err(|e| format!("GC2 full-width attempt cannot be derived: {e:?}"))?)
+        } else {
+            let original = gc2_selected_original.as_ref().ok_or("missing selected GC2 body")?;
+            let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing selected GC2 reference")?;
+            let (wire, _, _, _) = authenticate_certified_original(&chain, state, source, &close, original)?;
+            kaspa_consensus_core::palw_gc2::container_attempt_label(wire.gc2.ok_or("missing selected GC2 annex")?.binding.attempt)
+        }
+    } else {
+        if gc2_proposal.is_some() { return Err("legacy registration cannot consume a GC2 proposal".into()); }
+        attempt(context, &cert.beacon_seed())?
+    };
+    if preparing_original {
         if let Some(tip) = tip_body
-            && Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
+            && (Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
+                || (gc2_profile.is_some() && gc2_tip_mentions_slot(tip, close.hash(), request.slot)))
         {
             return Err("selected tip already carries an Original for this EXEC slot; recheck its receipt on the next selected block".into());
         }
         let funding = Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot);
         if registration.ticket_qualified_panel {
             check_winner_funding(funding, state, intake_daa, &registration, close.header.daa_score)?;
-            winner_material_decoder(&close, descriptor, &registration, state, funding)?;
+            if gc2_profile.is_none() { winner_material_decoder(&close, descriptor, &registration, state, funding)?; }
         } else {
             funding.check_parent_reservation(state, intake_daa)?;
         }
@@ -650,6 +1125,34 @@ fn prepare_with_tip(
         let mut output = serde_json::json!({"point":point.block,"claim":claim,"originalBlock":block,"actor":actor,"request":case.request_block(),
             "descriptor":descriptor,"attempt":hex(&attempt),"traceRoot":trace_root,"traceCount":trace_count,
             "traceIndex":case.trace_index(),"deadline":original_deadline,"requestDeadline":case.deadline(),"reviewDaa":intake_daa});
+        if let Some((first, through)) = state.qf1_material_request_turn(claim, actor) {
+            let retry = state.qf1_material_retry_turn(claim, actor);
+            let scheduled = retry.unwrap_or(first);
+            let booked = state.qf1_reserved_material_turn_at(scheduled) == Some((claim, actor));
+            let funded = state.qf1_current_supplier_reply_funding(claim).is_some();
+            let status = if !funded {
+                "supplier_pair_unavailable"
+            } else if !booked || scheduled < intake_daa {
+                "no_current_booking"
+            } else if scheduled == intake_daa {
+                "submit_reserved_reply"
+            } else {
+                "await_reserved_turn"
+            };
+            let empty = state.qf1_material_empty_block(claim, actor)
+                .map(|(block, daa)| serde_json::json!({"block":block,"daa":daa}));
+            output["supplierTurn"] = serde_json::json!({"originalDaa": first, "throughDaa": through,
+                "retryDaa": retry, "status": status, "pairAuthorized": funded,
+                "remainingFee":state.qf1_supplier_remaining_fee(claim), "observedEmptyTurn":empty});
+        }
+        if let Some((placements, counts, cycle)) = state.qf1_periodic_court_stages(claim)? {
+            let stages = ["acquisition", "filing", "adjudication"].into_iter().zip(placements).zip(counts)
+                .map(|((stage, [first, last, deadline]), markers)| serde_json::json!({
+                    "stage": stage, "firstPhaseStartDaa": first, "lastOpportunityThroughDaa": last,
+                    "deadlineDaa": deadline, "markers": markers,
+                })).collect::<Vec<_>>();
+            output["latestNoticeReservation"] = serde_json::json!({"cycleDaa": cycle, "stages": stages});
+        }
         let Operation::MaterialReply { request_block, payload, fees: [a, b], .. } = request.operation else {
             return Ok(output);
         };
@@ -657,7 +1160,20 @@ fn prepare_with_tip(
         let payload = read(&payload, material_reply_max_bytes(MAX_TRACE_PATH_DEPTH))?;
         case.check_public_reply(claim, actor, Some(descriptor), &payload).ok_or("opening differs from requested position")?;
         let marker = material_reply_marker(claim, request_block, &payload);
-        let transactions = [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?];
+        let transactions = if state.qf1_supplier_input_reserved(a.point) || state.qf1_supplier_input_reserved(b.point) {
+            let funding = state.qf1_current_supplier_reply_funding(claim)
+                .ok_or("supplier response lacks its reserved inputs or remaining signed fees")?;
+            let sign = |input: Funding, packet, fee| -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
+                let key = ml_dsa_87::generate_key_pair(seed(&input.payer_seed)?);
+                let entry = UtxoEntry::new(input.output.value, input.output.script_public_key, input.accepting_daa, false);
+                let tx = kaspa_pq_validator_core::palw_carrier::fund_supplier_response(&config, &key, input.point,
+                    &entry, packet, fee, input.fee_cap)?;
+                Ok((&tx).into())
+            };
+            [sign(a, payload, funding.fees[0])?, sign(b, reference.encode().to_vec(), funding.fees[1])?]
+        } else {
+            [fund(&config, a, payload)?, fund(&config, b, reference.encode().to_vec())?]
+        };
         output["marker"] = serde_json::json!(hex(&marker));
         output["transactions"] = serde_json::json!(transactions);
         return Ok(output);
@@ -857,18 +1373,40 @@ fn prepare_with_tip(
         if artifact.header().layout.as_slice() != layout {
             return Err("local artifact layout differs from the certified EXEC disclosure".into());
         }
-        let decoder = DecoderSpec::open_registered(
+        let mut decoder = DecoderSpec::open_registered(
             &descriptor.as_bytes(), base, frame,
             registration.class_id,
             registration.model_root,
             &artifact.class()?,
         )?;
+        if gc2_profile.is_some() { decoder.frame_tokens = kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS; }
         if decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
             || !decoder.accepts_exec(registration.vocab, registration.max_positions, registration.job_tokens, registration.decode_tokens)
         {
             return Err("local decoder differs from the certified EXEC terms".into());
         }
-        let input = decoder.input_tokens(frame, &attempt, &ids)?;
+        let input = if let Some(profile) = gc2_profile {
+            let runtime = kaspa_consensus_core::palw_gc2::runtime::Runtime::open(profile, context, &artifact.class()?, base, frame)
+                .map_err(|e| format!("registered GC2 numerical runtime differs: {e:?}"))?;
+            if registration.ticket_qualified_panel && state.winner_work_material_bytes(slot.reservation_key())
+                != Some(runtime.winner_reserved_bytes().map_err(|e| format!("GC2 material geometry: {e:?}"))?) {
+                return Err("GC2 work material reservation differs from actual runtime".into());
+            }
+            if preparing_original {
+                let input = runtime.propose_input(gc2_proposal.ok_or("missing pinned GC2 proposal")?, state, &ids)
+                    .map_err(|e| format!("GC2 proposed input differs: {e:?}"))?;
+                if input.container_label() != attempt { return Err("GC2 label differs from full-width proposed attempt".into()); }
+                WorkerInput::Proposed { runtime, input }
+            } else {
+                let original = gc2_selected_original.as_ref().ok_or("missing selected GC2 Original")?;
+                let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing selected GC2 reference")?;
+                let wire = Qf1OriginalCarrier::from_block(original).map_err(|_| "invalid selected GC2 body")?;
+                let input = runtime.derive_selected_input(state, source.reference, original.hash(), &wire, &ids)
+                    .map_err(|e| format!("selected GC2 full-width input differs: {e:?}"))?;
+                if input.container_label() != attempt { return Err("GC2 selected label differs from canonical attempt".into()); }
+                WorkerInput::Selected { _runtime: runtime, input }
+            }
+        } else { WorkerInput::Legacy(decoder.input_tokens(frame, &attempt, &ids)?) };
         // Scan tensor bytes only after the class, disclosure and input terms agree.
         let (inventory, leaves) = artifact.inventory_root()?;
         if inventory != registration.model_root || leaves != decoder.spec.inventory_leaves {
@@ -911,8 +1449,8 @@ fn prepare_with_tip(
                 check_fee_inputs(state, std::slice::from_ref(&offer.publication_fee))?;
                 let spent = [a.point, b.point, c.point, offer.publication_fee.point];
                 if spent[..3].contains(&offer.publication_fee.point) || offer.response_inputs.iter().any(|input|
-                    spent.contains(input) || state.bond(&PalwBondKeyV2(*input)).is_some()) {
-                    return Err("supplier response inputs overlap an Original fee or bond".into());
+                    spent.contains(input) || state.bond(&PalwBondKeyV2(*input)).is_some() || state.qf1_supplier_input_reserved(*input)) {
+                    return Err("supplier response inputs overlap an Original fee, bond or existing supplier reservation".into());
                 }
                 let terms = SupplierTerms { bond: PalwBondKeyV2(offer.bond), lot: offer.lot, principal: offer.principal,
                     maximum_total_fee: offer.maximum_total_fee, max_until_exclusive: offer.max_until_exclusive };
@@ -943,9 +1481,9 @@ fn prepare_with_tip(
             if let Some(out) = journal.as_mut() {
                 write_replay_row(out, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
                     "close":close.hash(),"slot":request.slot,"descriptor":descriptor,"attempt":hex(&attempt),
-                    "inventory":registration.model_root,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
+                    "inventory":registration.model_root,"inputTokens":input.tokens(),"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos,"gc2":input.gc2_journal()}))?;
             }
-            let (body, answer) = infer(&artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos,
+            let (body, answer) = infer(&artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos,
                 journal.as_mut().map(|out| out as &mut dyn Write),
                 tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)))?;
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
@@ -977,7 +1515,16 @@ fn prepare_with_tip(
             .map_err(|_| "producer signature")?;
             let award = Moe2AwardReference::for_slot(claim, attempt, &slot);
             let reference = award.encode_with_registration(context).map_err(|_| "invalid Original reference")?;
-            let mut transactions = vec![fund(&config,a,body.publication_payload(&sig))?,
+            let mut original_payload = body.publication_payload(&sig);
+            if let Some(binding) = input.proposed_binding(claim, &body)? {
+                use kaspa_consensus_core::palw_gc2::{original::{OriginalAnnex, JobTokenOpening}, runtime::ORIGINAL_BINDING_DOMAIN};
+                let message = binding.message().map_err(|e| format!("GC2 owner message: {e:?}"))?;
+                let signature = ml_dsa_87::sign(&owner.signing_key, message.as_byte_slice(), ORIGINAL_BINDING_DOMAIN, randomness()?)
+                    .map_err(|_| "GC2 full-width owner signature")?;
+                OriginalAnnex { binding, signature: signature.as_slice().try_into()?, job_tokens: Some(JobTokenOpening::from_tokens(&ids)?) }
+                    .append_to(&mut original_payload);
+            }
+            let mut transactions = vec![fund(&config,a,original_payload)?,
                 fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?];
             if let Some((publication_fee, terms, funding, policy, signer)) = supplier {
                 use kaspa_consensus_core::palw_tb1::material_supplier::FUNDED_DOMAIN;
@@ -986,14 +1533,14 @@ fn prepare_with_tip(
                     .map_err(|_| "supplier signature")?;
                 transactions.push(fund(&config, publication_fee, funding.payload(terms, &signature))?);
             }
-            let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"transactions":transactions});
+            let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"gc2":input.gc2_journal(),"transactions":transactions});
             if let Some((path, bytes)) = retained {
                 packet["retainedOriginal"] = serde_json::json!(path);
                 packet["retainedOriginalJournalBytes"] = serde_json::json!(bytes);
             }
             packet
         }
-        Operation::Replay { original_block, panel_seed, replay_directory, responsibility, fees: [reply_fee, reference_fee] } => {
+        Operation::Replay { original_block, panel_seed, replay_directory, history_filing_directory, responsibility, fees: [reply_fee, reference_fee] } => {
             let original = original_block.open(state)?;
             let source = Moe2AwardSource::from_transactions(original.transactions.iter()).map_err(|_| "missing Original reference")?;
             let reference = source.reference;
@@ -1021,7 +1568,7 @@ fn prepare_with_tip(
             {
                 return Err("G14 assignment, actor or window differs".into());
             }
-            let required = params.is_paid_devnet() && state.qf1_bmr1_requires_consent(reference.claim);
+            let required = state.qf1_bmr1_requires_consent(reference.claim);
             if required != responsibility.is_some() {
                 return Err("G14 responsibility funding differs from the authenticated profile".into());
             }
@@ -1055,9 +1602,9 @@ fn prepare_with_tip(
             write_replay_row(&mut journal, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
                 "claim":reference.claim,"original":original.hash(),"close":close.hash(),"duty":hex(&draw.duty),
                 "actor":actor,"deadline":draw.deadline,"descriptor":descriptor,"attempt":hex(&attempt),
-                "inventory":registration.model_root,"inputTokens":input,"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos}))?;
+                "inventory":registration.model_root,"inputTokens":input.tokens(),"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos,"gc2":input.gc2_journal()}))?;
             let (body, answer) = infer(
-                &artifact, descriptor, attempt, &input, registration.decode_tokens, decoder.spec.eos, Some(&mut journal),
+                &artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos, Some(&mut journal),
                 tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)),
             )?;
             let counts = decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts);
@@ -1084,6 +1631,26 @@ fn prepare_with_tip(
                 let name = format!("g14-mismatch-{}.jsonl", hex(digest.finalize().as_bytes()));
                 let retained = retain_record(pending, directory, &name)?;
                 reservation.map_err(|e| format!("G14 signing decision conflict or storage error: {e}; comparison at {}", retained.display()))?;
+                if let Some(root) = &history_filing_directory
+                    && (body.roots[0], body.counts[0]) != (submitted.roots[0], submitted.counts[0])
+                {
+                    use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::{Qf1TerminalCarrier, Qf1TerminalRelation};
+                    let disclosure: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+                    let evidence = Qf1TerminalCarrier { original_block: original.hash(), relation: Qf1TerminalRelation::ExecInput,
+                        disclosure: &disclosure }.encode().map_err(|_| "oversized EXEC input disclosure")?;
+                    if let Some([filing, _]) = Qf1TerminalCarrier::checked_history_filing(
+                        chain, state, reference.claim, &original, &close, &evidence, params, intake_daa,
+                    )? {
+                        let path = retain_court_handoff(root, reference.claim, original.hash(), Some(&filing))?;
+                        return Err(CourtHandoff { terminal_request: false, claim: reference.claim, original: original.hash(), path }.into());
+                    }
+                }
+                if let Some(root) = &history_filing_directory
+                    && (body.roots[1..] != submitted.roots[1..] || body.counts[1..] != submitted.counts[1..])
+                {
+                    let path = retain_court_handoff(root, reference.claim, original.hash(), None)?;
+                    return Err(CourtHandoff { terminal_request: true, claim: reference.claim, original: original.hash(), path }.into());
+                }
                 return Err(format!("G14 replay cannot approve this Original; comparison retained at {}", retained.display()).into());
             }
             let retained = retain_record(pending, directory, &format!("g14-{}.jsonl", hex(&draw.duty)))?;
@@ -1241,7 +1808,7 @@ pub fn prepare_proposal_at(
         "transactions":transactions}))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Funding {
     pub point: TransactionOutpoint,
@@ -1252,6 +1819,18 @@ pub struct Funding {
 }
 
 impl Funding {
+    pub fn approved_fee_cap(&self)->u64 {self.fee_cap}
+    /// Check the local fee authority without signing or consulting a selected ledger.
+    pub fn inspect_payer(&self, spent: &mut std::collections::HashSet<TransactionOutpoint>) -> Result<(), Box<dyn std::error::Error>> {
+        let key = ml_dsa_87::generate_key_pair(seed(&self.payer_seed)?);
+        let payload = kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_ref());
+        if self.output.script_public_key != kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes()) {
+            return Err("authorized fee output differs from payer key".into());
+        }
+        if !spent.insert(self.point) { return Err("initial authorizations reuse one fee input".into()); }
+        Ok(())
+    }
+
     /// Apply the separately approved operation ceiling as well as the payer's limit.
     pub fn with_fee_ceiling(mut self, ceiling: u64) -> Self {
         self.fee_cap = self.fee_cap.min(ceiling);
@@ -1283,10 +1862,13 @@ pub fn randomness() -> std::io::Result<[u8; 32]> {
 }
 
 pub fn fund(config: &Config, funding: Funding, bytes: Vec<u8>) -> Result<kaspa_rpc_core::RpcTransaction, Box<dyn std::error::Error>> {
-    let payer = ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
-    let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key, funding.accepting_daa, false);
-    let mut tx =
-        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, &payer, funding.point, &entry, bytes, funding.fee_cap)?;
+    fund_with_minimum(config,funding,bytes,0)
+}
+
+pub fn fund_with_minimum(config:&Config,funding:Funding,bytes:Vec<u8>,minimum:u64)->Result<kaspa_rpc_core::RpcTransaction,Box<dyn std::error::Error>> {
+    let payer=ml_dsa_87::generate_key_pair(seed(&funding.payer_seed)?);
+    let entry=UtxoEntry::new(funding.output.value,funding.output.script_public_key,funding.accepting_daa,false);
+    let mut tx=kaspa_pq_validator_core::palw_carrier::fund_holder_carrier_at_least(config,&payer,funding.point,&entry,bytes,funding.fee_cap,minimum)?;
     tx.finalize();
     Ok(kaspa_rpc_core::RpcTransaction::from(&tx))
 }
@@ -1330,8 +1912,15 @@ pub fn prepare_tb1_key_binding(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, custody: &std::path::Path, funding: Funding,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_tb1_key_binding_for(params, state, assignment, seat, owner, custody, funding, None)
+}
+
+pub fn prepare_tb1_key_binding_for(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, custody: &std::path::Path, funding: Funding, terms: Option<Hash64>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     fund_tb1_binding(params, state, assignment, seat, funding, || {
-        misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys(params, state, assignment, seat, owner, custody)
+        misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys_for(params, state, assignment, seat, owner, custody, terms)
     })
 }
 
@@ -1339,9 +1928,16 @@ pub fn prepare_tb1_key_binding_from_proofs(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, owner_journal: &std::path::Path, proofs: &[u8], funding: Funding,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_tb1_key_binding_from_proofs_for(params, state, assignment, seat, owner, owner_journal, proofs, funding, None)
+}
+
+pub fn prepare_tb1_key_binding_from_proofs_for(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, owner_journal: &std::path::Path, proofs: &[u8], funding: Funding, terms: Option<Hash64>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     fund_tb1_binding(params, state, assignment, seat, funding, || {
-        misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs(
-            params, state, assignment, seat, owner, owner_journal, proofs,
+        misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs_for(
+            params, state, assignment, seat, owner, owner_journal, proofs, terms,
         )
     })
 }
@@ -1400,15 +1996,23 @@ pub fn check_moe3_award_window(
 pub fn check_source_subsidy(
     params: &Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block, reference: Moe2AwardReference,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !has_source_subsidy(params, state, source, reference)? {
+        return Err("source coinbase lacks a subsidy dedicated to this job".into());
+    }
+    Ok(())
+}
+
+pub fn has_source_subsidy(
+    params: &Params, state: &PalwChainStateV2, source: &kaspa_consensus_core::block::Block, reference: Moe2AwardReference,
+) -> Result<bool, Box<dyn std::error::Error>> {
     use kaspa_consensus::processes::coinbase::CoinbaseManager;
     let coinbase = source.transactions.first().filter(|tx| tx.is_coinbase()).ok_or("missing source coinbase")?;
     let data = CoinbaseManager::new(params.coinbase_payload_script_public_key_max_len, params.max_coinbase_payload_len,
         params.deflationary_phase_daa_score, params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history())
         .deserialize_coinbase_payload(&coinbase.payload)?;
-    if data.subsidy == 0 || data.miner_data.script_public_key != state.moe3_source_script(params.genesis.hash, reference, params.moe3_market_burn_active(source.header.daa_score)) {
-        return Err("source coinbase lacks a subsidy dedicated to this job".into());
-    }
-    Ok(())
+    Ok(data.subsidy > 0 && data.miner_data.script_public_key == state.moe3_source_script(
+        params.genesis.hash, reference, params.moe3_market_burn_active(source.header.daa_score)))
+
 }
 
 pub fn accepted_body(file: &std::path::Path, cap: usize) -> Result<kaspa_consensus_core::block::Block, Box<dyn std::error::Error>> {
@@ -1424,8 +2028,83 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
+mod miner_funding_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn initial_funding_requires_matching_payer_and_single_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let key_path = directory.path().join("payer");
+        std::fs::write(&key_path, [1u8; 32]).unwrap();
+        let key = ml_dsa_87::generate_key_pair([1u8; 32]);
+        let payload = kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_ref());
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&payload.as_bytes());
+        let fee: Funding = serde_json::from_value(json!({"point":TransactionOutpoint::new(Hash64::from_u64_word(1),0),
+            "output":{"value":100,"scriptPublicKey":script},"accepting_daa":1,"payer_seed":key_path,"fee_cap":3})).unwrap();
+        let mut spent = std::collections::HashSet::new();
+        fee.inspect_payer(&mut spent).unwrap();
+        assert!(fee.inspect_payer(&mut spent).is_err());
+        std::fs::write(&key_path, [2u8; 32]).unwrap();
+        spent.clear();
+        assert!(fee.inspect_payer(&mut spent).is_err());
+        assert!(spent.is_empty());
+    }
+
+    #[test]
+    fn paid_registration_preserves_original_and_supplier_inputs_and_prices_change() {
+        let params = &kaspa_consensus_core::config::params::TESTNET_PARAMS;
+        let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(i), 0);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[1; 64]);
+        let funding = |i| json!({"point":point(i), "output":{"value":5_000_000_000u64,"scriptPublicKey":script},
+            "accepting_daa":1,"payer_seed":"payer","fee_cap":100_000_000});
+        let mut request = json!({"slot":1, "operation":{"stage":"mine","owner_seed":"owner","producer_seed":"producer",
+            "producer_bond":point(9), "fees":[funding(1),funding(2),funding(3)], "supplier":{
+                "signer_seed":"supplier","bond":point(10),"lot":1,"principal":1,"maximum_total_fee":100,
+                "max_until_exclusive":100,"response_inputs":[point(5),point(6)],"response_fees":[1,1],
+                "reuse_response_change":true,"publication_fee":funding(4)}}});
+        let parse = |value: &serde_json::Value| MinerAuthorization::from_bytes(Path::new("mine.json"), &serde_json::to_vec(value).unwrap()).unwrap();
+        let miner = parse(&request);
+        let state = PalwChainStateV2::genesis();
+        assert!(miner.check_registration_funding(&state, [point(11), point(12)]).is_ok());
+        for i in [1, 2, 3, 4, 5, 6, 9, 10] {
+            assert!(miner.check_registration_funding(&state, [point(i)]).is_err());
+        }
+        assert!(miner.check_original_mass(params, 300, None).is_ok());
+        let masses = kaspa_consensus_core::palw_tb1::winner_capacity::miner_original_carrier_masses(params, 300, true).unwrap();
+        // The new annex must fit the original fee authorization itself.
+        let mut original_cap = request.clone();
+        original_cap["operation"]["fees"][0]["fee_cap"] = json!(kaspa_pq_validator_core::relay_fee_for_compute_mass(masses[0].compute_mass));
+        assert!(parse(&original_cap).check_original_mass(params, 300, None).is_ok());
+        assert!(parse(&original_cap).check_original_mass(params, 300, Some(1)).is_err());
+        let fee = kaspa_pq_validator_core::relay_fee_for_compute_mass(masses[3].compute_mass);
+        request["operation"]["supplier"]["publication_fee"]["fee_cap"] = json!(fee - 1);
+        assert!(parse(&request).check_original_mass(params, 300, None).is_err());
+        request["operation"]["supplier"]["publication_fee"]["fee_cap"] = json!(fee);
+        request["operation"]["supplier"]["publication_fee"]["output"]["value"] = json!(fee + 1);
+        assert!(parse(&request).check_original_mass(params, 300, None).is_err());
+    }
+}
+
+#[cfg(test)]
 mod approval_retry_tests {
     use super::*;
+
+    #[test]
+    fn court_handoff_is_bound_to_the_accepted_original_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = Hash64::from_u64_word;
+        let path = retain_court_handoff(dir.path(), id(1), id(2), Some(b"first")).unwrap();
+        assert_eq!(retain_court_handoff(dir.path(), id(1), id(2), Some(b"first")).unwrap(), path);
+        assert!(retain_court_handoff(dir.path(), id(1), id(2), Some(b"different")).is_err());
+        let other = retain_court_handoff(dir.path(), id(1), id(3), Some(b"replacement")).unwrap();
+        assert_ne!(path, other);
+        let request = retain_court_handoff(dir.path(), id(1), id(2), None).unwrap();
+        assert_eq!(retain_court_handoff(dir.path(), id(1), id(2), None).unwrap(), request);
+        assert_ne!(path, request);
+        assert_eq!(std::fs::metadata(request).unwrap().len(), 0);
+        assert_eq!(std::fs::read(path).unwrap(), b"first");
+    }
 
     #[test]
     fn tir_challenge_requires_a_local_witness_and_preserves_large_input_for_split_filing() {

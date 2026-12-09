@@ -27,6 +27,7 @@ pub use misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_re
 mod ready_fees;
 mod vss_exchange;
 mod successor_exchange;
+mod gc2_panel_gateway;
 use kaspa_consensus_core::config::Config;
 use kaspa_p2p_flows::flow_context::FlowContext;
 use ready_fees::{MaterialTask, ReadyFees};
@@ -297,6 +298,7 @@ pub(super) struct ConfiguredHolder {
 
 enum Worker {
     Successor(Box<successor_exchange::Exchange>),
+    Panel(gc2_panel_gateway::Gateway),
     Bootstrap(Holder),
     Material { fees: ReadyFees },
 }
@@ -320,6 +322,10 @@ impl ConfiguredHolder {
                 return Err(io::Error::other("successor exchange requires a separate holder directory"));
             }
             return Ok(Self { service_name: "palw-tb1-common-duty", worker: Worker::Successor(Box::new(exchange)), _material_lease: None });
+        }
+        if let Some(panel) = gc2_panel_gateway::Gateway::open(root, params)? {
+            if fees.is_some() { return Err(io::Error::other("use a separate directory for funded Court and independent P2 duties")); }
+            return Ok(Self { service_name: "palw-gc2-panel", worker: Worker::Panel(panel), _material_lease: None });
         }
         if params.palw_tb1_common_roles_cut().is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "configured common TB1 duty requires successor-peers.json"));
@@ -378,6 +384,10 @@ impl AsyncService for HolderService {
                         };
                         let mut holder = holder.lock().unwrap();
                         let holder = match &mut holder.worker {
+                            Worker::Panel(panel) => {
+                                panel.poll(api, &config.params, head.hash);
+                                return (false, false, Vec::new());
+                            }
                             Worker::Material { fees } => {
                                 let tasks = holder_panel_policy_at(&config.params, head.daa_score)
                                     .map(|_| fees.material_tasks()).unwrap_or_default();
@@ -475,7 +485,7 @@ impl HolderService {
                 let mut h = holder.lock().unwrap();
                 let fees = match &mut h.worker {
                     Worker::Material { fees, .. } => fees,
-                    Worker::Successor(_) => return Ok(None),
+                    Worker::Successor(_) | Worker::Panel(_) => return Ok(None),
                     Worker::Bootstrap(holder) => {
                         let Some(fees) = &mut holder.fees else { return Ok(None) };
                         fees
@@ -530,6 +540,16 @@ impl HolderService {
             }).await;
             match prepared {
                 Ok(Some((tip, epoch, tx))) => {
+                    let tx=if tx.payload.starts_with(kaspa_consensus_core::palw_gc2::certificate::MAGIC) {
+                        let config=self.config.clone();
+                        match session.clone().spawn_blocking(move |api|{
+                            successor_exchange::c1_payment_needed(api,&config.params,tip,epoch,&tx.payload)
+                                .map(|needed|needed.then_some(tx))
+                        }).await{
+                            Ok(Some(tx))=>tx, Ok(None)=>return,
+                            Err(e)=>{warn_pending(format_args!("C1 publication receipt unavailable: {e}"));return;}
+                        }
+                    } else {tx};
                     if session.with_consensus_api_v1(|api| {
                         !api.is_consensus_in_transitional_ibd_state() && api.get_sink() == tip && api.pruning_import_status().is_ok_and(|(s, stable)|
                             stable && s.active.is_none() && !s.utxos_started && !s.utxos_imported && s.epoch == epoch)

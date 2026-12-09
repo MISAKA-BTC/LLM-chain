@@ -1204,7 +1204,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         };
 
         // Get hashes between low_hash and sink
-        let sink_hash = session.async_get_sink().await;
+        let sink_hash = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
 
         // We use +1 because low_hash is also returned
         // max_blocks MUST be >= mergeset_size_limit + 1
@@ -1337,6 +1337,57 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         Ok(GetMempoolEntriesByAddressesResponse::new(mempool_entries))
     }
 
+    async fn submit_paid_exec_draft_call(
+        &self,
+        _connection: Option<&DynRpcConnection>,
+        request: SubmitPaidExecDraftRequest,
+    ) -> RpcResult<SubmitPaidExecDraftResponse> {
+        use kaspa_consensus_core::{
+            api::args::TransactionValidationArgs,
+            palw_tb1::{exec_close_carrier::EXEC_CLOSE_CARRIER_TAG, moe2_exec_close::BALLOT_PROGRAM_TAG},
+            subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::MutableTransaction,
+        };
+        let inbox = std::env::var_os("MISAKA_PAID_EXEC_DRAFT_INBOX")
+            .map(std::path::PathBuf::from).filter(|path| path.is_absolute())
+            .ok_or_else(|| RpcError::General("this node has no configured shared EXEC producer inbox".into()))?;
+        if request.genesis != self.config.params.genesis.hash {
+            return Err(RpcError::General("paid EXEC draft belongs to another genesis".into()));
+        }
+        static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let _permit = tokio::time::timeout(Duration::from_secs(2), ADMISSION.acquire()).await
+            .map_err(|_| RpcError::General("paid EXEC staging is busy".into()))?
+            .map_err(|_| RpcError::General("paid EXEC staging is unavailable".into()))?;
+        let close: Transaction = request.close.clone().try_into()?;
+        let program: Transaction = request.program.clone().try_into()?;
+        if [&close, &program].iter().any(|tx| {
+            tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.len() != 1 || tx.outputs.len() != 1
+        }) || !close.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+            || close.inputs[0].previous_outpoint == program.inputs[0].previous_outpoint
+        {
+            return Err(RpcError::General("expected independent funded EXEC and program draft carriers".into()));
+        }
+        let descriptor = program.payload.strip_prefix(BALLOT_PROGRAM_TAG).and_then(|payload| payload.first_chunk::<64>())
+            .copied().map(kaspa_consensus_core::Hash64::from_bytes)
+            .ok_or_else(|| RpcError::General("invalid EXEC draft program descriptor".into()))?;
+        let session = self.consensus_manager.consensus().unguarded_session();
+        session.spawn_blocking(move |consensus| {
+            let (slot, registration_key, expected_program, limit) = consensus
+                .palw_tb1_check_exec_draft(request.pinned_block, request.source_parent, request.candidate_daa, &close.payload)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            if descriptor != expected_program {
+                return Err(RpcError::General("program differs from the signed EXEC registration".into()));
+            }
+            consensus.validate_mempool_transaction(&mut MutableTransaction::new(std::sync::Arc::new(program)), &TransactionValidationArgs::default())
+                .map_err(|e| RpcError::General(format!("EXEC draft program funding: {e}")))?;
+            if request.pinned_block != consensus.get_sink() {
+                return Err(RpcError::General("selected parent changed during EXEC draft review".into()));
+            }
+            let response = SubmitPaidExecDraftResponse { registration_key, slot };
+            crate::paid_exec_drafts::store(&inbox, request, &response, usize::from(limit))?;
+            Ok(response)
+        }).await
+    }
+
     async fn submit_transaction_call(
         &self,
         _connection: Option<&DynRpcConnection>,
@@ -1398,7 +1449,8 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
     }
 
     async fn get_sink_call(&self, _connection: Option<&DynRpcConnection>, _: GetSinkRequest) -> RpcResult<GetSinkResponse> {
-        Ok(GetSinkResponse::new(self.consensus_manager.consensus().unguarded_session().async_get_sink().await))
+        let session = self.consensus_manager.consensus().unguarded_session();
+        Ok(GetSinkResponse::new(session.spawn_blocking(|c| c.get_checked_sink_v1()).await?))
     }
 
     async fn get_sink_blue_score_call(
@@ -1407,7 +1459,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _: GetSinkBlueScoreRequest,
     ) -> RpcResult<GetSinkBlueScoreResponse> {
         let session = self.consensus_manager.consensus().unguarded_session();
-        Ok(GetSinkBlueScoreResponse::new(session.async_get_ghostdag_data(session.async_get_sink().await).await?.blue_score))
+        Ok(GetSinkBlueScoreResponse::new(session.async_get_ghostdag_data(session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?).await?.blue_score))
     }
 
     async fn get_token_ledger_entry_call(
@@ -2206,7 +2258,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         if !import_before.1 || import_before.0.active.is_some() {
             return Err(RpcError::General("settlement is unavailable during pruning import".into()));
         }
-        let sink = session.async_get_sink().await;
+        let sink = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
         let pruning = session.async_pruning_point().await;
         let sink_daa = session.async_get_header(sink).await.map_err(|e| RpcError::General(e.to_string()))?.daa_score;
         let dns_retired_at =
@@ -2277,7 +2329,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // mutations between awaits. In particular a fence-crossing reorg or a
         // completed import can otherwise pair legacy authority with new heads.
         let pruning_after = session.async_pruning_point().await;
-        let sink_after = session.async_get_sink().await;
+        let sink_after = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
         let import_after = session.async_pruning_import_status().await.map_err(|e| RpcError::General(e.to_string()))?;
         if !palw_settlement_read_agrees_v1(
             sink,
@@ -3423,7 +3475,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let session = self.consensus_manager.consensus().unguarded_session();
         let block = match named {
             Some(block) => block,
-            None => session.async_get_sink().await,
+            None => session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?,
         };
         let wanted = if audit_job.is_some() { "kernel-aux-v32".as_bytes().to_vec() } else { collection.clone().into_bytes() };
         let result = session
@@ -3780,7 +3832,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let session = self.consensus_manager.consensus().unguarded_session();
         let block = match named {
             Some(block) => block,
-            None => session.async_get_sink().await,
+            None => session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?,
         };
         let served = session
             .spawn_blocking(move |c| c.palw_monetary_aux_page_v1(block, request.row, request.offset, request.limit_bytes as usize))
@@ -3832,7 +3884,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let session = self.consensus_manager.consensus().unguarded_session();
         let block = match named {
             Some(block) => block,
-            None => session.async_get_sink().await,
+            None => session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?,
         };
         let served =
             session.spawn_blocking(move |c| c.palw_state_carriage_page_v1(block, request.offset, request.limit_bytes as usize)).await;
@@ -4120,6 +4172,27 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == "isolated-gc2-profile-v1" {
+            if !request.key.is_empty() {
+                return Err(RpcError::General("isolated GC2 profile view has no subject key".into()));
+            }
+            let profile = self.config.params.isolated_gc2_profile();
+            let now_daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
+            let maturity_id = profile.map(|p| p.manifest().maturity_rules_id()).transpose()
+                .map_err(|e| RpcError::General(format!("invalid installed maturity rules: {e:?}")))?.flatten();
+            return Ok(GetPalwFenceScheduleResponse {
+                available: true, found: profile.is_some(), now_daa,
+                view_json: serde_json::json!({
+                    "version": 1,
+                    "genesis": self.config.params.genesis.hash.to_string(),
+                    "profileId": profile.map(|p| p.id().to_string()),
+                    "activationDaa": profile.map(|p| p.manifest().activation_daa),
+                    "bootstrap": profile.map(|p| p.manifest().bootstrap.block.to_string()),
+                    "maturityRulesId": maturity_id.map(|id| id.to_string()),
+                    "maturityFromDaa": profile.and_then(|p| p.manifest().maturity.map(|m| m.from_daa)),
+                }).to_string(),
+            });
+        }
         // Lane panelda-ux (ADR-0206): a versioned view kind on op 227 (no new op).
         if request.view == kaspa_rpc_core::PALW_USER_VIEW_PANEL_DA_DISCLOSURE_V1 {
             let claim = request
@@ -4268,6 +4341,245 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 .await.map_err(|e| RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
                 view_json: serde_json::json!({"point":tip, "candidateDaa":daa, "committedRoot":root}).to_string() });
+        }
+        if matches!(request.view.as_str(), "gc2-selected-calendar-v4" | "gc2-selected-calendar-v6") {
+            use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::{EVENT_VERSION, SELECTED_VERSION};
+            let version = if request.view == "gc2-selected-calendar-v6" { EVENT_VERSION } else { SELECTED_VERSION };
+            const MAX_REQUEST_BYTES: usize = 24 * 1024;
+            let bad = || RpcError::General("expected TIP/ORIGIN/ACCEPTANCE_DAA/fixed GC2 quote packet".into());
+            if request.key.len() > 2 * MAX_REQUEST_BYTES + 2 * 128 + 23 { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
+            let origin = parse_hash64(parts.next().ok_or_else(bad)?, "calendar origin")?;
+            let accepted_daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let encoded = parts.next().ok_or_else(bad)?;
+            if encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() > MAX_REQUEST_BYTES * 2 || parts.next().is_some() {
+                return Err(bad());
+            }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("selected calendar review busy".into()))?;
+            let wire_owner = kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1((encoded.len() / 2) as u64)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            let mut packet = vec![0; encoded.len() / 2];
+            faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| bad())?;
+            if let Some(owner) = &wire_owner { owner.materialized_v1(); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let result = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                let _wire_owner = wire_owner;
+                api.palw_gc2_selected_calendar_quote(tip, origin, accepted_daa, version, &packet)
+            }).await;
+            let (now_daa, profile, adopted, allocation, current) = match result {
+                Ok(quote) => quote,
+                Err(err) => {
+                    use std::io::ErrorKind;
+                    let capacity = kaspa_consensus_core::palw_gc2::selected_calendar::capacity_failure(&err);
+                    let retry = err.kind() == ErrorKind::WouldBlock && !capacity;
+                    let category = match err.kind() {
+                        _ if capacity => "insufficientReservedCapacity",
+                        ErrorKind::WouldBlock => "selectedHistoryUnavailable",
+                        ErrorKind::Unsupported => "profileUnavailable",
+                        ErrorKind::InvalidData | ErrorKind::InvalidInput => "allocationRejected",
+                        _ => return Err(RpcError::General(err.to_string())),
+                    };
+                    // No authenticated state clock was returned by the failed quote.
+                    return Ok(GetPalwFenceScheduleResponse { available: !retry && err.kind() != ErrorKind::Unsupported, found: false, now_daa: 0,
+                        view_json: serde_json::json!({"version":version,"point":tip,"origin":origin,
+                            "acceptedDaa":accepted_daa,"category":category,"retrySameParent":retry,
+                            "reason":err.to_string()}).to_string() });
+                }
+            };
+            let commitment = allocation.commitment().map_err(|e| RpcError::General(e.to_string()))?;
+            let mut details = serde_json::json!({"version": allocation.version, "point":tip, "origin":allocation.origin,
+                "terms":allocation.terms, "profile":profile, "adopted":adopted, "acceptedDaa":accepted_daa, "commitment":commitment,
+                "placements":allocation.units});
+            if version == EVENT_VERSION {
+                let (current_blue, current_daa, signable) = current.ok_or_else(|| RpcError::General("missing live PLAN6 signer clock".into()))?;
+                details["currentCandidateBlue"] = serde_json::json!(current_blue);
+                details["currentCandidateDaa"] = serde_json::json!(current_daa);
+                details["signableAtCandidate"] = serde_json::json!(signable);
+                details["conditionalQuotas"] = serde_json::json!(allocation.conditional);
+                details["serviceRule"] = serde_json::json!("acceptedPredecessorAndFreeSharedCapacity");
+                details["deadlineOutcome"] = serde_json::json!("unsuccessfulWithOriginalObligations");
+            }
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: details.to_string() });
+
+        }
+        if request.view == "tb1-event-publication-review-v5" {
+            use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose,
+                release_batch_carrier::MAX_SUCCESSOR_PACKET_BYTES, short_freeze::{CERTIFICATE_BYTES, VOTE_BYTES}};
+            // Up to four already-signed packets, or one aggregated freeze. Bound all input before allocating.
+            let bad = || RpcError::General("expected TIP/PURPOSE/STAGE/CLOSE/BATCH_OR_DASH/one to four bounded signed packets".into());
+            let max = CERTIFICATE_BYTES.max(4 * MAX_SUCCESSOR_PACKET_BYTES).max(3 * VOTE_BYTES);
+            if request.key.len() > 3 * 128 + 32 + 2 * max { return Err(bad()); }
+            let mut fields = request.key.split('/');
+            let tip = parse_hash64(fields.next().ok_or_else(bad)?, "selected tip")?;
+            let purpose = match fields.next() { Some("EXEC") => RecoveryPurpose::Exec, Some("PANEL") => RecoveryPurpose::Panel, _ => return Err(bad()) };
+            let stage = match fields.next() { Some("freeze") => 0, Some("batch") => 1, Some("reference") => 2, _ => return Err(bad()) };
+            let close = parse_hash64(fields.next().ok_or_else(bad)?, "mining close")?;
+            let source = match (stage, fields.next()) { (0 | 1, Some("-")) => None,
+                (2, Some(s)) => Some(parse_hash64(s, "mined release batch")?), _ => return Err(bad()) };
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("TB1 publication review busy".into()))?;
+            let mut packets = Vec::new();
+            for field in fields {
+                let len = field.len() / 2;
+                if packets.len() >= 4 || len == 0 || field.len() % 2 != 0
+                    || (stage == 0 && len != CERTIFICATE_BYTES && len != VOTE_BYTES)
+                    || (stage != 0 && len > MAX_SUCCESSOR_PACKET_BYTES) { return Err(bad()); }
+                let mut bytes = vec![0; len];
+                faster_hex::hex_decode(field.as_bytes(), &mut bytes).map_err(|_| bad())?;
+                packets.push(bytes);
+            }
+            if stage == 0 && !(packets.len() == 1 && packets[0].len() == CERTIFICATE_BYTES
+                || packets.len() == 3 && packets.iter().all(|p| p.len() == VOTE_BYTES))
+                || stage != 0 && !(3..=4).contains(&packets.len()) { return Err(bad()); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, payload) = session.spawn_blocking(move |api| -> std::io::Result<_> {
+                let _permit = permit;
+                let daa = api.get_header(tip).map_err(std::io::Error::other)?.daa_score;
+                let mining = match purpose {
+                    RecoveryPurpose::Exec => kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose::Exec,
+                    RecoveryPurpose::Panel => kaspa_consensus_core::palw_tb1::freeze::Tb1MiningPurpose::Panel,
+                    RecoveryPurpose::Role => return Err(std::io::ErrorKind::InvalidInput.into()),
+                };
+                let freeze = api.palw_tb1_holder_freeze(tip, close, mining)?;
+                let assignment = kaspa_consensus_core::Hash64::from_bytes(freeze.prepared.round().schedule_id);
+                if !api.palw_tb1_event_service(tip, assignment)? { return Err(std::io::ErrorKind::InvalidInput.into()); }
+                let payload = match source {
+                    Some(batch) => api.palw_tb1_reopen_release_batch(tip, purpose, close, &packets, batch)?,
+                    None if stage == 0 => api.palw_tb1_event_freeze_packet(tip, purpose, close, &packets)?,
+                    None => api.palw_tb1_assemble_release_batch(tip, purpose, close, &packets)?,
+                };
+                Ok((daa, payload))
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            let view_json = serde_json::json!({"version":5,"point":tip,"close":close,"payload":faster_hex::hex_string(&payload)}).to_string();
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json });
+        }
+        if request.view == "gc2-claim-service-v6" {
+            let bad = || RpcError::General("expected TIP/original/REGISTRATION_SLOT or TIP/g14/CLAIM".into());
+            if request.key.len() > 266 { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
+            let g14 = match parts.next() { Some("original") => false, Some("g14") => true, _ => return Err(bad()) };
+            let key = parse_hash64(parts.next().ok_or_else(bad)?, "claim service key")?;
+            if parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let Ok(permit) = REVIEW.try_acquire() else {
+                return Ok(GetPalwFenceScheduleResponse { available: false, found: false, now_daa: 0, view_json: "{}".into() });
+            };
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, blue, daa, row) = match session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_gc2_claim_service(tip, key, g14)
+            }).await {
+                Ok(v) => v,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(GetPalwFenceScheduleResponse {
+                    available: false, found: false, now_daa: 0, view_json: "{}".into() }),
+                Err(e) => return Err(RpcError::General(e.to_string())),
+            };
+            let kind = if g14 { "g14" } else { "original" };
+            let view_json = serde_json::json!({"version":6,"point":tip,"kind":kind,"key":key,
+                "candidateBlue":blue,"candidateDaa":daa,"reservation":row.map(|r|r.0),
+                "open":row.map(|r|r.1),"free":row.map(|r|r.2)}).to_string();
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: row.is_some(), now_daa, view_json });
+        }
+        if request.view == "gc2-conditional-status-v6" {
+            let bad = || RpcError::General("expected TIP/RESERVATION/CANDIDATE_BLUE/CANDIDATE_DAA".into());
+            if request.key.len() > 299 { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
+            let reservation = parse_hash64(parts.next().ok_or_else(bad)?, "GC2 reservation")?;
+            let blue: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            if parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("conditional status review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, row) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_gc2_conditional_status(tip, reservation, blue, daa)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: row.is_some(), now_daa,
+                view_json: row.unwrap_or_else(|| "{}".into()) });
+        }
+        if request.view == "gc2-selected-funding-v6" {
+            let bad = || RpcError::General("expected TIP/RESERVATION/current or TIP/RESERVATION/EXACT_CANDIDATE_DAA".into());
+            if request.key.len() > 278 { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "funding tip")?;
+            let reservation = parse_hash64(parts.next().ok_or_else(bad)?, "GC2 reservation")?;
+            let expected = match parts.next().ok_or_else(bad)? {
+                "current" => None, value => Some(value.parse::<u64>().map_err(|_| bad())?),
+            };
+            if parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("selected funding review busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, blue, daa, profile, original, commitment) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_gc2_event_funding_review(tip, reservation, expected)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
+                view_json: serde_json::json!({"version":6,"point":tip,"stateDaa":now_daa,"acceptedDaa":daa,
+                    "currentCandidateBlue":blue,"currentCandidateDaa":daa,"reservation":reservation,
+                    "profile":profile,"originalPlan":original,"commitment":commitment}).to_string() });
+        }
+        if request.view == "gc2-original-review-v1" {
+            let bad = || RpcError::General("expected TIP/BLUE/DAA/bounded signed Original4 Borsh bytes".into());
+            let max_bytes = self.config.params.max_block_mass.checked_add(4 * (64 + 8 + 16) + 4).ok_or_else(bad)?;
+            let max_key = max_bytes.checked_mul(2).and_then(|n| n.checked_add(128 + 3 + 40)).ok_or_else(bad)?;
+            if request.key.len() as u64 > max_key { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let tip = parse_hash64(parts.next().ok_or_else(bad)?, "tip")?;
+            let blue: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let daa: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let encoded = parts.next().ok_or_else(bad)?;
+            if encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() as u64 > max_bytes * 2
+                || !encoded.starts_with("04000000") || parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("GC2 Original review busy".into()))?;
+            let wire_owner = kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(encoded.len() as u64 / 2)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            let mut packet = vec![0; encoded.len() / 2];
+            faster_hex::hex_decode(encoded.as_bytes(), &mut packet).map_err(|_| bad())?;
+            if let Some(owner) = &wire_owner { owner.materialized_v1(); }
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, claim, attempt, hashes) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                let _wire_owner = wire_owner;
+                api.palw_gc2_original_review(tip, blue, daa, &packet)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
+                view_json: serde_json::json!({"version":1,"point":tip,"candidateBlue":blue,"candidateDaa":daa,
+                    "claim":claim,"canonicalAttempt":attempt,"signedTransactions":hashes}).to_string() });
+        }
+        if request.view == "gc2-work-proposal-v1" {
+            let bad = || RpcError::General("expected SELECTED_HEADER/STATE_POINT/CLOSE/SLOT/RESERVATION".into());
+            if request.key.len() > 4 * 128 + 4 + 20 { return Err(bad()); }
+            let mut parts = request.key.split('/');
+            let selected_header = parse_hash64(parts.next().ok_or_else(bad)?, "selected header")?;
+            let state_point = parse_hash64(parts.next().ok_or_else(bad)?, "state point")?;
+            let close = parse_hash64(parts.next().ok_or_else(bad)?, "close")?;
+            let slot: u64 = parts.next().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+            let reservation = parse_hash64(parts.next().ok_or_else(bad)?, "reservation")?;
+            if parts.next().is_some() { return Err(bad()); }
+            static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("GC2 proposal preparation busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let proposal = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_gc2_work_proposal(selected_header, state_point, close, slot, reservation)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa: proposal.selected_daa,
+                view_json: serde_json::to_string(&proposal).map_err(|e| RpcError::General(e.to_string()))? });
         }
         if request.view == "tb1-common-panel-intake" {
             let bad = || RpcError::General("expected TIP/CLOSE/DAA[/signed PANEL packet]".into());
@@ -4445,7 +4757,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             let permit=READY_SCAN.try_acquire().map_err(|_|RpcError::General("successor Ready scan is busy".into()))?;
             let instance=self.consensus_manager.consensus();
             let session=instance.session().await;
-            let tip=session.async_get_sink().await;
+            let tip=session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
             let now_daa=session.async_get_header(tip).await.map_err(|e|RpcError::General(e.to_string()))?.daa_score;
             if !self.config.params.palw_common_recovery_active_at(now_daa) {return Ok(GetPalwFenceScheduleResponse::default());}
             let report=session.spawn_blocking(move |api| -> std::io::Result<_> {
@@ -4473,7 +4785,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         }
         if request.view == "tb1-committee" {
             let session = self.consensus_manager.consensus().unguarded_session();
-            let tip = session.async_get_sink().await;
+            let tip = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
             let header = session.async_get_header(tip).await.map_err(|e| RpcError::General(e.to_string()))?;
             let now_daa = header.daa_score;
             let params = &self.config.params;
@@ -5456,7 +5768,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // this accepts is one the template will carry, and the reverse.
         if self.config.params.palw_current_protocol_active_at(sink_daa) && !self.config.params.palw_dns_retired_at(sink_daa) {
             if self.config.evm_bridge_finality_effective() == kaspa_consensus_core::evm::EvmBridgeFinalityPolicy::Pause {
-                let sink = session.async_get_sink().await;
+                let sink = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await?;
                 let heads = session.clone().spawn_blocking(|c| c.get_evm_canonical_heads()).await?;
                 let safe = heads.filter(|heads| heads.latest_head() == Some(sink)).and_then(|heads| heads.safe_head());
                 let fresh = if let (Some(safe), Some(policy)) = (safe, self.config.params.dns_params.as_ref()) {
@@ -6162,7 +6474,9 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
     ) -> RpcResult<GetBlockDagInfoResponse> {
         let session = self.consensus_manager.consensus().unguarded_session();
         let (consensus_stats, tips, pruning_point, sink) =
-            join!(session.async_get_stats(), session.async_get_tips(), session.async_pruning_point(), session.async_get_sink());
+            join!(session.async_get_stats(), session.async_get_tips(), session.async_pruning_point(),
+                session.clone().spawn_blocking(|c| c.get_checked_sink_v1()));
+        let sink = sink?;
         Ok(GetBlockDagInfoResponse::new(
             self.config.net,
             consensus_stats.block_counts.block_count,
@@ -7181,7 +7495,8 @@ fn palw_payout_payload_of_address(address: &str, prefix: kaspa_addresses::Prefix
 /// sink and the newest chain-block sample at least [`PALW_PACE_MIN_SPAN_DAA`] below it. `None`
 /// while the chain is younger than that. A measurement, never a consensus input.
 async fn palw_measured_ms_per_daa(session: &kaspa_consensusmanager::ConsensusSessionOwned) -> Option<u64> {
-    let sink = session.async_get_header(session.async_get_sink().await).await.ok()?;
+    let tip = session.clone().spawn_blocking(|c| c.get_checked_sink_v1()).await.ok()?;
+    let sink = session.async_get_header(tip).await.ok()?;
     let samples = session.async_get_chain_block_samples().await;
     palw_ms_per_daa_since(
         kaspa_consensus_core::daa_score_timestamp::DaaScoreTimestamp { daa_score: sink.daa_score, timestamp: sink.timestamp },

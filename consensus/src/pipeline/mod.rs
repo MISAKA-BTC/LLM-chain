@@ -3,6 +3,8 @@ pub mod deps_manager;
 pub mod header_processor;
 pub mod monitor;
 pub mod pruning_processor;
+#[cfg(test)]
+mod pruning_test_progress;
 pub mod virtual_processor;
 
 /// Re-export from consensus core

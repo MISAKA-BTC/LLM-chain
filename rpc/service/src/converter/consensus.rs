@@ -87,6 +87,7 @@ impl ConsensusConverter {
         let block_status = consensus.async_get_block_status(hash).await.unwrap();
         let children = consensus.async_get_block_children(hash).await.unwrap_or_default();
         let is_chain_block = consensus.async_is_chain_block(hash).await?;
+        let selected_parent = consensus.clone().spawn_blocking(move |c| c.get_selected_parent_hash(hash)).await?;
         // Lane SCAN (node-only): the block's class and, for a round block, its lineage.
         let (lane_class, exec) = match consensus.async_palw_block_lane_v1(hash).await {
             Some(lane) => crate::palw_lane_view::block_lane_to_rpc_v1(&lane),
@@ -99,7 +100,7 @@ impl ConsensusConverter {
         let verbose_data = Some(RpcBlockVerboseData {
             hash,
             difficulty: self.get_difficulty_ratio(block.header.bits),
-            selected_parent_hash: ghostdag_data.selected_parent,
+            selected_parent_hash: selected_parent,
             transaction_ids: ids.unwrap_or_else(|| block.transactions.iter().map(|x| x.id()).collect()),
             is_header_only: block_status.is_header_only(),
             blue_score: ghostdag_data.blue_score,
@@ -236,6 +237,8 @@ impl ConsensusConverter {
         Ok(RpcOptionalHeader {
             hash: if verbosity.include_hash.unwrap_or(false) { Some(header.hash) } else { Default::default() },
             version: if verbosity.include_version.unwrap_or(false) { Some(header.version) } else { Default::default() },
+            gc2_extension: (verbosity.include_version.unwrap_or(false)
+                && header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION).then_some(header.gc2_extension),
             parents_by_level: if verbosity.include_parents_by_level.unwrap_or(false) {
                 header.parents_by_level.to_owned().into()
             } else {

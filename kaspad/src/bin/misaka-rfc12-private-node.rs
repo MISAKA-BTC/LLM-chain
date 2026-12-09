@@ -2,6 +2,8 @@
 //! kaspad Args/presets never select this constructor. Real PoW and exact salted
 //! monetary genesis remain mandatory; private mechanics are not release approval.
 #![allow(warnings)]
+#[path="rfc12_private/gc2_bootstrap.rs"]
+mod gc2_bootstrap;
 use kaspa_consensus_core::config::{
     Config,
     drill::{PalwDrillSaltV1, palw_chain_params_v1, palw_drill_network_v1},
@@ -223,7 +225,50 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         };
         let manifest = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(network, Path::new(path), digest)?;
         let mut summary = manifest.summary().map_err(|e| e.to_string())?;
-        let params = manifest.assemble(Path::new(economics))?;
+        let mut params = manifest.assemble(Path::new(economics))?;
+        let mut options = options.to_vec();
+        let mut isolated = None;
+        let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
+        let mut index = 0;
+        while index < options.len() {
+            if options[index]=="--gc2-bootstrap-sources" {
+                if audit_sources.is_some() || options.len()<index+3{return Err("expected one --gc2-bootstrap-sources FILE SHA256".into());}
+                audit_sources=Some((options[index+1].clone().into(),options[index+2].clone()));
+                options.drain(index..index+3);continue;
+            }
+            if options[index] != "--gc2-isolated-profile" { index += 1; continue; }
+            if isolated.is_some() || options.len() < index + 3 {
+                return Err("expected one --gc2-isolated-profile FILE SHA256".into());
+            }
+            isolated = Some(kaspa_consensus_core::config::gc2_isolated::load_pinned(
+                Path::new(&options[index + 1]), &options[index + 2],
+            )?);
+            options.drain(index..index + 3);
+        }
+        if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
+        if let Some(manifest) = isolated {
+            if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
+                return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
+            }
+            if let Some((path,pin))=audit_sources {
+                let profile=kaspa_consensus_core::palw_gc2::profile::Gc2Profile::adopt(&params,manifest).map_err(|e|format!("{e:?}"))?;
+                let findings=gc2_bootstrap::audit(&params,profile,&path,&pin,mode=="--paid-devnet-node")?;
+                summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
+            }
+            params.install_isolated_gc2_profile(manifest)?;
+            params.validate_palw_v2().map_err(|e| e.to_string())?;
+            let profile = params.isolated_gc2_profile().ok_or("isolated GC2 installation failed")?;
+            summary["isolatedGc2"] = serde_json::json!({
+                "profileId": profile.id().to_string(),
+                "activationDaa": profile.manifest().activation_daa,
+                "headerVersion": profile.manifest().header_version,
+                "bootstrapBlock": profile.manifest().bootstrap.block.to_string(),
+                "bootstrapDaa": profile.manifest().bootstrap.daa_score,
+                "bootstrapBlue": profile.manifest().bootstrap.blue_score,
+                "maturityFromDaa": profile.manifest().maturity.map(|rules| rules.from_daa),
+                "maturityRulesId": profile.manifest().maturity_rules_id().map_err(|e| format!("{e:?}"))?.map(|id| id.to_string()),
+            });
+        }
         summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
         summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
         if let Some(fence) = params.palw_deferred_award_fence() {
@@ -240,6 +285,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 "serviceCapacity": params.palw_winner_service_capacity_at(daa),
             });
         }
+        summary["build"] = serde_json::json!({
+            "sourceCommit": kaspa_utils::git::hash_str(),
+            "privateIntegrationConfig": cfg!(feature = "private-integration-config"),
+            "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
+        });
         if mode == "--paid-devnet-node" {
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;

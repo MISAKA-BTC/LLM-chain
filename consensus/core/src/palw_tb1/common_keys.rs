@@ -5,9 +5,13 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87;
+use crate::config::params::Params;
+use std::{borrow::Cow, io};
 use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"TB1KEY02";
+pub const EVENT_TAG: &[u8; 8] = b"TB1KEY05";
+pub const SPLIT_TAG: &[u8; 8] = b"TB1KEY03";
 pub const OWNER_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/owner-binding/v2";
 pub const POSSESSION_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/operational-key-possession/v2";
 pub const CHANNEL_DOMAINS: [&[u8]; 3] =
@@ -16,6 +20,64 @@ pub const CHANNEL_ROW: usize = 2592 + 4627;
 pub const BODY_LEN: usize = 64 * 3 + 68 + 1 + 2592 + 3 * 64;
 
 pub const PAYLOAD_LEN: usize = TAG.len() + BODY_LEN + 2 * 4627 + 3 * CHANNEL_ROW;
+
+/// Which transaction and off-chain signatures the selected Bond owner and worker authorize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingConsent {
+    Original,
+    Split(Hash64),
+    Event(Hash64),
+}
+
+impl BindingConsent {
+    pub fn requested(params: &Params, state: &PalwChainStateV2, assignment: Hash64,
+        daa: u64, expected: Option<Hash64>) -> io::Result<Self> {
+        let Some(expected) = expected else {
+            if state.tb1_has_event_consent(assignment)? {return Err(io::Error::other("review the enrolled event contract for this successor"));}
+            return Ok(Self::Original)
+        };
+        let actual = super::split_contract::signing_terms(params, state, assignment, daa)?;
+        if expected != actual && super::split_contract::event_signing_terms(params, state, assignment, daa).ok() == Some(expected) {
+            return Ok(Self::Event(expected));
+        }
+        if expected != actual {
+            return Err(io::Error::other("reviewed TB1 subwindows differ from the selected successor contract"));
+        }
+        if state.tb1_has_event_consent(assignment)? {return Err(io::Error::other("successor enrolled with different event terms"));}
+        Ok(Self::Split(actual))
+    }
+
+    pub fn tag(self) -> &'static [u8; 8] {
+        match self { Self::Original => TAG, Self::Split(_) => SPLIT_TAG, Self::Event(_) => EVENT_TAG }
+    }
+
+    pub fn owner_domain(self) -> &'static [u8] {
+        match self {
+            Self::Original => OWNER_DOMAIN,
+            Self::Event(_) => b"MISAKA/TB1/common-role/event-owner-binding/v5",
+            Self::Split(_) => b"MISAKA/TB1/common-role/split-window-owner-binding/v3",
+        }
+    }
+
+    pub fn worker_domain(self) -> &'static [u8] {
+        match self {
+            Self::Original => POSSESSION_DOMAIN,
+            Self::Event(_) => b"MISAKA/TB1/common-role/event-worker-binding/v5",
+            Self::Split(_) => b"MISAKA/TB1/common-role/split-window-worker-binding/v3",
+        }
+    }
+
+    pub fn message(self, body: &[u8; BODY_LEN]) -> Cow<'_, [u8]> {
+        match self {
+            Self::Original => Cow::Borrowed(body.as_slice()),
+            Self::Split(terms) | Self::Event(terms) => Cow::Owned([body.as_slice(), terms.as_byte_slice()].concat()),
+        }
+    }
+}
+
+pub fn is_binding(payload: &[u8]) -> bool {
+    payload.starts_with(TAG) || payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct CommonDutyKeyBinding {
@@ -30,11 +92,17 @@ pub struct CommonDutyKeyBinding {
 }
 
 #[derive(Clone)]
-pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding);
+pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding, BindingConsent);
 
 impl VerifiedCommonDutyKeys {
     pub fn binding(&self) -> &CommonDutyKeyBinding {
         &self.0
+    }
+
+    pub fn event_binding(&self) -> bool { matches!(self.1, BindingConsent::Event(_)) }
+
+    pub fn split_terms_id(&self) -> Option<Hash64> {
+        match self.1 { BindingConsent::Original => None, BindingConsent::Split(terms) | BindingConsent::Event(terms) => Some(terms) }
     }
 }
 
@@ -93,22 +161,23 @@ impl CommonDutyKeyBinding {
     fn verify_key_signatures(
         &self,
         body: &[u8; BODY_LEN],
+        consent: BindingConsent,
         owner_key: &[u8],
         owner_sig: &[u8],
         possession: &[u8; 4627],
     ) -> Result<(), &'static str> {
         let owner = ml_dsa_87::MLDSA87VerificationKey::new(owner_key.try_into().map_err(|_| "invalid owner key")?);
-        if !super::signatures::verify(&owner, owner_sig, body, OWNER_DOMAIN) {
+        if !super::signatures::verify(&owner, owner_sig, &consent.message(body), consent.owner_domain()) {
             return Err("invalid TB1 operator authorization");
         }
-        self.verify_operational_possession(body, possession)
+        self.verify_operational_possession(body, consent, possession)
     }
 
-    fn verify_operational_possession(&self, body: &[u8; BODY_LEN], possession: &[u8; 4627]) -> Result<(), &'static str> {
+    fn verify_operational_possession(&self, body: &[u8; BODY_LEN], consent: BindingConsent, possession: &[u8; 4627]) -> Result<(), &'static str> {
         ml_dsa_87::portable::verify(
             &ml_dsa_87::MLDSA87VerificationKey::new(self.signing_key),
-            body,
-            POSSESSION_DOMAIN,
+            &consent.message(body),
+            consent.worker_domain(),
             &ml_dsa_87::MLDSA87Signature::new(*possession),
         )
         .map_err(|_| "invalid TB1 operational key possession")
@@ -134,8 +203,13 @@ impl CommonDutyKeyBinding {
     pub fn verify_possessions(
         body: &[u8; BODY_LEN], possession: &[u8; 4627], channels: &[u8],
     ) -> Result<Self, &'static str> {
+        Self::verify_possessions_for(body, possession, channels, BindingConsent::Original)
+    }
+
+    pub fn verify_possessions_for(body: &[u8; BODY_LEN], possession: &[u8; 4627], channels: &[u8],
+        consent: BindingConsent) -> Result<Self, &'static str> {
         let binding: Self = borsh::from_slice(body).map_err(|_| "invalid TB1 duty key fields")?;
-        binding.verify_operational_possession(body, possession)?;
+        binding.verify_operational_possession(body, consent, possession)?;
         binding.verify_channels(body, channels)?;
         Ok(binding)
     }
@@ -144,7 +218,8 @@ impl CommonDutyKeyBinding {
     /// checks it against the selected epoch, including the channel commitment.
     pub fn open_selected_channel(payload: &[u8], assignment: Hash64, seat: u8, purpose: super::rebootstrap::RecoveryPurpose,
         expected: Hash64) -> Option<[u8; 2592]> {
-        let (body, rest) = payload.strip_prefix(TAG)?.split_first_chunk::<BODY_LEN>()?;
+        if !is_binding(payload) { return None; }
+        let (body, rest) = payload.get(TAG.len()..)?.split_first_chunk::<BODY_LEN>()?;
         let binding: Self = borsh::from_slice(body).ok()?;
         let index = purpose.ordinal() as usize;
         if binding.assignment != assignment || binding.seat != seat || binding.channels[index] != expected
@@ -156,13 +231,39 @@ impl CommonDutyKeyBinding {
         (channel_commitment(&key) == expected).then_some(key)
     }
 
+    /// Verify the original authority or reconstruct the exact proposed subwindows on this branch.
+    pub fn verify_at(params: &Params, payload: &[u8], state: &PalwChainStateV2, network: Hash64,
+        daa: u64) -> Result<VerifiedCommonDutyKeys, &'static str> {
+        if payload.starts_with(EVENT_TAG) {
+            if payload.len() != PAYLOAD_LEN { return Err("invalid event TB1 binding length"); }
+            let body: Self = borsh::from_slice(&payload[8..8+BODY_LEN]).map_err(|_| "invalid event duty keys")?;
+            let terms = super::split_contract::event_signing_terms(params,state,body.assignment,daa)
+                .map_err(|_| "new TB1 event binding requires an unsigned isolated successor")?;
+            return Self::verify_contract(payload,state,network,daa,BindingConsent::Event(terms));
+        }
+        if !payload.starts_with(SPLIT_TAG) {
+            return Self::verify_payload(payload, state, network, daa);
+        }
+        if payload.len() != PAYLOAD_LEN { return Err("invalid split TB1 binding length"); }
+        let body = &payload[SPLIT_TAG.len()..SPLIT_TAG.len()+BODY_LEN];
+        let binding: Self = borsh::from_slice(body).map_err(|_| "invalid TB1 duty key fields")?;
+        let terms = super::split_contract::signing_terms(params, state, binding.assignment, daa)
+            .map_err(|_| "no eligible new selected TB1 split contract")?;
+        Self::verify_contract(payload, state, network, daa, BindingConsent::Split(terms))
+    }
+
     pub fn verify_payload(
         payload: &[u8],
         state: &PalwChainStateV2,
         network: Hash64,
         daa: u64,
     ) -> Result<VerifiedCommonDutyKeys, &'static str> {
-        let (body, rest) = payload.strip_prefix(TAG).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short TB1 key binding")?;
+        Self::verify_contract(payload, state, network, daa, BindingConsent::Original)
+    }
+
+    fn verify_contract(payload: &[u8], state: &PalwChainStateV2, network: Hash64, daa: u64,
+        consent: BindingConsent) -> Result<VerifiedCommonDutyKeys, &'static str> {
+        let (body, rest) = payload.strip_prefix(consent.tag()).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short TB1 key binding")?;
         let (possession, rest) = rest.split_first_chunk::<4627>().ok_or("short TB1 key possession")?;
         let (owner_sig, channels) = rest.split_first_chunk::<4627>().ok_or("invalid TB1 owner signature length")?;
         if channels.len() != 3 * CHANNEL_ROW {
@@ -170,13 +271,15 @@ impl CommonDutyKeyBinding {
         }
         let binding: Self = borsh::from_slice(body).map_err(|_| "invalid TB1 duty key fields")?;
         binding.check_selection(state, network, daa)?;
+        if !matches!(consent,BindingConsent::Event(_)) && state.tb1_has_event_consent(binding.assignment)
+            .map_err(|_|"invalid selected TB1 consent history")? {return Err("original binding conflicts with event enrollment");}
         let bond = state.bond(&binding.bond).ok_or("missing selected common bond")?;
         if bond.operator_id != binding.operator {
             return Err("TB1 operator differs from selected bond");
         }
-        binding.verify_key_signatures(body, &bond.pubkey, owner_sig, possession)?;
+        binding.verify_key_signatures(body, consent, &bond.pubkey, owner_sig, possession)?;
         binding.verify_channels(body, channels)?;
-        Ok(VerifiedCommonDutyKeys(binding))
+        Ok(VerifiedCommonDutyKeys(binding, consent))
     }
 }
 
@@ -202,7 +305,7 @@ mod tests {
         let authorization = ml_dsa_87::sign(&owner.signing_key, &body, OWNER_DOMAIN, [0; 32]).unwrap();
         let possession = ml_dsa_87::sign(&operational.signing_key, &body, POSSESSION_DOMAIN, [0; 32]).unwrap();
         let validate = |body: &[u8; BODY_LEN], sig: &[u8]| {
-            binding.verify_key_signatures(body, owner.verification_key.as_slice(), sig, possession.as_slice().try_into().unwrap())
+            binding.verify_key_signatures(body, BindingConsent::Original, owner.verification_key.as_slice(), sig, possession.as_slice().try_into().unwrap())
         };
         assert!(validate(&body, authorization.as_slice()).is_ok());
         for offset in [0, 64, 128, 192, 260, 261, BODY_LEN - 192, BODY_LEN - 128, BODY_LEN - 64] {
@@ -212,6 +315,18 @@ mod tests {
             assert!(validate(&changed, authorization.as_slice()).is_err());
             assert!(validate(&changed, owner_only.as_slice()).is_err());
         }
+        let split = BindingConsent::Split(id(8));
+        let split_body = split.message(&body);
+        let split_owner = ml_dsa_87::sign(&owner.signing_key, &split_body, split.owner_domain(), [0; 32]).unwrap();
+        let split_worker = ml_dsa_87::sign(&operational.signing_key, &split_body, split.worker_domain(), [0; 32]).unwrap();
+        let verify = |consent, owner_sig: &[u8], worker_sig: &[u8]| {
+            binding.verify_key_signatures(&body, consent, owner.verification_key.as_slice(), owner_sig, worker_sig.try_into().unwrap())
+        };
+        assert!(verify(split, split_owner.as_slice(), split_worker.as_slice()).is_ok());
+        assert!(verify(BindingConsent::Split(id(9)), split_owner.as_slice(), split_worker.as_slice()).is_err());
+        assert!(verify(split, authorization.as_slice(), split_worker.as_slice()).is_err());
+        assert!(verify(split, split_owner.as_slice(), possession.as_slice()).is_err());
+        assert!(verify(BindingConsent::Original, split_owner.as_slice(), split_worker.as_slice()).is_err());
         let keys = [11, 12, 13].map(|s| ml_dsa_87::generate_key_pair([s; 32]));
         let binding = CommonDutyKeyBinding {
             channels: keys.each_ref().map(|kp| channel_commitment(kp.verification_key.as_slice().try_into().unwrap())),
@@ -238,6 +353,9 @@ mod tests {
             let digest = binding.channels[index];
             assert_eq!(open(&payload, binding.assignment, binding.seat, digest).unwrap().as_slice(),
                 keys[index].verification_key.as_slice());
+            payload[..TAG.len()].copy_from_slice(SPLIT_TAG);
+            assert_eq!(open(&payload, binding.assignment, binding.seat, digest).unwrap().as_slice(), keys[index].verification_key.as_slice());
+            payload[..TAG.len()].copy_from_slice(TAG);
             assert!(open(&payload, id(100), binding.seat, digest).is_none());
             assert!(open(&payload, binding.assignment, 2, digest).is_none());
             assert!(open(&payload, binding.assignment, binding.seat, binding.channels[(index + 1) % 3]).is_none());

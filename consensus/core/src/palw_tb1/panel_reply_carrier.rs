@@ -93,11 +93,15 @@ impl PanelReplayCut<'_> {
 
     /// Draw from a seed already checked by the branch publication reader.
     pub fn draw(&self, certificate: Hash64, seed: Tb1BeaconSeed) -> io::Result<PanelReplayDuty> {
+        self.draw_with_capital(certificate, seed, false)
+    }
+
+    pub(super) fn draw_with_capital(&self, certificate: Hash64, seed: Tb1BeaconSeed, full_width: bool) -> io::Result<PanelReplayDuty> {
         let seats = self.seats as usize;
         if seats == 0
             || seats > self.candidates.len()
             || replay_policy_id(self.seats).as_bytes() != self.closure.policy_root
-            || self.candidates.iter().any(|(_, weight)| *weight == 0 || *weight > PALW_DRAW_WEIGHT_MAX_MSK_V1)
+            || self.candidates.iter().any(|(_, weight)| *weight == 0 || (!full_width && *weight > PALW_DRAW_WEIGHT_MAX_MSK_V1))
             || self.candidates.windows(2).any(|pair| pair[0].0 >= pair[1].0)
         {
             return Err(invalid("different PANEL policy or population"));
@@ -118,7 +122,15 @@ impl PanelReplayCut<'_> {
                 (palw_draw_neg_log2_q64_v1(palw_draw_ticket_u64_v1(&ticket)), *weight, *id)
             })
             .collect();
-        ranked.sort_unstable_by(|a, b| palw_draw_key_cmp_v1(a.0, a.1, &a.2, b.0, b.1, &b.2));
+        ranked.sort_unstable_by(|a,b| {
+            if !full_width { return palw_draw_key_cmp_v1(a.0, a.1, &a.2, b.0, b.1, &b.2); }
+            // Compare exact positive ratios without overflowing a 128-bit cross product.
+            // Each integer remainder is smaller than its u64 divisor.
+            let (wa, wb) = (u128::from(a.1), u128::from(b.1));
+            (a.0 / wa).cmp(&(b.0 / wb))
+                .then_with(|| ((a.0 % wa) * wb).cmp(&((b.0 % wb) * wa)))
+                .then_with(|| a.2.cmp(&b.2))
+        });
         let selected = ranked.into_iter().take(seats).map(|(_, _, id)| id).collect();
         let duty = Sha3_512::new()
             .chain_update(REPLAY_SIGNATURE_DOMAIN)

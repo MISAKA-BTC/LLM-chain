@@ -111,10 +111,11 @@ async fn evm_native_reader_canonical_unknown_is_error_but_real_side_branch_is_ab
     n.number(50, hash(50));
     assert!(matches!(n.node.get_evm_block_by_number(50), Err(ConsensusError::HeaderNotFound(_))));
     let genesis = n.node.params().genesis.hash;
-    for id in [60, 61] {
-        n.node.add_empty_utxo_valid_block_with_parents(hash(id), vec![genesis]).await.unwrap();
-    }
-    let side = [hash(60), hash(61)]
+    let siblings = [
+        n.node.add_finalized_empty_block(genesis, 60).await.unwrap(),
+        n.node.add_finalized_empty_block(genesis, 61).await.unwrap(),
+    ];
+    let side = siblings
         .into_iter()
         .find(|h| !n.node.is_chain_block(*h).unwrap())
         .expect("a real sibling is outside selected-parent chain");

@@ -27,6 +27,7 @@ from tb1_recovery_request import (
 
 
 ADOPTED_STAGE_POLICY_ID = 'c1667795e9b7244945c5b42ec80a86d42800b05a661d6b19572bd44939609774a78cd8399158210039bb7891fefef4c32dbc4bc8a3a8ebf31236b84b0501b830'
+SHORT_DEVNET_STAGE_POLICY_ID = '947ceeea1de114f33b3510fa50ec4f64ea7489644fd899ff4e8e879308fa58657b758bf90d0602fb78326ca04f20b432514e61b6276749f683b65811c08c438c'
 
 
 def hash_bytes(domain, data):
@@ -59,7 +60,11 @@ def public_evidence_bytes(max_candidates):
 def reviewed_stage_policy(profile, expected_id, max_candidates=4):
     """Encode the exact Rust stage_capacity::Policy fields in Borsh order."""
     short = isinstance(profile, dict) and 'publicationPolicy' in profile
-    fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else ''))
+    original_window = isinstance(profile, dict) and 'originalWindow' in profile
+    fields(profile, 'partition phases maxOpenAssignments' + (' publicationPolicy' if short else '')
+           + (' originalWindow' if original_window else ''))
+    if original_window and (profile['originalWindow'] is not True or profile.get('publicationPolicy') != 'TB1HCR01'):
+        raise ValueError('the Original window requires the authenticated handover policy')
     if short and profile['publicationPolicy'] not in ('TB1SFR01', 'TB1HCR01'):
         raise ValueError('unknown TB1 publication policy')
     phases = profile['phases']
@@ -81,6 +86,8 @@ def reviewed_stage_policy(profile, expected_id, max_candidates=4):
     domain = 'MISAKA/TB1/stage-capacity-policy/short-freeze/v1' if short else 'MISAKA/TB1/stage-capacity-policy/v1'
     if profile.get("publicationPolicy") == "TB1HCR01":
         domain = "MISAKA/TB1/stage-capacity-policy/authenticated-handover/v1"
+    if original_window:
+        domain = "MISAKA/TB1/stage-capacity-policy/authenticated-original/v1"
     actual = hash_bytes(domain, encoded)
     if actual != digest(expected_id, 64):
         raise ValueError('stage resource table differs from the proposed signed policy')
@@ -442,7 +449,7 @@ def initial_ledger_writes(recovery, key_body):
 
 def paid_original_window(rounds, short_freeze):
     gap = rounds['PANEL']['vssAndFreezeBlue'][5] - rounds['EXEC']['vssAndFreezeBlue'][5]
-    minimum_gap = 8 if short_freeze else 4
+    minimum_gap = 9 if short_freeze else 5
     return dict(closeBlueGap=gap, minimumBlueGap=minimum_gap, fitsEarliestOriginal=gap >= minimum_gap)
 
 
@@ -1488,6 +1495,7 @@ def main():
             p.error('export requires --protected-block-mass with positive reserved Court and ordinary processing requirements in both columns')
     try:
         local = None
+        expected_stage_policy = ADOPTED_STAGE_POLICY_ID
         network, genesis, predecessor = 'testnet-12', GENESIS, PREDECESSOR
         if args.paid_devnet:
             verifier, path, pin, economics = args.paid_devnet
@@ -1495,9 +1503,11 @@ def main():
             if result.returncode:
                 raise ValueError(f"Devnet profile validation failed: {result.stderr.strip()}")
             local = json.loads(result.stdout)
+            if local.get('shortCourtProfile') is True:
+                expected_stage_policy = SHORT_DEVNET_STAGE_POLICY_ID
             if (local['network'] != 'devnet-1' or local['manifestSha256'] != pin
                     or local['genesis'] == GENESIS or local['predecessorPlan'] == PREDECESSOR
-                    or local['capacityPolicy'] != ADOPTED_STAGE_POLICY_ID):
+                    or local['capacityPolicy'] != expected_stage_policy):
                 raise ValueError('unexpected paid Devnet recovery profile')
             network, genesis, predecessor = local['network'], local['genesis'], local['predecessorPlan']
         public = json.loads(args.manifest.read_bytes())
@@ -1540,8 +1550,8 @@ def main():
         reviewed_policy = None
         if args.stage_policy:
             reviewed_policy = reviewed_stage_policy(json.loads(args.stage_policy.read_bytes()), proposal['ruleset']['stagePolicyId'])
-            if exporting and reviewed_policy['stagePolicyId'] != ADOPTED_STAGE_POLICY_ID:
-                raise ValueError('new testnet-12 recovery artifacts require the adopted stage capacity table')
+            if exporting and reviewed_policy['stagePolicyId'] != expected_stage_policy:
+                raise ValueError('new recovery artifacts require the authenticated stage capacity table for this profile')
             if exporting and not args.fleet_boundary:
                 raise ValueError('new recovery artifacts require --fleet-boundary from the build authorization observation')
             check_public_carriers(reviewed_policy['profile'], proposal)
@@ -1606,10 +1616,14 @@ def main():
         if args.role_continuation:
             terms_path, schedule_path = args.role_continuation
             terms = json.loads(terms_path.read_bytes())
+            paid_duty = None
+            if local:
+                paid_duty = (local['courtTiming'] if expected_stage_policy == SHORT_DEVNET_STAGE_POLICY_ID
+                             else json.loads(Path(economics).read_bytes())['palw_common_duty'])
             continuation = review_role_continuation(
                 proposal, terms, schedule_path.read_bytes(),
                 reviewed_policy['profile'] if reviewed_policy else None,
-                paid_duty=json.loads(Path(economics).read_bytes())['palw_common_duty'] if local else None)
+                paid_duty=paid_duty)
             if key_bound:
                 maximum = terms['max_candidates']
                 reviewed_stage_policy(reviewed_policy['profile'], proposal['ruleset']['stagePolicyId'], maximum)
@@ -1617,7 +1631,7 @@ def main():
                 continuation['publicEvidenceRetention'] = dict(maxCandidates=maximum, bytesByPurpose=minima,
                                                                bytesPerAssignment=sum(minima.values()))
             if key_bound and reviewing and not continuation['paidOriginalWindow']['fitsEarliestOriginal']:
-                raise ValueError('successor rolling schedule cannot include a paid Original before PANEL close (minimum blue gap 8)')
+                raise ValueError('successor rolling schedule cannot include a paid Original strictly before PANEL close')
         elif key_bound and reviewing:
             raise ValueError('preparing a recovery artifact requires --role-continuation terms and rolling schedule')
         native_preview = None

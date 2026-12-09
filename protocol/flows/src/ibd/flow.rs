@@ -1865,6 +1865,25 @@ impl IbdFlow {
         highest_known_syncer_chain_hash: Option<BlockHash>,
         syncer_pruning_point: BlockHash,
     ) -> Result<IbdType, ProtocolError> {
+        if let Some(profile)=self.ctx.config.params.isolated_gc2_profile() {
+            let local_daa=consensus.async_get_sink_daa_score_timestamp().await.daa_score;
+            if profile.active_at(relay_header.daa_score) || profile.active_at(local_daa) {
+                // No post-activation pruned checkpoint is adopted by this profile.
+                // A locator only starts ordinary header/body downloads; every block
+                // and its SecurityParent/credit history still passes native execution.
+                let checkpoint=profile.manifest().bootstrap.block;
+                let stable=consensus.async_is_pruning_utxoset_stable().await;
+                let anticone=consensus.async_is_pruning_point_anticone_fully_synced().await;
+                if !stable || !anticone {
+                    return Err(PruningImportError::PruningPointImportContextUnavailable(checkpoint,
+                        "GC2 archival replay needs a complete local starting state".into()).into());
+                }
+                let locator=if let Some(shared)=highest_known_syncer_chain_hash {shared}
+                    else if consensus.async_get_block_status(checkpoint).await.is_some_and(|s|s.has_block_body()) {checkpoint}
+                    else {profile.manifest().genesis};
+                return Ok(IbdType::Sync{highest_known_syncer_chain_hash:locator,is_utxo_stable:stable,is_pp_anticone_synced:anticone});
+            }
+        }
         if let Some(highest_known_syncer_chain_hash) = highest_known_syncer_chain_hash {
             let pruning_point = consensus.async_pruning_point().await;
             let sink = consensus.async_get_sink().await;
@@ -3144,11 +3163,12 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         loop {
             let (missing, next) = consensus.clone().spawn_blocking(move |c| c.palw_qf1_missing_original_page(tip, after)).await
                 .map_err(|error| ProtocolError::LocalNativeResourceUnavailable(format!("QF1 Original inventory: {error}")))?;
-            if !missing.is_empty() {
+            // Each retained Claim may need both its Original and its EXEC close.
+            for chunk in missing.chunks(IBD_BATCH_SIZE) {
                 self.router.enqueue(make_message!(Payload::RequestIbdBlocks, RequestIbdBlocksMessage {
-                    hashes: missing.iter().map(|(_, hash)| hash.into()).collect()
+                    hashes: chunk.iter().map(|(_, hash)| hash.into()).collect()
                 })).await?;
-                for (claim, expected) in missing {
+                for &(claim, expected) in chunk {
                     let msg = dequeue_with_timeout!(self.incoming_route, Payload::IbdBlock)?;
                     let block: Block = Versioned(self.header_format, msg).try_into()?;
                     if block.hash() != expected || block.is_header_only() {

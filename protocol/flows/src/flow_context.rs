@@ -1090,6 +1090,13 @@ impl FlowContext {
         self.boot_consensus_ids().params
     }
 
+    pub(crate) fn isolated_gc2_profile(&self) -> Option<kaspa_consensus_core::palw_gc2::profile::Gc2Profile> {
+        self.config.params.isolated_gc2_profile()
+    }
+    pub(crate) fn isolated_gc2_profile_id(&self) -> Vec<u8> {
+        self.config.params.isolated_gc2_profile().map_or_else(Vec::new, |profile| profile.id().as_bytes().to_vec())
+    }
+
     pub fn palw_gossip(&self) -> &crate::palw_gossip::PalwGossipCenter {
         &self.palw_gossip
     }
@@ -2647,6 +2654,8 @@ impl ConnectionInitializer for FlowContext {
             local_fork_id.fired.as_bytes().to_vec(),
             local_fork_id.next,
         );
+        self_version_message.isolated_gc2_profile_id = self.isolated_gc2_profile_id();
+        self_version_message.gc2_certificate_relay = self.isolated_gc2_profile().is_some();
         self_version_message.add_user_agent(name(), version(), &self.config.user_agent_comments);
         // TODO: get number of live services
         // TODO: disable_relay_tx from config/cmd
@@ -2669,6 +2678,15 @@ impl ConnectionInitializer for FlowContext {
 
         if peer_version.network != network_name {
             return Err(ProtocolError::WrongNetwork(network_name, peer_version.network));
+        }
+        handshake_isolated_gc2_profile_verdict_v1(
+            &self.isolated_gc2_profile_id(), &peer_version.isolated_gc2_profile_id,
+        )?;
+        if let Some(profile) = self.isolated_gc2_profile() {
+            if !peer_version.gc2_certificate_relay || peer_version.protocol_version < PROTOCOL_VERSION_PALW_PREFIX_HISTORY {
+                return Err(ProtocolError::Other("isolated GC2 peer lacks carrier-independent certificate relay"));
+            }
+            router.set_gc2_certificate_limit_v1(profile.manifest().certification.max_certificate_bytes);
         }
 
         // Answering to the same network name does not mean running the same rules: the genesis,
@@ -2910,6 +2928,13 @@ fn handshake_rules_verdict_v1(
     )
 }
 
+fn handshake_isolated_gc2_profile_verdict_v1(local: &[u8], peer: &[u8]) -> Result<(), ProtocolError> {
+    if local != peer {
+        return Err(ProtocolError::WrongIsolatedGc2Profile(describe_fingerprint(local), describe_fingerprint(peer)));
+    }
+    Ok(())
+}
+
 fn handshake_rule_ids_verdict_v1(
     network_name: &str,
     local_genesis: BlockHash,
@@ -3110,5 +3135,21 @@ impl FlowContext {
             }
         );
         self.hub().broadcast_to_peers_with_min_version(msg, PROTOCOL_VERSION_PALW_PULL).await;
+    }
+}
+
+#[cfg(test)]
+mod isolated_gc2_handshake_tests {
+    use super::handshake_isolated_gc2_profile_verdict_v1;
+
+    #[test]
+    fn isolated_profile_matches_before_any_history_or_fence_comparison() {
+        let first = [1u8; 64];
+        let second = [2u8; 64];
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&[], &[]).is_ok());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&first, &first).is_ok());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&first, &[]).is_err());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&[], &first).is_err());
+        assert!(handshake_isolated_gc2_profile_verdict_v1(&first, &second).is_err());
     }
 }

@@ -1,0 +1,341 @@
+"""Offline launch wiring for the normal producer and the two independently authorized jobs."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import paid_autonomous_four as launch
+
+
+class PaidFourFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / 'source'
+        self.source.mkdir()
+        self.build = dict(sourceCommit='a' * 40, privateIntegrationConfig=True, privateIntegrationClock=False)
+        node = self.file('binary', 'node')
+        cli = self.file('cli', 'worker')
+        wire = self.file('genesis', 'wire')
+        economics = self.file('economics', {})
+        self.pin = dict(network='devnet-1', genesis='1' * 128, manifestSha256=wire['sha256'],
+                        consensusParamsId='2' * 64, consensusScheduleId='3' * 64, build=self.build)
+        profile = ['devnet-1', wire['path'], wire['sha256'], economics['path']]
+        nodes = []
+        for seat in range(4):
+            args = ['--paid-devnet-node', *profile, '--devnet', f'--appdir={self.root / str(seat)}']
+            ports = {}
+            for offset, (flag, key) in enumerate([('listen', 'p2p'), ('rpclisten', 'grpc'), ('rpclisten-json', 'json'),
+                                                  ('rpclisten-borsh', 'borsh'), ('evm-rpc-listen', 'evm')]):
+                ports[key] = 38000 + seat * 10 + offset
+                args.append(f'--{flag}=127.0.0.1:{ports[key]}')
+            if seat == 2:
+                args.append('--palw-produce')
+            nodes.append(dict(ports=ports, argv=args))
+        topology = self.file('nodes', dict(profile=profile, node=nodes))
+        self.file('mine', dict(slot=0, operation={'stage': 'mine'}))
+        jobs = [dict(assignment=selector, mine_request='mine') for selector in ('4' * 128, {'successor_of': '5' * 128})]
+        workers = [dict(command='mine-paid-series', node=0, manifest=self.file('series', dict(genesis=self.pin['genesis'], assignments=jobs)),
+                        outbox=str(self.root))]
+        for assignment in ('4' * 128, 'successor-of:' + '5' * 128):
+            for stage in ('award', 'final', 'replay'):
+                name = str(len(workers))
+                op = dict(stage=stage)
+                if stage == 'award':
+                    op['source_authority'] = dict(directory=str(self.source), max_requests=3)
+                workers.append(dict(command='follow-paid-claim', node=1, assignment=assignment,
+                                    request=self.file(name + '.json', dict(slot=0, operation=op)),
+                                    watchUntilDaa=55, outputPacket=str(self.root / ('packet' + name))))
+        self.manifest = dict(self.pin, nodeBinary=node, workerBinary=cli, topology=topology, clock={'mode': 'wall'},
+                             sourceDirectory=str(self.source), sourceProducer=2, sourceCommit=self.build['sourceCommit'],
+                             releaseProfileSha256=economics['sha256'], workers=workers)
+
+    def file(self, name, value):
+        path = self.root / name
+        path.write_text(json.dumps(value))
+        return dict(path=str(path), sha256=launch.sha256_file(path))
+
+    def prepare(self):
+        opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
+        def output(cmd, **_):
+            if '--print-paid-devnet-genesis' in cmd:
+                return json.dumps(self.pin)
+            if '--version' in cmd:
+                return 'misaka v1 ' + 'a' * 40
+            if '--help' in cmd:
+                return '--paid-devnet-profile'
+            self.assertEqual(cmd[-1], '--inspect-authority')
+            if 'mine-paid-series' in cmd:
+                jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
+                return json.dumps(dict(genesis=self.pin['genesis'], jobs=[
+                    dict(assignment=j['assignment'], slot=0, jobOpening=opening, eligibleReplayActors=['c'*128], fundingInputs=[dict(transactionId='a'*128, index=i)])
+                    for i, j in enumerate(jobs)]))
+            request = cmd[cmd.index('--request') + 1]
+            auth = launch.read(request)
+            return json.dumps(dict(assignment=cmd[cmd.index('--assignment') + 1], slot=auth['slot'],
+                                   stage=auth['operation']['stage'], jobOpening=auth.get('fixtureOpening', opening), actor=auth.get('fixtureActor', 'c'*128), fundingInputs=[dict(transactionId='b'*128, index=int(request.stem))]))
+        with patch.object(launch.subprocess, 'check_output', side_effect=output):
+            return launch.prepare(self.manifest)
+
+    def test_two_awards_require_independent_spends_but_allow_alternate_role_authority(self):
+        grants = {j: {stage: [{(j, stage)}] for stage in ('mine', 'replay', 'final', 'award')} for j in (1, 2)}
+        grants[1]['replay'] = {'first-seat': grants[1]['replay']}
+        grants[2]['replay'] = {'second-seat': grants[2]['replay'], 'alternate-seat': grants[1]['final'].copy()}
+        self.assertFalse(launch.independent_worker_funding(grants, set()))
+        grants[2]['replay']['alternate-seat'].append({(2, 'other')})
+        self.assertFalse(launch.independent_worker_funding(grants, set()))
+        grants[2]['replay']['alternate-seat'] = [{(2, 'other')}, {(2, 'replay')}]
+        self.assertTrue(launch.independent_worker_funding(grants, set()))
+        self.assertFalse(launch.independent_worker_funding(grants, {(2, 'other')}))
+
+    def test_third_miner_cannot_spend_first_award_fee_even_if_two_jobs_are_disjoint(self):
+        grants = {j: {stage: [{(j, stage)}] for stage in ('mine', 'final', 'award')} for j in range(3)}
+        for j, roles in grants.items():
+            roles['replay'] = {'eligible': [{(j, 'replay')}]}
+        self.assertTrue(launch.independent_worker_funding(grants, set()))
+        grants[2]['mine'] = grants[0]['award']
+        self.assertFalse(launch.independent_worker_funding(grants, set()))
+
+    def test_directory_reaches_only_source_node_and_all_roles_start_independently(self):
+        with patch.dict(os.environ, {'MISAKA_MOE3_SOURCE_REQUEST': 'old.json', 'KASPA_TEST_CLOCK_ISOLATED': '1'}):
+            _, _, nodes, roles, award_workers, review = self.prepare()
+        self.assertEqual([env.get('MISAKA_MOE3_SOURCE_REQUEST') for _, env, _ in nodes],
+                         [None, None, str(self.source.resolve()), None])
+        self.assertTrue(all('KASPA_TEST_CLOCK_ISOLATED' not in env for _, env, _ in nodes))
+        self.assertEqual(award_workers, {1, 4})
+        self.assertEqual(review[-3:], [f"127.0.0.1:{38003+n*10}" for n in (1, 2, 3)])
+        self.assertEqual(len(roles), 7)
+        self.assertTrue(all('127.0.0.1:38013' in cmd for cmd in roles[1:]))
+
+    def test_source_producer_starts_with_only_the_selected_fee_input(self):
+        tip = '8' * 128
+        point = dict(transactionId='a' * 128, index=4)
+        entry = dict(address='producer', outpoint=point, utxoEntry=dict(amount=500))
+        topology = dict(producerPinnedTip=tip, producerFeeCandidates=[entry])
+        argv = ['--palw-producer-pay-address=producer']
+        self.assertEqual(launch.source_fee_pin(topology, argv), (tip, entry))
+        self.assertEqual(argv[-1], '--palw-fee-outpoint=' + point['transactionId'] + ':4')
+        with self.assertRaisesRegex(ValueError, 'another fee'):
+            launch.source_fee_pin(topology, argv + ['--palw-fee-outpoint=other'])
+        observers = [0, 1, 2]
+        def lookup(node, method, args=None):
+            if method == 'getBlockDagInfo':
+                return dict(sink=tip)
+            self.assertEqual(args, dict(addresses=['producer']))
+            return dict(entries=[entry])
+        with patch.object(launch, 'rpc', side_effect=lookup) as call:
+            launch.verify_source_fee(observers, tip, entry)
+            self.assertEqual(call.call_count, 9)
+        with patch.object(launch, 'rpc', side_effect=[dict(sink=tip), dict(entries=[])]):
+            with self.assertRaisesRegex(ValueError, 'missing or changed'):
+                launch.verify_source_fee(observers, tip, entry)
+        with patch.object(launch, 'rpc', side_effect=[dict(sink=tip), dict(entries=[entry])] * 3 + [dict(sink='b' * 128)]):
+            with self.assertRaisesRegex(ValueError, 'changed during inspection'):
+                launch.verify_source_fee(observers, tip, entry)
+
+    def test_g14_grant_for_another_actor_cannot_cover_a_selected_seat(self):
+        worker = next(w for w in self.manifest['workers'] if 'request' in w
+                      and launch.read(w['request']['path'])['operation']['stage'] == 'replay')
+        request = Path(worker['request']['path'])
+        worker['request'] = self.file(request.name, dict(launch.read(request), fixtureActor='d'*128))
+        with self.assertRaisesRegex(ValueError, 'eligible G14 actor'):
+            self.prepare()
+
+    def test_final_can_open_job_tokens_but_cannot_follow_another_job(self):
+        worker = next(w for w in self.manifest['workers'] if 'request' in w
+                      and launch.read(w['request']['path'])['operation']['stage'] == 'final')
+        path = Path(worker['request']['path'])
+        for root in ('a', 'd'):
+            proof = dict(tokenRoot=root*128, source=None, tokenizer=None)
+            worker['request'] = self.file(path.name, dict(launch.read(path), fixtureOpening=proof))
+            if root == 'a':
+                self.prepare()
+            else:
+                with self.assertRaisesRegex(ValueError, 'job opening'):
+                    self.prepare()
+
+    def test_missing_final_grant_fails_before_nodes_start(self):
+        self.manifest['workers'].pop(2)
+        with self.assertRaisesRegex(ValueError, 'Final'):
+            self.prepare()
+
+    def test_accelerated_start_prepares_private_nonce_directory_before_node(self):
+        self.build['privateIntegrationClock'] = True
+        clock = self.file('clock', {'genesis': self.pin['genesis']})
+        nonce = self.root / 'nonce'
+        self.manifest['clock'] = dict(mode='accelerated', command=clock['path'], originMs=1,
+                                      heartbeatPermit=str(self.root / 'permit'), heartbeatNonceDirectory=str(nonce))
+        args = self.prepare()
+        self.assertFalse(nonce.exists())
+
+        def inspect_start(argv, env):
+            self.assertEqual(Path(env['MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR']), nonce)
+            self.assertTrue(nonce.is_dir())
+            self.assertEqual(nonce.stat().st_mode & 0o077, 0)
+            raise InterruptedError('checked startup')
+
+        with patch.object(launch.signal, 'signal'), patch.object(launch.subprocess, 'Popen', side_effect=inspect_start):
+            with self.assertRaisesRegex(InterruptedError, 'checked startup'):
+                launch.supervise(*args, report=None)
+
+    def test_clock_and_digest_mismatch_fail_before_nodes_start(self):
+        self.manifest['clock'] = {'mode': 'accelerated'}
+        with self.assertRaisesRegex(ValueError, 'clock feature'):
+            self.prepare()
+        self.manifest['nodeBinary']['sha256'] = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            self.prepare()
+
+    def test_review_selects_an_ordered_overlapping_pair_with_the_restarted_miner(self):
+        heights = {}
+        def receipt(index, close, original, award, until):
+            def block(height):
+                key = f'{height:0128x}'
+                heights[key] = height
+                return key
+            return dict(claim=f'{index:0128x}', execClose=block(close), originalBlock=block(original),
+                        awardBlock=block(award), slot=index, liabilityUntil=until, sourceBlock=block(award-1),
+                        work=f'{index+100:0128x}', reservation=f'{index+200:0128x}', finalMarker=f'{index+300:0128x}')
+        a = receipt(1, 10, 12, 20, 50)
+        b = receipt(2, 13, 15, 23, 30)
+        c = receipt(3, 24, 25, 34, 40)
+        def lookup(node, method, params):
+            key = params['hash']
+            return dict(block=dict(header=dict(hash=key, blueScore=heights[key], daaScore=heights[key]),
+                                   verboseData=dict(hash=key, isChainBlock=heights[key] != 99)))
+        with patch.object(launch, 'rpc', side_effect=lookup):
+            def claims(rows, binding=None):
+                pair = launch.award_pair({}, rows, binding)
+                return tuple(x.claim for x in pair) if pair else None
+            rows = [b, c, a, b]
+            first, _ = launch.award_pair({}, rows)
+            proof = dict(claim=a['claim'], award=a['awardBlock'], original=a['originalBlock'], execClose=a['execClose'],
+                         slot=1, awardBlue=20, awardDaa=20, registrationBlue=10, liabilityUntil=50, source=a['sourceBlock'],
+                         work=a['work'], reservation=a['reservation'], finalMarker=a['finalMarker'])
+            self.assertTrue(first.matches(proof))
+            for key in ('award', 'original', 'execClose', 'source', 'work', 'reservation', 'finalMarker'):
+                self.assertFalse(first.matches(dict(proof, **{key: 'e' * 128})))
+            self.assertEqual(claims(rows), (a['claim'], b['claim']))
+            binding = dict(close=c['execClose'], slot=c['slot'])
+            self.assertEqual(claims(rows, binding), (a['claim'], c['claim']))
+            self.assertIsNone(claims([a, b], binding))
+            self.assertIsNone(claims([dict(a, liabilityUntil=33), c]))
+            self.assertEqual(claims([dict(a, liabilityUntil=34), c]), (a['claim'], c['claim']))
+            orphan = receipt(1, 10, 12, 99, 50)
+            self.assertEqual(claims([orphan, a, b]), (a['claim'], b['claim']))
+            with self.assertRaisesRegex(ValueError, 'different awards'):
+                claims([a, dict(a, awardBlock=b['awardBlock'])])
+
+    def test_reorg_requires_removal_between_awards_and_four_matching_roots(self):
+        h = lambda n: f'{n:0128x}'
+        fork, old, replacement, tip = (h(i) for i in (10, 11, 12, 20))
+        observer = launch.BranchChanges(0, list(range(4)))
+        sinks = iter([fork, old, tip])
+        mismatch = False
+        def lookup(node, method, args=None):
+            if method == 'getBlockDagInfo':
+                return dict(sink=next(sinks))
+            if method == 'getInfo':
+                return dict(p2pId=str(node))
+            if method == 'getVirtualChainFromBlock':
+                if args['startHash'] == fork:
+                    return dict(removedChainBlockHashes=[], addedChainBlockHashes=[old])
+                return dict(removedChainBlockHashes=[old], addedChainBlockHashes=[replacement, tip])
+            block = args['hash']
+            parent_root = h(123) if mismatch and node == 3 and block == replacement else h(99)
+            return dict(block=dict(header=dict(hash=block, blueScore=int(block, 16), palwStateRoot=parent_root),
+                                   verboseData=dict(hash=block, isChainBlock=block != old, selectedParentHash=fork)))
+        with patch.object(launch, 'rpc', side_effect=lookup):
+            pair = (Mock(award_blue=10), Mock(award_blue=12))
+            observer.sample()
+            observer.sample()
+            self.assertIsNone(observer.between(*pair))
+            observer.sample()
+            self.assertEqual(observer.between(*pair)['oldSink'], old)
+            self.assertIsNone(observer.between(Mock(award_blue=11), pair[1]))
+            review = dict(peers=[dict(node=str(n)) for n in range(4)], evidence=dict(tip=tip, tipRoot=h(99)))
+            self.assertEqual(observer.verify(list(range(4)), pair, review)['replacement'], replacement)
+            mismatch = True
+            with self.assertRaisesRegex(ValueError, 'four nodes'):
+                observer.verify(list(range(4)), pair, review)
+
+    def test_delay_preserves_frame_bytes_and_records_only_a_post_packet_binary_frame(self):
+        packet = self.root / 'builder-packet.json'
+        cmd = ['--rpc', '127.0.0.1:10001', 'follow-paid-claim', '--output-packet', packet]
+        delay = launch.BuilderRpcDelay(0, 1, [cmd])
+        handshake = b'HTTP/1.1 101 Switching Protocols\r\n\r\n'
+        ping = bytes([137, 1, 42])
+        binary = bytes([130, 126, 0, 130]) + bytes(range(130))
+        async def receive():
+            reader = asyncio.StreamReader()
+            sent = bytearray()
+            got_ping = asyncio.Event()
+            class Writer:
+                def write(self, data):
+                    sent.extend(data)
+                async def drain(self):
+                    if sent == handshake + ping:
+                        got_ping.set()
+            reader.feed_data(handshake + ping)
+            relay = asyncio.create_task(delay._download(reader, Writer()))
+            await asyncio.wait_for(got_ping.wait(), 1)
+            self.assertFalse(delay.delivery.done())
+            packet.write_text('signed group fixture')
+            reader.feed_data(binary + binary)
+            reader.feed_eof()
+            with self.assertRaises(asyncio.IncompleteReadError):
+                await relay
+            self.assertEqual(sent, handshake + ping + binary + binary)
+        asyncio.run(receive())
+        self.assertEqual(delay.delivery.result()['frameBytes'], 130)
+        self.assertEqual(delay.delivery.result()['packetSha256'], launch.sha256_file(packet))
+        self.assertGreaterEqual(delay.delivery.result()['heldNs'], 1000000)
+
+    def test_review_file_cannot_replace_previous_evidence(self):
+        path = self.root / 'evidence.json'
+        launch.publish_review(path, {'run': 1})
+        with self.assertRaises(FileExistsError):
+            launch.publish_review(path, {'run': 2})
+        self.assertEqual(launch.read(path), {'run': 1})
+
+    def test_restart_requires_existing_binding_and_an_award_for_the_same_signed_close(self):
+        _, _, _, commands, _, _ = self.prepare()
+        drill = launch.MinerRestart(0, commands, self.pin['genesis'])
+        old = Mock(pid=10)
+        old.poll.return_value = None
+        old.wait.return_value = -launch.signal.SIGKILL
+        new = Mock(pid=11)
+        roles = [old]
+        binding = dict(genesis=self.pin['genesis'], registration_tx='1' * 128, close='2' * 128,
+                       certificate='3' * 128, slot=0)
+        drill.directory.mkdir()
+        drill.registration.write_text(json.dumps({'genesis': binding['genesis']}))
+        with patch.object(launch.subprocess, 'Popen', return_value=new) as start:
+            drill.inject_if_ready(commands, roles)
+            old.kill.assert_not_called()
+            path = drill.directory / '.palw-attempt-test.json'
+            path.write_text(json.dumps(binding))
+            drill.inject_if_ready(commands, roles)
+            drill.inject_if_ready(commands, roles)
+            old.kill.assert_called_once()
+            start.assert_called_once_with(commands[0])
+        self.assertIs(roles[0], new)
+        drill.original.write_text('{}')
+        job = dict(claim='4' * 128, execClose=binding['close'], execCertificate=binding['certificate'],
+                   slot=0, registrationTx=binding['registration_tx'], recoveredOriginalSha256=launch.sha256_file(drill.original))
+        other = dict(job, claim='5' * 128, execClose='6' * 128)
+        evidence = dict(first=job, second=other)
+        self.assertEqual(drill.verify(evidence)['claim'], job['claim'])
+        with self.assertRaisesRegex(ValueError, 'interrupted miner attempt'):
+            drill.verify(dict(first=dict(job, registrationTx='7' * 128), second=other))
+        with self.assertRaisesRegex(ValueError, 'authenticate the recovered Original'):
+            drill.verify(dict(first=dict(job, recoveredOriginalSha256='0' * 64), second=other))
+        path.write_text(json.dumps(dict(binding, slot=1)))
+        with self.assertRaisesRegex(ValueError, 'changed across restart'):
+            drill.verify(evidence)

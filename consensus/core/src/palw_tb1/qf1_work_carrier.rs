@@ -253,17 +253,19 @@ fn decode_work<'a>(
     let original_block = original.hash();
     let accepted_daa = original.header.daa_score;
     let original_transactions = &original.transactions;
-    let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original).map_err(Decode)?;
+    let (original, registration, context) = authenticate_admitted_original(chain, parent, source, close, original)
+        .map_err(crate::palw_qf1::hex64_input::selected_gc2::authentication_error)?;
     if let super::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
         if purpose == WorkPurpose::LegacyAward || (purpose == WorkPurpose::Moe3Award && !registration.ticket_qualified_panel) {
             return Err(Decode("HEX64 settlement requires a registered winner-only MOE3 contract"));
         }
         let (model, record) = ReadoutRegistration::from_native(parent, &registration).map_err(Decode)?;
-        let input = crate::palw_qf1::hex64_input::CertifiedInput::open(close, descriptor, &registration, &source.reference.attempt, disclosure)
-            .map_err(Decode)?;
+        let input = crate::palw_qf1::hex64_input::CertifiedInput::open_selected(
+            parent, source.reference, original_block, &original, close, descriptor, &registration, disclosure,
+        )?;
         let (counts, roots) = original.counts_and_roots();
-        input.decoder.check_work_counts(registration.job_tokens, registration.max_leaves, counts).map_err(Decode)?;
-        if input.commitment(&source.reference.attempt) != (counts[0], roots[0]) {
+        input.decoder().check_work_counts(registration.job_tokens, registration.max_leaves, counts).map_err(Decode)?;
+        if input.commitment(&source.reference.attempt).map_err(Decode)? != (counts[0], roots[0]) {
             return Err(Decode("HEX64 Final input differs from the certified job"));
         }
         let key = input.work_key(record.graph_ir_root).map_err(Decode)?;
@@ -282,9 +284,15 @@ fn decode_work<'a>(
             // authenticate_admitted_original has already recomputed the Ticket from the four signed
             // roots and compared it to this slot's frozen target. Settle only that Final.
             let expected = Some(Hash64::from_bytes(*subject.id()));
+            let attempt_owner = match input.canonical_attempt() {
+                Some(attempt) => parent.gc2_final_attempt_owner(attempt).map_err(|_| Resource(
+                    crate::palw_native_resource_v1::NativeCoverageV1::unsupported::<CertifiedQf1Work<'_>>(
+                        "selected GC2 Final", "canonical Final owner index unavailable")))?,
+                None => parent.qf1_final_attempt_owner(&source.reference.attempt),
+            };
             if parent.tb1_winner_close_assignment(source.reference.close).is_none()
                 || parent.fow1_public_original(source.reference.claim) != Some(original_block)
-                || parent.qf1_final_attempt_owner(&source.reference.attempt) != expected
+                || attempt_owner != expected
                 || parent.qf1_final_work_owner(key) != expected
                 || parent.fow1_public_final_receipt(subject.id()).is_none_or(|finality|
                     finality.claim != source.reference.claim || finality.duty != draw.duty || draw.selected.as_slice() != [finality.actor])

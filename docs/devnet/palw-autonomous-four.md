@@ -1,0 +1,81 @@
+# 隔離4台の自律採掘を起動する
+
+対象は manifest 固定の devnet-1。通常の Miner、G14、Final、受賞 builder と4台のノードを、同じ初期設定で起動する。使用する入口は `scripts/drills/paid_autonomous_four.py`。公開有効化や実走合格の記録は別途管理する。
+
+## 起動manifest
+
+次のキーを持つJSONを隔離環境内に用意する。ファイル参照は絶対パスを使う。digestは一括ビルド後の実ファイルから取得する。
+
+| キー | 内容 |
+|---|---|
+| `nodeBinary`, `workerBinary`, `topology` | それぞれ `{"path":"絶対パス","sha256":"64桁"}`。nodeは `misaka-rfc12-private-node`、workerは `paid-devnet` featureの `misaka`。 |
+| `sourceCommit` | nodeとCLIに埋め込んだ40桁のGit commit。未commit差分を含む作業ツリーは別途ビルド記録に残す。 |
+| `genesis`, `manifestSha256`, `consensusParamsId`, `consensusScheduleId`, `releaseProfileSha256` | 隔離genesis hash、genesis manifestのSHA256、paramsとscheduleのID、economics JSONのSHA256。 |
+| `clock` | 通常時間は `{"mode":"wall"}`。高速時計は `{"mode":"accelerated","command":"絶対パス","originMs":整数}`。後者はnodeの `private-integration-clock` が必要。既存の時計制御でpermitを使う場合、同じobjectに `heartbeatPermit` と `heartbeatNonceDirectory` を指定する。 |
+| `sourceProducer`, `sourceDirectory` | 0始まりのproducer番号と共有ディレクトリの絶対パス。producerのargvには `--palw-produce` を設定し、支出認可と費用入力は事前に固定する。各builderの `operation.source_authority.directory` は同じディレクトリを指す。 |
+| `workers` | 下記の初期認可を並べる。全workerを起動した後の進行条件は選択台帳に従う。 |
+
+topologyは既存の `local-nodes.json` 形式を使用する。`profile` はnetwork・manifestファイル・SHA256・economicsファイルの順。`node` の4行には各ノードの `argv` と `ports` を置く。DBは4つに分け、P2P・gRPC・JSON/Borsh wRPC・EVMは4台で異なるloopbackポートを指定する。初期鍵、custody、Court holder、model、producer、fee等のノード設定はこのargvに含める。
+
+- Minerの行には `node`、`command: "mine-paid-series"`、`manifest`（pathとsha256）、`outbox`（既存ディレクトリ）を指定する。seriesには初回・後続の割当と各登録・採掘認可を与える。
+- 各担当の行には `node`、`command: "follow-paid-claim"`、`assignment`、`request`（pathとsha256）、`outputPacket`、`watchUntilDaa` を指定する。割当IDまたは `successor-of:<先行authority>` が使える。対象slotごとに各Panel候補のreplay認可、正規Final提出者、受賞builderを事前設定する。署名済みpacketの出力先は各workerで分ける。
+
+## 起動と観測
+
+ビルド許可と検証用バイナリの確定後、同じlaunch JSONで次を実行する。
+
+```sh
+python3 scripts/drills/paid_autonomous_four.py inspect /absolute/run/launch.json
+python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json
+```
+
+inspectはnodeのgenesis照会モードを実行し、埋め込みcommit、隔離feature、CLIのrevision・paid-devnetオプション、供給先、Minerと各担当の割当・slotを照合する。runは同じ検査を行い、4ノードのRPC identityを照合し、loopbackで接続する。同期後、各workerを起動する。builderの親別要求をproducerが同じ場所から読む。署名済み入力・鍵・元期限は各workerが検査する。
+
+ノードまたは異常終了したworkerを検知すると、起動した子プロセスを停止する。復旧時には同じmanifest、台帳とoutboxを使う。途中のworkerの終了コード0には自然落選や非選出も含まれる。連続受賞の確認には `mining review-continuous-awards` で同じ4台と異なる2件のClaimを照合する。時計・ノード間P2Pの遅延・reorgの注入は外部で行う。builderのRPC遅延は下記の起動オプションで注入できる。
+
+## 連続受賞の自動照合
+
+```sh
+python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --award-report /absolute/run/award-overlap.json
+```
+
+このモードは各builderの終了時にClaimと受賞ブロックを読み、異なる2件を選択枝上のblue順に並べる。4台が同じtipを観測した時点で通常の `review-continuous-awards` を起動する。workerの申告だけでは結果ファイルを作成しない。4台が共通の受賞・責任・会計の履歴を再構成し、その検査点が引き続き選択され、観測終了時のsinkも一致した場合に、照合結果を新規ファイルとして保存して起動したプロセスを終了する。先端の伝播や第2受賞の状態commit待ち（終了7）は新しい共通tip、または同じtipで10秒経過後に再照合する。会計の不一致等の失敗はその場で報告する。
+
+PANEL closeまでに対象slotのOriginalを選択台帳で確認できなかった担当は、元の受付期限とslotを出力する。受付が閉じた観測だけからMinerの抽選結果は判断できない。全builderが終了しても異なる2受賞に届かなければ、このモードは未達として終了する。
+
+受賞照合では両ClaimそれぞれのOriginal受付直前とG14承認直前の選択状態を取得する。Original本文・EXEC close・G14承認本文から受理された供給同意と席・bond所有者の署名を検査し、2件目の受賞直後の責任lotと照合する。供給者が任意の旧契約では原本に同意がある場合だけ対応lotを要求する。ローカルCourt資料の供給を要する登録は通常のOriginal受付規則に従う。報告の `liabilityUntil` は責任が存続する最終DAA、`liabilityEndExclusive` はその次のDAAである。必要な履歴が取れない場合は照合未成立となる。
+
+## 証明書確定後のMiner再起動試験
+
+```sh
+python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --award-report /absolute/run/restart-awards.json --restart-miner 0
+```
+
+番号はmanifestの `workers` の0始まりの位置で、対象は連続Miner。その最初の割当が新規の試行であることを確認する。起動したMinerが署名済み登録とEXEC証明書に拘束された試行記録を保存したら、Original・自然落選の出力前にそのプロセスを一度停止し、同じ引数で起動する。4台照合の2件のうち1件について、登録取引の署名を含むhash、EXEC close、証明書、slotが停止前の記録と一致し、登録と試行記録のファイルdigestも維持された場合に `minerRestart` を保存する。対象が自然落選した場合や停止可能な区間を通過した場合は、この障害試験の合格条件に届かない。通常起動では故障を注入しない。
+
+再起動試験では、復旧後に保存した署名済みOriginalを `review-continuous-awards --recovered-original` に渡す。各ノードの受賞に対応するOriginal本文で、登録slot、Claim、署名を含む全取引と供給者同意の有無を照合する。報告の `recoveredOriginalSha256` は照合に使ったファイルのSHA-256である。
+
+起動前には各workerの実引数に `--inspect-authority` を付けてローカル認可を読み込む。Minerは系列内の全登録について、登録と採掘のslot・owner、手数料出力の支払鍵、登録・PANEL支払・Original・供給応答間の入力重複を確認する。replay・Final・awardは自身の手数料認可を読む。登録とMiner・replayのjob本文、tokenizerとtoken ID列のcommitmentを照合する。Final・awardが既存のtoken ID列で開示する場合は、その列から同じrootを再計算する。この検査は取引に署名せず、台帳の残高・bond・当選席は通常workerが選択状態から検査する。
+
+既存の受賞用topologyに `producerFeeCandidates` がある場合は、初期認可で1件に固定し、同じファイルに `producerPinnedTip` を指定する。runは他の3台を先に起動し、各台のgenesis・params・scheduleと指定tipを確認する。3台のUTXO照会でaddress、outpoint、金額、script、受理DAA等が認可済み行と一致し、照会後も同じtipなら、その入力を付けてproducerを起動する。保存済みcheckpointと現在のDB先端が異なる場合はそこで停止する。
+
+各workerの認可から支出予定outpointを取得し、起動する全割当の登録・Original、replay、Final、受賞、producer手数料の間で入力を分離する。自然落選でも登録費用は消費される。隔離genesisのPANEL候補から各Minerのexecutorとproducerを除き、残る各actorにreplay認可を要求する。同一割当で別の席が選ばれた場合には同じreplay費用を使える。他の割当や工程の費用との重複は起動前に検出する。実際の当選席・bond・UTXOの存在と残高は選択台帳で照合する。
+
+3件以上の受賞通知が届いた場合、選択枝に残る受賞のうち、先行Originalの後に後続EXEC登録があり、後続受賞DAAが両方の責任期間内にある2件を選ぶ。再起動を指定した場合は、中断したEXEC close・slotを持つ受賞を含める。これらのヘッダと通知は照合対象を選ぶために使い、合格は4台それぞれの過去台帳と署名済み取引の再構成によって判定する。
+
+
+## 受賞builderのRPC遅延試験
+
+```sh
+python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --delay-builder 1 1500 --award-report /absolute/run/delayed-awards.json
+```
+
+最初の数値は `workers` の0始まりのaward担当番号、次は遅延ミリ秒（1〜60000）。対象builderのRPCだけを一時的なloopback中継へ接続する。新規の署名済み受賞パケット保存後、その前から開いていた接続に届いた最初のbinaryフレームを1回保留する。握手、ping、送信方向のデータはそのまま渡す。対象builder自身が受賞を報告し、他Claimとの責任期間の重複と署名済み受賞3取引の包含が4台で一致した場合に `builderRpcDelay` を保存する。報告には対象worker、PID、Claim、実測保留時間、フレーム長、保留時点のパケットdigestが入る。これはbuilderとそのノード間の応答遅延試験で、P2P伝播や送信ACK喪失は別に実証する。
+
+## 先行責任期間中の選択枝切替を確認する
+
+```sh
+python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --require-reorg 2 --award-report /absolute/run/reorg-awards.json
+```
+
+番号は旧先端を観測するノードの0始まりの位置。通常worker稼働中にそのノードが選択した先端を追跡する。先行受賞以降の共通祖先から枝が分かれ、後続受賞までに置換枝へ移った場合だけ、責任重複の照合対象にする。4台のpeer ID、旧枝の除去系列、置換枝の最初のブロック、共通祖先と親状態root、受賞照合時の先端が選択枝に残っていることを確認し、報告の `selectedBranchRecovery` に残す。単にブロックが追加された実走では合格しない。このオプションは観測用で、分岐は通常のブロック生成と伝播条件で発生させる。

@@ -17,6 +17,7 @@ pub(crate) mod claimrelay_evm;
 pub(crate) mod palw_gossip_flow;
 pub(crate) mod palw_interval_flow;
 pub(crate) mod palw_prefix_history_flow;
+pub(crate) mod gc2_certificate_flow;
 pub(crate) mod request_block_bodies;
 pub(crate) mod request_pruning_point_snapshots;
 pub(crate) mod txrelay_evm;
@@ -43,6 +44,14 @@ pub fn register(ctx: FlowContext, router: Arc<Router>, protocol_version: u32) ->
     let body_only_ibd_permitted = true;
     let header_format = HeaderFormat::from(protocol_version);
     let mut flows: Vec<Box<dyn Flow>> = vec![
+        Box::new(gc2_certificate_flow::Gc2CertificateFlow::new(
+            ctx.clone(), router.clone(), router.subscribe_with_capacity(vec![
+                KaspadMessagePayloadType::Gc2CertificateBroadcast,
+                KaspadMessagePayloadType::Gc2CertificateInventoryRequest,
+                KaspadMessagePayloadType::Gc2CertificateInventory,
+                KaspadMessagePayloadType::Gc2CertificateRequest,
+            ], 4),
+        )),
         Box::new(IbdFlow::new(
             ctx.clone(),
             router.clone(),

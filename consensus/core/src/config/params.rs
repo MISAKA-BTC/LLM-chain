@@ -2570,6 +2570,10 @@ pub struct Params {
     /// Installed only by the feature-gated Devnet genesis constructor.
     #[cfg(feature = "private-integration-config")]
     pub paid_devnet: Option<std::sync::Arc<super::paid_devnet::GenesisManifest>>,
+    /// Independently pinned prospective rules for this existing isolated genesis.
+    /// Never populated by a shipped preset or an unpinned environment variable.
+    #[cfg(feature = "private-integration-config")]
+    pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Decoded and validated against the mainnet genesis payload before consensus startup.
     pub palw_mainnet_paid_tb1: Option<(crate::Hash64, std::sync::Arc<crate::palw_tb1::paid_profile::PaidTb1Profile>)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
@@ -4638,7 +4642,7 @@ impl Params {
     /// what lets a live network's assembly call it without moving `consensus_params_id`.
     pub fn with_two_minute_cadence(mut self) -> Self {
         let widened_parents = self.blockrate.max_block_parents;
-        self.blockrate = BlockrateParams::new_two_minute_bps();
+        self.blockrate = self.canonical_v2_blockrate();
         if widened_parents > self.blockrate.max_block_parents {
             self.blockrate = self.blockrate.increase_max_block_parents(widened_parents);
         }
@@ -4647,6 +4651,15 @@ impl Params {
             self.dns_params = Some(dns.at_two_minute_cadence());
         }
         self
+    }
+
+    fn canonical_v2_blockrate(&self) -> BlockrateParams {
+        let blockrate = BlockrateParams::new_two_minute_bps();
+        #[cfg(feature = "private-integration-config")]
+        if self.paid_devnet_manifest().is_some_and(|manifest| manifest.short_court()) {
+            return BlockrateParams { mergeset_size_limit: super::paid_devnet::SHORT_COURT_MERGESET_LIMIT, ..blockrate };
+        }
+        blockrate
     }
 
     /// **The rules whose change invalidates history — everything the fingerprint covers EXCEPT the
@@ -5560,7 +5573,7 @@ impl Params {
         self.palw_tb1_initial_capacity_profile().filter(|(base, policy)| {
             #[cfg(feature = "private-integration-config")]
             if let Some(manifest) = self.paid_devnet_manifest() {
-                return manifest.predecessor_params() == Some(*base) && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id();
+                return manifest.predecessor_params() == Some(*base) && policy.id() == manifest.stage_policy().id();
             }
             if self.is_palw_testnet12_genesis() {
                 *base == PALW_T12_PRE_RECOVERY_PARAMS_ID && policy.id() == crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.id()
@@ -5607,6 +5620,69 @@ impl Params {
     pub fn paid_devnet_manifest(&self) -> Option<&super::paid_devnet::GenesisManifest> {
         self.paid_devnet.as_deref().filter(|manifest| self.net == super::paid_devnet::NETWORK
             && self.genesis.hash == manifest.genesis_hash())
+    }
+
+    pub fn palw_prospective_court_close_bound(
+        &self, state: &crate::palw_state_v2::PalwChainStateV2, blue: u64, daa: u64,
+    ) -> std::io::Result<Option<u64>> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(schedule) = self.paid_devnet_manifest().and_then(|manifest| manifest.rolling_court()) {
+            return schedule.close_bound(state, blue, daa, self.mergeset_size_limit_history().upper_bound());
+        }
+        let _ = (state, blue, daa);
+        Ok(None)
+    }
+
+    /// This value has already been checked against the legacy network/rule pins.
+    pub fn isolated_gc2_profile(&self) -> Option<crate::palw_gc2::profile::Gc2Profile> {
+        #[cfg(feature = "private-integration-config")]
+        { self.isolated_gc2 }
+        #[cfg(not(feature = "private-integration-config"))]
+        { None }
+    }
+
+    pub fn isolated_gc2_profile_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::Gc2Profile> {
+        self.isolated_gc2_profile().filter(|profile| profile.active_at(daa))
+    }
+
+    /// A separately fenced Court schedule on one operator-pinned isolated P2 profile.
+    pub fn isolated_court_schedule_active_at(&self, daa: u64) -> bool {
+        self.net == NetworkId::with_suffix(NetworkType::Devnet, 1)
+            && self.isolated_gc2_profile_at(daa).is_some_and(|profile|
+                profile.manifest().genesis == self.genesis.hash && crate::palw_gc2::court_schedule::active(profile, daa))
+    }
+
+    pub fn isolated_maturity_rules_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::MaturityRules> {
+        self.isolated_gc2_profile()?.manifest().maturity.filter(|rules| daa >= rules.from_daa)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub fn install_isolated_gc2_profile(
+        &mut self, manifest: crate::palw_gc2::profile::IsolatedGc2Manifest,
+    ) -> Result<(), String> {
+        let profile = crate::palw_gc2::profile::Gc2Profile::adopt(self, manifest)
+            .map_err(|e| format!("isolated GC2 profile is incompatible with this paid genesis: {e:?}"))?;
+        if self.isolated_gc2.is_some_and(|existing| existing != profile) {
+            return Err("an installed isolated GC2 profile cannot be replaced".into());
+        }
+        self.isolated_gc2 = Some(profile);
+        Ok(())
+    }
+
+    pub fn isolated_gc2_dealer_descriptor(&self) -> Option<&crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor> {
+        #[cfg(feature = "private-integration-config")]
+        {
+            self.paid_devnet_manifest().and_then(|manifest| {
+                manifest.gc2_dealer_descriptor()
+                    .or_else(|| self.isolated_gc2.as_ref().map(|profile| &profile.manifest().dealer))
+            })
+        }
+        #[cfg(not(feature = "private-integration-config"))]
+        { None }
+    }
+
+    pub fn isolated_gc2_dealer_active_at(&self, daa: u64) -> bool {
+        self.isolated_gc2_dealer_descriptor().is_some_and(|descriptor| daa >= descriptor.from_daa)
     }
 
     pub fn is_paid_devnet(&self) -> bool {
@@ -5695,6 +5771,11 @@ impl Params {
 
     fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
         if let Some(clock) = self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa) {
+            let clock = if self.isolated_court_schedule_active_at(daa) {
+                crate::palw_gc2::court_schedule::revised(clock).ok()?
+            } else {
+                clock
+            };
             return clock.valid().then_some(clock.network_stock_bytes);
         }
         self.palw_winner_material_stock_bytes.filter(|bytes| *bytes > 0)
@@ -6991,6 +7072,8 @@ impl Params {
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             #[cfg(feature = "private-integration-config")]
             paid_devnet: self.paid_devnet.clone(),
+            #[cfg(feature = "private-integration-config")]
+            isolated_gc2: self.isolated_gc2,
             palw_mainnet_paid_tb1: self.palw_mainnet_paid_tb1.clone(),
             palw_winner_material_stock_bytes: self.palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.winner_registration_daa)).or(self.palw_ticket_qualified_panel_v1),
@@ -8224,6 +8307,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     #[cfg(feature = "private-integration-config")]
     paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
@@ -8635,6 +8720,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     #[cfg(feature = "private-integration-config")]
     paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
@@ -9028,6 +9115,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     #[cfg(feature = "private-integration-config")]
     paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,
@@ -14848,6 +14937,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_tb1_common_capacity: None,
     #[cfg(feature = "private-integration-config")]
     paid_devnet: None,
+    #[cfg(feature = "private-integration-config")]
+    isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
     palw_t12_initial_recovery_v1: None,

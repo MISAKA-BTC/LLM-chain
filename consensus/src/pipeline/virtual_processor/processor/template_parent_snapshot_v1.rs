@@ -183,15 +183,15 @@ impl VirtualStateProcessor {
                 let state = if tip == target {
                     state
                 } else {
-                    let path = self.dag_traversal_manager.calculate_chain_path(tip, target, None);
+                    let path = self.ledger_chain_path_v1(tip, target).map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?;
                     let state = state.try_clone_v1().map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?;
                     Arc::new(
                         crate::processes::palw_state_walk::walk_chain_path_retained_v1(
                             &detached,
                             params,
                             state,
-                            &path.removed.to_vec(),
-                            &path.added.to_vec(),
+                            &path.removed,
+                            &path.added,
                         )
                         .map_err(walk_fault_v1)?,
                     )
@@ -201,6 +201,8 @@ impl VirtualStateProcessor {
                 {
                     return Err(PalwWeighFaultV2::StoreUnreadable);
                 }
+                state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+                    .map_err(|_| PalwWeighFaultV2::StoreUnreadable)?;
                 if let Some(root) = self.template_parent_key_v1(target)?.root
                     && state.state_root() != root
                 {
@@ -222,7 +224,7 @@ impl VirtualStateProcessor {
         root: kaspa_consensus_core::Hash64,
     ) -> Result<u64, String> {
         let before = self.virtual_stores.read().state.get().map_err(|e| e.to_string())?;
-        if before.ghostdag_data.selected_parent != parent || before.daa_score != daa {
+        if self.gc2_virtual_ledger_tip_v1(&before).map_err(|why| why.to_string())? != parent || before.daa_score != daa {
             return Err("producer template/facts no longer match the selected parent and clock".into());
         }
         let key = self.template_parent_key_v1(parent).map_err(|why| format!("producer import context unavailable: {why:?}"))?;
@@ -253,14 +255,20 @@ impl VirtualStateProcessor {
         &self,
         virtual_state: &VirtualState,
     ) -> Result<PreparedTemplateParentV1, PalwWeighFaultV2> {
-        let target = virtual_state.ghostdag_data.selected_parent;
+        let target = self.gc2_virtual_ledger_tip_v1(virtual_state).map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?;
         // Bind BOTH loaders to the same captured generation. Reading the key
         // only after loading could relabel an older owner with a newer epoch.
         let key = self.palw_state_params_v2.as_ref().map(|_| self.template_parent_key_v1(target)).transpose()?;
         let checked = self.palw_template_parent_checked_v1(target);
         let state = match &checked {
             Ok(state) => Some((target, Arc::clone(state))),
-            Err(_) => self.template_parent_legacy_fallback_v1(target),
+            Err(error) if self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score).is_some() => return Err(*error),
+            Err(error) if self.palw_state_params_v2.is_some() => {
+                // A PALW V2 header must commit to its selected parent's state.
+                // If both readers lack it, preserve the strict reader's local retry reason.
+                Some(self.template_parent_legacy_fallback_v1(target).ok_or(*error)?)
+            }
+            Err(_) => None,
         };
         if let (Some(key), Some((at, state))) = (key, state.as_ref())
             && (*at != key.target || (checked.is_ok() && key.root.is_some_and(|root| state.state_root() != root)))
@@ -305,7 +313,7 @@ impl VirtualStateProcessor {
             return Ok(());
         }
         let Some(root) = key.root else { return Ok(()) };
-        if *at != captured.ghostdag_data.selected_parent
+        if *at != self.gc2_virtual_ledger_tip_v1(captured).map_err(|_| PalwWeighFaultV2::NativeCapacityUnavailable)?
             || key.target != *at
             || (state.last_point().map(|p| p.block) != Some(*at) && !(*at == self.genesis.hash && state.last_point().is_none()))
             || state.state_root() != root
@@ -345,6 +353,11 @@ impl VirtualStateProcessor {
         at: BlockHash,
     ) -> Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)> {
         let params = self.palw_state_params_v2.as_ref()?;
+        let header = self.headers_store.get_header(at).ok()?;
+        if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION
+            || self.native_redemption_params_v33.isolated_gc2_profile_at(header.daa_score).is_some() {
+            return None; // GC2 never substitutes a legacy pruning fallback.
+        }
         let before = self.template_parent_key_v1(at).ok()?;
         // An incomplete sidecar import disables the strict memo. It was not a
         // legacy template admission gate; preserve the old checked fallback
@@ -395,7 +408,7 @@ impl VirtualStateProcessor {
                         }
                         Err(snap_err) => {
                             warn!(
-                                "PALW V2 template cannot establish the state at selected parent {at}: tip {tip_block} does not walk here ({e}) and neither does the pruning snapshot at {snap_block} ({snap_err}); leaving palw_state_root unset rather than committing the store tip"
+                                "PALW V2 template cannot establish the state at selected parent {at}: tip {tip_block} does not walk here ({e}) and neither does the pruning snapshot at {snap_block} ({snap_err})"
                             );
                             None
                         }
@@ -403,13 +416,13 @@ impl VirtualStateProcessor {
                 }
                 Ok(None) => {
                     warn!(
-                        "PALW V2 template cannot establish the state at selected parent {at}: tip {tip_block} does not walk here ({e}) and this store holds no pruning snapshot; leaving palw_state_root unset rather than committing the store tip"
+                        "PALW V2 template cannot establish the state at selected parent {at}: tip {tip_block} does not walk here ({e}) and this store holds no pruning snapshot"
                     );
                     None
                 }
                 Err(snap_err) => {
                     warn!(
-                        "PALW V2 template cannot establish the state at selected parent {at}: tip {tip_block} does not walk here ({e}) and the pruning snapshot cannot be read ({snap_err}); leaving palw_state_root unset rather than committing the store tip"
+                        "PALW V2 template cannot establish the state at selected parent {at}: tip {tip_block} does not walk here ({e}) and the pruning snapshot cannot be read ({snap_err})"
                     );
                     None
                 }

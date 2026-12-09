@@ -36,7 +36,7 @@ fn record(bond: PalwBondKeyV2, id: Hash64) -> Vec<u8> {
     row_key
 }
 
-fn owner(bond: PalwBondKeyV2, index: u64) -> Vec<u8> {
+pub(super) fn owner(bond: PalwBondKeyV2, index: u64) -> Vec<u8> {
     let mut row_key = lot_key(bond, index);
     row_key[0] = b'c';
     row_key
@@ -112,7 +112,7 @@ fn resize(
     }
     let backing = builder.state.bond(&bond).ok_or(INVALID)?;
     let mut source =
-        builder.state.bmr1_source(bond).unwrap_or(Source { funding: bond, owner: backing.operator_id, sequence: 0, reserved: 0 });
+        builder.state.bmr1_source_checked_v1(bond)?.unwrap_or(Source { funding: bond, owner: backing.operator_id, sequence: 0, reserved: 0 });
     if source.funding != bond || source.owner != backing.operator_id {
         return Err(INVALID);
     }
@@ -122,12 +122,13 @@ fn resize(
         }
         let (reserved_source, lot) =
             source.reserve(backing.collateral, row.model, Purpose::Mining, need, None).map_err(|_| INVALID)?;
+        ensure_unused_lot(&builder.state, bond, lot.index)?;
         source = reserved_source;
         row.index = lot.index;
         builder.write_kernel_row(TABLE, owner(bond, lot.index), Some(borsh::to_vec(&id).expect("claim id")))?;
         Lot { held: true, ..lot }
     } else {
-        let lot = builder.state.bmr1_lot(bond, row.index).ok_or(INVALID)?;
+        let lot = builder.state.bmr1_lot_checked_v1(bond, row.index)?.ok_or(INVALID)?;
         let pointer = builder.state.kernel_route.as_ref().and_then(|r| r.aux_row::<Hash64>(TABLE, &owner(bond, lot.index)));
         if pointer != Some(id)
             || lot.funding != bond

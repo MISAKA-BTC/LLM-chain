@@ -32,6 +32,15 @@ const MODEL_OPENING_SIZE: usize = 14002;
 const MODEL_OPENING_SHA256: &str = "a60adc8cadd1e28769c30f791c6843fa01e9bc4fdf9083b589e3132e07e47924";
 pub(super) type GenesisTirModel = (Hash64, crate::palw_tir_class_v1::PalwTirClassV1);
 const RELEASE_PROFILE: &str = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9";
+const SHORT_COURT_MAGIC: [u8; 8] = *b"MSKPDV04";
+const MULTI_CLAIM_SHORT_COURT_MAGIC: [u8; 8] = *b"MSKPDV05";
+const ROLLING_COURT_MAGIC: [u8; 8] = *b"MSKPDV07";
+const GC2_ROLLING_COURT_MAGIC: [u8; 8] = *b"MSKPDV08";
+const GC2_ISOLATED_MAGIC: [u8; 8] = *b"MSKPDV06";
+// 2 u64 terms, active u16, trial u32 and 64-byte policy identity.
+const GC2_DEALER_DESCRIPTOR_SIZE: usize = 8 + 8 + 2 + 4 + 64;
+pub(super) const SHORT_COURT_MERGESET_LIMIT: u64 = 10;
+use crate::palw_tb1::stage_capacity::ORIGINAL_WINDOW_POLICY as SHORT_COURT_STAGE_POLICY;
 
 // The saved rehearsal already accepted its first G14 Final at DAA 258 and is held at 260.
 // Start accounting for subsequent Finals at the next DAA, even when replaying old blocks.
@@ -57,6 +66,10 @@ pub struct GenesisManifest {
     genesis_hash: Hash64,
     #[borsh(skip)]
     predecessor_params: std::sync::OnceLock<crate::Hash>,
+    #[borsh(skip)]
+    gc2_dealer: Option<crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor>,
+    #[borsh(skip)]
+    rolling_court: Option<crate::palw_tb1::common_role::handover::CourtSchedule>,
     #[borsh(skip)]
     pub(super) model: Option<GenesisTirModel>,
     magic: [u8; 8],
@@ -117,6 +130,54 @@ fn configure_deferred_award_duty(
     Ok(())
 }
 
+/// Keep the release evidence envelopes and replay work. The isolated DAG admits
+/// a smaller maximum DAA step, so each reserved phase can recur more often.
+fn configure_short_court(
+    params: &super::params::Params, duty: &mut super::params::CommonDutySettings, from_daa: u64,
+) -> Result<(), String> {
+    use crate::palw_tb1::exec_registration::DeferredAwardPolicy;
+    const PERIOD: u8 = 4;
+    const REPLAY_SCALE: u64 = 5;
+    const FINAL_WINDOW: u64 = 64;
+    let clock = &mut duty.court_clock;
+    let original = *clock;
+    let overflow = "short Devnet Court service term overflow";
+    let width = params.mergeset_size_limit_history().upper_bound();
+    if width != SHORT_COURT_MERGESET_LIMIT || width < u64::from(params.ghostdag_k()) * 10 {
+        return Err("short Court requires the isolated merge-set bound".into());
+    }
+    let cycle = width * u64::from(PERIOD);
+    let delay = duty.supplier_attribution.ok_or("missing Devnet supplier policy")?.inclusion_delay_daa;
+    clock.daa_per_service_unit = cycle.checked_add(delay).ok_or(overflow)?;
+    let local = duty.local_evidence.ok_or("missing Devnet local evidence policy")?;
+    let split = duty.split_filing.ok_or("missing Devnet split filing policy")?;
+    let counts = crate::palw_tb1::winner_capacity::PeriodicCourtStages::marker_counts(local, split)?;
+    // Allow a complete phase after a colliding TB1 close as well as the
+    // request/reply service delay. Each next segment starts at its own anchor.
+    let span = |turns: u64| turns.checked_mul(clock.daa_per_service_unit)
+        .and_then(|n| n.checked_add(cycle + width)).ok_or(overflow);
+    [clock.data, clock.filing, clock.adjudication] = [span(counts[0])?, span(counts[1])?, span(counts[2])?];
+    clock.inclusion = cycle;
+    clock.replay_units_per_daa = original.replay_units_per_daa.div_ceil(REPLAY_SCALE);
+    clock.reexecution = original.reexecution.checked_mul(REPLAY_SCALE).ok_or(overflow)?;
+    let post = duty.post_final.as_mut().ok_or("missing Devnet post-Final policy")?;
+    post.notice_width_daa = 256;
+    clock.notice = FINAL_WINDOW + post.notice_width_daa;
+    let slack = original.unallocated_service_daa().ok_or("invalid release Court clocks")?;
+    clock.hard = [clock.notice, clock.data, clock.reexecution, clock.filing, clock.adjudication, clock.inclusion, slack]
+        .into_iter().try_fold(0u64, u64::checked_add).ok_or(overflow)?;
+    clock.material = clock.hard.checked_add(original.material.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
+    clock.liability = clock.hard.checked_add(original.liability.checked_sub(original.hard).ok_or(overflow)?).ok_or(overflow)?;
+    clock.network_stock_bytes = original.network_stock_bytes.checked_mul(u64::from(PERIOD)).ok_or(overflow)?;
+    post.deferred_award = Some(DeferredAwardPolicy { from_daa, economic_depth: 30, court_marker_period: PERIOD });
+    let cap = duty.service_capacity.as_mut().ok_or("missing Devnet Court service capacity")?;
+    let room = |axis| params.max_block_mass.checked_sub(SHORT_COURT_STAGE_POLICY.partition.0[axis])
+        .and_then(|mass| mass.checked_sub(1)).ok_or(overflow);
+    cap.compute_mass = room(0)?;
+    cap.transient_mass = room(1)?;
+    Ok(())
+}
+
 impl std::fmt::Debug for GenesisManifest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GenesisManifest").field("genesis", &self.genesis_hash).finish()
@@ -124,6 +185,10 @@ impl std::fmt::Debug for GenesisManifest {
 }
 
 impl GenesisManifest {
+    pub fn gc2_dealer_descriptor(&self) -> Option<&crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor> {
+        self.gc2_dealer.as_ref()
+    }
+
     pub fn genesis_hash(&self) -> Hash64 {
         self.genesis_hash
     }
@@ -204,6 +269,18 @@ impl GenesisManifest {
         self.recovery_daa
     }
 
+    pub(super) fn short_court(&self) -> bool {
+        [SHORT_COURT_MAGIC, MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic)
+    }
+
+    pub(super) fn rolling_court(&self) -> Option<&crate::palw_tb1::common_role::handover::CourtSchedule> {
+        self.rolling_court.as_ref()
+    }
+
+    pub(super) fn stage_policy(&self) -> &'static crate::palw_tb1::stage_capacity::Policy {
+        if self.short_court() { &SHORT_COURT_STAGE_POLICY } else { &TESTNET12_INITIAL_POLICY }
+    }
+
     pub fn predecessor_params(&self) -> Option<crate::Hash> {
         self.predecessor_params.get().copied()
     }
@@ -241,8 +318,10 @@ impl GenesisManifest {
         let mut params = super::params::paid_devnet_base(manifest.clone())?;
         let predecessor = params.consensus_params_id();
         manifest.predecessor_params.set(predecessor).map_err(|_| "predecessor already set")?;
-        params.palw_tb1_common_capacity = Some((predecessor, &TESTNET12_INITIAL_POLICY));
-        if manifest.magic == *b"MSKPDV03" {
+        params.palw_tb1_common_capacity = Some((predecessor, manifest.stage_policy()));
+        if manifest.short_court() {
+            configure_short_court(&params, &mut duty, cut)?;
+        } else if manifest.magic == *b"MSKPDV03" {
             configure_deferred_award_duty(&params, &mut duty, cut)?;
         }
         let mut local = OverrideParams::from(params.clone());
@@ -261,7 +340,8 @@ impl GenesisManifest {
         let mut candidates: [(_, u64); 3] =
             std::array::from_fn(|i| (actor_id(&MLDSA87VerificationKey::new(self.bonds[i + 1].operator)), 1));
         candidates.sort();
-        Tb1PanelPolicy { candidates, seats: 1, material_provider: self.bonds[0].operator, max_originals: 1 }
+        let max_originals = if [MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic) { 4 } else { 1 };
+        Tb1PanelPolicy { candidates, seats: 1, material_provider: self.bonds[0].operator, max_originals }
     }
 
     pub fn load(network: NetworkId, path: &Path, pin: [u8; 32]) -> io::Result<Self> {
@@ -269,7 +349,8 @@ impl GenesisManifest {
             return Err(io::Error::other("paid Devnet manifest requires devnet-1"));
         }
         let mut raw = Vec::with_capacity(MANIFEST_SIZE);
-        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE;
+        use crate::palw_tb1::common_role::handover::CourtSchedule;
+        let max = MANIFEST_SIZE + MODEL_OPENING_SIZE + CourtSchedule::BYTES + GC2_DEALER_DESCRIPTOR_SIZE;
         File::open(path)?.take(max as u64 + 1).read_to_end(&mut raw)?;
         if !(MANIFEST_SIZE..=max).contains(&raw.len()) || <[u8; 32]>::from(Sha256::digest(&raw)) != pin {
             return Err(io::Error::other("paid Devnet manifest length or pin mismatch"));
@@ -278,9 +359,36 @@ impl GenesisManifest {
         let mut manifest: Self = borsh::from_slice(terms)?;
         match &manifest.magic {
             b"MSKPDV01" if opening.is_empty() => {}
-            b"MSKPDV02" | b"MSKPDV03" if opening.len() == MODEL_OPENING_SIZE
+            b"MSKPDV02" | b"MSKPDV03" | b"MSKPDV04" | b"MSKPDV05" if opening.len() == MODEL_OPENING_SIZE
                 && faster_hex::hex_string(&Sha256::digest(opening)) == MODEL_OPENING_SHA256 => {
                 manifest.model = Some(borsh::from_slice(opening)?);
+            }
+            b"MSKPDV06" | b"MSKPDV07" | b"MSKPDV08" => {
+                let has_court = manifest.magic != GC2_ISOLATED_MAGIC;
+                let has_dealer = manifest.magic != ROLLING_COURT_MAGIC;
+                let court_len = if has_court { CourtSchedule::BYTES } else { 0 };
+                let dealer_len = if has_dealer { GC2_DEALER_DESCRIPTOR_SIZE } else { 0 };
+                if opening.len() != MODEL_OPENING_SIZE + court_len + dealer_len {
+                    return Err(io::Error::other("invalid isolated paid genesis extension length"));
+                }
+                let (model, extensions) = opening.split_at(MODEL_OPENING_SIZE);
+                let (court, dealer) = extensions.split_at(court_len);
+                if faster_hex::hex_string(&Sha256::digest(model)) != MODEL_OPENING_SHA256 {
+                    return Err(io::Error::other("invalid isolated genesis model opening"));
+                }
+                manifest.model = Some(borsh::from_slice(model)?);
+                if has_court {
+                    let schedule: CourtSchedule = borsh::from_slice(court)?;
+                    if !schedule.valid() {
+                        return Err(io::Error::other("invalid isolated rolling Court profile"));
+                    }
+                    manifest.rolling_court = Some(schedule);
+                }
+                if has_dealer {
+                    let descriptor: crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor = borsh::from_slice(dealer)?;
+                    descriptor.validate(manifest.full_daa)?;
+                    manifest.gc2_dealer = Some(descriptor);
+                }
             }
             _ => return Err(io::Error::other("invalid paid Devnet genesis model opening")),
         }
@@ -383,9 +491,14 @@ impl GenesisManifest {
             "network": NETWORK.to_string(), "manifestSha256": faster_hex::hex_string(&self.pin),
             "genesis": genesis.hash, "utxoCommitment": genesis.utxo_commitment,
             "premineTxid": self.premine_txid(), "bondCount": self.registry().len(),
-            "predecessorPlan": self.predecessor.id(), "capacityPolicy": TESTNET12_INITIAL_POLICY.id(),
+            "predecessorPlan": self.predecessor.id(), "capacityPolicy": self.stage_policy().id(),
             "fullDaa": self.full_daa, "recoveryDaa": self.recovery_daa,
-            "deferredAwardProfile": self.magic == *b"MSKPDV03"
+            "deferredAwardProfile": self.magic == *b"MSKPDV03" || self.short_court(),
+            "shortCourtProfile": self.short_court(),
+            "panelMaxOriginals": self.panel().max_originals
         }))
     }
 }
+
+#[cfg(test)]
+mod profile_identity_tests;

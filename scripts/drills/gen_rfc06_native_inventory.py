@@ -64,7 +64,10 @@ def canonical_module(crate,module):
 # A private `#[path = "file.rs"] mod child;` (palw_state_v2's fold files live beside it at the crate root) whose pub items the
 # parent re-exports BY NAME (`pub use child::{A, B};`): those names are reachable only at the PARENT path, never at the path
 # the file's location suggests (G14: `crate::palw_panel_v3_fold_v1` is not a crate-level module).
-named_reexport={}
+named_reexport={
+    # Named public re-export from the existing private service-rate owner.
+    ('crate','palw_tb1::winner_capacity::service_rate','ServiceVector'): 'palw_tb1::winner_capacity',
+}
 for base,crate in CRATES:
  for file in base.rglob('*.rs'):
     if 'tests' in file.parts or file.name=='generated.rs':continue
@@ -95,9 +98,9 @@ for base,crate in [(CORE,'crate'),(ROOT/'misaka/palw/panel/src','misaka_palw_pan
         item=dict(attrs=attrs,kind=kind,name=name,path=path,body=body,form=form,module=module,type_public=m.group(0).startswith('pub'),file=str(file.relative_to(ROOT)))
         defs[path]=item;byname.setdefault(name,[]).append(item)
 
-primitive={'u8','u16','u32','u64','u128','usize','i8','i16','i32','i64','i128','isize','bool','f32','f64','String','Hash64','BlockHash','TransactionId','Hash','Hash32','Digest','()','PalwLegacyCarrierLocatorV9'}
+primitive={'u8','u16','u32','u64','u128','usize','i8','i16','i32','i64','i128','isize','bool','f32','f64','String','Hash64','BlockHash','TransactionId','Hash','Hash32','Digest','()','PalwLegacyCarrierLocatorV9','str'}
 # `PalwSharedCourtV1<T>` (G14) is a generic Arc newtype whose Borsh layout is T's: a container with hand-written visitors.
-containers={'Vec','Option','Box','Arc','BTreeMap','BTreeSet','HashMap','HashSet','VecDeque','IndexMap','IndexSet','SmallVec','Cow','PalwSharedCourtV1','NativeRetainedV1'}
+containers={'Result','Vec','Option','Box','Arc','BTreeMap','BTreeSet','HashMap','HashSet','VecDeque','IndexMap','IndexSet','SmallVec','Cow','PalwSharedCourtV1','NativeRetainedV1'}
 queue=['crate::palw_tokenizer_registration_v1::TokenizerRegistrationWireV1','crate::palw_claim_local_v1::prefix_v1::PalwPrefixExportRefutationV1','crate::palw_claim_local_v1::prefix_v1::PalwPrefixExportReservationV1','crate::palw_claim_local_v1::PalwClaimLocalPolicyContextV1','crate::palw_freeprompt_v3::PalwReceiptSpendUnsignedV3','crate::header::Header','crate::palw_attempt_material_v3::PalwAttemptMaterialEnvelopeV3','crate::palw_material_session_enrollment_v4::PalwNativeRecoverySessionQuoteV4','crate::palw_material_capacity_v1::PalwKernelMaterialBundleV1','crate::palw_material_capacity_v1::PalwSegmentedMaterialBundleV1','misaka_palw_kernel::public::PositionResponseV1','misaka_palw_kernel::seg_da::SegPartResponseV1',
        'crate::palw_prospective_kernel_material_v4::PalwProspectiveKernelMaterialRequestV4','crate::palw_prospective_kernel_material_v4::PalwProspectiveKernelMaterialIntentV4','crate::palw_prospective_kernel_material_v4::PalwProspectiveKernelBundleV4','crate::palw_prospective_kernel_material_v4::PalwTypedKernelMaterialBundleV4',
        'crate::palw_kernel_parameter_material_v4::PalwKernelSegmentedPartV4','crate::palw_kernel_parameter_material_v4::PalwKernelParameterRowV4','crate::palw_kernel_parameter_material_v4::PalwKernelParameterOpeningV4',
@@ -242,7 +245,7 @@ while queue or wire_visited is None:
  if item is None:
     unresolved.append(path);continue
  kind=item['kind']; form=item['form']; body=item['body']
- if path in {'crate::palw_kernel_route_v1::KernelLedgerCacheV1','crate::palw_claim_local_context_gc_v3::ContextGcV3','crate::palw_claim_local_execution_cohort_census_v15::ExecutionCohortCensusV15'}:continue
+ if path in {'crate::pq_accounts::LaunchRules','crate::palw_state_v2::PaidDevnetTransitionRulesV1','crate::palw_kernel_route_v1::KernelLedgerCacheV1','crate::palw_claim_local_context_gc_v3::ContextGcV3','crate::palw_claim_local_execution_cohort_census_v15::ExecutionCohortCensusV15'}:continue
  # The declaration macro emits exhaustive native visitors beside each type.
  if path=='crate::palw_positive_contract_v2::ProtectedPlanningDeclarationV3' or path.startswith('crate::palw_positive_contract_v2::tfp1_original::public_policy::declaration::'):continue
  # Route fields still seed dependencies, but aux151 needs its manual typed-workspace visitor.
@@ -274,7 +277,7 @@ while queue or wire_visited is None:
     ts=[stripattrs(v) for v in split(body)]
     if not path.startswith('crate::') and any(not t.startswith('pub ') for t in ts):unresolved.append(path);continue
     for t in ts:references(re.sub(r'^pub(?:\([^)]*\))?\s+', '', t),item)
-    generated.append((item, f'native_tuple_struct!({path}; '+', '.join(f'f{i}' for i in range(len(ts)))+');', (not item['type_public'] or any(not t.startswith('pub ') for t in ts))))
+    generated.append((item, f'native_tuple_struct!({path}; '+', '.join(f'f{i}' for i in range(len(ts)))+');', (not item['type_public'] or any(not (t.startswith('pub ') or (path.startswith('crate::') and t.startswith('pub(crate) '))) for t in ts))))
  elif kind=='struct': generated.append((item,f'native_unit!({path});',not item['type_public']))
  elif kind=='enum':
     arms=[]
@@ -447,6 +450,60 @@ OWNER_NATIVE_HEAP.update({
     'crate::palw_model_pause_v1::carrier::Receipt',
     'crate::palw_model_pause_v1::carrier::FundedControl',
 })
+# T12 owner-reviewed field inventories. These owners already account for
+# every field; regeneration must not create duplicate implementations or wire
+# formats for opaque process-local authorization capabilities.
+T12_OWNER_NATIVE_HEAP = {
+    'crate::palw_gc2::panel::PanelEnrollmentTerms',
+    'crate::palw_state_v2::gc2_dealer_funding::consent::FreezeFundingAuthorization',
+    'crate::palw_tb1::publication::gc2::freeze_consent::FreezeConsentStatement',
+    'crate::palw_tb1::publication::gc2::GateCRound',
+    'crate::palw_tb1::winner_capacity::gc2_budget::ReservedStage',
+    'crate::palw_gc2::profile::Gc2Profile',
+    'crate::palw_gc2::profile::BootstrapCommitments',
+    'crate::palw_gc2::profile::HistoryLimits',
+    'crate::palw_gc2::profile::CertificationRules',
+    'crate::palw_gc2::profile::IsolatedGc2Manifest',
+    'crate::palw_gc2::profile::MaturityRules',
+    'crate::palw_gc2::profile::ForfeitureRules',
+    'crate::palw_gc2::attestation::VerifiedCertificate',
+    'crate::palw_gc2::attestation::VerifiedSelectedReceipt',
+    'crate::palw_gc2::header::Gc2LinkRecord',
+    'crate::palw_gc2::header::Gc2AcceptedLink',
+    'crate::palw_gc2::registration::AcceptedForfeitureTerms',
+    'crate::palw_gc2::registration::RegistrationTerms',
+    'crate::palw_state_v2::gc2_dealer_reader::DealerProfile',
+    'crate::palw_state_v2::gc2_dealer_reader::DealerGrant',
+    'crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor',
+    'crate::palw_state_v2::gc2_dealer_fold::DealerFoldInput',
+    'crate::palw_state_v2::gc2_dealer_fold::DealerCapacityReservation',
+    'crate::palw_state_v2::gc2_dealer_funding::AcceptedDealerFunding',
+    'crate::palw_state_v2::gc2_dealer_funding::FundingRecord',
+    'crate::palw_state_v2::gc2_dealer_funding::FundingTerms',
+    'crate::palw_state_v2::gc2_dealer_funding::FundingPolicy',
+    'crate::palw_state_v2::gc2_dealer_funding::StageWindow',
+    'crate::palw_state_v2::gc2_dealer_funding::StagePolicy',
+    'crate::palw_state_v2::gc2_shared_calendar::PendingFunding',
+    'crate::palw_state_v2::gc2_shared_calendar::SharedSupply',
+    'crate::palw_state_v2::gc2_dealer_lifecycle::AcceptedDealerPlan',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::checkpoint::VerifiedCheckpoint',
+    'crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy',
+    'crate::palw_tb1::stage_capacity::Resources',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleFreeze',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::ExecPurpose',
+    'crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduledSpend',
+    'crate::palw_unified_carrier_and_eligibility_v1::UnifiedCarrierKindV1',
+    'crate::palw_unified_carrier_and_eligibility_v1::UnifiedCarrierV1',
+    'crate::palw_state_v2::exec_carrier::CreditHold',
+    'crate::palw_state_v2::exec_carrier::ReservationChange',
+    'crate::palw_state_v2::exec_carrier::CertifiedUse',
+    'crate::palw_state_v2::exec_carrier::AcceptedCarrier',
+    'crate::palw_state_v2::exec_carrier::LookupError',
+}
+OWNER_NATIVE_HEAP.update(T12_OWNER_NATIVE_HEAP)
 manual.update(OWNER_NATIVE_HEAP)
 private={}; public=[]
 for item,code,is_private in generated:

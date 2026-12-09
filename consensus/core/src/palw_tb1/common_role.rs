@@ -141,8 +141,7 @@ impl CommonRoleFreeze {
         if !params.palw_tb1_common_roles_active_at(daa)
             || ready.round != source.round()
             || schedule.freeze_policy != terms.policy_root()
-            || schedule.vss_and_freeze_blue[5] != blue
-            || daa >= schedule.release_from_daa
+            || !schedule.accepts_role_freeze_at(blue, daa)
             || terms.service_from_daa < schedule.deadline_exclusive_daa
             || terms.service_from_daa >= terms.service_until_exclusive
             || terms.service_until_exclusive > terms.evidence_until_exclusive

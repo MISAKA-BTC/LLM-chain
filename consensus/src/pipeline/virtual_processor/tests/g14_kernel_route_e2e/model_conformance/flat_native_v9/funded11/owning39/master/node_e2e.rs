@@ -633,18 +633,32 @@ fn assert_native39_birth_context_is_enforced(net: &Net, state: &PalwChainStateV2
         .aux
         .insert((NATIVE39_FRONTIER_TABLE_V1, key.as_bytes().to_vec()), borsh::to_vec(&changed).unwrap());
     let bytes = borsh::to_vec(&carriage).unwrap();
-    let changed = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&params, None).unwrap();
-    assert!(
-        validate_native39_frontier_context_v1(&changed, &params, expected).is_err(),
-        "exact arithmetic cannot authorize a different network maturity"
-    );
     let vp = net.chain.vp();
     let mut store = vp.palw_state_v2_store.write();
     let before = store.load_tip(&params).unwrap().unwrap();
-    let mut tip_batch = rocksdb::WriteBatch::default();
-    assert!(store.set_tip_batch_tracked_v1(&mut tip_batch, net.chain.sink(), &changed).is_err());
-    let mut pruning_batch = rocksdb::WriteBatch::default();
-    assert!(store.set_pruning_snapshot_batch_tracked_v1(&mut pruning_batch, net.chain.sink(), &changed).is_err());
+    let pruning_before = store.pruning_snapshot_key().unwrap();
+    let restored = borsh::from_slice::<PalwStateCarriageV2>(&bytes).unwrap().into_state(&params, None);
+    if params.claim_local_settlement_active_at(state.last_point().unwrap().daa_score) {
+        // The active checkpoint binds the frontier during cold restoration.
+        let genuine = PalwStateCarriageV2::from_state(state).into_state(&params, Some(state.state_root())).unwrap();
+        validate_native39_frontier_context_v1(&genuine, &params, expected).unwrap();
+        assert!(matches!(
+            restored,
+            Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::CarriageInconsistent(ref why))
+                if why == "checkpoint differs from the fold's liability state"
+        ), "the active claim-local checkpoint must reject the changed frontier");
+    } else {
+        let changed = restored.unwrap();
+        assert!(
+            validate_native39_frontier_context_v1(&changed, &params, expected).is_err(),
+            "exact arithmetic cannot authorize a different network maturity"
+        );
+        let mut tip_batch = rocksdb::WriteBatch::default();
+        assert!(store.set_tip_batch_tracked_v1(&mut tip_batch, net.chain.sink(), &changed).is_err());
+        let mut pruning_batch = rocksdb::WriteBatch::default();
+        assert!(store.set_pruning_snapshot_batch_tracked_v1(&mut pruning_batch, net.chain.sink(), &changed).is_err());
+    }
+    assert_eq!(store.pruning_snapshot_key().unwrap(), pruning_before);
     let after = store.load_tip(&params).unwrap().unwrap();
     assert_eq!(
         (before.0, before.1.state_root()),
@@ -770,14 +784,103 @@ async fn rfc0012_native39_actual_evm_settlement_maturity_reorg_restart() {
 #[cfg(feature = "evm")]
 #[tokio::test]
 async fn rfc0012_native39_actual_evm_two_quantum_policy_reorg_restart_pruned_import() {
+    run_native39_node_e2e_with_parts_v2(native39_two_quantum_config(), true, false).await;
+}
+
+#[cfg(feature = "evm")]
+fn native39_two_quantum_config() -> (Config, PalwConsensusParamsV2, Premine, Premine) {
     let mut parts = native39_node_campaign_config_v1(true, false);
     let quantum = parts.0.params.palw_native_mining_v39.as_ref().unwrap().policy.network_quantum_mac;
     let policy = &mut parts.0.params.palw_dns_retirement.as_mut().unwrap().settlement;
     policy.settled_anchor_depth = 2;
     policy.unique_mature_work = u128::from(quantum).checked_mul(2).unwrap();
     assert!(policy.valid());
-    run_native39_node_e2e_with_parts_v2(parts, true, false).await;
+    parts
 }
+
+/// Reopen a disposable checkpoint under the same two-quantum rules and submit its pending heartbeat.
+#[cfg(feature = "evm")]
+#[tokio::test]
+#[ignore = "requires a verified private two-quantum RocksDB checkpoint and its expected heartbeat in TMPDIR"]
+async fn rfc0012_native39_two_quantum_reopen_saved_pruning_boundary() {
+    use crate::model::stores::pruning::PruningStoreReader;
+    use kaspa_database::prelude::ConnBuilder;
+    use sha2::Digest as _;
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Boundary {
+        genesis: BlockHash,
+        parent: BlockHash,
+        parent_daa: u64,
+        parent_utxo_commitment: Hash64,
+        confirmed_output: TransactionOutpoint,
+        pruning_point: BlockHash,
+        pruning_index: u64,
+        prior_retention_checkpoint: BlockHash,
+        clock: u64,
+        nonce: u64,
+        miner_script_public_key: ScriptPublicKey,
+        miner_extra_data: Vec<u8>,
+        transactions: Vec<Transaction>,
+    }
+
+    let tmp = std::fs::canonicalize(std::env::var_os("TMPDIR").expect("a private test TMPDIR")).unwrap();
+    let db_path = tmp.join("replay-cow");
+    assert_eq!(db_path.canonicalize().unwrap(), db_path, "open only the runner's disposable clone");
+    assert!(db_path.join("CURRENT").is_file());
+    let raw = std::fs::read(tmp.join("boundary.json")).unwrap();
+    let expected_sha = std::env::var("PALW_TEST_BOUNDARY_SHA256").expect("pinned boundary SHA-256");
+    assert_eq!(format!("{:x}", sha2::Sha256::digest(&raw)), expected_sha);
+    let case: Boundary = serde_json::from_slice(&raw).unwrap();
+
+    kaspa_core::log::try_init_logger("warn");
+    let (mut config, bundle, _, _) = native39_two_quantum_config();
+    assert_eq!(config.params.genesis.hash, case.genesis);
+    config.process_genesis = false;
+    let db = ConnBuilder::default().with_files_limit(10).with_db_path(db_path).with_create_if_missing(false).build().unwrap();
+    let (sender, _receiver) = async_channel::unbounded();
+    let consensus = TestConsensus::with_db(db, &config, sender);
+    {
+        let pruning = consensus.virtual_processor().pruning_point_store.read();
+        assert_eq!(pruning.pruning_point_and_index().unwrap(), (case.pruning_point, case.pruning_index));
+        assert_eq!(pruning.retention_period_root().unwrap(), case.pruning_point);
+        assert_eq!(pruning.retention_checkpoint().unwrap(), case.prior_retention_checkpoint);
+    }
+    let step = config.params.target_time_per_block();
+    let previous_clock = case.clock.checked_sub(step).unwrap();
+    let previous_nonce = case.nonce.checked_sub(1).unwrap();
+    let mut chain = t12_reopened_chain(consensus, &config, &bundle, previous_clock, previous_nonce);
+    chain.ctx.consensus.set_validation_time_for_test(previous_clock);
+    let parent = chain.sink();
+    assert_eq!(parent, case.parent);
+    assert_eq!(chain.daa_of(parent), case.parent_daa);
+    assert_eq!(chain.ctx.consensus.get_header(parent).unwrap().utxo_commitment, case.parent_utxo_commitment);
+    let funded = chain.ctx.consensus.get_virtual_utxo_entry(case.confirmed_output).expect("the previously confirmed payout spend");
+    let miner = MinerData::new(case.miner_script_public_key, case.miner_extra_data);
+    let began = std::time::Instant::now();
+    let block = chain.heartbeat_paying(miner, step, case.transactions).await;
+    assert_eq!(block.header.nonce, case.nonce);
+    assert_eq!(chain.vp().ghostdag_store.get_selected_parent(block.header.hash).unwrap(), parent);
+    assert_eq!(chain.ctx.consensus.get_virtual_utxo_entry(case.confirmed_output).unwrap(), funded);
+    assert_eq!(chain.ctx.consensus.get_header(parent).unwrap().utxo_commitment, case.parent_utxo_commitment);
+    eprintln!(
+        "reopened heartbeat accepted: parent {parent}, child {}, parent DAA {}, child DAA {}, input clock {}, nonce {}, elapsed {:?}",
+        block.header.hash, case.parent_daa, chain.daa_of(block.header.hash), case.clock, case.nonce, began.elapsed()
+    );
+
+    // The normal pruning worker starts recovery on a processing message. Observe its durable completion.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    loop {
+        if chain.vp().pruning_point_store.try_read().is_some_and(|s| s.retention_checkpoint().unwrap() == case.pruning_point) {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "captured retention checkpoint {} is still pending", case.pruning_point);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    eprintln!("reopened pruning published the captured point {}, total elapsed {:?}", case.pruning_point, began.elapsed());
+}
+
 #[tokio::test]
 async fn rfc23s2_native39_independent_pending_claim_actual_node_reorg_restart() {
     run_native39_node_e2e_with_stage2(false, true).await;
@@ -908,49 +1011,21 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
 
     // Independent A is an actually admitted native mining claim whose drawn
     // verifiers do not approve it. No receipt, reward or supplied Final bit.
-    let pending_native = if claim_local_stage2 {
+    let pending_component = if claim_local_stage2 {
         let a = master_component(&mut net, &d.fx, producer, 1, 5).await;
         finalize(&mut net, &a).await;
-        let before = ids(&net, MINING_MODEL_KIND_V39);
-        act(
-            &mut net,
-            1,
-            REGISTER_MODEL_ACTION_V39,
-            borsh::to_vec(&NativeMiningModelWireV39 { version: 39, template_master: a.master, sequence: 0, share_permille: 0 })
-                .unwrap(),
-        )
-        .await;
-        let model_a = new_id(&net, MINING_MODEL_KIND_V39, &before);
-        act(
-            &mut net,
-            producer,
-            MODEL_SEAT_ACTION_V39,
-            borsh::to_vec(&NativeMiningSeatWireV39 { version: 39, model: model_a, kind: 0 }).unwrap(),
-        )
-        .await;
-        let cert = net.chain.vp().palw_state_params_v2.clone().unwrap().rfc0018_v1().unwrap().certification;
-        net.beat_to(cert.verifier_maturity_daa + 2).await;
-        let before = ids(&net, MINING_CLAIM_KIND_V39);
-        act(
-            &mut net,
-            producer,
-            MINING_COMMIT_ACTION_V39,
-            borsh::to_vec(&NativeMiningCommitWireV39 { version: 39, model: model_a, master: a.master, sequence: 0 }).unwrap(),
-        )
-        .await;
-        let id = new_id(&net, MINING_CLAIM_KIND_V39, &before);
-        let claim_a = mining_claim(&net, &id);
-        assert!(claim_a.closed.is_none());
-        Some((a, claim_a))
+        assert_ne!(a.master, c.master, "independent claims require distinct funded Masters");
+        assert_ne!(a.job, c.job, "each Master has its own component job");
+        Some(a)
     } else {
         None
     };
 
-    // ---- 4. the mining line: 73 register, 74 seat, 75 commit, Gate C draw and approvals, 77 receipt ----
+    // ---- 4. register the shared model line and its producer seat once, then commit each distinct Master ----
     let wire = NativeMiningModelWireV39 {
         version: 39,
-        template_master: c.master,
-        sequence: u64::from(claim_local_stage2),
+        template_master: pending_component.as_ref().map_or(c.master, |a| a.master),
+        sequence: 0,
         share_permille: 0,
     };
     let before = ids(&net, MINING_MODEL_KIND_V39);
@@ -961,6 +1036,21 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
     assert!(row(&net, MINING_SEAT_KIND_V39, &(model, net.bond(producer))).is_some(), "the producer holds a possession seat");
     let cert = net.chain.vp().palw_state_params_v2.clone().unwrap().rfc0018_v1().unwrap().certification;
     net.beat_to(cert.verifier_maturity_daa + 2).await;
+    let pending_native = if let Some(a) = pending_component {
+        let before = ids(&net, MINING_CLAIM_KIND_V39);
+        act(
+            &mut net,
+            producer,
+            MINING_COMMIT_ACTION_V39,
+            borsh::to_vec(&NativeMiningCommitWireV39 { version: 39, model, master: a.master, sequence: 0 }).unwrap(),
+        )
+        .await;
+        let claim_a = mining_claim(&net, &new_id(&net, MINING_CLAIM_KIND_V39, &before));
+        assert!(claim_a.closed.is_none());
+        Some((a, claim_a))
+    } else {
+        None
+    };
     let before = ids(&net, MINING_CLAIM_KIND_V39);
     act(
         &mut net,
@@ -971,6 +1061,12 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
     )
     .await;
     let claim = mining_claim(&net, &new_id(&net, MINING_CLAIM_KIND_V39, &before));
+    if let Some((a, claim_a)) = &pending_native {
+        assert_eq!((claim_a.model, claim.model), (model, model));
+        assert_eq!((claim_a.master, claim.master), (a.master, c.master));
+        assert_ne!(claim_a.id, claim.id, "the shared seat admitted two independent claims");
+        eprintln!("[n39] independent claims {:?} and {:?} admitted through the same model and seat", claim_a.claim_hash(), claim.claim_hash());
+    }
     eprintln!(
         "[n39] 4. model {}, mining claim {} at DAA {} price {:?}",
         Hash64::from_bytes(model),
@@ -1169,25 +1265,20 @@ pub(super) async fn run_native39_node_e2e_on_net_v3(
         let id = Hash64::from_bytes(claim.id);
         let native = state.native_mining_source_summary_v20(id).unwrap().unwrap();
         assert_ne!(native.birth.block, native.updated.block, "the real receipt update follows its original admission");
-        let mut partial_history = kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2::from_state(&state);
-        let route = partial_history.kernel_route.as_mut().unwrap();
-        let born_key = kaspa_consensus_core::palw_claim_local_v1::palw_claim_liability_frame_key_v1(native.birth.block);
-        let update_key = kaspa_consensus_core::palw_claim_local_v1::palw_claim_liability_frame_key_v1(native.updated.block);
-        assert!(route.aux.contains_key(&(kaspa_consensus_core::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1, born_key.to_vec())));
-        assert!(
-            route.aux.remove(&(kaspa_consensus_core::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1, update_key.to_vec())).is_some()
-        );
-        let partial = partial_history
-            .into_state(&net.bundle.state, None)
-            .expect("newer actual scoped native current supersedes a retained earlier birth F1");
-        assert_eq!(partial.native_mining_source_summary_v20(id).unwrap(), Some(native));
-        let partial_checkpoint =
-            kaspa_consensus_core::palw_state_v2::palw_claim_local_checkpoint_snapshot_v2(&partial).unwrap().unwrap();
-        assert_eq!(
-            partial_checkpoint.records[&W::NativeMiningClaim39 { claim: id }],
-            *b_record,
-            "removing only the later F1 preserves exact native birth/H and current credit decision"
-        );
+        let birth = source20_birth.expect("stage 75 recorded B's actual scoped admission");
+        assert_eq!((native.claim, native.birth, native.original_root, native.liability_until),
+                   (id, birth.birth, birth.original_root, birth.liability_until));
+        let current = mining_claim(&net, &claim.id);
+        assert!(current.closed.is_some_and(|(_, issued)| issued));
+        assert_eq!(native.latest_root, Hash64::from_bytes(current.root()));
+        assert_ne!(native.latest_root, birth.original_root);
+        let cold = kaspa_consensus_core::palw_state_v2::PalwStateCarriageV2::from_state(&state)
+            .into_state(&net.bundle.state, Some(state.state_root()))
+            .expect("the exact receipt-state root restores with B's actual scoped birth, hold and current");
+        assert_eq!(cold.native_mining_source_summary_v20(id).unwrap(), Some(native));
+        let cold_checkpoint = kaspa_consensus_core::palw_state_v2::palw_claim_local_checkpoint_snapshot_v2(&cold).unwrap().unwrap();
+        assert_eq!(cold_checkpoint.records[&W::NativeMiningClaim39 { claim: id }], *b_record);
+        assert_eq!(cold_checkpoint.records[&W::NativeMiningClaim39 { claim: Hash64::from_bytes(a.id) }], *a_record);
     }
 
     // ---- 5. the PNR9 receipt block on A, merged by a heartbeat whose coinbase pays the producer's registered payout ----

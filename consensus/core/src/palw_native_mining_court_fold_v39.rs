@@ -668,6 +668,112 @@ mod tests {
     }
 
     #[test]
+    fn native39_legacy_birth_frame_and_newer_scoped_update_restore_the_same_hold() {
+        use super::super::super::{
+            palw_claim_local_checkpoint_fold_v1 as checkpoint, palw_claim_local_fold_v1 as history,
+            palw_claim_local_native_mining_birth_v20 as birth, palw_kernel_route_fold_v1, palw_native_mining_fold_v39,
+        };
+        use crate::palw_claim_local_v1::{PALW_CLAIM_LOCAL_TABLE_V1, PalwClaimLocalWorkRefV1, palw_claim_liability_frame_key_v1};
+
+        let base = PalwChainStateV2::genesis();
+        let params = params().with_claim_local_settlement_from_daa(Some(0));
+        let extras = PalwTransitionExtrasV1 { claim_local_rule_context_v1: Some(([1; 32], [2; 32])), ..extras() };
+        let born = ctx(10);
+        let mut first = TransitionBuilder::new(&base, &params, false, false, false, false, &extras);
+        first.claim_local_lock_point_v6 = Some(born);
+        palw_kernel_route_fold_v1::ensure_route_header(&mut first, &born).unwrap();
+        let mut claim = claim(4_000);
+        claim.closed = None;
+        let id = Hash64::from_bytes(claim.id);
+        palw_native_mining_fold_v39::write_claim(&mut first, &claim).unwrap();
+        first.write_kernel_row(MINING, mk(MINING_JOB_HOLD_KIND_V39, &[19u8; 64]), Some(b(&(claim.id, 200u64)))).unwrap();
+        // The released writer derives F1 and V20 from the same actual row delta.
+        history::retain_changed_claim_context_v1(&mut first, &base, &born, &[], PalwBlockWorkV3::None, &[], Hash64::default()).unwrap();
+        checkpoint::write_claim_local_checkpoint_v1(&mut first, &base, &born, &[], PalwBlockWorkV3::None, &[]).unwrap();
+        first.state.set_last_point_for_tests(Some(born));
+        let born_key = (PALW_CLAIM_LOCAL_TABLE_V1, palw_claim_liability_frame_key_v1(born.block).to_vec());
+        let original_f1 = first.state.kernel_route.as_ref().unwrap().aux.get(&born_key).expect("the actual legacy writer emitted birth F1");
+        let original = first.state.native_mining_source_summary_v20(id).unwrap().unwrap();
+        assert_eq!((original.birth, original.liability_until, original.original_root), (born, 200, Hash64::from_bytes(claim.root())));
+
+        let updated = PalwBlockContextV2 { block: h(201), ..ctx(20) };
+        let mut next = TransitionBuilder::new(&first.state, &params, false, false, false, false, &extras);
+        next.claim_local_lock_point_v6 = Some(updated);
+        claim.closed = Some((updated.daa_score, true));
+        palw_native_mining_fold_v39::write_claim(&mut next, &claim).unwrap();
+        birth::capture_native_journal_v20(&mut next, &updated).unwrap();
+        checkpoint::write_claim_local_checkpoint_v1(&mut next, &first.state, &updated, &[], PalwBlockWorkV3::None, &[]).unwrap();
+        next.state.set_last_point_for_tests(Some(updated));
+
+        let cold = PalwStateCarriageV2::from_state(&next.state)
+            .into_state(&params, Some(next.state.state_root()))
+            .expect("the retained earlier actual F1 and newer scoped current restore");
+        let route = cold.kernel_route.as_ref().unwrap();
+        assert_eq!(route.aux.get(&born_key), Some(original_f1));
+        let updated_key = (PALW_CLAIM_LOCAL_TABLE_V1, palw_claim_liability_frame_key_v1(updated.block).to_vec());
+        assert!(!route.aux.contains_key(&updated_key));
+        let actual = cold.native_mining_source_summary_v20(id).unwrap().unwrap();
+        assert_eq!((actual.birth, actual.liability_until, actual.original_root), (born, 200, original.original_root));
+        assert_eq!((actual.updated, actual.latest_root), (updated, Hash64::from_bytes(claim.root())));
+        assert_ne!(actual.original_root, actual.latest_root);
+        checkpoint::assert_claim_local_checkpoint_v1(&cold, &params).unwrap();
+        let image = checkpoint::expected_claim_local_checkpoint_v1(&cold, &params, &updated).unwrap().unwrap();
+        let record = &image.records[&PalwClaimLocalWorkRefV1::NativeMiningClaim39 { claim: id }];
+        assert!(record.final_claim && !record.liability_closed && !record.material.is_empty());
+    }
+
+    #[test]
+    fn native39_open_scoped_checkpoint_binds_real_hold_material_with_empty_legacy_image() {
+        use crate::palw_claim_local_v1::PalwClaimLocalWorkRefV1 as W;
+        use crate::palw_state_v2::{
+            palw_claim_local_checkpoint_snapshot_v2, palw_claim_local_owned_checkpoint_v1,
+        };
+        use super::super::super::{
+            palw_claim_local_checkpoint_fold_v1 as checkpoint, palw_claim_local_native_mining_birth_v20 as birth,
+            palw_kernel_route_fold_v1, palw_native_mining_fold_v39,
+        };
+
+        let (state, params, extras) = (state(), params().with_claim_local_settlement_from_daa(Some(0)), extras());
+        let mut tb = TransitionBuilder::new(&state, &params, false, false, false, false, &extras);
+        let point = ctx(10);
+        tb.claim_local_lock_point_v6 = Some(point);
+        palw_kernel_route_fold_v1::ensure_route_header(&mut tb, &point).unwrap();
+        let mut current = claim(4_000);
+        current.closed = None;
+        let id = Hash64::from_bytes(current.id);
+        palw_native_mining_fold_v39::write_claim(&mut tb, &current).unwrap();
+        tb.write_kernel_row(MINING, mk(MINING_JOB_HOLD_KIND_V39, &[19u8; 64]), Some(borsh::to_vec(&(current.id, 200u64)).unwrap())).unwrap();
+        // Reward metadata preflights the persisted route, including action 75's actual job hold.
+        let route = tb.state.kernel_route.as_ref().unwrap();
+        let wire = borsh::to_vec(route).unwrap();
+        let restored = crate::palw_claim_local_v1::decode_claim_local_value_v1::<PalwKernelRouteStateV1>(&wire).unwrap();
+        assert_eq!(restored.aux, route.aux);
+        birth::capture_native_journal_v20(&mut tb, &point).unwrap();
+        checkpoint::write_claim_local_checkpoint_v1(&mut tb, &state, &point, &[], PalwBlockWorkV3::None, &[]).unwrap();
+        tb.state.set_last_point_for_tests(Some(point));
+
+        let image = palw_claim_local_checkpoint_snapshot_v2(&tb.state).unwrap().unwrap();
+        let work = W::NativeMiningClaim39 { claim: id };
+        assert!(image.liability_state.is_empty());
+        assert_eq!(image.records[&work].material.len(), 4);
+        assert!(!image.records[&work].liability_closed);
+        assert!(image.validate(&point, &image.records, &image.liability_state).is_err());
+        assert!(palw_claim_local_owned_checkpoint_v1(&tb.state, &params, &point).unwrap().unwrap().contains_v1(work));
+        checkpoint::assert_claim_local_checkpoint_v1(&tb.state, &params).unwrap();
+        let before = borsh::to_vec(&*image).unwrap();
+        let after = checkpoint::expected_claim_local_checkpoint_v1(&tb.state, &params, &point).unwrap().unwrap();
+        assert_eq!(before, borsh::to_vec(&*after).unwrap());
+
+        let route = tb.state.kernel_route.as_mut().unwrap();
+        let key = route.aux.keys().find(|(table, key)| {
+            *table == crate::palw_claim_local_v1::PALW_CLAIM_LOCAL_TABLE_V1 && key.len() == 65 && key[0] == b'B'
+                && image.records[&work].material.contains(&Hash64::from_bytes(key[1..].try_into().unwrap()))
+        }).unwrap().clone();
+        route.aux.remove(&key);
+        assert!(checkpoint::assert_claim_local_checkpoint_v1(&tb.state, &params).is_err());
+    }
+
+    #[test]
     fn native39_collection_cannot_retire_a_pending_accusation_or_its_material() {
         for kind in [0u8, 1] {
             let (state, params, extras) = (state(), params(), extras());

@@ -21,6 +21,9 @@ impl std::ops::Deref for PalwPrefixExtrasV1 {
     }
 }
 impl PalwPrefixExtrasV1 {
+    /// Install the fixed-size Court proof after validating the complete candidate.
+    pub fn set_gc2_claim_quota(&mut self,proof:Option<crate::palw_state_v2::gc2_dealer_lifecycle::ClaimQuotaProof>){self.extras.set_gc2_claim_quota(proof);}
+
     /// Keep the admitted carriers through staging after releasing the fold overlays.
     pub fn into_assignment_actions_v2(self) -> Vec<crate::palw_state_v2::PositiveAssignmentScheduledActionV2> {
         self.extras.into_assignment_actions_v2()

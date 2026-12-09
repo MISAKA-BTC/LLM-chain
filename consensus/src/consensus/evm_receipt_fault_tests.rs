@@ -79,12 +79,9 @@ async fn evm_receipt_native_cold_receipt_and_header_errors_do_not_fall_back_to_o
     for broken_receipt in [true, false] {
         let mut n = Native::new();
         let genesis = n.node.params().genesis.hash;
-        let ancestor = hash(if broken_receipt { 0x12ec10 } else { 0x12ec20 });
-        n.node.add_empty_utxo_valid_block_with_parents(ancestor, vec![genesis]).await.unwrap();
-        n.node
-            .add_empty_utxo_valid_block_with_parents(hash(if broken_receipt { 0x12ec11 } else { 0x12ec21 }), vec![ancestor])
-            .await
-            .unwrap();
+        let nonce = if broken_receipt { 0x12ec10 } else { 0x12ec20 };
+        let ancestor = n.node.add_finalized_empty_block(genesis, nonce).await.unwrap();
+        n.node.add_finalized_empty_block(ancestor, nonce + 1).await.unwrap();
         assert!(n.node.is_chain_block(ancestor).unwrap());
         assert_ne!(ancestor, n.node.get_sink());
         n.stop();
@@ -133,13 +130,13 @@ fn evm_receipt_native_canonical_fault_is_not_branch_denial_or_positive_fallback(
 async fn evm_receipt_native_real_ancestor_sidebranch_and_legacy_absence_remain_distinct() {
     let mut n = Native::new();
     let genesis = n.node.params().genesis.hash;
-    let siblings = [hash(0x12ec40), hash(0x12ec41)];
-    for block in siblings {
-        n.node.add_empty_utxo_valid_block_with_parents(block, vec![genesis]).await.unwrap();
-    }
+    let siblings = [
+        n.node.add_finalized_empty_block(genesis, 0x12ec40).await.unwrap(),
+        n.node.add_finalized_empty_block(genesis, 0x12ec41).await.unwrap(),
+    ];
     let ancestor = n.node.get_sink();
     let side = siblings.into_iter().find(|h| *h != ancestor).unwrap();
-    n.node.add_empty_utxo_valid_block_with_parents(hash(0x12ec42), vec![ancestor]).await.unwrap();
+    n.node.add_finalized_empty_block(ancestor, 0x12ec42).await.unwrap();
     assert_ne!(ancestor, n.node.get_sink());
     assert!(n.node.is_chain_block(ancestor).unwrap());
     assert!(!n.node.is_chain_block(side).unwrap());

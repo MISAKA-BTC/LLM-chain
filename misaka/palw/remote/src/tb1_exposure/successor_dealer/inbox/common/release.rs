@@ -261,6 +261,16 @@ impl CommonRoleJournals {
         result
     }
 
+    /// A relay may forward an already disclosed mining share only in the original
+    /// assignment's seat. Resolve the persisted seat without opening a signing key.
+    pub fn mining_seat(&self, epoch: &CommonVssEpoch) -> Option<usize> {
+        let journals = self.0.get(&epoch.assignment)?;
+        let [(exec, journal), (panel, _), _] = journals.as_slice() else { return None };
+        let seat = journal.slot as usize;
+        (*exec == epoch.round_ref(RecoveryPurpose::Exec) && *panel == epoch.round_ref(RecoveryPurpose::Panel)
+            && epoch.keys.get(seat)?.as_slice() == journal.key.as_slice()).then_some(seat)
+    }
+
     /// Process at most one durable cohort per worker tick. Legacy single-ROLE
     /// manifests carry no mining journal and never become mining authority.
     pub fn next_mining_cohort(&self, after: Option<Hash64>) -> Option<(Hash64, usize, [Hash64; 2])> {
@@ -317,7 +327,9 @@ impl CommonRoleJournals {
         journal.check_halt()?;
         let schedule = &epoch.plan.rounds[purpose.ordinal() as usize];
         let head = native.get_header(tip).map_err(io::Error::other)?;
-        if head.hash != tip || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&head.daa_score) {
+        let event = !matches!(purpose, RecoveryPurpose::Role) && native.palw_tb1_event_service(tip, expected)?;
+        if head.hash != tip || head.daa_score >= schedule.deadline_exclusive_daa || !event && head.daa_score < schedule.release_from_daa
+            || event && short.is_none() {
             return Ok(None);
         }
         if short.is_none() && (!native.is_chain_ancestor_of(close, head.pruning_point).map_err(io::Error::other)?
@@ -325,7 +337,7 @@ impl CommonRoleJournals {
         {
             return Ok(None);
         }
-        let (freeze, ends, limit) = if matches!(purpose, RecoveryPurpose::Role) {
+        let (mut freeze, ends, limit) = if matches!(purpose, RecoveryPurpose::Role) {
             let Some((selected, limit)) = native.palw_tb1_open_role_freeze(tip, round)? else { return Ok(None) };
             if selected.block != close {
                 return Err(invalid("different common ROLE close"));
@@ -384,22 +396,28 @@ impl CommonRoleJournals {
             }
             (Tb1HolderFreeze::from_selected(native, close, &selected)?, cut.qualified_ends().collect(), selected.message_limit)
         };
+        let service_daa = if event { native.get_virtual_daa_score() } else { head.daa_score };
+        let service_allowed = |service| -> io::Result<bool> {
+            if event && (native.get_sink() != tip || native.get_virtual_daa_score() != service_daa) { return Ok(false); }
+            native.palw_tb1_service_permits(tip, expected, purpose, service, service_daa)
+        };
+        use kaspa_consensus_core::palw_tb1::split_windows::Service;
         let dir = directory(root, &epoch);
         if let Some(policy) = short {
             use kaspa_consensus_core::palw_tb1::short_freeze::ShortFreeze;
             let statement = ShortFreeze { network, ruleset: policy, assignment: expected,
                 purpose, round, close, freeze_id: Hash64::from_bytes(freeze.freeze_id) };
-            statement.check_depth(native, tip)?;
+            if !statement.depth_reached(native, tip, event)? { return Ok(None); }
             if !statement.cohort_is_stable(native, &epoch, head.pruning_point, authenticated_policy)? {
                 return Ok(None);
             }
             match native.palw_tb1_short_freeze(tip, round)? {
                 None => {
-                    if journal.read_record()?.is_some() { return Ok(None); }
+                    if !service_allowed(Service::ShortFreeze)? || journal.read_record()?.is_some() { return Ok(None); }
                     let vote = short_vote::record(&dir, &statement, seat as u8, key, || {
                         journal.check_halt()?;
                         journal.check_journal_path()?;
-                        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch {
+                        if native.get_sink() != tip || stable_import_epoch(native)? != import_epoch || !service_allowed(Service::ShortFreeze)? {
                             return Err(invalid("short freeze vote view changed"));
                         }
                         Ok(())
@@ -407,7 +425,15 @@ impl CommonRoleJournals {
                     on_reserved_vote(tip, import_epoch, statement, vote);
                     return Ok(None);
                 }
-                Some([_, accepted_close, accepted_id]) if accepted_close == close && accepted_id == statement.freeze_id => {
+                Some([certificate, accepted_close, accepted_id]) if accepted_close == close && accepted_id == statement.freeze_id => {
+                    if event {
+                        let cert = native.get_header(certificate).map_err(io::Error::other)?;
+                        if cert.hash != certificate || kaspa_consensus_core::hashing::header::hash(&cert) != certificate
+                            || !native.is_chain_ancestor_of(certificate, tip).map_err(io::Error::other)? {
+                            return Err(invalid("TB1 release lost its selected short-freeze certificate"));
+                        }
+                        freeze.release_from_daa = cert.daa_score;
+                    }
                     // Also binds the fourth seat when its vote was not included in the certificate.
                     short_vote::reserve(&dir, round, &statement.message())?;
                     journal.certified_window(native, freeze, import_epoch)?;
@@ -415,6 +441,7 @@ impl CommonRoleJournals {
                 Some(_) => return Err(invalid("accepted short freeze differs from selected release")),
             }
         }
+        if !service_allowed(Service::Release)? { return Ok(None); }
         let mut shares = Vec::new();
         for (dealer, end) in ends {
             let mut label = b"ready".to_vec();
@@ -428,6 +455,7 @@ impl CommonRoleJournals {
             .ok_or_else(|| invalid("oversized common ROLE release"))?;
         let packet = super::super::reserve_and_sign_with(native, tip, import_epoch, freeze, body, journal, |message, saved_key| {
             use libcrux_ml_dsa::ml_dsa_87;
+            if event && !service_allowed(Service::Release)? { return Err(io::ErrorKind::WouldBlock.into()); }
             if key.verification_key.as_slice() != saved_key.as_slice() {
                 return Err(invalid("common release signer differs from exposure journal"));
             }

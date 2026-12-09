@@ -66,6 +66,12 @@ pub enum DatabaseStorePrefixes {
     PalwNativeSnapshotInventoryV1 = 62,
     /// Local ownership of an EVM payload row held for a pruned Court source block.
     Qf1RetainedEvmPayload = 63,
+    /// Fixed GC2 virtual execution base, distinct from raw GHOSTDAG and old VirtualState bytes.
+    Gc2VirtualV1 = 64,
+    /// Immutable actual-fold-bound GC2 acceptance links, keyed by block hash.
+    Gc2AcceptedLinksV1 = 65,
+    /// Bounded, carrier-independent complete certificate archive. Raw rows are not credit authority.
+    Gc2CertificateArchiveV1 = 66,
 
     // ---- Metadata ----
     MultiConsensusMetadata = 124,

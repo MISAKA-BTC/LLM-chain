@@ -75,8 +75,14 @@ pub struct MultiConsensusMetadata {
 // accepts both, so this upgrade changes only management metadata. Persist v9
 // before any tagged state can be written; an old binary must use a pre-upgrade
 // backup, not relabel a v9 database as v8. Headers and genesis are unchanged.
+// GC2 versioned header storage: 9 -> 10. Version-aware codecs keep every
+// old header row byte-for-byte readable. A v3 row contains a fixed extension;
+// old v9 binaries do not understand it. Persist the writer gate before any
+// consensus instance opens, even when the configured GC2 activation is later.
+// This is a storage gate, not authorization to activate a consensus profile.
 pub const UNTAGGED_UTXO_STATE_DB_VERSION: u32 = 8;
-pub const LATEST_DB_VERSION: u32 = 9;
+pub const PRE_GC2_HEADER_DB_VERSION: u32 = 9;
+pub const LATEST_DB_VERSION: u32 = 10;
 impl Default for MultiConsensusMetadata {
     fn default() -> Self {
         Self {
@@ -280,7 +286,7 @@ impl MultiConsensusManagementStore {
     }
 
     /// Establish the durable writer format before opening a consensus instance.
-    /// Returns true only for the supported metadata-only v8 → v9 upgrade.
+    /// Returns true only for a supported metadata-only v8/v9 -> v10 upgrade.
     /// No consensus generation, UTXO state, entry or property is rewritten.
     pub fn prepare_writable_version(&mut self) -> StoreResult<bool> {
         // A previous failed synchronous write must not leave a speculative
@@ -294,11 +300,11 @@ impl MultiConsensusManagementStore {
                 self.sync_metadata()?;
                 Ok(false)
             }
-            UNTAGGED_UTXO_STATE_DB_VERSION => {
+            UNTAGGED_UTXO_STATE_DB_VERSION | PRE_GC2_HEADER_DB_VERSION => {
                 metadata.version = LATEST_DB_VERSION;
                 let mut batch = WriteBatch::default();
                 let key: Vec<u8> = DatabaseStorePrefixes::MultiConsensusMetadata.into();
-                // Do not publish a v9 cache entry until the synchronous WAL
+                // Do not publish the newer cache entry until the synchronous WAL
                 // write has completed. The batch contains only this one key.
                 batch.put(key, bincode::serialize(&metadata)?);
                 self.write_generation_batch(batch)?;
@@ -306,7 +312,7 @@ impl MultiConsensusManagementStore {
             }
             version => Err(StoreError::DataInconsistency(format!(
                 "database version {version} cannot be opened by this build (version {LATEST_DB_VERSION}); \
-                 only version {UNTAGGED_UTXO_STATE_DB_VERSION} has a compatible metadata-only upgrade; \
+                 only versions {UNTAGGED_UTXO_STATE_DB_VERSION} and {PRE_GC2_HEADER_DB_VERSION} have compatible metadata-only upgrades; \
                  the database has not been reset or relabeled"
             ))),
         }

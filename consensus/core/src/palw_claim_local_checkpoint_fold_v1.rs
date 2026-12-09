@@ -170,6 +170,34 @@ pub(super) fn canonical_claim_birth_block_v27(
     Ok(birth)
 }
 
+/// Opaque in-process result of executing the checkpoint projection. A decoded
+/// checkpoint and an F1-only history cannot supply a v20 source observation.
+pub(crate) struct FoldDerivedClaimCheckpointV1 {
+    image: NativeRetainedV1<PalwClaimLocalCheckpointV1>,
+    all_open_scoped_mining: bool,
+}
+
+impl std::ops::Deref for FoldDerivedClaimCheckpointV1 {
+    type Target = PalwClaimLocalCheckpointV1;
+
+    fn deref(&self) -> &Self::Target {
+        &self.image
+    }
+}
+
+impl FoldDerivedClaimCheckpointV1 {
+    pub(crate) fn covers_native_material(&self, observed: &PalwClaimLocalCheckpointV1) -> bool {
+        // validate_image already checks the exact point, records and L. Storage
+        // readers must also present every material byte from this same fold.
+        self.all_open_scoped_mining && (std::ptr::eq(&*self.image, observed) || self.image.material == observed.material)
+    }
+
+    pub(crate) fn into_owner(self) -> NativeRetainedV1<PalwClaimLocalCheckpointV1> {
+        self.image
+    }
+}
+
+#[cfg(test)]
 /// Expected checkpoint at `point` from `state` (which must already be the state AT `point`).
 /// `Ok(None)` below the fence. Errors only on corrupt retained rows or local capacity.
 pub(super) fn expected_claim_local_checkpoint_v1(
@@ -177,14 +205,23 @@ pub(super) fn expected_claim_local_checkpoint_v1(
     params: &PalwStateParamsV2,
     point: &PalwBlockContextV2,
 ) -> Result<Option<NativeRetainedV1<PalwClaimLocalCheckpointV1>>, PalwStateV2Error> {
+    Ok(fold_checkpoint(state, params, point)?.map(FoldDerivedClaimCheckpointV1::into_owner))
+}
+
+fn fold_checkpoint(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    point: &PalwBlockContextV2,
+) -> Result<Option<FoldDerivedClaimCheckpointV1>, PalwStateV2Error> {
     expected_with_base_observer_v3(state, params, point, &mut |_| Ok(()))
 }
+
 fn expected_with_base_observer_v3(
     state: &PalwChainStateV2,
     params: &PalwStateParamsV2,
     point: &PalwBlockContextV2,
     observer: &mut dyn FnMut(&BTreeMap<PalwClaimLocalWorkRefV1, PalwClaimLocalRecordV1>) -> Result<(), PalwStateV2Error>,
-) -> Result<Option<NativeRetainedV1<PalwClaimLocalCheckpointV1>>, PalwStateV2Error> {
+) -> Result<Option<FoldDerivedClaimCheckpointV1>, PalwStateV2Error> {
     if !params.claim_local_settlement_active_at(point.daa_score) {
         return Ok(None);
     }
@@ -317,10 +354,21 @@ fn expected_with_base_observer_v3(
             liability_state.extend(suffix);
         }
     }
-    Ok(Some(NativeRetainedV1::from_owner_reserved_v1(
-        PalwClaimLocalCheckpointV1 { point: *point, records, liability_state, material },
-        lease,
-    )))
+    // D3's logical L contains open chain/court and kernel rows. Native39
+    // keeps its liability bytes in each work's own authenticated material.
+    // attach has visited each exact v20 receipt, hold, current claim and
+    // certification, and checked every lot's frozen claim/receipt/quantum.
+    // Require that scoped origin for *every* open vertex before this private
+    // result can cover a native-only image with an empty L.
+    let all_open_scoped_mining = liability_state.is_empty() && records.values().filter(|r| !r.liability_closed).all(|r| {
+        use PalwClaimLocalWorkRefV1 as W;
+        let (W::NativeMiningClaim39 { claim } | W::NativeMining39 { claim, .. }) = r.work else { return false };
+        native_context.births.get(&W::NativeMiningClaim39 { claim }).is_some_and(|birth| birth.native_coordinate)
+    });
+    Ok(Some(FoldDerivedClaimCheckpointV1 {
+        image: NativeRetainedV1::from_owner_reserved_v1(PalwClaimLocalCheckpointV1 { point: *point, records, liability_state, material }, lease),
+        all_open_scoped_mining,
+    }))
 }
 
 /// The stored checkpoint row, if any (raw; never authority).
@@ -357,7 +405,14 @@ pub fn palw_claim_local_irreversible_anchors_v1(
         return Ok(BTreeSet::new());
     }
     let Some(checkpoint) = stored_claim_local_checkpoint_v1(state)? else { return Ok(BTreeSet::new()) };
-    let validated = checkpoint.validate(&point, &checkpoint.records, &checkpoint.liability_state).map_err(checkpoint_err)?;
+    // The stored image cannot vouch for its own native-only sources.
+    let expected;
+    let validated = if checkpoint.liability_state.is_empty() && checkpoint.records.values().any(|r| !r.liability_closed) {
+        expected = fold_checkpoint(state, params, &point)?.ok_or_else(|| bad("native checkpoint projection absent"))?;
+        checkpoint.validate_from_fold(&expected)
+    } else {
+        checkpoint.validate(&point, &checkpoint.records, &checkpoint.liability_state)
+    }.map_err(checkpoint_err)?;
     Ok(checkpoint
         .records
         .values()
@@ -412,7 +467,7 @@ pub(super) fn write_claim_local_checkpoint_v1(
     let Some(checkpoint) = checkpoint? else { return Ok(()) };
     // Self-check: the fold's own value must pass the same validation a reader applies.
     let mut raise = {
-        let validated = checkpoint.validate(ctx, &checkpoint.records, &checkpoint.liability_state).map_err(checkpoint_err)?;
+        let validated = checkpoint.validate_from_fold(&checkpoint).map_err(checkpoint_err)?;
         validated.irreversible_frontier().and_then(|r| match r.work {
             PalwClaimLocalWorkRefV1::ChainClaim { claim } => {
                 builder.state.claims.get(&claim).map(|c| (c.accepted_blue_score, c.accepted_block))
@@ -438,9 +493,9 @@ pub(super) fn write_claim_local_checkpoint_v1(
         .collect();
     if !retired.is_empty()
         && let Some(parent_point) = parent.last_point
-        && let Some(prior) = expected_claim_local_checkpoint_v1(parent, builder.params, &parent_point)?
+        && let Some(prior) = fold_checkpoint(parent, builder.params, &parent_point)?
     {
-        let validated = prior.validate(&parent_point, &prior.records, &prior.liability_state).map_err(checkpoint_err)?;
+        let validated = prior.validate_from_fold(&prior).map_err(checkpoint_err)?;
         for (id, (blue, block)) in &retired {
             let work = PalwClaimLocalWorkRefV1::ChainClaim { claim: *id };
             if !prior.records.contains_key(&work) || !validated.credit_eligible(work) {
@@ -498,7 +553,7 @@ pub(super) fn assert_claim_local_checkpoint_v1(state: &PalwChainStateV2, params:
         (Some(_), None) => Err(bad("claim-local checkpoint below its fence")),
         (None, Some(_)) => Err(bad("claim-local checkpoint missing past its fence")),
         (Some(stored), Some(expected)) => {
-            stored.validate(&point, &expected.records, &expected.liability_state).map_err(checkpoint_err)?;
+            stored.validate_from_fold(&expected).map_err(checkpoint_err)?;
             if stored.material != expected.material {
                 return Err(bad("claim-local checkpoint material differs from the fold"));
             }
@@ -516,11 +571,11 @@ pub fn palw_claim_local_checkpoint_status_v1(
     claim: Hash64,
 ) -> Result<Option<PalwClaimLocalCheckpointStatusV1>, PalwStateV2Error> {
     let Some(point) = state.last_point else { return Ok(None) };
-    let Some(expected) = expected_claim_local_checkpoint_v1(state, params, &point)? else { return Ok(None) };
+    let Some(expected) = fold_checkpoint(state, params, &point)? else { return Ok(None) };
     let Some(stored) = stored_claim_local_checkpoint_v1(state)? else {
         return Err(bad("claim-local checkpoint missing past its fence"));
     };
-    let validated = stored.validate(&point, &expected.records, &expected.liability_state).map_err(checkpoint_err)?;
+    let validated = stored.validate_from_fold(&expected).map_err(checkpoint_err)?;
     let work = PalwClaimLocalWorkRefV1::ChainClaim { claim };
     let Some(record) = expected.records.get(&work) else { return Ok(None) };
     Ok(Some(PalwClaimLocalCheckpointStatusV1 {
@@ -558,8 +613,8 @@ pub fn palw_claim_local_native39_frontier_eligible_v1(
     if !anchors.iter().any(|(_, stored)| stored == anchor) {
         return Ok(false);
     }
-    let Some(checkpoint) = expected_claim_local_checkpoint_v1(state, params, point)? else { return Ok(false) };
-    let validated = checkpoint.validate(point, &checkpoint.records, &checkpoint.liability_state).map_err(checkpoint_err)?;
+    let Some(checkpoint) = fold_checkpoint(state, params, point)? else { return Ok(false) };
+    let validated = checkpoint.validate_from_fold(&checkpoint).map_err(checkpoint_err)?;
     Ok(validated.irreversible_eligible(PalwClaimLocalWorkRefV1::NativeMining39 { claim, work: anchor.work, quantum: anchor.quantum }))
 }
 
@@ -579,10 +634,10 @@ pub fn palw_claim_local_native_frontier_records_v1(
 ) -> Result<NativeRetainedV1<Vec<PalwClaimLocalNativeFrontierRecordV1>>, PalwStateV2Error> {
     use crate::palw_native_resource_v1::TirNativeRequestsV1;
     let Some(point) = state.last_point else { return Ok(NativeRetainedV1::from_owner_reserved_v1(Vec::new(), None)) };
-    let Some(checkpoint) = expected_claim_local_checkpoint_v1(state, params, &point)? else {
+    let Some(checkpoint) = fold_checkpoint(state, params, &point)? else {
         return Ok(NativeRetainedV1::from_owner_reserved_v1(Vec::new(), None));
     };
-    let validated = checkpoint.validate(&point, &checkpoint.records, &checkpoint.liability_state).map_err(checkpoint_err)?;
+    let validated = checkpoint.validate_from_fold(&checkpoint).map_err(checkpoint_err)?;
     let count = checkpoint.records.keys().filter(|w| matches!(w, PalwClaimLocalWorkRefV1::NativeMining39 { .. })).count();
     let mut q = TirNativeRequestsV1::new();
     q.exact_v1::<PalwClaimLocalNativeFrontierRecordV1>(count as u64).map_err(PalwStateV2Error::NativeResource)?;
@@ -628,7 +683,7 @@ pub fn palw_claim_local_owned_checkpoint_v1(
             }
         }
     }
-    expected_claim_local_checkpoint_v1(state, params, point)?
+    fold_checkpoint(state, params, point)?
         .map(crate::palw_claim_local_v1::PalwOwnedValidatedClaimCheckpointV1::from_expected_native_v1)
         .transpose()
         .map_err(checkpoint_err)
@@ -649,7 +704,7 @@ pub(super) fn prepared_expected_for_test_v3(
         Ok(())
     })?
     .ok_or_else(|| bad("test checkpoint fence dormant"))?;
-    Ok((cp, bases.ok_or_else(|| bad("test actual base observation missing"))?))
+    Ok((cp.into_owner(), bases.ok_or_else(|| bad("test actual base observation missing"))?))
 }
 
 /// Typed local construction inventory, independent of consensus/credit. Includes

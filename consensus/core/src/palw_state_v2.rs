@@ -430,6 +430,7 @@ mod palw_claim_local_material_income_lineage_v7;
 mod palw_claim_local_prefix_financial_archive_v4;
 #[path = "palw_exec_v2_material_scope_v7.rs"]
 mod palw_exec_v2_material_scope_v7;
+pub(crate) use palw_claim_local_checkpoint_fold_v1::FoldDerivedClaimCheckpointV1;
 pub use palw_claim_local_checkpoint_fold_v1::{
     PalwClaimLocalCheckpointStatusV1, PalwClaimLocalNativeFrontierRecordV1, PalwLocallyAdmittedClaimCheckpointV20,
     palw_claim_local_checkpoint_construction_requests_v20, palw_claim_local_checkpoint_construction_requests_v24,
@@ -3060,9 +3061,11 @@ pub fn palw_bond_committed_checked_v2(
     let producer = state.bmr1_producer_tail(*bond, now_daa)?;
     let tb1 = state.tb1_holder_balance(*bond)?;
     let qf1 = bmr1::qf1::balance(state, *bond)?;
+    let common_panel = gc2_panel_v2::balance(state, *bond)?;
     legacy
         .checked_add(u128::from(tb1))
         .and_then(|n| n.checked_add(u128::from(qf1)))
+        .and_then(|n| n.checked_add(u128::from(common_panel)))
         .and_then(|n| n.checked_add(u128::from(detached)))
         .and_then(|n| n.checked_add(producer))
         .and_then(|n| n.checked_add(native))
@@ -3736,7 +3739,7 @@ pub fn palw_bond_collateral_is_locked_checked_v7(
     raw_depth: Option<u64>,
     duty_gate: bool,
 ) -> Result<bool, PalwStateV2Error> {
-    if bmr1::qf1::balance(state, *key)? > 0 || state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
+    if gc2_panel_v2::balance(state, *key)? > 0 || bmr1::qf1::balance(state, *key)? > 0 || state.tb1_holder_balance(*key)? > 0 || state.bmr1_review_balance(*key, now_daa)?.0 > 0 || state.bmr1_producer_tail(*key, now_daa)? > 0 || crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(state, key, now_daa)? > 0 {
         return Ok(true);
     }
     Ok(palw_bond_collateral_is_locked_legacy_v6(state, params, key, bond, now_daa, withdrawal_delay_daa, raw_depth, duty_gate))
@@ -12016,9 +12019,23 @@ pub use bmr1::common_tb1::CommonServiceDuty;
 pub use bmr1::{CourtLot as Bmr1CourtLot, Duty as Bmr1Duty};
 mod common_admission;
 pub use common_admission::{Mad2BallotDuty, Mad2SignedVote};
+mod gc2_state_rows;
+pub mod gc2_original_receipt;
+pub mod gc2_protocol_profile;
+pub mod gc2_certification;
+mod gc2_fault_receipt;
+pub use gc2_fault_receipt::Gc2FaultReceipt;
+pub mod gc2_dealer_reader;
+pub mod gc2_dealer_fold;
+pub mod gc2_dealer_economic;
+pub mod gc2_dealer_funding;
+pub mod gc2_dealer_publication;
+pub mod gc2_dealer_lifecycle;
+pub mod gc2_panel_v2;
+pub mod gc2_shared_calendar;
 pub(crate) mod qf1_terminal_court;
 pub(crate) use qf1_terminal_court::split_cases::split_case_stock_bytes;
-pub use qf1_terminal_court::{Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
+pub use qf1_terminal_court::{CertifiedExecReadError, Mad2Undecided, PublicFinalReceipt, Qf1CourtOutcome, Qf1OriginalVerification, Qf1PanelOriginal, Qf1TerminalUpdate};
 pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
 pub mod exec_carrier;
@@ -16099,6 +16116,75 @@ pub struct PositiveCaseReplayInputV2<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn apply_moe3_maturity_retained_v1(
+    state: crate::palw_native_resource_v1::NativeChainStateV1,
+    delta: crate::palw_native_resource_v1::NativeStateDeltaV1,
+    parent: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    ctx: &PalwBlockContextV2,
+    extras: &PalwTransitionExtrasV1,
+    unavailable_abstains: bool,
+    capability_bound: bool,
+    uncertified_weightless: bool,
+    da_court: bool,
+    from_daa: u64,
+    genesis: Hash64,
+    budget: moe3_award::DeferredMaturityBudget,
+    base: &impl crate::utxo::utxo_view::UtxoView,
+    diff: &mut crate::utxo::utxo_diff::UtxoDiff,
+    multiset: &mut kaspa_muhash::MuHash,
+    confirmation: impl FnMut(&moe3_award::gc2_confirmation::Gc2ConfirmationRequestV1<'_>)
+        -> std::io::Result<moe3_award::gc2_confirmation::Gc2ConfirmationOutcomeV1>,
+    charge: impl FnMut(moe3_award::DeferredMaturityCharge) -> Result<(), PalwStateV2Error>,
+    ancestry: impl FnMut(Hash64, Hash64) -> Result<bool, &'static str>,
+) -> Result<
+    (crate::palw_native_resource_v1::NativeChainStateV1, crate::palw_native_resource_v1::NativeStateDeltaV1),
+    PalwStateV2Error,
+> {
+    use crate::palw_native_resource_v1::{NativeTransitionReservationV1, native_typed_value_requests_v1};
+    use crate::utxo::utxo_view::UtxoViewComposition;
+    if ctx.daa_score < from_daa {
+        return Ok((state, delta));
+    }
+    let bad = PalwStateV2Error::DeltaMismatch;
+    if state.last_point() != Some(ctx) || delta.point != *ctx {
+        return Err(bad("maturity retained owners belong to another candidate"));
+    }
+    let selected_parent = parent.last_point().ok_or(bad("missing maturity selected parent"))?.block;
+    let (state, mut reservation) = NativeTransitionReservationV1::take_state_v1(state)
+        .map_err(PalwStateV2Error::NativeResource)?;
+    // Keep the old delta ticket alive through the handoff. Reserve the complete
+    // actually typed journal before transferring its Vec into the writer; this
+    // avoids a state clone and never detaches an existing allocation ticket.
+    reservation.grow_v1(native_typed_value_requests_v1(&*delta).map_err(PalwStateV2Error::NativeResource)?)
+        .map_err(PalwStateV2Error::NativeResource)?;
+    reservation.reserve_output_owners_v1(ctx).map_err(PalwStateV2Error::NativeResource)?;
+    let (delta, prior_delta_lease) = delta.into_parts_v1();
+    let mut builder = TransitionBuilder::from_native_parts_v1(
+        state, reservation, params, unavailable_abstains, capability_bound, uncertified_weightless, da_court, extras,
+    );
+    builder.entries = delta.entries;
+    let debit = {
+        let composed = base.compose(&*diff);
+        moe3_award::advance_deferred_maturity_with_gc2(
+            &mut builder, parent, selected_parent, ctx.block, genesis, budget, charge, ancestry, &composed, confirmation,
+        )?
+    };
+    builder.state.validate_public_verification_delta_v1(&builder.entries, false)?;
+    let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
+    let (state, delta, _empty_skips) = builder.native_reservation
+        .finish_transition_v1(builder.state, delta, Vec::new())
+        .map_err(PalwStateV2Error::NativeResource)?;
+    // No source effect occurs before all state/delta owners have been retained.
+    // stage performs all refusal checks before mutating the candidate diff.
+    if let Some(debit) = debit {
+        debit.stage(base, diff, multiset)?;
+    }
+    drop(prior_delta_lease);
+    Ok((state, delta))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn apply_palw_transition_retained_v8(
     parent: &PalwChainStateV2,
     params: &PalwStateParamsV2,
@@ -16184,6 +16270,8 @@ fn apply_palw_transition_v7_inner(
     ),
     PalwStateV2Error,
 > {
+    let free_conditional = extras.gc2_idle_source.filter(|_|private_qf1_court.is_none() && extras.gc2_dealer_plan.is_none()
+        && extras.gc2_dealer_funding.is_none() && extras.gc2_dealer_stage.is_none()).and_then(|proof|proof.at(ctx.block));
     let (moe3_award, private_qf1_court) = match private_qf1_court {
         Some(Qf1TerminalUpdate::Moe3Award(award)) => (Some(award), None),
         other => (None, other),
@@ -16232,13 +16320,53 @@ fn apply_palw_transition_v7_inner(
         other => other,
     };
     ordered_prefix::apply_ordered_prefix_v1(&mut builder, parent, ctx, accepted_objects)?;
+    gc2_dealer_lifecycle::settle_unactivated(&mut builder, ctx)?;
+    for enrollment in &extras.gc2_panel_enrollments {
+        gc2_panel_v2::fold_panel_enrollment_v2(&mut builder, ctx, enrollment)?;
+    }
+    if let Some(plan) = &extras.gc2_dealer_plan {
+        gc2_dealer_lifecycle::fold_dealer_plan(&mut builder, ctx, plan)?;
+    }
+    if let Some(funding) = &extras.gc2_dealer_funding {
+        gc2_dealer_funding::fold_dealer_funding(&mut builder, parent, ctx, funding)?;
+    }
+    for debit in &extras.gc2_dealer_stage_debits {
+        gc2_dealer_publication::fold_stage_debit(&mut builder,parent,ctx,debit)?;
+    }
+    match (&extras.gc2_dealer_stage,&extras.gc2_dealer_stage_transfer) {
+        (Some(event),Some(transfer)) => {
+            gc2_dealer_publication::fold_stage_proposal(&mut builder,ctx,event,transfer)?;
+            gc2_dealer_publication::fold_stage(&mut builder,parent,ctx,event)?;
+        }
+        (None,None) => (),
+        _ => return Err(PalwStateV2Error::DeltaMismatch("GC2 publication marker lacks its original signed fee transfer")),
+    }
+    if let Some(gc2) = &extras.gc2_dealer_activation {
+        gc2_dealer_fold::fold_dealer_activation(&mut builder, parent, ctx, gc2)?;
+    }
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
     if let Some(court) = private_qf1_court {
         if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
+            let fault = gc2_fault_receipt::prepare(parent, *ctx, &court)?;
             bmr1::qf1::before_court(&mut builder, ctx, &court)?;
             qf1_terminal_court::fold_terminal_court(&mut builder, parent.last_point().map(|point| point.block), ctx, court)?;
+            gc2_fault_receipt::commit(&mut builder, *ctx, fault)?;
         }
     }
+    gc2_dealer_lifecycle::selected_slots::finish_block(&mut builder, ctx, extras.gc2_dealer_stage.as_ref())?;
+    gc2_dealer_lifecycle::selected_slots::finish_conditional(&mut builder,parent,ctx,extras.gc2_dealer_stage.as_ref(),free_conditional)?;
+    if let Some(profile) = extras.gc2_protocol_profile {
+        gc2_protocol_profile::fold(&mut builder, ctx, profile)?;
+    }
+    if let Some(accepted) = &extras.gc2_selected_certification {
+        gc2_certification::fold(&mut builder, parent, *ctx, accepted)?;
+        gc2_panel_v2::fold_evidence(&mut builder,parent,*ctx,accepted,None)?;
+    }
+    for (receipt,evidence) in &extras.gc2_selected_frames {
+        gc2_certification::fold(&mut builder,parent,*ctx,receipt)?;
+        gc2_panel_v2::fold_evidence(&mut builder,parent,*ctx,receipt,evidence.as_ref())?;
+    }
+    gc2_panel_v2::sweep_one(&mut builder, parent, ctx.daa_score)?;
     // G14 lane court-f02 (RFC-0026 F02 / ADR-0192 A): this accepting block's actual reserved court service supply, after every
     // object (so the block's own unreserved court spend is known). Dormant: past `palw_tir_public_conviction_v1` with a pinned
     // service profile only (none is pinned).
@@ -16269,6 +16397,7 @@ fn apply_palw_transition_v7_inner(
         builder.advance_due_positive_cases_v2(parent, ctx, input)?;
     }
 
+    gc2_dealer_publication::fee_release::sweep_one(&mut builder,*ctx)?;
     source_bootstrap_v1::settle(&mut builder, ctx)?;
     #[cfg(test)]
     for (table, key, row) in &extras.exec_v2_test_kernel_rows {
@@ -21916,6 +22045,22 @@ pub struct PalwTransitionExtrasV1 {
     /// path. Classification uses the active catalog in the native state params.
     pub private_moe2_registration: bool,
     pub paid_devnet_rules: PaidDevnetTransitionRulesV1,
+    /// Isolated GC2 dealer grants authenticated at the original selected parent.
+    pub gc2_dealer_activation: Option<gc2_dealer_fold::DealerFoldInput>,
+    /// Exactly one GC2 native funding carrier at a selected transition.
+    pub gc2_dealer_funding: Option<gc2_dealer_funding::AcceptedDealerFunding>,
+    pub gc2_dealer_plan: Option<gc2_dealer_lifecycle::AcceptedDealerPlan>,
+    pub gc2_dealer_stage: Option<gc2_dealer_publication::VerifiedGc2DealerStageV1>,
+    pub gc2_dealer_stage_transfer: Option<gc2_dealer_publication::VerifiedGc2StageTransfer>,
+    pub gc2_idle_source:Option<gc2_dealer_lifecycle::Gc2IdleOpportunity>,
+    pub gc2_claim_quota:Option<gc2_dealer_lifecycle::ClaimQuotaProof>,
+    pub gc2_dealer_stage_debits: Vec<gc2_dealer_publication::Gc2StageDebit>,
+    pub gc2_panel_enrollments: Vec<gc2_panel_v2::AcceptedPanelEnrollmentV2>,
+    /// A verified branch-local GC2 observation. The global certificate
+    /// stream has an independent authenticated input.
+    pub gc2_protocol_profile: Option<crate::palw_gc2::profile::Gc2Profile>,
+    pub gc2_selected_certification: Option<crate::palw_gc2::attestation::VerifiedSelectedReceipt>,
+    pub gc2_selected_frames: Vec<(crate::palw_gc2::attestation::VerifiedSelectedReceipt,Option<crate::palw_gc2::certificate::VerifiedPanelEvidenceV2>)>,
     /// Activated common-duty TB1 / MAD2 carriers on testnet-12.
     pub testnet_common_tb1: bool,
     /// Winner-qualified funded contracts with the public Court on testnet-12.
@@ -24460,20 +24605,44 @@ pub(crate) fn replay_delta_owned_v1(
             tokenizer_registration_changed = true;
         }
     }
-    let mut owner_schedule_changed = false;
-    let mut replay_entry = |entry: &PalwDeltaEntryV2| {
-        owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
-        apply_delta_entry(&mut state, entry, revert)
-    };
-    if revert {
-        for entry in delta.entries.iter().rev() {
-            replay_entry(entry)?;
-        }
-    } else {
-        for entry in &delta.entries {
-            replay_entry(entry)?;
+    let release = moe3_award::ReleaseEdge::read(delta)?;
+    if let Some(edge)=&release {
+        if revert {edge.applied(&state)?} else {edge.parent(&state)?}
+    }
+    let fault = gc2_fault_receipt::before_replay(&state, delta, revert)?;
+    let certification = gc2_certification::delta_receipts(&state,&delta.entries)?;
+    for &(work,original) in certification.iter() {
+        if revert {
+            gc2_certification::verify_replayed_receipt(&state, work, delta.point)?;
+        } else {
+            gc2_certification::verify_replay_parent(&state, original)?;
         }
     }
+    let mut owner_schedule_changed = false;
+    let mut replay_entry = |i:usize, entry: &PalwDeltaEntryV2| {
+        if !revert && let Some(edge)=&release {edge.before_row(&state,i)?}
+        owner_schedule_changed |= matches!(entry, PalwDeltaEntryV2::StagedCourtSeed { key: CourtKey::TirOwnerSchedule(_), .. });
+        apply_delta_entry(&mut state, entry, revert)?;
+        if revert && let Some(edge)=&release {edge.before_row(&state,i)?}
+        Ok::<(),PalwStateV2Error>(())
+    };
+    if revert {
+        for (i,entry) in delta.entries.iter().enumerate().rev() {replay_entry(i,entry)?;}
+    } else {
+        for (i,entry) in delta.entries.iter().enumerate() {replay_entry(i,entry)?;}
+    }
+    if let Some(edge)=&release {
+        if revert {edge.parent(&state)?} else {edge.applied(&state)?}
+    }
+    for &(work,original) in certification.iter() {
+        if revert {
+            gc2_certification::verify_replay_parent(&state, original)?;
+        } else {
+            gc2_certification::verify_replayed_receipt(&state, work, delta.point)?;
+        }
+    }
+    gc2_fault_receipt::after_replay(&state, delta, revert, fault)?;
+    gc2_panel_v2::replay_evidence(&state,delta,revert)?;
     // Candidate acquisition/response and roster rows must agree after the
     // whole journal is applied, in either direction. Legacy deltas have no
     // schedule key and do not pay for the second traversal.
@@ -25105,6 +25274,7 @@ fn apply_delta_entry(state: &mut PalwChainStateV2, entry: &PalwDeltaEntryV2, rev
                 PalwDeltaEntryV2::PrivateMoe2ExecWorkSettlement { work, .. } => (Some(work), None),
                 _ => (None, None),
             };
+            private_moe2_settlement::check_gc2_settlement_record(state, record, work.copied(), attempt)?;
             if state.last_point != Some(record.position.point)
                 || !record.has_consistent_reward()
                 || state.model_market(&record.model) != record.reward.allocation.market.map(|quote| quote.after).as_ref()

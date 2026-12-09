@@ -104,7 +104,25 @@ impl Policy {
 pub fn registration_terms(
     params: &crate::config::params::Params, close_daa: u64, signed_end_exclusive: u64, funded_until: u64,
 ) -> Result<Option<Policy>, &'static str> {
-    let policy = params.palw_winner_court_clock.ok_or("missing winner Court policy")?;
+    registration_terms_for_opening(params, close_daa, close_daa, false, signed_end_exclusive, funded_until)
+}
+
+/// P2 is selected by the ordinary caller from its authenticated pre-EXEC opening.
+/// For a cross-fence close, the opening keeps its earlier signed policy; the
+/// actual close and both signed horizons must still cover the entire service.
+pub fn registration_terms_for_opening(
+    params: &crate::config::params::Params, close_daa: u64, opening_daa: u64, is_p2: bool,
+    signed_end_exclusive: u64, funded_until: u64,
+) -> Result<Option<Policy>, &'static str> {
+    if opening_daa > close_daa { return Err("winner Court opening follows EXEC close"); }
+    let base = params.palw_winner_court_clock.ok_or("missing winner Court policy")?;
+    let policy = if is_p2 && params.isolated_court_schedule_active_at(opening_daa) {
+        let updated = crate::palw_gc2::court_schedule::revised(base)?;
+        crate::palw_gc2::court_schedule::check_horizons(base, updated, opening_daa, signed_end_exclusive, funded_until)?;
+        updated
+    } else {
+        base
+    };
     if close_daa < policy.from_daa {
         return Ok(None);
     }

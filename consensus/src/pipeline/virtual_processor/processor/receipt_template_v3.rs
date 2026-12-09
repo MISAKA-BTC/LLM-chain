@@ -21,6 +21,11 @@ impl VirtualStateProcessor {
         if self.exec_schedule_policy_at(daa).is_some() {
             return Err(RuleError::UnknownPowAlgoId(kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_RECEIPT_V3));
         }
+        if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some()
+            || self.native_redemption_params_v33.isolated_maturity_rules_at(daa).is_some()
+        {
+            return self.finalize_maturity_signed_template_v1(template, sign);
+        }
         let Some(policy) = self.palw_manifest_ingress_v3.filter(|p| p.active_at(daa)) else {
             sign(&mut template.block.header);
             template.block.header.finalize();
@@ -189,7 +194,7 @@ impl VirtualStateProcessor {
                 .map_err(local)?;
             remaining = replay_budget.remaining_v1();
             match result {
-                PalwCandidateResultV3::TemplateReady => {}
+                PalwCandidateResultV3::TemplateReady { .. } => {}
                 PalwCandidateResultV3::Refused { stage, why } => return Err(unavailable(&format!("{stage}: {why}"))),
                 _ => return Err(unavailable("template projection returned a commit-ready or incomplete result")),
             }

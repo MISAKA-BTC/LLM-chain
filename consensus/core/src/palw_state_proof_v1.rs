@@ -135,19 +135,12 @@ pub fn prove_claims_v1(state: &PalwChainStateV2) -> PalwFactProofV1 {
 
 /// **The state root a pinned block commits**, from the header bytes the miner was handed: the header must hash to the pinned block hash
 /// (recomputed here, never trusted from the header's own `hash` field) and must commit a PALW state root.
+/// This checks the pinned bytes only. The caller establishes the applicable branch, consensus parent, and acceptance.
 pub fn state_root_of_pinned_header_v1(header: &Header, pinned_block_hash: Hash64) -> Result<Hash64, PalwProofErrorV1> {
     if crate::hashing::header::hash(header) != pinned_block_hash {
         return Err(PalwProofErrorV1::HeaderIsNotThePinnedBlock);
     }
-    // The block hash binds `palw_state_root` only for the algos `hashing::header::hash` feeds it to (V2-lineage and heartbeat) and only
-    // when non-zero. Any other header's root is invisible to its hash: a hostile node could hand back the pinned block with ANY root
-    // and every proof would "verify" against it (C4 F-C4-10). Refused.
-    let hashes_root = crate::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id)
-        || header.pow_algo_id == crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID;
-    if !hashes_root || header.palw_state_root == Hash64::default() {
-        return Err(PalwProofErrorV1::HeaderCommitsNoState);
-    }
-    Ok(header.palw_state_root)
+    crate::hashing::header::committed_palw_parent_root(header).ok_or(PalwProofErrorV1::HeaderCommitsNoState)
 }
 
 /// The shared half of every verifier: the opening hashes to the root and the collection hashes to a root the opening contains. The rows are then

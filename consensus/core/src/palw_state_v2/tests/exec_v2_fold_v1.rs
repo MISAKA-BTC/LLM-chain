@@ -2425,7 +2425,7 @@ mod amendment_1 {
     fn shared_qf1_source_survives_cold_restore_and_final_owner_gc_rollback() {
         use crate::palw_state_v2::qf1_terminal_court::{release_source_body, retain_source_body};
         let (p, parent, _) = opened();
-        let extras = xx();
+        let extras = claim_local_extras(xx());
         let point = ctx(41, 111, 41);
         let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
         palw_kernel_route_fold_v1::ensure_route_header(&mut b, &point).unwrap();
@@ -2460,7 +2460,7 @@ mod amendment_1 {
     #[test]
     fn pruned_qf1_source_distinguishes_absent_body_from_invalid_retention() {
         let (p, before, _) = opened();
-        let extras = xx();
+        let extras = claim_local_extras(xx());
         let mut b = TransitionBuilder::new(&before, &p, false, false, false, false, &extras);
         palw_kernel_route_fold_v1::ensure_route_header(&mut b, &ctx(41, 111, 41)).unwrap();
         let hash = h64(900);
@@ -2992,6 +2992,53 @@ mod amendment_1 {
         }
         assert_eq!(b.state.bmr1_source(roster[0].1).unwrap().reserved, prior);
         assert_eq!(b.state.tb1_common_service_duty(id).unwrap().unwrap().seats, roster);
+    }
+
+    #[test]
+    fn gc2_activated_dealer_terminal_releases_four_clean_lots_and_keeps_contested_or_collected_principal(){
+        use crate::palw_state_v2::{bmr1::{common_tb1,qf1},gc2_dealer_economic as dealer,
+            gc2_dealer_fold::USED_RESERVATION_PREFIX,gc2_dealer_reader::ACTIVE_SLOT_PREFIX,
+            gc2_dealer_funding::{FundingRecord,FundingTerms,StageWindow,FUNDING_KEY},qf1_terminal_court::TABLE};
+        use crate::palw_tb1::release_batch_carrier::common_conflict::VerifiedConflict;
+        let (p,parent,_,slices,_)=session_with(1_000,ClaimStateV1::Final{final_daa:105},false,None);
+        let mut extras=xx_slices(slices.iter().map(|k|k.covered.clone()).collect());extras.private_common_admission=true;
+        let (state,_)=step_with(&parent,&p,50,120,&[],&extras).unwrap();
+        let point=ctx(51,121,51);let id=Hash64::from_u64_word;let r=id(751);let slot=id(752);let end=145;
+        let seats=[20,21,5,6].map(|n|{let b=bond_key(n);(state.bond(&b).unwrap().operator_id,b)});
+        let prior=seats.map(|(_,b)|state.bmr1_source(b).map_or(0,|s|s.reserved));
+        let mut b=TransitionBuilder::new(&state,&p,false,false,false,false,&extras);
+        // Create the same ordinary BMR1 lots used by PLAN3. This test also arms
+        // the common Court fixture to create a genuine prior adverse debit.
+        common_tb1::bind(&mut b,&point,r,&seats,140,end,100).unwrap();
+        let funding=FundingRecord{transaction:id(753),terms:FundingTerms{parent:id(754),grant:id(755),reservation:r,
+            capacity_policy:id(756),payment_budget:id(757),bonds:seats.map(|(_,b)|b),until_daa:end,
+            stages:[StageWindow{earliest_daa:121,deadline_daa:139};7]},positions:vec![],principal_per_seat:100,retained_bytes:1000};
+        b.write_kernel_row_encoded_v1(TABLE,&[FUNDING_KEY,r.as_byte_slice()].concat(),Some(&funding)).unwrap();
+        b.write_kernel_row_encoded_v1(TABLE,&[USED_RESERVATION_PREFIX,r.as_byte_slice()].concat(),Some(&slot)).unwrap();
+        dealer::bind_original_dealer_lots(&mut b,&funding).unwrap();let funded=b.state.clone();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut b,r,slot,end,end).unwrap());
+        b.write_kernel_row_encoded_v1(TABLE,&[ACTIVE_SLOT_PREFIX,slot.as_byte_slice()].concat(),Some(&slot)).unwrap();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut b,r,slot,end,end+1).unwrap());
+        let mut clean=TransitionBuilder::new(&funded,&p,false,false,false,false,&extras);
+        assert!(dealer::release_clean_gc2_dealer_principal(&mut clean,r,slot,end,end+1).unwrap());
+        dealer::check_closed_gc2_dealer_principal(clean.state.kernel_route.as_ref().unwrap(),r,end).unwrap();
+        for (i,(_,bond)) in seats.iter().enumerate(){
+            assert_eq!(clean.state.bmr1_source(*bond).unwrap().reserved,prior[i]);
+            assert_eq!(clean.state.bond(bond).unwrap().collateral,funded.bond(bond).unwrap().collateral);
+        }
+        let delta=PalwStateDeltaV2{point:ctx(52,146,52),entries:clean.entries};
+        let child=apply_delta_v2(&funded,&delta,&p).unwrap();
+        assert_eq!(revert_delta_v2(&child,&delta,&p).unwrap().kernel_route,funded.kernel_route);
+        let mut disputed=TransitionBuilder::new(&funded,&p,false,false,false,false,&extras);
+        common_tb1::evidence_case(&mut disputed,point.daa_score,r,0,point.block,true).unwrap();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut disputed,r,slot,end,end+1).unwrap());
+        let backing=funded.bond(&seats[0].1).unwrap();
+        let adjudication=VerifiedConflict{block:point.block,parent:state.last_point().unwrap().block,assignment:r,seat:0,
+            transaction:id(758),payload:vec![],filing_payer:None,backing_value:Some(backing.collateral+backing.slashed)};
+        qf1::settle_release_conflict(&mut disputed,&point,&adjudication).unwrap();
+        assert!(!dealer::release_clean_gc2_dealer_principal(&mut disputed,r,slot,end,end+1).unwrap());
+        assert!(disputed.state.gc2_held_service_lot(r,seats[0].1).is_some_and(|lot|lot.remaining==0));
+        for (_,bond) in &seats[1..]{assert!(disputed.state.gc2_held_service_lot(r,*bond).is_some_and(|lot|lot.remaining==100));}
     }
 
     #[test]

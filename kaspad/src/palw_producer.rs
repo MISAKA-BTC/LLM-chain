@@ -44,6 +44,8 @@
 mod private_source;
 #[path = "palw_producer/source_request.rs"]
 mod source_request;
+#[path = "palw_producer/projection_retry.rs"]
+mod projection_retry;
 
 use std::sync::Arc;
 
@@ -1324,6 +1326,7 @@ impl PalwProducerService {
         let mut draws_reported_at: Option<std::time::Instant> = None;
         // Where the bucket walk stands on the template last drawn against — see `produce_one`.
         let mut cursor: Option<(Hash64, u64)> = None;
+        let mut projection_retry = projection_retry::ProjectionRetryV1::default();
         let mut receipt_retry = ReceiptRetry::default();
         // The last receipt-lane failure printed, and when — the same once-per-change-then-every-
         // five-minutes rule as the holds. The receipt lane is now tried while the attempt lane
@@ -1719,6 +1722,10 @@ impl PalwProducerService {
             // the seats are behind, and another claim only deepens the queue. Anchor duty is never held
             // (`binder_due`: an operator's attempt binds other bonds' claims). Read once per
             // `PALW_PRODUCER_DEBT_READ_SECS_V1`, off the loop.
+            #[cfg(feature = "private-integration-config")]
+            let mut required_source = None;
+            #[cfg(not(feature = "private-integration-config"))]
+            let required_source = None;
             if !facts.binder_due {
                 if debt_read_at.is_none_or(|at| {
                     at.elapsed() >= std::time::Duration::from_secs(crate::palw_producer_backpressure::PALW_PRODUCER_DEBT_READ_SECS_V1)
@@ -1746,7 +1753,24 @@ impl PalwProducerService {
                 let held = debt_gate.judge(&debt);
                 let status = debt_gate.status(&debt);
                 self.flow_context.update_palw_runtime(|r| r.verification_producer = status);
-                if let Some(detail) = held {
+                #[cfg(feature = "private-integration-config")]
+                if held.is_some() && self.consensus_config.params.is_paid_devnet() && facts.is_base_class
+                    && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
+                    && let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
+                    && let Ok(Some((job, contract))) =
+                        source_request::read(std::path::Path::new(&path), self.config.genesis_hash, facts.chain_point)
+                {
+                    let parent = facts.chain_point;
+                    let daa = facts.daa_score;
+                    if session.clone().spawn_blocking(move |consensus| {
+                        consensus.palw_moe3_check_funding_source(parent, daa, job, contract)
+                    }).await.is_ok() {
+                        // A paid Devnet source settles an existing Final without admitting
+                        // a new claim. Pin the exact source across the draw.
+                        required_source = Some((job, contract));
+                    }
+                }
+                if let Some(detail) = held.filter(|_| required_source.is_none()) {
                     self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &detail));
                     let stale = last_hold_at.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(300));
                     if last_hold.as_deref() != Some(detail.as_str()) || stale {
@@ -1786,7 +1810,8 @@ impl PalwProducerService {
             last_hold = None;
             last_hold_at = None;
             self.flow_context.update_palw_runtime(|r| r.set_producer("drawing", ""));
-            let outcome = self.produce_one(&session, &facts, network_domain, bond, miner_data.clone(), &mut cursor, None, None).await;
+            let outcome = self.produce_one(&session, &facts, network_domain, bond, miner_data.clone(), &mut cursor,
+                &mut projection_retry, required_source, None, None).await;
             let network_lost = self.network_draw_lost.load(std::sync::atomic::Ordering::Relaxed);
             self.flow_context.update_palw_runtime(|r| {
                 r.draws = draws + u64::from(outcome.is_ok());
@@ -1854,6 +1879,7 @@ impl PalwProducerService {
                             // `self.config.riders` — not the lead's `facts.pwu`, which a model class whose floor at the share prices it
                             // otherwise has refused `PwuClaimNotDerived` (the batch never landed).
                             let rider_facts = rider_facts_v1(&facts, self.config.riders as usize);
+                            let mut rider_projection = projection_retry::ProjectionRetryV1::default();
                             if let Err(e) = self
                                 .produce_one(
                                     if accepted_clock { &rider_session } else { &session },
@@ -1862,6 +1888,8 @@ impl PalwProducerService {
                                     bond,
                                     miner_data.clone(),
                                     &mut cursor,
+                                    &mut rider_projection,
+                                    None,
                                     Some((claim, index, retention)),
                                     Some(&mut built),
                                 )
@@ -2349,11 +2377,47 @@ impl PalwProducerService {
         bond: TransactionOutpoint,
         miner_data: MinerData,
         cursor: &mut Option<(Hash64, u64)>,
+        projection: &mut projection_retry::ProjectionRetryV1,
+        required_source: Option<source_request::Source>,
         // **ADR-0164 F-M1: `Some((lead, index, retention))` builds RIDER `index` of `lead` instead of a block** — the job under the rider's
         // derived anchor, the rider's challenge and its lead's retention; the signed envelope is pushed to `riders_out` and no block is
         // made (`Ok(None)`).
         rider: Option<(Hash64, u32, u64)>,
         mut riders_out: Option<&mut crate::palw_rider_outbox::RiderBatchV2>,
+    ) -> Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String> {
+        // A changed root repeats this ordinary inference/draw path from its
+        // beginning. The same allowance spans every signature and full fold;
+        // no old job, lottery result or retained attempt is promoted.
+        for _ in 0..4 {
+            let mut retry = None;
+            let result = self.produce_one_projected_v1(
+                session, facts, network_domain, bond, miner_data.clone(), cursor, required_source,
+                rider, riders_out.as_deref_mut(), &mut retry, projection,
+            ).await?;
+            match retry {
+                Some(next) => projection.hold_unsigned(next)?,
+                None => return Ok(result),
+            }
+        }
+        Err("producer full projection requires fresh signed work after its bounded retry allowance".into())
+    }
+
+    async fn produce_one_projected_v1(
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        facts: &PalwProducerFactsV2,
+        network_domain: Hash64,
+        bond: TransactionOutpoint,
+        miner_data: MinerData,
+        cursor: &mut Option<(Hash64, u64)>,
+        required_source: Option<source_request::Source>,
+        // **ADR-0164 F-M1: `Some((lead, index, retention))` builds RIDER `index` of `lead` instead of a block** — the job under the rider's
+        // derived anchor, the rider's challenge and its lead's retention; the signed envelope is pushed to `riders_out` and no block is
+        // made (`Ok(None)`).
+        rider: Option<(Hash64, u32, u64)>,
+        mut riders_out: Option<&mut crate::palw_rider_outbox::RiderBatchV2>,
+        projection_retry: &mut Option<kaspa_consensus_core::block::BlockTemplate>,
+        projection: &mut projection_retry::ProjectionRetryV1,
     ) -> Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String> {
         let params = &self.consensus_config.params;
         let public_path = if rider.is_none()
@@ -2374,6 +2438,7 @@ impl PalwProducerService {
             }
         };
         let source = read_public()?;
+        source_request::require_matching(required_source, source)?;
         #[cfg(feature = "private-integration-config")]
         let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
@@ -2390,12 +2455,11 @@ impl PalwProducerService {
             }
             None => miner_data,
         };
-        let mut template = self
-            .mining_manager
-            .clone()
-            .get_block_template(session, miner_data)
-            .await
+        let fresh = self.mining_manager.clone().get_block_template(session, miner_data).await
             .map_err(|e| format!("no block template: {e}"))?;
+        // Keep the corrected body across ordinary losing draws only while
+        // the captured parent/clock and public source still match this view.
+        let mut template = projection.select(fresh)?;
         if let Some((job, contract)) = source {
             let parent = template.selected_parent_hash;
             if parent != facts.chain_point {
@@ -2517,11 +2581,7 @@ impl PalwProducerService {
             // A rider has no header position and draws no bucket: its job is the one its lead and its index derive.
             (0u64, 0u64, kaspa_consensus_core::palw_capacity_s567_v1::palw_rider_job_anchor_v1(&lead, index))
         } else {
-            let nonce_bucket = match *cursor {
-                Some((at, next)) if at == pre_pow && next < (1u64 << (64 - PALW_TICKET_NONCE_BUCKET_LOG2)) => next,
-                _ => 0,
-            };
-            *cursor = Some((pre_pow, nonce_bucket + 1));
+            let nonce_bucket = projection_retry::next_nonce_bucket_v1(cursor, pre_pow);
             let nonce = nonce_bucket << PALW_TICKET_NONCE_BUCKET_LOG2;
             (nonce_bucket, nonce, base0_rc_job_anchor_v1(network_domain, pre_pow, facts.class_id, &bond, nonce_bucket))
         };
@@ -2977,6 +3037,29 @@ impl PalwProducerService {
                 }
                 None => (PalwAttemptEnvelopeV2 { attempt: attempt.clone(), signature }.encode_wire(), run.material),
             };
+            template.block.header.nonce = nonce;
+            template.block.header.palw_commitment = commitment;
+            template.block.header.finalize();
+            if params.isolated_gc2_profile_at(template.block.header.daa_score).is_some()
+                || params.isolated_maturity_rules_at(template.block.header.daa_score).is_some()
+            {
+                let mut allowance = std::mem::take(&mut projection.budget);
+                let (projected, remaining) = session.clone().spawn_blocking(move |consensus| {
+                    let result = consensus.project_palw_signed_template_v1(template, &mut allowance);
+                    (result, allowance)
+                }).await;
+                projection.budget = remaining;
+                template = match projected.map_err(|why| format!("signed producer full projection: {why}"))? {
+                    kaspa_consensus_core::block::PalwTemplateProjectionResultV1::Ready(ready) => ready,
+                    kaspa_consensus_core::block::PalwTemplateProjectionResultV1::NeedsSignedWork(next) => {
+                        // The old signed body and its inference have no authority
+                        // for this new pre-PoW root. The outer ordinary worker
+                        // starts a new job/class draw with the same retry budget.
+                        *projection_retry = Some(next);
+                        return Ok(None);
+                    }
+                };
+            }
             // The promise, kept before it is made. See `retain_execution`.
             require_fresh_routing_v2()?;
             let _retention_pin = crate::palw_retention::pin_attempt_publication(message);
@@ -3024,9 +3107,6 @@ impl PalwProducerService {
                 }
             }
             self.last_lead_retention.store(attempt.trace_retention_daa, std::sync::atomic::Ordering::Relaxed);
-            template.block.header.nonce = nonce;
-            template.block.header.palw_commitment = commitment;
-            template.block.header.finalize();
             let block: kaspa_consensus_core::block::Block =
                 template.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
             let hash = block.hash();
@@ -3117,6 +3197,13 @@ impl PalwProducerService {
             let announced = palw_attempt_announcement_v1(material, envelope);
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;
             return Ok(Some((hash, message)));
+        }
+        if params.isolated_gc2_profile_at(template.block.header.daa_score).is_some()
+            || params.isolated_maturity_rules_at(template.block.header.daa_score).is_some()
+        {
+            // A lost ordinary draw returns to the existing worker tick with
+            // its corrected unsigned body and remaining projection allowance.
+            projection.hold_unsigned(template)?;
         }
         Ok(None)
     }

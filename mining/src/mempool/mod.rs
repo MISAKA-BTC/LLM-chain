@@ -188,6 +188,33 @@ impl Mempool {
         self.transaction_pool.build_selector_with_native_carriage(latest_ready_epoch, native)
     }
 
+    pub(crate) fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.transaction_pool.funded_original_candidates()
+    }
+
+    pub(crate) fn build_selector_with_funded_original(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::FundedOriginalTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.transaction_pool.build_selector_with_funded_original(latest_ready_epoch, native, packet)
+    }
+
+
+    pub(crate) fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.transaction_pool.paid_exec_candidates()
+    }
+
+    pub(crate) fn build_selector_with_paid_exec(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::exec_close_carrier::template_packet::PaidExecTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.transaction_pool.build_selector_with_paid_exec(latest_ready_epoch, native, packet)
+    }
+
     pub(crate) fn refresh_native_carriers(&mut self, consensus: &dyn kaspa_consensus_core::api::ConsensusApi) {
         if self.transaction_pool.has_native_carriers() {
             let snapshot = consensus.native_carriage_snapshot_v22();

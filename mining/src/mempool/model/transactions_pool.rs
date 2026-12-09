@@ -26,12 +26,14 @@ use crate::{
 };
 use kaspa_consensus_core::{
     block::TemplateTransactionSelector,
-    palw_native_carrier_index_v22::NativeCarriageSnapshotV22,
-    tx::{MutableTransaction, TransactionId, TransactionOutpoint},
+    palw_native_carrier_index_v22::{NativeCarriageSnapshotV22, NativeCarrierCandidateV22},
+    palw_tb1::qf1_original_carrier::template_packet::{FundedOriginalTemplatePacket, MAX_ROWS_PER_ROLE, original_template_role},
+    palw_tb1::exec_close_carrier::template_packet::{PaidExecTemplatePacket, MAX_ROWS_PER_ROLE as MAX_EXEC_ROWS_PER_ROLE, exec_template_role},
+    tx::{MutableTransaction, Transaction, TransactionId, TransactionOutpoint},
 };
 use kaspa_core::{debug, time::unix_now, trace};
 use std::{
-    collections::{HashSet, hash_map::Keys, hash_set::Iter},
+    collections::{BTreeSet, HashSet, hash_map::Keys, hash_set::Iter},
     iter::once,
     sync::Arc,
 };
@@ -68,6 +70,12 @@ pub(crate) struct TransactionsPool {
     /// and fields of this struct. In particular, `estimated_size` must reflect the exact sum of estimated size
     /// for all current transactions in this collection.
     all_transactions: MempoolTransactionCollection,
+
+    /// Tag-based candidate index only. Authority is verified at the template snapshot.
+    funded_original_rows: [BTreeSet<(u64, TransactionId)>; 4],
+
+    /// Close/program/payee tags are discovery only; the template authenticates the full group.
+    paid_exec_rows: [BTreeSet<(u64, TransactionId)>; 3],
 
     /// Transactions dependencies formed by inputs present in pool - ancestor relations.
     parent_transactions: TransactionsEdges,
@@ -139,6 +147,8 @@ impl TransactionsPool {
         Self {
             config,
             all_transactions: MempoolTransactionCollection::default(),
+            funded_original_rows: std::array::from_fn(|_| BTreeSet::new()),
+            paid_exec_rows: std::array::from_fn(|_| BTreeSet::new()),
             parent_transactions: TransactionsEdges::default(),
             chained_transactions: TransactionsEdges::default(),
             ready_transactions: Frontier::new(target_time_per_block),
@@ -254,6 +264,12 @@ impl TransactionsPool {
             self.palw_market_carriers.insert(id);
         }
 
+        if let Some(role) = original_template_role(&transaction.mtx.tx) {
+            self.funded_original_rows[role as usize].insert((transaction.added_at_daa_score, id));
+        }
+        if let Some(role) = exec_template_role(&transaction.mtx.tx) {
+            self.paid_exec_rows[role as usize].insert((transaction.added_at_daa_score, id));
+        }
         self.all_transactions.insert(id, transaction);
         trace!("Added transaction {}", id);
         Ok(())
@@ -289,6 +305,13 @@ impl TransactionsPool {
         let removed_tx = self.all_transactions.remove(transaction_id).ok_or(RuleError::RejectMissingTransaction(*transaction_id))?;
 
         self.ready_transactions.remove(&(&removed_tx).into());
+        if let Some(role) = original_template_role(&removed_tx.mtx.tx) {
+            self.funded_original_rows[role as usize].remove(&(removed_tx.added_at_daa_score, *transaction_id));
+        }
+
+        if let Some(role) = exec_template_role(&removed_tx.mtx.tx) {
+            self.paid_exec_rows[role as usize].remove(&(removed_tx.added_at_daa_score, *transaction_id));
+        }
 
         // kaspa-pq DNS-finality: keep the attestation index from leaking. This is the single
         // internal removal site (all mempool removal paths funnel through it), so deregistering
@@ -444,12 +467,100 @@ impl TransactionsPool {
         true
     }
 
-    pub(crate) fn build_selector_with_native_carriage(
+    pub(crate) fn funded_original_candidates(&self) -> Vec<Arc<Transaction>> {
+        const MAX_SCAN_PER_ROLE: usize = 4 * MAX_ROWS_PER_ROLE;
+        let mut candidates = Vec::new();
+        for role in &self.funded_original_rows {
+            let prior_count = candidates.len();
+            candidates.extend(
+                role.iter()
+                    .take(MAX_SCAN_PER_ROLE)
+                    .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
+                    .take(MAX_ROWS_PER_ROLE),
+            );
+            if candidates.len() == prior_count {
+                return Vec::new();
+            }
+        }
+        candidates
+    }
+
+    fn ready_funded_original_row(&self, id: &TransactionId) -> Option<&MempoolTransaction> {
+        self.all_transactions.get(id).filter(|row| self.is_ready_in_pool(id) && row.mtx.is_fully_populated())
+    }
+
+    pub(crate) fn build_selector_with_funded_original(
         &self,
         latest_ready_epoch: Option<u64>,
-        native: Option<NativeCarriageSnapshotV22>,
-    ) -> Box<dyn TemplateTransactionSelector> {
-        let Some(native) = native.filter(|s| s.is_service_turn()) else { return self.build_selector(latest_ready_epoch) };
+        native: Option<&NativeCarriageSnapshotV22>,
+        packet: &FundedOriginalTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        if native.and_then(|snapshot| self.ready_native_carrier(snapshot)).is_some() {
+            return None;
+        }
+        let mut lane = self.build_palw_carrier_lane();
+        lane.retain(|entry| !packet.member_ids().contains(&entry.tx.id()));
+        for id in packet.member_ids() {
+            let row = self.ready_funded_original_row(id)?;
+            if !packet.contains(&row.mtx.tx) {
+                return None;
+            }
+            lane.push(SequenceSelectorTransaction::new(row.mtx.tx.clone(), FeerateTransactionKey::from(row).mass));
+        }
+        let mass = lane.iter().try_fold(0u64, |total, row| total.checked_add(row.mass))?;
+        if mass > self.config.maximum_mass_per_block {
+            return None;
+        }
+        let exclude = lane.iter().map(|row| row.tx.id()).collect();
+        Some(self.build_shared_priority_selector(latest_ready_epoch, lane, exclude))
+    }
+
+
+    pub(crate) fn paid_exec_candidates(&self) -> Vec<Arc<Transaction>> {
+        const MAX_SCAN_PER_ROLE: usize = 4 * MAX_EXEC_ROWS_PER_ROLE;
+        let mut candidates = Vec::new();
+        for role in &self.paid_exec_rows {
+            let before = candidates.len();
+            candidates.extend(role.iter().take(MAX_SCAN_PER_ROLE)
+                .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
+                .take(MAX_EXEC_ROWS_PER_ROLE));
+            if candidates.len() == before {
+                return Vec::new();
+            }
+        }
+        candidates
+    }
+
+    pub(crate) fn build_selector_with_paid_exec(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&NativeCarriageSnapshotV22>,
+        packet: &PaidExecTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        // Preserve the adopted native service turn and existing H1 priority.
+        if native.and_then(|snapshot| self.ready_native_carrier(snapshot)).is_some() {
+            return None;
+        }
+        let mut lane = self.build_palw_carrier_lane();
+        lane.retain(|row| !packet.member_ids().contains(&row.tx.id()));
+        for id in packet.member_ids() {
+            let row = self.ready_funded_original_row(id)?;
+            if !packet.contains(&row.mtx.tx) { return None; }
+            lane.push(SequenceSelectorTransaction::new(row.mtx.tx.clone(), FeerateTransactionKey::from(row).mass));
+        }
+        let mass = lane.iter().try_fold(0u64, |total, row| total.checked_add(row.mass))?;
+        if mass > self.config.maximum_mass_per_block { return None; }
+        let exclude = lane.iter().map(|row| row.tx.id()).collect();
+        Some(self.build_shared_priority_selector(latest_ready_epoch, lane, exclude))
+    }
+
+    fn ready_native_carrier(
+        &self,
+        native: &NativeCarriageSnapshotV22,
+    ) -> Option<(TransactionId, &NativeCarrierCandidateV22, u64)> {
+        if !native.is_service_turn() {
+            return None;
+        }
         if let Some(policy) = &native.queue_policy
             && !self
                 .config
@@ -457,9 +568,9 @@ impl TransactionsPool {
                 .as_ref()
                 .is_some_and(|p| p.root() == policy.root() && p.consumer_capacity(p.max_packets as usize, p.max_owned_bytes as usize))
         {
-            return self.build_selector(latest_ready_epoch);
+            return None;
         }
-        let selected = self.native_carriers.entries().find_map(|(id, c)| {
+        self.native_carriers.entries().find_map(|(id, c)| {
             let tx = self.all_transactions.get(&id)?;
             if !self.parent_transactions.get(&id).is_none_or(|p| p.is_empty()) || !tx.mtx.is_fully_populated() {
                 return None;
@@ -467,8 +578,17 @@ impl TransactionsPool {
             let e = native.qualify(c, &tx.mtx.as_verifiable())?;
             let mass = native.mass.check_transaction(&e.envelope, &tx.mtx.as_verifiable()).ok()?;
             (mass <= native.service.slot_mass && mass <= self.config.maximum_mass_per_block).then_some((id, c, mass))
-        });
-        let Some((id, c, mass)) = selected else { return self.build_selector(latest_ready_epoch) };
+        })
+    }
+
+    pub(crate) fn build_selector_with_native_carriage(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<NativeCarriageSnapshotV22>,
+    ) -> Box<dyn TemplateTransactionSelector> {
+        let Some((id, c, mass)) = native.as_ref().and_then(|snapshot| self.ready_native_carrier(snapshot)) else {
+            return self.build_selector(latest_ready_epoch);
+        };
         let tx = self.all_transactions.get(&id).expect("indexed ready native carrier");
         let mut exclude: HashSet<TransactionId> = self.native_carriers.aliases(c).collect();
         let mut lane = vec![SequenceSelectorTransaction::new(tx.mtx.tx.clone(), mass)];
@@ -483,6 +603,15 @@ impl TransactionsPool {
             exclude.insert(h1.tx.id());
             lane.push(h1);
         }
+        self.build_shared_priority_selector(latest_ready_epoch, lane, exclude)
+    }
+
+    fn build_shared_priority_selector(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        mut lane: Vec<SequenceSelectorTransaction>,
+        mut exclude: HashSet<TransactionId>,
+    ) -> Box<dyn TemplateTransactionSelector> {
         // Share occupation with the refill lane. A stale UTXO or classifier
         // rejection of the native/H1 packet must release mass immediately,
         // rather than leaving the rest under a permanently reduced budget.
@@ -1535,6 +1664,66 @@ mod palw_carrier_lane_tests {
         let (size, id) = (mtx.mempool_estimated_bytes(), mtx.id());
         pool.add_transaction(mtx, 0, Priority::Low, size).unwrap();
         id
+    }
+
+    #[test]
+    fn funded_original_candidate_supply_reads_bounded_ready_roles_and_retires_rows() {
+        use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
+
+        let mut pool = pool(false);
+        for nonce in 1..=(MAX_ROWS_PER_ROLE + 2) as u64 {
+            add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, qf1_original_carrier::TAG.to_vec(), nonce, 100, 1));
+        }
+        let reference = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, b"MOE2REF2".to_vec(), 20, 100, 1));
+        let producer = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, b"FOW1PR01".to_vec(), 21, 100, 1));
+        let supplier = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, b"G14SUP02".to_vec(), 22, 100, 1));
+
+        let supplied = pool.funded_original_candidates();
+        assert_eq!(supplied.len(), MAX_ROWS_PER_ROLE + 3);
+        for id in [reference, producer, supplier] {
+            assert!(supplied.iter().any(|tx| tx.id() == id));
+        }
+        // Losing any member leaves the ordinary pool intact but suspends the shortlist.
+        let removed = pool.remove_transaction(&supplier).unwrap();
+        assert!(pool.funded_original_candidates().is_empty());
+        assert!(pool.all_transactions.contains_key(&reference));
+
+        // Normal resubmission after removal restores a single candidate row.
+        assert_eq!(add(&mut pool, removed.mtx), supplier);
+        let supplied = pool.funded_original_candidates();
+        assert_eq!(supplied.len(), MAX_ROWS_PER_ROLE + 3);
+        assert_eq!(supplied.iter().filter(|tx| tx.id() == supplier).count(), 1);
+    }
+
+
+    #[test]
+    fn paid_exec_candidate_supply_is_bounded_ready_and_survives_retransmission() {
+        use kaspa_consensus_core::palw_tb1::{
+            exec_close_carrier::EXEC_CLOSE_CARRIER_TAG, moe2_exec_close::BALLOT_PROGRAM_TAG, panel_payee,
+        };
+        let mut pool = pool(false);
+        for nonce in 1..=(MAX_EXEC_ROWS_PER_ROLE + 2) as u64 {
+            add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, EXEC_CLOSE_CARRIER_TAG.to_vec(), nonce, 100, 1));
+        }
+        let program = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, BALLOT_PROGRAM_TAG.to_vec(), 20, 100, 1));
+        let payee = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, panel_payee::TAG.to_vec(), 21, 100, 1));
+        assert_eq!(pool.paid_exec_candidates().len(), MAX_EXEC_ROWS_PER_ROLE + 2);
+
+        // A tag is not readiness or authority. Snapshot refresh can temporarily
+        // depopulate a transaction without losing its discovery row.
+        pool.all_transactions.get_mut(&program).unwrap().mtx.calculated_fee = None;
+        assert!(pool.paid_exec_candidates().is_empty());
+        pool.all_transactions.get_mut(&program).unwrap().mtx.calculated_fee = Some(1);
+        assert_eq!(pool.paid_exec_candidates().len(), MAX_EXEC_ROWS_PER_ROLE + 2);
+
+        let removed = pool.remove_transaction(&payee).unwrap();
+        assert!(pool.paid_exec_candidates().is_empty());
+        assert!(pool.all_transactions.contains_key(&program));
+        assert_eq!(add(&mut pool, removed.mtx), payee);
+        let candidates = pool.paid_exec_candidates();
+        assert_eq!(candidates.len(), MAX_EXEC_ROWS_PER_ROLE + 2);
+        assert_eq!(candidates.iter().filter(|tx| tx.id() == payee).count(), 1);
+        assert_eq!(pool.paid_exec_rows[2].len(), 1);
     }
 
     #[test]

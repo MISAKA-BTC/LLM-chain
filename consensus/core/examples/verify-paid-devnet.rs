@@ -16,6 +16,12 @@ fn main() -> Result<(), String> {
         .and_then(|manifest| manifest.predecessor_params())
         .ok_or("missing authenticated recovery terms")?;
     summary["predecessorParamsId"] = base.to_string().into();
+    if summary["shortCourtProfile"] == true {
+        let daa = params.palw_deferred_award_fence().ok_or("missing short Court fence")?.daa_score();
+        let clock = params.palw_winner_court_clock.ok_or("missing short Court clock")?;
+        let post_final = params.palw_post_final_policy_at(daa).ok_or("missing short Court post-Final policy")?;
+        summary["courtTiming"] = serde_json::json!({ "court_clock": clock, "post_final": post_final });
+    }
     println!("{summary}");
     Ok(())
 }

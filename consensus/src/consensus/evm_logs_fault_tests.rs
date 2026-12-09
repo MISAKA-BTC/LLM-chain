@@ -98,13 +98,13 @@ impl Native {
 async fn evm_logs_native_exact_side_hash_never_substitutes_same_number_canonical_logs() {
     let mut n = Native::new();
     let genesis = n.node.params().genesis.hash;
-    let siblings = [block(41), block(42)];
-    for b in siblings {
-        n.node.add_empty_utxo_valid_block_with_parents(b, vec![genesis]).await.unwrap();
-    }
+    let siblings = [
+        n.node.add_finalized_empty_block(genesis, 41).await.unwrap(),
+        n.node.add_finalized_empty_block(genesis, 42).await.unwrap(),
+    ];
     let ancestor = n.node.get_sink();
     let side = siblings.into_iter().find(|b| *b != ancestor).unwrap();
-    n.node.add_empty_utxo_valid_block_with_parents(block(43), vec![ancestor]).await.unwrap();
+    n.node.add_finalized_empty_block(ancestor, 43).await.unwrap();
     assert!(n.node.is_chain_block(ancestor).unwrap());
     assert!(!n.node.is_chain_block(side).unwrap());
     assert_ne!(ancestor, n.node.get_sink());

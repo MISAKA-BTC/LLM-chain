@@ -116,13 +116,21 @@ impl HeaderProcessor {
     /// selected-parent EVM lane has no gaps. Inert on every current network
     /// (`evm_activation_daa_score = u64::MAX` ⇒ the rule stays `== v1`).
     fn check_header_version(&self, header: &Header) -> BlockProcessResult<()> {
-        let expected = if header.daa_score >= self.evm_activation_daa_score {
+        let gc2 = self.isolated_gc2_profile.filter(|profile| profile.active_at(header.daa_score));
+        let expected = if gc2.is_some() {
+            kaspa_consensus_core::header::GC2_HEADER_VERSION
+        } else if header.daa_score >= self.evm_activation_daa_score {
             kaspa_consensus_core::constants::EVM_HEADER_VERSION
         } else {
             constants::BLOCK_VERSION
         };
         if header.version != expected {
             return Err(RuleError::WrongBlockVersion(header.version, expected));
+        }
+        header.check_gc2_extension_shape().map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
+        if let Some(profile) = gc2 {
+            kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, header, header.hash)
+                .map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
         }
         // audit R2-#2: the two EVM commitment fields are excluded from the v0/v1
         // header preimage (hashing/header.rs), so on a pre-activation header they
@@ -131,7 +139,7 @@ impl HeaderProcessor {
         // header store / relay / IBD / orphan paths, before the body ever
         // arrives). Enforce zero in HEADER-ONLY validation (body validation keeps
         // the same check as defense-in-depth).
-        if expected < kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+        if header.daa_score < self.evm_activation_daa_score {
             let zero = kaspa_hashes::Hash64::default();
             if header.evm_payload_hash != zero || header.evm_commitment_root != zero {
                 return Err(RuleError::NonZeroEvmHeaderFieldsBeforeActivation);

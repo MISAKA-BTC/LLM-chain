@@ -8,7 +8,7 @@ use misaka_palw_tir::{DType, Dim};
 const FRAME_DOMAIN: &[u8] = b"MISAKA/PALW/TIR/hex64-decoder-frame/v1";
 pub const DOMAIN: &[u8] = b"MISAKA/PALW/TIR/local-decoder-final-carry/v1";
 
-#[derive(Debug, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct DecoderSpec {
     pub program_digest: [u8; 64],
     pub inventory_root: [u8; 64],
@@ -23,6 +23,7 @@ pub struct DecoderSpec {
     pub width: u32,
 }
 
+#[derive(Clone)]
 pub struct RegisteredDecoder {
     pub descriptor: Hash64,
     pub class_id: Hash64,

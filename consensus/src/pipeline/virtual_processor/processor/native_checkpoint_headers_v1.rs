@@ -34,6 +34,7 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         boundary_blue: u64,
     ) -> Result<(), PalwStateV2Error> {
+        self.check_maturity_checkpoint_profile_v1(state)?;
         state.check_moe3_funding_headers(&self.native_redemption_params_v33, |block| {
             match self.headers_store.get_header(block) {
                 Ok(header) => Ok(Some(header.daa_score)),

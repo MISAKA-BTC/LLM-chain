@@ -59,6 +59,8 @@ RPC/JSON atomsは正規10進文字列。UIは8桁以下の小数文字列を厳�
 
 ## 4. Coinbaseを一回分割する
 
+通常producerは元の受賞receiptと選択枝の原資・予算から既定配分を適用する。未成熟出力の支出可能化は元の成熟条件で行う。隔離profile専用BASE入力を通常の原資発見や配分の前提にしない。
+
 ### 4.1 共通の分母
 
 Cは、共通価格付け・発行上限により認証され、同じcanonical sourceへ結合された**通常coinbaseの配分対象新規発行予算**である。取引fee、slash、廃止burn、返金を含めない。将来の市場失敗・未発行取消を見て過去のBFT/検証役務配分を循環的に再計算しない。
@@ -219,3 +221,43 @@ RFC-0009の事後Court契約による正規Final・受賞は通常のMOE3決済�
 受賞時に原資outpoint、元Claim・Ticket・予約・支払先、発行分とその他の残額、各legの上限、元quoteと会計版を一回キーで拘束する。会計は受賞ブロックのPALW状態とUTXO差分で同時に成立する。未成熟の50/20/20/5/5原資は役務支払い、POSITIONの売買や移転、流動性reserve、exportの支出可能残高に入らない。
 
 [RFC-0015 §11](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)の経済成熟後に、元条件の範囲で市場と役務の各legを一度ずつ決済する。従来の即時市場反映・次ブロックretryをそのまま適用しない。成熟が価格・期限条件を越えた市場legは元条件の期限処理へ送る。期限処理は拘束原資の会計に記録し、支出可能化には経済成熟および元の決済条件を要する。未受賞Ticketの失効は元予算の解放に限り、受賞済み市場legのburnとは別に記録する。元quoteを事後に延長しない。
+
+### v5拘束原資の部分精算と残額（2026-12-07 隔離実装規範）
+
+元原資の発行版とCourt v5の拘束は独立の軸とする。RFC-0015 §11.2.1–11.2.2の新しい処理境界以降、成熟したv5原資の役務・市場・期限処理にも既存の用途別remainder domainを適用する。domain名のv2は残余IDの導出方式であり、original-v1原資をexpiry-v2へ昇格させる印ではない。元source policy、EXEC slot、未配分額、未設定BFT枠と手数料を各receiptに保持する。
+
+成熟時点で成立している元役務planへの支払は市場購入と独立して一回行う。市場が価格・dust・容量条件を満たさなければ市場legを拘束残額へ残し、元期限内の次の循環選定で再評価する。同じ原資を同じDAAで二度価格付けしない。購入不成立だけで役務権を取り消したり、役務支払済み額を市場原資へ加えたりしない。役務受取人と合計は元LockedAwardのplanに固定する。plan未設定のBFT分を後から別planへ付け替えない。
+
+一回の候補では元入力から役務額を先に引き、その残余を市場入力とする。市場成立時は購入額とLP現金脚だけをreserveへ移す。元期限を過ぎたoriginal-v1は市場を未成功終端とし、市場legを同じ拘束scriptの残余へ保存する。expiry-v2だけは元市場legの実額をburnし、役務・未設定枠・手数料を除外する。元期限当日の正常購入は許可し、翌DAA以降は禁止する。期限判定は元quoteを使い、成熟が遅れたことを延長理由にしない。
+
+残余は直前の入力outpointとClaimを用いる既存service/reserve/expiry-remainder domainで逐次導出する。金額ゼロの控除では入力を移さず、残額ゼロでは出力を作らない。正の残余は元の拘束script、is_coinbase、実UTXOのblock_daa_scoreを維持する。IssuedFunding.source_daaをこのUTXO属性へ代入しない。入力額は役務debit、市場reserve振替、実burn、最終拘束残額の和に等しくなければならない。
+
+用途別debitはkernel table 212の `MOE3/v5/maturity-debit/ || Claim ID || kind:u8` に置く。kindは0=役務、1=市場reserve、2=期限後burnとし、1と2は同じClaimで共存できない。全recordは版1、成熟receiptのblock、処理block/DAA、元入力outpoint/額、元UTXO DAA、debit額、残余outpoint/額をBorshで結合し、残余無し231 B／有り307 Bとする。市場決定は `MOE3/v5/maturity-terminal/ || Claim` の74 B（version:u8、kind:u8、block:64 B、DAA:u64）へ保存し、kind1=fill、2=元v2 expiry、3=元v1保管を区別する。価格再試行は `MOE3/v5/maturity-price/ || Claim` の72 B（block、DAA）を保存し、fillには同じblock/DAAの価格記録を必須とする。original-v1の市場未成功終端はburn recordを作らず、AwardReceiptの元未配分額と残余を保存する。
+
+新規成熟でMaturityReceiptを一度保存した後も、新しい市場効果の前には同batchのCourt・停止・元期限と残余所有を再検査する。既に成立した支払queueや第三者POSITIONを後発反証で逆仕訳しない。反証成立時に未成熟又は未支出のどの報酬legを没収するかは別判断であり、本項は没収・再配分の権限を追加しない。
+
+### 新規GC2契約のworker D失権と残額保全（2026-12-07 採択・公開未発効）
+
+適用は、新しいGC2 owner署名が独立full profile内の版1失権規則と将来のfrom_daaを承諾し、その元Original受付と同じ遷移でimmutable contract-sourceを保存した契約だけとする。後から到達したDAA、旧registrationの包み直し、既存LockedAwardへのmarker追加による昇格を認めない。GC2 markerの読者は、full profile、署名対象登録、元Original、EXEC close・slot・reservationと原認証文脈を再照合する。marker不在は旧契約として扱い、矛盾したmarkerを旧契約へ降格して受け入れない。
+
+元Claimについて最初の正規Court反証が確定し、まだ経済成熟・市場執行されていない場合に限り、workerのPOSITION購入予算Dだけを失権burnする。単一modelの元AwardReceiptから `D = purchase - lp_cash` をchecked arithmeticで計算する。LP購入JとLP現金Aはそれぞれ元lp_cashであり、反証後も `J+A = 2*lp_cash` を元custodyへ残す。C=100、元fee等7なら、D=50だけを実元UTXOから引き、残額57（LP40、P5、F5、その他7）を保持する。責任bond回収、Courtの49%/51%配分、通常取引feeとは別原資であり混算しない。
+
+この処理は元AwardReceipt、LockedAward、IssuedFundingのbyte列を変更しない。新しいimmutable loss receiptが元市場注文の終端を示し、縮小quoteの作成、LP注文への付替え、worker POSITION発行、既発行POSITIONや確定済みreserveの逆仕訳を許可しない。G05の同じ親L/cursorから選ぶ一件だけが処理対象であり、新しく同候補にできたLをその場で失権・成熟させない。候補Court後に原資格を照合し、別carrier・duplicate・同じClaimの再訪ではDを再処分しない。
+
+LP/P/F/feeの処分権をDの失権から導かない。特に本処理対象のv5 LockedAwardでは、元v2市場expiryも元Claimの経済成熟とCourt資格を必要とする。反証Claimにはその条件が成立しないため、**反証と元期限超過だけでLP残額をburnしない**。独立したexpiry権が元契約から立証されない間は、original-v1/v2ともLPを元拘束のまま残す。既存の非v5 expiry規則をこの追加で変更しない。将来正当に成立する元権限の実行があっても対象は残額だけであり、Dを二度burnできない。今回の版1では新LP expiry rowを受理しない。
+
+Panelの元draw・完全再実行承認・二者署名済み支払先と、BFTの元source期間より前の認証済み役務planは保持する。ただし受取planの存在だけを、反証後の独立した履行・成熟receiptと扱わない。現v5の支払gateはClaim全体の成熟に結合しているので、本失権処理では新しいP/F支払queueを作らない。既払いqueueは戻さず、未成立分・plan未設定分は各元予約へ残す。反証後の履行別実支払や残額最終処理は、元資格・期限・責任を満たす独立gateを立証してから行う範囲として残す。単なる残額保管を実支払完了と報告しない。
+
+kernel table 212の `MOE3/v5/worker-forfeit/ || Claim` に版1の固定幅loss receiptを置く。Borsh順は、version:u8、protocol_profile/rules_id/authorization_digest/award/first_refutation_digest/処理block（各64 B）、処理DAA:u64、元input outpoint（68 B）、input額/実UTXO DAA/source DAA/D/残存LP市場額（各u64）、任意残余outpoint・額とし、残余無し502 B／有り578 Bとする。authorization digestはGC2 sourceの全固定fieldsを `MISAKA/MOE3/worker-forfeit-authority/v1` で、first-refutation digestは正規Qf1RefutationReceipt全文を `MISAKA/MOE3/worker-forfeit-refutation/v1` でSHA3-512に拘束する。未知version・未知row・orphan receiptを拒否する。
+
+正の残余outpointは `MISAKA/MOE3/worker-forfeit-remainder/v1`、直前input txid、4-byte big-endian index、Claimを連結したSHA3-512をtxidとしindex=0で導出する。候補block hashやnonceを導出へ入れない。同じ元拘束script、coinbase属性、実UTXO block_daa_scoreを保存し、source_daaとの等置を要求しない。Dの実burn累計は `MOE3/v5/worker-forfeit-total` のu128へ記録し、通常市場expiry累計や責任bond回収と区別する。
+
+Loss receipt、元市場注文の終端、用途別残額、D累計、実UTXO除去・残余作成、MuHashを同じPALW/native・UTXO候補journalで確定する。元入力と合成UTXOの不一致、残余衝突、保存則違反、認証不足では候補全体を破棄する。undo/redoと同一点のpruned/startup復元で、元入力が再利用可能なまま残っていないこと、残額の額・script・元DAAが一致すること、D累計が選択中のloss receiptの和であることを照合する。
+
+G05の専用system-work枠では、親と候補それぞれの従来9 custody行にloss receipt・D累計・first-refutationを加えた計24行と、GC2認証の各6固定幅行（各状態最大5658 B）をdecode前に計上する。raw読取上限はchecked `24*max_custody_bytes + 2*5658` とする。通常transaction Massへの架空換算をせず、実native wire scan、型付き保持領域、固定認証capture、journal出力を別に予約する。Original受入・profile採択時には元深さ、`150+216d` のsearch、`506+216d` の成熟receiptに加え、正常one-model LockedAwardの最大5921 B（固定1097 Bと、PANEL最大3行・BFT最大64行の各72 B）を収めることを確認し、後でcursorが到達してから全blockを拒否する契約を作らない。
+
+## GC2新規契約
+
+GC2は新規登録に適用する版付き契約である。以下は2026-12-07の指示に基づく隔離実装・検証の規範とする。公開パラメータと発効境界は未採択。既受理Claimは受付時の署名、期限、責任、会計に従う。
+
+GC2のAwardLockedと派生POSITIONは[RFC-0015](0015-dag-blocks-and-settlement.md#gc2新規契約)のMaturityReceipt成立後に一度だけ支出可能とする。50:20:20:5:5の配分を維持し、利用者escrowと条件付き報酬、未発行枠を区別する。不成功精算は元の版付きplanを読む。 [RFC-0011](0011-gate-c-and-consensus-credit.md#gc2新規契約)。

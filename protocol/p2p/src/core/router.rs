@@ -148,6 +148,7 @@ pub struct Router {
     /// The outgoing route for sending messages to this peer
     outgoing_route: MpscSender<Outbound<KaspadMessage>>,
     outgoing_budget: Arc<MemoryBudget>,
+    gc2_certificate_limit_v1: AtomicU32,
 
     /// A channel sender for internal event management. Used to send information from each router to a central hub object
     hub_sender: MpscSender<HubEvent>,
@@ -207,6 +208,7 @@ impl Router {
             routing_map_by_id: RwLock::new(HashMap::new()),
             outgoing_route,
             outgoing_budget: connection_budget(),
+            gc2_certificate_limit_v1: AtomicU32::new(0),
             hub_sender,
             mutable_state: Mutex::new(RouterMutableState::new(Some(start_sender), Some(shutdown_sender))),
         });
@@ -378,6 +380,9 @@ impl Router {
     }
 
     /// Routes a message coming from the network to the corresponding registered flow
+    pub fn set_gc2_certificate_limit_v1(&self, limit: u32) {
+        self.gc2_certificate_limit_v1.store(limit, Ordering::Release);
+    }
     pub fn route_to_flow(&self, msg: KaspadMessage) -> Result<(), ProtocolError> {
         if msg.payload.is_none() {
             debug!("P2P, Route to flow got empty payload, peer: {}", self);
@@ -388,6 +393,10 @@ impl Router {
         }
         if !row_stream_generation_bounded_v1(msg.payload.as_ref().expect("payload was just verified")) {
             return Err(ProtocolError::Other("PALW row stream generation is not one bounded current generation"));
+        }
+        if !gc2_message_bounded_v1(msg.payload.as_ref().expect("payload was just verified"),
+            self.gc2_certificate_limit_v1.load(Ordering::Acquire) as usize) {
+            return Err(ProtocolError::Other("GC2 relay message exceeds negotiated profile bounds"));
         }
         let msg_type: KaspadMessagePayloadType = msg.payload.as_ref().expect("payload was just verified").into();
         // Handle the special case of a reject message ending the connection
@@ -613,6 +622,7 @@ mod candidate_summary_route_tests {
             hub_sender,
             mutable_state: Mutex::new(RouterMutableState::new(None, None)),
             outgoing_budget: connection_budget(),
+            gc2_certificate_limit_v1: AtomicU32::new(0),
         }
     }
 
@@ -688,5 +698,49 @@ mod candidate_summary_route_tests {
         assert!(summary.try_recv().is_ok());
         assert!(summary.try_recv().is_ok());
         assert!(relay.try_recv().is_err());
+    }
+}
+
+fn gc2_message_bounded_v1(payload: &KaspadMessagePayload, frame_limit: usize) -> bool {
+    use kaspa_consensus_core::palw_gc2::certificate::{HEADER_BYTES, VOTE_BYTES, MAGIC};
+    let hash = |bytes: &[u8]| bytes.len() == 64;
+    match payload {
+        KaspadMessagePayload::Gc2CertificateBroadcast(raw) => {
+            let b = &raw.certificate;
+            if frame_limit == 0 || !hash(&raw.original_block) || b.len() < HEADER_BYTES || b.len() > frame_limit
+                || &b[..8] != MAGIC || b[8..10] != 1u16.to_le_bytes() { return false; }
+            let n = u16::from_le_bytes(b[HEADER_BYTES-2..HEADER_BYTES].try_into().unwrap()) as usize;
+            n > 0 && n.checked_mul(VOTE_BYTES).and_then(|n| n.checked_add(HEADER_BYTES)) == Some(b.len())
+        }
+        KaspadMessagePayload::Gc2CertificateInventoryRequest(raw) =>
+            frame_limit != 0 && hash(&raw.protocol_profile) && hash(&raw.after_certificate_id) && (1..=16).contains(&raw.limit),
+        KaspadMessagePayload::Gc2CertificateInventory(raw) =>
+            frame_limit != 0 && hash(&raw.protocol_profile) && hash(&raw.after_certificate_id)
+                && raw.entries.len() <= 16 * 128 && raw.entries.len().is_multiple_of(128)
+                && (raw.complete || !raw.entries.is_empty()),
+        KaspadMessagePayload::Gc2CertificateRequest(raw) =>
+            frame_limit != 0 && hash(&raw.protocol_profile) && hash(&raw.certificate_id),
+        _ => true,
+    }
+}
+#[cfg(test)]
+mod gc2_relay_bounds_tests {
+    use super::*;
+    #[test]
+    fn gc2_messages_require_negotiation_and_exact_bounded_extents() {
+        use crate::pb::*;
+        use kaspa_consensus_core::palw_gc2::certificate::{HEADER_BYTES, VOTE_BYTES, MAGIC};
+        let mut cert = vec![1; HEADER_BYTES + VOTE_BYTES];
+        cert[..8].copy_from_slice(MAGIC); cert[8..10].copy_from_slice(&1u16.to_le_bytes());
+        cert[HEADER_BYTES-2..HEADER_BYTES].copy_from_slice(&1u16.to_le_bytes());
+        let mut raw = Gc2CertificateBroadcastMessage { original_block: vec![1;64], certificate:cert };
+        assert!(!gc2_message_bounded_v1(&KaspadMessagePayload::Gc2CertificateBroadcast(raw.clone()),0));
+        assert!(gc2_message_bounded_v1(&KaspadMessagePayload::Gc2CertificateBroadcast(raw.clone()),raw.certificate.len()));
+        let len=raw.certificate.len(); raw.certificate.push(0);
+        assert!(!gc2_message_bounded_v1(&KaspadMessagePayload::Gc2CertificateBroadcast(raw),len+1));
+        let mut page=Gc2CertificateInventoryMessage { protocol_profile:vec![1;64],after_certificate_id:vec![0;64],entries:vec![2;16*128],complete:false };
+        assert!(gc2_message_bounded_v1(&KaspadMessagePayload::Gc2CertificateInventory(page.clone()),len));
+        page.entries.push(0);
+        assert!(!gc2_message_bounded_v1(&KaspadMessagePayload::Gc2CertificateInventory(page),len));
     }
 }

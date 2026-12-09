@@ -105,6 +105,32 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
     ) -> Box<dyn TemplateTransactionSelector> {
         self.manager.mempool.read().build_selector_with_native_carriage(latest_ready_epoch, native)
     }
+
+    fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.manager.mempool.read().funded_original_candidates()
+    }
+
+    fn build_selector_with_funded_original(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::FundedOriginalTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.manager.mempool.read().build_selector_with_funded_original(latest_ready_epoch, native, packet)
+    }
+
+    fn paid_exec_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        self.manager.mempool.read().paid_exec_candidates()
+    }
+
+    fn build_selector_with_paid_exec(
+        &self,
+        latest_ready_epoch: Option<u64>,
+        native: Option<&kaspa_consensus_core::palw_native_carrier_index_v22::NativeCarriageSnapshotV22>,
+        packet: &kaspa_consensus_core::palw_tb1::exec_close_carrier::template_packet::PaidExecTemplatePacket,
+    ) -> Option<Box<dyn TemplateTransactionSelector>> {
+        self.manager.mempool.read().build_selector_with_paid_exec(latest_ready_epoch, native, packet)
+    }
 }
 
 impl MiningManager {

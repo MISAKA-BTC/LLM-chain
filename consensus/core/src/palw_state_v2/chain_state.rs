@@ -2137,7 +2137,8 @@ impl PalwChainStateV2 {
     ) -> Result<u128, PalwStateV2Error> {
         let legacy = self.palw_slashable_available_v1(bond, now_daa, settled_anchor_depth, window_court);
         let held = crate::palw_native_budget_binding_v1::native_budget_held_for_bond_v1(self, bond, now_daa)?;
-        Ok(legacy.saturating_sub(held).saturating_sub(super::bmr1::qf1::balance(self, *bond)?.into()))
+        Ok(legacy.saturating_sub(held).saturating_sub(super::bmr1::qf1::balance(self, *bond)?.into())
+            .saturating_sub(super::gc2_panel_v2::balance(self, *bond)?.into()))
     }
 
     /// **The `Valid` locks on `bond` the fold counts as live at `now_daa`, by claim** — the filter
@@ -4021,6 +4022,8 @@ impl PalwChainStateV2 {
         {
             return Err(PalwStateV2Error::CarriageInconsistent("private MOE2 attempt lacks a unique work settlement".into()));
         }
+        super::private_moe2_settlement::assert_gc2_settlement_consistency(self)
+            .map_err(|why| PalwStateV2Error::CarriageInconsistent(format!("GC2 attempt consumption: {why:?}")))?;
         // Lane BUDGET: the bond budget's own invariants (windows = Σ in-window reservations, open counts, releases, consumption within
         // reservation) — a carriage decodes whatever its tail holds, so an import is refused on a bent engine.
         if let Some(budget) = &self.bond_budget {

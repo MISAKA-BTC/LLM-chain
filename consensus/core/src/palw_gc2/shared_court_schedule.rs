@@ -1,0 +1,154 @@
+//! Isolated prospective shared Court/dealer calendar. The original dealer descriptor,
+//! profile, retained authorizations and signed funding horizons remain immutable.
+use crate::{
+    Hash64,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_gc2::{court_schedule, profile::Gc2Profile},
+    palw_state_v2::{
+        gc2_dealer_funding::FundingPolicy,
+        gc2_dealer_lifecycle::plan2::{uses_conditional_funding, PlanAuthorizationV2},
+    },
+};
+use sha3::{Digest, Sha3_512};
+use std::{io, sync::LazyLock};
+
+// Filled from the verified R11 four-node checkpoint before candidate build.
+pub const FROM_DAA: u64 = 1_974;
+pub const UNIT_WIDTH: u64 = 10;
+pub const UNIT_LIMIT: u16 = 128;
+pub const PERIOD: u8 = 4;
+pub(crate) const SHARED_SUPPLY: crate::palw_state_v2::gc2_shared_calendar::SharedSupply =
+    crate::palw_state_v2::gc2_shared_calendar::SharedSupply {
+        positions: UNIT_LIMIT,
+        total: [1, 125_000, 500_000, 500_000, 500_000, 137_344_553_588],
+        ordinary: [0, 25_000, 100_000, 100_000, 100_000, 27_468_910_718],
+        retained_bytes: court_schedule::NETWORK_STOCK_BYTES,
+        io_available: 134_217_728,
+        transport_available: 4_194_304,
+    };
+const R11_ANCHOR: [u8; 64] = [
+    0x25, 0xf4, 0x42, 0xe8, 0x8e, 0xbc, 0x9c, 0x8d, 0x96, 0xe6, 0xa2, 0x34, 0xb6, 0x21, 0x3d, 0x1a, 0xac, 0x7e, 0x24, 0xf6, 0x0d,
+    0xb3, 0x62, 0x13, 0x39, 0x38, 0x81, 0xba, 0xb3, 0x44, 0x2d, 0x22, 0xd6, 0x12, 0x8d, 0xcf, 0x72, 0x57, 0x59, 0x35, 0x04, 0xbb,
+    0xbd, 0xfc, 0x44, 0x7d, 0x63, 0x41, 0xb7, 0xd0, 0x16, 0xc6, 0xa0, 0x64, 0x7d, 0x9c, 0x53, 0xe1, 0x4b, 0xc0, 0x6c, 0xcf, 0xef,
+    0xc9,
+];
+const PREDECESSOR: [u8; 64] = [
+    0x1f, 0x77, 0x24, 0x5b, 0xc4, 0xec, 0x74, 0xcc, 0x5b, 0xa6, 0xbb, 0x79, 0x8b, 0x7a, 0xc9, 0x06, 0xae, 0x5c, 0x29, 0xbb, 0x19,
+    0x81, 0xd1, 0xc1, 0xb7, 0x6c, 0x2c, 0xdf, 0x10, 0x92, 0xe4, 0x59, 0x71, 0x85, 0x27, 0xe6, 0x9d, 0x66, 0xb9, 0x41, 0x1b, 0xb2,
+    0x09, 0x91, 0x32, 0xaa, 0xd2, 0xe2, 0x96, 0x72, 0xa2, 0xf5, 0x08, 0xef, 0x1a, 0x73, 0x33, 0xcf, 0xfe, 0xe9, 0xa4, 0x81, 0x6b,
+    0xba,
+];
+const SHARED: [u8; 64] = [
+    0xe1, 0xdd, 0xb4, 0xd6, 0x06, 0xec, 0x47, 0x88, 0x20, 0x73, 0xf1, 0xd7, 0xd0, 0x49, 0xad, 0x91, 0x53, 0xc1, 0xc4, 0x10, 0xfc,
+    0x31, 0x7b, 0x4d, 0x56, 0xc0, 0xb2, 0x85, 0x3c, 0x71, 0x4e, 0x64, 0xf3, 0x0c, 0x45, 0x7e, 0x89, 0x70, 0xb0, 0x39, 0x9a, 0x41,
+    0xca, 0x7b, 0x43, 0x7f, 0x53, 0xae, 0x5e, 0xdf, 0x2d, 0x99, 0x14, 0x2c, 0xf7, 0x06, 0xd4, 0xc1, 0x0d, 0xf8, 0xc8, 0xe2, 0x52,
+    0xc3,
+];
+
+pub fn active(profile: Gc2Profile, daa: u64) -> bool {
+    FROM_DAA != u64::MAX && daa >= FROM_DAA && court_schedule::active(profile, daa)
+}
+pub fn selected(params: &Params, daa: u64) -> bool {
+    params.isolated_court_schedule_active_at(daa) && params.isolated_gc2_profile_at(daa).is_some_and(|p| active(p, daa))
+}
+pub fn is_shared_id(id: Hash64) -> bool {
+    id.as_bytes() == SHARED
+}
+pub fn predecessor_id() -> Hash64 {
+    Hash64::from_bytes(PREDECESSOR)
+}
+pub fn policy_id() -> Hash64 {
+    Hash64::from_bytes(SHARED)
+}
+pub(crate) fn id() -> Hash64 {
+    static ID: LazyLock<Hash64> = LazyLock::new(|| {
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/isolated/GC2/shared-calendar/v1")
+                .chain_update(court_schedule::id().as_byte_slice())
+                .chain_update(R11_ANCHOR)
+                .chain_update(FROM_DAA.to_le_bytes())
+                .chain_update(PREDECESSOR)
+                .chain_update(SHARED)
+                .chain_update(UNIT_WIDTH.to_le_bytes())
+                .chain_update(UNIT_LIMIT.to_le_bytes())
+                .chain_update([PERIOD, 2, 1])
+                .chain_update(b"selected-unit-windows/ordinary+legacy/two-court-phases-including-existing/alternating-dealer-pairs/v1")
+                .finalize()
+                .into(),
+        )
+    });
+    *ID
+}
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+pub fn funding_policy_id_for_manifest(manifest: &super::profile::IsolatedGc2Manifest, open: u64) -> io::Result<Hash64> {
+    let profile = manifest.contract_id().map_err(|_| invalid("invalid isolated GC2 manifest"))?;
+    if cfg!(feature = "private-integration-config") && open >= FROM_DAA && court_schedule::matches(manifest.genesis, profile, open) {
+        if manifest.dealer.capacity_policy != predecessor_id() {
+            return Err(invalid("shared calendar has a different predecessor policy"));
+        }
+        Ok(policy_id())
+    } else {
+        Ok(manifest.dealer.capacity_policy)
+    }
+}
+pub fn funding_policy_for_plan(params: &Params, open: u64, original: &FundingPolicy) -> io::Result<FundingPolicy> {
+    let desc = params.isolated_gc2_dealer_descriptor().ok_or_else(|| invalid("isolated dealer descriptor missing"))?;
+    if original.id()? != desc.capacity_policy {
+        return Err(invalid("dealer funding template differs from its original descriptor"));
+    }
+    let Some(profile) = params.isolated_gc2_profile_at(open) else {
+        return Ok(original.clone());
+    };
+    if !selected(params, open) || funding_policy_id_for_manifest(profile.manifest(), open)? != policy_id() {
+        return Ok(original.clone());
+    }
+    if desc.capacity_policy != predecessor_id() {
+        return Err(invalid("shared calendar has a different predecessor policy"));
+    }
+    let mut offer = original.clone();
+    offer.shared.retained_bytes = court_schedule::NETWORK_STOCK_BYTES;
+    if offer.shared != SHARED_SUPPLY || offer.id()? != policy_id() {
+        return Err(invalid("shared dealer funding opening changes frozen policy terms"));
+    }
+    Ok(offer)
+}
+pub(crate) fn check_plan_source(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    signed_parent: Hash64,
+    conditional: bool,
+    id: Hash64,
+    accepting_daa: u64,
+) -> io::Result<()> {
+    let desc = params.isolated_gc2_dealer_descriptor().ok_or_else(|| invalid("isolated dealer descriptor missing"))?;
+    if !conditional || !selected(params, accepting_daa) {
+        return if id == desc.capacity_policy { Ok(()) } else { Err(invalid("dealer policy outside shared PLAN3 activation")) };
+    }
+    let anchor = native.get_header(signed_parent).map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.to_string()))?;
+    if !selected(params, anchor.daa_score) {
+        return if id == desc.capacity_policy { Ok(()) } else { Err(invalid("early signed original cannot change dealer policy")) };
+    }
+    if desc.capacity_policy != predecessor_id() || id != policy_id() || !on_held_history(native, signed_parent)? {
+        return Err(invalid("new PLAN3 must name the shared policy on its bound R11 history"));
+    }
+    Ok(())
+}
+pub(crate) fn on_held_history(native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<bool> {
+    native.palw_gc2_checked_ancestor_v1(Hash64::from_bytes(R11_ANCHOR), anchor)
+}
+pub(crate) fn retained_policy_matches(params: &Params, base: Hash64, id: Hash64, opening: Option<PlanAuthorizationV2>) -> bool {
+    if id == base {
+        return true;
+    }
+    base == predecessor_id()
+        && is_shared_id(id)
+        && opening.is_some_and(|a| {
+            uses_conditional_funding(a.version)
+                && selected(params, a.accepted_daa)
+                && params.isolated_gc2_profile_at(a.accepted_daa).is_some_and(|p| p.id() == a.protocol_profile)
+        })
+}

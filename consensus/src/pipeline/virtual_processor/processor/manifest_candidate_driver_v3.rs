@@ -21,7 +21,11 @@ impl VirtualStateProcessor {
                 Self,
             >("Manifest physical sources", &why))
         };
-        let ordered = self.acceptance_ordered_mergeset_without_selected_parent(&ctx.ghostdag_data, point.daa_score);
+        let ordered = if let Some(order) = ctx.gc2_order() {
+            order.blocks().iter().skip(1).copied().collect::<Vec<_>>()
+        } else {
+            self.acceptance_ordered_mergeset_without_selected_parent(&ctx.ghostdag_data, point.daa_score)
+        };
         let blocks = u64::try_from(ordered.len())
             .ok()
             .and_then(|count| count.checked_add(1))
@@ -142,10 +146,11 @@ impl VirtualStateProcessor {
                     replay_budget: &mut *input.replay_budget,
                     quote: &mut *input.quote,
                 }),
+                None,
             )? {
                 PalwCandidateResultV3::Projected { fees, relay, fees_match_actual } => (fees, relay, fees_match_actual),
                 refusal @ PalwCandidateResultV3::Refused { .. } => return Ok(refusal),
-                PalwCandidateResultV3::Prepared(_) | PalwCandidateResultV3::TemplateReady => {
+                PalwCandidateResultV3::Prepared(_) | PalwCandidateResultV3::TemplateReady { .. } | PalwCandidateResultV3::TemplateProjected => {
                     return Err(unavailable("projection unexpectedly finalized a candidate").into());
                 }
             };
@@ -168,7 +173,7 @@ impl VirtualStateProcessor {
             if input.mode == NativeManifestCandidateModeV3::ProjectTemplateFees {
                 // The caller rebuilds commitments/rewards and re-signs if any
                 // pre-pow field changes. This result never enters chain commit.
-                return Ok(PalwCandidateResultV3::TemplateReady);
+                return Ok(PalwCandidateResultV3::TemplateReady { actions });
             }
             // Only converged UTXO acceptance may validate deposit locks and
             // the producer commitment. The projection above returned market
@@ -207,8 +212,9 @@ impl VirtualStateProcessor {
                     replay_budget: &mut *input.replay_budget,
                     quote: &mut *input.quote,
                 }),
+                None,
             )?;
-            if matches!(result, PalwCandidateResultV3::Projected { .. } | PalwCandidateResultV3::TemplateReady) {
+            if matches!(result, PalwCandidateResultV3::Projected { .. } | PalwCandidateResultV3::TemplateReady { .. } | PalwCandidateResultV3::TemplateProjected) {
                 return Err(unavailable("strict candidate returned only a fee projection").into());
             }
             return Ok(result);

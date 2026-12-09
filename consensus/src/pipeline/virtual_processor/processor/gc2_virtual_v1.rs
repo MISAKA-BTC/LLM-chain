@@ -1,0 +1,216 @@
+//! Ordinary GC2 virtual resolution. The secure winner and confirmation frontier
+//! use authenticated credit and accepted SecurityParent links. A body tip can
+//! extend the execution ledger only after the ordinary UTXO/native fold succeeds.
+use super::*;
+use crate::model::stores::gc2_ledger::{self, DbGc2LedgerStore, Gc2VirtualSidecarV1, Gc2VirtualSidecarV2};
+use kaspa_consensus_core::palw_gc2::{credit::CertifiedCreditIndex,profile::Gc2Profile};
+
+pub(super) fn local(reason:impl std::fmt::Display)->PalwLocalTransitionFaultV1 {
+    kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<VirtualStateProcessor>(
+        "GC2 virtual resolution",&reason.to_string()).into()
+}
+
+fn rule(error: RuleError)->PalwLocalTransitionFaultV1 {
+    match error {
+        RuleError::ConsensusExiting=>PalwLocalTransitionFaultV1::Shutdown,
+        RuleError::LocalNativeCapacityUnavailable(why)=>why.into(),
+        RuleError::LocalNativeStateContextUnavailable(why)=>PalwLocalTransitionFaultV1::Context(why),
+        other=>local(other),
+    }
+}
+
+impl VirtualStateProcessor {
+    fn gc2_executed_evm_root_v1(&self, block:BlockHash)->Result<Option<Hash64>,PalwLocalTransitionFaultV1>{
+        let header=self.headers_store.get_header(block).map_err(local)?;
+        if block==self.genesis.hash || header.daa_score<self.evm_activation_daa_score{return Ok(None)}
+        let root=self.evm_header_store.get(block).map_err(local)?.commitment_root();
+        if root!=header.evm_commitment_root{return Err(local("GC2 EVM header/execution commitment mismatch"))}
+        Ok(Some(root))
+    }
+
+    pub(crate) fn gc2_checked_publication_v1(&self,profile:Gc2Profile)->std::io::Result<(BlockHash,Option<kaspa_consensus_core::evm::CanonicalEvmHeads>)>{
+        use std::io::{Error,ErrorKind};
+        use crate::consensus::reader_store_io_error;
+        let pending=|why:String|Error::new(ErrorKind::WouldBlock,why);
+        let invalid=|why:&'static str|Error::new(ErrorKind::InvalidData,why);
+        self.gc2_checked_history_read_v1(||{
+            let (generation,state,published)=self.lkg_virtual_state.load_gc2_versioned();
+            let Some(row)=published else{return Err(pending("GC2 published virtual unavailable".into()))};
+            row.check_view(profile,&state).map_err(reader_store_io_error)?;
+            let confirmed=row.confirmed_head().ok_or_else(||pending("GC2 confirmed publication unavailable".into()))?;
+            self.gc2_verified_bootstrap_v1(profile)?;
+            let tip=self.gc2_virtual_ledger_tip_v1(&state).map_err(|why|pending(why.to_string()))?;
+            let parent=self.palw_historical_state_checked_v1(tip)?;
+            if parent.committed_root()!=row.parent_palw_commitment{return Err(invalid("GC2 published native parent commitment differs"))}
+            let observed=self.gc2_observed_index_v1(profile)?;
+            let index=observed.checked_index().map_err(|error|pending(format!("GC2 observed index: {error:?}")))?;
+            let root=index.root().map_err(|_|invalid("GC2 observed index encoding failed"))?;
+            let (selected,frontier)=self.gc2_credit_heads_v1(profile,index,root)?;
+            if root!=row.certified_index{return Err(pending("GC2 newer credit observations await publication".into()))}
+            if (selected,frontier)!=(row.secure_head,confirmed)
+                || self.gc2_route_v1(profile,selected,tip,false)?.distance.is_none(){
+                return Err(invalid("GC2 published head differs from complete authenticated credit history"));
+            }
+            let expected=if self.gc2_executed_evm_root_v1(tip).map_err(|e|pending(e.to_string()))?.is_some(){
+                let safe=self.gc2_executed_evm_root_v1(confirmed).map_err(|e|pending(e.to_string()))?.map(|_|confirmed).unwrap_or_default();
+                Some(kaspa_consensus_core::evm::CanonicalEvmHeads{latest:tip,safe,finalized:Hash64::default()})
+            }else{None};
+            if let Some(expected)=&expected{
+                let stored=self.evm_heads_store.read().get().map_err(reader_store_io_error)?;
+                if stored.latest!=expected.latest || stored.safe!=expected.safe || stored.finalized!=expected.finalized{
+                    return Err(invalid("GC2 published EVM tags differ from authenticated execution"));
+                }
+            }
+            self.check_palw_historical_state_v1(&parent)?;
+            let archive=self.gc2_certificate_archive.lock();
+            if self.lkg_virtual_state.load_versioned().0!=generation || archive.metadata_count(profile).map_err(reader_store_io_error)? as usize!=observed.len(){
+                return Err(pending("GC2 publication changed while checking its heads".into()));
+            }
+            Ok((tip,expected))
+        })
+    }
+
+    pub(super) fn resolve_gc2_virtual_v1(&self, virtual_read:RwLockUpgradableReadGuard<'_,VirtualStores>,
+        previous:Arc<VirtualState>, profile:Gc2Profile, tips:Vec<BlockHash>)->Result<(),PalwLocalTransitionFaultV1>{
+        self.check_shutdown_boundary()?;
+        let adoption=self.gc2_verified_bootstrap_v1(profile).map_err(local)?;
+        let manifest=profile.manifest();
+        if adoption.profile_id()!=profile.id() || adoption.commitments()!=&manifest.bootstrap {
+            return Err(local("GC2 native adoption differs from manifest"));
+        }
+        if CertifiedCreditIndex::default().root().map_err(|why|local(format!("{why:?}")))?!=manifest.bootstrap.certified_index{
+            return Err(local("GC2 adopted checkpoint has unavailable initial credit opening"));
+        }
+        let previous_tip=self.gc2_virtual_ledger_tip_v1(&previous)?;
+        let mut tips=tips;
+        // A challenger does not first need to win the global credit comparison
+        // to have its ordinary bodies executed and published C1 frames observed.
+        // These are detached per-block commits. The canonical state is committed
+        // once below, after rebuilding the complete observation index.
+        let priority=self.gc2_outstanding_candidate_slice_v1(previous_tip);
+        tips.sort_unstable_by_key(|id|(Some(*id)!=priority,*id));
+        for &tip in &tips {
+            self.check_shutdown_boundary()?;
+            if self.statuses_store.read().get(tip).map_err(local)?!=kaspa_consensus_core::blockstatus::BlockStatus::StatusUTXOPendingVerification {
+                continue;
+            }
+            let header=self.headers_store.get_header(tip).map_err(local)?;
+            if !profile.active_at(header.daa_score){continue;}
+            match self.gc2_route_v1(profile,manifest.bootstrap.block,tip,true) {
+                Ok(route) if route.distance.is_some()=>(),
+                Ok(_)=>continue,
+                Err(error)=>{debug!("GC2 pending declared ancestry for {tip}: {error}");continue;}
+            }
+            let mut diff=previous.utxo_diff.clone().to_reversed();
+            let mut bonds=self.initial_active_bond_view();
+            match self.calculate_utxo_state_relatively_inner_v1(&virtual_read,&mut diff,&mut bonds,previous_tip,tip,true) {
+                Ok(_)=>(),
+                Err(PalwLocalTransitionFaultV1::Shutdown)=>return Err(PalwLocalTransitionFaultV1::Shutdown),
+                Err(why) if self.gc2_outstanding_candidate_slice_v1(previous_tip)==Some(tip)=>return Err(why),
+                Err(why)=>{debug!("GC2 challenger {tip} awaits ordinary local execution: {why}");}
+            }
+        }
+        let observed=self.gc2_observed_index_v1(profile).map_err(local)?;
+        let max_scratch=(observed.len() as u64).checked_add(tips.len() as u64+2)
+            .and_then(|n|n.checked_mul(768)).and_then(|n|n.checked_add(4096)).ok_or_else(||local("GC2 selection scratch overflow"))?;
+        let _scratch=kaspa_consensus_core::palw_native_resource_v1::reserve_native_pending_requests_v1(max_scratch)?;
+        let index=observed.checked_index().map_err(|why|local(format!("GC2 observed credits: {why:?}")))?;
+        let certified_index=index.root().map_err(|why|local(format!("GC2 credit root: {why:?}")))?;
+        let (winner,confirmed)=self.gc2_credit_heads_v1(profile,index,certified_index).map_err(local)?;
+        let ledger_store=DbGc2LedgerStore::new(self.db.clone());
+        let old=ledger_store.virtual_record().map_err(local)?;
+        let generation=old.map_or(Some(1),|r|r.generation.checked_add(1)).ok_or_else(||local("GC2 virtual generation exhausted"))?;
+        // Provisional preference uses distance above the already chosen secure head.
+        // Ties use native hash order. It contributes zero security weight.
+        let mut provisional=Vec::with_capacity(tips.len()+2);
+        for tip in tips.into_iter().chain([previous_tip,winner]){
+            self.check_shutdown_boundary()?;
+            if provisional.iter().any(|&(_,id)|id==tip){continue;}
+            let path=match self.gc2_route_v1(profile,winner,tip,true){
+                Ok(path)=>path,
+                Err(error) if tip!=winner && matches!(error.kind(),std::io::ErrorKind::InvalidData
+                    |std::io::ErrorKind::WouldBlock|std::io::ErrorKind::NotFound)=>continue,
+                Err(error)=>return Err(local(error)),
+            };
+            if let Some(distance)=path.distance{provisional.push((distance,tip));}
+        }
+        provisional.sort_unstable_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
+        let mut choice=None;
+        for (_,candidate) in provisional{
+            let mut diff=previous.utxo_diff.clone().to_reversed();
+            let mut bonds=self.initial_active_bond_view();
+            let tip=self.calculate_utxo_state_relatively_inner_v1(&virtual_read,&mut diff,&mut bonds,previous_tip,candidate,true)?;
+            if tip!=candidate || !self.gc2_is_chain_ancestor_inner_checked_v1(winner,tip).map_err(local)?{continue}
+            let parents=vec![tip];
+            let raw=self.ghostdag_manager.ghostdag(&parents);
+            if !profile.active_at(self.window_manager.block_daa_window(&raw).map_err(local)?.daa_score){continue}
+            let native=self.palw_historical_state_checked_v1(tip).map_err(local)?;
+            let multiset=self.utxo_multisets_store.get(tip).map_err(local)?;
+            let parent_utxo=multiset.clone().finalize();
+            let parent_evm=self.gc2_executed_evm_root_v1(tip)?;
+            let confirmed_evm=self.gc2_executed_evm_root_v1(confirmed)?;
+            let (next,order)=self.calculate_virtual_fold_v1(&virtual_read,parents,raw,multiset,&mut diff,&bonds,Some(&native)).map_err(rule)?;
+            let sidecar=Gc2VirtualSidecarV2{base:Gc2VirtualSidecarV1{version:1,protocol_profile:profile.id(),
+                network:manifest.network,genesis:manifest.genesis,ledger_tip:tip,secure_head:winner,parent_palw_commitment:native.committed_root(),
+                parent_utxo_commitment:parent_utxo,parent_evm_commitment:parent_evm.unwrap_or_default(),
+                effective_order:order.ok_or_else(||local("GC2 virtual fold omitted its effective order"))?,
+                virtual_binding:gc2_ledger::virtual_binding(profile,&next).map_err(local)?,certified_index,generation},confirmed_head:confirmed};
+            choice=Some((native,next,diff,sidecar,parent_evm,confirmed_evm));break;
+        }
+        let (native,next,diff,sidecar,parent_evm,confirmed_evm)=choice.ok_or_else(||local("GC2 has no verified active ledger descendant of the secure head"))?;
+        let tip=sidecar.base.ledger_tip;
+        let path=self.ledger_chain_path_v1(previous_tip,tip)?;
+        let notify_path=self.notification_root.has_subscription(EventType::VirtualChainChanged);
+        let acceptance=if notify_path{Some(path.added.iter().map(|id|self.acceptance_data_store.get(*id))
+            .collect::<Result<Vec<_>,_>>().map_err(local)?)}else{None};
+        let sink_blue=self.headers_store.get_header(tip).map_err(local)?.blue_score;
+        self.check_shutdown_boundary()?;
+        let _pruning=self.pruning_lock.blocking_read();
+        self.check_palw_historical_state_v1(&native).map_err(local)?;
+        // Archive insertions and verified snapshots share this lock. An archive
+        // insertion during candidate work invalidates this complete calculation.
+        let archive=self.gc2_certificate_archive.lock();
+        if archive.metadata_count(profile).map_err(local)? as usize != observed.len(){
+            return Err(local("GC2 certificate archive advanced during selection"));
+        }
+        let mut writer=RwLockUpgradableReadGuard::upgrade(virtual_read);
+        let mut selected=self.selected_chain_store.write();
+        let mut native_store=self.palw_state_v2_store.write();
+        let mut batch=WriteBatch::default();
+        let pending=writer.state.stage_gc2_batch(&mut batch,next.clone(),profile,sidecar).map_err(local)?;
+        let _tip_write=native_store.set_tip_batch_tracked_v1(&mut batch,tip,native.state()).map_err(local)?;
+        let mut evm_store=self.evm_heads_store.write();
+        if self.evm_activation_daa_score!=u64::MAX{
+            let heads=kaspa_consensus_core::evm::CanonicalEvmHeads{latest:parent_evm.map(|_|tip).unwrap_or_default(),
+                safe:confirmed_evm.map(|_|confirmed).unwrap_or_default(),finalized:Hash64::default()};
+            evm_store.set_batch(&mut batch,heads).expect("native store must stage atomically after cache-backed index work begins");
+            evm_store.set_native_batch(&mut batch,None).expect("native store must stage atomically after cache-backed index work begins");
+            evm_store.set_native_finalized_publication_batch(&mut batch,None).expect("native store must stage atomically after cache-backed index work begins");
+        }
+        writer.utxo_set.write_diff_batch(&mut batch,&diff).expect("native store must stage atomically after cache-backed index work begins");
+        self.stage_evm_deposit_locks(&mut batch,&diff);
+        selected.apply_changes(&mut batch,&path).expect("native store must stage atomically after cache-backed index work begins");
+        self.stage_dns_bond_mutations(&mut batch,&path);
+        self.update_dns_state(&mut batch,tip);
+        self.update_evm_canonical_number_map(&mut batch,&path);
+        self.update_epoch_accumulator(&mut batch,tip);
+        // As elsewhere in the virtual processor, storage failure is fatal once
+        // legacy indexed writers have staged cache entries. Never serve them
+        // as a successful generation or continue after a failed durable write.
+        self.write_pruning_import_barrier(batch);
+        writer.state.publish_gc2_committed(pending).expect("GC2 durable virtual publication must rebind its committed bytes");
+        if self.evm_pq_launch.is_some() && let Some(owners)=self.pq_deposit_owners.lock().as_mut(){owners.apply(&diff);}
+        drop(evm_store);drop(native_store);drop(selected);drop(writer);drop(archive);drop(_pruning);
+        self.notification_root.notify(Notification::NewBlockTemplate(NewBlockTemplateNotification{})).expect("open notifications");
+        self.notification_root.notify(Notification::UtxosChanged(UtxosChangedNotification::new(Arc::new(diff),Arc::new(next.parents.clone())))).expect("open notifications");
+        self.notification_root.notify(Notification::SinkBlueScoreChanged(SinkBlueScoreChangedNotification::new(sink_blue))).expect("open notifications");
+        self.notification_root.notify(Notification::VirtualDaaScoreChanged(VirtualDaaScoreChangedNotification::new(next.daa_score))).expect("open notifications");
+        self.emit_palw_panel_notifications();
+        if let Some(acceptance)=acceptance{
+            let path=path.into_limited_path(None);
+            self.notification_root.notify(Notification::VirtualChainChanged(VirtualChainChangedNotification::new(path.added.into(),path.removed.into(),Arc::new(acceptance))))
+                .expect("open notifications");
+        }
+        Ok(())
+    }
+}

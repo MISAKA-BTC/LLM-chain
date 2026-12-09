@@ -109,6 +109,8 @@ fn build_dummy_version_message() -> VersionMessage {
         // ADR-0072 SA-2: same reason — a test harness has no fences to have crossed.
         fork_id_fired: Vec::new(),
         fork_id_next: u64::MAX,
+        isolated_gc2_profile_id: Vec::new(),
+            gc2_certificate_relay: false,
     }
 }
 

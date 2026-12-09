@@ -707,6 +707,64 @@ pub fn paid_material_carrier(params: &crate::config::params::Params, state: &cra
     material_payment(params, state, block, tag, lookup).is_some()
 }
 
+/// A supplier turn carries exactly one reply and its funded reference. Keep
+/// both IDs through refill so unrelated references can wait for their own block.
+#[derive(Clone, Copy)]
+pub struct ScheduledSupplierPair {
+    pub reply: crate::tx::TransactionId,
+    pub reference: crate::tx::TransactionId,
+    pub inputs: [crate::tx::TransactionOutpoint; 2],
+}
+
+impl ScheduledSupplierPair {
+    pub fn conflicts(&self, tx: &crate::tx::Transaction, primary: bool) -> bool {
+        if tx.id() == self.reply || tx.id() == self.reference { return false; }
+        primary || Moe2AwardReference::is_carrier(tx)
+            || tx.inputs.iter().any(|input| self.inputs.contains(&input.previous_outpoint))
+    }
+}
+
+/// Choose among already native-validated transactions in the local selection.
+pub fn scheduled_supplier_reply<'a>(
+    params: &crate::config::params::Params, state: &crate::palw_state_v2::PalwChainStateV2,
+    daa: u64, transactions: impl Iterator<Item = &'a crate::tx::Transaction> + Clone,
+    mut lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>,
+) -> Option<ScheduledSupplierPair> {
+    let (claim, actor) = state.qf1_reserved_material_turn_at(daa)?;
+    let reservation = state.staged_claim_reservation(claim)?;
+    if !state.qf1_marker_turn_at(claim, daa) || state.court_marker_held_by_other(claim, daa) { return None; }
+    let case = state.qf1_pending_material_case_at(claim, actor, daa).ok()??;
+    let (original, _) = state.qf1_original_receipt(claim)?;
+    let funding = state.qf1_current_supplier_reply_funding(claim)?;
+    let (_, payer, _) = state.qf1_material_request_supplier(claim, actor)?;
+    let amounts = funding.available(params, state, payer, &mut lookup)?;
+    let calc = crate::mass::MassCalculator::new_with_consensus_params(params);
+    let mut funded_mass = |tx: &crate::tx::Transaction, i: usize| {
+        let ([input], [change]) = (tx.inputs.as_slice(), tx.outputs.as_slice()) else { return None };
+        if input.previous_outpoint != funding.inputs[i] || amounts[i].checked_sub(change.value)? != funding.fees[i] { return None; }
+        let entry = lookup(&input.previous_outpoint)?;
+        super::qf1_terminal_carrier::Qf1FilingSource::from_transaction(tx, |_| Some(entry.clone())).funding?;
+        let storage = calc.calc_contextual_masses(&crate::tx::PopulatedTransaction::new(tx, vec![entry]))?.storage_mass;
+        let mass = calc.calc_non_contextual_masses(tx).max().max(storage);
+        let required = (u128::from(mass) * u128::from(funding.attribution.relay_sompi_per_kg)).div_ceil(1000);
+        (mass <= crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS && u128::from(funding.fees[i]) >= required).then_some(mass)
+    };
+    let (reference, reference_mass) = transactions.clone().find_map(|tx| {
+        let r = Moe2AwardReference::from_transactions([tx]).ok()?;
+        if r.claim != claim || r.attempt != case.attempt()
+            || r.reservation != reservation || !state.qf1_panel_intake_slot_matches(r.close, r.slot, claim, original) { return None; }
+        Some((tx, funded_mass(tx, 1)?))
+    })?;
+    transactions.filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+        && tx.payload.strip_prefix(REPLY_TAG.as_slice()).is_some_and(|bytes| bytes.starts_with(actor.as_byte_slice())))
+        .find_map(|reply| {
+            if funded_mass(reply, 0)?.checked_add(reference_mass)? > funding.attribution.protected_pair_mass { return None; }
+            super::qf1_terminal_carrier::Qf1TerminalCarrier::check_signed_filing_capacity(params, state, claim, reply, reference).ok()?;
+            state.qf1_check_material_reply_payload(claim, actor, daa, &reply.payload).ok()?.then_some(
+                ScheduledSupplierPair { reply: reply.id(), reference: reference.id(), inputs: funding.inputs })
+        })
+}
+
 pub fn material_reply_marker(original: Hash64, request: Hash64, payload: &[u8]) -> [u8; 64] {
     Sha3_512::new()
         .chain_update(b"MISAKA/private/TB1/QF1/material-reply/v1")

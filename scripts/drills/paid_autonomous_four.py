@@ -1,0 +1,686 @@
+"""Check or start four isolated paid nodes from pinned operator inputs (see docs/devnet/palw-autonomous-four.md)."""
+import argparse
+from contextlib import ExitStack, closing
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+from misaka_wrpc_json import WsRpc
+from paid_rpc_delay import BuilderRpcDelay
+from protected_claim_observation import hash64, require
+from rfc12_acceptance_observe import sha256_file
+
+
+def read(path):
+    return json.loads(Path(path).read_bytes())
+
+
+def checked_file(entry):
+    path = Path(entry['path']).resolve(strict=True)
+    require(sha256_file(path) == entry['sha256'], f'file digest differs: {path}')
+    return path
+
+
+def source_fee_pin(topology, argv):
+    candidates = topology.get('producerFeeCandidates', [])
+    if not candidates:
+        return None
+    require(len(candidates) == 1, 'select one producer fee before launch')
+    entry = candidates[0]
+    point = entry['outpoint']
+    index = point['index']
+    require(type(index) is int and 0 <= index <= 0xffffffff and entry['utxoEntry']['amount'] > 0,
+            'invalid producer fee candidate')
+    arg = f"--palw-fee-outpoint={hash64(point['transactionId'])}:{index}"
+    require('--palw-producer-pay-address=' + entry['address'] in argv, 'producer fee address differs from source producer')
+    require(all(a == arg for a in argv if a.split('=')[0] == '--palw-fee-outpoint'),
+            'source producer names another fee input')
+    if arg not in argv:
+        argv.append(arg)
+    return hash64(topology['producerPinnedTip']), entry
+
+
+def verify_source_fee(observers, tip, entry):
+    for node in observers:
+        require(rpc(node, 'getBlockDagInfo')['sink'] == tip, 'producer fee checkpoint differs before UTXO lookup')
+        result = rpc(node, 'getUtxosByAddresses', {'addresses': [entry['address']]})
+        matches = [row for row in result.get('entries', []) if row['outpoint'] == entry['outpoint']]
+        require(matches == [entry], 'source producer fee missing or changed on observer')
+    require(all(rpc(node, 'getBlockDagInfo')['sink'] == tip for node in observers),
+            'producer fee checkpoint changed during inspection')
+
+
+def job_selector(value):
+    return 'successor-of:' + value['successor_of'] if isinstance(value, dict) else value
+
+
+def independent_worker_funding(grants, reserved):
+    # All workers start together. Any authorized worker can spend before the
+    # other jobs win, including a miner whose ticket eventually misses.
+    used = set(reserved)
+    for roles in grants.values():
+        replay = roles['replay']
+        if not replay or not all(replay.values()):
+            return False
+        replay_grants = [points for choices in replay.values() for points in choices]
+        for choices in (roles['mine'], replay_grants, roles['final'], roles['award']):
+            if not choices:
+                return False
+            # Only one selected result is needed per role. Its fee choices can
+            # overlap each other, but none may consume another role's input.
+            points = set().union(*choices)
+            if not points.isdisjoint(used):
+                return False
+            used.update(points)
+    return len(grants) >= 2
+
+
+def prepare(manifest):
+    exe = checked_file(manifest['nodeBinary'])
+    topology = read(checked_file(manifest['topology']))
+    profile = topology['profile']
+    network, wire, digest, economics = profile
+    require(network == 'devnet-1' and sha256_file(wire) == digest == manifest['manifestSha256'], 'paid genesis pin differs')
+    require(sha256_file(economics) == manifest['releaseProfileSha256'], 'release profile digest differs')
+    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile], timeout=60))
+    for key in ('network', 'manifestSha256', 'genesis', 'consensusParamsId', 'consensusScheduleId'):
+        expected = network if key == 'network' else manifest[key]
+        require(pin[key] == expected, f'node inspection differs for {key}')
+    build = pin['build']
+    require(re.fullmatch(r'[0-9a-f]{40}', manifest['sourceCommit']) and build['sourceCommit'] == manifest['sourceCommit']
+            and build['privateIntegrationConfig'] is True, 'unexpected node build')
+    clock = manifest['clock']
+    env = os.environ.copy()
+    for key in ('MISAKA_MOE3_SOURCE_REQUEST', 'MISAKA_T12_MOE3_SOURCE_REQUEST', 'MISAKA_PAID_DEVNET_CLOCK',
+                'MISAKA_PAID_DEVNET_CLOCK_FROM_MS', 'KASPA_TEST_CLOCK_ISOLATED', 'MISAKA_PRIVATE_HEARTBEAT_PERMIT',
+                'MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR', 'MISAKA_HEARTBEAT_MAD2_PACKET', 'MISAKA_T12_HEARTBEAT_MAD2_PACKET',
+                'MISAKA_PRIVATE_MOE3_SOURCE_REQUEST', 'MISAKA_PRIVATE_MOE3_LAUNCH_DIR', 'MISAKA_PRIVATE_MOE3_SIGNED_AWARD',
+                'MISAKA_PRIVATE_FLOOR_PARENT'):
+        env.pop(key, None)
+    if clock['mode'] == 'accelerated':
+        require(build['privateIntegrationClock'] is True, 'node lacks the isolated clock feature')
+        command = Path(clock['command']).resolve(strict=True)
+        require(read(command)['genesis'] == pin['genesis'], 'clock names another genesis')
+        require(type(clock['originMs']) is int and clock['originMs'] > 0, 'invalid clock origin')
+        env.update(KASPA_TEST_CLOCK_ISOLATED='1', MISAKA_PAID_DEVNET_CLOCK=str(command),
+                   MISAKA_PAID_DEVNET_CLOCK_FROM_MS=str(clock['originMs']))
+        if 'heartbeatPermit' in clock:
+            require(Path(clock['heartbeatNonceDirectory']).is_absolute(), 'nonce directory must be absolute')
+            env.update(MISAKA_PRIVATE_HEARTBEAT_PERMIT=clock['heartbeatPermit'],
+                       MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR=clock['heartbeatNonceDirectory'])
+    else:
+        require(clock == {'mode': 'wall'}, 'unknown clock configuration')
+
+    directory = Path(manifest['sourceDirectory']).resolve(strict=True)
+    require(directory.is_dir(), 'builder source directory is missing')
+    nodes = topology['node']
+    producer = manifest['sourceProducer']
+    require(len(nodes) == 4 and type(producer) is int and 0 <= producer < 4, 'expected four nodes and a source producer')
+    ports, stores = set(), set()
+    specs = []
+    for index, node in enumerate(nodes):
+        argv = node['argv']
+        require(argv[:5] == ['--paid-devnet-node', *profile], 'node does not select pinned paid genesis')
+        for flag, field in [('listen', 'p2p'), ('rpclisten-json', 'json'), ('rpclisten-borsh', 'borsh'), ('rpclisten', 'grpc'), ('evm-rpc-listen', 'evm')]:
+            port = node['ports'][field]
+            require(type(port) is int and 0 < port <= 65535 and port not in ports
+                    and [arg for arg in argv if arg.startswith(f'--{flag}=')] == [f'--{flag}=127.0.0.1:{port}'],
+                    'node ports differ from loopback topology')
+            ports.add(port)
+        apps = [Path(arg.split('=', 1)[1]) for arg in argv if arg.startswith('--appdir=')]
+        require(len(apps) == 1 and apps[0].is_absolute(), 'expected one absolute node store')
+        store = apps[0].resolve()
+        require(store not in stores, 'two nodes share one store')
+        stores.add(store)
+        local_env = env.copy()
+        if index == producer:
+            require('--palw-produce' in argv, 'source node has no enabled PALW producer')
+            fee = source_fee_pin(topology, argv)
+            if fee is not None:
+                pin['producerFeeInspection'] = dict(producer=index, tip=fee[0], entry=fee[1])
+            local_env['MISAKA_MOE3_SOURCE_REQUEST'] = str(directory)
+        specs.append(([exe, *argv], local_env, store))
+    cli = checked_file(manifest['workerBinary'])
+    version = subprocess.check_output([cli, '--version'], text=True, timeout=30).split()
+    require(manifest['sourceCommit'] in version, 'worker build commit differs')
+    help_text = subprocess.check_output([cli, '--help'], text=True, timeout=30)
+    require('--paid-devnet-profile' in help_text, 'worker lacks the paid-devnet feature')
+    workers = []
+    award_workers = set()
+    miner_jobs = set()
+    stages = {}
+    outputs = set()
+    for worker in manifest['workers']:
+        seat = worker['node']
+        require(type(seat) is int and 0 <= seat < 4, 'worker needs a local node index')
+        command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
+                   '--paid-devnet-profile', *profile[1:], 'mining']
+        if worker['command'] == 'mine-paid-series':
+            series = checked_file(worker['manifest'])
+            jobs = read(series)
+            require(jobs['genesis'] == pin['genesis'], 'miner series belongs to another genesis')
+            for entry in jobs['assignments']:
+                selector = job_selector(entry['assignment'])
+                mine = read(series.parent / entry['mine_request'])
+                require(mine['operation']['stage'] == 'mine', 'expected initial miner authorization')
+                job = (selector, mine['slot'])
+                require(job not in miner_jobs, 'duplicate miner assignment and slot')
+                miner_jobs.add(job)
+            output = Path(worker['outbox']).resolve(strict=True)
+            require(output.is_dir(), 'missing miner outbox')
+            command += ['mine-paid-series', '--manifest', series, '--outbox', output]
+        else:
+            require(worker['command'] == 'follow-paid-claim', 'expected a normal paid worker')
+            request = checked_file(worker['request'])
+            grant = read(request)
+            operation = grant['operation']
+            job = (worker['assignment'], grant['slot'])
+            stages.setdefault(job, set()).add(operation['stage'])
+            if operation['stage'] == 'award':
+                award_workers.add(len(workers))
+                authority = operation['source_authority']
+                path = Path(authority['directory'])
+                require(path.is_absolute() and path.resolve(strict=True) == directory
+                        and 0 < authority['max_requests'] <= 65535, 'award grant differs from producer source directory')
+            output = Path(worker['outputPacket']).resolve()
+            require(output.parent.is_dir(), 'missing signed packet directory')
+            command += ['follow-paid-claim', '--assignment', worker['assignment'], '--request', request,
+                        '--output-packet', output, '--watch-until-daa', str(worker['watchUntilDaa'])]
+        require(output not in outputs, 'workers share a signed packet output')
+        outputs.add(output)
+        workers.append(command)
+    require(miner_jobs == stages.keys() and len(stages) >= 2 and all(roles == {'replay', 'final', 'award'} for roles in stages.values()),
+            'each continuous drill job needs replay, Final and award authorizations')
+    grants = {job: {stage: [] for stage in ('mine', 'replay', 'final', 'award')} for job in miner_jobs}
+    eligible = {}
+    openings = {}
+    for worker, command in zip(manifest['workers'], workers):
+        inspected = json.loads(subprocess.check_output([*command, '--inspect-authority'], timeout=60))
+        if worker['command'] == 'mine-paid-series':
+            require(inspected['genesis'] == pin['genesis'], 'inspected miner genesis differs')
+            stage, records = 'mine', inspected['jobs']
+        else:
+            stage, records = inspected['stage'], [inspected]
+        for record in records:
+            job = (job_selector(record['assignment']), record['slot'])
+            require(job in grants, 'inspected worker differs from authorized assignment or slot')
+            points = {(p['transactionId'], p['index']) for p in record['fundingInputs']}
+            require(points, 'worker has no carrier funding inputs')
+            opening = record['jobOpening']
+            openings.setdefault(job, []).append((stage, opening))
+            if stage == 'mine':
+                eligible[job] = {hash64(actor) for actor in record['eligibleReplayActors']}
+                require(eligible[job], 'no independent G14 actor for this job')
+            if stage == 'replay':
+                grants[job][stage].append((hash64(record['actor']), points))
+            else:
+                grants[job][stage].append(points)
+    for job, stages_for_job in grants.items():
+        registered = next(o for stage, o in openings[job] if stage == 'mine')
+        for stage, opening in openings[job]:
+            token_only = stage in ('final', 'award') and opening['source'] is None and opening['tokenizer'] is None
+            require(opening['tokenRoot'] == registered['tokenRoot'] and (token_only or opening == registered),
+                    'worker job opening differs from registered job')
+        by_actor = {actor: [] for actor in eligible[job]}
+        for actor, points in stages_for_job['replay']:
+            if actor in by_actor:
+                by_actor[actor].append(points)
+        require(all(by_actor.values()), 'missing replay authority for an eligible G14 actor')
+        stages_for_job['replay'] = by_actor
+    reserved = set()
+    for arg in nodes[producer]['argv']:
+        if arg.startswith('--palw-fee-outpoint='):
+            tx, index = arg.split('=', 1)[1].split(':')
+            reserved.add((hash64(tx), int(index)))
+    require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
+    review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[0]['ports']['borsh']}",
+              '--paid-devnet-profile', *profile[1:], 'mining', 'review-continuous-awards', '--peers',
+              *(f"127.0.0.1:{node['ports']['borsh']}" for node in nodes[1:])]
+    return pin, nodes, specs, workers, award_workers, review
+
+
+def rpc(node, method, args=None):
+    with closing(WsRpc(port=node['ports']['json'], timeout=3)) as peer:
+        return peer.call(method, args or {})
+
+
+class BranchChanges:
+    """Observe transitions on one live node and confirm the common fork on every peer."""
+    def __init__(self, index, nodes):
+        require(0 <= index < len(nodes), 'reorg observer index is outside the topology')
+        self.index = index
+        self.node = nodes[index]
+        self.previous = None
+        self.events = []
+
+    @staticmethod
+    def path(node, start):
+        return rpc(node, 'getVirtualChainFromBlock', dict(startHash=start, includeAcceptedTransactionIds=False))
+
+    @staticmethod
+    def header(node, block):
+        result = rpc(node, 'getBlock', dict(hash=block, includeTransactions=False))['block']
+        require(result['header']['hash'] == result['verboseData']['hash'] == block, 'reorg observation header differs')
+        return result['header'], result['verboseData']
+
+    def sample(self):
+        current = hash64(rpc(self.node, 'getBlockDagInfo')['sink'])
+        old = self.previous
+        if old is None or old == current:
+            self.previous = current
+            return
+        path = self.path(self.node, old)
+        removed, added = path['removedChainBlockHashes'], path['addedChainBlockHashes']
+        if removed and added:
+            require(removed[0] == old, 'reorg removal does not start at the observed sink')
+            old_header, _ = self.header(self.node, old)
+            _, last_removed = self.header(self.node, hash64(removed[-1]))
+            replacement = hash64(added[0])
+            new_header, new_data = self.header(self.node, replacement)
+            fork = hash64(last_removed['selectedParentHash'])
+            require(new_data['selectedParentHash'] == fork, 'reorg suffixes do not share a fork block')
+            fork_header, _ = self.header(self.node, fork)
+            event = dict(oldSink=old, oldParentRoot=old_header['palwStateRoot'], removed=list(removed),
+                         fork=fork, forkBlue=int(fork_header['blueScore']),
+                         replacement=replacement, replacementBlue=int(new_header['blueScore']), forkStateRoot=new_header['palwStateRoot'])
+            if event not in self.events:
+                self.events.append(event)
+        self.previous = current
+
+    def between(self, first, second):
+        for event in reversed(self.events):
+            if first.award_blue <= event['forkBlue'] < event['replacementBlue'] <= second.award_blue:
+                _, data = self.header(self.node, event['replacement'])
+                if data['isChainBlock']:
+                    return event
+        return None
+
+    def verify(self, nodes, pair, review):
+        evidence = review['evidence']
+        expected_ids = [peer['node'] for peer in review['peers']]
+        require(len(nodes) == len(set(expected_ids)) == len(expected_ids) == 4, 'expected four independent reorg observers')
+        for event in reversed(self.events):
+            if not pair[0].award_blue <= event['forkBlue'] < event['replacementBlue'] <= pair[1].award_blue:
+                continue
+            for node, expected_id in zip(nodes, expected_ids):
+                require(rpc(node, 'getInfo')['p2pId'] == expected_id, 'reorg observer differs from the award reviewer')
+                path = self.path(node, event['oldSink'])
+                if path['removedChainBlockHashes'] != event['removed'] or path['addedChainBlockHashes'][:1] != [event['replacement']]:
+                    break
+                old, old_data = self.header(node, event['oldSink'])
+                replacement, new_data = self.header(node, event['replacement'])
+                if (old_data['isChainBlock'] or old['palwStateRoot'] != event['oldParentRoot']
+                        or not new_data['isChainBlock'] or new_data['selectedParentHash'] != event['fork']
+                        or replacement['palwStateRoot'] != event['forkStateRoot']):
+                    break
+                tip, data = self.header(node, evidence['tip'])
+                if not data['isChainBlock'] or tip['palwStateRoot'] != evidence['tipRoot']:
+                    break
+            else:
+                return dict(event, observerNode=self.index, peerIds=expected_ids, reviewedTip=evidence['tip'])
+        raise ValueError('four nodes did not confirm a branch replacement between the two verified awards')
+
+
+@dataclass(frozen=True)
+class ObservedAward:
+    claim: str
+    block: str
+    original: str
+    close: str
+    slot: int
+    award_blue: int
+    award_daa: int
+    original_blue: int
+    close_blue: int
+    liability_until: int
+    source: str
+    work: str
+    reservation: str
+    final_marker: str
+
+    def matches(self, evidence):
+        return (self.claim, self.block, self.original, self.close, self.slot, self.award_blue, self.award_daa,
+                self.close_blue, self.liability_until, self.source, self.work, self.reservation, self.final_marker) == (
+            evidence['claim'], evidence['award'], evidence['original'], evidence['execClose'], evidence['slot'],
+            evidence['awardBlue'], evidence['awardDaa'], evidence['registrationBlue'], evidence['liabilityUntil'],
+            evidence['source'], evidence['work'], evidence['reservation'], evidence['finalMarker'])
+
+
+def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=None):
+    # Builder observations nominate pairs. The Rust reviewer reconstructs the
+    # chosen pair independently at the historical state on all four peers.
+    headers = {}
+    def selected(block):
+        block = hash64(block)
+        if block not in headers:
+            body = rpc(node, 'getBlock', {'hash': block, 'includeTransactions': False})['block']
+            header, data = body['header'], body['verboseData']
+            require(header['hash'] == data['hash'] == block, 'builder observation header hash differs')
+            headers[block] = header if data['isChainBlock'] else None
+        return headers[block]
+
+    confirmed = {}
+    for record in records:
+        claim = hash64(record['claim'])
+        award = selected(record['awardBlock'])
+        if award is None:
+            continue
+        close = selected(record['execClose'])
+        original = selected(record['originalBlock'])
+        require(close is not None and original is not None, 'selected award lacks selected Original or EXEC close')
+        until = record['liabilityUntil']
+        require(type(until) is int and until >= 0, 'award lacks its Ticket liability deadline')
+        row = ObservedAward(claim, record['awardBlock'], record['originalBlock'], record['execClose'], record['slot'],
+                            int(award['blueScore']), int(award['daaScore']), int(original['blueScore']),
+                            int(close['blueScore']), until, record['sourceBlock'], record['work'],
+                            record['reservation'], record['finalMarker'])
+        require(confirmed.setdefault(claim, row) == row, 'builders observed different awards for one claim')
+    ordered = sorted(confirmed, key=lambda claim: confirmed[claim].award_blue)
+    for later, second in enumerate(ordered):
+        b = confirmed[second]
+        for earlier in range(later - 1, -1, -1):
+            first = ordered[earlier]
+            a = confirmed[first]
+            if reorg is not None and reorg.between(a, b) is None:
+                continue
+            if builder_claim is not None and builder_claim not in (first, second):
+                continue
+            if restart_binding and (restart_binding['close'], restart_binding['slot']) not in ((a.close, a.slot), (b.close, b.slot)):
+                continue
+            if a.award_blue < b.award_blue and a.original_blue < b.close_blue and b.award_daa <= min(a.liability_until, b.liability_until):
+                return a, b
+    return None
+
+
+def publish_review(path, record):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w') as staged:
+        json.dump(record, staged)
+        staged.write('\n')
+        staged.flush()
+        os.fsync(staged.fileno())
+        os.link(staged.name, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class MinerRestart:
+    """Crash one owned miner after its certified attempt is durable, before it publishes a result."""
+
+    def __init__(self, index, workers, genesis):
+        require(0 <= index < len(workers), 'restart worker index is outside the manifest')
+        command = workers[index]
+        require('mine-paid-series' in command, 'restart worker must be a mine-paid-series process')
+        series = read(command[command.index('--manifest') + 1])
+        job = series['assignments'][0]
+        selector = job['assignment']
+        name = hash64(selector) if isinstance(selector, str) else 'successor-of-' + hash64(selector['successor_of'])
+        self.directory = Path(command[command.index('--outbox') + 1]) / name
+        self.registration = self.directory / 'registration.json'
+        self.original = self.directory / 'original.json'
+        self.miss = self.directory / 'original.json.miss.json'
+        require(not self.registration.exists() and not self.original.exists() and not self.miss.exists()
+                and not any(self.directory.glob('.palw-attempt-*.json')), 'restart drill needs a fresh first assignment')
+        self.index = index
+        self.genesis = genesis
+        self.record = None
+
+    def inject_if_ready(self, workers, roles):
+        if self.record is not None:
+            return
+        process = roles[self.index]
+        require(process.poll() is None and not self.original.exists() and not self.miss.exists(),
+                'miner completed or published before the requested crash boundary')
+        attempts = list(self.directory.glob('.palw-attempt-*.json'))
+        if not attempts:
+            return
+        require(len(attempts) == 1, 'ambiguous certified miner attempt')
+        path = attempts[0]
+        binding = read(path)
+        require(binding['genesis'] == self.genesis and read(self.registration)['genesis'] == self.genesis,
+                'miner restart inputs belong to another genesis')
+        for key in ('registration_tx', 'close', 'certificate'):
+            hash64(binding[key])
+        signed = sha256_file(self.registration)
+        attempt_digest = sha256_file(path)
+        process.kill()
+        require(process.wait() == -signal.SIGKILL, 'miner did not stop at the injected crash')
+        require(not self.original.exists() and not self.miss.exists(), 'miner published while crash was being injected')
+        replacement = subprocess.Popen(workers[self.index])
+        roles[self.index] = replacement
+        self.record = dict(worker=self.index, stoppedPid=process.pid, resumedPid=replacement.pid, binding=binding,
+                           registrationSha256=signed, attemptSha256=attempt_digest, attemptFile=path.name)
+
+    def verify(self, evidence):
+        require(self.record is not None, 'two awards observed before requested restart')
+        record = self.record
+        require(sha256_file(self.registration) == record['registrationSha256']
+                and sha256_file(self.directory / record['attemptFile']) == record['attemptSha256'],
+                'registration or certified attempt changed across restart')
+        binding = record['binding']
+        matches = [job for job in (evidence['first'], evidence['second']) if
+                   (job['registrationTx'], job['execClose'], job['execCertificate'], job['slot']) ==
+                   (binding['registration_tx'], binding['close'], binding['certificate'], binding['slot'])]
+        require(len(matches) == 1 and self.original.is_file() and not self.miss.exists(),
+                'verified awards do not include the interrupted miner attempt')
+        digest = sha256_file(self.original)
+        require(matches[0].get('recoveredOriginalSha256') == digest, 'four-node review did not authenticate the recovered Original file')
+        return dict(record, claim=matches[0]['claim'], originalSha256=digest)
+
+
+def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None):
+    children = []
+    roles = []
+    observed = {}
+    receipts = []
+    delayed_claim = None
+    resources = ExitStack()
+    last_review_tip = None
+    retry_after = 0
+    verifier = None
+    review_output = None
+    pair = None
+    if report is not None:
+        require(report.parent.is_dir() and not os.path.lexists(report), 'award report needs a new output path')
+
+    def healthy():
+        for child in children:
+            require(child.poll() is None, f'node process {child.pid} stopped')
+        for _, _, store in specs:
+            volume = store
+            while not volume.exists():
+                volume = volume.parent
+            require(shutil.disk_usage(volume).free >= 12 * 1024**3, 'node volume reached 12 GiB reserve')
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        ids = set()
+        def start(index):
+            argv, env, _ = specs[index]
+            healthy()
+            if 'MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR' in env:
+                Path(env['MISAKA_PRIVATE_HEARTBEAT_NONCE_DIR']).mkdir(mode=0o700, exist_ok=True)
+            children.append(subprocess.Popen(argv, env=env))
+
+        def await_identity(index):
+            node = nodes[index]
+            deadline = time.monotonic() + 300
+            while True:
+                healthy()
+                try:
+                    status = rpc(node, 'getPalwNodeStatus')
+                    peer_id = rpc(node, 'getInfo')['p2pId']
+                except (RuntimeError, OSError):
+                    require(time.monotonic() < deadline, 'node startup timeout')
+                    time.sleep(.5)
+                    continue
+                require(status['genesisHash'] == pin['genesis'] and all(status[k] == pin[k] for k in
+                        ('consensusParamsId', 'consensusScheduleId')), 'running node differs from inspected profile')
+                require(peer_id and peer_id not in ids, 'duplicate node identity')
+                ids.add(peer_id)
+                break
+        fee = pin.get('producerFeeInspection')
+        initial = [i for i in range(len(nodes)) if fee is None or i != fee['producer']]
+        for index in initial:
+            start(index)
+        for index in initial:
+            await_identity(index)
+        if fee is not None:
+            verify_source_fee([nodes[i] for i in initial], fee['tip'], fee['entry'])
+            start(fee['producer'])
+            await_identity(fee['producer'])
+        for node in nodes[1:]:
+            rpc(node, 'addPeer', {'peerAddress': {'ip': '127.0.0.1', 'port': nodes[0]['ports']['p2p']}, 'isPermanent': True})
+        deadline = time.monotonic() + 300
+        while not all(rpc(node, 'getServerInfo')['isSynced'] for node in nodes):
+            healthy()
+            require(time.monotonic() < deadline, 'nodes did not synchronize before worker startup')
+            time.sleep(.5)
+        if delay is not None:
+            resources.enter_context(delay)
+        for index, command in enumerate(workers):
+            if delay is not None and index == delay.index:
+                command = command.copy()
+                command[command.index('--rpc') + 1] = delay.endpoint
+            capture = None
+            if report is not None and index in award_workers:
+                capture = resources.enter_context(tempfile.TemporaryFile())
+                observed[index] = capture
+            roles.append(subprocess.Popen(command, stdout=capture))
+        while True:
+            healthy()
+            if reorg is not None:
+                reorg.sample()
+            if restart is not None:
+                restart.inject_if_ready(workers, roles)
+            for role in roles:
+                require(role.poll() in (None, 0), f'paid worker {role.pid} exited with {role.returncode}')
+            for index in tuple(observed):
+                if roles[index].poll() == 0:
+                    stream = observed.pop(index)
+                    # This worker emits one terminal JSON line. Keep any preceding
+                    # submission diagnostics out of the evidence record.
+                    end = stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, end - 16384))
+                    lines = stream.read().splitlines()
+                    require(lines, 'award worker exited without an outcome')
+                    outcome = json.loads(lines[-1])
+                    print(json.dumps(outcome), flush=True)
+                    if delay is not None and index == delay.index:
+                        require(outcome['outcome'] == 'palw_awarded' and delay.delivery.done(),
+                                'target builder did not report an award after a delivered binary frame delay')
+                        delayed_claim = hash64(outcome['claim'])
+                    if outcome['outcome'] == 'palw_awarded':
+                        receipts.append(outcome)
+            if report is not None and not observed:
+                require(len({r['claim'] for r in receipts}) >= 2, 'authorized jobs ended with fewer than two distinct awards')
+            if verifier is not None and verifier.poll() is not None:
+                if verifier.returncode == 0:
+                    review_output.seek(0)
+                    result = json.load(review_output)
+                    evidence = result['evidence']
+                    require(result['outcome'] == 'four_node_award_overlap' and evidence['genesis'] == pin['genesis']
+                            and pair[0].matches(evidence['first']) and pair[1].matches(evidence['second']),
+                            'review output does not match both observed awards')
+                    if restart is not None:
+                        result['minerRestart'] = restart.verify(evidence)
+                    if delay is not None:
+                        record = delay.delivery.result()
+                        confirmed = next(job for job in (evidence['first'], evidence['second']) if job['claim'] == delayed_claim)
+                        require(confirmed['builderPacketSha256'] == record['packetSha256'] == sha256_file(delay.packet)
+                                and record['heldNs'] >= delay.milliseconds * 1000000,
+                                'four-node award did not confirm the packet retained during the requested delay')
+                        result['builderRpcDelay'] = dict(record, claim=delayed_claim, worker=delay.index, pid=roles[delay.index].pid)
+                    if reorg is not None:
+                        result['selectedBranchRecovery'] = reorg.verify(nodes, pair, result)
+                    publish_review(report, result)
+                    return
+                require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
+                verifier = None
+                retry_after = time.monotonic() + 10
+            if report is not None and verifier is None and (delay is None or delayed_claim is not None) and len({r['claim'] for r in receipts}) >= 2:
+                tips = {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes}
+                if len(tips) == 1 and (tips != last_review_tip or time.monotonic() >= retry_after):
+                    if restart is not None and restart.record is None:
+                        require(observed, 'all award workers ended before the requested miner restart')
+                        time.sleep(.05)
+                        continue
+                    try:
+                        pair = award_pair(nodes[0], receipts, restart.record['binding'] if restart else None, delayed_claim, reorg)
+                    except (ValueError, RuntimeError):
+                        if {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes} != tips:
+                            continue
+                        raise
+                    last_review_tip = tips
+                    retry_after = time.monotonic() + 10
+                    if pair is None:
+                        if not observed and {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes} == tips:
+                            if reorg is not None:
+                                raise ValueError('no verified award pair spans an observed selected branch replacement')
+                            raise ValueError('authorized builders ended without a selected pair within the first liability window')
+                        time.sleep(.5)
+                        continue
+                    if review_output is None:
+                        review_output = resources.enter_context(tempfile.TemporaryFile())
+                    review_output.seek(0)
+                    review_output.truncate()
+                    command = [*review, '--first-claim', pair[0].claim, '--second-claim', pair[1].claim]
+                    if restart is not None:
+                        require(restart.record is not None and restart.original.is_file(), 'missing recovered Original for four-node review')
+                        command += ['--recovered-original', restart.original]
+                    if delay is not None:
+                        command += ['--observed-award', delay.packet]
+                    verifier = subprocess.Popen(command, stdout=review_output)
+            time.sleep(.05 if restart is not None and restart.record is None else 1)
+    finally:
+        processes = ([verifier] if verifier is not None else []) + roles + children
+        for child in processes:
+            if child.poll() is None:
+                child.terminate()
+        for child in processes:
+            child.wait()
+        resources.close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=('inspect', 'run'))
+    parser.add_argument('manifest', type=Path)
+    parser.add_argument('--award-report', type=Path, help='finish run after the first verified pair and save the four-node evidence')
+    parser.add_argument('--restart-miner', type=int, metavar='WORKER_INDEX',
+                        help='interrupt this miner after its first certified attempt and verify the recovered award')
+    parser.add_argument('--delay-builder', nargs=2, type=int, metavar=('WORKER_INDEX', 'MILLISECONDS'),
+                        help='delay one downstream binary WebSocket frame after this builder saves its award packet')
+    parser.add_argument('--require-reorg', type=int, metavar='NODE_INDEX',
+                        help='require this node to observe a selected-branch replacement between the two awards')
+    args = parser.parse_args()
+    if args.award_report and args.mode != 'run':
+        parser.error('--award-report requires run')
+    if args.restart_miner is not None and not args.award_report:
+        parser.error('--restart-miner requires --award-report')
+    if args.require_reorg is not None and not args.award_report:
+        parser.error('--require-reorg requires --award-report')
+    if args.delay_builder and not args.award_report:
+        parser.error('--delay-builder requires --award-report')
+    pin, nodes, specs, workers, award_workers, review = prepare(read(args.manifest))
+    if args.mode == 'inspect':
+        print(json.dumps(pin, indent=2))
+    else:
+        restart = MinerRestart(args.restart_miner, workers, pin['genesis']) if args.restart_miner is not None else None
+        if args.delay_builder and args.delay_builder[0] not in award_workers:
+            parser.error('--delay-builder must name an award worker')
+        delay = BuilderRpcDelay(*args.delay_builder, workers) if args.delay_builder else None
+        reorg = BranchChanges(args.require_reorg, nodes) if args.require_reorg is not None else None
+        supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg)

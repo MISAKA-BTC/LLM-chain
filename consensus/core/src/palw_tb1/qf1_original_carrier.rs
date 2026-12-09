@@ -20,6 +20,9 @@ use crate::{
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
+pub mod template_packet;
+use crate::palw_gc2::original::{OriginalAnnex, VerifiedOriginalInput, VerifiedOriginalPacket};
+
 pub const TAG: &[u8; 8] = b"TB1ORG01";
 pub const QF1_ORIGINAL_BODY_BYTES: usize = 4 * (8 + 64) + 32;
 const SIGNATURE_BYTES: usize = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
@@ -34,22 +37,26 @@ pub enum Qf1OriginalCarrierError {
 pub struct Qf1OriginalCarrier<'a> {
     pub body: &'a [u8; QF1_ORIGINAL_BODY_BYTES],
     pub signature: &'a [u8; SIGNATURE_BYTES],
+    pub gc2: Option<OriginalAnnex<'a>>,
 }
 
 impl<'a> Qf1OriginalCarrier<'a> {
     pub fn encode(&self) -> Vec<u8> {
-        let mut payload = Vec::with_capacity(TAG.len() + QF1_ORIGINAL_BODY_BYTES + SIGNATURE_BYTES);
+        let mut payload = Vec::with_capacity(TAG.len() + QF1_ORIGINAL_BODY_BYTES + SIGNATURE_BYTES + self.gc2.as_ref().map_or(0, OriginalAnnex::encoded_len));
         payload.extend_from_slice(TAG);
         payload.extend_from_slice(self.body);
         payload.extend_from_slice(self.signature);
+        if let Some(annex) = &self.gc2 { annex.append_to(&mut payload); }
         payload
     }
 
     pub fn decode(payload: &'a [u8]) -> Result<Self, Qf1OriginalCarrierError> {
         use Qf1OriginalCarrierError::Encoding;
         let fields = payload.strip_prefix(TAG).ok_or(Encoding)?;
-        let (body, signature) = fields.split_first_chunk().ok_or(Encoding)?;
-        Ok(Self { body, signature: signature.try_into().map_err(|_| Encoding)? })
+        let (body, rest) = fields.split_first_chunk().ok_or(Encoding)?;
+        let (signature, suffix) = rest.split_first_chunk().ok_or(Encoding)?;
+        let gc2 = if suffix.is_empty() { None } else { Some(OriginalAnnex::decode(suffix).map_err(|_| Encoding)?) };
+        Ok(Self { body, signature, gc2 })
     }
 
     pub fn from_block(block: &'a Block) -> Result<Self, Qf1OriginalCarrierError> {
@@ -63,13 +70,13 @@ impl<'a> Qf1OriginalCarrier<'a> {
         Self::decode(&carrier.payload)
     }
 
-    pub(super) fn counts_and_roots(&self) -> ([u64; 4], [Hash64; 4]) {
+    pub(crate) fn counts_and_roots(&self) -> ([u64; 4], [Hash64; 4]) {
         let counts = std::array::from_fn(|i| u64::from_le_bytes(self.body[8 * i..8 * (i + 1)].try_into().unwrap()));
         let roots = std::array::from_fn(|i| Hash64::from_bytes(self.body[32 + 64 * i..32 + 64 * (i + 1)].try_into().unwrap()));
         (counts, roots)
     }
 
-    pub(super) fn ticket(&self) -> &[u8; 32] {
+    pub fn ticket(&self) -> &[u8; 32] {
         self.body.last_chunk().expect("fixed-size Original ticket")
     }
 
@@ -92,6 +99,7 @@ impl<'a> Qf1OriginalCarrier<'a> {
 /// The signed subject and original deadline used by the native Court.
 #[derive(Clone)]
 pub struct Qf1OriginalAdmission {
+    pub(crate) gc2: Option<VerifiedOriginalInput>,
     pub(crate) source_bodies: Option<[(Hash64, Vec<u8>); 2]>,
     pub(crate) supplier: Option<super::material_supplier::SupplierTerms>,
     pub(crate) supplier_funding: Option<super::material_supplier::SupplierFunding>,
@@ -139,6 +147,19 @@ impl Qf1OriginalAdmission {
         if self.service_policy.is_some() && self.supplier_funding.map(|funding| funding.attribution) != active {
             return None;
         }
+        if let Some(gc2) = &self.gc2
+            && let Some(rules) = params.isolated_maturity_rules_at(gc2.source.open_daa)
+            && let Some(award) = self.deferred_award {
+            let budget = crate::palw_state_v2::moe3_award::DeferredMaturityBudget {
+                max_original_depth: rules.max_original_depth,
+                max_custody_bytes: usize::try_from(rules.max_custody_bytes).ok()?,
+                max_progress_bytes: usize::try_from(rules.max_progress_bytes).ok()?,
+            };
+            budget.check_original_contract(award.economic_depth).ok()?;
+            if let Some(profile)=params.isolated_gc2_profile_at(gc2.source.open_daa).filter(|p|p.manifest().version==2){
+                budget.check_gc2_depth(award.economic_depth,profile.manifest().confirmation_depth).ok()?;
+            }
+        }
         self.bind_original_policy(params.palw_ticket_qualified_panel_active_at(close_daa), params.palw_fow1_public_final_active_at(daa_score))
     }
 
@@ -167,7 +188,7 @@ impl Qf1OriginalAdmission {
             return Err("winner-only Original requires the certified EXEC registration");
         }
         Ok(Self {
-            source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
+            gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -213,17 +234,42 @@ impl Qf1OriginalAdmission {
         close: &Block,
         block: &Block,
     ) -> Result<Self, &'static str> {
+        Self::prepare_certified_inner(chain, parent, source, close, block, None)
+    }
+
+    pub fn prepare_certified_gc2(
+        chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block,
+        block: &Block, verified: &VerifiedOriginalInput,
+    ) -> Result<Self, &'static str> {
+        if verified.original_block() != block.hash() { return Err("GC2 Original input belongs to another block"); }
+        Self::prepare_certified_inner(chain, parent, source, close, block, Some(verified))
+    }
+
+    fn prepare_certified_inner(
+        chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block,
+        block: &Block, verified_gc2: Option<&VerifiedOriginalInput>,
+    ) -> Result<Self, &'static str> {
         let reference = source.reference;
         Self::check_certified_slot_open(parent, reference.close, reference.slot, block.header.blue_score)?;
-        let (original, registration, funding_ref, _) = authenticate_certified_original(chain, parent, source, close, block)?;
+        let (original, registration, funding_ref, _) = authenticate_certified_original_inner(chain, parent, source, close, block, verified_gc2)?;
+        if registration.gc2_terms.is_some() != verified_gc2.is_some() {
+            return Err("a new GC2 Original requires its sealed full-input admission");
+        }
         let mut storage_policy = registration.court_policy;
         let winner_reservation = if registration.ticket_qualified_panel {
             let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
                 return Err("winner-only Original requires a registered HEX64 decoder");
             };
-            let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
-            storage_policy = decoder.winner_storage_policy(registration.job_tokens, registration.court_policy, registration.local_evidence_policy)?;
-            decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
+            if let Some(verified) = verified_gc2 {
+                if !parent.gc2_original_stock_matches(&registration, reference, verified.material_bytes())? {
+                    return Err("GC2 material reservation differs from its signed runtime geometry");
+                }
+                storage_policy = verified.storage_policy();
+            } else {
+                let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
+                storage_policy = decoder.winner_storage_policy(registration.job_tokens, registration.court_policy, registration.local_evidence_policy)?;
+                decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
+            }
             check_winner_funding(reference, parent, block.header.daa_score, &registration, close.header.daa_score)?;
             Some((reference, descriptor, accepted))
         } else { None };
@@ -277,7 +323,7 @@ impl Qf1OriginalAdmission {
             Some([pack(block)?, pack(close)?])
         } else { None };
         Ok(Self {
-            source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
+            gc2: verified_gc2.cloned(), source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -415,14 +461,44 @@ pub fn authenticate_certified_original<'a, 'b>(
     close: &'a Block,
     block: &'b Block,
 ) -> Result<(Qf1OriginalCarrier<'b>, ExecRegistration<'a>, [u8; 64], &'a [u8]), &'static str> {
+    authenticate_certified_original_inner(chain, parent, source, close, block, None)
+}
+
+fn authenticate_certified_original_inner<'a, 'b>(
+    chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &'a Block,
+    block: &'b Block, verified_gc2: Option<&VerifiedOriginalInput>,
+) -> Result<(Qf1OriginalCarrier<'b>, ExecRegistration<'a>, [u8; 64], &'a [u8]), &'static str> {
     let reference = source.reference;
-    let (context, registration, funding_ref) = certified_registration(parent, source, close)?;
+    let (context, registration, funding_ref) = certified_registration_inner(parent, source, close, verified_gc2)?;
     let original = read_committed_original(chain, reference, close.header.daa_score, block, &registration)?;
     check_signed_result(parent, reference, &original, &registration)?;
+    if registration.gc2_terms.is_some() {
+        if let Some(verified) = verified_gc2 {
+            if verified.source.funding_ref != Hash64::from_bytes(funding_ref) || verified.original_block() != block.hash() {
+                return Err("GC2 Original source differs from its accepted funding or block");
+            }
+            verified.check_carrier(&original)?;
+        } else {
+            let source = parent.gc2_original_source(reference.claim).map_err(|_| "inconsistent GC2 Original source")?
+                .ok_or("a first GC2 Original requires authenticated runtime input")?;
+            if source.funding_ref != Hash64::from_bytes(funding_ref) || source.original_block != block.hash() {
+                return Err("GC2 Original differs from its immutable source");
+            }
+            source.check_carrier(&original)?;
+        }
+    } else if verified_gc2.is_some() {
+        return Err("legacy Original cannot be promoted by a GC2 input");
+    }
     Ok((original, registration, funding_ref, context))
 }
 
 fn certified_registration<'a>(
+    parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &'a Block,
+) -> Result<(&'a [u8], ExecRegistration<'a>, [u8; 64]), &'static str> {
+    certified_registration_inner(parent, source, close, None)
+}
+
+fn certified_registration_fields<'a>(
     parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &'a Block,
 ) -> Result<(&'a [u8], ExecRegistration<'a>, [u8; 64]), &'static str> {
     let reference = source.reference;
@@ -443,12 +519,30 @@ fn certified_registration<'a>(
         }
         .reservation_key()
     });
-    let attempt = crate::palw_qf1::attempt(context, &Tb1BeaconSeed::from_retained(certificate.seed))?;
-    if source.registration_context().is_some_and(|supplied| supplied != context)
-        || reference.reservation != reservation
-        || reference.attempt != attempt
-    {
+    if source.registration_context().is_some_and(|supplied| supplied != context) || reference.reservation != reservation {
         return Err("QF1 Original reference differs from the certified EXEC registration");
+    }
+    Ok((context, registration, funding_ref))
+}
+
+fn certified_registration_inner<'a>(
+    parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &'a Block, verified_gc2: Option<&VerifiedOriginalInput>,
+) -> Result<(&'a [u8], ExecRegistration<'a>, [u8; 64]), &'static str> {
+    let reference = source.reference;
+    let (context, registration, funding_ref) = certified_registration_fields(parent, source, close)?;
+    if registration.gc2_terms.is_some() {
+        if let Some(verified) = verified_gc2 {
+            verified.check_registration(&registration, reference)?;
+        } else {
+            parent.gc2_original_source(reference.claim).map_err(|_| "inconsistent GC2 Original source")?
+                .ok_or("a first GC2 Original requires authenticated runtime input")?
+                .check_registration(&registration, reference)?;
+        }
+    } else {
+        if verified_gc2.is_some() { return Err("legacy registration cannot use a GC2 input"); }
+        let certificate = parent.tb1_exec_certificate(reference.close).ok_or("missing accepted QF1 EXEC certificate")?;
+        let attempt = crate::palw_qf1::attempt(context, &Tb1BeaconSeed::from_retained(certificate.seed))?;
+        if reference.attempt != attempt { return Err("QF1 Original attempt differs from the certified EXEC registration"); }
     }
     Ok((context, registration, funding_ref))
 }
@@ -496,9 +590,28 @@ pub fn check_original_submission(
     params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
     txs: &[crate::tx::Transaction], blue: u64, daa: u64,
 ) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
+    check_original_submission_with_packet(params, parent, close, txs, blue, daa, None)
+}
+
+pub fn check_original_submission_gc2(
+    params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
+    txs: &[crate::tx::Transaction], blue: u64, daa: u64, packet: &VerifiedOriginalPacket,
+) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
+    check_original_submission_with_packet(params, parent, close, txs, blue, daa, Some(packet))
+}
+
+fn check_original_submission_with_packet(
+    params: &crate::config::params::Params, parent: &PalwChainStateV2, close: &Block,
+    txs: &[crate::tx::Transaction], blue: u64, daa: u64, packet: Option<&VerifiedOriginalPacket>,
+) -> Result<Option<(super::material_supplier::SupplierTerms, super::material_supplier::SupplierFunding, super::winner_capacity::LocalEvidencePolicy)>, &'static str> {
     let source = Moe2AwardSource::from_transactions(txs).map_err(|e| e.reason())?;
     let reference = source.reference;
-    let (_, registration, _) = certified_registration(parent, source, close)?;
+    let (_, registration, _) = if let Some(packet) = packet {
+        let fields = certified_registration_fields(parent, source, close)?;
+        packet.check_registration(&fields.1, reference)?;
+        if packet.funding_ref() != Hash64::from_bytes(fields.2) { return Err("GC2 packet funding reference differs"); }
+        fields
+    } else { certified_registration(parent, source, close)? };
     if params.palw_ticket_qualified_panel_active_at(close.header.daa_score) && !registration.ticket_qualified_panel {
         return Err("post-cut Original requires a winner-qualified registration");
     }
@@ -534,6 +647,7 @@ pub fn check_original_submission(
         }
     }
     check_signed_result(parent, reference, &original, &registration)?;
+    if let Some(packet) = packet { packet.check_carrier(&original)?; }
     if registration.ticket_qualified_panel {
         let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
             return Err("winner requires a registered HEX64 decoder");
@@ -541,8 +655,14 @@ pub fn check_original_submission(
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
             return Err("winner requires native state rules");
         };
-        let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
-        decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
+        if let Some(packet) = packet {
+            if !parent.gc2_original_stock_matches(&registration, reference, packet.material_bytes())? {
+                return Err("GC2 material reservation differs from authenticated runtime geometry");
+            }
+        } else {
+            let decoder = winner_material_decoder(close, descriptor, &registration, parent, reference)?;
+            decoder.check_work_counts(registration.job_tokens, registration.max_leaves, original.counts_and_roots().0)?;
+        }
         check_winner_funding(reference, parent, daa, &registration, close.header.daa_score)?;
         let message = super::exec_registration::producer_consent_message(&chain, &registration.key, reference.slot);
         let producer = super::exec_registration::original_producer(txs, parent, registration.beneficiary, &message)?
@@ -603,7 +723,12 @@ fn verify_original_owner(
     let key = MLDSA87VerificationKey::new(*registration.owner);
     let signature = MLDSA87Signature::new(*original.signature);
     ml_dsa_87::portable::verify(&key, reference.claim.as_byte_slice(), b"MISAKA/private/QF1/local-original-signature/v1", &signature)
-        .map_err(|_| "invalid native QF1 Original owner signature")
+        .map_err(|_| "invalid native QF1 Original owner signature")?;
+    match (registration.gc2_terms, &original.gc2) {
+        (None, None) => Ok(()),
+        (Some(_), Some(annex)) => annex.check_owner(registration, reference, original),
+        _ => Err("GC2 Original annex presence differs from its signed registration version"),
+    }
 }
 
 pub(crate) fn qf1_marker(block: &Block) -> Option<[u8; 64]> {
@@ -647,7 +772,7 @@ mod tests {
     fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
         let id = Hash64::from_u64_word;
         let mut admission = Qf1OriginalAdmission {
-            source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
+            gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
             public_final: false, class: id(1), original: id(2), block: id(3),
             deadline: 50, panel_intake: None, producer: None,
         };
@@ -676,7 +801,7 @@ mod tests {
         // Independent keyed BLAKE2b vector over the canonical interleaved counts and roots.
         faster_hex::hex_decode(b"d15ed294d3284ccba2dafe1b1ccc42305ff6b5b195962a209db38d7d2d0947c6", &mut body[288..]).unwrap();
         let verify = |body: &[u8; QF1_ORIGINAL_BODY_BYTES], attempt: u8, descriptor: u8| {
-            Qf1OriginalCarrier { body, signature: &[0; SIGNATURE_BYTES] }
+            Qf1OriginalCarrier { body, signature: &[0; SIGNATURE_BYTES], gc2: None }
                 .check_ticket([attempt; 32], Some(Hash64::from_bytes([descriptor; 64])))
         };
         assert!(verify(&body, 9, 8).is_ok());

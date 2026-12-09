@@ -113,6 +113,8 @@ message BlockHeader{
   // or peers compute mismatching block hashes (the powAlgoId split-brain precedent). Zero on every
   // header of every network that keeps no V2 state, where the preimage gate reads it as absent.
   Hash palwStateRoot = 20;
+  // GC2 header v3 only: contract id, security parent and ordered acceptance root (192 bytes).
+  bytes gc2Extension = 21;
 }
 
 message BlockLevelParents {
@@ -222,6 +224,10 @@ message VersionMessage{
   // Empty/zero from peers predating these fields.
   bytes forkIdFired = 15;
   uint64 forkIdNext = 16;
+  // Independent isolated protocol terms; empty on every shipped public preset.
+  bytes isolatedGc2ProfileId = 17;
+  // Explicit capability; does not turn on protocol-109 row-stream IBD.
+  bool gc2CertificateRelay = 18;
 }
 
 // A peer's answer to "which chain are you on?", asked during an IBD so that the chain a
@@ -247,6 +253,7 @@ message IbdCandidateSummaryMessage{
   // trusting that the connection was verified elsewhere.
   bytes genesisHash = 3;
   bytes consensusParamsId = 4;
+  bytes isolatedGc2ProfileId = 5;
 }
 
 message RejectMessage{
@@ -618,4 +625,27 @@ message PalwIntervalOpeningMessage{
   Hash claimId = 1;
   uint32 intervalIndex = 2;
   bytes opening = 3;
+}
+
+// Carrier locators are retrieval hints. Every received frame is independently
+// reconstructed from native history before durable observation or re-selection.
+message Gc2CertificateBroadcastMessage {
+  bytes originalBlock = 1;
+  bytes certificate = 2;
+}
+message Gc2CertificateInventoryRequestMessage {
+  bytes protocolProfile = 1;
+  bytes afterCertificateId = 2;
+  uint32 limit = 3;
+}
+message Gc2CertificateInventoryMessage {
+  bytes protocolProfile = 1;
+  bytes afterCertificateId = 2;
+  // Strictly increasing certificate ID (64) + Original locator (64), at most 16.
+  bytes entries = 3;
+  bool complete = 4;
+}
+message Gc2CertificateRequestMessage {
+  bytes protocolProfile = 1;
+  bytes certificateId = 2;
 }

@@ -10,6 +10,8 @@ use sha3::{Digest, Sha3_512};
 
 pub(crate) const PREFIX: &[u8] = b"BMR1/QF1/1/";
 const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("QF1 liability differs from accepted contract");
+mod gc2_signer;
+pub(in crate::palw_state_v2) use gc2_signer::{collect_position, filing_debits, filing_debits_from_route, filing_for_gc2, filing_from_route, recovery_from_route};
 const MINER: u8 = 1;
 const PANEL: u8 = 2;
 const BALANCE: u8 = 3;
@@ -146,6 +148,18 @@ struct Contract {
 }
 wire_struct!(Contract; Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, Hash64, PalwBondKeyV2, u64, u64, u64);
 
+pub(super) fn predecessor_contract_row_v1(k:&[u8],raw:&[u8])->std::io::Result<Option<(&'static str,serde_json::Value)>>{
+    let Some((tag,id))=k.strip_prefix(PREFIX).and_then(|rest|rest.split_first())else{return Ok(None);};
+    let purpose=match *tag{MINER=>"miner",PANEL=>"panel",SUPPLIER=>"supplier",_=>return Ok(None)};
+    if id.len()!=64{return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"invalid original BMR1 duty key"));}
+    let c:Contract=borsh::from_slice(raw)?;
+    Ok(Some(("bmr1PurposeLock",serde_json::json!({"claim":Hash64::from_slice(id),"purpose":purpose,
+        "originalBlock":c.block,"execution":c.execution,"model":c.model,"profile":c.profile,"actor":c.actor,
+        "operator":c.operator,"payoutAtAcceptance":c.payout_at_acceptance,"transaction":c.bond.0.transaction_id,
+        "outputIndex":c.bond.0.index,"lotIndex":c.index,"capSompi":c.cap,"deadlineDaa":c.deadline}))))
+}
+
+
 #[derive(Clone, Copy, BorshSerialize, BorshDeserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryReceipt {
@@ -198,17 +212,57 @@ fn change_balance(b: &mut TransitionBuilder<'_>, bond: PalwBondKeyV2, take: bool
 fn reserve(b: &mut TransitionBuilder<'_>, now: u64, claim: Hash64, role: u8, contract: Contract) -> Result<(), PalwStateV2Error> {
     let bond = contract.bond;
     let backing = b.state.bond(&bond).ok_or(INVALID)?;
-    let next_index = b.state.bmr1_source(bond).map_or(0, |s| s.sequence).checked_add(1).ok_or(INVALID)?;
-    if !matches!(backing.status, PalwBondStatusV2::Active) || next_index != contract.index
+    if !matches!(backing.status, PalwBondStatusV2::Active)
         || now >= contract.deadline || contract.cap == 0
         || read::<Contract>(&b.state, row(role, claim.as_byte_slice()))?.is_some()
-        || b.gate_room(&bond, now, PalwRcoreGateV1::Work)? < u128::from(contract.cap)
     { return Err(INVALID); }
-    let d = duty(role)?;
-    move_hold(b, contract.model, bond, d.purpose(), d.key(claim, bond), contract.cap, true)?;
+    let transferred = role == PANEL && super::panel_v2::transfer_g14_v2(
+        b, claim, bond, contract.index, contract.model, contract.cap, contract.deadline,
+    )?;
+    if !transferred {
+        let next = b.state.bmr1_source_checked_v1(bond)?.map_or(0, |s| s.sequence).checked_add(1).ok_or(INVALID)?;
+        if next != contract.index || b.gate_room(&bond, now, PalwRcoreGateV1::Work)? < u128::from(contract.cap) { return Err(INVALID); }
+        let d = duty(role)?;
+        move_hold(b, contract.model, bond, d.purpose(), d.key(claim, bond), contract.cap, true)?;
+    }
     change_balance(b, bond, true, contract.cap)?;
     b.write_kernel_row_encoded_v1(TABLE, &row(role, claim.as_byte_slice()), Some(&contract))?;
     b.write_kernel_row_encoded_v1(TABLE, &expiry(contract.deadline, claim, role), Some(&true))
+}
+
+fn signed_supplier_matches(
+    signed: Option<crate::palw_tb1::material_supplier::SupplierTerms>, held: Option<Contract>,
+) -> bool {
+    signed.map(|terms| (terms.bond, terms.lot, terms.principal)) == held.map(|lot| (lot.bond, lot.index, lot.cap))
+}
+
+struct AwardResponsibility {
+    claim: Hash64,
+    block: Hash64,
+    class: Hash64,
+    producer: PalwBondKeyV2,
+    clock: crate::palw_tb1::winner_clock::Deadlines,
+    terms: PostFinalTerms,
+    supplier: Option<crate::palw_tb1::material_supplier::SupplierTerms>,
+}
+
+/// The selected child must commit this exact semantic parent's state.
+fn check_award_carriage(
+    params: &crate::config::params::Params, parent: &PalwChainStateV2, child: &crate::header::Header,
+) -> Result<(), PalwStateV2Error> {
+    use crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2;
+    let point = parent.last_point().ok_or(INVALID)?;
+    if child.version != crate::header::GC2_HEADER_VERSION
+        || child.check_gc2_extension_shape().is_err()
+        || child.gc2_extension.security_parent != point.block
+        || !child.direct_parents().contains(&point.block)
+        || crate::hashing::header::hash(child) != child.hash
+        || crate::hashing::header::committed_palw_parent_root(child)
+            != Some(PalwCommittedOpeningV2::of(parent, params).ok_or(INVALID)?.committed_root())
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("GC2 award witness does not commit the requested parent state"));
+    }
+    Ok(())
 }
 
 impl PalwChainStateV2 {
@@ -229,6 +283,131 @@ impl PalwChainStateV2 {
                 || lot.index != c.index || lot.purpose != purpose.purpose() { return false; }
         }
         true
+    }
+
+    /// Audit the claim-specific holds at this selected state, including their original
+    /// bond and lot index. Absence of an optional supplier is distinct from an unbacked contract.
+    pub fn qf1_held_lots(&self, claim: Hash64) -> Result<serde_json::Value, PalwStateV2Error> {
+        let mut rows = serde_json::Map::new();
+        for (role, name) in [(MINER, "miner"), (PANEL, "panel"), (SUPPLIER, "supplier")] {
+            let Some(contract) = read::<Contract>(self, row(role, claim.as_byte_slice()))? else { continue };
+            let purpose = duty(role)?;
+            let held = self.bmr1_lot(contract.bond, contract.index).ok_or(INVALID)?;
+            if read::<(PalwBondKeyV2, u64)>(self, purpose.key(claim, contract.bond))? != Some((contract.bond, contract.index))
+                || !held.held || held.index != contract.index || held.funding != contract.bond
+                || held.owner != contract.operator || held.model != contract.model || held.purpose != purpose.purpose()
+                || contract.cap == 0 || held.remaining < contract.cap {
+                return Err(INVALID);
+            }
+            rows.insert(name.into(), serde_json::json!({"bond":contract.bond.0,"index":contract.index,
+                "actor":contract.actor,"cap":contract.cap,"remaining":held.remaining,"untilExclusive":contract.deadline}));
+        }
+        Ok(serde_json::Value::Object(rows))
+    }
+
+    /// Compare the live holds with the original authenticated at its own parent.
+    /// Requiring a supplier here depends on the accepted consent in that block.
+    pub fn qf1_award_responsibility_lots(
+        &self, admitted: &crate::palw_tb1::qf1_original_carrier::Qf1OriginalAdmission,
+        consent: crate::palw_bmr1_consent::VerifiedConsent,
+    ) -> Result<serde_json::Value, PalwStateV2Error> {
+        if !admitted.public_final { return Err(INVALID); }
+        self.checked_award_responsibility_lots(AwardResponsibility {
+            claim: admitted.original, block: admitted.block, class: admitted.class,
+            producer: admitted.producer.ok_or(INVALID)?, clock: admitted.clocks.ok_or(INVALID)?,
+            terms: admitted.post_final.ok_or(INVALID)?, supplier: admitted.supplier,
+        }, consent)
+    }
+
+    /// Observe a GC2 Original already accepted on this branch. Its immutable full-input
+    /// source and its original Court clock must exist in the state committed by its child.
+    /// Returns the audited lots and the canonical attempt from the same retained source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn qf1_gc2_award_responsibility_lots(
+        &self, params: &crate::config::params::Params, before: &PalwChainStateV2, after: &PalwChainStateV2,
+        close: &crate::block::Block, original: &crate::block::Block, witness: &crate::header::Header,
+        consent: crate::palw_bmr1_consent::VerifiedConsent,
+    ) -> Result<(serde_json::Value, Hash64), PalwStateV2Error> {
+        use crate::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
+        use crate::palw_tb1::{exec_registration, material_supplier, qf1_original_carrier, verify_accepted_body};
+        let source = Moe2AwardSource::from_transactions(original.transactions.iter())
+            .map_err(|why| PalwStateV2Error::DeltaMismatch(why.reason()))?;
+        let job = source.reference;
+        let block = original.hash();
+        verify_accepted_body(original, block).map_err(|_| INVALID)?;
+        verify_accepted_body(close, job.close).map_err(|_| INVALID)?;
+        check_award_carriage(params, before, &original.header)?;
+        check_award_carriage(params, after, witness)?;
+        if after.last_point().map(|p| (p.block, p.daa_score)) != Some((block, original.header.daa_score))
+            || before.qf1_original_receipt(job.claim).is_some()
+            || after.fow1_public_original(job.claim) != Some(block)
+            || !after.qf1_panel_intake_slot_matches(job.close, job.slot, job.claim, block)
+        { return Err(INVALID); }
+        qf1_original_carrier::Qf1OriginalAdmission::check_certified_slot_open(before, job.close, job.slot, original.header.blue_score)
+            .map_err(PalwStateV2Error::DeltaMismatch)?;
+        let sealed = after.gc2_original_source(job.claim).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        if self.gc2_original_source(job.claim).map_err(|_| INVALID)? != Some(sealed) { return Err(INVALID); }
+        let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(
+            params.net.to_string().as_bytes(), Some(params.genesis.hash),
+        ).as_bytes();
+        let (carrier, registration, _, _) = qf1_original_carrier::authenticate_certified_original(&chain, after, source, close, original)
+            .map_err(PalwStateV2Error::DeltaMismatch)?;
+        let clock = after.qf1_deadlines(job.claim).ok_or(INVALID)?;
+        if carrier.gc2.is_none() || registration.gc2_terms.is_none() || !registration.ticket_qualified_panel
+            || clock.accepted != original.header.daa_score
+            || after.qf1_original_receipt(job.claim) != Some((block, registration.deadline_exclusive_daa))
+        { return Err(INVALID); }
+        let message = exec_registration::producer_consent_message(&chain, &registration.key, job.slot);
+        let producer = exec_registration::original_producer(&original.transactions, before, registration.beneficiary, &message)
+            .map_err(PalwStateV2Error::DeltaMismatch)?.ok_or(INVALID)?;
+        if after.qf1_original_producer(job.claim, block) != Some(producer) { return Err(INVALID); }
+        let supplier = material_supplier::consent(
+            before, &original.transactions, &chain, &job, &registration.key, carrier.body,
+            registration.court_policy.ok_or(INVALID)?, clock.liability_until,
+        ).map_err(PalwStateV2Error::DeltaMismatch)?.map(|(terms, _)| terms);
+        let lots = self.checked_award_responsibility_lots(AwardResponsibility {
+            claim: job.claim, block, class: registration.class_id, producer, clock,
+            terms: registration.post_final.ok_or(INVALID)?, supplier,
+        }, consent)?;
+        Ok((lots, sealed.subject.attempt))
+    }
+
+    fn checked_award_responsibility_lots(
+        &self, original: AwardResponsibility, consent: crate::palw_bmr1_consent::VerifiedConsent,
+    ) -> Result<serde_json::Value, PalwStateV2Error> {
+        let AwardResponsibility { claim, block, class, producer, mut clock, terms, supplier } = original;
+        let panel = consent.0;
+        let subject = self.qf1_post_final_subject(claim).ok_or(INVALID)?;
+        let final_row = self.fow1_public_final_receipt(&subject.as_bytes()).ok_or(INVALID)?;
+        if final_row.claim != claim || final_row.actor != panel.actor || final_row.duty != panel.duty || panel.claim != claim
+            || final_row.miner != producer {
+            return Err(INVALID);
+        }
+        clock.notice_until = terms.notice_until(final_row.final_daa).filter(|notice| *notice <= clock.notice_until).ok_or(INVALID)?;
+        if self.qf1_deadlines(claim) != Some(clock) {
+            return Err(INVALID);
+        }
+        let end = clock.liability_until.checked_add(1).ok_or(INVALID)?;
+        if !self.post_final_lots_backed(claim, final_row.miner, panel.actor, terms, clock.hard_until) {
+            return Err(INVALID);
+        }
+        for role in [MINER, PANEL, SUPPLIER] {
+            let contract: Option<Contract> = read(self, row(role, claim.as_byte_slice()))?;
+            if role == SUPPLIER {
+                if !signed_supplier_matches(supplier, contract) { return Err(INVALID); }
+                if contract.is_none() { continue; }
+            }
+            let c = contract.ok_or(INVALID)?;
+            if role == PANEL && (c.actor, c.bond, c.index, c.cap, c.deadline)
+                != (panel.actor, panel.bond, panel.lot, panel.cap, panel.until_exclusive) {
+                return Err(INVALID);
+            }
+            if (c.block, c.model, c.deadline) != (block, class, end)
+                || (c.execution, c.profile) != (panel.execution, panel.profile) {
+                return Err(INVALID);
+            }
+        }
+        self.qf1_held_lots(claim)
     }
 
     /// The claim-specific service consent accepted together with the Original.
@@ -626,7 +805,9 @@ pub(in crate::palw_state_v2) fn independent(state: &PalwChainStateV2, offence: H
         return Ok(conviction.claim_id == claim && conviction.accused != reporter.0
             && accused.operator_id != who.operator_id && accused.pubkey != who.pubkey && accused.payout_payload != who.payout_payload);
     }
-    let mut known_offence = false;
+    let mut known_offence = match super::super::gc2_panel_v2::reporter_for_vote(state,offence,claim,reporter)?{
+        Some(false)=>return Ok(false), Some(true)=>true, None=>false,
+    };
     for role in [MINER, PANEL, SUPPLIER] {
         if let Some(c) = read::<Contract>(state, row(role, claim.as_byte_slice()))? {
             let subject = offence_id(claim, role, c) == offence;
@@ -674,9 +855,13 @@ impl PalwChainStateV2 {
         let draw = self.qf1_panel_draw(claim)?;
         let [actor] = draw.selected.as_slice() else { return None };
         if policy.id() != c.profile || draw.original_block != c.block { return None; }
+        let lot = match super::panel_v2::selected_g14_lot_v2(self, claim, bond).ok()? {
+            Some((_, _, lot, _)) => lot.index,
+            None => self.bmr1_source_checked_v1(bond).ok()?.map_or(0, |s| s.sequence).checked_add(1)?,
+        };
         Some(Responsibility { chain: draw.chain, profile: c.profile, claim, original_block: c.block, execution: c.execution,
             model: c.model, certificate: draw.certificate, duty: draw.duty, actor: *actor, bond,
-            lot: self.bmr1_source(bond).map_or(0, |s| s.sequence).checked_add(1)?, cap: policy.panel_principal,
+            lot, cap: policy.panel_principal,
             until_exclusive: c.deadline })
     }
 }
@@ -931,6 +1116,55 @@ mod suspension_tests {
     use super::*;
     use crate::palw_state_v2::qf1_terminal_court::{POST_FINAL_CONTRACT, key};
     use crate::palw_tb1::qf1_terminal_carrier::{Qf1FilingSource, Qf1RefutationReceipt};
+
+    #[test]
+    fn gc2_award_witness_binds_the_semantic_parent_and_actual_state_root() {
+        use crate::header::{GC2_HEADER_VERSION, Gc2HeaderExtension, Header};
+        use crate::palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2;
+        let params = &crate::config::params::TESTNET_PARAMS;
+        let id = Hash64::from_u64_word;
+        let (parent, sibling) = (id(11), id(12));
+        let mut state = PalwChainStateV2::genesis();
+        state.last_point = Some(PalwBlockContextV2 { block: parent, daa_score: 10, blue_score: 7, subsidy: 0 });
+        let root = PalwCommittedOpeningV2::of(&state, params).unwrap().committed_root();
+        let header = Header::new_finalized(
+            GC2_HEADER_VERSION, vec![vec![parent, sibling]].try_into().unwrap(), id(13), id(14), id(15),
+            100, 0x207fffff, 17, crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID, 11, 0u64.into(), 8, id(16),
+        ).with_palw_state_root(root).with_gc2_extension(Gc2HeaderExtension {
+            contract_id: id(17), security_parent: parent, ordered_acceptance_root: id(18),
+        }).unwrap();
+        assert!(check_award_carriage(params, &state, &header).is_ok());
+        let sibling_header = header.clone().with_gc2_extension(Gc2HeaderExtension {
+            security_parent: sibling, ..header.gc2_extension
+        }).unwrap();
+        assert!(check_award_carriage(params, &state, &sibling_header).is_err());
+        let wrong_root = header.clone().with_palw_state_root(id(19));
+        assert!(check_award_carriage(params, &state, &wrong_root).is_err());
+        let mut bad_id = header;
+        bad_id.hash = id(20);
+        assert!(check_award_carriage(params, &state, &bad_id).is_err());
+    }
+
+    #[test]
+    fn optional_supplier_hold_must_match_the_original_consent() {
+        use crate::palw_tb1::material_supplier::SupplierTerms;
+        let id = Hash64::from_u64_word;
+        let bond = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(1), 2));
+        let signed = SupplierTerms { bond, lot: 3, principal: 4, maximum_total_fee: 5, max_until_exclusive: 21 };
+        let held = Contract { block: id(6), execution: id(7), model: id(8), profile: id(9), actor: id(10),
+            operator: id(10), payout_at_acceptance: id(11), bond, index: 3, cap: 4, deadline: 20 };
+        assert!(signed_supplier_matches(None, None));
+        assert!(signed_supplier_matches(Some(signed), Some(held)));
+        assert!(!signed_supplier_matches(Some(signed), None));
+        assert!(!signed_supplier_matches(None, Some(held)));
+        for changed in [
+            Contract { index: 4, ..held },
+            Contract { cap: 3, ..held },
+            Contract { bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(1), 3)), ..held },
+        ] {
+            assert!(!signed_supplier_matches(Some(signed), Some(changed)));
+        }
+    }
 
     #[test]
     fn contested_expiry_retains_the_lot_and_other_releases_continue() {
