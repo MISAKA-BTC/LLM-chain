@@ -29,7 +29,7 @@ impl ValidatorKey {
         reward_owner:&[u8;MLDSA87_PUBKEY_LEN],
         point:TransactionOutpoint, entry:&UtxoEntry, fee:u64,
     )->Result<Transaction,String> {
-        use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+        use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey, portable};
         let review=offer.review.as_ref().ok_or("minimal Job lacks review terms")?;
         if offer.version!=2 || point==review.fee_input || point==offer.original_fee.input
             || point==offer.job.quote.funding_bond.0 || point==review.miner_bond.0 {
@@ -40,8 +40,8 @@ impl ValidatorKey {
         let message=offer.message().map_err(|e|e.to_string())?;
         for ((key,domain),signature) in [offer.job.owner,*reward_owner,offer.original_fee.payer_key]
             .into_iter().zip(offer.signature_domains().map_err(|e|e.to_string())?).zip(signatures) {
-            if !kaspa_consensus_core::palw_tb1::signatures::verify(
-                &MLDSA87VerificationKey::new(key),signature,&message,domain) {
+            if portable::verify(&MLDSA87VerificationKey::new(key), &message, domain,
+                &MLDSA87Signature::new(*signature)).is_err() {
                 return Err("minimal Job purpose signature differs from native owner".into())
             }
         }
