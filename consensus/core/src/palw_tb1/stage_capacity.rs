@@ -155,7 +155,7 @@ impl Policy {
 
     pub(crate) fn reserves_schedule_consents(&self, max_candidates: u32) -> bool {
         const FOUR_CONSENT_ROWS: u64 = 4 * (1 + 4 + 8 + 64 + 1 + 4 + 64);
-        const OPENING_ROW: u64 = 1 + 4 + 8 + 64 + 4 + super::common_role::handover::authorization::OPENING_BYTES as u64;
+        const OPENING_ROW: u64 = 1 + 4 + 8 + 64 + 4 + super::split_contract::default_schedule::PROPOSAL_BYTES as u64;
         self.reserves_public_evidence_with_role_rows(max_candidates, FOUR_CONSENT_ROWS + OPENING_ROW)
     }
 
@@ -832,16 +832,16 @@ impl Allocation {
         Self::review_with_proposed_split(params, state, assignment, plan, blue, daa, evidence_end, None)
     }
 
-    /// Evaluate the new opening before any seat signs it. This read-only path
-    /// returns only a decision and cannot provide an allocation for admission.
+    /// Evaluate the new opening before any seat signs it. The preview exposes
+    /// the proposed reservation for diagnostics; it is not an admission token.
     pub(crate) fn review_new_schedule(
         params: &Params, state: &PalwChainStateV2, assignment: Hash64, plan: &RecoveryPlan,
         blue: u64, daa: u64, evidence_end: u64,
-    ) -> io::Result<Result<(), AllocationRefusal>> {
+    ) -> io::Result<Result<Reservation, AllocationRefusal>> {
         let windows = SplitWindows::from_rounds(&plan.rounds)?;
         Ok(Self::review_with_proposed_split(
             params, state, assignment, plan, blue, daa, evidence_end, Some(windows),
-        )?.map(|_| ()))
+        )?.map(|allocation| allocation.reservation))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -1041,48 +1041,124 @@ async fn check_split_binding_origin(node: &wallet::NodeView, pinned: Hash64) -> 
     Ok(())
 }
 
-fn successor_opening(path: &Path) -> Result<kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening, CliError> {
-    use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::OPENING_BYTES;
-    let bytes = misaka_cli::paid_hex64::read(path, OPENING_BYTES).map_err(error)?;
+fn successor_proposal(path: &Path) -> Result<kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal, CliError> {
+    use kaspa_consensus_core::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES;
+    let bytes = misaka_cli::paid_hex64::read(path, PROPOSAL_BYTES).map_err(error)?;
+    if bytes.len() != PROPOSAL_BYTES { return Err(error("default successor proposal has a different wire extent")); }
     borsh::from_slice(&bytes).map_err(error)
 }
 
-async fn checked_successor_schedule_terms(
+fn default_successor_required(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    assignment: Hash64,
+) -> Result<bool, CliError> {
+    let daa = state.last_point().ok_or_else(|| error("missing TB1 state point"))?.daa_score;
+    kaspa_consensus_core::palw_tb1::split_contract::default_schedule::required_for_assignment(
+        &node.params, state, assignment, daa,
+    ).map_err(error)
+}
+
+struct ReviewedSuccessorProposal {
+    proposal: kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal,
+    terms: Hash64,
+    details: serde_json::Value,
+    source: Option<kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1>,
+}
+
+/// Reopen the proposal source through a selected child that authenticates its state.
+/// The adopted history limits bound header reads; a changed chain never permits signing.
+async fn successor_proposal_source(
     node: &wallet::NodeView, pinned: Hash64, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    assignment: Hash64, opening: &kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening,
-) -> Result<(Hash64, serde_json::Value), CliError> {
-    use kaspa_consensus_core::palw_tb1::split_contract;
+    assignment: Hash64, proposal: &kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal,
+) -> Result<Option<kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1>, CliError> {
+    let point = state.last_point().ok_or_else(|| error("missing successor proposal state"))?;
+    if point.block == proposal.source_parent || state.tb1_successor_proposal(assignment).map_err(error)?.is_some() { return Ok(None); }
+    let profile = node.params.isolated_gc2_profile_at(point.daa_score).ok_or_else(|| error("missing successor history profile"))?;
+    let limits = profile.manifest().history;
+    let mut cursor = pinned;
+    let mut previous_blue = u64::MAX;
+    for _ in 0..limits.max_parent_reads.min(limits.max_parent_edges) {
+        let block = read_with_transport_retry(|| node.client.get_block(cursor, false)).await.map_err(error)?;
+        let header = kaspa_consensus_core::header::Header::try_from(&block.header).map_err(error)?;
+        let selected = block.verbose_data.as_ref().filter(|v| v.is_chain_block && v.hash == cursor)
+            .ok_or_else(|| error("successor proposal source left the selected chain"))?;
+        if block.header.hash != cursor || kaspa_consensus_core::hashing::header::hash(&header) != cursor
+            || header.blue_score >= previous_blue || !header.direct_parents().contains(&selected.selected_parent_hash) {
+            return Err(error("successor proposal ancestry has an invalid header or parent"));
+        }
+        if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
+            let bound = kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, cursor).map_err(error)?;
+            if bound.declared_security_parent() != selected.selected_parent_hash {
+                return Err(error("successor proposal ancestry differs from the authenticated SecurityParent"));
+            }
+        }
+        if selected.selected_parent_hash == proposal.source_parent {
+            let (source, _) = selected_carriage(node, cursor).await?;
+            if source.parent != proposal.source_parent || source.state.last_point().map(|p| p.block) != Some(proposal.source_parent) {
+                return Err(error("successor proposal source differs from authenticated carriage"));
+            }
+            return Ok(Some(source));
+        }
+        previous_blue = header.blue_score;
+        cursor = selected.selected_parent_hash;
+    }
+    Err(error("successor proposal source exceeds the adopted bounded history review; no signature was made"))
+}
+
+async fn checked_successor_proposal_terms(
+    node: &wallet::NodeView, pinned: Hash64, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    assignment: Hash64,
+    requested: Option<&kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal>,
+) -> Result<ReviewedSuccessorProposal, CliError> {
+    use kaspa_consensus_core::palw_tb1::split_contract::{self, default_schedule::{DefaultScheduleProposal, PROPOSAL_BYTES}};
     let point = state.last_point().ok_or_else(|| error("missing TB1 state point"))?;
-    let daa = point.daa_score;
-    let terms = split_contract::schedule_signing_terms(&node.params, state, assignment, daa, opening).map_err(error)?;
-    let details = split_contract::schedule_signing_terms_details(&node.params, state, assignment, daa, opening).map_err(error)?;
-    let bytes = borsh::to_vec(opening).map_err(error)?;
-    let key = format!("{pinned}/{assignment}/{}", faster_hex::hex_string(&bytes));
+    let requested_bytes = requested.map(borsh::to_vec).transpose().map_err(error)?;
+    let key = match &requested_bytes {
+        Some(bytes) => format!("{pinned}/{assignment}/{}", faster_hex::hex_string(bytes)),
+        None => format!("{pinned}/{assignment}"),
+    };
     let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
-        view: "tb1-successor-schedule-review-v6".into(), key: key.clone(),
+        view: "tb1-successor-proposal-v6".into(), key: key.clone(),
     })).await.map_err(error)?;
     let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
-    if !response.available || !response.found || response.now_daa != daa
+    if !response.available || !response.found || response.now_daa != point.daa_score
         || review["point"] != pinned.to_string() || review["statePoint"] != point.block.to_string()
-        || review["assignment"] != assignment.to_string()
-        || review["terms"] != details || details["termsId"] != terms.to_string()
-        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned
-    {
-        return Err(error("successor schedule differs from the native selected-parent review"));
+        || review["assignment"] != assignment.to_string() {
+        return Err(error("default successor proposal differs from the native selected-parent view"));
     }
-    Ok((terms, details))
+    let encoded = review["proposalHex"].as_str().filter(|s| s.len() == 2 * PROPOSAL_BYTES)
+        .ok_or_else(|| error("native successor proposal has a different wire extent"))?;
+    let mut bytes = [0; PROPOSAL_BYTES];
+    faster_hex::hex_decode(encoded.as_bytes(), &mut bytes).map_err(error)?;
+    if requested_bytes.as_ref().is_some_and(|expected| expected.as_slice() != bytes.as_slice()) {
+        return Err(error("native review changed the previously reviewed successor proposal"));
+    }
+    let proposal: DefaultScheduleProposal = borsh::from_slice(&bytes).map_err(error)?;
+    let source = successor_proposal_source(node, pinned, state, assignment, &proposal).await?;
+    let details = split_contract::proposal_signing_terms_details(
+        &node.params, state, assignment, point.daa_score, &proposal, source.as_ref().map(|view| &view.state),
+    ).map_err(error)?;
+    let terms: Hash64 = details["termsId"].as_str().ok_or_else(|| error("missing successor terms digest"))?.parse().map_err(error)?;
+    if review["terms"] != details || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("default successor proposal differs from deterministic derivation or selected tip changed"));
+    }
+    Ok(ReviewedSuccessorProposal { proposal, terms, details, source })
 }
 
 pub async fn review_tb1_key_terms(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, event_service: bool, schedule_path: Option<&Path>,
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, event_service: bool, output_proposal: Option<&Path>, funding: Option<&Path>,
 ) -> CliResult {
     use kaspa_consensus_core::palw_tb1::split_contract;
-    let opening = schedule_path.map(successor_opening).transpose()?;
+    use std::io::Write;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
     let daa = view.state.last_point().ok_or_else(|| error("missing TB1 state point"))?.daa_score;
-    let (terms, details) = if let Some(opening) = &opening {
-        checked_successor_schedule_terms(&node, pinned, &view.state, assignment, opening).await?
+    check_split_binding_origin(&node, pinned).await?;
+    let default = default_successor_required(&node, &view.state, assignment)?;
+    if default && event_service { return Err(error("new successor duties require the profile's default proposal")); }
+    let reviewed = if default { Some(checked_successor_proposal_terms(&node, pinned, &view.state, assignment, None).await?) } else { None };
+    let (terms, details) = if let Some(reviewed) = &reviewed {
+        (reviewed.terms, reviewed.details.clone())
     } else if event_service {
         (split_contract::event_signing_terms(&node.params, &view.state, assignment, daa).map_err(error)?,
          split_contract::event_signing_terms_details(&node.params, &view.state, assignment, daa).map_err(error)?)
@@ -1090,78 +1166,106 @@ pub async fn review_tb1_key_terms(
         (split_contract::signing_terms(&node.params, &view.state, assignment, daa).map_err(error)?,
          split_contract::signing_terms_details(&node.params, &view.state, assignment, daa).map_err(error)?)
     };
-    check_split_binding_origin(&node, pinned).await?;
+    let binding_funding = if let Some(path) = funding {
+        let input = spendable_fee_input(&node, path).await?;
+        Some(misaka_cli::paid_hex64::quote_tb1_key_binding(&node.params, &view.state, &input, reviewed.is_some()).map_err(error)?)
+    } else { None };
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during unsigned binding review"));
+    }
+    if let Some(path) = output_proposal {
+        let proposal = reviewed.as_ref().ok_or_else(|| error("this historical contract has no default successor proposal"))?;
+        let bytes = borsh::to_vec(&proposal.proposal).map_err(error)?;
+        persist_new(path, |file| file.write_all(&bytes).map_err(error))?;
+    }
     println!("{}", serde_json::json!({"pinnedBlock":pinned,"statePoint":view.parent,"assignment":assignment,
-        "splitTerms":terms,"terms":details,
-        "successorScheduleCommitment":opening.as_ref().map(|o| o.commitment()),
-        "eventService":event_service || opening.is_some(), "consent": if opening.is_some() {
-            "Four new seats sign the exact successor opening and service terms. Three predecessor seats authorize the selected schedule."
-        } else if event_service {
-            "All four new seats bind identical EXEC/PANEL terms. The predecessor quorum must authorize that event contract."
-        } else { "Original outer-window service applies unless all four selected seats consent to the same split terms." }}));
+        "splitTerms":terms,"terms":details,"defaultSchedule":default,
+        "successorProposal":output_proposal,"bindingFunding":binding_funding,
+        "proposalHex":reviewed.as_ref().map(|r| borsh::to_vec(&r.proposal).map(|b| faster_hex::hex_string(&b))).transpose().map_err(error)?,
+        "successorScheduleCommitment":reviewed.as_ref().map(|r| r.proposal.opening.commitment()),
+        "eventService":event_service || default,
+        "consent": if default { "All four new seats and the predecessor quorum authenticate the same derived proposal and source." }
+        else if event_service { "All four new seats bind identical EXEC/PANEL terms. The predecessor quorum authorizes that event contract." }
+        else { "The original contract and its previously adopted service terms remain in force." }}));
     Ok(())
 }
 
 pub async fn prove_tb1_keys(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path,
-    split_terms: Option<Hash64>, schedule_path: Option<&Path>,
+    split_terms: Option<Hash64>, proposal_path: Option<&Path>, funding: Option<&Path>,
 ) -> CliResult {
     use std::io::Write;
-    let opening = schedule_path.map(successor_opening).transpose()?;
+    let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1 possession signatures require the current sink"));
     }
-    if split_terms.is_some() { check_split_binding_origin(&node, pinned).await?; }
-    if let Some(opening) = &opening {
-        let (terms, _) = checked_successor_schedule_terms(&node, pinned, &view.state, assignment, opening).await?;
-        if split_terms != Some(terms) { return Err(error("successor schedule requires its explicitly reviewed terms digest")); }
+    let default = default_successor_required(&node, &view.state, assignment)?;
+    if split_terms.is_some() || default { check_split_binding_origin(&node, pinned).await?; }
+    let reviewed = if requested.is_some() || default {
+        let reviewed = checked_successor_proposal_terms(&node, pinned, &view.state, assignment, requested.as_ref()).await?;
+        if split_terms != Some(reviewed.terms) { return Err(error("default successor proposal requires its explicitly reviewed terms digest")); }
+        Some(reviewed)
+    } else { None };
+    if reviewed.is_some() && funding.is_none() {
+        return Err(error("default proposal proofs require --funding for unsigned fee preflight before the signature journal is locked"));
     }
-    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_with_opening(
-        &node.params, &view.state, assignment, seat, custody, split_terms, opening.as_ref(),
+    let binding_funding = if let Some(path) = funding {
+        let input = spendable_fee_input(&node, path).await?;
+        Some(misaka_cli::paid_hex64::quote_tb1_key_binding(&node.params, &view.state, &input, reviewed.is_some()).map_err(error)?)
+    } else { None };
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("selected tip changed during binding fee preflight; no signature was made"));
+    }
+    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_with_proposal(
+        &node.params, &view.state, assignment, seat, custody, split_terms,
+        reviewed.as_ref().map(|r| &r.proposal), reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state),
     ).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed while preparing TB1 possession signatures"));
     }
     persist_new(output, |file| file.write_all(&proofs).map_err(error))?;
     println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),
-        "splitTerms":split_terms,"successorScheduleCommitment":opening.as_ref().map(|o| o.commitment()),"output":output}));
+        "splitTerms":split_terms,"bindingFunding":binding_funding,"successorScheduleCommitment":reviewed.as_ref().map(|r| r.proposal.opening.commitment()),"output":output}));
     Ok(())
 }
 
 pub async fn prepare_tb1_binding(
     ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>,
     proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path,
-    split_terms: Option<Hash64>, schedule_path: Option<&Path>,
+    split_terms: Option<Hash64>, proposal_path: Option<&Path>,
 ) -> CliResult {
     use misaka_cli::paid_hex64;
     use misaka_palw_remote::tb1_exposure::common_keys::{COMMON_ROLE_KEY_PROOF_BYTES, SCHEDULE_ROLE_KEY_PROOF_BYTES};
-    let opening = schedule_path.map(successor_opening).transpose()?;
+    let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1 key registration requires the current sink"));
     }
-    let view = misaka_palw_sdk::state_carriage_rpc::fetch_state_carriage_v1(&node.client, &node.params, pinned)
-        .await.map_err(error)?;
+    let (view, _) = selected_carriage(&node, pinned).await?;
     let input = spendable_fee_input(&node, funding).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during TB1 key registration review"));
     }
-    if split_terms.is_some() { check_split_binding_origin(&node, pinned).await?; }
-    if let Some(opening) = &opening {
-        let (terms, _) = checked_successor_schedule_terms(&node, pinned, &view.state, assignment, opening).await?;
-        if split_terms != Some(terms) { return Err(error("successor schedule requires its explicitly reviewed terms digest")); }
-    }
+    let default = default_successor_required(&node, &view.state, assignment)?;
+    if split_terms.is_some() || default { check_split_binding_origin(&node, pinned).await?; }
+    let reviewed = if requested.is_some() || default {
+        let reviewed = checked_successor_proposal_terms(&node, pinned, &view.state, assignment, requested.as_ref()).await?;
+        if split_terms != Some(reviewed.terms) { return Err(error("default successor proposal requires its explicitly reviewed terms digest")); }
+        Some(reviewed)
+    } else { None };
+    let proposal = reviewed.as_ref().map(|r| &r.proposal);
+    let source = reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state);
     let packet = match (custody, proofs_file, owner_journal) {
-        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding_with_opening(
-            &node.params, &view.state, assignment, seat, owner, keys, input, split_terms, opening.as_ref(),
+        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding_with_proposal(
+            &node.params, &view.state, assignment, seat, owner, keys, input, split_terms, proposal, source,
         ),
         (None, Some(path), Some(journal)) => {
-            let limit = if opening.is_some() { SCHEDULE_ROLE_KEY_PROOF_BYTES } else { COMMON_ROLE_KEY_PROOF_BYTES };
+            let limit = if proposal.is_some() { SCHEDULE_ROLE_KEY_PROOF_BYTES } else { COMMON_ROLE_KEY_PROOF_BYTES };
             let proofs = paid_hex64::read(path, limit).map_err(error)?;
-            paid_hex64::prepare_tb1_key_binding_from_proofs_with_opening(
-                &node.params, &view.state, assignment, seat, owner, journal, &proofs, input, split_terms, opening.as_ref(),
+            paid_hex64::prepare_tb1_key_binding_from_proofs_with_proposal(
+                &node.params, &view.state, assignment, seat, owner, journal, &proofs, input, split_terms, proposal, source,
             )
         }
         _ => return Err(error("supply --custody or both --proofs-file and --owner-journal")),

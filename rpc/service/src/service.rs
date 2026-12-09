@@ -4325,32 +4325,32 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: authority.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip, "successorAuthority":authority}).to_string() });
         }
-        if request.view == "tb1-successor-schedule-review-v6" {
-            const OPENING_BYTES: usize = 3 * (8 * 8 + 64) + 2 * 8;
-            let bad = || RpcError::General("expected TIP/ASSIGNMENT/fixed-width successor opening".into());
-            if request.key.len() != 2 * 128 + 2 + 2 * OPENING_BYTES {
-                return Err(bad());
-            }
+        if request.view == "tb1-successor-proposal-v6" {
+            use kaspa_consensus_core::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES;
+            let bad = || RpcError::General("expected TIP/ASSIGNMENT with an optional fixed-width reviewed proposal".into());
+            if request.key.len() > 2 * 128 + 2 + 2 * PROPOSAL_BYTES { return Err(bad()); }
             let mut parts = request.key.split('/');
             let tip = parse_hash64(parts.next().ok_or_else(bad)?, "selected tip")?;
             let assignment = parse_hash64(parts.next().ok_or_else(bad)?, "successor assignment")?;
-            let encoded = parts.next().ok_or_else(bad)?;
-            if encoded.len() != 2 * OPENING_BYTES || parts.next().is_some() {
-                return Err(bad());
+            let mut proposal = Vec::new();
+            if let Some(encoded) = parts.next() {
+                if encoded.len() != 2 * PROPOSAL_BYTES { return Err(bad()); }
+                proposal.resize(PROPOSAL_BYTES, 0);
+                faster_hex::hex_decode(encoded.as_bytes(), &mut proposal).map_err(|_| bad())?;
             }
-            let mut opening = [0; OPENING_BYTES];
-            faster_hex::hex_decode(encoded.as_bytes(), &mut opening).map_err(|_| bad())?;
+            if parts.next().is_some() { return Err(bad()); }
             static REVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("successor schedule review busy".into()))?;
+            let permit = REVIEW.try_acquire().map_err(|_| RpcError::General("successor proposal review busy".into()))?;
             let instance = self.consensus_manager.consensus();
             let session = instance.session().await;
-            let (now_daa, state_point, terms) = session.spawn_blocking(move |api| {
+            let (now_daa, state_point, proposal, terms) = session.spawn_blocking(move |api| {
                 let _permit = permit;
-                api.palw_tb1_successor_schedule_review(tip, assignment, &opening)
+                api.palw_tb1_successor_schedule_review(tip, assignment, &proposal)
             }).await.map_err(|e| RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse {
                 available: true, found: true, now_daa,
-                view_json: serde_json::json!({"point": tip, "statePoint": state_point, "assignment": assignment, "terms": terms}).to_string(),
+                view_json: serde_json::json!({"point": tip, "statePoint": state_point, "assignment": assignment,
+                    "proposalHex": faster_hex::hex_string(&proposal), "terms": terms}).to_string(),
             });
         }
         if request.view == "tb1-key-binding-preview" {

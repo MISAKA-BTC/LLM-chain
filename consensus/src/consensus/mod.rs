@@ -1751,7 +1751,7 @@ impl ConsensusApi for Consensus {
 
     fn palw_tb1_key_binding_preview(&self, tip: BlockHash, daa: u64, payload: &[u8]) -> std::io::Result<(u64, BlockHash)> {
         use kaspa_consensus_core::{palw_attempt_v2::palw_network_domain_v2_for,
-            palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2, palw_tb1::common_keys::CommonDutyKeyBinding};
+            palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2};
         use std::io::{Error, ErrorKind};
         self.read_funded_tb1_state(tip, |state, unspent| {
             let point = state.last_point().filter(|p| p.block == tip && p.daa_score <= daa)
@@ -1766,8 +1766,7 @@ impl ConsensusApi for Consensus {
                 && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) {
                 return Err(Error::new(ErrorKind::InvalidInput, "TB1 split window outside its adopted history"));
             }
-            let verified = CommonDutyKeyBinding::verify_at(params, payload, state, network, daa)
-                .map_err(|why| Error::new(ErrorKind::InvalidInput, why))?;
+            let verified = self.virtual_processor.tb1_verify_key_binding_at(payload, state, network, daa)?;
             let binding = verified.binding();
             if !state.tb1_mining_duty_backed(binding.assignment, usize::from(binding.seat), daa, unspent).map_err(Error::other)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "selected duty has no funded service lot"));
@@ -1779,40 +1778,52 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_tb1_successor_schedule_review(
-        &self, tip: BlockHash, assignment: BlockHash, opening: &[u8],
-    ) -> std::io::Result<(u64, BlockHash, serde_json::Value)> {
-        use kaspa_consensus_core::palw_tb1::{common_role::handover::ScheduleOpening, split_contract};
+        &self, tip: BlockHash, assignment: BlockHash, proposal: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, Vec<u8>, serde_json::Value)> {
+        use kaspa_consensus_core::palw_tb1::split_contract::{self, default_schedule::{self, DefaultScheduleProposal, PROPOSAL_BYTES}};
         use std::io::{Error, ErrorKind};
-        const OPENING_BYTES: usize = 3 * (8 * 8 + 64) + 2 * 8;
-        if opening.len() != OPENING_BYTES {
-            return Err(Error::new(ErrorKind::InvalidInput, "successor opening has a different wire extent"));
+        if !proposal.is_empty() && proposal.len() != PROPOSAL_BYTES {
+            return Err(Error::new(ErrorKind::InvalidInput, "successor proposal has a different wire extent"));
         }
-        let opening: ScheduleOpening = borsh::from_slice(opening)?;
+        let requested: Option<DefaultScheduleProposal> = if proposal.is_empty() { None } else { Some(borsh::from_slice(proposal)?) };
         self.virtual_processor.gc2_checked_history_read_v1(|| {
             if self.get_sink() != tip {
-                return Err(Error::new(ErrorKind::WouldBlock, "successor schedule review requires the current selected tip"));
+                return Err(Error::new(ErrorKind::WouldBlock, "successor proposal review requires the current selected tip"));
             }
             if !split_contract::on_held_history(self, tip)? {
-                return Err(Error::new(ErrorKind::InvalidInput, "successor schedule is outside its adopted isolated history"));
+                return Err(Error::new(ErrorKind::InvalidInput, "successor proposal is outside its adopted isolated history"));
             }
             let parent = self.get_selected_parent_hash(tip).map_err(Error::other)?;
             let mut result = None;
             self.palw_gc2_read_parent_state_v1(tip, tip, &mut |state| {
                 let point = state.last_point().filter(|point| point.block == parent)
-                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "committed successor schedule state has a different parent"))?;
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "committed successor proposal state has a different parent"))?;
                 if result.is_some() {
-                    return Err(Error::new(ErrorKind::InvalidData, "duplicate committed successor schedule state"));
+                    return Err(Error::new(ErrorKind::InvalidData, "duplicate committed successor proposal state"));
                 }
-                let details = split_contract::schedule_signing_terms_details(
-                    &self.config.params, state, assignment, point.daa_score, &opening,
-                )?;
-                result = Some((point.daa_score, parent, details));
+                let enrolled = state.tb1_successor_proposal(assignment)?;
+                let selected = match requested.as_ref().or(enrolled.as_ref()) {
+                    Some(proposal) => proposal.clone(),
+                    None => default_schedule::derive(&self.config.params, state, assignment, point.daa_score)?,
+                };
+                if !self.palw_gc2_checked_ancestor_v1(selected.source_parent, parent)? {
+                    return Err(Error::new(ErrorKind::InvalidInput, "successor proposal source is no longer a selected ancestor"));
+                }
+                let source = if enrolled.is_none() && selected.source_parent != point.block {
+                    Some(self.virtual_processor.palw_historical_state_checked_v1(selected.source_parent)?)
+                } else { None };
+                let details = split_contract::proposal_signing_terms_details(
+                    &self.config.params, state, assignment, point.daa_score, &selected,
+                    source.as_ref().map(|owner| owner.state()),
+                );
+                if let Some(owner) = &source { self.virtual_processor.check_palw_historical_state_v1(owner)?; }
+                result = Some((point.daa_score, parent, borsh::to_vec(&selected)?, details?));
                 Ok(())
             })?;
             if self.get_sink() != tip {
-                return Err(Error::new(ErrorKind::WouldBlock, "selected tip changed during successor schedule review"));
+                return Err(Error::new(ErrorKind::WouldBlock, "selected tip changed during successor proposal review"));
             }
-            result.ok_or_else(|| Error::new(ErrorKind::WouldBlock, "committed successor schedule state unavailable"))
+            result.ok_or_else(|| Error::new(ErrorKind::WouldBlock, "committed successor proposal state unavailable"))
         })
     }
 
@@ -2089,7 +2100,6 @@ impl ConsensusApi for Consensus {
     }
 
     fn palw_tb1_check_duty_key_packet(&self, tip: BlockHash, assignment: BlockHash, seat: u8, packet: &[u8]) -> std::io::Result<bool> {
-        use kaspa_consensus_core::palw_tb1::common_keys::CommonDutyKeyBinding;
         let params = &self.config.params;
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
         let daa = self.get_virtual_daa_score();
@@ -2102,7 +2112,7 @@ impl ConsensusApi for Consensus {
             use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SCHEDULE_TAG, SPLIT_TAG}, split_contract};
             if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG) || packet.starts_with(SCHEDULE_TAG))
                 && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) { return Ok(false); }
-            let keys = CommonDutyKeyBinding::verify_at(params,packet,state,network,daa).map_err(std::io::Error::other)?;
+            let keys = self.virtual_processor.tb1_verify_key_binding_at(packet, state, network, daa)?;
             Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
         })
     }

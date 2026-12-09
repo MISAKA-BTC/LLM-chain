@@ -848,9 +848,11 @@ enum MiningCmd {
     /// Inspect the prospective successor's exact signed TB1 service terms at a selected block.
     #[cfg(unix)]
     ReviewTb1KeyTerms {
-        /// Review the exact 400-byte Borsh successor opening for a new isolated generation.
+        /// Also quote the named fee input without reading payer keys or signing.
+        #[arg(long)] funding: Option<std::path::PathBuf>,
+        /// Save the automatically derived, reviewed successor proposal for all signers.
         #[arg(long, conflicts_with = "event_service")]
-        successor_schedule: Option<std::path::PathBuf>,
+        output_successor_proposal: Option<std::path::PathBuf>,
         /// Review event-linked EXEC/PANEL service for a new isolated successor.
         #[arg(long)] event_service: bool,
         #[arg(long)] pinned_block: kaspa_consensus_core::Hash64,
@@ -859,9 +861,11 @@ enum MiningCmd {
     /// Sign the assigned seat's key possession statements on the custody host.
     #[cfg(unix)]
     ProveTb1Keys {
-        /// Exact successor opening reviewed with --split-terms.
-        #[arg(long, requires = "split_terms")]
-        successor_schedule: Option<std::path::PathBuf>,
+        /// Named fee input for unsigned preflight; required for a new default proposal.
+        #[arg(long)] funding: Option<std::path::PathBuf>,
+        /// Exact default proposal returned by review-tb1-key-terms; never a user-selected schedule.
+        #[arg(long, requires_all = ["split_terms", "funding"])]
+        successor_proposal: Option<std::path::PathBuf>,
         /// Pin the reviewed service terms. Event-linked terms require all four successor seats and predecessor authorization.
         #[arg(long)]
         split_terms: Option<kaspa_consensus_core::Hash64>,
@@ -879,9 +883,9 @@ enum MiningCmd {
     /// Sign one assigned TB1 seat's key registration and save its funded lifecycle packet.
     #[cfg(unix)]
     BindTb1Keys {
-        /// Exact successor opening reviewed with --split-terms.
+        /// Exact default proposal returned by review-tb1-key-terms; never a user-selected schedule.
         #[arg(long, requires = "split_terms")]
-        successor_schedule: Option<std::path::PathBuf>,
+        successor_proposal: Option<std::path::PathBuf>,
         /// Pin the reviewed service terms. Event-linked terms require all four successor seats and predecessor authorization.
         #[arg(long)]
         split_terms: Option<kaspa_consensus_core::Hash64>,
@@ -4117,7 +4121,8 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ServePaidPanelArchives { .. } | MiningCmd::ReviewTb1KeyTerms { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
                 | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
-                | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. })
+                | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
+                    | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. } | BondCmd::Status { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
@@ -4386,16 +4391,16 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::fund_schedule_plan(ctx,pinned_block,&plan_body,&proofs,&funding,&output_packet,candidate_policy.as_deref()).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ReviewTb1KeyTerms { pinned_block, assignment, event_service, successor_schedule }) => Box::pin(async move {
-            paid_submission::review_tb1_key_terms(ctx, pinned_block, assignment, event_service, successor_schedule.as_deref()).await
+        Command::Mining(MiningCmd::ReviewTb1KeyTerms { pinned_block, assignment, event_service, output_successor_proposal, funding }) => Box::pin(async move {
+            paid_submission::review_tb1_key_terms(ctx, pinned_block, assignment, event_service, output_successor_proposal.as_deref(), funding.as_deref()).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs, split_terms, successor_schedule }) => Box::pin(async move {
-            paid_submission::prove_tb1_keys(ctx, pinned_block, assignment, seat, &custody, &output_proofs, split_terms, successor_schedule.as_deref()).await
+        Command::Mining(MiningCmd::ProveTb1Keys { pinned_block, assignment, seat, custody, output_proofs, split_terms, successor_proposal, funding }) => Box::pin(async move {
+            paid_submission::prove_tb1_keys(ctx, pinned_block, assignment, seat, &custody, &output_proofs, split_terms, successor_proposal.as_deref(), funding.as_deref()).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, proofs_file, owner_journal, funding, output_packet, split_terms, successor_schedule }) => Box::pin(async move {
-            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), owner_journal.as_deref(), &funding, &output_packet, split_terms, successor_schedule.as_deref()).await
+        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, proofs_file, owner_journal, funding, output_packet, split_terms, successor_proposal }) => Box::pin(async move {
+            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), owner_journal.as_deref(), &funding, &output_packet, split_terms, successor_proposal.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::AssemblePaidExec {
@@ -5690,29 +5695,34 @@ mod cli_surface_tests {
 
     #[cfg(unix)]
     #[test]
-    fn successor_schedule_requires_explicit_reviewed_terms_before_key_proof_or_binding() {
+    fn default_successor_proposal_requires_reviewed_terms_and_has_no_schedule_input() {
         std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
             let id = "01".repeat(64);
             let mut proof = vec!["misaka", "mining", "prove-tb1-keys", "--pinned-block", &id,
                 "--assignment", &id, "--seat", "0", "--custody", "/tmp/custody",
-                "--output-proofs", "/tmp/proofs", "--successor-schedule", "/tmp/opening.borsh"];
+                "--output-proofs", "/tmp/proofs", "--successor-proposal", "/tmp/proposal.borsh"];
             assert!(Cli::try_parse_from(&proof).is_err());
             proof.extend(["--split-terms", &id]);
+            assert!(Cli::try_parse_from(&proof).is_err());
+            proof.extend(["--funding", "/tmp/funding"]);
             assert!(Cli::try_parse_from(&proof).is_ok());
             let mut bind = vec!["misaka", "mining", "bind-tb1-keys", "--pinned-block", &id,
                 "--assignment", &id, "--seat", "0", "--owner-seed", "/tmp/owner",
                 "--proofs-file", "/tmp/proofs", "--owner-journal", "/tmp/journal",
                 "--funding", "/tmp/funding", "--output-packet", "/tmp/packet",
-                "--successor-schedule", "/tmp/opening.borsh"];
+                "--successor-proposal", "/tmp/proposal.borsh"];
             assert!(Cli::try_parse_from(&bind).is_err());
             bind.extend(["--split-terms", &id]);
             assert!(Cli::try_parse_from(&bind).is_ok());
             let review = ["misaka", "mining", "review-tb1-key-terms", "--pinned-block", &id,
-                "--assignment", &id, "--successor-schedule", "/tmp/opening.borsh"];
+                "--assignment", &id, "--output-successor-proposal", "/tmp/proposal.borsh"];
             assert!(Cli::try_parse_from(review).is_ok());
             let mut conflicting = review.to_vec();
             conflicting.push("--event-service");
             assert!(Cli::try_parse_from(conflicting).is_err());
+            let manual = ["misaka", "mining", "review-tb1-key-terms", "--pinned-block", &id,
+                "--assignment", &id, "--successor-schedule", "/tmp/opening.borsh"];
+            assert!(Cli::try_parse_from(manual).is_err());
         }).unwrap().join().unwrap();
     }
 

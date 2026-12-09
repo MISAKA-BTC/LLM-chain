@@ -3158,3 +3158,42 @@ GC2PLAN6は実Closeを根拠に独立再実行の開始DAAを凍結する。元�
 新規第5世代の通常投影ではPANEL cutがblue 5,730、short-freezeが最速5,734、ROLEの正Mass予約が5,735〜5,892となる。通常の観測済み+0/+1 DAA進行が続く場合、releaseの最速5,893はDAA約2,946となり、元期限2,893を超える。ROLE予約の算定は全署名区間を保持し、未使用期間もその区間として計上する。既存のrolling openingは680 blue／340 DAAのstrideで次世代を拘束している。
 
 ユーザーは新規の未署名後継契約について、前任3/4席と新任4席の同意で衝突しない日程を選べる版の設計・実装・隔離採択・4台実動を承認した。既存第4世代の原本・期限・責任を引き継ぐ。正規の同意、同じ日程への3署名、選択枝と状態保存、通常CLI・Node、restart・reorg・IBDまでを一つの版付き入口へ接続する。現行候補の保存点復元とLinux再生はこの変更の基準証跡として扱い、最終候補を固定した後に影響範囲を再検証する。
+
+
+## 12月9日　既定日程の通常経路統合・完了作業
+
+ユーザーの「リモートデスクトップを使用して完了まで進めて」に従い、既定日程の統合、隔離4台の通常履行、最終Linux候補の更新・復旧を継続する。公開見送りは維持する。開始時のaab903c3cは日程ファイルを受け取って検査する版であり、RFC-0006/0014の既定規則・導出元結合は未接続だった。source-aab903c3c457の型検査は終了0。テスト用ビルドはSIGTERM終了(-15)、入力変化0、容量ガード発動falseで、回帰合格には数えない。98db3b7378b9のLinuxビルドと隔離再生controllerを比較基準として保全する。
+
+| 統合単位 | 通常入口・責務 | 保存・復元と受入観測 |
+| --- | --- | --- |
+| 既定規則 | split_contract/default_schedule の有界候補生成・順位・通常容量検査。入力は認証済み選択親、元ROLE結果、profileと予約。 | 同じ親で4台のproposalとdigestが一致。候補枯渇は理由付き拒否。将来DAA進行や条件付き搬送を確約しない。 |
+| 署名・受付 | Node/RPC/CLIが導出したproposalを新任4席と前任3席の同意へ結合。導出元が過去なら通常の認証履歴と祖先関係を検証。 | 400B openingにsource parent64B・rule8Bを加えた472Bの新規KEY06 proposalを保持し、保持枠へ課金。原本不一致・別枝・別規則・競合予約を拒否。 |
+| 台帳・引継ぎ | 既存の共通鍵登録fold、可逆delta、HCR/CHO、通常workerを使用。 | 親・規則・openingの同一性、四同意・前任署名・予約を復元時にも照合。署名・曝露journalは巻き戻さない。旧契約の期限・責任は不変。 |
+| 実動 | 既存第4世代の署名済みROLEを通常処理し、選ばれた後継で日程確認後に元許可内の署名・資金・担保を使う。 | 同一ClaimのOriginal/G14/GC2/Final/受賞/成熟/MOE3/POSITION、restart/reorg/IBDと保持期限。各工程の実ID・状態・digestを採証。 |
+| 最終検証 | 全差分を統合・固定後、同一targetの型検査・対象回帰・Mac候補とnative Linux候補を直列管理。 | 同一最終commitの埋込み情報・SHA256、正規T12履歴・資産・未決責任、更新・cold restart・rollback。公開前判定と分離。 |
+
+実装分担はscheduler/core、通常CLI/RPC/native履歴、KEY06符号化/保存、後続PLAN6運転準備。重いビルド・鍵/資金・4台時計・台帳は主担当のみ。新たな既定規則の数値は隔離候補の探索規則であり、実測済み・公開採択済みと扱わない。開始時の4台はblue4967/DAA2483、state496213Bで一致。既存第4世代の正規EXEC closeをblue5002/DAA2500で観測し、4台とも有償EXEC0件。署名済みROLEへ続行する。実行証跡は `../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/` と `plan6-held-fleet/completion-default-*.log` に保存する。
+
+
+## 12月9日　default-schedule実運転と独立Linux検証の担当確定
+
+ユーザーは「進行中のdefault-schedule側に実運転を一本化し、このセッションはLinux検証と照合を続ける」と決定した。実運転担当が日程採択、署名、資金、4台の時計と配備を管理し、独立検証担当は確定した候補のLinux G09/G10と選択履歴・実装の照合を進める。
+
+比較用400B日程版17b3c66a41a65e6a59d7152138b286e657b046c9は、通常コードとテストコードの型検査が終了0、Python回帰595件が全件合格した。型検査後の8対象のRust実行テストは、実運転担当へMacのビルド資源を渡すためコンパイル中に停止した。実行済みRustテストは0件。source変更0件、終了-15、ログとキャッシュを保存した。[型検査・回帰の記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/)
+
+472BのDefaultScheduleProposalを独立照合したところ、TB1SCH06の保存側に対しnative scannerが400Bを読む不一致を確認した。静的な根拠、該当ファイルのSHA256、修正対象と保存・巻戻しの3回帰を記録した。新Bond準備driverについても現在親での受付再照会が必要な箇所を記録した。修正後の確定ソースと実行結果で解消を判定する。[独立照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/external-default-independent-review.md)
+
+第4世代のEXEC close、ROLE freeze、short freeze、release、assignment certificateの実source bodyを全4台で照合し、ROLE各段階の受理が元の期限内にあることを確認した。blue5259／DAA2629で、旧Original・G14・GC2の10種類の台帳prefix、受賞拘束、市場、POSITIONと保全UTXOが比較基準に一致した。[選択履歴と既存責任の照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/gen4-selected-readonly-5259-bebf5a9c10a7.json)
+
+Linuxは前身98db3b7378b9a17bd9e877bc87dc3c6a38ee2295の通常releaseと正規T12履歴を比較基準として検証中。G09/G10の最終判定には、default-schedule担当が固定した最終ソースの配布用Linuxバイナリを用い、578本体、564受理群、7資産状態、cold restartと旧版バックアップからの復旧を再照合する。
+
+### 既定日程候補の固定前確認（隔離・未署名第5世代）
+
+- 98db3b737 基準の隔離4台で既存第4世代を通常経路で継続。EXEC close は blue 5002/DAA 2500、ROLE freeze は blue 5212/DAA 2605、ROLE release/certificate を元期限内に受理し、第5世代割当 1733a011…719747 を選択した。
+- blue 5259/DAA 2629 で時計を保持。4台の選択ブロック、PALW/UTXO commitment、全499527 Bの状態が一致（状態SHA256 9e21a1b38824460df2bb6c50092565d70dc2e86ab4103c49dfa5530cf1e81a0f）。4台の鍵・署名journalの別々のinventoryを取得。証跡は release-followup-20261209/default-schedule-execution/gen5-before.json。
+- 同割当の鍵4行・鍵状態点4行・同意4行・日程・共同権限・容量予約の計15行が全4台で未登録。adoption-intake-exact-keys.jsonを根拠に、隔離採択の最初の割当とDAA2630を規則IDへ結合。署名済み旧契約へ遡及しない。
+- 472 B proposal（導出親64 B、規則版8 B、opening400 B）をNative導出・CLIレビュー・署名・受付・保存・復元へ統合。Native wireのTB1SCH06 scannerも472 Bへ揃え、完全消費・短い入力拒否の回帰を追加。
+- 通常Bond登録の既存署名/受付処理を隔離profileで利用できるよう接続し、チェーン同一性・入場入力・loopback endpointの検査を追加。新規Bond登録はまだ実行していない。
+- 新KEY06の手数料は旧652062 sompi上限を超える見込み。実パラメータ/入力/出力を使う署名前見積りを追加し、全4入力を確認してからproof/journalへ進む。上限の変更・第5世代の署名・送金は未実行。
+- 17b3c66a41a6旧手動日程snapshotの型検査は合格したが、test buildはSIGTERM終了(-15)。未実行回帰を合格扱いしない。以下の統合候補について型検査・Rust回帰・バイナリ作成をこれから実施する。
+- 公開testnet-12への配備・Fence発効は保留を継続。

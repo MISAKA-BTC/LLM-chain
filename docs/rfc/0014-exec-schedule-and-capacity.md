@@ -224,3 +224,34 @@ DAAが据え置かれても実候補が異なれば、その候補の空きを�
 成立性照会では、確保する保護枠と、元の上限・期限の範囲で実受理後に再検査する条件付き枠を示す。条件付き役務の署名は、将来のマーカーやMassを占有しない。各実候補で前段の受理、blue・DAA、既存予約と実搬送の残量を検査する。GC2の単位数、同一slotのOriginal・G14各1件とその順序、署名済み終了条件は元契約に従う。
 
 隔離試験では同じ選択親から4台が同じ日程を返すこと、競合する候補の除外、先行処理の遅延時の再検査、元期限での未成功終端、reorg後の予約・受理状態の復元を確認する。具体的な公開profileと発効境界は公開採択で確定する。
+
+
+#### 隔離既定規則V1
+
+本節の定数は新規未署名KEY06の隔離探索規則であり、公開profileの採択値ではない。元第5世代に対して作成した候補形を探索の開始形として固定する。この開始形を実測済み・成立済みの日程とは扱わず、通常受付と隔離4台の実履行で判定する。
+
+元openingの3用途で最も早い最初のblue cutをB、導出元の認証済み状態blueをSとする。候補の追加blue遅延dを0からmin(元blue_stride, 1,024)まで昇順に調べる。最大1,025候補とし、次の一つの生成式を使う。
+
+| 項目 | 規則 |
+| --- | --- |
+| PANELの最初のblue cut | max(B − 54, S + 16) + d |
+| PANELのVSS準備4区間 | 元の隣接cut差を保存する |
+| EXECの最初のblue cut | PANELのREADY cut + 4 |
+| EXECのVSS準備4区間 | 元の隣接cut差を保存する |
+| EXEC close | EXECのREADY cut + 24 |
+| PANEL close | EXEC close + 20 |
+| ROLEの全6 cut | 元の各cut + 16 + d |
+| EXEC release開始DAA | 元の終了DAA − 69 |
+| PANEL release開始DAA | 元の終了DAA − 83 |
+| ROLE release開始DAA | 元の終了DAA − 32 |
+| 全用途の終了DAA、freeze policy、blue／DAA stride | 元の値を保存する |
+
+前任が既にこのblue配置を持つ場合、元の3用途全cutを開始形として保存する。認識条件はEXEC最初のcut＝PANEL READY + 4、EXEC close＝EXEC READY + 24、PANEL close＝EXEC close + 20である。最初のcutがS + 16に不足する分とdだけを全cutへ一様加算する。初回の54前倒し・ROLEの16後送りを世代ごとに繰り返さない。release開始DAAも元の終了DAAとの差で再計算し、前世代の開始からの48・59減算を累積しない。これにより後継世代で既定変形自体による日程のずれが蓄積しない。
+
+演算のunderflow・overflow、ゼロstride、元の役務区間からの逸脱は拒否する。S + 16は4席のKEY06と認証・観測・切替に対するblue余裕であり、その間のDAA増分を定めない。DAA候補は表の一点ずつとし、blueの探索と結び付けた観測速度の換算をしない。順序は後継切替条件、各用途の数値cutとDAA境界、openingの規範符号化で比較する。この生成式ではdの昇順と一致する。すべての定数、候補順、元profile familyをrules_idに含め、source_parentとrules_versionと共に署名へ結合する。
+
+候補ごとに既存のNative Allocationと同じ共通枠を検査し、全TB1予約、Court、GC2の既存予約、通常処理、保持stockを保全する。EXECのshort-freeze・batch・certificate・認証付き観測・OriginalがPANEL closeより先に置ける必要条件を既存の検査で照合する。ここで使うDAA進行上界はprotocolのmerge-set上界であり、将来の最低進行速度ではない。PANEL certificate後のG14からROLEの正Mass区間までに、GC2の101単位と観測余裕4を置ける整数blue位置が存在すること、および各GC2ネイティブ搬送の最小wire量が通常処理を差し引いた物理枠に入ることも必要とする。
+
+この必要条件は将来の選択辺数、実際のDAA、実搬送の空き、資金や新規Claimの資料を確保するものではない。KEY06には未登録slotのOriginal・G14実取引群や未署名GC2の支出権限を含めない。通常のPLAN6とDEALでは元slot・署名済み各段階のenvelope・保持stock・費用・実UTXOのstorage Massを改めて照合し、Original・G14と各carrierは実選択親の予約・Court・残量・先行受理を確認する。存在しない将来ブロックを固定予約するPLAN4方式へ戻さない。
+
+最初のNative適格候補だけを返す。範囲内に候補がない場合は理由を付けて待機し、選択状態・予約の変化後に再照会する。履歴の不整合や読出し失敗を空き不足へ置き換えない。初回KEY06受付で元状態から同じ探索を再実行し、後続席は保存済み提案の全472 Bを照合する。

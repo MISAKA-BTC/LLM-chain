@@ -65,6 +65,7 @@ fn err(code: i32, msg: impl Into<String>) -> CliError {
 
 struct Chain {
     params: kaspa_consensus_core::config::params::Params,
+    salt: Option<kaspa_consensus_core::config::drill::PalwDrillSaltV1>,
     domain: Hash64,
     ruleset: String,
     schedule: String,
@@ -75,7 +76,7 @@ struct Chain {
 fn chain_of(ctx: &crate::node::Ctx) -> Result<Chain, CliError> {
     let net: kaspa_consensus_core::network::NetworkId =
         ctx.network.parse().map_err(|e| err(exit::CONFIG, format!("'{}' is not a network id: {e}", ctx.network)))?;
-    let (params, _) = crate::wallet::chain_params(ctx, net)?;
+    let (params, salt) = crate::wallet::chain_params(ctx, net)?;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(err(exit::CONFIG, format!("{net} has no PALW bonds")));
     };
@@ -94,7 +95,61 @@ fn chain_of(ctx: &crate::node::Ctx) -> Result<Chain, CliError> {
         floor,
         base_class,
         params,
+        salt,
     })
+}
+
+/// A paid profile is private to this host. Extra quote and relay addresses have the same
+/// numeric-loopback constraint as the primary --rpc, including when a signed file is resumed.
+fn check_paid_endpoints(paid_profile: bool, urls: &[String]) -> CliResult {
+    if paid_profile
+        && urls
+            .iter()
+            .any(|url| !url.parse::<std::net::SocketAddr>().is_ok_and(|address| address.ip().is_loopback() && address.port() != 0))
+    {
+        return Err(err(
+            exit::CONFIG,
+            "paid Devnet bond quote and relay endpoints must be numeric loopback addresses with nonzero ports",
+        ));
+    }
+    Ok(())
+}
+
+/// A matching network name alone does not identify a paid profile, nor a fully installed ledger.
+fn check_node(
+    chain: &Chain,
+    network: kaspa_consensus_core::network::NetworkId,
+    status: Option<&kaspa_rpc_core::GetPalwNodeStatusResponse>,
+    url: &str,
+) -> CliResult {
+    if network != chain.params.net {
+        return Err(err(exit::NETWORK_MISMATCH, format!("{url} reports {network}, expected {}", chain.params.net)));
+    }
+    let status = status.ok_or_else(|| err(exit::COMPONENT_DOWN, format!("{url} does not say which ruleset it runs")))?;
+    if status.consensus_params_id != chain.ruleset || status.consensus_schedule_id != chain.schedule {
+        return Err(err(
+            exit::NETWORK_MISMATCH,
+            format!(
+                "{url} runs another ruleset (params {} / schedule {}) than this build's ({} / {})",
+                status.consensus_params_id, status.consensus_schedule_id, chain.ruleset, chain.schedule
+            ),
+        ));
+    }
+    // Older public nodes may omit genesis, but an isolated paid profile always names it.
+    if chain.params.is_paid_devnet() && status.genesis_hash.is_empty() {
+        return Err(err(exit::NETWORK_MISMATCH, format!("{url} does not report the pinned paid Devnet genesis")));
+    }
+    crate::wallet::node_genesis_verdict(&chain.params, chain.salt.as_ref(), status)?;
+    crate::wallet::node_import_verdict(&chain.params, status)?;
+    Ok(())
+}
+
+fn bind_node(chain: &Chain, mut node: snapshot::NodeRead) -> Result<snapshot::NodeRead, CliError> {
+    check_node(chain, node.server.network_id, node.node_status.as_ref(), &node.url)?;
+    // The display snapshot starts with generic network params. Reconstruct the spender view so
+    // its cached coinbase and settlement maturity use the verified profile as well as its fees.
+    node.nv = crate::wallet::NodeView::from_parts(node.nv.client, &node.server, chain.params.clone());
+    Ok(node)
 }
 
 fn hex_bytes(text: &str, what: &str) -> Result<Vec<u8>, CliError> {
@@ -178,6 +233,7 @@ pub(crate) async fn export(ctx: &crate::node::Ctx, args: ExportArgs) -> CliResul
     let mut urls: Vec<String> = ctx.rpc.iter().cloned().collect();
     urls.extend(args.quote_rpc.iter().cloned());
     urls.dedup();
+    check_paid_endpoints(ctx.paid_devnet.is_some(), &urls)?;
     if urls.len() < 2 && !args.allow_single_rpc {
         return Err(err(
             exit::GENERIC,
@@ -189,18 +245,7 @@ pub(crate) async fn export(ctx: &crate::node::Ctx, args: ExportArgs) -> CliResul
         let node = snapshot::connect_to(&ctx.network, Some(url), timeout)
             .await
             .map_err(|(u, e)| err(exit::COMPONENT_DOWN, format!("{u}: {e}")))?;
-        let status =
-            node.node_status.as_ref().ok_or_else(|| err(exit::COMPONENT_DOWN, format!("{url} does not say which ruleset it runs")))?;
-        if status.consensus_params_id != chain.ruleset || status.consensus_schedule_id != chain.schedule {
-            return Err(err(
-                exit::NETWORK_MISMATCH,
-                format!(
-                    "{url} runs another ruleset (params {} / schedule {}) than this build's ({} / {})",
-                    status.consensus_params_id, status.consensus_schedule_id, chain.ruleset, chain.schedule
-                ),
-            ));
-        }
-        nodes.push(node);
+        nodes.push(bind_node(&chain, node)?);
     }
     // The funding: the same output on every node (a node that hides or invents it is outvoted, not believed).
     let mut picked: Option<(kaspa_consensus_core::tx::TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry)> = None;
@@ -210,7 +255,12 @@ pub(crate) async fn export(ctx: &crate::node::Ctx, args: ExportArgs) -> CliResul
             .map_err(|_| err(exit::FUNDS, format!("{}: no spendable output at {payer}", node.url)))?;
         match &picked {
             None => picked = Some((f.outpoint, f.entry)),
-            Some((o, e)) if *o == f.outpoint && e.amount == f.entry.amount => {}
+            Some((o, e))
+                if *o == f.outpoint
+                    && e.amount == f.entry.amount
+                    && e.script_public_key == f.entry.script_public_key
+                    && e.block_daa_score == f.entry.block_daa_score
+                    && e.is_coinbase == f.entry.is_coinbase => {}
             Some(_) => {
                 return Err(err(
                     exit::GENERIC,
@@ -326,12 +376,21 @@ pub(crate) async fn sign(ctx: &crate::node::Ctx, args: SignArgs) -> CliResult {
 /// `misaka bond register-submit`.
 pub(crate) async fn submit(ctx: &crate::node::Ctx, args: SubmitArgs) -> CliResult {
     let chain = chain_of(ctx)?;
+    check_paid_endpoints(ctx.paid_devnet.is_some(), &args.relay)?;
     let text = std::fs::read_to_string(&args.signed).map_err(|e| err(exit::HOST, format!("{}: {e}", args.signed.display())))?;
     let s = SignedBondRegistrationV1::from_json(&text).map_err(|e| err(exit::GENERIC, e.to_string()))?;
     let bond = verify_signed_bond_v1(&s, chain.domain, args.max_fee_sompi.unwrap_or(s.fee_sompi))
         .map_err(|e| err(exit::NOT_READY, format!("nothing was relayed: {e}")))?;
     let tx = s.transaction().map_err(|e| err(exit::GENERIC, e.to_string()))?;
     let timeout = Duration::from_secs(ctx.timeout_secs.clamp(2, 15));
+    if ctx.paid_devnet.is_some() {
+        for url in &args.relay {
+            let node = snapshot::connect_to(&ctx.network, Some(url), timeout)
+                .await
+                .map_err(|(u, e)| err(exit::COMPONENT_DOWN, format!("{u}: {e}")))?;
+            check_node(&chain, node.server.network_id, node.node_status.as_ref(), url)?;
+        }
+    }
     let min = args.relay_min.unwrap_or(args.relay.len() / 2 + 1).clamp(1, args.relay.len().max(1));
     let report = crate::operator::model_remote::relay(&chain.params.net.to_string(), &args.relay, &tx, min, timeout)
         .await
@@ -350,6 +409,9 @@ pub(crate) async fn submit(ctx: &crate::node::Ctx, args: SubmitArgs) -> CliResul
     while std::time::Instant::now() < deadline {
         for url in &args.relay {
             let Ok(node) = snapshot::connect_to(&ctx.network, Some(url), timeout).await else { continue };
+            if ctx.paid_devnet.is_some() && check_node(&chain, node.server.network_id, node.node_status.as_ref(), url).is_err() {
+                continue;
+            }
             if let Ok(f) = node
                 .client()
                 .get_palw_producer_facts(chain.base_class.to_string(), bond.0.transaction_id.to_string(), bond.0.index, true)
@@ -390,6 +452,45 @@ mod tests {
             override_params_file: None,
             palw_drill_genesis_salt: None,
             paid_devnet: None,
+        }
+    }
+
+    #[test]
+    fn registration_quote_rejects_other_chain_and_partial_import() {
+        let chain = chain_of(&ctx()).unwrap();
+        let status = kaspa_rpc_core::GetPalwNodeStatusResponse {
+            consensus_params_id: chain.ruleset.clone(),
+            consensus_schedule_id: chain.schedule.clone(),
+            genesis_hash: chain.params.genesis.hash.to_string(),
+            import_session_available: true,
+            pruning_import_stable: true,
+            import_session_phase: "idle".into(),
+            ..Default::default()
+        };
+        let check = |status: &kaspa_rpc_core::GetPalwNodeStatusResponse| check_node(&chain, chain.params.net, Some(status), "quote");
+        assert!(check(&status).is_ok());
+        assert!(check_node(&chain, "devnet-1".parse().unwrap(), Some(&status), "quote").is_err());
+        assert!(check_node(&chain, chain.params.net, None, "quote").is_err());
+        for changed in [
+            kaspa_rpc_core::GetPalwNodeStatusResponse { consensus_params_id: "other".into(), ..status.clone() },
+            kaspa_rpc_core::GetPalwNodeStatusResponse { consensus_schedule_id: "other".into(), ..status.clone() },
+            kaspa_rpc_core::GetPalwNodeStatusResponse { genesis_hash: Hash64::from_u64_word(0xFE).to_string(), ..status.clone() },
+            kaspa_rpc_core::GetPalwNodeStatusResponse { pruning_import_stable: false, ..status.clone() },
+            kaspa_rpc_core::GetPalwNodeStatusResponse { import_session_point: "pending".into(), ..status.clone() },
+            kaspa_rpc_core::GetPalwNodeStatusResponse { import_session_phase: "installing".into(), ..status.clone() },
+        ] {
+            assert!(check(&changed).is_err());
+        }
+    }
+
+    #[test]
+    fn paid_registration_quotes_and_relays_require_numeric_loopback() {
+        let local = vec!["127.0.0.1:49834".into(), "[::1]:49835".into()];
+        assert!(check_paid_endpoints(true, &local).is_ok());
+        for refused in ["localhost:49834", "192.0.2.1:49834", "127.0.0.1:0", "ws://127.0.0.1:49834", ""] {
+            let urls = vec![local[0].clone(), refused.into()];
+            assert!(check_paid_endpoints(true, &urls).is_err(), "{refused}");
+            assert!(check_paid_endpoints(false, &urls).is_ok(), "ordinary network policy is unchanged");
         }
     }
 

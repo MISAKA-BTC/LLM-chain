@@ -1340,7 +1340,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(b"TB1/held/").is_some_and(|b| b.len() == 68) { return u64::scan_native_wire_v1(frame); }
     if key.strip_prefix(b"TB1/lot/").is_some_and(|b| b.len() == 64) { return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame); }
     if key.strip_prefix(split_duties::SCHEDULE).is_some_and(|id| id.len() == 64) {
-        return <[u8; handover::authorization::OPENING_BYTES]>::scan_native_wire_v1(frame);
+        return <[u8; crate::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES]>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(split_duties::CONSENT).is_some_and(|id| id.len() == 65 && id[64] < 4) {
         return Hash64::scan_native_wire_v1(frame);
@@ -4017,10 +4017,10 @@ pub(super) fn fold_terminal_court(
                 return Err(mismatch("successor already enrolled in event timing"));
             }
             if let Some(id) = verified.split_terms_id() {
-                let terms = if let Some(opening) = verified.schedule() {
-                    builder.state.tb1_check_schedule_enrollment(binding.assignment, opening, id)
-                        .map_err(|_| mismatch("prior binding differs from selected successor schedule"))?;
-                    crate::palw_tb1::split_contract::selected_terms_with_opening(&builder.state, binding.assignment, Some(opening))
+                let terms = if let Some(proposal) = verified.proposal() {
+                    builder.state.tb1_check_proposal_enrollment(binding.assignment, proposal, id)
+                        .map_err(|_| mismatch("prior binding differs from default successor proposal"))?;
+                    crate::palw_tb1::split_contract::selected_terms_with_proposal(&builder.state, binding.assignment, Some(proposal))
                 } else {
                     crate::palw_tb1::split_contract::selected_terms(&builder.state, binding.assignment)
                 }.map_err(|_| mismatch("split consent is outside its selected generation"))?;
@@ -4032,10 +4032,10 @@ pub(super) fn fold_terminal_court(
                     || builder.state.tb1_stage_reservation(binding.assignment).map_err(|_| mismatch("invalid reservation"))?.is_some() {
                     return Err(mismatch("stale or retrospective TB1 split consent"));
                 }
-                if let Some(opening) = verified.schedule() {
-                    if builder.state.tb1_successor_schedule(binding.assignment).map_err(|_| mismatch("invalid successor schedule"))?.is_none() {
+                if let Some(proposal) = verified.proposal() {
+                    if builder.state.tb1_successor_proposal(binding.assignment).map_err(|_| mismatch("invalid successor proposal"))?.is_none() {
                         builder.write_kernel_row(TABLE, split_duties::schedule_key(binding.assignment),
-                            Some(borsh::to_vec(opening).map_err(|_| mismatch("invalid successor schedule encoding"))?))?;
+                            Some(borsh::to_vec(proposal).map_err(|_| mismatch("invalid successor proposal encoding"))?))?;
                     }
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &split_duties::key(binding.assignment,binding.seat), Some(&id))?;

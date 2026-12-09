@@ -26,14 +26,36 @@ pub fn fund_holder_carrier_at_least(
     if entry.script_public_key != payer {
         return Err("TB1 Ready funding does not belong to configured payer".into());
     }
-    let minimum = minimum.max(kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0));
-    if minimum > cap { return Err("carrier minimum fee exceeds authorized cap".into()); }
+    let quote = quote_holder_carrier(config, point, entry, &packet, cap, minimum)?;
+    let minimum = quote.fee_sompi;
     let tx = signed_carrier(config, payer_key, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, &[], point, entry, None, None, minimum)?;
     let fee = entry.amount.checked_sub(tx.outputs[0].value).ok_or("invalid Ready change")?;
     if fee > cap {
         return Err("TB1 Ready relay fee exceeds authorized cap".into());
     }
     Ok(tx)
+}
+
+/// An unsigned native envelope quote. No key material or signature journal is used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarrierFeeQuote {
+    pub fee_sompi: u64,
+    pub change_sompi: u64,
+    pub compute_mass: u64,
+    pub transient_mass: u64,
+    pub storage_mass: u64,
+}
+
+pub fn quote_holder_carrier(
+    config: &Config, point: TransactionOutpoint, entry: &UtxoEntry, packet: &[u8], cap: u64, minimum: u64,
+) -> Result<CarrierFeeQuote, String> {
+    let minimum = minimum.max(kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(packet).unwrap_or(0));
+    let (_, quote) = unsigned_carrier(config, packet.to_vec(), SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0, &[], point, entry, None, None, minimum)?;
+    if quote.fee_sompi > cap {
+        return Err(format!("carrier requires {} sompi, above authorized cap {cap}; no signature was made", quote.fee_sompi));
+    }
+    Ok(quote)
 }
 
 /// Price and sign only a pre-authorized GC2 source subset. The caller selects
@@ -117,6 +139,32 @@ fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<
     subnetwork: kaspa_consensus_core::subnets::SubnetworkId, rent: u64, extra_outputs: &[TransactionOutput],
     funding_outpoint: TransactionOutpoint, funding: &UtxoEntry, replaces_feerate: Option<f64>, exact_fee: Option<u64>, minimum: u64)
     -> Result<Transaction, String> {
+    let (mtx, _) = unsigned_carrier(config, payload, subnetwork, rent, extra_outputs,
+        funding_outpoint, funding, replaces_feerate, exact_fee, minimum)?;
+    let reused = Mldsa87SigHashReusedValuesUnsync::new();
+    let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
+    let mut sig_data = libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
+        .map_err(|e| format!("ML-DSA-87 sign: {e:?}"))?
+        .as_ref()
+        .to_vec();
+    sig_data.push(SIG_HASH_ALL.to_u8());
+    let signature_script = kaspa_txscript::script_builder::ScriptBuilder::new()
+        .add_data(&sig_data)
+        .and_then(|b| b.add_data(kp.verification_key.as_ref()))
+        .map(|b| b.drain())
+        .map_err(|e| format!("sig script: {e}"))?;
+    let mut tx = mtx.tx;
+    tx.inputs[0].signature_script = signature_script;
+    tx.finalize();
+    Ok(tx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unsigned_carrier(
+    config: &Config, payload: Vec<u8>, subnetwork: kaspa_consensus_core::subnets::SubnetworkId,
+    rent: u64, extra_outputs: &[TransactionOutput], funding_outpoint: TransactionOutpoint,
+    funding: &UtxoEntry, replaces_feerate: Option<f64>, exact_fee: Option<u64>, minimum: u64,
+) -> Result<(MutableTransaction<Transaction>, CarrierFeeQuote), String> {
     let params = &config.params;
     let mass_calculator = MassCalculator::new(
         params.mass_per_tx_byte,
@@ -150,7 +198,7 @@ fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<
         let sig = vec![0u8; kaspa_txscript::MLDSA87_SIG_LEN + 1];
         kaspa_txscript::script_builder::ScriptBuilder::new()
             .add_data(&sig)
-            .and_then(|b| b.add_data(kp.verification_key.as_ref()))
+            .and_then(|b| b.add_data(&[0; kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN]))
             .map(|b| b.drain())
             .map_err(|e| format!("sig script shape: {e}"))?
     };
@@ -179,22 +227,11 @@ fn signed_carrier(config: &Config, kp: &ml_dsa_87::MLDSA87KeyPair, payload: Vec<
     let storage_mass =
         mass_calculator.calc_contextual_masses(&mtx.as_verifiable()).ok_or("carrier storage mass cannot be computed")?.storage_mass;
     mtx.tx.set_mass(storage_mass);
-    let reused = Mldsa87SigHashReusedValuesUnsync::new();
-    let sighash = calc_mldsa87_signature_hash(&mtx.as_verifiable(), 0, SIG_HASH_ALL, &reused);
-    let mut sig_data = libcrux_ml_dsa::ml_dsa_87::sign(&kp.signing_key, sighash.as_bytes().as_slice(), MLDSA87_TX_CONTEXT, [0u8; 32])
-        .map_err(|e| format!("ML-DSA-87 sign: {e:?}"))?
-        .as_ref()
-        .to_vec();
-    sig_data.push(SIG_HASH_ALL.to_u8());
-    let signature_script = kaspa_txscript::script_builder::ScriptBuilder::new()
-        .add_data(&sig_data)
-        .and_then(|b| b.add_data(kp.verification_key.as_ref()))
-        .map(|b| b.drain())
-        .map_err(|e| format!("sig script: {e}"))?;
-    let mut tx = mtx.tx;
-    tx.inputs[0].signature_script = signature_script;
-    tx.finalize();
-    Ok(tx)
+    let fee_sompi = funding.amount.checked_sub(locked).and_then(|v| v.checked_sub(mtx.tx.outputs.last()?.value))
+        .ok_or("invalid unsigned carrier change")?;
+    let quote = CarrierFeeQuote { fee_sompi, change_sompi: mtx.tx.outputs.last().ok_or("missing carrier change")?.value,
+        compute_mass: masses.compute_mass, transient_mass: masses.transient_mass, storage_mass };
+    Ok((mtx, quote))
 }
 
 #[cfg(test)]
@@ -213,6 +250,36 @@ mod tests {
         let actual=4_000_000-tx.outputs[0].value;assert!(actual>0 && actual<=1_000_000);
         assert!(fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&coins,actual-1).unwrap().is_none());
         assert!(fund_gc2_sponsor_group(&config,&key,b"GC2TEST",&[coin(1),coin(1)],1_000_000).is_err());
+    }
+
+    #[test]
+    fn unsigned_key06_quote_matches_actual_params_change_and_signed_envelope() {
+        let key = ml_dsa_87::generate_key_pair([42; 32]);
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+            &blake2b_512_address_payload(key.verification_key.as_ref()).as_bytes());
+        let point = TransactionOutpoint::new(Hash64::from_u64_word(12), 1);
+        let entry = UtxoEntry::new(10_000_000, script, 1, false);
+        let payload = vec![0; kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN];
+        for byte_mass in [1, 2] {
+            let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+            params.mass_per_tx_byte = byte_mass;
+            let config = Config::new(params);
+            let quote = quote_holder_carrier(&config, point, &entry, &payload, u64::MAX, 0).unwrap();
+            if byte_mass == 1 { assert_eq!(quote.fee_sompi, 657_962); }
+            assert!(quote_holder_carrier(&config, point, &entry, &payload, quote.fee_sompi - 1, 0).is_err());
+            let (unsigned, _) = unsigned_carrier(&config, payload.clone(), SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+                0, &[], point, &entry, None, None, 0).unwrap();
+            assert!(unsigned.tx.inputs[0].signature_script.is_empty());
+            let signed = fund_holder_carrier(&config, &key, point, &entry, payload.clone(), quote.fee_sompi).unwrap();
+            assert_eq!(signed.outputs[0].value, quote.change_sompi);
+            assert_eq!(entry.amount - signed.outputs[0].value, quote.fee_sompi);
+            assert_eq!(signed.mass(), quote.storage_mass);
+            let calculator = MassCalculator::new(config.params.mass_per_tx_byte, config.params.mass_per_script_pub_key_byte,
+                config.params.mass_per_sig_op, config.params.storage_mass_parameter);
+            let masses = calculator.calc_non_contextual_masses(&signed);
+            assert_eq!(masses.compute_mass, quote.compute_mass);
+            assert_eq!(masses.transient_mass, quote.transient_mass);
+        }
     }
 
     #[test]

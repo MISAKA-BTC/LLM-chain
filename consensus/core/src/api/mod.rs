@@ -563,10 +563,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
     }
 
-    /// Review a successor opening against the predecessor state authenticated by the pinned header.
+    /// Derive the default successor proposal, or authenticate an already reviewed proposal.
+    /// An empty proposal requests deterministic derivation from the pinned committed state.
     fn palw_tb1_successor_schedule_review(
-        &self, _tip: BlockHash, _assignment: BlockHash, _opening: &[u8],
-    ) -> std::io::Result<(u64, BlockHash, serde_json::Value)> {
+        &self, _tip: BlockHash, _assignment: BlockHash, _proposal: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, Vec<u8>, serde_json::Value)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 successor schedule review unavailable"))
     }
 

@@ -4,7 +4,7 @@ use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_tb1::{
     common_role::handover::{Handover, ScheduleOpening},
     rebootstrap::{RecoveryPurpose, RecoveryRound},
-    split_contract::{self, Terms},
+    split_contract::{self, Terms, default_schedule::{DefaultScheduleProposal, RULES_VERSION}},
     split_windows::{Service, SplitWindows},
     vss_public::successor_ready::common_round_ref,
 };
@@ -21,6 +21,13 @@ pub(super) fn key(assignment: Hash64, seat: u8) -> Vec<u8> {
 }
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "inconsistent signed TB1 service windows")
+}
+fn decode_proposal(raw: &[u8]) -> io::Result<DefaultScheduleProposal> {
+    let proposal: DefaultScheduleProposal = borsh::from_slice(raw)?;
+    if proposal.rules_version != RULES_VERSION || proposal.source_parent == Hash64::default() {
+        return Err(invalid());
+    }
+    Ok(proposal)
 }
 fn consents(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Result<[Option<Hash64>; 4]> {
     let mut ids = [None; 4];
@@ -49,18 +56,23 @@ fn consent_mode(ids: [Option<Hash64>; 4], terms: &Terms) -> io::Result<(bool, bo
     Ok((unanimous(ids, event)?, true))
 }
 impl PalwChainStateV2 {
-    /// The exact opening first accepted from a selected KEY06 owner and worker.
+    /// The original derivation parent and rule are retained with the exact
+    /// opening first accepted from a selected KEY06 owner and worker.
     /// Activation still requires all four seats and the predecessor quorum.
-    pub fn tb1_successor_schedule(&self, assignment: Hash64) -> io::Result<Option<ScheduleOpening>> {
+    pub fn tb1_successor_proposal(&self, assignment: Hash64) -> io::Result<Option<DefaultScheduleProposal>> {
         self.kernel_route().and_then(|route| route.aux.get(&(TABLE, schedule_key(assignment))))
-            .map(|bytes| borsh::from_slice(bytes)).transpose()
+            .map(|bytes| decode_proposal(bytes)).transpose()
     }
 
-    pub(crate) fn tb1_check_schedule_enrollment(
-        &self, assignment: Hash64, opening: &ScheduleOpening, digest: Hash64,
+    pub fn tb1_successor_schedule(&self, assignment: Hash64) -> io::Result<Option<ScheduleOpening>> {
+        Ok(self.tb1_successor_proposal(assignment)?.map(|proposal| proposal.opening))
+    }
+
+    pub(crate) fn tb1_check_proposal_enrollment(
+        &self, assignment: Hash64, proposal: &DefaultScheduleProposal, digest: Hash64,
     ) -> io::Result<()> {
-        if let Some(enrolled) = self.tb1_successor_schedule(assignment)? {
-            if borsh::to_vec(&enrolled)? != borsh::to_vec(opening)? {
+        if let Some(enrolled) = self.tb1_successor_proposal(assignment)? {
+            if borsh::to_vec(&enrolled)? != borsh::to_vec(proposal)? {
                 return Err(invalid());
             }
         }
@@ -257,8 +269,8 @@ fn restored_terms(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Res
     if parent.round() != source {
         return Err(invalid());
     }
-    let proposed: Option<ScheduleOpening> = route.aux.get(&(TABLE, schedule_key(assignment)))
-        .map(|raw| borsh::from_slice(raw)).transpose()?;
+    let proposed: Option<DefaultScheduleProposal> = route.aux.get(&(TABLE, schedule_key(assignment)))
+        .map(|raw| decode_proposal(raw)).transpose()?;
     split_contract::terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed.as_ref())
 }
 
@@ -286,10 +298,10 @@ fn check_activated_authority(
     let (raw, packet) = retained.split_at(prefix);
     let statement: Statement = borsh::from_slice(raw)?;
     let effective = if let Some(raw) = route.aux.get(&(TABLE, schedule_key(r.assignment))) {
-        let proposed: ScheduleOpening = borsh::from_slice(raw)?;
-        if borsh::to_vec(&proposed)? != borsh::to_vec(&handover.opening)? { return Err(invalid()); }
+        let proposal = decode_proposal(raw)?;
+        if borsh::to_vec(&proposal.opening)? != borsh::to_vec(&handover.opening)? { return Err(invalid()); }
         let original = parent.opening.next().ok_or_else(invalid)?;
-        split_contract::proposed_role_terms(&original, &proposed, &freeze.terms)?
+        split_contract::proposed_role_terms(&original, &proposal.opening, &freeze.terms)?
     } else { freeze.terms.clone() };
     let expected_plan = handover.opening.plan(&effective, &selected.seats).ok_or_else(invalid)?;
     if borsh::to_vec(&expected_plan)? != borsh::to_vec(&handover.plan)? { return Err(invalid()); }
@@ -338,10 +350,10 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
         .take_while(|((table, key), _)| *table == TABLE && key.starts_with(SCHEDULE))
     {
         let assignment = Hash64::from_bytes(key[SCHEDULE.len()..].try_into().map_err(|_| invalid())?);
-        let opening: ScheduleOpening = borsh::from_slice(raw)?;
+        let proposal = decode_proposal(raw)?;
         let terms = restored_terms(route, assignment)?;
         let ids = consents(route, assignment)?;
-        if terms.amendment != Some(opening.commitment()) || ids.iter().all(Option::is_none) {
+        if terms.amendment != Some(proposal.opening.commitment()) || ids.iter().all(Option::is_none) {
             return Err(invalid());
         }
         consent_mode(ids, &terms)?;
@@ -420,6 +432,28 @@ pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()
 mod tests {
     use super::*;
     #[test]
+    fn restored_default_proposal_retains_source_and_rejects_unversioned_or_unknown_rows() {
+        use crate::palw_tb1::common_role::handover::authorization::OPENING_BYTES;
+        let opening: ScheduleOpening = borsh::from_slice(&[0; OPENING_BYTES]).unwrap();
+        let mut proposal = DefaultScheduleProposal {
+            source_parent: Hash64::from_u64_word(7), rules_version: RULES_VERSION, opening,
+        };
+        let raw = borsh::to_vec(&proposal).unwrap();
+        assert_eq!(raw.len(), crate::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES);
+        assert_eq!(decode_proposal(&raw).unwrap().source_parent, proposal.source_parent);
+        assert!(decode_proposal(&raw[..raw.len() - 1]).is_err());
+        assert!(decode_proposal(&borsh::to_vec(&proposal.opening).unwrap()).is_err());
+        let mut extended = raw;
+        extended.push(0);
+        assert!(decode_proposal(&extended).is_err());
+        proposal.rules_version += 1;
+        assert!(decode_proposal(&borsh::to_vec(&proposal).unwrap()).is_err());
+        proposal.rules_version = RULES_VERSION;
+        proposal.source_parent = Hash64::default();
+        assert!(decode_proposal(&borsh::to_vec(&proposal).unwrap()).is_err());
+    }
+
+    #[test]
     fn every_mix_of_old_and_signed_bindings_uses_the_original_price_until_unanimous() {
         let id = Hash64::from_u64_word(13);
         for mask in 0u8..16 {
@@ -450,6 +484,7 @@ mod tests {
         selected: crate::palw_tb1::common_role::CommonRoleAssignment,
         original: ScheduleOpening,
         proposed: ScheduleOpening,
+        proposal: DefaultScheduleProposal,
         intent: Hash64,
         bindings: [crate::palw_tb1::common_keys::CommonDutyKeyBinding; 4],
     }
@@ -496,8 +531,9 @@ mod tests {
         proposed.rounds[1].vss_and_freeze_blue = [5316, 5364, 5388, 5412, 5436, 5604];
         proposed.rounds[1].release_from_daa = 2810;
         proposed.rounds[2].vss_and_freeze_blue = [5750, 5798, 5822, 5846, 5870, 5908];
+        let proposal = DefaultScheduleProposal { source_parent: h(606), rules_version: RULES_VERSION, opening: proposed.clone() };
         let terms = split_contract::terms_from_history(
-            &parent, h(40), &freeze, &selected, selected.freeze, Some(&proposed),
+            &parent, h(40), &freeze, &selected, selected.freeze, Some(&proposal),
         ).unwrap();
         let intent = split_contract::event_digest(&terms).unwrap();
         let bindings = std::array::from_fn(|index| crate::palw_tb1::common_keys::CommonDutyKeyBinding {
@@ -516,12 +552,12 @@ mod tests {
         put(&mut route, row_key(COMMON_ROLE_ASSIGNMENT, parent.round()), &selected);
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(route);
-        ScheduleFixture { state, parent, freeze, selected, original, proposed, intent, bindings }
+        ScheduleFixture { state, parent, freeze, selected, original, proposed, proposal, intent, bindings }
     }
 
     fn enrollment_rows(fixture: &ScheduleFixture, count: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
         let assignment = fixture.selected.freeze;
-        let mut rows = vec![(schedule_key(assignment), borsh::to_vec(&fixture.proposed).unwrap())];
+        let mut rows = vec![(schedule_key(assignment), borsh::to_vec(&fixture.proposal).unwrap())];
         for binding in &fixture.bindings[..count] {
             rows.push((key(assignment, binding.seat), borsh::to_vec(&fixture.intent).unwrap()));
             rows.push((common_key_point_row(assignment, binding.seat), borsh::to_vec(&(h(800), 5270u64)).unwrap()));
@@ -555,6 +591,22 @@ mod tests {
     }
 
     #[test]
+    fn selected_schedule_native_row_scan_consumes_complete_proposal() {
+        use crate::palw_native_resource_v1::NativeWireReaderV1;
+        let fixture = schedule_fixture();
+        let key = schedule_key(fixture.selected.freeze);
+        let bytes = borsh::to_vec(&fixture.proposal).unwrap();
+        assert_eq!(bytes.len(), crate::palw_tb1::split_contract::default_schedule::PROPOSAL_BYTES);
+        let mut reader = NativeWireReaderV1::new(bytes.as_slice(), bytes.len() as u64);
+        super::super::scan_row(&key, &mut reader).unwrap();
+        assert_eq!(reader.remaining(), 0);
+        for length in [399, 400, 471] {
+            let mut truncated = NativeWireReaderV1::new(&bytes[..length], length as u64);
+            assert!(super::super::scan_row(&key, &mut truncated).is_err());
+        }
+    }
+
+    #[test]
     fn selected_schedule_snapshot_and_recorded_undo_preserve_original_history() {
         use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2, PalwStateDeltaV2};
         let fixture = schedule_fixture();
@@ -579,8 +631,8 @@ mod tests {
         assert_eq!(delta.entries.len(), 13);
         assert_ne!(builder.state.state_root(), original_root);
         let restored = roundtrip(&builder.state);
-        assert_eq!(borsh::to_vec(&restored.tb1_successor_schedule(fixture.selected.freeze).unwrap().unwrap()).unwrap(),
-            borsh::to_vec(&fixture.proposed).unwrap());
+        assert_eq!(borsh::to_vec(&restored.tb1_successor_proposal(fixture.selected.freeze).unwrap().unwrap()).unwrap(),
+            borsh::to_vec(&fixture.proposal).unwrap());
         let replayed = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
         assert_eq!(replayed, builder.state);
         let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
@@ -612,12 +664,18 @@ mod tests {
             }
             assert!(!state.tb1_event_service(fixture.selected.freeze).unwrap());
             let before = state.state_root();
-            let mut other = fixture.proposed.clone();
-            other.rounds[0].vss_and_freeze_blue[0] += 1;
-            assert!(state.tb1_check_schedule_enrollment(fixture.selected.freeze, &other, fixture.intent).is_err());
-            assert!(state.tb1_check_schedule_enrollment(fixture.selected.freeze, &fixture.proposed, h(999)).is_err());
+            let mut other = fixture.proposal.clone();
+            other.opening.rounds[0].vss_and_freeze_blue[0] += 1;
+            assert!(state.tb1_check_proposal_enrollment(fixture.selected.freeze, &other, fixture.intent).is_err());
+            other = fixture.proposal.clone();
+            other.source_parent = h(999);
+            assert!(state.tb1_check_proposal_enrollment(fixture.selected.freeze, &other, fixture.intent).is_err());
+            other = fixture.proposal.clone();
+            other.rules_version += 1;
+            assert!(state.tb1_check_proposal_enrollment(fixture.selected.freeze, &other, fixture.intent).is_err());
+            assert!(state.tb1_check_proposal_enrollment(fixture.selected.freeze, &fixture.proposal, h(999)).is_err());
             assert_eq!(state.state_root(), before);
-            state.tb1_check_schedule_enrollment(fixture.selected.freeze, &fixture.proposed, fixture.intent).unwrap();
+            state.tb1_check_proposal_enrollment(fixture.selected.freeze, &fixture.proposal, fixture.intent).unwrap();
         }
 
         let mut fixture = schedule_fixture();
@@ -631,7 +689,7 @@ mod tests {
         let mut missing = fixture.state.kernel_route().unwrap().clone();
         missing.aux.remove(&(TABLE, schedule_key(fixture.selected.freeze)));
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing).unwrap()).is_err());
-        for length in [399, 401] {
+        for length in [399, 400, 401, 471, 473] {
             let mut malformed = fixture.state.kernel_route().unwrap().clone();
             malformed.aux.insert((TABLE, schedule_key(fixture.selected.freeze)), vec![0; length]);
             assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&malformed).unwrap()).is_err());
@@ -732,7 +790,9 @@ mod tests {
         put(&mut bad_vote, row_key(COHORT_CERTIFICATE, handover.assignment), &corrupted);
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&bad_vote).unwrap()).is_err());
         let mut bad_opening = restored.kernel_route().unwrap().clone();
-        put(&mut bad_opening, schedule_key(handover.assignment), &fixture.original);
+        let mut changed_proposal = fixture.proposal.clone();
+        changed_proposal.opening = fixture.original;
+        put(&mut bad_opening, schedule_key(handover.assignment), &changed_proposal);
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&bad_opening).unwrap()).is_err());
         let mut missing_vote = restored.kernel_route().unwrap().clone();
         missing_vote.aux.remove(&(TABLE, key(handover.assignment, 3)));

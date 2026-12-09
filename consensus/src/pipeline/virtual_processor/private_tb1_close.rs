@@ -300,6 +300,37 @@ impl ConsensusApi for CandidateCloseHistory<'_> {
 }
 
 impl VirtualStateProcessor {
+    /// Verify KEY06 against its authenticated derivation source and the current admission state.
+    /// Retained accepted proposals remain the canonical source for the remaining three seats.
+    pub(crate) fn tb1_verify_key_binding_at(
+        &self, payload: &[u8], state: &PalwChainStateV2, network: Hash64, daa: u64,
+    ) -> std::io::Result<kaspa_consensus_core::palw_tb1::common_keys::VerifiedCommonDutyKeys> {
+        use kaspa_consensus_core::palw_tb1::common_keys::{BODY_LEN, CommonDutyKeyBinding};
+        use std::io::{Error, ErrorKind};
+        let invalid = |why| Error::new(ErrorKind::InvalidInput, why);
+        let proposal = CommonDutyKeyBinding::schedule_proposal(payload).map_err(invalid)?;
+        let source = if let Some(proposal) = &proposal {
+            let current = state.last_point().ok_or_else(|| Error::other("missing successor admission state"))?;
+            if !self.gc2_is_chain_ancestor_checked_v1(proposal.source_parent, current.block)? {
+                return Err(invalid("successor proposal source is outside the selected ancestry"));
+            }
+            let binding: CommonDutyKeyBinding = borsh::from_slice(&payload[8..8 + BODY_LEN]).map_err(|_| invalid("invalid successor binding"))?;
+            if state.tb1_successor_proposal(binding.assignment)?.is_none() && proposal.source_parent != current.block {
+                let owner = self.palw_historical_state_checked_v1(proposal.source_parent)?;
+                if owner.state().last_point().map(|p| p.block) != Some(proposal.source_parent) {
+                    return Err(Error::new(ErrorKind::InvalidData, "historical successor source point differs from proposal"));
+                }
+                Some(owner)
+            } else { None }
+        } else { None };
+        let result = CommonDutyKeyBinding::verify_at_with_source(
+            &self.native_redemption_params_v33, payload, state, network, daa,
+            source.as_ref().map(|owner| owner.state()),
+        ).map_err(invalid);
+        if let Some(owner) = &source { self.check_palw_historical_state_v1(owner)?; }
+        result
+    }
+
     pub(crate) fn with_carrier_history<T>(&self, state: &PalwChainStateV2, read: impl FnOnce(&dyn ConsensusApi) -> T) -> T {
         read(&CloseHistory(self, Some(state)))
     }
@@ -1140,7 +1171,7 @@ impl VirtualStateProcessor {
             vss_public::successor_ready::{JOINT_READY_TAG, joint_ready_at_parent},
         };
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(candidate.header.daa_score) {
-            use kaspa_consensus_core::{palw_tb1::common_keys::{self, CommonDutyKeyBinding}, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+            use kaspa_consensus_core::{palw_tb1::common_keys, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
             use kaspa_consensus_core::palw_tb1::{common_rebootstrap, stage_capacity::Allocation};
             use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, CommonVssEpoch, common_joint_ready_at_parent};
             if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && (tx.payload.starts_with(common_rebootstrap::TAG) || tx.payload.starts_with(common_rebootstrap::KEY_BOUND_TAG))) {
@@ -1199,8 +1230,11 @@ impl VirtualStateProcessor {
                         || !split_contract::on_held_history(&CloseHistory(self, Some(state)), parent)
                             .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? { return Ok(None); }
                 }
-                let binding = CommonDutyKeyBinding::verify_at(&self.native_redemption_params_v33, &tx.payload, state, self.palw_network_domain_v2(), candidate.header.daa_score);
-                let Ok(binding) = binding else { return Ok(None) };
+                let binding = match self.tb1_verify_key_binding_at(&tx.payload, state, self.palw_network_domain_v2(), candidate.header.daa_score) {
+                    Ok(binding) => binding,
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => return Ok(None),
+                    Err(_) => return Err(PalwLocalTransitionFaultV1::Context(HistoryUnavailable)),
+                };
                 let keys = binding.binding();
                 if !state.tb1_mining_duty_backed(keys.assignment, usize::from(keys.seat), candidate.header.daa_score, &mut unspent)
                     .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? {

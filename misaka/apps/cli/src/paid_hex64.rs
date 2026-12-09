@@ -1919,17 +1919,18 @@ pub fn prepare_tb1_key_binding_for(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, custody: &std::path::Path, funding: Funding, terms: Option<Hash64>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_tb1_key_binding_with_opening(params, state, assignment, seat, owner, custody, funding, terms, None)
+    prepare_tb1_key_binding_with_proposal(params, state, assignment, seat, owner, custody, funding, terms, None, None)
 }
 
-pub fn prepare_tb1_key_binding_with_opening(
+pub fn prepare_tb1_key_binding_with_proposal(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, custody: &std::path::Path, funding: Funding, terms: Option<Hash64>,
-    opening: Option<&kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening>,
+    proposal: Option<&kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    fund_tb1_binding(params, state, assignment, seat, funding, || {
-        misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys_with_opening(
-            params, state, assignment, seat, owner, custody, terms, opening,
+    fund_tb1_binding(params, state, assignment, seat, funding, proposal.is_some(), || {
+        misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys_with_proposal(
+            params, state, assignment, seat, owner, custody, terms, proposal, source,
         )
     })
 }
@@ -1945,38 +1946,61 @@ pub fn prepare_tb1_key_binding_from_proofs_for(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, owner_journal: &std::path::Path, proofs: &[u8], funding: Funding, terms: Option<Hash64>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_tb1_key_binding_from_proofs_with_opening(
-        params, state, assignment, seat, owner, owner_journal, proofs, funding, terms, None,
+    prepare_tb1_key_binding_from_proofs_with_proposal(
+        params, state, assignment, seat, owner, owner_journal, proofs, funding, terms, None, None,
     )
 }
 
-pub fn prepare_tb1_key_binding_from_proofs_with_opening(
+pub fn prepare_tb1_key_binding_from_proofs_with_proposal(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, owner_journal: &std::path::Path, proofs: &[u8], funding: Funding, terms: Option<Hash64>,
-    opening: Option<&kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening>,
+    proposal: Option<&kaspa_consensus_core::palw_tb1::split_contract::default_schedule::DefaultScheduleProposal>,
+    source: Option<&PalwChainStateV2>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    fund_tb1_binding(params, state, assignment, seat, funding, || {
-        misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs_with_opening(
-            params, state, assignment, seat, owner, owner_journal, proofs, terms, opening,
+    fund_tb1_binding(params, state, assignment, seat, funding, proposal.is_some(), || {
+        misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs_with_proposal(
+            params, state, assignment, seat, owner, owner_journal, proofs, terms, proposal, source,
         )
     })
 }
 
+/// Price the actual fixed-size binding envelope and named input without reading a key or making a signature.
+pub fn quote_tb1_key_binding(
+    params: &Params, state: &PalwChainStateV2, funding: &Funding, has_proposal: bool,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::common_keys::{PAYLOAD_LEN, SCHEDULE_PAYLOAD_LEN, TAG, SCHEDULE_TAG};
+    if state.bond(&PalwBondKeyV2(funding.point)).is_some() { return Err("use a separate fee UTXO outside registered bonds".into()); }
+    let mut packet = vec![0; if has_proposal { SCHEDULE_PAYLOAD_LEN } else { PAYLOAD_LEN }];
+    packet[..8].copy_from_slice(if has_proposal { SCHEDULE_TAG } else { TAG });
+    let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key.clone(), funding.accepting_daa, false);
+    let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
+        &Config::new(params.clone()), funding.point, &entry, &packet, funding.fee_cap, 0,
+    )?;
+    Ok(serde_json::json!({"fundingOutpoint":funding.point,"payloadBytes":packet.len(),"feeSompi":quote.fee_sompi,
+        "feeCapSompi":funding.fee_cap,"changeSompi":quote.change_sompi,"computeMass":quote.compute_mass,
+        "transientMass":quote.transient_mass,"storageMass":quote.storage_mass,"signatures":0,"fundsCommitted":false}))
+}
+
 fn fund_tb1_binding(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8, funding: Funding,
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8, funding: Funding, has_proposal: bool,
     authorize: impl FnOnce() -> Result<Vec<u8>, Box<dyn std::error::Error>>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    let point = state.last_point().ok_or("missing selected TB1 state")?;
     if state.bond(&kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(funding.point)).is_some() {
         return Err("use a separate fee UTXO outside registered bonds".into());
     }
+    let quote = quote_tb1_key_binding(params, state, &funding, has_proposal)?;
+    let point = state.last_point().ok_or("missing selected TB1 state")?;
     let input = funding.point;
     let amount = funding.output.value;
     let wire = authorize()?;
+    if wire.len() != quote["payloadBytes"].as_u64().ok_or("missing binding quote extent")? as usize {
+        return Err("authorized TB1 binding differs from its unsigned fee quote".into());
+    }
     let transaction = fund(&Config::new(params.clone()), funding, wire)?;
     let tx = kaspa_consensus_core::tx::Transaction::try_from(transaction.clone())?;
     let change = tx.outputs.first().ok_or("missing TB1 binding change")?.value;
     let fee = amount.checked_sub(change).ok_or("invalid TB1 binding change")?;
+    if Some(fee) != quote["feeSompi"].as_u64() { return Err("signed TB1 binding differs from its unsigned fee quote".into()); }
     Ok(serde_json::json!({"point":point.block, "assignment":assignment, "seat":seat, "fundingOutpoint":input,
                           "feeSompi":fee, "transactionId":tx.id(), "transactions":[transaction]}))
 }
@@ -2051,6 +2075,31 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn key06_insufficient_fee_cap_does_not_enter_authorization_or_touch_journal() {
+        let params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        let state = PalwChainStateV2::genesis();
+        let directory = tempfile::tempdir().unwrap();
+        let journal = directory.path().join("owner-authorization");
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[1; 64]);
+        let funding: Funding = serde_json::from_value(json!({
+            "point":TransactionOutpoint::new(Hash64::from_u64_word(12),1),
+            "output":{"value":10_000_000,"scriptPublicKey":script},"accepting_daa":1,
+            "payer_seed":directory.path().join("absent-payer-key"),"fee_cap":652_062
+        })).unwrap();
+        let called = std::cell::Cell::new(false);
+        let result = fund_tb1_binding(&params, &state, Hash64::from_u64_word(99), 0, funding, true, || {
+            called.set(true);
+            std::fs::write(&journal, b"a signature would lock this proposal")?;
+            Ok(Vec::new())
+        });
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("657962") && error.contains("652062"), "{error}");
+        assert!(!called.get());
+        assert!(!journal.exists());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn initial_funding_requires_matching_payer_and_single_use() {

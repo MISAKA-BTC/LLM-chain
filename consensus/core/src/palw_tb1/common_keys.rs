@@ -6,6 +6,7 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87;
 use crate::config::params::Params;
+use super::split_contract::default_schedule::{DefaultScheduleProposal, PROPOSAL_BYTES};
 use std::{borrow::Cow, io};
 use sha3::{Digest, Sha3_512};
 
@@ -21,7 +22,7 @@ pub const CHANNEL_ROW: usize = 2592 + 4627;
 pub const BODY_LEN: usize = 64 * 3 + 68 + 1 + 2592 + 3 * 64;
 
 pub const PAYLOAD_LEN: usize = TAG.len() + BODY_LEN + 2 * 4627 + 3 * CHANNEL_ROW;
-pub const SCHEDULE_PAYLOAD_LEN: usize = PAYLOAD_LEN + super::common_role::handover::authorization::OPENING_BYTES;
+pub const SCHEDULE_PAYLOAD_LEN: usize = PAYLOAD_LEN + PROPOSAL_BYTES;
 
 /// Which transaction and off-chain signatures the selected Bond owner and worker authorize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +36,9 @@ pub enum BindingConsent {
 impl BindingConsent {
     pub fn requested(params: &Params, state: &PalwChainStateV2, assignment: Hash64,
         daa: u64, expected: Option<Hash64>) -> io::Result<Self> {
+        if super::split_contract::default_schedule::required_for_assignment(params, state, assignment, daa)? {
+            return Err(io::Error::other("this adopted successor requires its authenticated default proposal"));
+        }
         let Some(expected) = expected else {
             if state.tb1_has_event_consent(assignment)? {return Err(io::Error::other("review the enrolled event contract for this successor"));}
             return Ok(Self::Original)
@@ -50,15 +54,16 @@ impl BindingConsent {
         Ok(Self::Split(actual))
     }
 
-    pub fn requested_with_opening(
+    pub fn requested_with_proposal(
         params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
-        expected: Option<Hash64>, opening: Option<&super::common_role::handover::ScheduleOpening>,
+        expected: Option<Hash64>, proposal: Option<&DefaultScheduleProposal>,
+        source: Option<&PalwChainStateV2>,
     ) -> io::Result<Self> {
-        let Some(opening) = opening else {
+        let Some(proposal) = proposal else {
             return Self::requested(params, state, assignment, daa, expected);
         };
-        let expected = expected.ok_or_else(|| io::Error::other("review the exact TB1KEY06 schedule terms before signing"))?;
-        let actual = super::split_contract::schedule_signing_terms(params, state, assignment, daa, opening)?;
+        let expected = expected.ok_or_else(|| io::Error::other("review the exact TB1KEY06 default proposal before signing"))?;
+        let actual = super::split_contract::proposal_signing_terms(params, state, assignment, daa, proposal, source)?;
         if expected != actual {
             return Err(io::Error::other("reviewed TB1KEY06 schedule differs from the selected successor"));
         }
@@ -112,7 +117,7 @@ pub struct CommonDutyKeyBinding {
 }
 
 #[derive(Clone)]
-pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding, BindingConsent, Option<super::common_role::handover::ScheduleOpening>);
+pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding, BindingConsent, Option<DefaultScheduleProposal>);
 
 impl VerifiedCommonDutyKeys {
     pub fn binding(&self) -> &CommonDutyKeyBinding {
@@ -121,7 +126,9 @@ impl VerifiedCommonDutyKeys {
 
     pub fn event_binding(&self) -> bool { matches!(self.1, BindingConsent::Event(_) | BindingConsent::Schedule(_)) }
 
-    pub fn schedule(&self) -> Option<&super::common_role::handover::ScheduleOpening> { self.2.as_ref() }
+    pub fn schedule(&self) -> Option<&super::common_role::handover::ScheduleOpening> { self.2.as_ref().map(|proposal| &proposal.opening) }
+
+    pub fn proposal(&self) -> Option<&DefaultScheduleProposal> { self.2.as_ref() }
 
     pub fn split_terms_id(&self) -> Option<Hash64> {
         match self.1 { BindingConsent::Original => None, BindingConsent::Split(terms) | BindingConsent::Event(terms) | BindingConsent::Schedule(terms) => Some(terms) }
@@ -244,7 +251,7 @@ impl CommonDutyKeyBinding {
         let (body, rest) = payload.get(TAG.len()..)?.split_first_chunk::<BODY_LEN>()?;
         let binding: Self = borsh::from_slice(body).ok()?;
         let rest = if payload.starts_with(SCHEDULE_TAG) {
-            rest.get(super::common_role::handover::authorization::OPENING_BYTES..)?
+            rest.get(PROPOSAL_BYTES..)?
         } else { rest };
         let index = purpose.ordinal() as usize;
         if binding.assignment != assignment || binding.seat != seat || binding.channels[index] != expected
@@ -256,17 +263,39 @@ impl CommonDutyKeyBinding {
         (channel_commitment(&key) == expected).then_some(key)
     }
 
-    /// Verify the original authority or reconstruct the exact proposed subwindows on this branch.
+    /// Decode only the bounded proposal extent. Authentication and canonical
+    /// derivation are performed before a KEY06 binding can be accepted.
+    pub fn schedule_proposal(payload: &[u8]) -> Result<Option<DefaultScheduleProposal>, &'static str> {
+        if !payload.starts_with(SCHEDULE_TAG) { return Ok(None); }
+        if payload.len() != SCHEDULE_PAYLOAD_LEN { return Err("invalid default schedule TB1 binding length"); }
+        let start = SCHEDULE_TAG.len() + BODY_LEN;
+        borsh::from_slice(&payload[start..start + PROPOSAL_BYTES])
+            .map(Some).map_err(|_| "invalid default successor proposal")
+    }
+
+    /// A local signer uses its authenticated source state. Native inclusion can
+    /// supply the historical source after checking its selected ancestry.
     pub fn verify_at(params: &Params, payload: &[u8], state: &PalwChainStateV2, network: Hash64,
         daa: u64) -> Result<VerifiedCommonDutyKeys, &'static str> {
-        if payload.starts_with(SCHEDULE_TAG) {
-            if payload.len() != SCHEDULE_PAYLOAD_LEN { return Err("invalid selected schedule TB1 binding length"); }
-            let binding: Self = borsh::from_slice(&payload[8..8 + BODY_LEN]).map_err(|_| "invalid selected schedule duty keys")?;
-            let end = 8 + BODY_LEN + super::common_role::handover::authorization::OPENING_BYTES;
-            let opening = borsh::from_slice(&payload[8 + BODY_LEN..end]).map_err(|_| "invalid selected successor opening")?;
-            let terms = super::split_contract::schedule_signing_terms(params, state, binding.assignment, daa, &opening)
-                .map_err(|_| "TB1KEY06 requires an eligible unsigned successor and feasible selected schedule")?;
+        Self::verify_at_with_source(params, payload, state, network, daa, Some(state))
+    }
+
+    pub fn verify_at_with_source(params: &Params, payload: &[u8], state: &PalwChainStateV2, network: Hash64,
+        daa: u64, source: Option<&PalwChainStateV2>) -> Result<VerifiedCommonDutyKeys, &'static str> {
+        if let Some(proposal) = Self::schedule_proposal(payload)? {
+            let binding: Self = borsh::from_slice(&payload[8..8 + BODY_LEN]).map_err(|_| "invalid default schedule duty keys")?;
+            binding.check_selection(state, network, daa)?;
+            let terms = super::split_contract::proposal_signing_terms(params, state, binding.assignment, daa, &proposal, source)
+                .map_err(|_| "TB1KEY06 requires its authenticated default derivation and feasible current capacity")?;
             return Self::verify_contract(payload, state, network, daa, BindingConsent::Schedule(terms));
+        }
+        if is_binding(payload) {
+            if payload.len() != PAYLOAD_LEN { return Err("invalid legacy TB1 binding length"); }
+            let binding: Self = borsh::from_slice(&payload[8..8 + BODY_LEN]).map_err(|_| "invalid legacy duty keys")?;
+            if super::split_contract::default_schedule::required_for_assignment(params, state, binding.assignment, daa)
+                .map_err(|_| "invalid adopted successor history")? {
+                return Err("adopted successor cannot downgrade its default schedule consent");
+            }
         }
         if payload.starts_with(EVENT_TAG) {
             if payload.len() != PAYLOAD_LEN { return Err("invalid event TB1 binding length"); }
@@ -299,7 +328,7 @@ impl CommonDutyKeyBinding {
         consent: BindingConsent) -> Result<VerifiedCommonDutyKeys, &'static str> {
         let (body, rest) = payload.strip_prefix(consent.tag()).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short TB1 key binding")?;
         let (opening, rest) = if matches!(consent, BindingConsent::Schedule(_)) {
-            let (encoded, rest) = rest.split_first_chunk::<{super::common_role::handover::authorization::OPENING_BYTES}>()
+            let (encoded, rest) = rest.split_first_chunk::<PROPOSAL_BYTES>()
                 .ok_or("short selected successor opening")?;
             (Some(borsh::from_slice(encoded).map_err(|_| "invalid selected successor opening")?), rest)
         } else { (None, rest) };
@@ -416,7 +445,7 @@ mod tests {
         }
         let selected_payload = [
             SCHEDULE_TAG.as_slice(), body.as_slice(),
-            &[0; super::super::common_role::handover::authorization::OPENING_BYTES],
+            &[0; PROPOSAL_BYTES],
             &[0; 4627 + 4627], rows.as_slice(),
         ].concat();
         assert!(is_binding(&selected_payload));

@@ -1,4 +1,4 @@
-//! Signed service contracts for a new isolated successor, including an explicitly selected opening.
+//! Signed isolated successor contracts with a source-bound deterministic default opening.
 use super::{
     common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleTerms, handover::{Handover, ScheduleOpening}},
     rebootstrap::RecoveryRound,
@@ -13,6 +13,9 @@ use crate::{
 };
 use sha3::{Digest, Sha3_512};
 use std::{io, sync::LazyLock};
+
+pub mod default_schedule;
+use default_schedule::DefaultScheduleProposal;
 
 pub const FROM_DAA: u64 = 1_976;
 pub const R12_ANCHOR: &str =
@@ -67,7 +70,7 @@ pub(crate) fn terms_from_history(
     freeze: &CommonRoleFreeze,
     selected: &CommonRoleAssignment,
     assignment: Hash64,
-    proposed: Option<&ScheduleOpening>,
+    proposed: Option<&DefaultScheduleProposal>,
 ) -> io::Result<Terms> {
     let opening = parent.opening.next().ok_or_else(|| invalid("exhausted successor opening"))?;
     if parent.epoch_number < 3
@@ -99,7 +102,9 @@ pub(crate) fn terms_from_history(
         Sha3_512::new().chain_update(b"MISAKA/TB1/new-cohort/split-service-consent/v1").chain_update(body).finalize().into(),
     );
     let mut terms = Terms { digest, windows, generation, predecessor: authority, opening, amendment: None };
-    if let Some(proposed) = proposed {
+    if let Some(proposal) = proposed {
+        let proposed = &proposal.opening;
+        default_schedule::validate_shape(&original, proposal)?;
         proposed_role_terms(&original, proposed, &freeze.terms)?;
         terms.windows = SplitWindows::from_rounds(&proposed.rounds)?;
         terms.digest = Hash64::from_bytes(Sha3_512::new()
@@ -107,6 +112,9 @@ pub(crate) fn terms_from_history(
             .chain_update(terms.digest.as_byte_slice())
             .chain_update(borsh::to_vec(&original)?)
             .chain_update(borsh::to_vec(proposed)?)
+            .chain_update(default_schedule::rules_id().as_byte_slice())
+            .chain_update(proposal.source_parent.as_byte_slice())
+            .chain_update(proposal.rules_version.to_le_bytes())
             .finalize().into());
         terms.amendment = Some(proposed.commitment());
     }
@@ -114,8 +122,8 @@ pub(crate) fn terms_from_history(
 }
 
 /// Validate the complete new opening against the predecessor's immutable
-/// contract. The new owners may choose blue cuts and release starts within
-/// the same service interval. Every original upper bound and stride is kept.
+/// contract. The isolated default rule derives blue cuts and release starts
+/// inside the same interval. Every original upper bound and stride is kept.
 pub(crate) fn proposed_role_terms(
     original: &ScheduleOpening, proposed: &ScheduleOpening, terms: &CommonRoleTerms,
 ) -> io::Result<CommonRoleTerms> {
@@ -139,12 +147,12 @@ pub(crate) fn proposed_role_terms(
 }
 
 pub(crate) fn selected_terms(state: &PalwChainStateV2, assignment: Hash64) -> io::Result<Terms> {
-    let proposed = state.tb1_successor_schedule(assignment)?;
-    selected_terms_with_opening(state, assignment, proposed.as_ref())
+    let proposed = state.tb1_successor_proposal(assignment)?;
+    selected_terms_with_proposal(state, assignment, proposed.as_ref())
 }
 
-pub(crate) fn selected_terms_with_opening(
-    state: &PalwChainStateV2, assignment: Hash64, proposed: Option<&ScheduleOpening>,
+pub(crate) fn selected_terms_with_proposal(
+    state: &PalwChainStateV2, assignment: Hash64, proposed: Option<&DefaultScheduleProposal>,
 ) -> io::Result<Terms> {
     let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
     let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
@@ -240,39 +248,38 @@ pub fn event_signing_terms_details(params: &Params, state: &PalwChainStateV2, as
     }))
 }
 
-fn reviewed_schedule(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64, opening: &ScheduleOpening,
+fn reviewed_proposal(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
+    proposal: &DefaultScheduleProposal, source: Option<&PalwChainStateV2>,
 ) -> io::Result<Terms> {
     unsigned(params, state, assignment, daa)?;
-    let terms = selected_terms_with_opening(state, assignment, Some(opening))?;
+    let terms = selected_terms_with_proposal(state, assignment, Some(proposal))?;
     let digest = event_digest(&terms)?;
-    state.tb1_check_schedule_enrollment(assignment, opening, digest)?;
-    let source = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
-    let parent = state.tb1_common_handover(source)?.ok_or_else(|| invalid("missing predecessor opening"))?;
-    let freeze = state.tb1_common_role_freeze(source)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
-    let selected = state.tb1_common_role_assignment(source)?.ok_or_else(|| invalid("missing selected ROLE result"))?;
-    if !params.palw_tb1_stage_capacity_policy()
-        .is_some_and(|policy| policy.reserves_schedule_consents(freeze.terms.max_candidates))
-    {
-        return Err(invalid("original ROLE evidence reserve cannot retain the selected successor schedule"));
+    state.tb1_check_proposal_enrollment(assignment, proposal, digest)?;
+    let enrolled = state.tb1_successor_proposal(assignment)?;
+    if enrolled.is_none() {
+        let source = source.or_else(|| state.last_point()
+            .filter(|point| point.block == proposal.source_parent).map(|_| state))
+            .ok_or_else(|| invalid("missing authenticated default schedule source state"))?;
+        default_schedule::verify_source(params, source, assignment, proposal)?;
     }
-    let original = parent.opening.next().ok_or_else(|| invalid("exhausted successor opening"))?;
-    let effective = proposed_role_terms(&original, opening, &freeze.terms)?;
-    let plan = opening.plan(&effective, &selected.seats).ok_or_else(|| invalid("invalid selected successor plan"))?;
-    let point = state.last_point().ok_or_else(|| invalid("missing selected capacity point"))?;
-    let blue = point.blue_score.checked_add(1).ok_or_else(|| invalid("selected blue score exhausted"))?;
-    super::stage_capacity::Allocation::review_new_schedule(
-        params, state, assignment, &plan, blue, daa, freeze.terms.evidence_until_exclusive,
-    )?.map_err(|reason| invalid(reason.reason()))?;
+    let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
+    let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
+    if !params.palw_tb1_stage_capacity_policy()
+        .is_some_and(|policy| policy.reserves_schedule_consents(freeze.terms.max_candidates)) {
+        return Err(invalid("original ROLE reserve cannot retain the complete default proposal"));
+    }
+    default_schedule::recheck_capacity(params, state, assignment, daa, proposal)?;
     Ok(terms)
 }
 
-/// Owner and worker signatures use this versioned digest and carry the full
-/// opening. Review constructs a hypothetical allocation without committing it.
-pub fn schedule_signing_terms(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64, opening: &ScheduleOpening,
+/// Reproduce at the authenticated origin, then recheck capacity at the actual
+/// accepting parent. Later seats retain the first enrolled proposal verbatim.
+pub fn proposal_signing_terms(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
+    proposal: &DefaultScheduleProposal, source: Option<&PalwChainStateV2>,
 ) -> io::Result<Hash64> {
-    event_digest(&reviewed_schedule(params, state, assignment, daa, opening)?)
+    event_digest(&reviewed_proposal(params, state, assignment, daa, proposal, source)?)
 }
 
 fn opening_details(opening: &ScheduleOpening) -> serde_json::Value {
@@ -288,25 +295,31 @@ fn opening_details(opening: &ScheduleOpening) -> serde_json::Value {
     })
 }
 
-pub fn schedule_signing_terms_details(
-    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64, opening: &ScheduleOpening,
+pub fn proposal_signing_terms_details(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
+    proposal: &DefaultScheduleProposal, source: Option<&PalwChainStateV2>,
 ) -> io::Result<serde_json::Value> {
-    let terms = reviewed_schedule(params, state, assignment, daa, opening)?;
-    let source = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
-    let parent = state.tb1_common_handover(source)?.ok_or_else(|| invalid("missing predecessor opening"))?;
+    let terms = reviewed_proposal(params, state, assignment, daa, proposal, source)?;
+    let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
+    let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
     let original = parent.opening.next().ok_or_else(|| invalid("exhausted successor opening"))?;
-    let freeze = state.tb1_common_role_freeze(source)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
+    let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
     Ok(serde_json::json!({
         "termsId":event_digest(&terms)?, "generation":terms.generation, "assignment":assignment,
         "predecessorAuthority":terms.predecessor, "binding":"TB1KEY06", "gc2PlanVersion":6,
-        "originalOpening":opening_details(&original), "proposedOpening":opening_details(opening),
+        "sourceParent":proposal.source_parent, "rulesVersion":proposal.rules_version,
+        "defaultRules":default_schedule::rules_details(),
+        "proposalBytes":default_schedule::PROPOSAL_BYTES,
+        "proposalHex":faster_hex::hex_string(&borsh::to_vec(proposal)?),
+        "originalOpening":opening_details(&original), "proposedOpening":opening_details(&proposal.opening),
         "serviceFromDaa":freeze.terms.service_from_daa,
         "serviceUntilExclusiveDaa":freeze.terms.service_until_exclusive,
         "evidenceUntilExclusiveDaa":freeze.terms.evidence_until_exclusive,
-        "enrolled":state.tb1_successor_schedule(assignment)?.is_some(),
+        "enrolled":state.tb1_successor_proposal(assignment)?.is_some(),
         "nativeAllocationReview":"passed at the next selected position from this parent",
-        "activationRequires":"four matching owner and worker bindings, predecessor quorum certificate, funded duties and live allocation",
-        "clock":"selected ancestry, actual accepted carriers and original exclusive DAA deadlines apply",
+        "conditionalChecks":"native GC2 wire minima and necessary Original/G14 order; actual claim envelopes, GC2 signed budget, storage and free carrier positions remain checked by ordinary admission",
+        "activationRequires":"four identical owner and worker proposals, predecessor quorum certificate, funded duties and live allocation",
+        "clock":"independent blue and DAA; no future progress or delivery guarantee",
         "fundsCommitted":false,
     }))
 }
