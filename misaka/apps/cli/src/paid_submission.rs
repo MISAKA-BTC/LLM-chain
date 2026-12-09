@@ -1087,7 +1087,8 @@ async fn successor_proposal_source(
             return Err(error("successor proposal ancestry has an invalid header or parent"));
         }
         if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
-            let bound = kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, cursor).map_err(error)?;
+            let bound = kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, cursor)
+                .map_err(|why| error(format!("successor proposal ancestry header binding: {why:?}")))?;
             if bound.declared_security_parent() != selected.selected_parent_hash {
                 return Err(error("successor proposal ancestry differs from the authenticated SecurityParent"));
             }

@@ -2,14 +2,26 @@
 
 この手順はRFC-0006の[既定日程](../../docs/rfc/0006-tb1-randomness-and-release.md#隔離tb1key06の既定日程と実受理による進行)が有効な新規後継割当に適用する。選択親、採択済みprofile、既存予約からNodeが一つの日程を導出し、4席が同じ提案を照合してから署名する。適用境界は共通の `default_schedule::required_for_assignment` が判定する。既存契約の原期限・担保・署名検証は元の経路を維持する。
 
-公開testnet-12の配備・有効化は別工程である。以下の `$PROFILE`、`$WRPC`、`$SINK`、`$ASSIGNMENT` は対象の隔離profileと実際に選択された割当を使用する。日程のblue cutやDAAをCLIへ入力する項目はない。
+公開testnet-12の配備・有効化は別工程である。この実証では `devnet-1` と、実ノードと同じ二つの固定profileを使用する。`--paid-devnet-profile` はgenesis manifest・そのSHA256・economicsファイルの3引数、`--gc2-isolated-profile` は隔離profile・そのSHA256の2引数を取る。`--override-params-file` は併用しない。日程のblue cutやDAAをCLIへ入力する項目はない。
+
+以下はBashで使う共通prefix。`MISAKA` はcommitとSHA256を照合した候補CLI、`WRPC` は対象ノードの数値loopback endpointを指定する。今回の4台では `127.0.0.1:38130`〜`127.0.0.1:38133`。profileの各ファイル・digestは稼働中の引数と保存済みの隔離構成に一致させ、`SINK` と `ASSIGNMENT` は同じ選択枝で実測した値を使う。
+
+```bash
+MISAKA_ISOLATED=(
+  "$MISAKA" --network devnet-1 --output json --rpc "$WRPC"
+  --paid-devnet-profile "$PAID_MANIFEST" "$PAID_MANIFEST_SHA256" "$ECONOMICS"
+  --gc2-isolated-profile "$GC2_PROFILE" "$GC2_PROFILE_SHA256"
+)
+```
+
+このprefixは以降のレビュー・所持証明・鍵登録・提出で共通に使う。公開testnet-12のendpointやprofileへ差し替えて実行しない。
 
 ## 署名なしの4台レビュー
 
 4台を同じ選択sinkで固定し、各ノードに接続して次を実行する。各出力先は未作成のファイルを指定する。
 
 ```bash
-misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
+"${MISAKA_ISOLATED[@]}" \
   mining review-tb1-key-terms --pinned-block "$SINK" --assignment "$ASSIGNMENT" \
   --output-successor-proposal "$PROPOSAL"
 ```
@@ -54,7 +66,7 @@ misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
 4台で照合済みの同じ提案と `splitTerms` を各席へ渡す。運用者は既存custodyとjournalを使い、現在のsinkで同じ提案を再検査して所持証明を保存する。
 
 ```bash
-misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
+"${MISAKA_ISOLATED[@]}" \
   mining prove-tb1-keys --pinned-block "$SINK" --assignment "$ASSIGNMENT" --seat "$SEAT" \
   --custody "$CUSTODY" --split-terms "$SPLIT_TERMS" --successor-proposal "$PROPOSAL" \
   --funding "$FUNDING" --output-proofs "$PROOFS"
@@ -65,7 +77,7 @@ misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
 Bond所有者は対応する証明、同じ提案、既存の所有者journalと、承認済みの別手数料UTXOを使う。
 
 ```bash
-misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
+"${MISAKA_ISOLATED[@]}" \
   mining bind-tb1-keys --pinned-block "$SINK" --assignment "$ASSIGNMENT" --seat "$SEAT" \
   --owner-seed "$OWNER_SEED" --proofs-file "$PROOFS" --owner-journal "$OWNER_JOURNAL" \
   --split-terms "$SPLIT_TERMS" --successor-proposal "$PROPOSAL" \
@@ -77,7 +89,7 @@ misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
 署名済みpacketの提出は通常の有償経路を使う。
 
 ```bash
-misaka --network testnet-12 --override-params-file "$PROFILE" --rpc "$WRPC" \
+"${MISAKA_ISOLATED[@]}" \
   mining submit-paid-hex64 --packet "$PACKET"
 ```
 
