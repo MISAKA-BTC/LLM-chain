@@ -325,7 +325,7 @@ impl VirtualStateProcessor {
         } else { None };
         let result = CommonDutyKeyBinding::verify_at_with_source(
             &self.native_redemption_params_v33, payload, state, network, daa,
-            source.as_ref().map(|owner| owner.state()),
+            source.as_ref().map(|owner| &**owner.state()),
         ).map_err(invalid);
         if let Some(owner) = &source { self.check_palw_historical_state_v1(owner)?; }
         result

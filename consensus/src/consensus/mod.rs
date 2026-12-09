@@ -1814,7 +1814,7 @@ impl ConsensusApi for Consensus {
                 } else { None };
                 let details = split_contract::proposal_signing_terms_details(
                     &self.config.params, state, assignment, point.daa_score, &selected,
-                    source.as_ref().map(|owner| owner.state()),
+                    source.as_ref().map(|owner| &**owner.state()),
                 );
                 if let Some(owner) = &source { self.virtual_processor.check_palw_historical_state_v1(owner)?; }
                 result = Some((point.daa_score, parent, borsh::to_vec(&selected)?, details?));
