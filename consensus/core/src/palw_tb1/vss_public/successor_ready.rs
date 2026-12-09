@@ -27,7 +27,9 @@ impl CommonVssEpoch {
     /// The original assignment selects the publication gate across restarts and reorgs.
     pub fn requires_short_freeze(&self, params: &crate::config::params::Params) -> io::Result<bool> {
         let Some(original) = self.capacity_policy else { return Ok(false) };
-        params.palw_tb1_stage_capacity_policy().filter(|policy| policy.id() == original)
+        params
+            .palw_tb1_stage_capacity_policy()
+            .filter(|policy| policy.id() == original)
             .map(|policy| policy.short_freeze)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unrecognized original TB1 capacity policy"))
     }
@@ -44,30 +46,40 @@ impl CommonVssEpoch {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "EXEC close must precede release"));
         }
         if self.event_service {
-            let original=exec.vss_and_freeze_blue[5].checked_add(8);
-            if !policy.short_freeze || original.is_none_or(|n|n>=panel.vss_and_freeze_blue[5])
-                || daa>=exec.deadline_exclusive_daa {
+            let original = exec.vss_and_freeze_blue[5].checked_add(8);
+            if !policy.short_freeze || original.is_none_or(|n| n >= panel.vss_and_freeze_blue[5]) || daa >= exec.deadline_exclusive_daa
+            {
                 return Err(io::Error::other("event-linked EXEC cannot leave an Original before PANEL"));
             }
             return Ok(());
         }
         if policy.short_freeze {
             crate::palw_tb1::qualification::check_short_release_reachable(
-                blue, daa, exec.release_from_daa, panel.vss_and_freeze_blue[5],
+                blue,
+                daa,
+                exec.release_from_daa,
+                panel.vss_and_freeze_blue[5],
                 params.mergeset_size_limit_history().upper_bound(),
             )?;
         }
         crate::palw_tb1::qualification::check_original_window(
-            exec.vss_and_freeze_blue[5], daa, exec.release_from_daa, exec.deadline_exclusive_daa,
-            panel.vss_and_freeze_blue[5], policy.short_freeze,
+            exec.vss_and_freeze_blue[5],
+            daa,
+            exec.release_from_daa,
+            exec.deadline_exclusive_daa,
+            panel.vss_and_freeze_blue[5],
+            policy.short_freeze,
         )
     }
 
     pub fn from_state(state: &PalwChainStateV2) -> io::Result<Option<Self>> {
         if let Some(round) = state.tb1_current_common_handover()? {
             let receipt = state.tb1_common_handover(round)?.ok_or_else(|| io::Error::other("missing selected TB1 handover"))?;
-            if receipt.round() != round { return Err(io::Error::other("selected TB1 handover round mismatch")); }
-            let epoch = Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt))?;
+            if receipt.round() != round {
+                return Err(io::Error::other("selected TB1 handover round mismatch"));
+            }
+            let epoch =
+                Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt))?;
             return epoch.map(Some).ok_or_else(|| io::Error::other("selected TB1 handover lost its bound custody"));
         }
         Self::initial(state)
@@ -75,7 +87,9 @@ impl CommonVssEpoch {
 
     pub fn for_role_round(state: &PalwChainStateV2, round: Hash64) -> io::Result<Option<Self>> {
         if let Some(receipt) = state.tb1_common_handover(round)? {
-            if receipt.round() != round { return Err(io::Error::other("common handover index mismatch")); }
+            if receipt.round() != round {
+                return Err(io::Error::other("common handover index mismatch"));
+            }
             return Self::load(state, receipt.epoch_number, receipt.assignment, receipt.plan.clone(), &receipt.seats, Some(&receipt));
         }
         Ok(Self::initial(state)?.filter(|e| e.round_ref(RecoveryPurpose::Role) == round))
@@ -87,7 +101,14 @@ impl CommonVssEpoch {
         Self::load(state, receipt.terms.generation, assignment, receipt.terms.plan, &receipt.terms.seats, None)
     }
 
-    fn load(state: &PalwChainStateV2, epoch_number: u64, assignment: Hash64, plan: RecoveryPlan, seats: &[CommonRoleSeat; 4], opening: Option<&crate::palw_tb1::common_role::handover::Handover>) -> io::Result<Option<Self>> {
+    fn load(
+        state: &PalwChainStateV2,
+        epoch_number: u64,
+        assignment: Hash64,
+        plan: RecoveryPlan,
+        seats: &[CommonRoleSeat; 4],
+        opening: Option<&crate::palw_tb1::common_role::handover::Handover>,
+    ) -> io::Result<Option<Self>> {
         let Some(duty) = state.tb1_common_service_duty(assignment).map_err(io::Error::other)? else { return Ok(None) };
         let mut keys = [[0; 2592]; 4];
         let mut latest = None;
@@ -96,13 +117,20 @@ impl CommonVssEpoch {
         let mut commitments = [Hash64::default(); 4];
         for (index, seat) in seats.iter().enumerate() {
             let Some(binding) = state.tb1_common_duty_keys(assignment, index as u8)? else { return Ok(None) };
-            if binding.assignment != assignment || usize::from(binding.seat) != index || binding.operator != seat.operator || binding.bond != seat.bond
-                || duty.seats[index] != (seat.operator, seat.bond) {
+            if binding.assignment != assignment
+                || usize::from(binding.seat) != index
+                || binding.operator != seat.operator
+                || binding.bond != seat.bond
+                || duty.seats[index] != (seat.operator, seat.bond)
+            {
                 return Err(io::Error::other("common TB1 operational key differs from selected duty"));
             }
-            let (block, blue) = state.tb1_common_key_point(assignment, index as u8)?
+            let (block, blue) = state
+                .tb1_common_key_point(assignment, index as u8)?
                 .ok_or_else(|| io::Error::other("missing common TB1 key acceptance point"))?;
-            if latest.is_none_or(|(previous, _)| blue > previous) { latest = Some((blue, block)); }
+            if latest.is_none_or(|(previous, _)| blue > previous) {
+                latest = Some((blue, block));
+            }
             key_blocks[index] = block;
             commitments[index] = binding.successor_key_commitment();
             keys[index] = binding.signing_key;
@@ -119,21 +147,43 @@ impl CommonVssEpoch {
             None => None,
             Some(id) => Some(Self::verify_authority(state, opening, assignment, capacity_policy, &commitments, id)?),
         };
-        let event_service=state.tb1_event_service(assignment)?;
-        Ok(Some(Self { event_service, epoch_number, assignment, capacity_policy, plan, keys, channels, key_blocks, authority_id, authority_block,
-            activated_at: opening.map_or(activated_at, |h| h.block) }))
+        let event_service = state.tb1_event_service(assignment)?;
+        Ok(Some(Self {
+            event_service,
+            epoch_number,
+            assignment,
+            capacity_policy,
+            plan,
+            keys,
+            channels,
+            key_blocks,
+            authority_id,
+            authority_block,
+            activated_at: opening.map_or(activated_at, |h| h.block),
+        }))
     }
 
     fn verify_authority(
-        state: &PalwChainStateV2, opening: Option<&crate::palw_tb1::common_role::handover::Handover>,
-        assignment: Hash64, capacity_policy: Option<Hash64>, keys: &[Hash64; 4], id: Hash64,
+        state: &PalwChainStateV2,
+        opening: Option<&crate::palw_tb1::common_role::handover::Handover>,
+        assignment: Hash64,
+        capacity_policy: Option<Hash64>,
+        keys: &[Hash64; 4],
+        id: Hash64,
     ) -> io::Result<Hash64> {
-        use crate::palw_tb1::{common_rebootstrap::{KEY_BOUND_DOMAIN, approval_id}, common_role::handover::authorization::Statement};
+        use crate::palw_tb1::{
+            common_rebootstrap::{KEY_BOUND_DOMAIN, approval_id},
+            common_role::handover::authorization::Statement,
+        };
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "TB1 cohort authorization differs from the selected role or keys");
         let initial = state.tb1_common_initial_recovery()?.ok_or_else(invalid)?;
         let Some(handover) = opening else {
-            if initial.terms.assignment() != assignment || state.tb1_initial_successor_keys(assignment)?.as_ref() != Some(keys)
-                || approval_id(KEY_BOUND_DOMAIN, &borsh::to_vec(&(&initial.terms, keys))?) != id { return Err(invalid()); }
+            if initial.terms.assignment() != assignment
+                || state.tb1_initial_successor_keys(assignment)?.as_ref() != Some(keys)
+                || approval_id(KEY_BOUND_DOMAIN, &borsh::to_vec(&(&initial.terms, keys))?) != id
+            {
+                return Err(invalid());
+            }
             return Ok(initial.block);
         };
         // The native predecessor edge already authenticates the prefix of the lineage.
@@ -143,14 +193,28 @@ impl CommonVssEpoch {
         } else {
             (initial.terms.assignment(), initial.terms.generation, initial.terms.plan.rounds[2].deadline_exclusive_daa)
         };
-        let statement = Statement::from_predecessor(initial.terms.genesis, capacity_policy.ok_or_else(invalid)?,
-            state, &handover.opening, previous, generation, deadline)?;
-        let base=handover.plan.commitments().map_err(|_| invalid())?.0;
-        let expected=state.tb1_unanimous_event_intent(assignment)?.map_or(base, |intent|
-            crate::palw_tb1::split_contract::authorized_event_plan(base,intent));
-        if statement.role_round != handover.source_round || statement.generation != handover.epoch_number
-            || statement.freeze != assignment || statement.key_commitments != *keys || statement.id() != id
-            || statement.plan != expected { return Err(invalid()); }
+        let statement = Statement::from_predecessor(
+            initial.terms.genesis,
+            capacity_policy.ok_or_else(invalid)?,
+            state,
+            &handover.opening,
+            previous,
+            generation,
+            deadline,
+        )?;
+        let base = handover.plan.commitments().map_err(|_| invalid())?.0;
+        let expected = state
+            .tb1_unanimous_event_intent(assignment)?
+            .map_or(base, |intent| crate::palw_tb1::split_contract::authorized_event_plan(base, intent));
+        if statement.role_round != handover.source_round
+            || statement.generation != handover.epoch_number
+            || statement.freeze != assignment
+            || statement.key_commitments != *keys
+            || statement.id() != id
+            || statement.plan != expected
+        {
+            return Err(invalid());
+        }
         match state.tb1_cohort_successor(statement.parent_authority)? {
             Some([selected, cohort, block]) if selected == assignment && cohort == id => Ok(block),
             _ => Err(invalid()),
@@ -172,7 +236,9 @@ impl CommonVssEpoch {
     }
 
     pub(crate) fn authenticated_at_by(
-        &self, point: Hash64, mut selected_ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
+        &self,
+        point: Hash64,
+        mut selected_ancestor: impl FnMut(Hash64, Hash64) -> io::Result<bool>,
     ) -> io::Result<bool> {
         let Some(block) = self.authority_block else { return Ok(false) };
         for origin in self.key_blocks.iter().copied().chain([block, self.activated_at]) {
@@ -189,16 +255,23 @@ impl CommonVssEpoch {
 }
 
 pub(crate) fn common_round_ref(assignment: Hash64, purpose: RecoveryPurpose) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new()
-        .chain_update(b"MISAKA/TB1/testnet12/common-duty-round/v2")
-        .chain_update(assignment.as_bytes())
-        .chain_update(purpose.ordinal().to_le_bytes())
-        .finalize().into())
+    Hash64::from_bytes(
+        Sha3_512::new()
+            .chain_update(b"MISAKA/TB1/testnet12/common-duty-round/v2")
+            .chain_update(assignment.as_bytes())
+            .chain_update(purpose.ordinal().to_le_bytes())
+            .finalize()
+            .into(),
+    )
 }
 
 pub fn resolve_common_ready_cut(
-    native: &dyn ConsensusApi, tip: Hash64, cut: Hash64, purpose: RecoveryPurpose,
-    max_span: u64, epoch: &CommonVssEpoch,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    cut: Hash64,
+    purpose: RecoveryPurpose,
+    max_span: u64,
+    epoch: &CommonVssEpoch,
 ) -> io::Result<SuccessorReadyCut> {
     read_epoch_cut(native, tip, cut, purpose, max_span, PublicRoster::Common(epoch))
 }
@@ -223,21 +296,24 @@ pub fn resolve_successor_ready_cut(
     purpose: RecoveryPurpose,
     max_span: u64,
 ) -> io::Result<SuccessorReadyCut> {
-    let source = native.palw_tb1_role_source(tip)?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing selected successor keys"))?;
+    let source = native
+        .palw_tb1_role_source(tip)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing selected successor keys"))?;
     source.read_purpose_ready(native, tip, cut, purpose, max_span)
 }
 
 /// Resolve the independent ROLE Ready deadline from the selected tip. A
 /// skipped deadline has no cut. A bounded operator query never substitutes
 /// a later block or an EXEC/PANEL qualification for missing ROLE evidence.
-pub fn selected_role_ready_cut(
-    native: &dyn ConsensusApi, tip: Hash64, max_span: u64,
-) -> io::Result<Option<SuccessorReadyCut>> {
+pub fn selected_role_ready_cut(native: &dyn ConsensusApi, tip: Hash64, max_span: u64) -> io::Result<Option<SuccessorReadyCut>> {
     selected_purpose_ready_cut(native, tip, RecoveryPurpose::Role, max_span)
 }
 
 pub fn selected_purpose_ready_cut(
-    native: &dyn ConsensusApi, tip: Hash64, purpose: RecoveryPurpose, max_span: u64,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    purpose: RecoveryPurpose,
+    max_span: u64,
 ) -> io::Result<Option<SuccessorReadyCut>> {
     let Some(source) = native.palw_tb1_role_source(tip)? else { return Ok(None) };
     let scores = source.plan().rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
@@ -276,13 +352,19 @@ pub fn read_ready_cut(
 }
 
 fn read_epoch_cut(
-    native: &dyn ConsensusApi, tip: Hash64, cut: Hash64, purpose: RecoveryPurpose,
-    max_span: u64, roster: PublicRoster<'_>,
+    native: &dyn ConsensusApi,
+    tip: Hash64,
+    cut: Hash64,
+    purpose: RecoveryPurpose,
+    max_span: u64,
+    roster: PublicRoster<'_>,
 ) -> io::Result<SuccessorReadyCut> {
     let (plan, authority, round) = match roster {
         PublicRoster::Successor(receipt) => (&receipt.plan, receipt.block, receipt.round_ref(purpose)),
         PublicRoster::Common(epoch) => (&epoch.plan, epoch.activated_at, epoch.round_ref(purpose)),
-        PublicRoster::Bootstrap(_) => return Err(io::Error::other("expected successor TB1 roster")),
+        PublicRoster::Bootstrap(_) | PublicRoster::FastCycle(_) | PublicRoster::FastCycleRetained(_) => {
+            return Err(io::Error::other("expected successor TB1 roster"));
+        }
     };
     let invalid = |reason| io::Error::new(io::ErrorKind::InvalidData, reason);
     if !native.is_chain_ancestor_of(cut, tip).map_err(io::Error::other)? {
@@ -329,10 +411,19 @@ fn read_epoch_cut(
                 for (dealer, end) in result.ends.iter().enumerate() {
                     if let Some(end) = end
                         && let Some(row) = (match roster {
-                            PublicRoster::Successor(receipt) => super::super::ready_carrier::verify_successor_ready(&tx.payload, receipt, purpose, dealer, *end, blue),
+                            PublicRoster::Successor(receipt) => {
+                                super::super::ready_carrier::verify_successor_ready(&tx.payload, receipt, purpose, dealer, *end, blue)
+                            }
                             PublicRoster::Common(epoch) => super::super::ready_carrier::verify_common_ready(
-                                &tx.payload, round, scores, dealer, *end, blue, |slot| epoch.keys.get(slot)),
-                            PublicRoster::Bootstrap(_) => None,
+                                &tx.payload,
+                                round,
+                                scores,
+                                dealer,
+                                *end,
+                                blue,
+                                |slot| epoch.keys.get(slot),
+                            ),
+                            PublicRoster::Bootstrap(_) | PublicRoster::FastCycle(_) | PublicRoster::FastCycleRetained(_) => None,
                         })
                     {
                         result.holders[dealer].insert(row.holder_slot);
@@ -384,9 +475,7 @@ impl RetainedReadyCut {
     pub fn qualified_ends(&self) -> impl Iterator<Item = (usize, Tb1VssEnd)> + '_ {
         self.ends.iter().zip(self.holder_masks).enumerate().filter_map(|(dealer, (end, mask))| {
             let (root, anchor) = (*end)?;
-            (mask.count_ones() >= 3).then_some((dealer, Tb1VssEnd {
-                transcript_root: root.as_bytes(), end_anchor: anchor.as_bytes(),
-            }))
+            (mask.count_ones() >= 3).then_some((dealer, Tb1VssEnd { transcript_root: root.as_bytes(), end_anchor: anchor.as_bytes() }))
         })
     }
 }
@@ -423,14 +512,30 @@ impl JointReadyReceipt {
 /// authenticated private inputs. Only the exact qualified public end can open it.
 #[allow(clippy::too_many_arguments)]
 pub fn restore_ready_share(
-    native: &dyn ConsensusApi, recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt,
-    purpose: RecoveryPurpose, dealer: usize, holder: usize, end: Tb1VssEnd,
-    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4],
+    native: &dyn ConsensusApi,
+    recovery: &crate::palw_tb1::rebootstrap::RecoveryReceipt,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    end: Tb1VssEnd,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
 ) -> io::Result<Tb1Field> {
     let scores = recovery.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let anchor = Hash64::from_bytes(end.end_anchor);
-    let (cut, outcome) = ready_share_at_cut(native, anchor, recovery, purpose, dealer, holder, row, column, incoming,
-        scores[3].checked_sub(scores[0]).ok_or_else(|| io::Error::other("invalid VSS interval"))?)?;
+    let (cut, outcome) = ready_share_at_cut(
+        native,
+        anchor,
+        recovery,
+        purpose,
+        dealer,
+        holder,
+        row,
+        column,
+        incoming,
+        scores[3].checked_sub(scores[0]).ok_or_else(|| io::Error::other("invalid VSS interval"))?,
+    )?;
     match outcome {
         Some((replayed, value)) if cut == anchor && replayed == end => Ok(value),
         _ => Err(io::Error::other("private VSS replay differs from joint Ready")),
@@ -449,11 +554,21 @@ pub fn joint_ready_at_parent(
     parent: Hash64,
     candidate: &crate::block::Block,
 ) -> io::Result<Option<JointReadyReceipt>> {
-    joint_epoch_ready(native, &recovery.plan, recovery.statement.successor, PublicRoster::Successor(recovery), parent, &candidate.header)
+    joint_epoch_ready(
+        native,
+        &recovery.plan,
+        recovery.statement.successor,
+        PublicRoster::Successor(recovery),
+        parent,
+        &candidate.header,
+    )
 }
 
 pub fn common_joint_ready_at_parent(
-    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, parent: Hash64, candidate: &crate::block::Block,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    parent: Hash64,
+    candidate: &crate::block::Block,
 ) -> io::Result<Option<JointReadyReceipt>> {
     common_joint_ready_for_header(native, epoch, parent, &candidate.header)
 }
@@ -461,14 +576,21 @@ pub fn common_joint_ready_at_parent(
 /// Template and acceptance reconstruct the same pair of cuts. The prospective
 /// block hash identifies the receipt after inclusion and is outside the marker.
 pub fn common_joint_ready_for_header(
-    native: &dyn ConsensusApi, epoch: &CommonVssEpoch, parent: Hash64, header: &crate::header::Header,
+    native: &dyn ConsensusApi,
+    epoch: &CommonVssEpoch,
+    parent: Hash64,
+    header: &crate::header::Header,
 ) -> io::Result<Option<JointReadyReceipt>> {
     joint_epoch_ready(native, &epoch.plan, epoch.assignment, PublicRoster::Common(epoch), parent, header)
 }
 
 fn joint_epoch_ready(
-    native: &dyn ConsensusApi, plan: &RecoveryPlan, plan_id: Hash64, roster: PublicRoster<'_>,
-    parent: Hash64, candidate: &crate::header::Header,
+    native: &dyn ConsensusApi,
+    plan: &RecoveryPlan,
+    plan_id: Hash64,
+    roster: PublicRoster<'_>,
+    parent: Hash64,
+    candidate: &crate::header::Header,
 ) -> io::Result<Option<JointReadyReceipt>> {
     let [exec, panel, _] = &plan.rounds;
     let deadlines = [exec.vss_and_freeze_blue[4], panel.vss_and_freeze_blue[4]];
@@ -528,27 +650,53 @@ mod common_ready_tests {
 
     #[test]
     fn fast_release_depends_on_profile_and_selected_key_origins() {
-        use crate::{errors::consensus::ConsensusResult, palw_tb1::{rebootstrap::RecoveryRound, short_freeze::ShortFreeze}};
+        use crate::{
+            errors::consensus::ConsensusResult,
+            palw_tb1::{rebootstrap::RecoveryRound, short_freeze::ShortFreeze},
+        };
         let h = Hash64::from_u64_word;
-        struct History { selected: Vec<Hash64> }
+        struct History {
+            selected: Vec<Hash64>,
+        }
         impl ConsensusApi for History {
             fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> ConsensusResult<bool> {
                 let pos = |id| self.selected.iter().position(|&x| x == id);
-                Ok(pos(low).zip(pos(high)).is_some_and(|(a,b)| a <= b))
+                Ok(pos(low).zip(pos(high)).is_some_and(|(a, b)| a <= b))
             }
         }
         let branch = History { selected: (1..=10).map(h).collect() };
         let policy = h(80);
         let mut epoch = CommonVssEpoch {
-            event_service:false, epoch_number: 2, assignment: h(90), capacity_policy: Some(policy), plan: RecoveryPlan {
-                roster: h(32), suite: h(33), rounds: std::array::from_fn(|_| RecoveryRound {
-                    vss_and_freeze_blue: [1,2,3,4,5,6], release_from_daa: 7, deadline_exclusive_daa: 12, freeze_policy: h(35),
+            event_service: false,
+            epoch_number: 2,
+            assignment: h(90),
+            capacity_policy: Some(policy),
+            plan: RecoveryPlan {
+                roster: h(32),
+                suite: h(33),
+                rounds: std::array::from_fn(|_| RecoveryRound {
+                    vss_and_freeze_blue: [1, 2, 3, 4, 5, 6],
+                    release_from_daa: 7,
+                    deadline_exclusive_daa: 12,
+                    freeze_policy: h(35),
                 }),
-            }, keys: [[0;2592];4], channels: [[h(41);3];4], key_blocks: [h(3),h(4),h(5),h(6)],
-            activated_at: h(8), authority_id: Some(h(11)), authority_block: Some(h(7)),
+            },
+            keys: [[0; 2592]; 4],
+            channels: [[h(41); 3]; 4],
+            key_blocks: [h(3), h(4), h(5), h(6)],
+            activated_at: h(8),
+            authority_id: Some(h(11)),
+            authority_block: Some(h(7)),
         };
-        let freeze = ShortFreeze { network: h(12), ruleset: policy, assignment: epoch.assignment, purpose: RecoveryPurpose::Exec,
-            round: epoch.round_ref(RecoveryPurpose::Exec), close: h(9), freeze_id: h(56) };
+        let freeze = ShortFreeze {
+            network: h(12),
+            ruleset: policy,
+            assignment: epoch.assignment,
+            purpose: RecoveryPurpose::Exec,
+            round: epoch.round_ref(RecoveryPurpose::Exec),
+            close: h(9),
+            freeze_id: h(56),
+        };
         assert!(freeze.cohort_is_stable(&branch, &epoch, h(2), Some(policy)).unwrap());
         assert!(freeze.cohort_is_stable(&branch, &epoch, h(9), None).is_err());
         epoch.key_blocks[0] = h(20);
@@ -577,16 +725,23 @@ mod common_ready_tests {
         let round = common_round_ref(Hash64::from_bytes([11; 64]), RecoveryPurpose::Exec);
         let round_bytes = round.as_bytes();
         let end = Tb1VssEnd { end_anchor: [4; 64], transcript_root: [7; 64] };
-        let cases: Vec<_> = (0u8..4).map(|slot| {
-            let key = ml_dsa_87::generate_key_pair([22 + slot; 32]);
-            let public: [u8; 2592] = key.verification_key.as_slice().try_into().unwrap();
-            let row = Tb1Ready { round_ref: &round_bytes, dealer_slot: 2, holder_slot: usize::from(slot),
-                end, position: 15, signature: &[] };
-            (public, signed_common_ready(&row, &key.signing_key))
-        }).collect();
+        let cases: Vec<_> = (0u8..4)
+            .map(|slot| {
+                let key = ml_dsa_87::generate_key_pair([22 + slot; 32]);
+                let public: [u8; 2592] = key.verification_key.as_slice().try_into().unwrap();
+                let row = Tb1Ready {
+                    round_ref: &round_bytes,
+                    dealer_slot: 2,
+                    holder_slot: usize::from(slot),
+                    end,
+                    position: 15,
+                    signature: &[],
+                };
+                (public, signed_common_ready(&row, &key.signing_key))
+            })
+            .collect();
         let verify = |public: &[u8; 2592], packet: &[u8], holder| {
-            verify_common_ready(packet, round, [1, 5, 10, 14, 20, 25], 2, end, 15,
-                |slot| (slot == holder).then_some(public)).is_some()
+            verify_common_ready(packet, round, [1, 5, 10, 14, 20, 25], 2, end, 15, |slot| (slot == holder).then_some(public)).is_some()
         };
         for (slot, (key, packet)) in cases.iter().enumerate() {
             assert!(verify(key, packet, slot));
@@ -600,8 +755,11 @@ mod common_ready_tests {
                 }
             }
             let elapsed = start.elapsed();
-            println!("common_ready87 sample={sample} verifications=64 elapsed_ns={} debug_assertions={}",
-                elapsed.as_nanos(), cfg!(debug_assertions));
+            println!(
+                "common_ready87 sample={sample} verifications=64 elapsed_ns={} debug_assertions={}",
+                elapsed.as_nanos(),
+                cfg!(debug_assertions)
+            );
         }
     }
 
@@ -616,20 +774,29 @@ mod common_ready_tests {
         let row = Tb1Ready { round_ref: &round_bytes, dealer_slot: 2, holder_slot: 1, end, position: 15, signature: &[] };
         let message = signed_common_ready(&row, &key.signing_key);
         let check = |selected, packet_round, position, expected_end| {
-            verify_common_ready(&message, packet_round, [1, 5, 10, 14, 20, 25], 2, expected_end, position,
-                |slot| (slot == 1).then_some(selected)).is_some()
+            verify_common_ready(&message, packet_round, [1, 5, 10, 14, 20, 25], 2, expected_end, position, |slot| {
+                (slot == 1).then_some(selected)
+            })
+            .is_some()
         };
         let selected = key.verification_key.as_slice().try_into().unwrap();
         let legacy = libcrux_ml_dsa::ml_dsa_65::generate_key_pair([22; 32]);
         let mut old = crate::palw_tb1::ready_carrier::successor_ready_message(&row).unwrap();
-        let signature = libcrux_ml_dsa::ml_dsa_65::sign(&legacy.signing_key, &old,
-            crate::palw_tb1::ready_carrier::SUCCESSOR_READY_CONTEXT, [0; 32]).unwrap();
+        let signature = libcrux_ml_dsa::ml_dsa_65::sign(
+            &legacy.signing_key,
+            &old,
+            crate::palw_tb1::ready_carrier::SUCCESSOR_READY_CONTEXT,
+            [0; 32],
+        )
+        .unwrap();
         old.extend_from_slice(signature.as_slice());
         let scores = [1, 5, 10, 14, 20, 25];
         assert!(verify_common_ready(&old, round, scores, 2, end, 15, |_| Some(selected)).is_none());
         let legacy_key = legacy.verification_key.as_slice().try_into().unwrap();
-        let verify_old = |payload: &[u8]| crate::palw_tb1::ready_carrier::verify_operational_ready(payload,
-            round, scores, 2, end, 15, |_| Some(legacy_key)).is_some();
+        let verify_old = |payload: &[u8]| {
+            crate::palw_tb1::ready_carrier::verify_operational_ready(payload, round, scores, 2, end, 15, |_| Some(legacy_key))
+                .is_some()
+        };
         assert!(verify_old(&old));
         assert!(!verify_old(&message));
         assert!(check(selected, round, 15, end));
@@ -638,7 +805,7 @@ mod common_ready_tests {
         assert!(!check(selected, round, 21, end));
         assert!(!check(wrong.verification_key.as_slice().try_into().unwrap(), round, 15, end));
         assert!(!check(selected, common_round_ref(assignment, RecoveryPurpose::Panel), 15, end));
-        assert!(!check(selected, common_round_ref(Hash64::from_bytes([12;64]), RecoveryPurpose::Role), 15, end));
-        assert!(!check(selected, round, 15, Tb1VssEnd { transcript_root: [8;64], ..end }));
+        assert!(!check(selected, common_round_ref(Hash64::from_bytes([12; 64]), RecoveryPurpose::Role), 15, end));
+        assert!(!check(selected, round, 15, Tb1VssEnd { transcript_root: [8; 64], ..end }));
     }
 }

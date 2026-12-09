@@ -208,6 +208,9 @@ impl Gc2ConfirmationRequestV1<'_> {
         let Some(receipt) = self.current.gc2_selected_certification_receipt(work)? else {
             return Ok(None);
         };
+        if !self.current.fast_final_confirmation_allowed(receipt.original)? {
+            return Ok(None);
+        }
         let source = self.current.gc2_original_source(receipt.original)?
             .ok_or_else(|| invalid("selected confirmer lacks immutable original source"))?;
         source.check_manifest(&self.manifest)?;

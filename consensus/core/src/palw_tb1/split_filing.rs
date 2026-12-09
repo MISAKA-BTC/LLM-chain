@@ -116,15 +116,18 @@ fn extent(m: Manifest, p: SplitFilingPolicy, index: u32) -> Option<std::ops::Ran
 fn position(state: &PalwChainStateV2, chain: &[u8; 64], m: Manifest, p: SplitFilingPolicy, daa: u64) -> Option<u32> {
     let clock = state.qf1_deadlines(m.claim)?;
     if clock.hard_until != m.hard_until
-        || daa > clock.hard_until
+        || !state.qf1_case_window_open_at(m.claim,clock.hard_until.saturating_add(1),daa)
         || state.qf1_original_receipt(m.claim)?.0 != m.original
         || state.qf1_court_outcome(m.claim) == Some(Qf1CourtOutcome::Refuted)
     {
         return None;
     }
+    if let Some(w)=state.fast_court_window(m.claim).ok()? {
+        if !w.filing_open(){return None;}
+    }
     match state.qf1_split_next(m.claim, m.case(chain)).ok()? {
         Some((prev, owner, next)) if prev == m && owner == m.payer && next < m.parts => Some(next),
-        None if daa <= clock.notice_until && state.qf1_split_room(m.claim, p) => Some(0),
+        None if state.qf1_notice_open_at(m.claim,daa) && state.qf1_split_room(m.claim, p) => Some(0),
         _ => None,
     }
 }

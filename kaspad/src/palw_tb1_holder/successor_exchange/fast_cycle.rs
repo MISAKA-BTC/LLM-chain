@@ -1,0 +1,454 @@
+//! The ordinary resident holder's finite repeated-cycle worker. Native accepted
+//! leases, queues and cuts drive progress; no per-cycle process is launched.
+mod authority;
+mod dispatch;
+mod progress;
+use super::{Settings, TimedStream, funding::bounded_packet, read_configuration, read_key, retain_once};
+use borsh::{BorshDeserialize, BorshSerialize};
+use kaspa_consensus_core::{
+    Hash64,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_fast_worker_v1::{self as view, CycleSnapshotV1, FastCycleSnapshotV1, RoundSnapshotV1},
+    palw_tb1::{
+        common_keys::{CommonDutyKeyBinding, channel_commitment},
+        fast_cycle_vss as crypto,
+        rebootstrap::RecoveryPurpose,
+    },
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+};
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87KeyPair, MLDSA87VerificationKey};
+use misaka_palw_remote::tb1_exposure::successor_dealer::common::fast_cycle::{DealerCustody, DealerPlan};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+pub(super) const TAG: &[u8; 4] = b"FCP1";
+fn bad(why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why.to_string())
+}
+fn digest(bytes: &[u8]) -> Hash64 {
+    Hash64::from_bytes(*blake2b_simd::blake2b(bytes).as_array())
+}
+#[derive(Clone, BorshSerialize, BorshDeserialize)]
+struct Route {
+    lease: Hash64,
+    sequence: u64,
+    purpose: u8,
+    round: Hash64,
+    sender: u8,
+    recipient: u8,
+    cross: u8,
+}
+impl Route {
+    fn id(&self) -> io::Result<Hash64> {
+        Ok(digest(&borsh::to_vec(self)?))
+    }
+}
+#[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub(super) struct Pending {
+    pub lease: Hash64,
+    pub sequence: u64,
+    pub round: Hash64,
+    pub action: Hash64,
+    pub name: String,
+    pub payload: Vec<u8>,
+}
+struct ActiveWorker {
+    params: Params,
+    root: PathBuf,
+    authority: authority::Authority,
+    key: MLDSA87KeyPair,
+    storage: zeroize::Zeroizing<[u8; 32]>,
+    next_lease: usize,
+    next_round: usize,
+    next_route: usize,
+    next_packet: usize,
+    outbox_count: usize,
+    pending: BTreeMap<Hash64, Pending>,
+    private_attempts: BTreeMap<Hash64, Instant>,
+}
+impl ActiveWorker {
+    pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        if bounded_packet(&root.join("fast-cycle-worker-policy-v1.json"), 65536)?.is_none() {
+            return Ok(None);
+        }
+        let key = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-signing-87.seed"))?);
+        let authority =
+            authority::Authority::open(root, params, &key.verification_key)?.ok_or_else(|| bad("missing cycle worker policy"))?;
+        let storage = zeroize::Zeroizing::new(read_key(&root.join("common-87-keys/storage.key"))?);
+        let mut worker = Self {
+            params: params.clone(),
+            root: root.into(),
+            authority,
+            key,
+            storage,
+            next_lease: 0,
+            next_round: 0,
+            next_route: 0,
+            next_packet: 0,
+            outbox_count: 0,
+            pending: BTreeMap::new(),
+            private_attempts: BTreeMap::new(),
+        };
+        worker.restore_outbox()?;
+        Ok(Some(worker))
+    }
+    fn seat(&self, snapshot: &FastCycleSnapshotV1) -> Option<usize> {
+        snapshot.holder_keys.iter().position(|k| k.as_slice() == self.key.verification_key.as_slice())
+    }
+    fn peers(&self, settings: &Settings, snapshot: &FastCycleSnapshotV1, seat: usize) -> io::Result<[SocketAddr; 4]> {
+        let peers = match settings {
+            Settings::Pinned(p) if p.successor == snapshot.lease.lease.role_assignment && p.slot == seat => p.peers,
+            Settings::Follow(p) => {
+                p.route(&snapshot.holder_keys, self.key.verification_key.as_slice())?
+                    .filter(|r| r.0 == seat)
+                    .ok_or_else(|| bad("cycle peer route differs from original operational key"))?
+                    .1
+            }
+            _ => return Err(bad("cycle lease has no authorized local peer route")),
+        };
+        super::check_peers(&peers)?;
+        Ok(peers)
+    }
+    fn channels(&self, native: &dyn ConsensusApi, snapshot: &FastCycleSnapshotV1, purpose: usize) -> io::Result<[[u8; 2592]; 4]> {
+        let mut keys = [[0; 2592]; 4];
+        let legacy_purpose = RecoveryPurpose::ORDERED[purpose];
+        for seat in 0..4 {
+            let commitment = snapshot.channel_commitments[seat][purpose];
+            let cache = format!("channel-{commitment}.pub");
+            let bytes = match read_configuration(&self.root.join(&cache)) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    let block = native.get_block(snapshot.key_blocks[seat]).map_err(io::Error::other)?;
+                    if block.hash() != snapshot.key_blocks[seat] {
+                        return Err(bad("new cycle lost original channel opening block"));
+                    }
+                    let key = block
+                        .transactions
+                        .iter()
+                        .filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+                        .find_map(|tx| {
+                            CommonDutyKeyBinding::open_selected_channel(
+                                &tx.payload,
+                                snapshot.lease.lease.role_assignment,
+                                seat as u8,
+                                legacy_purpose,
+                                commitment,
+                            )
+                        })
+                        .ok_or_else(|| bad("new cycle channel opening is unavailable"))?;
+                    retain_once(&self.root, &cache, &key)?;
+                    key
+                }
+                Err(e) => return Err(e),
+            };
+            if channel_commitment(&bytes) != commitment {
+                return Err(bad("new cycle channel differs from native consent"));
+            }
+            keys[seat] = bytes;
+        }
+        view::current(native, snapshot.tip, snapshot.import_epoch)?;
+        Ok(keys)
+    }
+    fn custody<'a>(
+        root: &Path,
+        snapshot: &FastCycleSnapshotV1,
+        cycle: &CycleSnapshotV1,
+        round: &'a RoundSnapshotV1,
+        seat: usize,
+        roster: &'a [MLDSA87VerificationKey; 4],
+        channels: &'a [[u8; 2592]; 4],
+        storage: &[u8; 32],
+    ) -> io::Result<DealerCustody<'a>> {
+        let plan = DealerPlan {
+            lease: snapshot.lease.id(),
+            round: &round.round,
+            phases_ms: cycle.phases_ms,
+            roster_keys: roster,
+            channel_keys: channels,
+        };
+        DealerCustody::prepare(root, &plan, seat, snapshot.clock, storage)
+    }
+    pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings) -> io::Result<()> {
+        let leases = view::discover(native, tip, epoch)?;
+        let selected: Vec<_> = leases
+            .iter()
+            .filter(|r| {
+                r.profile.id() == self.authority.terms.profile
+                    && r.lease.operational_keys.contains(&kaspa_consensus_core::palw_fast_final600::permit::owner_key_commitment(
+                        self.key.verification_key.as_ref(),
+                    ))
+            })
+            .collect();
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let lease = selected[self.next_lease % selected.len()].id();
+        self.next_lease = self.next_lease.wrapping_add(1);
+        let Some(snapshot) = view::read(native, &self.params, tip, epoch, lease)? else { return Ok(()) };
+        let Some(seat) = self.seat(&snapshot) else { return Ok(()) };
+        let peers = self.peers(settings, &snapshot, seat)?;
+        // Only native receipts complete an outbox action. Expiry keeps its financial
+        // reservation and records an unsuccessful cycle; it never grants new funds.
+        let obsolete: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.lease == lease)
+            .filter_map(|(id, p)| {
+                let c = snapshot.cycles.iter().find(|c| c.sequence == p.sequence)?;
+                let r = c.rounds.iter().find(|r| r.round.id() == p.round)?;
+                let received = r.public.iter().chain(&r.ready).any(|a| a.payload == p.payload);
+                (received || snapshot.clock.0 > c.phases_ms[5]).then_some((*id, received))
+            })
+            .collect();
+        for (id, received) in obsolete {
+            if !received && bounded_packet(&self.root.join(format!("fast-cycle-expired-{id}")), 256)?.is_none() {
+                retain_once(&self.root, &format!("fast-cycle-expired-{id}"), &borsh::to_vec(&(tip, snapshot.clock.0))?)?;
+            }
+            self.pending.remove(&id);
+        }
+        let rounds: Vec<_> = snapshot
+            .cycles
+            .iter()
+            .flat_map(|c| c.rounds.iter().enumerate().map(move |(p, r)| (c, p, r)))
+            .filter(|(c, _, _)| {
+                c.phases_ms[0] <= snapshot.clock.0
+                    && snapshot.clock.0 <= c.phases_ms[5]
+                    && c.accepted.as_ref().is_none_or(|r| r.outcome.is_none() && r.reclaimed_at.is_none())
+            })
+            .collect();
+        if rounds.is_empty() {
+            return Ok(());
+        }
+        let (cycle, purpose, round) = rounds[self.next_round % rounds.len()];
+        self.next_round = self.next_round.wrapping_add(1);
+        self.authority.round(&self.root, snapshot.point.daa_score, lease, &round.round)?;
+        let channels = self.channels(native, &snapshot, purpose)?;
+        let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
+        let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
+        if snapshot.clock.0 <= cycle.phases_ms[1] {
+            let mut routes = Vec::new();
+            for phase in 0..5 {
+                for peer in seat + 1..4 {
+                    for incoming in [false, true] {
+                        routes.push(Route {
+                            lease,
+                            sequence: cycle.sequence,
+                            purpose: purpose as u8,
+                            round: round.round.id(),
+                            sender: if incoming { peer } else { seat } as u8,
+                            recipient: if incoming { seat } else { peer } as u8,
+                            cross: if phase == 0 { 255 } else { phase - 1 },
+                        });
+                    }
+                }
+            }
+            for n in 0..routes.len() {
+                let at = (self.next_route + n) % routes.len();
+                let route = &routes[at];
+                let id = route.id()?;
+                if bounded_packet(&self.root.join(format!("fast-cycle-transfer-{id}")), 256)?.is_some()
+                    || self.private_attempts.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+                {
+                    continue;
+                }
+                self.next_route = at + 1;
+                self.private_attempts.insert(id, Instant::now());
+                let wire = borsh::to_vec(route)?;
+                self.authority.private_attempt(&self.root, snapshot.point.daa_score, &wire)?;
+                view::current(native, tip, epoch)?;
+                let peer = usize::from(route.sender).max(usize::from(route.recipient));
+                let timeout = Duration::from_secs(2);
+                let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
+                stream.write_all(TAG)?;
+                stream.write_all(&wire)?;
+                let channel = ml_dsa_87::generate_key_pair(read_key(
+                    &self.root.join(format!("common-87-keys/common-channel-{}-87.seed", RecoveryPurpose::ORDERED[purpose].name())),
+                )?);
+                Self::transfer(&custody, route, snapshot.clock, &channel, &self.storage, &mut stream)?;
+                view::current(native, tip, epoch)?;
+                retain_once(&self.root, &format!("fast-cycle-transfer-{id}"), &wire)?;
+                break;
+            }
+        } else {
+            let packets = custody.packets(native, &snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
+                self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
+            })?;
+            for (name, payload) in packets {
+                let action = digest(&borsh::to_vec(&(lease, cycle.sequence, round.round.id(), &name))?);
+                self.retain_pending(Pending { lease, sequence: cycle.sequence, round: round.round.id(), action, name, payload })?;
+            }
+        }
+        Ok(())
+    }
+    fn transfer(
+        custody: &DealerCustody<'_>,
+        route: &Route,
+        clock: kaspa_consensus_core::palw_fast_final600::ConsensusTimeMs,
+        channel: &MLDSA87KeyPair,
+        storage: &[u8; 32],
+        stream: &mut (impl Read + Write),
+    ) -> io::Result<()> {
+        if route.cross == 255 {
+            custody.transfer_dealer_pair(clock, route.sender as usize, route.recipient as usize, channel, storage, stream)
+        } else {
+            custody.transfer_cross_check(
+                clock,
+                route.cross as usize,
+                route.sender as usize,
+                route.recipient as usize,
+                channel,
+                storage,
+                stream,
+            )
+        }
+    }
+    pub fn receive(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        settings: &Settings,
+        stream: &mut (impl Read + Write),
+    ) -> io::Result<()> {
+        let mut raw = [0; 140];
+        stream.read_exact(&mut raw)?;
+        let route: Route = borsh::from_slice(&raw)?;
+        if route.purpose > 1
+            || route.sender >= 4
+            || route.recipient >= 4
+            || route.sender == route.recipient
+            || route.cross != 255 && route.cross >= 4
+        {
+            return Err(bad("invalid cycle private request"));
+        }
+        let snapshot = view::read(native, &self.params, tip, epoch, route.lease)?
+            .ok_or_else(|| bad("private request has no accepted native lease"))?;
+        let seat = self.seat(&snapshot).ok_or_else(|| bad("private request has no original local operational key"))?;
+        self.peers(settings, &snapshot, seat)?;
+        if ![route.sender, route.recipient].contains(&(seat as u8)) || route.sender.min(route.recipient) as usize >= seat {
+            return Err(bad("cycle private request is not the original lower-seat connection"));
+        }
+        let cycle = snapshot
+            .cycles
+            .iter()
+            .find(|c| c.sequence == route.sequence)
+            .ok_or_else(|| bad("private request leaves bounded current cycle window"))?;
+        let round = cycle
+            .rounds
+            .get(route.purpose as usize)
+            .filter(|r| r.round.id() == route.round)
+            .ok_or_else(|| bad("private request changes accepted full RoundRefV2"))?;
+        if snapshot.clock.0 < cycle.phases_ms[0] || snapshot.clock.0 > cycle.phases_ms[1] {
+            return Err(bad("cycle private request outside native exchange window"));
+        }
+        self.authority.round(&self.root, snapshot.point.daa_score, route.lease, &round.round)?;
+        self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
+        let channels = self.channels(native, &snapshot, route.purpose as usize)?;
+        let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
+        let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
+        let channel = ml_dsa_87::generate_key_pair(read_key(
+            &self
+                .root
+                .join(format!("common-87-keys/common-channel-{}-87.seed", RecoveryPurpose::ORDERED[route.purpose as usize].name())),
+        )?);
+        view::current(native, tip, epoch)?;
+        Self::transfer(&custody, &route, snapshot.clock, &channel, &self.storage, stream)?;
+        view::current(native, tip, epoch)?;
+        retain_once(&self.root, &format!("fast-cycle-transfer-{}", route.id()?), &raw)
+    }
+}
+
+/// Existing daemon entry. Missing adopted policy never permits a local clock,
+/// target, candidate replacement, or provisional-credit assumption.
+pub(super) struct Worker {
+    params: Params,
+    root: PathBuf,
+    active: Option<ActiveWorker>,
+    last_progress: Option<Hash64>,
+    new_payload_allowed: bool,
+}
+impl Worker {
+    pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
+        if params.palw_fast_final600.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self { params: params.clone(), root: root.into(), active: None, last_progress: None, new_payload_allowed: false }))
+    }
+    pub fn set_new_payload_admission(&mut self, allowed: bool) {
+        self.new_payload_allowed = allowed;
+    }
+    fn ready(&mut self, tip: Hash64, epoch: u64) -> io::Result<bool> {
+        let observation = match kaspa_consensus_core::palw_fast_final600::native_activation_ready() {
+            Ok(()) => {
+                if self.active.is_none() {
+                    self.active = ActiveWorker::open(&self.root, &self.params)?;
+                }
+                if self.active.is_some() {
+                    return Ok(true);
+                }
+                progress::Observation::waiting(tip, epoch, false, "finite signed resident worker authority is absent")
+            }
+            Err(why) => progress::Observation::waiting(tip, epoch, true, why),
+        };
+        progress::save(&self.root, &observation.with_admission(self.new_payload_allowed), &mut self.last_progress)?;
+        Ok(false)
+    }
+    pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings) -> io::Result<()> {
+        view::current(native, tip, epoch)?;
+        if !self.ready(tip, epoch)? {
+            return Ok(());
+        }
+        self.active.as_mut().ok_or_else(|| bad("resident activation lost its authority"))?.poll(native, tip, epoch, settings)
+    }
+    pub fn receive(
+        &mut self,
+        native: &dyn ConsensusApi,
+        tip: Hash64,
+        epoch: u64,
+        settings: &Settings,
+        stream: &mut (impl Read + Write),
+    ) -> io::Result<()> {
+        view::current(native, tip, epoch)?;
+        if !self.ready(tip, epoch)? {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "resident cycle awaits adopted policy"));
+        }
+        self.active
+            .as_mut()
+            .ok_or_else(|| bad("resident activation lost its authority"))?
+            .receive(native, tip, epoch, settings, stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn policy_wait_never_loads_a_worker_seed_or_claims_final_gap_acceptance() {
+        let root = tempfile::tempdir().unwrap();
+        let mut worker = Worker {
+            params: kaspa_consensus_core::config::params::palw_t12_shipped_params(),
+            root: root.path().into(),
+            active: None,
+            last_progress: None,
+            new_payload_allowed: true,
+        };
+        assert!(!worker.ready(Hash64::from_u64_word(211), 7).unwrap());
+        assert!(worker.active.is_none());
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join("fast-cycle-progress.json")).unwrap()).unwrap();
+        assert_eq!(json["stage"], "waiting_for_policy");
+        assert_eq!(json["archiveCapacityAvailable"], true);
+        assert_eq!(json["newWorkAdmission"], false);
+        assert_eq!(json["winnerAverageTargetMs"], 600000);
+        assert_eq!(json["finalGapEvidence"], "not_observed");
+        assert_eq!(json["finalGap"]["status"], "not_observed");
+        assert_eq!(json["finalGap"]["reason"], "native_final_source_unavailable");
+        assert!(json["finalGap"]["maximumGapMs"].is_null());
+        assert!(!root.path().join("common-87-keys").exists());
+    }
+}

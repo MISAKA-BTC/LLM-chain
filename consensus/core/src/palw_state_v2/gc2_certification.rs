@@ -213,6 +213,7 @@ pub(super) fn verify_replayed_receipt(state: &PalwChainStateV2, work: Hash64, po
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
     let (receipt, first) = work_with_point(route, work).map_err(|_| invalid())?.ok_or_else(invalid)?;
     if first.is_some_and(|at| at != (point.block, point.daa_score)) { return Err(invalid()); }
+    super::court6h::check_replayed_certification(state, receipt.original).map_err(|_| invalid())?;
     let daa = point.daa_score;
     let profile = gc2_protocol_profile::read(route).map_err(|_| invalid())?.ok_or_else(invalid)?;
     if daa < profile.manifest.activation_daa || state.qf1_has_valid_refutation(receipt.original)
@@ -283,6 +284,7 @@ pub(super) fn fold(
     let (selected_parent, accepted_daa) = accepted.transition();
     let original = accepted.original();
     let certificate = accepted.certificate();
+    super::court6h::check_new_certification(builder, &point, original)?;
     if parent.last_point().map(|point| point.block) != Some(selected_parent)
         || point.daa_score != accepted_daa
         || builder.state.qf1_has_valid_refutation(original)

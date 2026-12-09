@@ -36,6 +36,8 @@ impl StagingArchive {
         }
         let selected = claim.join(manifest.original_block.to_string());
         let staging = claim.join(format!(".staging-{}", manifest.original_block));
+        super::super::payload_retirement::require_available(&selected,manifest.claim)?;
+        super::super::payload_retirement::require_available(&staging,manifest.claim)?;
         let store = Self {
             manifest,
             selected,
@@ -138,6 +140,8 @@ impl StagingArchive {
         work: &HistoryWork,
         still_selected: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
+        super::super::payload_retirement::require_available(&self.selected,self.manifest.claim)?;
+        super::super::payload_retirement::require_available(&self.staging,self.manifest.claim)?;
         if self.selected.is_dir() {
             return still_selected();
         }

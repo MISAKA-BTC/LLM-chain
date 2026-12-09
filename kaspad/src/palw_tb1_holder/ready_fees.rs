@@ -3,17 +3,17 @@
 use super::*;
 #[path = "public_scan.rs"]
 mod public_scan;
-use misaka_palw_remote::tb1_exposure::exec_input::registered_audit;
-use misaka_palw_remote::tb1_exposure::exec_input::opening_journal;
 use kaspa_consensus_core::{
     config::Config,
-    palw_state_v2::PalwBondKeyV2,
     palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL,
+    palw_state_v2::PalwBondKeyV2,
     palw_tb1::panel_material::PublicOpening,
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
 };
 use libcrux_ml_dsa::ml_dsa_87;
+use misaka_palw_remote::tb1_exposure::exec_input::opening_journal;
+use misaka_palw_remote::tb1_exposure::exec_input::registered_audit;
 use std::collections::HashSet;
 
 #[derive(serde::Deserialize)]
@@ -64,15 +64,20 @@ fn valid_opening_sequence(openings: &[PublicOpening]) -> bool {
 fn opening_source_unavailable(error: &io::Error) -> bool {
     use kaspa_database::prelude::StoreError;
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound)
-        || matches!(error.get_ref().and_then(|cause| cause.downcast_ref::<StoreError>()),
-            Some(StoreError::KeyNotFound(_) | StoreError::LocalResourceUnavailable(_)))
+        || matches!(
+            error.get_ref().and_then(|cause| cause.downcast_ref::<StoreError>()),
+            Some(StoreError::KeyNotFound(_) | StoreError::LocalResourceUnavailable(_))
+        )
 }
 
 fn next_opening_batch<T>(
-    openings: &[PublicOpening], mut quote: impl FnMut(&[PublicOpening]) -> io::Result<Option<T>>,
+    openings: &[PublicOpening],
+    mut quote: impl FnMut(&[PublicOpening]) -> io::Result<Option<T>>,
 ) -> io::Result<Option<T>> {
     for batch in openings.chunks(PALW_CARRIAGE_MAX_OPENINGS_PER_CALL) {
-        if let Some(packet) = quote(batch)? { return Ok(Some(packet)); }
+        if let Some(packet) = quote(batch)? {
+            return Ok(Some(packet));
+        }
     }
     Ok(None)
 }
@@ -108,8 +113,12 @@ struct FeePairFile {
     count: u32,
 }
 
-fn load_fee_pairs(root: &Path, inline: &[[String; 2]], external: Option<&FeePairFile>,
-    parse: &mut impl FnMut(&str) -> io::Result<TransactionOutpoint>) -> io::Result<Vec<[TransactionOutpoint; 2]>> {
+fn load_fee_pairs(
+    root: &Path,
+    inline: &[[String; 2]],
+    external: Option<&FeePairFile>,
+    parse: &mut impl FnMut(&str) -> io::Result<TransactionOutpoint>,
+) -> io::Result<Vec<[TransactionOutpoint; 2]>> {
     use std::io::{BufRead, BufReader};
     let Some(spec) = external else {
         return inline.iter().map(|pair| Ok([parse(&pair[0])?, parse(&pair[1])?])).collect();
@@ -130,11 +139,15 @@ fn load_fee_pairs(root: &Path, inline: &[[String; 2]], external: Option<&FeePair
     for _ in 0..spec.count {
         line.clear();
         (&mut reader).take(MAX_LINE + 1).read_until(b'\n', &mut line)?;
-        if line.len() as u64 > MAX_LINE { return Err(invalid("oversized fee pair")); }
+        if line.len() as u64 > MAX_LINE {
+            return Err(invalid("oversized fee pair"));
+        }
         let pair: [String; 2] = serde_json::from_slice(&line)?;
         pairs.push([parse(&pair[0])?, parse(&pair[1])?]);
     }
-    if !reader.fill_buf()?.is_empty() { return Err(invalid("unexpected extra fee pairs")); }
+    if !reader.fill_buf()?.is_empty() {
+        return Err(invalid("unexpected extra fee pairs"));
+    }
     Ok(pairs)
 }
 
@@ -148,7 +161,10 @@ enum AnswerActor {
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum SharedPosition { PublicEnd, PublicLastChunk }
+enum SharedPosition {
+    PublicEnd,
+    PublicLastChunk,
+}
 
 impl AnswerActor {
     fn key(self, original: kaspa_consensus_core::Hash64) -> kaspa_consensus_core::Hash64 {
@@ -174,17 +190,23 @@ struct PanelAnswer {
 type MaterialReply = (Vec<u8>, kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference);
 
 fn opening_file_reply(
-    native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64, original: kaspa_consensus_core::Hash64,
-    opening: kaspa_consensus_core::palw_tb1::panel_material::PublicOpening, answer: &PanelAnswer,
+    native: &dyn ConsensusApi,
+    tip: kaspa_consensus_core::Hash64,
+    original: kaspa_consensus_core::Hash64,
+    opening: kaspa_consensus_core::palw_tb1::panel_material::PublicOpening,
+    answer: &PanelAnswer,
 ) -> io::Result<Option<MaterialReply>> {
-    use kaspa_consensus_core::palw_tb1::panel_material::{material_reply_max_bytes, MAX_TRACE_PATH_DEPTH, REPLY_TAG};
+    use kaspa_consensus_core::palw_tb1::panel_material::{MAX_TRACE_PATH_DEPTH, REPLY_TAG, material_reply_max_bytes};
     let name = match opening.tile {
         Some(tile) => format!("trace-{}-{tile}.opening", opening.index),
         None => format!("{}-{}.opening", opening.tree as u8, opening.index),
     };
     misaka_palw_remote::tb1_exposure::exec_input::material_request::public_opening_reply(native, tip, original, opening, || {
-        let file = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(answer.directory.join(original.to_string()).join(name)) {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(answer.directory.join(original.to_string()).join(name))
+        {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound && answer.spec.journal_directory.is_some() => {
                 let journal = answer.spec.journal_directory.as_deref().expect("configured journal");
@@ -193,19 +215,31 @@ fn opening_file_reply(
             }
             Err(e) => return Err(e),
         };
-        if !file.metadata()?.is_file() { return Err(invalid("expected regular opening file")); }
+        if !file.metadata()?.is_file() {
+            return Err(invalid("expected regular opening file"));
+        }
         let cap = material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) - REPLY_TAG.len() - 64;
         let mut bytes = Vec::new();
         file.take(cap as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > cap { return Err(invalid("opening exceeds reply capacity")); }
+        if bytes.len() > cap {
+            return Err(invalid("opening exceeds reply capacity"));
+        }
         Ok(bytes)
     })
 }
 
-fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core::Hash64,
-    claim: kaspa_consensus_core::Hash64, original: kaspa_consensus_core::Hash64, directory: &Path, payer: kaspa_consensus_core::Hash64) -> io::Result<Option<[Vec<u8>; 2]>> {
-    use kaspa_consensus_core::{palw_qf1::hex64_history::{MAX_FILING_BYTES, MAX_LOCAL_FILING_BYTES},
-        palw_tb1::qf1_terminal_carrier::{Qf1TerminalRelation, TAG}};
+fn prepared_history_filing(
+    native: &dyn ConsensusApi,
+    tip: kaspa_consensus_core::Hash64,
+    claim: kaspa_consensus_core::Hash64,
+    original: kaspa_consensus_core::Hash64,
+    directory: &Path,
+    payer: kaspa_consensus_core::Hash64,
+) -> io::Result<Option<[Vec<u8>; 2]>> {
+    use kaspa_consensus_core::{
+        palw_qf1::hex64_history::{MAX_FILING_BYTES, MAX_LOCAL_FILING_BYTES},
+        palw_tb1::qf1_terminal_carrier::{Qf1TerminalRelation, TAG},
+    };
     let root = directory;
     let directory = root.join(claim.to_string());
     let open = |path| OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
@@ -218,7 +252,9 @@ fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core:
         file
     } else if let Some(request) = optional(directory.join(format!("terminal-{original}.request")))? {
         let metadata = request.metadata()?;
-        if !metadata.is_file() || metadata.len() != 0 { return Err(invalid("invalid G14 terminal handoff")); }
+        if !metadata.is_file() || metadata.len() != 0 {
+            return Err(invalid("invalid G14 terminal handoff"));
+        }
         if let Some(group) = registered_audit::audit_terminal_handoff(native, tip, claim, original, root, payer)? {
             return Ok(Some(group));
         }
@@ -228,16 +264,27 @@ fn prepared_history_filing(native: &dyn ConsensusApi, tip: kaspa_consensus_core:
         let Some(file) = optional(directory.join("history.filing"))? else { return Ok(None) };
         file
     };
-    if !file.metadata()?.is_file() { return Err(invalid("expected regular history disclosure")); }
+    if !file.metadata()?.is_file() {
+        return Err(invalid("expected regular history disclosure"));
+    }
     let mut prefix = [0; 9];
     file.read_exact(&mut prefix)?;
     let cap = if prefix.starts_with(TAG) {
         let relation = Qf1TerminalRelation::from_code(prefix[8]).ok_or_else(|| invalid("unknown Court relation"))?;
-        TAG.len() + 1 + 64 + if relation == Qf1TerminalRelation::TirLane { MAX_LOCAL_FILING_BYTES } else { relation.max_disclosure_bytes() }
-    } else if prefix.starts_with(b"PALWHCW1") { MAX_LOCAL_FILING_BYTES } else { MAX_FILING_BYTES };
+        TAG.len()
+            + 1
+            + 64
+            + if relation == Qf1TerminalRelation::TirLane { MAX_LOCAL_FILING_BYTES } else { relation.max_disclosure_bytes() }
+    } else if prefix.starts_with(b"PALWHCW1") {
+        MAX_LOCAL_FILING_BYTES
+    } else {
+        MAX_FILING_BYTES
+    };
     let mut evidence = prefix.to_vec();
     file.take((cap - prefix.len() + 1) as u64).read_to_end(&mut evidence)?;
-    if evidence.len() > cap { return Err(invalid("oversized public history disclosure")); }
+    if evidence.len() > cap {
+        return Err(invalid("oversized public history disclosure"));
+    }
     native.palw_qf1_history_filing_for(tip, claim, &evidence, Some(payer))
 }
 
@@ -339,6 +386,7 @@ struct PreparationFunding {
     dealer_masks: [u8; 2],
 }
 pub(super) struct ReadyFees {
+    operation: super::operation::FundingJournal,
     pub(super) material_only_genesis: Option<kaspa_consensus_core::Hash64>,
     material_view: Option<(std::sync::Weak<dyn ConsensusApi>, u64)>,
     pub(super) preparation: Option<(TransactionOutpoint, [u8; 2])>,
@@ -355,7 +403,9 @@ fn invalid(reason: impl std::fmt::Display) -> io::Error {
 }
 
 fn same_material_branch(
-    native: &dyn ConsensusApi, prior: kaspa_consensus_core::Hash64, current: kaspa_consensus_core::Hash64,
+    native: &dyn ConsensusApi,
+    prior: kaspa_consensus_core::Hash64,
+    current: kaspa_consensus_core::Hash64,
 ) -> io::Result<bool> {
     use kaspa_consensus_core::errors::consensus::ConsensusError;
     match native.is_chain_ancestor_of(prior, current) {
@@ -437,9 +487,13 @@ impl ReadyFees {
         let panel_material = spec
             .panel_material
             .map(|mut spec| -> io::Result<_> {
-                if !spec.public_openings.is_empty() && (!spec.public_request || spec.after_public_last_chunk
-                    || spec.history_filing_directory.is_some() || spec.history_model.is_some()
-                    || !valid_opening_sequence(&spec.public_openings)) {
+                if !spec.public_openings.is_empty()
+                    && (!spec.public_request
+                        || spec.after_public_last_chunk
+                        || spec.history_filing_directory.is_some()
+                        || spec.history_model.is_some()
+                        || !valid_opening_sequence(&spec.public_openings))
+                {
                     return Err(invalid("invalid ordered public opening request"));
                 }
                 if let Some(model) = &mut spec.history_model {
@@ -460,30 +514,57 @@ impl ReadyFees {
                 if spec.retry_from_change && spec.original.is_none() {
                     return Err(invalid("PANEL retry funding requires a named Original"));
                 }
-                if (!spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some()) && (!spec.public_request || spec.retry_from_change) {
+                if (!spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some())
+                    && (!spec.public_request || spec.retry_from_change)
+                {
                     return Err(invalid("public opening sequences require dedicated fee pairs"));
                 }
                 let next_fee_pairs = load_fee_pairs(root, &spec.next_fee_pairs, spec.fee_pair_file.as_ref(), &mut parse)?;
                 let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
-                let seat = if spec.public_request { None } else { Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?)) };
+                let seat = if spec.public_request {
+                    None
+                } else {
+                    Some(ml_dsa_87::generate_key_pair(read_key(&root.join("panel-material.seed"))?))
+                };
                 let public_scan = spec.public_request.then(|| public_scan::PublicScan::new(root));
-                Ok(PanelMaterial { matched: Default::default(), replay: None, local_replays: Default::default(), replay_tip: None, public_scan, spec, points, next_fee_pairs, seat, retry_inputs: None, scan: None, deferred_draw: false })
+                Ok(PanelMaterial {
+                    matched: Default::default(),
+                    replay: None,
+                    local_replays: Default::default(),
+                    replay_tip: None,
+                    public_scan,
+                    spec,
+                    points,
+                    next_fee_pairs,
+                    seat,
+                    retry_inputs: None,
+                    scan: None,
+                    deferred_draw: false,
+                })
             })
             .transpose()?;
         let mut answers = Vec::new();
         let mut subjects: HashSet<(Option<kaspa_consensus_core::Hash64>, Option<AnswerActor>)> = HashSet::new();
         for mut spec in spec.panel_answers {
-            if spec.supplier_contract && (!spec.discover_openings || spec.retry_from_change
-                || !spec.next_fee_pairs.is_empty() || spec.fee_pair_file.is_some()) {
+            if spec.supplier_contract
+                && (!spec.discover_openings
+                    || spec.retry_from_change
+                    || !spec.next_fee_pairs.is_empty()
+                    || spec.fee_pair_file.is_some())
+            {
                 return Err(invalid("supplier-contract responder uses the signed pair and indexed opening discovery"));
             }
             if spec.journal_model.is_some() && spec.journal_directory.is_none()
-                || spec.journal_directory.is_some() && (spec.retained_generation.is_some()
-                    || spec.actor.is_some_and(|actor| !matches!(actor, AnswerActor::Opening(_)))) {
+                || spec.journal_directory.is_some()
+                    && (spec.retained_generation.is_some()
+                        || spec.actor.is_some_and(|actor| !matches!(actor, AnswerActor::Opening(_))))
+            {
                 return Err(invalid("Original journals require an indexed opening responder"));
             }
             for path in [&mut spec.journal_directory, &mut spec.journal_model].into_iter().flatten() {
-                if path.as_os_str().is_empty() { return Err(invalid("empty journal source path")); }
+                if path.as_os_str().is_empty() {
+                    return Err(invalid("empty journal source path"));
+                }
                 *path = root.join(&*path);
             }
             if spec.discover_original == spec.original.is_some() || (spec.discover_original && spec.retry_from_change) {
@@ -504,21 +585,35 @@ impl ReadyFees {
                     _ if spec.actor.is_none() || other_actor.is_none() => true,
                     (Some(id), _) | (_, Some(id)) => spec.actor.map(|s| s.key(id)) == other_actor.map(|s| s.key(id)),
                     (None, None) => match (spec.actor.unwrap(), other_actor.unwrap()) {
-                        (AnswerActor::Fixed(_), AnswerActor::Public(_) | AnswerActor::Opening(_)) | (AnswerActor::Public(_) | AnswerActor::Opening(_), AnswerActor::Fixed(_)) => true,
+                        (AnswerActor::Fixed(_), AnswerActor::Public(_) | AnswerActor::Opening(_))
+                        | (AnswerActor::Public(_) | AnswerActor::Opening(_), AnswerActor::Fixed(_)) => true,
                         (left, right) => left == right,
                     },
                 };
-                if overlaps { return Err(invalid("overlapping QF1 material answer assignments")); }
+                if overlaps {
+                    return Err(invalid("overlapping QF1 material answer assignments"));
+                }
             }
             subjects.insert((spec.original, spec.actor));
             let points = [parse(&spec.outpoints[0])?, parse(&spec.outpoints[1])?];
             let next_fee_pairs = load_fee_pairs(root, &spec.next_fee_pairs, spec.fee_pair_file.as_ref(), &mut parse)?;
-            answers.push(PanelAnswer { opening_scan: None, next_fee_pairs, spec, points, directory: root.to_owned(), scan: None, deferred: false, retry_inputs: None });
+            answers.push(PanelAnswer {
+                opening_scan: None,
+                next_fee_pairs,
+                spec,
+                points,
+                directory: root.to_owned(),
+                scan: None,
+                deferred: false,
+                retry_inputs: None,
+            });
         }
         if seen.is_empty() || spec.maximum_fee_sompi == 0 {
             return Err(invalid("missing Ready fee input or cap"));
         }
+        let operation = super::operation::FundingJournal::new(root, &bytes, seen)?;
         Ok(Some(Self {
+            operation,
             material_only_genesis: spec.material_only_genesis,
             material_view: None,
             cap: spec.maximum_fee_sompi,
@@ -532,12 +627,21 @@ impl ReadyFees {
         }))
     }
 
+    pub(super) fn bind_operation_policy(&mut self, params: &Params) -> io::Result<()> {
+        self.operation.bind(params, &self.payer.verification_key)
+    }
+
+    pub(super) fn reserve_funded_send(&self, txs: &[&Transaction], now_ms: u64) -> io::Result<super::successor_exchange::SendPermit> {
+        self.operation.reserve_send(txs, now_ms)
+    }
+
     pub(super) fn public_court_tasks_only(&self) -> bool {
-        !self.requires_exchange() && (self.panel_material.is_some() || !self.answers.is_empty())
+        !self.requires_exchange()
+            && (self.panel_material.is_some() || !self.answers.is_empty())
             && self.panel_material.as_ref().is_none_or(|request| {
                 let spec = &request.spec;
-                spec.public_request && (spec.history_model.is_some() || spec.history_filing_directory.is_some()
-                    || !spec.public_openings.is_empty())
+                spec.public_request
+                    && (spec.history_model.is_some() || spec.history_filing_directory.is_some() || !spec.public_openings.is_empty())
             })
             && self.answers.iter().all(|answer| !matches!(answer.spec.actor, Some(AnswerActor::Fixed(_))))
     }
@@ -554,7 +658,11 @@ impl ReadyFees {
             return;
         }
         if let Some(plan) = &mut self.panel_material {
-            if self.material_view.is_some() && let Some(scan) = &mut plan.public_scan { scan.invalidate(); }
+            if self.material_view.is_some()
+                && let Some(scan) = &mut plan.public_scan
+            {
+                scan.invalidate();
+            }
             plan.matched.clear();
             plan.replay = None;
             plan.local_replays.clear();
@@ -600,20 +708,37 @@ impl ReadyFees {
             let Some((reply, reference)) = answer.discovered_reply(native, tip)? else { return Ok(None) };
             let Some(contract) = native.palw_qf1_supplier_reply_funding(tip, reference.claim, answer.points)? else { return Ok(None) };
             let [a, b] = contract.inputs;
-            let (Some(first), Some(second)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else { return Ok(None) };
+            let (Some(first), Some(second)) = (native.get_virtual_utxo_entry(a), native.get_virtual_utxo_entry(b)) else {
+                return Ok(None);
+            };
             if contract.inputs.iter().any(|point| native.palw_bond_payout_payload_v2(PalwBondKeyV2(*point)).is_some()) {
                 return Ok(None);
             }
             answer.retry_inputs = Some((tip, contract.inputs));
-            use kaspa_pq_validator_core::palw_carrier::fund_supplier_response;
             return Ok(Some([
-                fund_supplier_response(config, &self.payer, a, &first, reply, contract.fees[0], self.cap).map_err(invalid)?,
-                fund_supplier_response(config, &self.payer, b, &second, reference.encode().to_vec(), contract.fees[1], self.cap).map_err(invalid)?,
+                self.operation.fund(native, config, tip, &self.payer, a, &first, reply, self.cap, Some(contract.fees[0]))?,
+                self.operation.fund(
+                    native,
+                    config,
+                    tip,
+                    &self.payer,
+                    b,
+                    &second,
+                    reference.encode().to_vec(),
+                    self.cap,
+                    Some(contract.fees[1]),
+                )?,
             ]));
         }
-        let points = if answer.next_fee_pairs.is_empty() { answer.points } else {
-            let Some(&points) = std::iter::once(&answer.points).chain(&answer.next_fee_pairs)
-                .find(|points| points.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some())) else { return Ok(None) };
+        let points = if answer.next_fee_pairs.is_empty() {
+            answer.points
+        } else {
+            let Some(&points) = std::iter::once(&answer.points)
+                .chain(&answer.next_fee_pairs)
+                .find(|points| points.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some()))
+            else {
+                return Ok(None);
+            };
             answer.retry_inputs = Some((tip, points));
             points
         };
@@ -627,13 +752,14 @@ impl ReadyFees {
             let Some([(a, first), (b, second)]) = funding else { return Ok(None) };
             let Some((reply, reference)) = answer.discovered_reply(native, tip)? else { return Ok(None) };
             return Ok(Some([
-                self.fund_unbonded(native, config, a, &first, reply)?,
-                self.fund_unbonded(native, config, b, &second, reference.encode().to_vec())?,
+                self.fund_unbonded(native, config, tip, a, &first, reply)?,
+                self.fund_unbonded(native, config, tip, b, &second, reference.encode().to_vec())?,
             ]));
         };
         if matches!(subject, AnswerActor::Public(_))
             && !kaspa_consensus_core::palw_tb1::bootstrap::holder_public_material_at(
-                &config.params, native.get_header(tip).map_err(io::Error::other)?.daa_score,
+                &config.params,
+                native.get_header(tip).map_err(io::Error::other)?.daa_score,
             )
         {
             return Err(io::ErrorKind::Unsupported.into());
@@ -644,8 +770,7 @@ impl ReadyFees {
             let after = match answer.scan {
                 Some((head, None)) if head == tip => return Ok(None),
                 Some((head, after)) if head == tip => after,
-                Some((previous, Some(cursor))) if same_material_branch(native, previous, tip)? =>
-                {
+                Some((previous, Some(cursor))) if same_material_branch(native, previous, tip)? => {
                     // Finish the pass, then rescan for claims inserted before the cursor.
                     answer.deferred = true;
                     Some(cursor)
@@ -681,16 +806,16 @@ impl ReadyFees {
         let mut not_held = false;
         let actor = subject.key(original);
         let prepared = if let AnswerActor::Opening(opening) = subject {
-            opening_file_reply(native, tip, original, opening, answer)
-                .inspect_err(|e| not_held = e.kind() == io::ErrorKind::NotFound)
+            opening_file_reply(native, tip, original, opening, answer).inspect_err(|e| not_held = e.kind() == io::ErrorKind::NotFound)
         } else if let Some(path) = &answer.spec.retained_generation {
-            misaka_palw_remote::tb1_exposure::exec_input::material_request::archive_material_reply(
-                native, tip, original, actor, path,
-            )
+            misaka_palw_remote::tb1_exposure::exec_input::material_request::archive_material_reply(native, tip, original, actor, path)
         } else {
             end_material_reply(native, tip, original, actor, || {
                 let path = answer.directory.join(format!("{original}.end"));
-                let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+                let file = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(path)
                     .inspect_err(|error| not_held = error.kind() == io::ErrorKind::NotFound)?;
                 if !file.metadata()?.is_file() {
                     return Err(invalid("expected regular QF1 End disclosure"));
@@ -727,15 +852,16 @@ impl ReadyFees {
             let Some(case) = native.palw_qf1_pending_material_case(tip, original, actor)? else {
                 return Ok(None);
             };
-            let Some(change) = material_pair_retry_inputs(native, tip, case.request_block(), answer.points, [&reply, &reference])? else {
+            let Some(change) = material_pair_retry_inputs(native, tip, case.request_block(), answer.points, [&reply, &reference])?
+            else {
                 return Ok(None);
             };
             answer.retry_inputs = Some((tip, [change[0].0, change[1].0]));
             change
         };
         Ok(Some([
-            self.fund_unbonded(native, config, a, &first, reply)?,
-            self.fund_unbonded(native, config, b, &second, reference.to_vec())?,
+            self.fund_unbonded(native, config, tip, a, &first, reply)?,
+            self.fund_unbonded(native, config, tip, b, &second, reference.to_vec())?,
         ]))
     }
 
@@ -765,8 +891,12 @@ impl ReadyFees {
         let Some(plan) = &mut self.panel_material else { return Ok(None) };
         let mut points = plan.points;
         if !plan.next_fee_pairs.is_empty() {
-            let Some(next) = std::iter::once(&plan.points).chain(&plan.next_fee_pairs)
-                .find(|pair| pair.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some())) else { return Ok(None) };
+            let Some(next) = std::iter::once(&plan.points)
+                .chain(&plan.next_fee_pairs)
+                .find(|pair| pair.iter().all(|point| native.get_virtual_utxo_entry(*point).is_some()))
+            else {
+                return Ok(None);
+            };
             points = *next;
             plan.retry_inputs = Some((tip, points));
         }
@@ -818,12 +948,19 @@ impl ReadyFees {
             use misaka_palw_remote::tb1_exposure::exec_input::material_request::public_end_material_request;
             let record = if plan.spec.end_record { PublicEndRecord::End } else { PublicEndRecord::LastChunk };
             let scan = plan.public_scan.as_mut().expect("public request has a page cursor");
-            let scope = public_scan::Scope { genesis: config.params.genesis.hash, points: plan.points,
-                original: plan.spec.original, end_record: plan.spec.end_record };
+            let scope = public_scan::Scope {
+                genesis: config.params.genesis.hash,
+                points: plan.points,
+                original: plan.spec.original,
+                end_record: plan.spec.end_record,
+            };
             let daa = view.public_daa.expect("public request records virtual DAA");
-            let (start, after, revisit) = scan.resume(scope, tip, daa, |prior, current| same_material_branch(native, prior, current))?;
+            let (start, after, revisit) =
+                scan.resume(scope, tip, daa, |prior, current| same_material_branch(native, prior, current))?;
             if plan.replay_tip != Some(tip) {
-                if let Some(prev) = plan.replay_tip && !same_material_branch(native, prev, tip)? {
+                if let Some(prev) = plan.replay_tip
+                    && !same_material_branch(native, prev, tip)?
+                {
                     plan.local_replays.clear();
                 }
                 plan.replay_tip = Some(tip);
@@ -833,7 +970,9 @@ impl ReadyFees {
             let mut request = None;
             let payer = kaspa_hashes::blake2b_512_address_payload(self.payer.verification_key.as_ref());
             for (claim, block) in claims {
-                if plan.spec.original.is_some_and(|id| id != claim) { continue; }
+                if plan.spec.original.is_some_and(|id| id != claim) {
+                    continue;
+                }
                 if !plan.spec.public_openings.is_empty() {
                     match next_opening_batch(&plan.spec.public_openings, |batch| {
                         native.palw_qf1_public_opening_request(tip, claim, batch)
@@ -864,14 +1003,26 @@ impl ReadyFees {
                     }
                 }
                 if let Some(model) = &plan.spec.history_model {
-                    if plan.matched.contains(&(claim, block)) { continue; }
+                    if plan.matched.contains(&(claim, block)) {
+                        continue;
+                    }
                     let mut replay = plan.local_replays.remove(&(claim, block)).or_else(|| plan.replay.take());
-                    let result = registered_audit::audit_live_original_for(native, tip, claim, model, plan.spec.history_filing_directory.as_deref(), &mut replay, Some(payer));
+                    let result = registered_audit::audit_live_original_for(
+                        native,
+                        tip,
+                        claim,
+                        model,
+                        plan.spec.history_filing_directory.as_deref(),
+                        &mut replay,
+                        Some(payer),
+                    );
                     let matches = replay.as_ref().is_some_and(|r| r.matches_original(claim, block));
                     if let Some(r) = replay {
                         if r.local_cache_until.is_some_and(|end| daa < end) {
                             plan.local_replays.insert((claim, block), r);
-                        } else if !matches && r.local_cache_until.is_none() { plan.replay = Some(r); }
+                        } else if !matches && r.local_cache_until.is_none() {
+                            plan.replay = Some(r);
+                        }
                     }
                     match result {
                         Ok(Some(pair)) => {
@@ -881,7 +1032,9 @@ impl ReadyFees {
                         Ok(None) if matches => {
                             // Only retain identities after all four roots, counts and the ticket match.
                             // Eviction costs another local replay and has no effect on consensus.
-                            if plan.matched.len() == 1024 { plan.matched.pop_front(); }
+                            if plan.matched.len() == 1024 {
+                                plan.matched.pop_front();
+                            }
                             plan.matched.push_back((claim, block));
                             continue;
                         }
@@ -913,7 +1066,9 @@ impl ReadyFees {
                         break;
                     }
                     Ok(None) => {}
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => plan.deferred_draw = true,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && plan.spec.original.is_none() => {
+                        plan.deferred_draw = true
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -925,10 +1080,15 @@ impl ReadyFees {
             };
             request
         };
-        if plan.spec.history_model.is_some() || plan.spec.history_filing_directory.is_some() || packet.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG) {
+        if plan.spec.history_model.is_some()
+            || plan.spec.history_filing_directory.is_some()
+            || packet.starts_with(kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::TAG)
+        {
             let filed = kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference::decode(&reference)
                 .map_err(|e| invalid(e.reason()))?;
-            if let Some(scan) = &plan.public_scan { scan.track(filed.claim)?; }
+            if let Some(scan) = &plan.public_scan {
+                scan.track(filed.claim)?;
+            }
         }
         let [(a, input), (b, reference_input)] = if let Some(funding) = funding {
             funding
@@ -942,17 +1102,13 @@ impl ReadyFees {
             change
         };
         Ok(Some([
-            self.fund_unbonded(native, config, a, &input, packet)?,
-            self.fund_unbonded(native, config, b, &reference_input, reference)?,
+            self.fund_unbonded(native, config, tip, a, &input, packet)?,
+            self.fund_unbonded(native, config, tip, b, &reference_input, reference)?,
         ]))
     }
 
     pub(super) fn point(&self, round: usize, dealer: usize) -> Option<TransactionOutpoint> {
         self.points[round][dealer]
-    }
-
-    fn fund(&self, config: &Config, point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>) -> io::Result<Transaction> {
-        kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(config, &self.payer, point, entry, packet, self.cap).map_err(invalid)
     }
 
     pub(super) fn transaction(
@@ -966,10 +1122,11 @@ impl ReadyFees {
         storage: &[u8; 32],
         outbox: &ReleaseOutbox,
     ) -> io::Result<Option<Transaction>> {
+        let tip = native.get_sink();
         let Some(point) = self.points[round][dealer] else { return Ok(None) };
         let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
         let Some(packet) = duty.current_ready(native, plan, dealer as u32, storage, outbox)? else { return Ok(None) };
-        self.fund_unbonded(native, config, point, &entry, packet).map(Some)
+        self.fund_unbonded(native, config, tip, point, &entry, packet).map(Some)
     }
 
     pub(super) fn batch_point(&self, round: usize) -> Option<TransactionOutpoint> {
@@ -983,11 +1140,12 @@ impl ReadyFees {
         round: usize,
         duty: &mut BootstrapReleaseDuty,
     ) -> io::Result<Option<Transaction>> {
+        let tip = native.get_sink();
         let Some(publication) = &self.publication else { return Ok(None) };
         let Some(point) = publication.batch[round] else { return Ok(None) };
         let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
         let Some(batch) = duty.publication_batch(native, &publication.dirs)? else { return Ok(None) };
-        self.fund_unbonded(native, config, point, &entry, batch.payload).map(Some)
+        self.fund_unbonded(native, config, tip, point, &entry, batch.payload).map(Some)
     }
 
     pub(super) fn certificate_point(&self, round: usize) -> Option<TransactionOutpoint> {
@@ -1008,7 +1166,7 @@ impl ReadyFees {
         }
         let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(None) };
         let Some(reference) = duty.certificate_reference(native, batch)? else { return Ok(None) };
-        let tx = self.fund_unbonded(native, config, point, &entry, reference)?;
+        let tx = self.fund_unbonded(native, config, tip, point, &entry, reference)?;
         Ok(misaka_palw_remote::tb1_exposure::worker::certificate::certificate_ready(native, tip, &tx)?.then_some(tx))
     }
 
@@ -1028,7 +1186,7 @@ impl ReadyFees {
         let Some(entry) = native.get_virtual_utxo_entry(panel.point) else { return Ok(None) };
         let assignments = ReleaseOutbox::open(&panel.assignments)?;
         let Some(payload) = exec.panel_close_payload(native, plan, &panel.policy, &assignments)? else { return Ok(None) };
-        let tx = self.fund_unbonded(native, config, panel.point, &entry, payload)?;
+        let tx = self.fund_unbonded(native, config, tip, panel.point, &entry, payload)?;
         Ok(misaka_palw_remote::tb1_exposure::worker::certificate::panel_close_ready(native, tip, &tx)?.then_some(tx))
     }
 
@@ -1045,9 +1203,10 @@ impl ReadyFees {
         let daa = native.get_virtual_daa_score();
         if head.blue_score != plan.ready_blue
             || daa >= plan.rounds[0][1]
-            || config.params.private_moe2_registration_from().map_or_else(
-                || holder_plan_at(&config.params, daa).is_none(), |from| daa < from,
-            )
+            || config
+                .params
+                .private_moe2_registration_from()
+                .map_or_else(|| holder_plan_at(&config.params, daa).is_none(), |from| daa < from)
         {
             return Ok(None);
         }
@@ -1057,7 +1216,7 @@ impl ReadyFees {
         );
         let marker =
             kaspa_consensus_core::palw_tb1::bootstrap::qualified_preparation_marker(native, plan, chain.as_bytes(), tip, masks)?;
-        let tx = self.fund_unbonded(native, config, point, &entry, plan.carrier(masks))?;
+        let tx = self.fund_unbonded(native, config, tip, point, &entry, plan.carrier(masks))?;
         Ok(Some((tx, kaspa_consensus_core::Hash64::from_bytes(marker))))
     }
 
@@ -1065,6 +1224,7 @@ impl ReadyFees {
         &self,
         native: &dyn ConsensusApi,
         config: &Config,
+        tip: Hash64,
         point: TransactionOutpoint,
         entry: &UtxoEntry,
         packet: Vec<u8>,
@@ -1080,7 +1240,7 @@ impl ReadyFees {
         {
             return Err(invalid("TB1 Ready funding is bonded or immature"));
         }
-        self.fund(config, point, entry, packet)
+        self.operation.fund(native, config, tip, &self.payer, point, entry, packet, self.cap, None)
     }
 }
 
@@ -1100,15 +1260,24 @@ mod tests {
             cursor: Hash64,
         }
         impl ConsensusApi for Reader {
-            fn get_virtual_daa_score(&self) -> u64 { 100 }
+            fn get_virtual_daa_score(&self) -> u64 {
+                100
+            }
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
                 Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
             }
-            fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
+            fn is_chain_ancestor_of(
+                &self,
+                low: Hash64,
+                high: Hash64,
+            ) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
                 Ok(low == Hash64::from_u64_word(8) && high == Hash64::from_u64_word(9))
             }
-            fn palw_qf1_live_original_page(&self, tip: Hash64, after: Option<Hash64>)
-                -> io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
+            fn palw_qf1_live_original_page(
+                &self,
+                tip: Hash64,
+                after: Option<Hash64>,
+            ) -> io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
                 self.scans.lock().unwrap().push((tip, after));
                 Ok((vec![], after.is_none().then_some(self.cursor)))
             }
@@ -1176,7 +1345,6 @@ mod tests {
             assert!(resumed.material_pair(reader.as_ref(), &config, tip).unwrap().is_none());
         }
         assert_eq!(*reader.scans.lock().unwrap(), [(a, None), (b, Some(cursor)), (b, None), (a, None)]);
-
     }
 
     #[test]
@@ -1188,11 +1356,22 @@ mod tests {
             scans: Mutex<Vec<(Hash64, Option<Vec<u8>>)>>,
         }
         impl ConsensusApi for Reader {
-            fn get_virtual_daa_score(&self) -> u64 { self.daa.load(std::sync::atomic::Ordering::Relaxed) }
-            fn is_chain_ancestor_of(&self, low: Hash64, high: Hash64) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
+            fn get_virtual_daa_score(&self) -> u64 {
+                self.daa.load(std::sync::atomic::Ordering::Relaxed)
+            }
+            fn is_chain_ancestor_of(
+                &self,
+                low: Hash64,
+                high: Hash64,
+            ) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
                 Ok(low == Hash64::from_u64_word(1) && high == Hash64::from_u64_word(2))
             }
-            fn palw_qf1_pending_opening_page(&self, tip: Hash64, _: Option<Hash64>, after: Option<&[u8]>) -> io::Result<PendingOpeningPage> {
+            fn palw_qf1_pending_opening_page(
+                &self,
+                tip: Hash64,
+                _: Option<Hash64>,
+                after: Option<&[u8]>,
+            ) -> io::Result<PendingOpeningPage> {
                 self.scans.lock().unwrap().push((tip, after.map(<[u8]>::to_vec)));
                 Ok(PendingOpeningPage { next: after.is_none().then(|| vec![1]), ..Default::default() })
             }
@@ -1201,18 +1380,28 @@ mod tests {
         let [a, b] = [1, 2].map(Hash64::from_u64_word);
         let spec = serde_json::from_value(serde_json::json!({
             "discover_original": true, "discover_openings": true, "outpoints": [format!("{a}:0"),format!("{b}:0")]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut answer = PanelAnswer {
-            spec, directory: directory.path().into(), points: [a,b].map(|hash| TransactionOutpoint::new(hash, 0)),
-            next_fee_pairs: vec![], retry_inputs: None, opening_scan: None, scan: None, deferred: false,
+            spec,
+            directory: directory.path().into(),
+            points: [a, b].map(|hash| TransactionOutpoint::new(hash, 0)),
+            next_fee_pairs: vec![],
+            retry_inputs: None,
+            opening_scan: None,
+            scan: None,
+            deferred: false,
         };
         let reader = Reader { daa: 10.into(), scans: Default::default() };
         let page = Some(vec![1]);
-        for (tip, daa) in [(a,10), (b,11), (b,11), (b,12), (b,12), (a,10), (a,10), (a,10)] {
+        for (tip, daa) in [(a, 10), (b, 11), (b, 11), (b, 12), (b, 12), (a, 10), (a, 10), (a, 10)] {
             reader.daa.store(daa, std::sync::atomic::Ordering::Relaxed);
             assert!(answer.discovered_reply(&reader, tip).unwrap().is_none());
         }
-        assert_eq!(*reader.scans.lock().unwrap(), [(a,None),(b,page.clone()),(b,None),(b,page.clone()),(b,None),(a,None),(a,page)]);
+        assert_eq!(
+            *reader.scans.lock().unwrap(),
+            [(a, None), (b, page.clone()), (b, None), (b, page.clone()), (b, None), (a, None), (a, page)]
+        );
     }
 
     #[test]
@@ -1246,17 +1435,59 @@ mod tests {
         let coin = UtxoEntry::new(25_000_000, payer.clone(), 0, false);
         let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
         let payload = vec![5; 3521];
-        let tx = fees.fund(&config, point, &coin, payload.clone()).unwrap();
+        struct FundingReader {
+            point: TransactionOutpoint,
+            coin: UtxoEntry,
+            locked: bool,
+        }
+        impl ConsensusApi for FundingReader {
+            fn get_sink(&self) -> Hash64 {
+                Hash64::from_u64_word(500)
+            }
+            fn get_virtual_daa_score(&self) -> u64 {
+                100
+            }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                (point == self.point).then(|| self.coin.clone())
+            }
+            fn pruning_import_status(
+                &self,
+            ) -> kaspa_consensus_core::errors::pruning::PruningImportResult<(
+                kaspa_consensus_core::pruning::PruningImportSessionStateV1,
+                bool,
+            )> {
+                Ok((Default::default(), true))
+            }
+            fn palw_locked_bond_outpoints_checked_v3(
+                &self,
+            ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+                Ok(if self.locked { vec![self.point] } else { Vec::new() })
+            }
+        }
+        let mut reader = FundingReader { point, coin: coin.clone(), locked: true };
+        assert!(fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).is_err());
+        reader.locked = false;
+        let tx = fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).unwrap();
         assert_eq!(tx.inputs.len(), 1);
         assert_eq!(tx.inputs[0].previous_outpoint, point);
         assert_eq!(tx.outputs.len(), 1);
         assert_eq!(tx.outputs[0].script_public_key, payer);
         assert_eq!(tx.subnetwork_id, SUBNETWORK_ID_PALW_LIFECYCLE);
         assert_eq!(tx.payload, payload);
-        assert_eq!(fees.fund(&config, point, &coin, payload.clone()).unwrap().id(), tx.id());
-        assert!(fees.fund(&config, point, &UtxoEntry::new(25_000_000, Default::default(), 0, false), payload.clone()).is_err());
+        assert_eq!(fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).unwrap().id(), tx.id());
+        assert!(
+            fees.fund_unbonded(
+                &reader,
+                &config,
+                reader.get_sink(),
+                point,
+                &UtxoEntry::new(25_000_000, Default::default(), 0, false),
+                payload.clone()
+            )
+            .is_err()
+        );
         fees.cap = coin.amount - tx.outputs[0].value - 1;
-        assert!(fees.fund(&config, point, &coin, payload).is_err());
+        assert!(fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload).is_err());
         let other = TransactionOutpoint::new(point.transaction_id, point.index + 1);
         for (input, masks, valid) in [(point, [7, 7], false), (other, [7, 3], false), (other, [31, 7], false), (other, [15, 7], true)]
         {

@@ -1,8 +1,10 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod freeze_votes;
-mod funding;
+pub(in crate::palw_tb1_holder) mod funding;
+pub(super) use funding::SendPermit;
 mod gc2;
+mod fast_cycle;
 mod schedule;
 mod release_packets;
 mod handover_votes;
@@ -114,6 +116,7 @@ pub(super) struct Exchange {
     fees: Option<funding::Fees>,
     schedule: schedule::Worker,
     gc2: gc2::Worker,
+    fast_cycle: Option<fast_cycle::Worker>,
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
@@ -194,6 +197,7 @@ impl Exchange {
             settings,
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
             gc2: gc2::Worker::new(params),
+            fast_cycle: fast_cycle::Worker::open(root, params)?,
             fees: funding::Fees::open(root, params.genesis.hash,
                 params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA))?,
             root: root.into(),
@@ -237,6 +241,10 @@ impl Exchange {
         self.ready_cuts = [[None; 4]; 3];
         self.released = [None; 3];
         self.common_public_cuts = Default::default();
+    }
+
+    pub(super) fn set_new_payload_admission(&mut self, allowed: bool) {
+        if let Some(worker) = &mut self.fast_cycle { worker.set_new_payload_admission(allowed); }
     }
 
     pub(super) fn has_funding(&self) -> bool { self.fees.is_some() }
@@ -454,6 +462,13 @@ impl Exchange {
             return Ok(());
         }
         let tip = native.get_sink();
+        if let Some(worker) = &mut self.fast_cycle {
+            if let Err(error) = worker.poll(native, tip, status.epoch, &self.settings)
+                && self.last_warning.is_none_or(|t|t.elapsed()>=Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-minimal-gc2] resident cycle: {error}");
+                self.last_warning = Some(Instant::now());
+            }
+        }
         let mut incoming = None;
         if self.schedule.enabled() {
             if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
@@ -476,6 +491,10 @@ impl Exchange {
                     let mut stream = TimedStream::new(socket, Duration::from_secs(2))?;
                     let mut header = [0; 4];
                     stream.read_exact(&mut header)?;
+                    if &header == fast_cycle::TAG {
+                        return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
+                            .receive(native,tip,status.epoch,&self.settings,&mut stream);
+                    }
                     if self.schedule.enabled() && &header == schedule::TAG {
                         return self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream);
                     }
@@ -622,6 +641,10 @@ impl Exchange {
             return result;
         };
         if index.is_none() {
+            if &header == fast_cycle::TAG {
+                return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
+                    .receive(native,tip,status.epoch,&self.settings,&mut stream);
+            }
             if gc2::handles(&header) {
                 return result.and(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream));
             }

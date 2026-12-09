@@ -748,10 +748,10 @@ impl PalwChainStateV2 {
         let Some(route) = &self.kernel_route else { return Ok((0, 0)) };
         let table = super::qf1_terminal_court::TABLE;
         let end = winner_court_slot(u64::MAX, Hash64::from_bytes([255; 64]));
-        let mut registered = 0u128;
+        let (mut registered,fast_assigned)=self.fast_court_reserved_stock().map_err(|_|"invalid native ms Court stock")?;
         // The first accepted Fault has taken over one funded slot. Its
         // retained frame keeps occupying capacity after the Claim expires.
-        let mut assigned = u128::from(super::gc2_fault_receipt::permanent_stock(route)
+        let mut assigned = fast_assigned + u128::from(super::gc2_fault_receipt::permanent_stock(route)
             .map_err(|_| "invalid permanent Court stock")?) + u128::from(super::gc2_panel_v2::permanent_stock(route).map_err(|_| "invalid permanent P2 signer recovery stock")?);
         let stock_start = [WINNER_STOCK_SLOT.as_slice(), &0u64.to_be_bytes()].concat();
         let stock_end = stock_slot(u64::MAX, Hash64::from_bytes([255; 64]));
@@ -763,6 +763,8 @@ impl PalwChainStateV2 {
             let owner = decode_winner_slot_owner(key, owner_bytes)?;
             let id = key.get(16..).and_then(|bytes| bytes.try_into().ok()).ok_or("invalid winner slot key")?;
             let reservation = Hash64::from_bytes(id);
+            if owner.is_some_and(|claim|self.fast_final_contract_exists(claim).unwrap_or(false))
+                || self.fast_court_owns_reservation(reservation).map_err(|_|"invalid prior ms Court reservation")?{continue;}
             if deadline < now && !self.elapsed_winner_material_retained(reservation, owner, now)
                 .map_err(|_| "invalid winner material retention state")? {
                 continue;

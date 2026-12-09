@@ -30,6 +30,8 @@ const AWARD_SERVICE: u8 = 15;
 const MINING_SUSPENSION: u8 = 16;
 const DEFERRED_RELEASE: u8 = 17;
 const RELEASE_CURSOR: u8 = 18;
+const MS_DUTY: u8 = 19;
+use crate::palw_tb1::fast_court_consent::{DutyRoleV1,DutyTermsV1,VerifiedDutyConsentV1};
 
 fn deferred_key(claim: Hash64, role: u8) -> Vec<u8> {
     row(DEFERRED_RELEASE, &[claim.as_byte_slice().as_slice(), &[role]].concat())
@@ -41,6 +43,9 @@ pub(in crate::palw_state_v2) fn schedule_final_release(
     let next = notice_until.checked_add(1).ok_or(INVALID)?;
     for role in [MINER, PANEL] {
         let c: Contract = read(&b.state, row(role, claim.as_byte_slice()))?.ok_or(INVALID)?;
+        // New owner consent retains the original DAA contract and adds the
+        // signed ms obligation. Its early notice shortcut cannot release it.
+        if read::<DutyTermsV1>(&b.state,ms_duty_key(claim,role))?.is_some(){continue;}
         let original = expiry(c.deadline, claim, role);
         if next > c.deadline || read::<bool>(&b.state, original.clone())? != Some(true) { return Err(INVALID); }
         if next < c.deadline {
@@ -86,6 +91,18 @@ pub(in crate::palw_state_v2) fn check_suspensions(
             || !route.aux.contains_key(&(TABLE, [POST_FINAL_CONTRACT.as_slice(), claim.as_byte_slice()].concat())) {
             return Err(bad());
         }
+    }
+    let ms_prefix=row(MS_DUTY,&[]);
+    for ((_,key),raw) in route.aux.range((TABLE,ms_prefix.clone())..)
+        .take_while(|((table,key),_)|*table==TABLE && key.starts_with(&ms_prefix)) {
+        let id=&key[ms_prefix.len()..];
+        if id.len()!=65 || !matches!(id[64],MINER|PANEL|SUPPLIER){return Err(bad());}
+        let claim=Hash64::from_bytes(id[..64].try_into().map_err(|_|bad())?);
+        let c:Contract=route.aux_row(TABLE,&row(id[64],claim.as_byte_slice())).ok_or_else(bad)?;
+        let terms:DutyTermsV1=borsh::from_slice(raw)?;
+        let (cycle,registration)=super::super::court6h::cycle_terms_from_route(route,claim)?.ok_or_else(bad)?;
+        terms.check_cycle(cycle,registration,claim).map_err(|_|bad())?;
+        if !matches_ms_contract(terms,id[64],c){return Err(bad());}
     }
     let prefix = row(MINING_SUSPENSION, &[]);
     for ((_, key), raw) in route.aux.range((TABLE, prefix.clone())..)
@@ -177,6 +194,7 @@ pub(crate) fn scan<R: std::io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>
         Some((&(MINER | PANEL | SUPPLIER), id)) if id.len() == 64 => Contract::scan_native_wire_v1(frame),
         Some((&DEFERRED_RELEASE, id)) if id.len() == 65 && matches!(id[64], MINER | PANEL | SUPPLIER) => u64::scan_native_wire_v1(frame),
         Some((&RELEASE_CURSOR, [])) => <(Hash64,u8)>::scan_native_wire_v1(frame),
+        Some((&MS_DUTY,id)) if id.len()==65 && matches!(id[64],MINER|PANEL|SUPPLIER)=>DutyTermsV1::scan_native_wire_v1(frame),
         Some((&MINING_SUSPENSION, id)) if id.len() == 129 && matches!(id[128], MINER | PANEL) => Hash64::scan_native_wire_v1(frame),
         Some((&BALANCE, id)) if id.len() == 68 => u64::scan_native_wire_v1(frame),
         Some((&EXPIRY, id)) if id.len() == 73 && matches!(id[72], MINER | PANEL | SUPPLIER) => bool::scan_native_wire_v1(frame),
@@ -228,6 +246,20 @@ fn reserve(b: &mut TransitionBuilder<'_>, now: u64, claim: Hash64, role: u8, con
     change_balance(b, bond, true, contract.cap)?;
     b.write_kernel_row_encoded_v1(TABLE, &row(role, claim.as_byte_slice()), Some(&contract))?;
     b.write_kernel_row_encoded_v1(TABLE, &expiry(contract.deadline, claim, role), Some(&true))
+}
+
+fn ms_duty_key(claim:Hash64,role:u8)->Vec<u8>{row(MS_DUTY,&[claim.as_byte_slice().as_slice(),&[role]].concat())}
+fn matches_ms_contract(t:DutyTermsV1,role:u8,c:Contract)->bool {
+    let expected=match role {MINER=>DutyRoleV1::Miner,PANEL=>DutyRoleV1::Panel,SUPPLIER=>DutyRoleV1::Supplier,_=>return false};
+    (t.role,t.actor,t.bond,t.lot,t.principal)==(expected,c.actor,c.bond,c.index,c.cap)
+}
+fn retain_ms_duty(b:&mut TransitionBuilder<'_>,claim:Hash64,role:u8,c:Contract,
+    cycle:crate::palw_fast_final600::CycleTermsV1,registration:Hash64,verified:VerifiedDutyConsentV1)->Result<(),PalwStateV2Error>{
+    let terms=verified.terms();terms.check_cycle(cycle,registration,claim).map_err(PalwStateV2Error::DeltaMismatch)?;
+    if !matches_ms_contract(terms,role,c) || read::<DutyTermsV1>(&b.state,ms_duty_key(claim,role))?.is_some(){return Err(INVALID);}
+    let lot=b.state.bmr1_lot(c.bond,c.index).ok_or(INVALID)?;
+    if !lot.held || lot.remaining!=c.cap || lot.funding!=c.bond || lot.purpose!=duty(role)?.purpose(){return Err(INVALID);}
+    b.write_kernel_row_encoded_v1(TABLE,&ms_duty_key(claim,role),Some(&terms))
 }
 
 fn signed_supplier_matches(
@@ -443,7 +475,13 @@ fn approve(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, claim: Has
         || b.state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted)
         || b.state.qf1_bmr1_panel_terms(claim, bond, policy) != b.extras.g14_consent.map(|s| s.0)
     { return Err(INVALID); }
-    reserve(b, point.daa_score, claim, PANEL, Contract { actor, operator, payout_at_acceptance, bond, index: lot, cap, ..miner })
+    let contract=Contract {actor,operator,payout_at_acceptance,bond,index:lot,cap,..miner};
+    reserve(b, point.daa_score, claim, PANEL, contract)?;
+    match b.state.fast_final_cycle_terms(claim).map_err(|e|PalwStateV2Error::CarriageInconsistent(e.to_string()))? {
+        Some((cycle,registration))=>retain_ms_duty(b,claim,PANEL,contract,cycle,registration,b.extras.g14_consent.and_then(|v|v.1).ok_or(INVALID)?)?,
+        None=>if b.extras.g14_consent.and_then(|v|v.1).is_some(){return Err(INVALID);},
+    }
+    Ok(())
 }
 
 /// Called inside the same candidate transition as the Court fold. A refusal
@@ -508,6 +546,10 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let miner = Contract { block: o.block, execution,
                 model: o.class, profile: policy.id(), actor: owner, operator: owner, payout_at_acceptance, bond, index, cap, deadline: o.clocks.map_or(o.deadline, |clock| clock.liability_until + 1) };
             reserve(b, p.daa_score, o.original, MINER, miner)?;
+            if let Some(cycle)=o.fast_final {
+                let registration=o.signed_local_registration.ok_or(INVALID)?.1;
+                retain_ms_duty(b,o.original,MINER,miner,cycle,registration,o.fast_court_consents.ok_or(INVALID)?[0])?;
+            } else if o.fast_court_consents.is_some(){return Err(INVALID);}
             if let Some(terms) = o.supplier {
                 if miner.deadline > terms.max_until_exclusive { return Err(INVALID); }
                 let provider = b.state.bond(&terms.bond).ok_or(INVALID)?;
@@ -515,6 +557,10 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
                     payout_at_acceptance: provider.payout_payload, bond: terms.bond, index: terms.lot,
                     cap: terms.principal, ..miner };
                 reserve(b, p.daa_score, o.original, SUPPLIER, supplier)?;
+                if let Some(cycle)=o.fast_final {
+                    retain_ms_duty(b,o.original,SUPPLIER,supplier,cycle,o.signed_local_registration.ok_or(INVALID)?.1,
+                        o.fast_court_consents.ok_or(INVALID)?[1])?;
+                }
             }
             Ok(())
         }
@@ -525,7 +571,7 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
         Qf1TerminalUpdate::Verdict { marker, .. } => {
             let ruling: crate::palw_tb1::qf1_terminal_carrier::Qf1TerminalRuling =
                 read(&b.state, key(b'V', marker))?.ok_or(INVALID)?;
-            if ruling.refuted && p.daa_score < ruling.deadline && b.state.qf1_bmr1_requires_consent(ruling.original) {
+            if ruling.refuted && b.state.qf1_case_window_open_at(ruling.original,ruling.deadline,p.daa_score) && b.state.qf1_bmr1_requires_consent(ruling.original) {
                 settle(b, p, ruling.original, ruling.case)?;
             }
             Ok(())
@@ -703,7 +749,12 @@ fn collect_roles(b: &mut TransitionBuilder<'_>, p: &PalwBlockContextV2, claim: H
 }
 
 fn still_owed(state: &PalwChainStateV2, claim: Hash64, role: u8, c: Contract) -> bool {
-    state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
+    let ms_held=match read::<DutyTermsV1>(state,ms_duty_key(claim,role)) {
+        Ok(None)=>false,
+        Ok(Some(_))=>state.fast_final_ms_duty_held(claim).ok().flatten().unwrap_or(true),
+        Err(_)=>true,
+    };
+    ms_held || state.qf1_unresolved_post_final_duty(claim) || review_hold::scheduled_case(state, c.model).is_some()
         || (matches!(role, MINER | PANEL) && state.qf1_first_refutation(claim).is_some()
             && state.qf1_bmr1_recovery(offence_id(claim, role, c)).is_none())
 }
@@ -842,6 +893,26 @@ pub(super) fn retiring(b: &mut TransitionBuilder<'_>, lot: Lot) -> Result<(), Pa
 }
 
 impl PalwChainStateV2 {
+    /// Read one actual new-contract Miner hold for individually attributed CCU
+    /// evidence. This neither extends a legacy duty nor issues a Slash.
+    pub(crate) fn qf1_miner_ccu_liability(&self, claim: Hash64)
+        -> Result<Option<(Hash64, Hash64, PalwBondKeyV2, u64)>, PalwStateV2Error> {
+        let Some((cycle, registration)) = self.fast_final_cycle_terms(claim).map_err(|_| INVALID)? else { return Ok(None); };
+        let c: Contract = read(self, row(MINER, claim.as_byte_slice()))?.ok_or(INVALID)?;
+        let terms: DutyTermsV1 = read(self, ms_duty_key(claim, MINER))?.ok_or(INVALID)?;
+        terms.check_cycle(cycle, registration, claim).map_err(PalwStateV2Error::DeltaMismatch)?;
+        let original = self.gc2_original_source(claim).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        let lot = self.bmr1_lot(c.bond, c.index).ok_or(INVALID)?;
+        if !matches_ms_contract(terms, MINER, c) || c.block != original.original_block
+            || c.execution != original.work.execution_anchor
+            || read::<(PalwBondKeyV2,u64)>(self,Duty::Qf1Miner.key(claim,c.bond))? != Some((c.bond,c.index))
+            || !lot.held || lot.model != c.model || lot.owner != c.operator || lot.funding != c.bond
+            || lot.index != c.index || lot.purpose != Duty::Qf1Miner.purpose() || lot.remaining > c.cap {
+            return Err(INVALID);
+        }
+        Ok(Some((c.operator, c.actor, c.bond, c.index)))
+    }
+
     /// Stable key for the existing reporter commitment/reveal transaction.
     pub fn qf1_bmr1_offence(&self, claim: Hash64, panel: bool) -> Option<Hash64> {
         let role = if panel { PANEL } else { MINER };
@@ -1019,6 +1090,10 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)
         | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..)
         | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_)
+        | Qf1TerminalUpdate::FastCycleLease(_)
+        | Qf1TerminalUpdate::FastJobOffer(_)
+        | Qf1TerminalUpdate::FastCyclePacket(_)
+        | Qf1TerminalUpdate::FastCyclePublication(_)
         | Qf1TerminalUpdate::CommonHandover(..) | Qf1TerminalUpdate::CommonReleaseConflict(_)
         | Qf1TerminalUpdate::CommonRoleAssignment(_) | Qf1TerminalUpdate::CommonJointReady(..)
         | Qf1TerminalUpdate::HolderLeaseOpen(_) | Qf1TerminalUpdate::HolderLeaseExpire(_))

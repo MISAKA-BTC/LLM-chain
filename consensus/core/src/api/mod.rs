@@ -1171,6 +1171,27 @@ pub trait ConsensusApi: Send + Sync {
             crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
         ))
     }
+    /// Authenticate one realized GC2 service payout bundle against the current
+    /// selected branch and spendable native UTXO. Stored local receipts are
+    /// candidates only; restart and reorg must call this reader again.
+    /// Actual new v2 close registration bytes, authenticated by its native
+    /// accepted receipt and exact tagged source body. Legacy rounds cannot stand in.
+    fn palw_fast_exec_registration_v1(&self, _tip: Hash64, _close: Hash64, _slot: u64) -> std::io::Result<Option<Vec<u8>>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Exact dedicated fee quote for one admitted job's real signed Original.
+    /// This read never grants an ordinary UTXO-validation exception.
+    fn palw_fast_job_original_funding_v1(&self, _tip: Hash64, _offer: Hash64, _payload: &[u8], _input: TransactionOutpoint)
+        -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_autonomous_service_income_v1(&self, _tip: BlockHash, _allocation: BlockHash, _recipient: Hash64)
+        -> std::io::Result<Option<crate::palw_autonomous_income::NativeServiceIncomeV1>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native service income reader unavailable"))
+    }
+
     /// Historical diagnostic-only compatibility; do not use to authorize funding.
     #[deprecated(note = "diagnostic-only compatibility; funding must use palw_locked_bond_outpoints_checked_v3")]
     fn palw_locked_bond_outpoints_v2(&self) -> Vec<crate::tx::TransactionOutpoint> {
