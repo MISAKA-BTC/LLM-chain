@@ -1790,7 +1790,7 @@ impl ConsensusApi for Consensus {
             if self.get_sink() != tip {
                 return Err(Error::new(ErrorKind::WouldBlock, "successor proposal review requires the current selected tip"));
             }
-            if !split_contract::on_held_history(params, self, tip)? {
+            if !split_contract::on_held_history(&self.config.params, self, tip)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "successor proposal is outside its adopted isolated history"));
             }
             let parent = self.get_selected_parent_hash(tip).map_err(Error::other)?;
@@ -2491,7 +2491,7 @@ impl ConsensusApi for Consensus {
         -> std::io::Result<(u64, kaspa_consensus_core::palw_minimal_review_v1::MinimalCandidateSnapshotV1)> {
         self.with_gc2_candidate_clock(tip, |candidate_blue, candidate_daa| {
             let locked=self.palw_locked_bond_outpoints_checked_v3().map_err(std::io::Error::other)?
-                .into_iter().collect::<std::collections::BTreeSet<_>>();
+                .into_iter().map(|input| (input.transaction_id, input.index)).collect::<std::collections::BTreeSet<_>>();
             self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
                 if state.last_point().is_none_or(|point| point.block != tip) {
                     return Err(std::io::ErrorKind::WouldBlock.into());
@@ -2504,7 +2504,7 @@ impl ConsensusApi for Consensus {
                 prepared.validate(&lease.profile)?;
                 kaspa_consensus_core::palw_state_v2::fast_jobs::preflight_unsigned(
                     &self.config.params,self,state,&prepared,candidate_blue,candidate_daa,
-                    |input|self.get_virtual_utxo_entry(*input),|input|locked.contains(input))?;
+                    |input|self.get_virtual_utxo_entry(*input),|input|locked.contains(&(input.transaction_id, input.index)))?;
                 Ok((candidate_daa, snapshot))
             }))
         })

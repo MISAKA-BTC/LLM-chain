@@ -5479,12 +5479,12 @@ impl VirtualStateProcessor {
         let mut withheld = BlockHashMap::default();
         if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
             for block in ghostdag_data.unordered_mergeset_without_selected_parent(){
-                if mergeset_non_daa.contains(block){continue}
-                if let Some((_,nominal))=self.minimal_declared_source_v1(*block).map_err(|e|
+                if mergeset_non_daa.contains(&block){continue}
+                if let Some((_,nominal))=self.minimal_declared_source_v1(block).map_err(|e|
                     PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                         "minimal merged source",&e.to_string())))?{
                     // A non-selected source has no immediate, unique award.
-                    withheld.insert(*block,nominal);
+                    withheld.insert(block,nominal);
                 }
             }
         }

@@ -3433,7 +3433,7 @@ impl VirtualStateProcessor {
             if let Some(receipt)=state.fast_exec_close(reference.close).map_err(Self::minimal_reward_error_v1)?{
                 let close=self.qf1_source_block_at(state,reference.close).map_err(|_|unavailable.clone())?;
                 let (context,registration,_)=state.execution_registration(&close,reference.slot).map_err(Self::minimal_reward_error_v1)?;
-                if source.context.is_some_and(|given|given!=context){
+                if source.registration_context().is_some_and(|given|given!=context){
                     return Err(PrivateMoe2AwardMalformed("minimal source changes accepted EXEC context"))
                 }
                 let slot=Moe2ExecSlot{registration:registration.key,slot:reference.slot,close:reference.close,

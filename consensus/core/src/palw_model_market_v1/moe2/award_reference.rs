@@ -241,7 +241,8 @@ impl<'a> Moe2AwardSource<'a> {
         Ok((Self { reference: Moe2AwardReference::read_fields(payload), context: Some(context) }, carrier))
     }
 
-    pub(crate) fn registration_context(&self) -> Option<&'a [u8]> {
+    /// The supplied registration preimage, absent for an archived reference.
+    pub fn registration_context(&self) -> Option<&'a [u8]> {
         self.context
     }
 

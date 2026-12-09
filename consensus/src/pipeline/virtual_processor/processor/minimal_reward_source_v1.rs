@@ -101,7 +101,7 @@ impl VirtualStateProcessor{
     }
     /// A marked source never earns an ordinary free subsidy. This reader only
     /// withholds its declared amount; it cannot authorize any issuance.
-    pub(super) fn minimal_declared_source_v1(&self,source:BlockHash)->io::Result<Option<(Hash64,u64)>>{
+    pub(in crate::pipeline::virtual_processor) fn minimal_declared_source_v1(&self,source:BlockHash)->io::Result<Option<(Hash64,u64)>>{
         let header=self.headers_store.get_header(source).map_err(io::Error::other)?;
         if self.native_redemption_params_v33.palw_fast_final600_at(header.daa_score).is_none(){return Ok(None)}
         let body=self.qf1_source_transactions(source).map_err(io::Error::other)?;
