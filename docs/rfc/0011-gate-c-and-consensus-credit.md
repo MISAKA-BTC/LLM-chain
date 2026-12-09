@@ -408,4 +408,4 @@ GC2PLAN6のCloseは有償の準備、同じ登録slotのOriginal・G14の受理�
 
 ### 通常の2 replayでのCCU照合
 
-[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)のprofileでは、G14と独立Gate Cは各自の通常の完全再実行で、同じ元Claimの推論と規範計数を照合し、計数事実とmeter版を役務承認に結ぶ。6時間の公開反証はCCU水増しや虚偽承認にも適用する。計数専用の再実行や役務委員会は追加しない。
+[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)のprofileでは、G14と独立Gate Cは各自の通常の完全再実行で、同じ元Claimの推論と規範計数を照合し、計数事実とmeter版を役務承認に結ぶ。Nodeは両役務について、同じ計数事実への正規署名と自ら再計算したCCUとの完全一致を検査し、虚偽の値の過少・過大を問わず承認を拒否する。6時間の公開反証はCCU水増しや虚偽承認にも適用する。照合と帰責の規則は[RFC-0013 §10.4](0013-model-work-accounting.md#104-g14gate-cの虚偽ccu申告を拒否する規則)に従う。計数専用の再実行や役務委員会は追加しない。
