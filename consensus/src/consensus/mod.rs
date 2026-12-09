@@ -1827,6 +1827,81 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_gc2_capacity_adoption_review_v1(
+        &self, tip: BlockHash, descriptor: &[u8],
+    ) -> std::io::Result<(u64, serde_json::Value)> {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        use kaspa_consensus_core::{
+            palw_fork_choice_rule_e_leaf_v3::PalwCommittedOpeningV2,
+            palw_gc2::capacity_v1::{self, IsolatedCapacityV1, MAX_BYTES},
+        };
+        use std::io::{Error, ErrorKind};
+        if descriptor.len() > MAX_BYTES {
+            return Err(Error::new(ErrorKind::InvalidInput, "capacity review descriptor exceeds its native bound"));
+        }
+        let candidate = if descriptor.is_empty() { None } else { Some(IsolatedCapacityV1::from_bytes(descriptor)?) };
+        let params = &self.config.params;
+        let installed = params.isolated_gc2_profile()
+            .filter(|profile| params.is_paid_devnet() && profile.manifest().version == 2 && profile.public_activation().is_none())
+            .ok_or_else(|| Error::new(ErrorKind::Unsupported, "capacity review requires isolated paid P2"))?;
+        // Validate the same installation path on a disposable configuration.
+        // install_gc2_capacity retains and validates the exact predecessor;
+        // an already installed, different descriptor cannot be replaced.
+        let mut prospective = params.clone();
+        if let Some(capacity) = candidate {
+            prospective.install_gc2_capacity(capacity).map_err(Error::other)?;
+        }
+        let publication_before = self.lkg_virtual_state.load_versioned().0;
+        let result = self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+            if state.last_point().is_none_or(|point| point.block != tip) {
+                return Err(Error::new(ErrorKind::WouldBlock, "capacity review source is not the actual selected parent"));
+            }
+            let opening = PalwCommittedOpeningV2::of(state, params)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "capacity review committed opening unavailable"))?;
+            let committed = opening.committed_root();
+            let captured = {
+                let stores = self.virtual_stores.read();
+                let current = stores.state.get().map_err(reader_store_io_error)?;
+                stores.state.checked_funding_parent(&current, Some(installed), tip, || committed)
+                    .map_err(reader_store_io_error)?;
+                current
+            };
+            let next_daa = captured.daa_score;
+            let next_blue = captured.ghostdag_data.blue_score;
+            // Reuse the strict native template/bootstrap/import check. No
+            // synthetic child or proof-only block is created by this read.
+            let import_epoch = self.virtual_processor.palw_producer_context_v1(tip, next_daa, committed)
+                .map_err(Error::other)?;
+            let details = capacity_v1::review_adoption_parent_v1(state, tip, next_daa, candidate.as_ref())?;
+            let view = serde_json::json!({
+                "schema": "misaka.gc2.capacity-adoption-review.v1",
+                "point": tip, "sourceCommittedRoot": committed,
+                "genesis": params.genesis.hash,
+                "currentParamsId": params.consensus_params_id(),
+                "currentScheduleId": params.consensus_schedule_id(),
+                "prospectiveParamsId": prospective.consensus_params_id(),
+                "prospectiveScheduleId": prospective.consensus_schedule_id(),
+                "installedCapacityId": installed.capacity().map(|capacity| capacity.id()).transpose()?,
+                "nextTemplateContext": {"selectedParent": tip, "daaScore": next_daa, "blueScore": next_blue},
+                "nativeImportEpoch": import_epoch,
+                "details": details, "readOnly": true, "activated": false,
+                "qualification": "Current native preparation only; the first active child must still pass the ordinary fold."
+            });
+            let stores = self.virtual_stores.read();
+            let after = stores.state.get().map_err(reader_store_io_error)?;
+            if !Arc::ptr_eq(&captured, &after) {
+                return Err(Error::new(ErrorKind::WouldBlock, "capacity review virtual context changed"));
+            }
+            stores.state.checked_funding_parent(&after, Some(installed), tip, || committed)
+                .map_err(reader_store_io_error)?;
+            Ok((next_daa, view))
+        }));
+        if publication_before != self.lkg_virtual_state.load_versioned().0 {
+            return Err(Error::new(ErrorKind::WouldBlock, "capacity review selected publication changed"));
+        }
+        result
+    }
+
     fn palw_gc2_work_proposal(
         &self, selected_header: BlockHash, state_point: BlockHash, close: BlockHash, slot: u64, reservation: BlockHash,
     ) -> std::io::Result<kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1> {

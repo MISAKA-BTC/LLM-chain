@@ -976,4 +976,121 @@ mod tests {
         assert!(builder.entries.is_empty());
     }
 
+    fn capacity_review_fixture() -> (ScheduleFixture, crate::palw_gc2::capacity_v1::IsolatedCapacityV1) {
+        use crate::palw_state_v2::gc2_protocol_profile;
+        let mut fixture = schedule_fixture();
+        let (base, mut capacity) = crate::palw_gc2::capacity_v1::fixture();
+        capacity.rules.first_assignment = fixture.selected.freeze;
+        capacity.rules.predecessor_assignment = fixture.parent.assignment;
+        capacity.rules.predecessor_generation = fixture.parent.epoch_number;
+        let row = gc2_protocol_profile::ProtocolProfileRow { version: 1, manifest: *base.manifest() };
+        put(fixture.state.kernel_route.as_mut().unwrap(), gc2_protocol_profile::PROFILE_KEY.to_vec(), &row);
+        fixture.state.last_point = Some(PalwBlockContextV2 {
+            block: capacity.adoption_anchor.block, daa_score: capacity.adoption_anchor.daa_score,
+            blue_score: capacity.adoption_anchor.blue_score, subsidy: 0,
+        });
+        capacity.adoption_anchor.palw_state = fixture.state.state_root();
+        (fixture, capacity)
+    }
+
+    #[test]
+    fn capacity_review_reports_actual_native_source_without_mutation() {
+        use crate::palw_gc2::capacity_v1::review_adoption_parent_v1 as review;
+        let (fixture, capacity) = capacity_review_fixture();
+        let root = fixture.state.state_root();
+        let before = fixture.state.clone();
+        let context = review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, None).unwrap();
+        assert_eq!(context["adoptionAnchor"]["block"], serde_json::json!(capacity.adoption_anchor.block));
+        assert_eq!(context["adoptionAnchor"]["palwState"], serde_json::json!(root));
+        assert_eq!(context["firstAssignment"], serde_json::json!(fixture.selected.freeze));
+        assert_eq!(context["successorUnsigned"], true);
+        assert_eq!(context["nativeAdoptionParentChecked"], false);
+        let checked = review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, Some(&capacity)).unwrap();
+        assert_eq!(checked["nativeAdoptionParentChecked"], true);
+        assert_eq!(checked["checkedCapacityId"], serde_json::json!(capacity.id().unwrap()));
+        assert_eq!(checked["permissionToActivate"], false);
+        assert_eq!(fixture.state, before);
+        assert_eq!(fixture.state.state_root(), root);
+    }
+
+    #[test]
+    fn capacity_review_refuses_header_parent_state_relabelled_as_current_tip() {
+        use crate::palw_gc2::capacity_v1::review_adoption_parent_v1 as review;
+        let (fixture, capacity) = capacity_review_fixture();
+        // The exact state exported under an older child's header stays older,
+        // even when its aux rows happen to equal the current tip's aux rows.
+        let actual_tip = h(999);
+        assert!(review(&fixture.state, actual_tip, capacity.activation_daa, None).is_err());
+        assert!(review(&fixture.state, actual_tip, capacity.activation_daa, Some(&capacity)).is_err());
+        let mut current = fixture.state.clone();
+        current.last_point.as_mut().unwrap().block = actual_tip;
+        let context = review(&current, actual_tip, capacity.activation_daa, None).unwrap();
+        assert_eq!(context["adoptionAnchor"]["block"], serde_json::json!(actual_tip));
+        assert_ne!(context["adoptionAnchor"]["palwState"], serde_json::json!(capacity.adoption_anchor.palw_state));
+        assert!(review(&current, actual_tip, capacity.activation_daa, Some(&capacity)).is_err());
+    }
+
+    #[test]
+    fn capacity_review_keeps_every_unsigned_component_as_a_native_barrier() {
+        use crate::palw_gc2::capacity_v1::review_adoption_parent_v1 as review;
+        for component in 0..7 {
+            let (mut fixture, mut capacity) = capacity_review_fixture();
+            let assignment = fixture.selected.freeze;
+            let route = fixture.state.kernel_route.as_mut().unwrap();
+            match component {
+                0 => put(route, key(assignment, 0), &fixture.intent),
+                1 => put(route, schedule_key(assignment), &fixture.proposal),
+                2 => put(route, row_key(authorization::AUTHORITY, assignment), &h(900)),
+                3 => put(route, row_key(COHORT_CERTIFICATE, assignment), &vec![1u8]),
+                4 => {
+                    // A retained booking, even before any owner key, is a
+                    // barrier. The unsigned classifier does not grant it service.
+                    let windows = [[(0u64, 1u64, stage_capacity::Resources([0; 6])); 9]; 3];
+                    let reservation: stage_capacity::Reservation = borsh::from_slice(
+                        &borsh::to_vec(&(assignment, h(901), 0u64, 0u64, windows)).unwrap()).unwrap();
+                    put(route, row_key(stage_capacity::RECORD, assignment), &reservation);
+                }
+                5 => put(route, common_keys_row(assignment, 0), &fixture.bindings[0]),
+                _ => put(route, common_key_point_row(assignment, 0), &(h(902), 100u64)),
+            }
+            capacity.adoption_anchor.palw_state = fixture.state.state_root();
+            let context = review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, None).unwrap();
+            assert_eq!(context["successorUnsigned"], false, "component {component}");
+            assert!(review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, Some(&capacity)).is_err(),
+                "component {component}");
+        }
+    }
+
+    #[test]
+    fn capacity_review_requires_the_actual_next_clock_and_original_window() {
+        use crate::palw_gc2::capacity_v1::review_adoption_parent_v1 as review;
+        let (fixture, mut capacity) = capacity_review_fixture();
+        let parent = capacity.adoption_anchor.block;
+        let at = capacity.adoption_anchor.daa_score;
+        for next in [at - 1, at, at + capacity.width + 1] {
+            let context = review(&fixture.state, parent, next, None).unwrap();
+            assert_eq!(context["activationWithinNativeWindow"], false);
+            assert!(review(&fixture.state, parent, next, Some(&capacity)).is_err());
+        }
+        // A descriptor pinned to a guessed later DAA does not authorize the
+        // actual next candidate, even when both lie inside the width bound.
+        assert!(review(&fixture.state, parent, capacity.activation_daa + 1, Some(&capacity)).is_err());
+        capacity.activation_daa += 1;
+        capacity.rules.court.from_daa = capacity.activation_daa;
+        assert!(review(&fixture.state, parent, capacity.activation_daa, Some(&capacity)).is_ok());
+    }
+
+    #[test]
+    fn capacity_review_rejects_a_selection_detached_from_the_native_freeze() {
+        use crate::palw_gc2::capacity_v1::review_adoption_parent_v1 as review;
+        let (mut fixture, mut capacity) = capacity_review_fixture();
+        fixture.selected.freeze = h(998);
+        put(fixture.state.kernel_route.as_mut().unwrap(),
+            row_key(COMMON_ROLE_ASSIGNMENT, fixture.parent.round()), &fixture.selected);
+        capacity.rules.first_assignment = fixture.selected.freeze;
+        capacity.adoption_anchor.palw_state = fixture.state.state_root();
+        assert!(review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, None).is_err());
+        assert!(review(&fixture.state, capacity.adoption_anchor.block, capacity.activation_daa, Some(&capacity)).is_err());
+    }
+
 }

@@ -231,6 +231,71 @@ impl<'de> serde::Deserialize<'de> for IsolatedCapacityV1 {
     }
 }
 
+
+/// Read-only preparation from the native poststate consumed by the next
+/// candidate. A header's committed selected-parent prestate cannot be relabelled
+/// as this current point. This result is never a replacement for the fold.
+pub fn review_adoption_parent_v1(
+    state: &PalwChainStateV2,
+    expected_parent: Hash64,
+    next_candidate_daa: u64,
+    candidate: Option<&IsolatedCapacityV1>,
+) -> io::Result<serde_json::Value> {
+    let at = state.last_point().filter(|at| at.block == expected_parent && expected_parent != Hash64::default())
+        .ok_or_else(|| invalid("review state is not the requested actual selected parent"))?;
+    if state.gc2_capacity()?.is_some() || state.gc2_public_activation()?.is_some() {
+        return Err(invalid("review requires the unextended isolated P2 state"));
+    }
+    let manifest = state.gc2_protocol_manifest()?.ok_or_else(|| invalid("missing base profile row"))?;
+    manifest.validate().map_err(|e| invalid(format!("{e:?}")))?;
+    if manifest.version != 2 || manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash {
+        return Err(invalid("review is outside isolated P2"));
+    }
+    let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
+    let prior = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor contract"))?;
+    let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing current ROLE freeze"))?;
+    let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| invalid("missing current ROLE selection"))?;
+    if prior.round() != round || freeze.round != round || selected.round != round || selected.freeze != freeze.id() {
+        return Err(invalid("review ROLE selection differs from its predecessor and freeze"));
+    }
+    let unsigned = state.tb1_successor_is_unsigned(selected.freeze)?;
+    let width = super::shared_court_schedule::UNIT_WIDTH;
+    let within_window = next_candidate_daa.checked_sub(at.daa_score)
+        .is_some_and(|gap| (1..=width).contains(&gap))
+        && next_candidate_daa < manifest.dealer.enroll_until_daa;
+    let mut checked_id = None;
+    if let Some(capacity) = candidate {
+        if !within_window || capacity.activation_daa != next_candidate_daa {
+            return Err(invalid("activation must equal the actual next candidate DAA within the original adoption window"));
+        }
+        // The same native predicate is used by fold_capacity. This reviewer
+        // neither substitutes its own unsigned rule nor changes any state.
+        capacity.check_adoption_parent(state)?;
+        checked_id = Some(capacity.id()?);
+    }
+    Ok(serde_json::json!({
+        "sourceStateDomain": "PalwChainStateV2::state_root",
+        "sourceKind": "actual-selected-parent-poststate-for-next-candidate",
+        "adoptionAnchor": {
+            "block": at.block, "daaScore": at.daa_score, "blueScore": at.blue_score,
+            "palwState": state.state_root()
+        },
+        "baseProtocolProfile": manifest.contract_id().map_err(|e| invalid(format!("{e:?}")))?,
+        "predecessorAssignment": prior.assignment,
+        "predecessorGeneration": prior.epoch_number,
+        "predecessorRound": round,
+        "roleFreezeBlock": freeze.block,
+        "roleSelectionBlock": selected.block,
+        "firstAssignment": selected.freeze,
+        "successorUnsigned": unsigned,
+        "nextCandidateDaa": next_candidate_daa,
+        "activationWithinNativeWindow": within_window,
+        "nativeAdoptionParentChecked": checked_id.is_some(),
+        "checkedCapacityId": checked_id,
+        "permissionToActivate": false
+    }))
+}
+
 crate::palw_native_resource_v1::native_struct!(CapacityAnchorV1; block, daa_score, blue_score, palw_state);
 crate::palw_native_resource_v1::native_struct!(IsolatedCapacityV1; version, network, genesis, base_profile_id,
     activation_daa, adoption_anchor, prior_params_id, prior_schedule_id, rules, period, width, funding_policy_id);
