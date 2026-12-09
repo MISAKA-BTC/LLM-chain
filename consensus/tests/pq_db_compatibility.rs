@@ -180,7 +180,7 @@ fn utxo_state_v9_upgrade_write_failure_cannot_publish_a_writable_version() {
         let before_rows = raw_management_rows(&db);
         drop(store);
         drop(db);
-    
+
         let mut options = rocksdb::Options::default();
         options.set_max_open_files(16);
         let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, &path, false).unwrap();

@@ -65,4 +65,3 @@ impl Deserializer for SubmitPaidExecDraftResponse {
         Ok(Self { registration_key: load!(RpcHash, reader)?, slot: load!(u64, reader)? })
     }
 }
-
