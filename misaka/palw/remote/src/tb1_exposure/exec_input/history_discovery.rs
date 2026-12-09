@@ -1,4 +1,5 @@
 //! Independent replay of a selected Original followed by authenticated first-difference descent.
+#[path = "history_discovery/canonical_trace.rs"]
 mod canonical_trace;
 use super::*;
 use kaspa_consensus_core::{
