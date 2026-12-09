@@ -33,6 +33,13 @@
 | RFC-0019 | [Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md) |
 | RFC-0020 | [T13旧経路削除・監査整理・安定確認と移行](0020-devnet-release-and-migration.md) |
 
+## レビュー中の横断RFC変更提案
+
+- [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
+- [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)
+
+両案は未採択・未実装です。上表の現行20本への改訂を検討するための資料です。
+
 設計採択、実装完了、試験成功、公開有効化は別です。MWA1（RFC-0013）と新しい認証state map（RFC-0018の提案節）は提案のままです。
 
 [設計原則](../PRINCIPLES.md) · [旧参照の対応表](MAPPING.md) · [文書検査](../maintenance/README.md)
