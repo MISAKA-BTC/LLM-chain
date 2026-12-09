@@ -430,4 +430,312 @@ mod tests {
         votes[2] = Some(Hash64::from_u64_word(12));
         assert!(unanimous(votes, id).is_err());
     }
+
+    fn h(value: u64) -> Hash64 {
+        Hash64::from_u64_word(value)
+    }
+
+    fn put<T: borsh::BorshSerialize>(route: &mut PalwKernelRouteStateV1, key: Vec<u8>, value: &T) {
+        route.aux.insert((TABLE, key), borsh::to_vec(value).unwrap());
+    }
+
+    fn row_key(prefix: &[u8], id: Hash64) -> Vec<u8> {
+        [prefix, id.as_byte_slice()].concat()
+    }
+
+    struct ScheduleFixture {
+        state: PalwChainStateV2,
+        parent: Handover,
+        freeze: crate::palw_tb1::common_role::CommonRoleFreeze,
+        selected: crate::palw_tb1::common_role::CommonRoleAssignment,
+        original: ScheduleOpening,
+        proposed: ScheduleOpening,
+        intent: Hash64,
+        bindings: [crate::palw_tb1::common_keys::CommonDutyKeyBinding; 4],
+    }
+
+    fn schedule_fixture() -> ScheduleFixture {
+        use crate::palw_tb1::common_role::{CommonRoleAssignment, CommonRoleFreeze, CommonRoleSeat, CommonRoleTerms};
+        let seats = std::array::from_fn(|index| CommonRoleSeat {
+            operator: h(100 + index as u64),
+            bond: PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(200 + index as u64), 0)),
+        });
+        let opening = ScheduleOpening {
+            rounds: [
+                RecoveryRound { vss_and_freeze_blue: [4842, 4890, 4914, 4938, 4962, 5002],
+                    release_from_daa: 2503, deadline_exclusive_daa: 2524, freeze_policy: h(10) },
+                RecoveryRound { vss_and_freeze_blue: [4690, 4738, 4762, 4786, 4810, 5050],
+                    release_from_daa: 2529, deadline_exclusive_daa: 2553,
+                    freeze_policy: crate::palw_tb1::panel_reply_carrier::replay_policy_id(1) },
+                RecoveryRound { vss_and_freeze_blue: [5054, 5102, 5126, 5150, 5174, 5212],
+                    release_from_daa: 2617, deadline_exclusive_daa: 2649, freeze_policy: Hash64::default() },
+            ],
+            blue_stride: 680,
+            daa_stride: 340,
+        };
+        let parent_terms = CommonRoleTerms {
+            next_suite: h(11), next_schedule: opening.commitment(),
+            service_from_daa: 2310, service_until_exclusive: 2650,
+            evidence_until_exclusive: 2990, exposure_sompi: 1, max_candidates: 4,
+        };
+        let (original, terms) = opening.successor(&parent_terms).unwrap();
+        let parent = Handover {
+            epoch_number: 4, block: h(501), parent: h(500), source_round: h(400), assignment: h(4),
+            plan: opening.plan(&parent_terms, &seats).unwrap(), seats, opening,
+        };
+        let freeze = CommonRoleFreeze {
+            block: h(601), parent: h(600), round: parent.round(), ready_cut: h(602), qual_root: h(603),
+            qualified_dealer_mask: 15, terms, candidates: seats.to_vec(),
+        };
+        let selected = CommonRoleAssignment {
+            block: h(605), parent: h(604), round: parent.round(), freeze: freeze.id(), seats,
+        };
+        let mut proposed = original.clone();
+        proposed.rounds[0].vss_and_freeze_blue = [5440, 5488, 5512, 5536, 5560, 5584];
+        proposed.rounds[0].release_from_daa = 2795;
+        proposed.rounds[1].vss_and_freeze_blue = [5316, 5364, 5388, 5412, 5436, 5604];
+        proposed.rounds[1].release_from_daa = 2810;
+        proposed.rounds[2].vss_and_freeze_blue = [5750, 5798, 5822, 5846, 5870, 5908];
+        let terms = split_contract::terms_from_history(
+            &parent, h(40), &freeze, &selected, selected.freeze, Some(&proposed),
+        ).unwrap();
+        let intent = split_contract::event_digest(&terms).unwrap();
+        let bindings = std::array::from_fn(|index| crate::palw_tb1::common_keys::CommonDutyKeyBinding {
+            network: h(1), assignment: selected.freeze, operator: seats[index].operator,
+            bond: seats[index].bond, seat: index as u8, signing_key: [index as u8 + 1; 2592],
+            channels: [h(701 + index as u64), h(711 + index as u64), h(721 + index as u64)],
+        });
+        let mut route = PalwKernelRouteStateV1::new(
+            crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(1), h(2)),
+            None, Default::default(),
+        );
+        put(&mut route, handover::CURRENT.to_vec(), &parent.round());
+        put(&mut route, row_key(handover::RECORD, parent.round()), &parent);
+        put(&mut route, row_key(handover::authorization::AUTHORITY, parent.assignment), &h(40));
+        put(&mut route, row_key(COMMON_ROLE_FREEZE, parent.round()), &freeze);
+        put(&mut route, row_key(COMMON_ROLE_ASSIGNMENT, parent.round()), &selected);
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        ScheduleFixture { state, parent, freeze, selected, original, proposed, intent, bindings }
+    }
+
+    fn enrollment_rows(fixture: &ScheduleFixture, count: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let assignment = fixture.selected.freeze;
+        let mut rows = vec![(schedule_key(assignment), borsh::to_vec(&fixture.proposed).unwrap())];
+        for binding in &fixture.bindings[..count] {
+            rows.push((key(assignment, binding.seat), borsh::to_vec(&fixture.intent).unwrap()));
+            rows.push((common_key_point_row(assignment, binding.seat), borsh::to_vec(&(h(800), 5270u64)).unwrap()));
+            rows.push((common_keys_row(assignment, binding.seat), borsh::to_vec(binding).unwrap()));
+        }
+        rows
+    }
+
+    fn enroll(fixture: &mut ScheduleFixture, count: usize) {
+        for (key, value) in enrollment_rows(fixture, count) {
+            fixture.state.kernel_route.as_mut().unwrap().aux.insert((TABLE, key), value);
+        }
+    }
+
+    fn state_params() -> crate::palw_state_v2::PalwStateParamsV2 {
+        let params = crate::config::params::palw_t12_shipped_params();
+        let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = params.palw_consensus_mode else {
+            panic!("testnet-12 uses state V2");
+        };
+        bundle.state.clone()
+    }
+
+    fn roundtrip(state: &PalwChainStateV2) -> PalwChainStateV2 {
+        use crate::palw_state_v2::PalwStateCarriageV2;
+        let bytes = borsh::to_vec(&PalwStateCarriageV2::from_state(state)).unwrap();
+        let decoded: PalwStateCarriageV2 = borsh::from_slice(&bytes).unwrap();
+        let restored = decoded.into_state(&state_params(), Some(state.state_root())).unwrap();
+        assert_eq!(restored.state_root(), state.state_root());
+        assert_eq!(restored, *state);
+        restored
+    }
+
+    #[test]
+    fn selected_schedule_snapshot_and_recorded_undo_preserve_original_history() {
+        use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2, PalwStateDeltaV2};
+        let fixture = schedule_fixture();
+        let original_root = fixture.state.state_root();
+        let original_bytes = borsh::to_vec(fixture.state.kernel_route().unwrap()).unwrap();
+        assert!(fixture.state.tb1_successor_schedule(fixture.selected.freeze).unwrap().is_none());
+        assert!(fixture.original.selected_plan(
+            &fixture.state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
+        ).unwrap().is_some());
+        roundtrip(&fixture.state);
+
+        let params = state_params();
+        let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
+        let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
+        for (key, bytes) in enrollment_rows(&fixture, 4) {
+            builder.write_kernel_row(TABLE, key, Some(bytes)).unwrap();
+        }
+        let delta = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 { block: h(800), daa_score: 2635, blue_score: 5270, subsidy: 0 },
+            entries: builder.entries.clone(),
+        };
+        assert_eq!(delta.entries.len(), 13);
+        assert_ne!(builder.state.state_root(), original_root);
+        let restored = roundtrip(&builder.state);
+        assert_eq!(borsh::to_vec(&restored.tb1_successor_schedule(fixture.selected.freeze).unwrap().unwrap()).unwrap(),
+            borsh::to_vec(&fixture.proposed).unwrap());
+        let replayed = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
+        assert_eq!(replayed, builder.state);
+        let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
+        assert_eq!(reverted.state_root(), original_root);
+        assert_eq!(reverted, fixture.state);
+        assert_eq!(borsh::to_vec(reverted.kernel_route().unwrap()).unwrap(), original_bytes);
+        assert!(reverted.tb1_successor_schedule(fixture.selected.freeze).unwrap().is_none());
+        assert!(fixture.original.selected_plan(
+            &reverted, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
+        ).unwrap().is_some());
+        assert!(apply_delta_v2(&restored, &delta, &params).is_err());
+    }
+
+    #[test]
+    fn selected_schedule_requires_four_matching_bindings_and_rejects_conflicts_before_write() {
+        for count in 1..=4 {
+            let mut fixture = schedule_fixture();
+            enroll(&mut fixture, count);
+            let state = roundtrip(&fixture.state);
+            let selected = fixture.proposed.selected_plan(
+                &state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
+            );
+            if count == 4 {
+                assert!(selected.unwrap().is_some());
+                assert_eq!(state.tb1_unanimous_event_intent(fixture.selected.freeze).unwrap(), Some(fixture.intent));
+            } else {
+                assert!(selected.is_err());
+                assert!(state.tb1_unanimous_event_intent(fixture.selected.freeze).is_err());
+            }
+            assert!(!state.tb1_event_service(fixture.selected.freeze).unwrap());
+            let before = state.state_root();
+            let mut other = fixture.proposed.clone();
+            other.rounds[0].vss_and_freeze_blue[0] += 1;
+            assert!(state.tb1_check_schedule_enrollment(fixture.selected.freeze, &other, fixture.intent).is_err());
+            assert!(state.tb1_check_schedule_enrollment(fixture.selected.freeze, &fixture.proposed, h(999)).is_err());
+            assert_eq!(state.state_root(), before);
+            state.tb1_check_schedule_enrollment(fixture.selected.freeze, &fixture.proposed, fixture.intent).unwrap();
+        }
+
+        let mut fixture = schedule_fixture();
+        enroll(&mut fixture, 4);
+        let original_terms = split_contract::terms_from_history(
+            &fixture.parent, h(40), &fixture.freeze, &fixture.selected, fixture.selected.freeze, None,
+        ).unwrap();
+        let mut mixed = fixture.state.kernel_route().unwrap().clone();
+        put(&mut mixed, key(fixture.selected.freeze, 2), &split_contract::event_digest(&original_terms).unwrap());
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&mixed).unwrap()).is_err());
+        let mut missing = fixture.state.kernel_route().unwrap().clone();
+        missing.aux.remove(&(TABLE, schedule_key(fixture.selected.freeze)));
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing).unwrap()).is_err());
+        for length in [399, 401] {
+            let mut malformed = fixture.state.kernel_route().unwrap().clone();
+            malformed.aux.insert((TABLE, schedule_key(fixture.selected.freeze)), vec![0; length]);
+            assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&malformed).unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn selected_schedule_handover_snapshot_retains_new_plan_and_predecessor_quorum() {
+        use crate::palw_tb1::common_role::handover::authorization::{self, Statement};
+        use libcrux_ml_dsa::ml_dsa_87;
+        let mut fixture = schedule_fixture();
+        enroll(&mut fixture, 4);
+        let plan = fixture.proposed.selected_plan(
+            &fixture.state, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
+        ).unwrap().unwrap();
+        let opening = fixture.proposed.clone();
+        let handover = Handover {
+            epoch_number: 5, block: h(901), parent: h(900), source_round: fixture.parent.round(),
+            assignment: fixture.selected.freeze, plan, seats: fixture.selected.seats, opening,
+        };
+        let policy = &stage_capacity::ORIGINAL_WINDOW_POLICY;
+        let mut statement = Statement {
+            genesis: h(1), policy: policy.id(), parent_authority: h(40), parent_assignment: fixture.parent.assignment,
+            role_round: fixture.parent.round(), freeze: fixture.selected.freeze, role_result: fixture.selected.marker(),
+            generation: 5, key_commitments: fixture.bindings.each_ref().map(|binding| binding.successor_key_commitment()),
+            plan: split_contract::authorized_event_plan(handover.plan.commitments().unwrap().0, fixture.intent),
+            schedule: handover.opening.commitment(), deadline_exclusive_daa: 2649,
+        };
+        let keys = [41, 42, 43, 44].map(|seed| ml_dsa_87::generate_key_pair([seed; 32]));
+        let public = keys.each_ref().map(|key| key.verification_key.as_slice().try_into().unwrap());
+        let votes: [Vec<u8>; 4] = std::array::from_fn(|index| {
+            let mut vote = vec![index as u8];
+            vote.extend_from_slice(ml_dsa_87::sign(
+                &keys[index].signing_key, &statement.message(), authorization::DOMAIN, [0; 32],
+            ).unwrap().as_slice());
+            vote
+        });
+        let certificate = statement.packet_from_votes(
+            &handover.opening, &public, [Some(votes[0].as_slice()), None, Some(votes[2].as_slice()), Some(votes[3].as_slice())],
+        ).unwrap().unwrap();
+        assert_eq!(statement.verify_packet(&handover.opening, &public, &certificate).unwrap(), [0, 2, 3]);
+        let base = handover.plan.commitments().unwrap().0;
+        statement.plan = base;
+        assert!(statement.verify_packet(&handover.opening, &public, &certificate).is_err());
+        statement.plan = split_contract::authorized_event_plan(base, fixture.intent);
+
+        // Build the exact retained reservation wire, including event lane 6,
+        // unchanged ROLE release reservation and the original evidence bound.
+        let accepted_blue = 5302u64;
+        let accepted_daa = 2651u64;
+        let split = SplitWindows::from_rounds(&handover.plan.rounds).unwrap();
+        let windows: [[(u64, u64, stage_capacity::Resources); 9]; 3] = std::array::from_fn(|purpose| {
+            let round = &handover.plan.rounds[purpose];
+            std::array::from_fn(|phase| {
+                let (start, end) = match phase {
+                    0 => (accepted_blue, round.vss_and_freeze_blue[0] + 1),
+                    1..=5 => (round.vss_and_freeze_blue[phase - 1] + 1, round.vss_and_freeze_blue[phase] + 1),
+                    6 if purpose < 2 => (accepted_daa, round.deadline_exclusive_daa),
+                    6 => {
+                        let interval = split.window(RecoveryPurpose::Role, Service::Release).unwrap();
+                        (interval.start, interval.end)
+                    }
+                    7 => (round.release_from_daa, round.deadline_exclusive_daa),
+                    8 => (accepted_daa, fixture.freeze.terms.evidence_until_exclusive),
+                    _ => unreachable!(),
+                };
+                (start, end, policy.phases[purpose][phase])
+            })
+        });
+        let reservation: stage_capacity::Reservation = borsh::from_slice(&borsh::to_vec(&(
+            fixture.selected.freeze, policy.id(), accepted_blue, accepted_daa, windows,
+        )).unwrap()).unwrap();
+        reservation.check_event_plan(&handover.plan, fixture.freeze.terms.evidence_until_exclusive).unwrap();
+        let route = fixture.state.kernel_route.as_mut().unwrap();
+        for (index, public_key) in public.iter().enumerate() {
+            let mut binding = fixture.bindings[index].clone();
+            binding.assignment = fixture.parent.assignment;
+            binding.signing_key = *public_key;
+            put(route, common_keys_row(fixture.parent.assignment, index as u8), &binding);
+        }
+        put(route, row_key(handover::RECORD, handover.round()), &handover);
+        put(route, row_key(authorization::AUTHORITY, handover.assignment), &statement.id());
+        put(route, row_key(authorization::SUCCESSOR, h(40)), &[handover.assignment, statement.id(), h(900)]);
+        let retained = [statement.message(), certificate].concat();
+        put(route, row_key(COHORT_CERTIFICATE, handover.assignment), &retained);
+        put(route, row_key(stage_capacity::RECORD, handover.assignment), &reservation);
+        put(route, handover::CURRENT.to_vec(), &handover.round());
+        check_activated_authority(route, &reservation, fixture.intent, true).unwrap();
+        let restored = roundtrip(&fixture.state);
+        assert!(restored.tb1_event_service(handover.assignment).unwrap());
+        assert_eq!(restored.tb1_unanimous_event_intent(handover.assignment).unwrap(), Some(fixture.intent));
+        assert_eq!(restored_terms(restored.kernel_route().unwrap(), handover.assignment).unwrap().amendment,
+            Some(fixture.proposed.commitment()));
+
+        let mut bad_vote = restored.kernel_route().unwrap().clone();
+        let mut corrupted = retained.clone();
+        *corrupted.last_mut().unwrap() ^= 1;
+        put(&mut bad_vote, row_key(COHORT_CERTIFICATE, handover.assignment), &corrupted);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&bad_vote).unwrap()).is_err());
+        let mut bad_opening = restored.kernel_route().unwrap().clone();
+        put(&mut bad_opening, schedule_key(handover.assignment), &fixture.original);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&bad_opening).unwrap()).is_err());
+        let mut missing_vote = restored.kernel_route().unwrap().clone();
+        missing_vote.aux.remove(&(TABLE, key(handover.assignment, 3)));
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing_vote).unwrap()).is_err());
+    }
 }
