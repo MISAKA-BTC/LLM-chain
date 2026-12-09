@@ -3600,3 +3600,47 @@ The user authorized completing settlement of one immutable Claim on the existing
 Validation before these changes: clean bf0778e9f7f6c5309838ed2c16afdb7858eb9c82 check and nine-target test compilation passed; historical native selection passed 1239 baseline cases plus9 postfinal cases with9 pre-existing ignored tests. Supplemental tests retain five failures in the new public activation path because public T12 has native width180 while that path's shared calendar requires width10. Removing the native guard or changing the public fixture would conceal the incompatibility. The isolated P2 width10 path is the task scope; public activation remains absent and public release is blocked. The whole supplemental suite is not reported as passing. A separate CLI supplemental failure exposed the fixture issue fixed above.
 
 The source and test preparation below are not evidence of settlement. Next: fixed-source check, affected native regressions including the retained baseline, actual owner-rejection fixture and CLI preflight, candidate node/CLI build, same-profile four-node recovery, ordinary participant replacement and later capacity admission. Keep original signatures, Court material/obligations and custody intact. Evidence lives in `../rdc-same-claim-settlement-20261210/`, including `public-width-blocker-isolated-scope-assessment.json` and `capacity-adoption-review-draft-v1/manifest.json`.
+
+
+## 2026-12-10 JST — 後継鍵とROLE公開の自動継続を追加確認
+
+利用者の今回の完了条件は、同じ隔離4台でROLE後継選出・鍵認証、次EXEC/PANEL、次Job、実Original、後続確認Workの実受理を通常workerだけで連続させること。開始時点でHEADは `b4a0fadfb15e2578f07eafc280f101228a21f454`、元90競合は0件であり、a614342e3e1fの既存統合差分と未コミットのCCU見積り変更を保持した。
+
+読み取りレビューで、通常workerから新任TB1KEY06を作る入口、および未知の後継assignmentへ有限の権限でROLE公開carrierを送る入口が不足していることを確認した。既存CycleLeaseやJobの署名を鍵登録権へ流用せず、元Bond所有者と運用鍵が同意する用途別・有限のlocal authorityを追加する。既存ML-DSA-87 keyset、nativeのROLE結果・既定日程・元担保検査と通常payer経路を再利用する。新規鍵や合意ルール、無期限の署名・支出権は生成しない。
+
+`integrated-check07` は別Goalの候補ビルド待ちでCargo未起動・子プロセスなしを確認し、主担当が当該待機PIDだけ停止した。理由は上記通常経路の修正を一括統合してから検証するため。既存候補ビルド、DB、鍵、journal、公開網は操作していない。証跡は `../rdc-c462-completion-evidence-20261210/check07-queue-cancellation-successor-fix.json`。
+
+| 完了条件 | 実装入口と保持 | 必要な検証 |
+| --- | --- | --- |
+| ROLE後継鍵 | `successor_exchange`の有限owner/worker mandate、元native lineage、同一assignment/seatのdurable署名 | 別owner/worker・用途・lineage・日程・期限・上限を拒否、同一bytes再送、再起動/reorg後の署名lock維持 |
+| 後継ROLE公開 | 既存funding/outboxに有限purpose tokenを接続 | 未署名/権限外assignment・費用超過拒否、旧fixed fee rowsを維持 |
+| 4台のnative進捗 | `minimal-resident-state-v1` / `cycle-v1` / `claim-v1`。実選択tip・import epoch・native rootの固定読取 | moving snapshotをretry、行数超過を拒否、未認証rowから確認権を作らない |
+| 後続確認Work | retained source confirmationを既存native所有権・一回消費で再認証して表示 | 後継の新Job/Original/独立両席/6時間後Workと元Claimの実確認集合を4台で照合 |
+
+native観測5ファイルをreviewしたexact bytesで統合した。元候補manifest作成後に更新された2ファイルは、旧hashを残して適用receiptへ現hashを記録した。source構文・型・回帰・実動は区別し、この段階は実動合格ではない。CLIの新authority準備・署名・検査候補は `pending-duty-key-cli`、workerは `pending-successor-duty-keys-review`、読み取りobserverは `pending-autonomous-acceptance` で準備する。隔離4台の新worker設定・native有効化・実受理は未実施。
+
+
+### 同時進行する統合差分の照合（2026-12-10 JST）
+
+後継鍵・ROLE公開候補と、0円の元due終端・完全capacity preflight・native観測の候補を同じソースへ揃える。共有の最新調整メモは `../rdc-c462-completion-evidence-20261210/COORDINATION-c462-source-validation.ja.md`。`pending-minimal-expiry` は実foldへの未接続を修正中であり、旧P2全体へのbroad sweepや資金解放のbatch遅延は採用しない。`pending-ccu/full-capacity-preflight` の3file候補は既存unsigned検査とactual reserveの判定を共通化し、独立review待ち。観測getterは論理certificate IDとactual accepting blockの最終照合が残る。これらが揃う前の構文解析・旧check結果を統合完了と表示しない。
+
+check07はCargo未起動で停止済み、source driftの観測receiptと既存の安全停止receiptを両方保持する。最終の回帰runnerは従来1257件と9ignoredを維持し、actual9target listsから追加選択を検証して同一lock下で実行する版へ更新した。最終HEADと全追加sourceへの明示的なselection plan更新が必要で、旧planのpinsを黙って差し替えない。実行は単一の固定候補・単一の共有cache担当に揃える。
+
+
+## 2026-12-10 JST — c462通常無人経路の検査候補固定
+
+統合rootがa614342e3e1f9f6b894407ab6ae8c76de5f4040aの通常マージ競合を解消し、後継ROLE鍵認証、有限ROLE公開、署名前の実容量検査、既存義務を継続するfunding分岐、native受理点の観測を同じ候補へ統合した。公開配備・Fence発効・実fleet切替はこの固定では行っていない。
+
+| 受入条件 | 通常入口・保持する状態 | 固定時の確認と実行gate |
+| --- | --- | --- |
+| 元P2と新Minimalの共存 | 明示Minimal activation、元Job v2 / Original v4、旧deferred due namespace | 旧90競合とa614差分を保全。統合型検査・既存native fixture回帰・同一4DB復元はこれから実行 |
+| C=0と未決責任 | ordered_prefixとrehearsalが同じnew-due owner検査を呼び、generic budget clockにもexact pin集合を渡す | 元dueを変更しない。非ゼロliability、atomic expiry/undo/redo、旧経路保持の13新component testsは未実行。全fold/cold restore成功とは数えない |
+| 後継ROLEから次Job | 既存owner/worker/channel鍵、有限DutyKeys authority、durable intent/packet、native successor edge、既存CycleLeaseとpayer authority | 同じ鍵・journalで再開し、署名・原資・世代数の上限を維持。実ROLE/鍵/EXEC/PANEL/Job/Work受理は4台で追う |
+| 容量不足でも既存義務継続 | native Job preflightとactual installed capacity読取、Job error後の独立common/P2 funding | 新Jobを署名/送信せず既存義務を継続。actualResourceUsageは単一selected sourceのnative数量で、全期間受付保証ではない |
+| 同一Claimと再開の証跡 | native actual accepted block/DAA、innerRootとcommittedRoot、offer.messageのnative長/SHA、同一4台の共通event後poststate | 大きい観測器は外部evidenceに保持。明示restart receiptと実current journal provenanceを照合し、fixtureを実運転の成功へ流用しない |
+
+適用receiptは `../rdc-c462-completion-evidence-20261210/` の `root-minimal-expiry-with-pins-application.json`、`root-native-capacity-diagnostics-application.json`、`root-native-job-signing-message-application.json`、`root-full-capacity-preflight-application.json`、`root-job-funding-continuation-application.json`、`successor-duty-keys-applied-20261210.json`。変更前backup・base/proposed SHA・差分を保持している。
+
+型検査は同一固定sourceの8package（consensus-core / consensus / kaspad / misaka-cli / palw-remote / palw-sdk / rpc-service / pq-validator-core）を、既存EVM・paid-devnet・private-integration-clock付きで直列実行する。回帰は1257歴史選択・108supplemental・旧追加140・ignored9を維持し、後発source testsをactual native --listから一意に解決する。public width180/10の既知5失敗は除外・xfail化しない。隔離Minimalの採択width10の適合性とは別に報告する。旧snapshotの合格を新候補へ流用しない。
+
+固定full commit、全input manifest、build.rsの実40桁commit照合、Cargoログ・resource/disk監視、native実行結果と最終node/CLI digestはcheckout外evidenceへ記録する。検査中のsource変更は停止理由とし、原因修正をまとめてから再固定する。具体的な隔離profile/有限運転値は新候補のunsigned meterと実native容量を照合して決める。元期限、自然target、実独立性、旧DB/鍵/journalを推測値や強制成功で置き換えない。

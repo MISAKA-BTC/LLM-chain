@@ -362,6 +362,36 @@ pub(crate) fn check_source(route:&crate::palw_kernel_route_v1::PalwKernelRouteSt
     }
     Ok(())
 }
+/// Read the retained Original's authenticated compact EXEC source and Job.
+/// Payload release cannot erase these owners. This grants no new authority.
+pub(in crate::palw_state_v2) fn original_source_offer(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    source: &crate::palw_state_v2::gc2_original_receipt::OriginalSource,
+) -> io::Result<AcceptedJobOfferV1> {
+    check_source(route, source)?;
+    let raw = route.aux.get(&(TABLE, source_read_key(source.work.registration_id)))
+        .ok_or_else(|| invalid("minimal Original lost retained EXEC source"))?;
+    let row: ExecSourceV2 = borsh::from_slice(raw)?;
+    let offer = super::offer_from_route(route, row.offer)?
+        .ok_or_else(|| invalid("minimal Original lost its accepted Job"))?;
+    let mut original_gc2 = row.gc2;
+    original_gc2.original_contract = Hash64::default();
+    if offer.offer.version != 2 || offer.offer.review.is_none()
+        || offer.offer.lease != row.lease || offer.offer.profile != row.cycle.profile
+        || offer.offer.network != row.cycle.network || offer.offer.cycle_sequence != row.cycle.cycle_sequence
+        || offer.reward_reservation != row.cycle.funding_reservation
+        || offer.offer.job.gc2 != original_gc2
+        || offer.offer.job.model_root != row.model_artifact || offer.offer.job.target != row.target
+        || offer.offer.job.deadline_exclusive_daa != row.deadline
+        || !(offer.offer.job.earliest_open_daa..=offer.offer.job.latest_open_daa).contains(&row.open)
+        || offer.phase != (JobPhaseV1::ExecBound { close: source.work.execution_anchor,
+            slot: source.work.exec_slot, reservation: source.reservation })
+        || offer.accepted.daa_score > source.open_daa
+    {
+        return Err(invalid("minimal Original changes its accepted Job or bound EXEC reservation"));
+    }
+    Ok(offer)
+}
 fn validate_close(state:&PalwChainStateV2,r:&AcceptedExecCloseV2)->io::Result<()>{
     let cycle=state.fast_vss_cycle(r.close.cycle)?.ok_or_else(||invalid("EXEC receipt lost cycle"))?;
     let ready=cycle.ready().ok_or_else(||invalid("EXEC receipt lost actual Ready"))?;

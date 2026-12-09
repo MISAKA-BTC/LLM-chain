@@ -8,6 +8,7 @@ mod fast_cycle;
 mod minimal_review;
 mod resident_mining;
 mod successor_scope;
+mod duty_keys;
 mod schedule;
 mod release_packets;
 mod handover_votes;
@@ -122,6 +123,8 @@ pub(super) struct Exchange {
     fast_cycle: Option<fast_cycle::Worker>,
     minimal_review: Option<minimal_review::Worker>,
     resident_mining: Option<resident_mining::Worker>,
+    duty_keys: Option<duty_keys::Worker>,
+    new_payload_admission: bool,
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
@@ -205,6 +208,8 @@ impl Exchange {
             fast_cycle: fast_cycle::Worker::open(root, params)?,
             minimal_review: minimal_review::Worker::open(root, params)?,
             resident_mining: resident_mining::Worker::open(root, params)?,
+            duty_keys: duty_keys::Worker::open(root, params)?,
+            new_payload_admission: false,
             fees: funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
                     || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA))?,
@@ -252,6 +257,7 @@ impl Exchange {
     }
 
     pub(super) fn set_new_payload_admission(&mut self, allowed: bool) {
+        self.new_payload_admission = allowed;
         if let Some(worker) = &mut self.fast_cycle { worker.set_new_payload_admission(allowed); }
         if let Some(worker) = &mut self.resident_mining { worker.set_new_payload_admission(allowed); }
     }

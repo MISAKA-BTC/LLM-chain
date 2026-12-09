@@ -15194,8 +15194,12 @@ pub fn palw_v2_pre_object_base_retained_v1(
         bmr1::producer::sweep(&mut builder, ctx.daa_score)?;
     }
     if extras.private_common_admission || extras.bmr1_policy.is_some() {
-        qf1_terminal_court::expire_deferred_awards(&mut builder, ctx.daa_score)?;
-        qf1_terminal_court::close_elapsed_winner_cases(&mut builder, ctx)?;
+        if !qf1_terminal_court::sweep_minimal_deferred_awards(&mut builder, parent, ctx)? {
+            // Preserve historical rehearsal before the explicit new boundary.
+            // The old broad sweep was never an ordinary fold writer.
+            qf1_terminal_court::expire_deferred_awards(&mut builder, ctx.daa_score)?;
+            qf1_terminal_court::close_elapsed_winner_cases(&mut builder, ctx)?;
+        }
         bmr1::qf1::sweep(&mut builder, ctx.daa_score)?;
     }
     if extras.private_common_admission {

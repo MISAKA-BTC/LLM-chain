@@ -2,6 +2,7 @@
 pub(in crate::palw_tb1_holder) mod action_journal;
 pub(in crate::palw_tb1_holder) mod autonomy_policy;
 mod minimal_payment;
+mod role;
 use super::{Exchange, handover_votes, read_key};
 pub(in crate::palw_tb1_holder) use action_journal::SendPermit;
 use kaspa_consensus_core::{
@@ -37,6 +38,7 @@ pub(super) struct Fees {
     minimal_review_policies: HashSet<Hash64>,
     minimal_miner_policies: HashSet<Hash64>,
     resident_mining_policies: HashSet<Hash64>,
+    role_publication_policies: HashSet<Hash64>,
     /// One bounded history scan per authorized fee entry, across role handovers.
     batch_cursors: Vec<Option<Hash64>>,
     next: usize,
@@ -86,6 +88,7 @@ impl Fees {
         let mut minimal_review_policies = HashSet::new();
         let mut minimal_miner_policies = HashSet::new();
         let mut resident_mining_policies = HashSet::new();
+        let mut role_publication_policies = HashSet::new();
         for e in plan.entries {
             if e.outpoint == "ordinary-policy" {
                 let policies = match e.packet.as_str() {
@@ -96,6 +99,7 @@ impl Fees {
                     "minimal-review-resident-v2.packet" => &mut minimal_review_policies,
                     "minimal-miner-resident-v2.packet" => &mut minimal_miner_policies,
                     "resident-mining-group-v2.packet" => &mut resident_mining_policies,
+                    misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN => &mut role_publication_policies,
                     _ => return Err(invalid("unknown explicit resident funding purpose")),
                 };
                 if e.assignment == Hash64::default() || !policies.insert(e.assignment) {
@@ -134,7 +138,7 @@ impl Fees {
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
         let minimal_payments = minimal_payment::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
-        if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty()) && policy.is_none() {
+        if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty() || !role_publication_policies.is_empty()) && policy.is_none() {
             return Err(invalid("resident fee plan requires signed finite operation authority"));
         }
         if !income_rows.is_empty() && policy.as_ref().is_none_or(|policy| !policy.permits_income()) {
@@ -151,6 +155,7 @@ impl Fees {
             minimal_review_policies,
             minimal_miner_policies,
             resident_mining_policies,
+            role_publication_policies,
             next: 0,
             cap: plan.maximum_fee_sompi,
             payer,
@@ -391,6 +396,16 @@ fn gc2_budget_transaction(
         return Ok(Some(tx));
     }
     Ok(None)
+}
+
+fn common_control_required(name: &str, payload: &[u8]) -> bool {
+    name == "joint-ready.packet" || (name.starts_with("certificate-reference-") && !payload.starts_with(b"TB1CRA01"))
+}
+fn common_publication_ready(native: &dyn ConsensusApi, tip: Hash64, name: &str, tx: &Transaction) -> io::Result<bool> {
+    if common_control_required(name, &tx.payload) {
+        return misaka_palw_remote::tb1_exposure::worker::certificate::common_control_ready(native, tip, tx);
+    }
+    Ok(true)
 }
 
 fn action_id(network: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash64> {
@@ -968,6 +983,18 @@ impl Exchange {
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         handover_votes::current(native, tip, status.epoch)?;
+        match self.funded_role(native, config, tip, status.epoch, &spent) {
+            Ok(Some(tx)) => return Ok(Some((tip, status.epoch, tx))),
+            Ok(None) => (),
+            Err(error) => {
+                // New ROLE source/funding failures cannot suppress already
+                // accepted mining, review, Court or lease obligations.
+                if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                    kaspa_core::warn!("[palw-tb1-holder] finite ROLE publication: {error}");
+                    self.last_warning = Some(std::time::Instant::now());
+                }
+            }
+        }
         if let Some(tx) = self.funded_fast_lease(native, config, tip, status.epoch, &spent)? {
             return Ok(Some((tip, status.epoch, tx)));
         }
@@ -981,8 +1008,17 @@ impl Exchange {
         if let Some(tx) = self.funded_fast_cycle(native, config, tip, status.epoch, &spent)? {
             return Ok(Some((tip, status.epoch, tx)));
         }
-        if let Some(tx) = self.funded_fast_job(native, config, tip, status.epoch, &spent)? {
-            return Ok(Some((tip, status.epoch, tx)));
+        match self.funded_fast_job(native, config, tip, status.epoch, &spent) {
+            Ok(Some(tx)) => return Ok(Some((tip, status.epoch, tx))),
+            Ok(None) => (),
+            Err(error) => {
+                // A blocked Job remains blocked with its original intent and
+                // funding locks. Independent accepted duties still get a turn.
+                if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                    kaspa_core::warn!("[palw-tb1-holder] finite Job publication: {error}");
+                    self.last_warning = Some(std::time::Instant::now());
+                }
+            }
         }
         let fees = self.fees.as_ref().ok_or_else(|| invalid("fee authority disappeared"))?;
         let head = native.get_header(tip).map_err(io::Error::other)?;
@@ -1314,9 +1350,7 @@ impl Exchange {
             if let Some(policy) = fees.policy.as_mut() {
                 policy.note_signed_change(&self.root, action, &tx)?;
             }
-            if (name == "joint-ready.packet" || (name.starts_with("certificate-reference-") && !tx.payload.starts_with(b"TB1CRA01")))
-                && !misaka_palw_remote::tb1_exposure::worker::certificate::common_control_ready(native, tip, &tx)?
-            {
+            if !common_publication_ready(native, tip, &name, &tx)? {
                 continue;
             }
             handover_votes::current(native, tip, status.epoch)?;
@@ -1330,6 +1364,15 @@ impl Exchange {
 mod tests {
     use super::*;
 
+    #[test]
+    fn common_control_gate_is_preserved_for_joint_ready_and_non_role_certificates() {
+        assert!(common_control_required("joint-ready.packet", b"TB1CRA01"));
+        assert!(common_control_required("certificate-reference-checked.packet", b"TB1EXE01"));
+        assert!(common_control_required("certificate-reference-checked.packet", b"TB1CRA0"));
+        assert!(!common_control_required("certificate-reference-checked.packet", b"TB1CRA01"));
+        assert!(!common_control_required("ready-packet-checked", b"TB1RDY01"));
+        assert!(!common_control_required("epoch-start.packet", b"TB1HCR01"));
+    }
     #[test]
     fn publication_names_bind_the_stage_and_full_round() {
         let id = Hash64::from_u64_word(3);

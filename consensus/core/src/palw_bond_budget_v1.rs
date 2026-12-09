@@ -2217,8 +2217,19 @@ impl PalwBondBudgetStateV1 {
     /// **The clock (design §2.4)**: release every reservation with `reuse_not_before ≤ now` from its bond's window — the ONLY place a
     /// window shrinks. A released claim that is also closed leaves the table.
     pub fn release_due(&mut self, now: u64, j: &mut Vec<PalwBudgetWriteV1>) {
+        self.release_due_preserving(now, &BTreeSet::new(), j);
+    }
+
+    /// Native adopted Minimal Original reservations still carrying duties keep
+    /// their original due entries, liability and reward. This changes neither
+    /// the signed expiry nor the authority to consume a positive Award.
+    /// An empty set preserves the old release order and journal exactly.
+    pub(crate) fn release_due_preserving(
+        &mut self, now: u64, preserved: &BTreeSet<Hash64>, j: &mut Vec<PalwBudgetWriteV1>,
+    ) {
         let due: Vec<(u64, Hash64)> = self.releases.iter().take_while(|(at, _)| *at <= now).copied().collect();
         for (at, claim_id) in due {
+            if preserved.contains(&claim_id) { continue; }
             if let Some(claim) = self.claims.get(&claim_id).copied()
                 && claim.origin.moe2_exec_expiry() == Some(at)
                 && claim.live
@@ -5167,6 +5178,90 @@ mod tests {
         assert_eq!(s.model_block_room_v1(&ap, &h(1), 31), None, "allocation without the block-opportunity rule");
         let r = s.reserve_claim_v1(&p, 1_000 * BILI, h(6), bond(3), Some(h(1)), 31, ask, PalwBudgetOriginV1::Attempt, &mut j).unwrap();
         assert_eq!(r.reward_sompi, 0, "past the bootstrap the S̄ = 0 model's reward is clipped to its (empty) share");
+    }
+
+
+    #[test]
+    fn pinned_exec_preserves_nonzero_liability_and_reward_until_one_expiry_after_clear() {
+        let p = policy(1, true);
+        let allocation = PalwModelAllocationPolicyV1 {
+            version: PALW_MODEL_ALLOCATION_POLICY_VERSION_V2,
+            epoch_daa: 10, seasoning_epochs: 1,
+            curve: PalwAllocationCurveV1 { alpha_halves: 4 },
+            max_models_per_bond: 4, average: None,
+        };
+        let mut state = PalwBondBudgetStateV1::new(0, &p);
+        let mut journal = Vec::new();
+        let model = h(1);
+        let owner = bond(1);
+        let capital = 1_000 * BILI;
+        state.assign(&allocation, owner, &[(model, 300 * BILI)], 1, capital, 0, |_| true, &mut journal).unwrap();
+        state.roll_epoch(&allocation, 2, 20, |_| (capital, true), &mut journal);
+        state.accrue(50 * BILI, &mut journal);
+        // The production quote uses ceil(reward * 1000 / export_rate).
+        let reward = BILI;
+        let liability = (u128::from(reward) * 1000)
+            .div_ceil(u128::from(palw_bond_budget_export_cap_v1(&p, 1000)));
+        assert!(liability > 0);
+        let ask = PalwBudgetAskV1 { block_units: 0, reward_sompi: reward, final_weight: 0, liability_sompi: liability };
+        let kept = h(5);
+        let legacy = h(6);
+        let pending = state.reserve_claim_v1(&p, capital, kept, owner, Some(model), 21, ask,
+            PalwBudgetOriginV1::FastExecBound { close: h(7), slot: 0, expires_at: 70,
+                offer: h(8), offer_accepted_daa: 21, source_anchor: h(9) }, &mut journal).unwrap();
+        state.reserve_claim_v1(&p, capital, legacy, owner, Some(model), 21, ask,
+            PalwBudgetOriginV1::Moe2ExecBound { close: h(7), slot: 1, expires_at: 70 }, &mut journal).unwrap();
+        let expected_kept = *state.claim_row(&kept).unwrap();
+        let parent = state.clone();
+        let now = expected_kept.reuse_not_before.max(70) + 1;
+        let mut ordinary = parent.clone();
+        let mut old_journal = Vec::new();
+        ordinary.release_due(now, &mut old_journal);
+        let mut unadopted = parent.clone();
+        let mut unadopted_journal = Vec::new();
+        unadopted.release_due_preserving(now, &BTreeSet::new(), &mut unadopted_journal);
+        assert_eq!(unadopted, ordinary);
+        assert_eq!(unadopted_journal, old_journal, "empty native exemption retains old journal");
+        let held = BTreeSet::from([kept]);
+        let model_before = *state.model_row(&model).unwrap();
+        journal.clear();
+        state.release_due_preserving(now, &held, &mut journal);
+        assert_eq!(state.claim_row(&kept), Some(&expected_kept));
+        assert_eq!(state.claim_row(&legacy), ordinary.claim_row(&legacy));
+        assert_eq!(state.model_row(&model), Some(&model_before));
+        assert_eq!(state.bond_row(&owner).unwrap().open_liability_sompi, liability);
+        assert_eq!(state.bond_row(&owner).unwrap().open_claims, 1);
+        assert!(state.releases.contains(&(70, kept)));
+        assert!(state.releases.contains(&(expected_kept.reuse_not_before, kept)));
+        let writes = journal.len();
+        state.release_due_preserving(now, &held, &mut journal);
+        assert_eq!(journal.len(), writes);
+        state.check_consistency().unwrap();
+
+        // Native pins clear; the unchanged original due is disposed exactly
+        // once by deferred expiry before the ordinary budget clock continues.
+        assert_eq!(state.expire_unawarded_exec_reward(&kept, &mut journal), Ok(pending.reward_sompi));
+        state.release_due_preserving(now, &BTreeSet::new(), &mut journal);
+        assert!(state.claim_row(&kept).is_none());
+        assert_eq!(state.model_row(&model).unwrap().reserved_sompi,
+            model_before.reserved_sompi - pending.reward_sompi);
+        assert!(state.bond_row(&owner).is_none_or(|row| row.open_claims == 0 && row.open_liability_sompi == 0));
+        let writes = journal.len();
+        assert_eq!(state.expire_unawarded_exec_reward(&kept, &mut journal), Ok(0));
+        state.release_due(now, &mut journal);
+        assert_eq!(journal.len(), writes);
+        state.check_consistency().unwrap();
+        let mut replay = parent.clone();
+        for write in &journal {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = write else { panic!("no header mutation") };
+            replay.apply_row(*table, key, old, new, false).unwrap();
+        }
+        assert_eq!(replay, state);
+        for write in journal.iter().rev() {
+            let PalwBudgetWriteV1::Row { table, key, old, new } = write else { unreachable!() };
+            replay.apply_row(*table, key, old, new, true).unwrap();
+        }
+        assert_eq!(replay, parent);
     }
 
     #[test]

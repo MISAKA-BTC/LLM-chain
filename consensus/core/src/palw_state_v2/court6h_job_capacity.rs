@@ -117,6 +117,35 @@ pub(in crate::palw_state_v2) fn job_capacity_row_growth(state:&PalwChainStateV2,
     }
     u64::try_from(growth.max(0)).map_err(|_|invalid())
 }
+/// Shared read-only capacity gate for unsigned preparation and native booking.
+/// The signed owner/point and row mutation remain exclusive to the fold below.
+/// `native` comes from the same configured Court slice in both callers; no TB1
+/// or ordinary protected supply is added by this projection.
+pub(in crate::palw_state_v2) fn check_job_capacity(
+    state: &PalwChainStateV2,
+    daa: u64,
+    policy: FastCourtPolicyV1,
+    native: ServiceVector,
+) -> Result<(), PalwStateV2Error> {
+    policy.validate().map_err(bad)?;
+    let (count, used) = state.fast_court_reserved_service().map_err(bad)?;
+    let (legacy, marker) = state.fast_court_legacy_service(daa).map_err(bad)?;
+    let after = add_service(used, policy.per_turn).map_err(bad)?;
+    if marker
+        || count >= usize::from(policy.max_active_claims)
+        || !fits_service(after, policy.aggregate_per_interval)
+        || !fits_service(add_service(legacy, after).map_err(bad)?, native)
+    {
+        return Err(bad("prior Court capacity cannot preserve native legacy marker and resource promises"));
+    }
+    state
+        .check_winner_material_stock(
+            daa,
+            std::iter::once(policy.work_material_cap().map_err(bad)?),
+            Some(policy.network_stock_bytes),
+        )
+        .map_err(bad)
+}
 pub(in crate::palw_state_v2) fn reserve_job_capacity(
     b: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
@@ -131,29 +160,13 @@ pub(in crate::palw_state_v2) fn reserve_job_capacity(
     offer.validate(&lease.profile).map_err(bad)?;
     let policy = lease.profile.court;
     policy.check_native_terms(offer.job.court, offer.job.local, offer.job.split, policy.per_turn).map_err(bad)?;
-    let (count, used) = b.state.fast_court_reserved_service().map_err(bad)?;
-    let (legacy, marker) = b.state.fast_court_legacy_service(point.daa_score).map_err(bad)?;
     let native = b.extras.winner_service_capacity.ok_or_else(|| bad("missing actual native Court supply"))?;
-    let after = add_service(used, policy.per_turn).map_err(bad)?;
-    if marker
-        || count >= usize::from(policy.max_active_claims)
-        || !fits_service(after, policy.aggregate_per_interval)
-        || !fits_service(add_service(legacy, after).map_err(bad)?, native)
-    {
-        return Err(bad("prior Court capacity cannot preserve native legacy marker and resource promises"));
-    }
+    check_job_capacity(&b.state, point.daa_score, policy, native)?;
     let record=prospective_book(&b.state,point,offer).map_err(bad)?;
     let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
     if read::<Book>(route, BOOK, offer.id()).map_err(bad)?.is_some() {
         return Err(bad("duplicate prior Court allocation"));
     }
-    b.state
-        .check_winner_material_stock(
-            point.daa_score,
-            std::iter::once(policy.work_material_cap().map_err(bad)?),
-            Some(policy.network_stock_bytes),
-        )
-        .map_err(bad)?;
     let stock_start = b.entries.len();
     b.write_kernel_row_encoded_v1(TABLE, &key(BOOK, offer.id()), Some(&record))?;
     b.write_kernel_row_encoded_v1(TABLE, &key(ACTIVE, offer.id()), Some(&true))?;
@@ -406,4 +419,92 @@ pub(super) fn scan<R: io::Read>(
         return Err(invalid());
     }
     r.skip(n).map(|_| Default::default())
+}
+
+#[cfg(test)]
+mod capacity_preflight_tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::{palw_kernel_route_policy_v1, PalwKernelRouteStateV1};
+    use crate::palw_state_v2::palw_court_capacity_fold_v1::{WINNER_MATERIAL_BYTES, WINNER_SERVICE_WINDOW};
+
+    // Retained native-row fixture only. It grants no Job, lease or admission
+    // authority and uses the same legacy service/stock codecs as their owner.
+    fn legacy_window(first: u64, last: u64, deadline: u64, bytes: u64) -> PalwChainStateV2 {
+        let h = Hash64::from_u64_word;
+        let reservation = h(501);
+        let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(41), h(42)), None, Default::default());
+        let window = [WINNER_SERVICE_WINDOW.as_slice(), &deadline.to_be_bytes(), reservation.as_byte_slice()].concat();
+        let material = [WINNER_MATERIAL_BYTES.as_slice(), reservation.as_byte_slice()].concat();
+        route.aux.insert((TABLE, window), borsh::to_vec(&(first, last)).unwrap());
+        route.aux.insert((TABLE, material), borsh::to_vec(&bytes).unwrap());
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(route);
+        state
+    }
+
+    #[test]
+    fn unsigned_capacity_preserves_unquantified_legacy_service_and_original_cutoff() {
+        let policy = crate::palw_tb1::winner_capacity::fast_court::test_policy();
+        let state = legacy_window(5, 12, 18, 1);
+        let before = state.kernel_route.clone();
+        assert_eq!(state.fast_court_legacy_service(12).unwrap().1, true);
+        assert!(check_job_capacity(&state, 12, policy, policy.aggregate_per_interval).is_err());
+        assert_eq!(state.fast_court_legacy_service(13).unwrap().1, false);
+        check_job_capacity(&state, 13, policy, policy.aggregate_per_interval).unwrap();
+        assert_eq!(state.kernel_route, before, "capacity preview must preserve the original legacy rows");
+    }
+
+    #[test]
+    fn unsigned_capacity_keeps_elapsed_service_stock_until_its_funded_deadline() {
+        let policy = crate::palw_tb1::winner_capacity::fast_court::test_policy();
+        let state = legacy_window(5, 9, 18, policy.network_stock_bytes);
+        let before = state.kernel_route.clone();
+        assert_eq!(state.fast_court_legacy_service(10).unwrap().1, false);
+        assert_eq!(state.winner_work_material_totals(10).unwrap(), (u128::from(policy.network_stock_bytes), 0));
+        let error = check_job_capacity(&state, 10, policy, policy.aggregate_per_interval).unwrap_err();
+        assert!(error.to_string().contains("insufficient winner material stock"));
+        assert!(check_job_capacity(&state, 18, policy, policy.aggregate_per_interval).is_err());
+        check_job_capacity(&state, 19, policy, policy.aggregate_per_interval).unwrap();
+        assert_eq!(state.kernel_route, before, "elapsed service must not release the separate material reservation");
+    }
+
+    #[test]
+    fn unsigned_capacity_rejects_exhaustion_of_each_actual_native_service_axis() {
+        let policy = crate::palw_tb1::winner_capacity::fast_court::test_policy();
+        let state = PalwChainStateV2::genesis();
+        check_job_capacity(&state, 10, policy, policy.per_turn).unwrap();
+        for axis in 0..3 {
+            let mut native = policy.per_turn;
+            match axis {
+                0 => native.compute_mass -= 1,
+                1 => native.transient_mass -= 1,
+                _ => native.verification_units -= 1,
+            }
+            assert!(check_job_capacity(&state, 10, policy, native).is_err(), "native axis {axis}");
+        }
+        assert!(state.kernel_route.is_none(), "a read-only check cannot install a reservation table");
+    }
+
+    #[test]
+    fn unsigned_capacity_counts_current_minimal_owners_against_count_and_aggregate() {
+        let (state, retained) = super::super::tests::fixture(0);
+        let policy = retained.court;
+        let before = state.kernel_route.clone();
+        assert_eq!(state.fast_court_reserved_service().unwrap().0, 1);
+        check_job_capacity(&state, 30, policy, policy.aggregate_per_interval).unwrap();
+        let mut bounded = policy;
+        bounded.max_active_claims = 1;
+        assert!(check_job_capacity(&state, 30, bounded, policy.aggregate_per_interval).is_err());
+        for axis in 0..3 {
+            let mut bounded = policy;
+            match axis {
+                0 => bounded.aggregate_per_interval.compute_mass = policy.per_turn.compute_mass,
+                1 => bounded.aggregate_per_interval.transient_mass = policy.per_turn.transient_mass,
+                _ => bounded.aggregate_per_interval.verification_units = policy.per_turn.verification_units,
+            }
+            bounded.validate().unwrap();
+            assert!(check_job_capacity(&state, 30, bounded, policy.aggregate_per_interval).is_err(), "aggregate axis {axis}");
+        }
+        assert_eq!(state.kernel_route, before, "native current-owner accounting is read-only");
+    }
 }

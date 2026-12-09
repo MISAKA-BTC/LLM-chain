@@ -76,6 +76,8 @@ mod palw_shard_court;
 mod palw_shard_licensing;
 mod palw_status;
 mod natural_target;
+#[cfg(unix)]
+mod canonical_meter_quote;
 mod minimal_review_job;
 mod minimal_services;
 mod palw_tokenizer_registration;
@@ -545,6 +547,22 @@ enum MiningCmd {
         opening: std::path::PathBuf,
         #[arg(long)]
         out: std::path::PathBuf,
+    },
+    /// Quote a proposed common CCU meter against an authenticated existing MAD2 model. No keys, funding or admission.
+    #[cfg(unix)]
+    QuoteCanonicalModelWork {
+        #[arg(long)]
+        pinned_block: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        candidate: std::path::PathBuf,
+        #[arg(long)]
+        meter: std::path::PathBuf,
+        #[arg(long)]
+        maximum_input_tokens: u32,
+        #[arg(long)]
+        maximum_generated_tokens: u32,
+        #[arg(long)]
+        json: bool,
     },
     /// Prepare the funded HEX64 descriptor proposal and disclosure for an enrolled MAD2 committee.
     #[cfg(unix)]
@@ -4201,7 +4219,7 @@ async fn run_cli() -> std::process::ExitCode {
         if network != "devnet-1" || !cli.rpc.as_deref().is_some_and(node::paid_devnet_rpc_is_loopback)
             || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
                 | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
-                | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
+                | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
@@ -4313,6 +4331,13 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::SignModelContainerBinding { key, pinned_block, class, expected_container_root, opening, out }) => Box::pin(async move {
             paid_submission::binding::sign(ctx, &key.source(), pinned_block, class, expected_container_root, &opening, &out).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::QuoteCanonicalModelWork {
+            pinned_block, candidate, meter, maximum_input_tokens, maximum_generated_tokens, json,
+        }) => Box::pin(async move {
+            canonical_meter_quote::run(ctx, pinned_block, &candidate, &meter,
+                maximum_input_tokens, maximum_generated_tokens, json).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { pinned_block, candidate, request, output_packet }) => Box::pin(async move {

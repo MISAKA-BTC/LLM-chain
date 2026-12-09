@@ -119,6 +119,23 @@ pub(crate) fn panel(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,c
     Ok(checked(route,claim,receipt)?.map_or(receipt.panel,|r|r.quote.reimbursement_sompi))
 }
 impl PalwChainStateV2 {
+    /// Display-only opening of a retained native issuance. This never creates a
+    /// confirmation or monetary authority from a decoded or caller-provided row.
+    pub fn minimal_source_confirmation_observation(&self,claim:Hash64,max_refs:u32)
+        ->io::Result<Option<serde_json::Value>> {
+        let Some(route)=self.kernel_route.as_ref() else{return Ok(None)};
+        let Some(receipt)=self.moe3_award_receipt(claim) else{return Ok(None)};
+        let Some(award)=checked(route,claim,&receipt).map_err(io::Error::other)? else{return Ok(None)};
+        let key=slot_key(true,claim);
+        let slot=decode(&key,route.aux.get(&(TABLE,key.clone())).ok_or_else(bad)?)?;
+        // The existing owner check reopens the exact native funding and one-use
+        // Work/Attempt consumption. Presence of an award row alone is insufficient.
+        let issuance_daa=credit_maturity(route,claim,&receipt).map_err(io::Error::other)?.ok_or_else(bad)?;
+        let mut view=slot.confirmation.checked_observation(self,claim,award.source,max_refs)?;
+        if slot.confirmation.issuance_daa()!=issuance_daa{return Err(bad())}
+        view["monetaryConsumptionChecked"]=serde_json::Value::Bool(true);
+        Ok(Some(view))
+    }
     pub fn moe3_minimal_review_award(&self,claim:Hash64)->io::Result<Option<MinimalReviewAwardReceiptV2>>{
         let Some(r)=self.kernel_route.as_ref() else{return Ok(None)};
         let Some(receipt)=self.moe3_award_receipt(claim) else{return Ok(None)};

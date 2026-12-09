@@ -1,0 +1,101 @@
+//! Finite opt-in for binding existing keys to a native-selected successor duty.
+//! This authority neither chooses ROLE seats nor changes the native key codec.
+use super::*;
+use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87VerificationKey, MLDSA87Signature};
+
+pub const DUTY_KEY_OWNER_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/owner/v1";
+pub const DUTY_KEY_WORKER_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/worker/v1";
+pub const DUTY_KEY_ID_DOMAIN: &[u8] = b"MISAKA/resident-duty-key-policy/v1";
+pub const DUTY_KEY_POLICY_FILE: &str = "resident-duty-key-policy-v1.json";
+pub const DUTY_KEY_FEE_TOKEN: &str = "resident-role-publication-v1.packet";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DutyKeyPolicyTermsV1 {
+    pub version: u16,
+    pub genesis: Hash64,
+    pub consensus_params: kaspa_hashes::Hash,
+    pub consensus_schedule: kaspa_hashes::Hash,
+    pub profile: Hash64,
+    pub initial_assignment: Hash64,
+    pub initial_authority: Hash64,
+    pub owner: Hash64,
+    pub worker: Hash64,
+    pub channels: [Hash64; 3],
+    pub maximum_successor_generations: u16,
+    pub not_before_daa: u64,
+    pub expires_daa: u64,
+    pub drain_until_daa: u64,
+    pub maximum_bindings: u16,
+    pub maximum_signed_bytes: u64,
+    pub maximum_retained_bytes: u64,
+    pub maximum_role_exposure_sompi: u64,
+    pub maximum_service_until_daa: u64,
+    pub maximum_evidence_until_daa: u64,
+}
+
+impl DutyKeyPolicyTermsV1 {
+    pub fn check_finite(&self) -> io::Result<()> {
+        let bytes = (kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN as u64)
+            .checked_mul(u64::from(self.maximum_bindings)).ok_or_else(|| bad("duty key budget overflows"))?;
+        if self.version != 1
+            || [self.genesis, self.profile, self.initial_assignment, self.initial_authority, self.owner, self.worker]
+                .contains(&Hash64::default())
+            || self.channels.contains(&Hash64::default())
+            || self.consensus_params == kaspa_hashes::Hash::default()
+            || self.consensus_schedule == kaspa_hashes::Hash::default()
+            || self.maximum_successor_generations == 0 || self.maximum_successor_generations >= 256
+            || self.maximum_bindings == 0 || self.maximum_bindings > self.maximum_successor_generations
+            || self.not_before_daa >= self.expires_daa || self.expires_daa > self.drain_until_daa
+            || self.drain_until_daa == u64::MAX
+            || self.maximum_signed_bytes < bytes
+            || self.maximum_retained_bytes < bytes.checked_mul(2).ok_or_else(|| bad("duty retained budget overflows"))?
+            || self.maximum_role_exposure_sompi == 0 || self.maximum_role_exposure_sompi == u64::MAX
+            || self.maximum_role_exposure_sompi.checked_mul(u64::from(self.maximum_bindings)).is_none()
+            || self.maximum_service_until_daa == 0
+            || self.maximum_service_until_daa >= self.maximum_evidence_until_daa
+            || self.maximum_evidence_until_daa == u64::MAX
+        {
+            return Err(bad("duty key authority lacks finite native lineage, existing keys, time or retention bounds"));
+        }
+        Ok(())
+    }
+    pub fn id(&self) -> io::Result<Hash64> {
+        self.check_finite()?;
+        Ok(authority_id(DUTY_KEY_ID_DOMAIN, &borsh::to_vec(self)?))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedDutyKeyPolicyV1 {
+    pub terms: DutyKeyPolicyTermsV1,
+    pub owner_key_hex: String,
+    pub worker_key_hex: String,
+    pub owner_signature_hex: String,
+    pub worker_signature_hex: String,
+}
+impl SignedDutyKeyPolicyV1 {
+    pub fn verify(&self) -> io::Result<[[u8; 2592]; 2]> {
+        self.terms.check_finite()?;
+        fn hex<const N: usize>(text: &str) -> io::Result<[u8; N]> {
+            if text.len() != N * 2 { return Err(bad("duty key policy proof has an invalid width")); }
+            let mut out = [0; N];
+            faster_hex::hex_decode(text.as_bytes(), &mut out).map_err(bad)?;
+            Ok(out)
+        }
+        let keys = [hex::<2592>(&self.owner_key_hex)?, hex::<2592>(&self.worker_key_hex)?];
+        let message = borsh::to_vec(&self.terms)?;
+        for (((key, identity), domain), proof) in keys.iter().zip([self.terms.owner, self.terms.worker])
+            .zip([DUTY_KEY_OWNER_DOMAIN, DUTY_KEY_WORKER_DOMAIN])
+            .zip([&self.owner_signature_hex, &self.worker_signature_hex])
+        {
+            if kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(key) != identity {
+                return Err(bad("duty key policy signer differs from its explicit native identity"));
+            }
+            ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*key), &message, domain,
+                &MLDSA87Signature::new(hex::<4627>(proof)?)).map_err(|_| bad("invalid finite duty key policy signature"))?;
+        }
+        Ok(keys)
+    }
+}

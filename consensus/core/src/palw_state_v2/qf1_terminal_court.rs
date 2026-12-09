@@ -260,6 +260,8 @@ const G14_ANCHOR: &[u8; 8] = b"G14ANCH5";
 const G14_CLAIM_ANCHOR: &[u8; 8] = b"G14ACLM5";
 const DEFERRED_AWARD_WINDOW: &[u8; 8] = b"G14AWNW5";
 const DEFERRED_AWARD_DUE: &[u8; 8] = b"G14AWEX5";
+// Same width/value as the legacy index; only new adopted v4 Originals use it.
+const MINIMAL_DEFERRED_AWARD_DUE: &[u8; 8] = b"G14AWEX6";
 const DEFERRED_AWARD_EXPIRED: &[u8; 8] = b"G14AXRD5";
 
 // Ordinal (in the key), claim, subject, Final block, DAA, selected blue score.
@@ -311,21 +313,61 @@ fn g14_anchor_key(ordinal: u64) -> Vec<u8> {
 }
 
 fn deferred_award_due_key(expires_at: u64, claim: Hash64) -> Vec<u8> {
-    [DEFERRED_AWARD_DUE.as_slice(), &expires_at.to_be_bytes(), claim.as_byte_slice()].concat()
+    scoped_deferred_award_due_key(DEFERRED_AWARD_DUE, expires_at, claim)
+}
+fn scoped_deferred_award_due_key(prefix: &[u8; 8], expires_at: u64, claim: Hash64) -> Vec<u8> {
+    [prefix.as_slice(), &expires_at.to_be_bytes(), claim.as_byte_slice()].concat()
+}
+fn pending_deferred_award_due(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, expires_at: u64, claim: Hash64,
+) -> std::io::Result<Option<(Vec<u8>, Hash64)>> {
+    let mut found = None;
+    for prefix in [DEFERRED_AWARD_DUE, MINIMAL_DEFERRED_AWARD_DUE] {
+        let k = scoped_deferred_award_due_key(prefix, expires_at, claim);
+        if let Some(raw) = route.aux.get(&(TABLE, k.clone())) {
+            if found.is_some() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "two deferred award due owners"));
+            }
+            found = Some((k, borsh::from_slice(raw)?));
+        }
+    }
+    Ok(found)
 }
 
 fn update_deferred_award_window(
     builder: &mut TransitionBuilder<'_>, claim: Hash64, reservation: Hash64, last_award_daa: u64,
 ) -> Result<(), PalwStateV2Error> {
+    update_deferred_award_window_scoped(builder, claim, reservation, last_award_daa, DEFERRED_AWARD_DUE)
+}
+fn update_deferred_award_window_scoped(
+    builder: &mut TransitionBuilder<'_>, claim: Hash64, reservation: Hash64,
+    last_award_daa: u64, initial_prefix: &[u8; 8],
+) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch;
     let expires_at = last_award_daa.checked_add(1).ok_or(bad("deferred award deadline overflow"))?;
+    let mut prefix = initial_prefix;
     if let Some((owner, old)) = builder.state.qf1_deferred_award_window(claim) {
         if owner != reservation || expires_at > old { return Err(bad("deferred award window changed its owner or grew")); }
+        let pending = builder.state.kernel_route.as_ref()
+            .map(|route| pending_deferred_award_due(route, old, claim)).transpose()
+            .map_err(|_| bad("invalid deferred award due owner"))?.flatten();
+        if let Some((k, due_owner)) = &pending {
+            if *due_owner != owner { return Err(bad("invalid deferred award due owner")); }
+            if k.starts_with(MINIMAL_DEFERRED_AWARD_DUE) { prefix = MINIMAL_DEFERRED_AWARD_DUE; }
+        }
+        if pending.is_none() {
+            if let Some(route) = builder.state.kernel_route.as_ref() {
+                if minimal_expiry::snapshot_is_minimal(route, claim, owner, old)
+                    .map_err(|_| bad("invalid deferred award contract source"))? {
+                    return Err(bad("minimal deferred award lost its due index"));
+                }
+            }
+        }
         if expires_at == old { return Ok(()); }
-        builder.write_kernel_row(TABLE, deferred_award_due_key(old, claim), None)?;
+        builder.write_kernel_row(TABLE, pending.map_or_else(|| deferred_award_due_key(old, claim), |p| p.0), None)?;
     }
     builder.write_kernel_row_encoded_v1(TABLE, &public_key(DEFERRED_AWARD_WINDOW, claim), Some(&(reservation, expires_at)))?;
-    builder.write_kernel_row_encoded_v1(TABLE, &deferred_award_due_key(expires_at, claim), Some(&reservation))
+    builder.write_kernel_row_encoded_v1(TABLE, &scoped_deferred_award_due_key(prefix, expires_at, claim), Some(&reservation))
 }
 
 pub(super) fn consume_deferred_award_window(
@@ -333,9 +375,15 @@ pub(super) fn consume_deferred_award_window(
 ) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch;
     let (owner, expires_at) = builder.state.qf1_deferred_award_window(claim).ok_or(bad("missing deferred award window"))?;
-    let due = deferred_award_due_key(expires_at, claim);
-    if owner != reservation || daa >= expires_at
-        || builder.state.kernel_route.as_ref().and_then(|route| route.aux_row(TABLE, &due)) != Some(reservation)
+    let (due, due_owner) = builder.state.kernel_route.as_ref()
+        .map(|route| pending_deferred_award_due(route, expires_at, claim)).transpose()
+        .map_err(|_| bad("invalid deferred award due owner"))?.flatten()
+        .ok_or(bad("deferred award window is no longer available"))?;
+    let minimal = minimal_expiry::snapshot_is_minimal(
+        builder.state.kernel_route.as_ref().ok_or(bad("missing deferred award route"))?, claim, owner, expires_at)
+        .map_err(|_| bad("invalid deferred award contract source"))?;
+    if owner != reservation || daa >= expires_at || due_owner != reservation
+        || due.starts_with(MINIMAL_DEFERRED_AWARD_DUE) != minimal
     {
         return Err(bad("deferred award window is no longer available"));
     }
@@ -345,7 +393,6 @@ pub(super) fn consume_deferred_award_window(
 pub(super) fn expire_deferred_awards(
     builder: &mut TransitionBuilder<'_>, now: u64,
 ) -> Result<(), PalwStateV2Error> {
-    use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
     let bad = PalwStateV2Error::DeltaMismatch;
     while let Some(route) = builder.state.kernel_route.as_ref() {
         let Some(((table, key), raw)) = route.aux.range((TABLE, DEFERRED_AWARD_DUE.to_vec())..).next() else { break };
@@ -354,24 +401,43 @@ pub(super) fn expire_deferred_awards(
         if now < expires_at { break; }
         let due = key.clone();
         let reservation: Hash64 = borsh::from_slice(raw).map_err(|_| bad("malformed deferred award expiry value"))?;
-        if builder.state.qf1_deferred_award_window(claim) != Some((reservation, expires_at))
-            || builder.state.moe3_award_receipt(claim).is_some() || builder.state.qf1_expired_award(claim).is_some()
-        {
-            return Err(bad("deferred award expiry differs from its pending reservation"));
-        }
-        let released = builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal|
-            budget.expire_unawarded_exec_reward(&reservation, journal)
-        )?.ok_or(bad("deferred award expiry has no bond budget"))?
-            .map_err(|why| PalwStateV2Error::BondBudgetRefused(format!("deferred award expiry: {why:?}")))?;
-        builder.write_kernel_row_encoded_v1(TABLE, &public_key(DEFERRED_AWARD_EXPIRED, claim),
-            Some(&(reservation, expires_at, released)))?;
-        builder.write_kernel_row(TABLE, due, None)?;
+        expire_deferred_award_due(builder, claim, reservation, expires_at, due)?;
     }
     Ok(())
 }
 
+mod minimal_expiry;
+pub(super) use minimal_expiry::{sweep_minimal_deferred_awards, pinned_minimal_award_reservations};
+
+/// Release and terminal disposition share the existing native budget journal.
+/// No Award, monetary source, or positive consumption is manufactured.
+fn expire_deferred_award_due(
+    builder: &mut TransitionBuilder<'_>, claim: Hash64, reservation: Hash64,
+    expires_at: u64, due: Vec<u8>,
+) -> Result<(), PalwStateV2Error> {
+    use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let pending = builder.state.kernel_route.as_ref()
+        .map(|route| pending_deferred_award_due(route, expires_at, claim)).transpose()
+        .map_err(|_| bad("invalid deferred award due owner"))?.flatten();
+    if builder.state.qf1_deferred_award_window(claim) != Some((reservation, expires_at))
+        || builder.state.moe3_award_receipt(claim).is_some() || builder.state.qf1_expired_award(claim).is_some()
+        || pending != Some((due.clone(), reservation))
+    {
+        return Err(bad("deferred award expiry differs from its pending reservation"));
+    }
+    let released = builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal|
+        budget.expire_unawarded_exec_reward(&reservation, journal)
+    )?.ok_or(bad("deferred award expiry has no bond budget"))?
+        .map_err(|why| PalwStateV2Error::BondBudgetRefused(format!("deferred award expiry: {why:?}")))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &public_key(DEFERRED_AWARD_EXPIRED, claim),
+        Some(&(reservation, expires_at, released)))?;
+    builder.write_kernel_row(TABLE, due, None)
+}
+
 fn decode_deferred_award_due_key(key: &[u8]) -> Option<(u64, Hash64)> {
-    let (expiry, claim) = key.strip_prefix(DEFERRED_AWARD_DUE)?.split_first_chunk::<8>()?;
+    let suffix = key.strip_prefix(DEFERRED_AWARD_DUE).or_else(|| key.strip_prefix(MINIMAL_DEFERRED_AWARD_DUE))?;
+    let (expiry, claim) = suffix.split_first_chunk::<8>()?;
     Some((u64::from_be_bytes(*expiry), Hash64::from_bytes(claim.try_into().ok()?)))
 }
 
@@ -617,7 +683,12 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
             Some(receipt.final_daa)
         } else { None };
         let expected_limit = restored_final_schedule(route,claim)?.award_limit(terms,award,final_daa).ok_or_else(corrupt)?;
-        let due: Option<Hash64> = route.aux_row(TABLE, &deferred_award_due_key(expires_at, claim));
+        let pending = pending_deferred_award_due(route, expires_at, claim)?;
+        let minimal = minimal_expiry::snapshot_is_minimal(route, claim, reservation, expires_at)?;
+        if pending.as_ref().is_some_and(|(k, _)| k.starts_with(MINIMAL_DEFERRED_AWARD_DUE) != minimal) {
+            return Err(corrupt());
+        }
+        let due = pending.map(|(_, owner)| owner);
         let expired: Option<(Hash64, u64, u64)> = route.aux_row(TABLE, &public_key(DEFERRED_AWARD_EXPIRED, claim));
         let consumed: Option<super::moe3_award::AwardReceipt> =
             route.aux_row(TABLE, &super::moe3_award::row(b'r', claim.as_byte_slice()));
@@ -637,14 +708,16 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
             if deferred_award_contract(route, claim).is_none() { return Err(corrupt()); }
         }
     }
-    for ((_, key), raw) in route.aux.range((TABLE, DEFERRED_AWARD_DUE.to_vec())..)
-        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(DEFERRED_AWARD_DUE)) {
-        let (expires_at, claim) = decode_deferred_award_due_key(key).ok_or_else(corrupt)?;
-        let reservation: Hash64 = borsh::from_slice(raw)?;
-        if deferred_award_contract(route, claim).is_none()
-            || route.aux_row(TABLE, &public_key(DEFERRED_AWARD_WINDOW, claim)) != Some((reservation, expires_at))
-        {
-            return Err(corrupt());
+    for prefix in [DEFERRED_AWARD_DUE, MINIMAL_DEFERRED_AWARD_DUE] {
+        for ((_, key), raw) in route.aux.range((TABLE, prefix.to_vec())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(prefix)) {
+            let (expires_at, claim) = decode_deferred_award_due_key(key).ok_or_else(corrupt)?;
+            let reservation: Hash64 = borsh::from_slice(raw)?;
+            if deferred_award_contract(route, claim).is_none()
+                || route.aux_row(TABLE, &public_key(DEFERRED_AWARD_WINDOW, claim)) != Some((reservation, expires_at))
+            {
+                return Err(corrupt());
+            }
         }
     }
     let mut previous = (0u64, 0u64, None);
@@ -1226,7 +1299,7 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.len() == 72 && key.starts_with(DEFERRED_AWARD_WINDOW) {
         return <(Hash64, u64)>::scan_native_wire_v1(frame);
     }
-    if key.len() == 80 && key.starts_with(DEFERRED_AWARD_DUE) {
+    if key.len() == 80 && (key.starts_with(DEFERRED_AWARD_DUE) || key.starts_with(MINIMAL_DEFERRED_AWARD_DUE)) {
         return Hash64::scan_native_wire_v1(frame);
     }
     if key.len() == 72 && key.starts_with(DEFERRED_AWARD_EXPIRED) {
@@ -4536,7 +4609,11 @@ pub(super) fn fold_terminal_court(
                             if let Some(award) = original.deferred_award {
                                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(DEFERRED_AWARD_CONTRACT, original.original),
                                     Some(&(award.policy_digest, award.last_award_daa, award.economic_depth)))?;
-                                update_deferred_award_window(builder, original.original, reference.reservation, award.last_award_daa)?;
+                                let prefix = minimal_expiry::initial_due_prefix(builder, point,
+                                    original.gc2.as_ref().map(|input| &input.source),
+                                    original.original, reference.reservation, award.last_award_daa)?;
+                                update_deferred_award_window_scoped(builder, original.original, reference.reservation,
+                                    award.last_award_daa, prefix)?;
                             }
                         }
                         builder.write_kernel_row_encoded_v1(TABLE, &public_key(LOCAL_SIGNED_REGISTRATION, original.original), Some(&signed))?;

@@ -85,6 +85,33 @@ impl MinimalSourceConfirmationV1 {
         }
         self.check_contents(state,claim,source)
     }
+    /// A bounded display, available only after the retained native proof passes.
+    /// Private proof fields remain private; no serde or authority constructor is added.
+    pub(crate) fn checked_observation(&self,state:&PalwChainStateV2,claim:Hash64,source:Hash64,max_refs:u32)
+        ->io::Result<serde_json::Value> {
+        if max_refs==0||max_refs>64||self.count>max_refs {
+            return Err(invalid("retained confirmation exceeds observation extent"))
+        }
+        self.check_retained(state,claim,source)?;
+        let mut confirmations=Vec::with_capacity(self.count as usize);
+        for &work in &self.confirmations[..self.count as usize] {
+            let route=state.kernel_route.as_ref().ok_or_else(||invalid("retained observation has no native route"))?;
+            let (r,accepted)=crate::palw_state_v2::gc2_certification::work_with_point(route,work)?
+                .ok_or_else(||invalid("retained observation lost certified Work"))?;
+            let original=state.gc2_original_source(r.original)?
+                .ok_or_else(||invalid("retained observation lost the confirming Original"))?;
+            confirmations.push(serde_json::json!({"work":work,"original":r.original,"originalBlock":original.original_block,
+                "attempt":r.attempt,"selection":r.selection,"certificate":r.certificate,
+                "acceptedBlock":accepted.map(|p|p.0),"acceptedDaa":accepted.map(|p|p.1.to_string()),
+                "executionAnchor":r.execution_anchor,"weightLittleEndianHex":Hash64::from_bytes(r.weight_le).to_string()}));
+        }
+        Ok(serde_json::json!({"version":1,"profile":self.profile,"claim":self.claim,
+            "finalId":self.final_id,"finalBlock":self.final_block,"finalSubject":self.final_subject,
+            "ownWork":self.own_work,"ownCertificate":self.own_certificate,
+            "selectedParent":self.selected_parent,"parentRoot":self.parent_root,"issuanceDaa":self.issuance_daa.to_string(),
+            "totalWorkLittleEndianHex":Hash64::from_bytes(self.total).to_string(),"depth":self.depth,
+            "count":self.count,"confirmations":confirmations,"complete":true}))
+    }
     fn check_contents(&self,state:&PalwChainStateV2,claim:Hash64,source:Hash64)->io::Result<()> {
         let (manifest,capacity,_)=limits(state)?;
         let profile=manifest.contract_id().map_err(|_|invalid("invalid GC2 confirmation identity"))?;
@@ -326,6 +353,19 @@ mod tests {
         assert!(validate_minimal_source_activation_v1(&legacy,25).is_err());
         let mut disabled=m;disabled.maturity=None;
         assert!(validate_minimal_source_activation_v1(&disabled,25).is_err());
+    }
+    #[test]
+    fn resident_confirmation_display_never_promotes_a_placeholder_or_unowned_decoded_row() {
+        let state=PalwChainStateV2::genesis();
+        let blank=empty(2);
+        assert!(blank.checked_observation(&state,h(2),h(8),2).is_err());
+        for limit in [0,65] { assert!(blank.checked_observation(&state,h(2),h(8),limit).is_err()); }
+        let mut decoded=blank;
+        decoded.version=1;decoded.claim=h(2);decoded.selected_parent=h(8);decoded.count=2;
+        decoded.confirmations.copy_from_slice(&[h(11),h(12)]);
+        assert!(decoded.checked_observation(&state,h(2),h(8),1).is_err());
+        assert!(decoded.checked_observation(&state,h(2),h(8),2).is_err());
+        assert!(state.minimal_source_confirmation_observation(h(2),2).unwrap().is_none());
     }
     #[test]
     fn unadopted_profile_cannot_supply_implicit_confirmation_capacity() {

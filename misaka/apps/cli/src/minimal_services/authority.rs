@@ -14,7 +14,7 @@ const MAX_DOCUMENT:usize=8<<20;
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize,clap::ValueEnum)]
 #[serde(rename_all="kebab-case")]
 pub(crate) enum Kind {
-    CycleWorker,ReviewRandomness,CycleLease,JobTemplate,PublicationSuccessors,PaymentSuccessors,MinerSuccessors,
+    CycleWorker,ReviewRandomness,CycleLease,DutyKeys,JobTemplate,PublicationSuccessors,PaymentSuccessors,MinerSuccessors,
     OriginalPolicy,OriginalTemplate,OperationPolicy,MinimalPayments,WorkerPolicy,
     CommonFees,ManagedArchives,OriginalSettings,NativeLease,ResidentPublication,ReviewWorkerSettings,MinerWorkerSettings,MinimalCollector,ReviewGateway,MinerGateway,
 }
@@ -126,6 +126,12 @@ fn draft(kind:Kind,v:&Value,offer:Option<&JobOfferV1>,context:Option<(kaspa_hash
         Kind::ReviewRandomness=>{
             let t:ReviewRandomnessTermsV2=from(v)?;t.check_finite().map_err(fail)?;
             normal(&t,REVIEW_RANDOMNESS_DOMAIN,vec![REVIEW_RANDOMNESS_DOMAIN],vec![Address(t.holder)],vec!["operational worker"])?
+        },
+        Kind::DutyKeys=>{
+            use schema::duty_keys::{DutyKeyPolicyTermsV1,DUTY_KEY_ID_DOMAIN,DUTY_KEY_OWNER_DOMAIN,DUTY_KEY_WORKER_DOMAIN};
+            let t:DutyKeyPolicyTermsV1=from(v)?;t.check_finite().map_err(fail)?;
+            normal(&t,DUTY_KEY_ID_DOMAIN,vec![DUTY_KEY_OWNER_DOMAIN,DUTY_KEY_WORKER_DOMAIN],
+                vec![Legacy(t.owner),Legacy(t.worker)],vec!["native Bond owner","operational worker"])?
         },
         Kind::CycleLease=>{
             let t:CycleLeasePolicyTermsV1=from(v)?;t.check_finite().map_err(fail)?;
@@ -250,7 +256,7 @@ fn signed_bytes(kind:Kind,d:&Draft,keys:&[[u8;2592]],signatures:&[[u8;4627]])->R
     let sig:Vec<_>=signatures.iter().map(|s|faster_hex::hex_string(s)).collect();
     let pk:Vec<_>=keys.iter().map(|k|faster_hex::hex_string(k)).collect();
     let result=match kind {
-        Kind::CycleLease=>serde_json::json!({"terms":d.terms,"owner_key_hex":pk[0],"worker_key_hex":pk[1],"owner_signature_hex":sig[0],"worker_signature_hex":sig[1]}),
+        Kind::DutyKeys|Kind::CycleLease=>serde_json::json!({"terms":d.terms,"owner_key_hex":pk[0],"worker_key_hex":pk[1],"owner_signature_hex":sig[0],"worker_signature_hex":sig[1]}),
         Kind::ReviewRandomness|Kind::PaymentSuccessors=>serde_json::json!({"terms":d.terms,"signature_hex":sig[0]}),
         Kind::OriginalPolicy=>serde_json::json!({"terms":d.terms,"ownerSignature":sig[0],"producerSignature":sig[1],"supplierSignature":sig[2]}),
         Kind::OriginalTemplate=>serde_json::json!({"terms":d.terms,"owner_signature":sig[0],"producer_signature":sig[1],"supplier_signature":sig[2]}),
@@ -342,9 +348,12 @@ pub(crate) async fn run(ctx:&Ctx,args:AuthorityArgs)->CliResult{
             // including whitespace. Inspection never substitutes reserialization.
             if let Some(actual)=settings_identity(kind,&raw){d.id=actual;}
             if unsigned{show(ctx,json,kind,&d,&input,false);return Ok(())}
+            if kind==Kind::DutyKeys {
+                let _:schema::duty_keys::SignedDutyKeyPolicyV1=serde_json::from_slice(&raw).map_err(fail)?;
+            }
             let supplied=public_key_file.iter().map(|p|public(p)).collect::<Result<Vec<_>,_>>()?;
             let (public,proofs)=match kind {
-                Kind::CycleLease=>(vec![key_hex(&v["owner_key_hex"])?,key_hex(&v["worker_key_hex"])?],
+                Kind::DutyKeys|Kind::CycleLease=>(vec![key_hex(&v["owner_key_hex"])?,key_hex(&v["worker_key_hex"])?],
                     vec![proof(&v["owner_signature_hex"])?,proof(&v["worker_signature_hex"])?]),
                 Kind::ReviewRandomness|Kind::PaymentSuccessors=>(supplied.clone(),vec![proof(&v["signature_hex"])?]),
                 Kind::OriginalPolicy=>(supplied.clone(),vec![proof(&v["ownerSignature"])?,proof(&v["producerSignature"])?,proof(&v["supplierSignature"])?]),
@@ -396,5 +405,59 @@ mod tests {
         assert_eq!(a,misaka_palw_remote::tb1_exposure::gc2_panel_vote::worker_configuration_id(&compact));
         // Inspect uses the actual raw input identity, not prepared.id.
         assert_ne!(settings_identity(Kind::ReviewWorkerSettings,&compact).unwrap(),prepared.id);
+    }
+
+    #[test]
+    fn duty_key_policy_keeps_owner_worker_domains_and_finite_lineage() {
+        use schema::duty_keys::{DutyKeyPolicyTermsV1,SignedDutyKeyPolicyV1,DUTY_KEY_OWNER_DOMAIN,DUTY_KEY_WORKER_DOMAIN};
+        let owner=ValidatorKey::from_seed([71;32]);
+        let worker=ValidatorKey::from_seed([72;32]);
+        let keys=[<[u8;2592]>::try_from(owner.public_key()).unwrap(),
+                  <[u8;2592]>::try_from(worker.public_key()).unwrap()];
+        let id=|n|Hash64::from_u64_word(n);
+        let terms=serde_json::json!({
+            "version":1,"genesis":id(1),
+            "consensus_params":kaspa_hashes::Hash::from_u64_word(2),
+            "consensus_schedule":kaspa_hashes::Hash::from_u64_word(3),
+            "profile":id(4),"initial_assignment":id(5),"initial_authority":id(6),
+            "owner":kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&keys[0]),
+            "worker":kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&keys[1]),
+            "channels":[id(7),id(8),id(9)],"maximum_successor_generations":2,
+            "not_before_daa":10,"expires_daa":200,"drain_until_daa":500,
+            "maximum_bindings":2,"maximum_signed_bytes":1048576,
+            "maximum_retained_bytes":4194304,"maximum_role_exposure_sompi":1000,
+            "maximum_service_until_daa":900,"maximum_evidence_until_daa":1000
+        });
+        let d=draft(Kind::DutyKeys,&terms,None,None).unwrap();
+        assert_eq!(d.roles,vec!["native Bond owner","operational worker"]);
+        let signatures=[owner.sign_with_context(&d.body,DUTY_KEY_OWNER_DOMAIN),
+                        worker.sign_with_context(&d.body,DUTY_KEY_WORKER_DOMAIN)];
+        verify(&d,&keys,&signatures).unwrap();
+        let raw=signed_bytes(Kind::DutyKeys,&d,&keys,&signatures).unwrap();
+        let decoded:SignedDutyKeyPolicyV1=serde_json::from_slice(&raw).unwrap();
+        let restored=draft(Kind::DutyKeys,&value(&decoded.terms).unwrap(),None,None).unwrap();
+        assert_eq!(restored.body,d.body);assert_eq!(restored.id,d.id);
+        verify(&restored,&keys,&signatures).unwrap();
+        assert!(verify(&d,&[keys[1],keys[0]],&[signatures[1],signatures[0]]).is_err());
+        let wrong_domain=[owner.sign_with_context(&d.body,DUTY_KEY_WORKER_DOMAIN),
+                          worker.sign_with_context(&d.body,DUTY_KEY_OWNER_DOMAIN)];
+        assert!(verify(&d,&keys,&wrong_domain).is_err());
+        let mut changed=terms.clone();
+        changed["initial_assignment"]=serde_json::to_value(id(10)).unwrap();
+        let different=draft(Kind::DutyKeys,&changed,None,None).unwrap();
+        assert!(verify(&different,&keys,&signatures).is_err());
+        for (field,value) in [
+            ("maximum_successor_generations",serde_json::json!(0)),
+            ("maximum_bindings",serde_json::json!(0)),
+            ("maximum_signed_bytes",serde_json::json!(0)),
+            ("maximum_retained_bytes",serde_json::json!(0)),
+            ("expires_daa",serde_json::json!(10)),
+            ("drain_until_daa",serde_json::json!(u64::MAX)),
+        ] {
+            let mut invalid=terms.clone();invalid[field]=value;
+            assert!(draft(Kind::DutyKeys,&invalid,None,None).is_err(),"{field}");
+        }
+        let typed:DutyKeyPolicyTermsV1=serde_json::from_value(terms).unwrap();
+        assert_eq!(borsh::to_vec(&typed).unwrap(),d.body);
     }
 }

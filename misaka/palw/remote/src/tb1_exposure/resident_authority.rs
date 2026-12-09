@@ -7,6 +7,7 @@ use kaspa_consensus_core::{Hash64,api::ConsensusApi,tx::TransactionOutpoint,
     palw_minimal_review_v1::MinimalReviewJobTermsV1,palw_tb1::stage_capacity::Resources};
 use std::io;
 pub mod legacy;
+pub mod duty_keys;
 fn bad(s:impl std::fmt::Display)->io::Error {io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
 pub fn authority_id(domain:&[u8],body:&[u8])->Hash64 {
     Hash64::from_bytes(*blake2b_simd::blake2b(&[domain,body].concat()).as_array())

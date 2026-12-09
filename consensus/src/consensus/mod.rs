@@ -1873,6 +1873,9 @@ impl ConsensusApi for Consensus {
             let import_epoch = self.virtual_processor.palw_producer_context_v1(tip, next_daa, committed)
                 .map_err(Error::other)?;
             let details = capacity_v1::review_adoption_parent_v1(state, tip, next_daa, candidate.as_ref())?;
+            let actual_resource_usage = kaspa_consensus_core::palw_state_v2::fast_cycle::native_capacity_review_v1(
+                params, self, state, next_daa,
+            )?;
             let view = serde_json::json!({
                 "schema": "misaka.gc2.capacity-adoption-review.v1",
                 "point": tip, "sourceCommittedRoot": committed,
@@ -1884,7 +1887,7 @@ impl ConsensusApi for Consensus {
                 "installedCapacityId": installed.capacity().map(|capacity| capacity.id()).transpose()?,
                 "nextTemplateContext": {"selectedParent": tip, "daaScore": next_daa, "blueScore": next_blue},
                 "nativeImportEpoch": import_epoch,
-                "details": details, "readOnly": true, "activated": false,
+                "details": details, "actualResourceUsage": actual_resource_usage, "readOnly": true, "activated": false,
                 "qualification": "Current native preparation only; the first active child must still pass the ordinary fold."
             });
             let stores = self.virtual_stores.read();

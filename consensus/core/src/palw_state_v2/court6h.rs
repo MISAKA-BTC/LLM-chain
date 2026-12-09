@@ -26,7 +26,7 @@ const MAX_ACTIVE_SCAN: usize = 256;
 mod job_capacity;
 #[path = "court6h_material.rs"]
 mod material;
-pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth};
+pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth, check_job_capacity};
 pub(super) use material::{accept_material_reply, reserve_material_batch, startup_material_receipt_matches};
 
 fn invalid() -> io::Error {

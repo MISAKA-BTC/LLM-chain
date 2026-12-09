@@ -321,7 +321,8 @@ impl CommonFeePlanV1 {
                     if entry.assignment == Hash64::default() || !matches!(entry.packet.as_str(),
                         "fast-cycle-resident.packet" | "resident-job-v2.packet" | "resident-cycle-lease-v1.packet"
                         | "minimal-randomness-resident-v2.packet" | "minimal-review-resident-v2.packet"
-                        | "minimal-miner-resident-v2.packet" | "resident-mining-group-v2.packet") {
+                        | "minimal-miner-resident-v2.packet" | "resident-mining-group-v2.packet"
+                        | "resident-role-publication-v1.packet") {
                         return Err(invalid("unknown or empty resident fee authority"));
                     }
                 }
@@ -390,6 +391,17 @@ mod common_fee_plan_tests {
         assert!(initial.validate().is_ok());
         assert!(initial.id().is_ok());
         assert!(plan("gc2-ready-0.packet", "gc2-reservation").validate().is_ok());
+    }
+    #[test]
+    fn native_role_publication_requires_its_exact_new_payer_plan_scope() {
+        let mut next = plan("resident-role-publication-v1.packet", "ordinary-policy");
+        next.validate().unwrap();
+        assert_ne!(next.id().unwrap(), plan("resident-cycle-lease-v1.packet", "ordinary-policy").id().unwrap());
+        assert_ne!(next.id().unwrap(), plan("fast-cycle-resident.packet", "ordinary-policy").id().unwrap());
+        next.entries[0].assignment = Hash64::default();
+        assert!(next.validate().is_err());
+        assert!(plan("resident-role-publication-v1.packet", "gc2-reservation").validate().is_err());
+        assert!(plan("resident-role-publication-v2.packet", "ordinary-policy").validate().is_err());
     }
     #[test]
     fn fee_plan_rejects_reservation_purpose_changes_and_unnamed_resident_authority() {

@@ -4181,6 +4181,32 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if matches!(request.view.as_str(), "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1") {
+            let query = crate::resident_observation::parse(&request.view, &request.key)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            let tip = query.tip();
+            static RESIDENT_OBSERVATION: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+            let permit = RESIDENT_OBSERVATION.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(1))).clone().try_acquire_owned()
+                .map_err(|_| RpcError::General("resident native observation is busy; retry without changing the chain".into()))?;
+            let manager = self.consensus_manager.clone();
+            let config = self.config.clone();
+            let instance = manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, found, view) = session.spawn_blocking(move |api| {
+                // Cancellation must not release the native-work bound while the
+                // blocking callback is still using the pinned consensus owner.
+                let _permit = permit;
+                if !manager.is_current_consensus_v1(api) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "resident observation consensus instance changed"));
+                }
+                let result = crate::resident_observation::inspect(api, &config.params, query)?;
+                if !manager.is_current_consensus_v1(api) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "resident observation consensus instance changed"));
+                }
+                Ok(result)
+            }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found, now_daa, view_json: view.to_string() });
+        }
         if request.view == "natural-target-v1" {
             let (tip, snapshot) = crate::natural_target::parse_status(&request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;

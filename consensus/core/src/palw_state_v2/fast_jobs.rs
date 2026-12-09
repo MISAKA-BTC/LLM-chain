@@ -266,8 +266,9 @@ pub fn verify_admission(
     Ok(proof)
 }
 
-/// Read-only native funding and exact initial-byte preflight. This returns no
-/// admission token, reserves no funds and cannot be bound by the accepting fold.
+/// Read-only native funding, Court capacity and exact initial-byte preflight for
+/// one prospective Job at its exact selected source. This returns no admission
+/// token, reserves no funds and cannot prove a multi-Job or future horizon.
 pub fn preflight_unsigned(
     params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,body:&JobOfferV1,
     candidate_blue:u64,candidate_daa:u64,
@@ -282,7 +283,15 @@ pub fn preflight_unsigned(
     // accepting block. validate() and bind() cannot accept this projection.
     let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
     let (row,_,_,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
-    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref())
+    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref())?;
+    let lease=state.fast_cycle_lease(body.lease)?.ok_or_else(||invalid("Court capacity lease missing"))?;
+    let policy=lease.profile.court;
+    policy.check_native_terms(body.job.court,body.job.local,body.job.split,policy.per_turn).map_err(invalid)?;
+    // Identical configured native slice to PalwTransitionExtrasV1 at acceptance.
+    // No signature/admission receipt is synthesized and no capacity is reserved.
+    let supply=params.palw_winner_service_capacity_at(point.daa_score)
+        .ok_or_else(||invalid("missing actual native Court supply"))?;
+    super::court6h::check_job_capacity(state,point.daa_score,policy,supply).map_err(io::Error::other)
 }
 
 fn project_offer(
