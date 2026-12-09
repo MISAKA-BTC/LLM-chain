@@ -61,6 +61,9 @@ pub struct AdmissionProposal {
     pub generation: u64,
     pub deadline_exclusive: u64,
 }
+crate::palw_native_resource_v1::native_struct!(crate::palw_qf1::ReadoutMetadata; manifest, final_norm, scales);
+crate::palw_native_resource_v1::native_struct!(AdmissionProposal; proposal_id, model, artifact_root, registration_ref,
+    readout, descriptor, kernel_contract, measurement_ref, policy, policy_version, generation, deadline_exclusive);
 
 impl AdmissionProposal {
     pub fn evidence_payload(&self) -> io::Result<Vec<u8>> {

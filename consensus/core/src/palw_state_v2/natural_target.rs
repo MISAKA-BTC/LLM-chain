@@ -167,7 +167,7 @@ impl PalwChainStateV2 {
         job.validate()?;
         // This existing native quote verifies the real source/model/bond caps;
         // the reference amount alone never grants an issuance or spend right.
-        let (_,ask)=job.quote.budget_ask_at(params,self,daa).map_err(io::Error::other)?;
+        let (_,ask)=job.quote.budget_ask_at(params,self,daa).map_err(|e|io::Error::new(io::ErrorKind::InvalidData,format!("native Job budget quote rejected: {e:?}")))?;
         if ask.reward_sompi!=given.reserved_reward {
             return Err(invalid("native reservation differs from maximum Job reward"));
         }

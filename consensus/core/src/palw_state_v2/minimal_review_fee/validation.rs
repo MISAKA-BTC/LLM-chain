@@ -48,7 +48,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
         }else if exact(k,ACTIVE,64){let id=Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_|INVALID)?);
             let lease:Hash64=borsh::from_slice(raw).map_err(|_|INVALID)?;active.insert(id,lease);
         }else if k.starts_with(LOCK){let input:TransactionOutpoint=borsh::from_slice(&k[LOCK.len()..]).map_err(|_|INVALID)?;
-            let id:Hash64=borsh::from_slice(raw).map_err(|_|INVALID)?;if locks.insert(input,id).is_some(){return Err(INVALID)}
+            let id:Hash64=borsh::from_slice(raw).map_err(|_|INVALID)?;if locks.insert((input.transaction_id,input.index),id).is_some(){return Err(INVALID)}
         }else{return Err(INVALID)}
     }
     let mut seen_payments=BTreeSet::new();
@@ -89,7 +89,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
         }
         if input!=a.head||amount!=a.remaining||service!=a.service_paid||txfees!=a.transaction_fees{return Err(INVALID)}
         if let Some((release,clock))=a.released.value {
-            if locks.remove(&a.head).is_some()||active.remove(&a.offer).is_some(){return Err(INVALID)}
+            if locks.remove(&(a.head.transaction_id,a.head.index)).is_some()||active.remove(&a.offer).is_some(){return Err(INVALID)}
             let mut completed=0;
             if let Some(claim)=a.claim.value {for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC]{
                 if let Some(signed)=state.minimal_review_signed_approval(claim,role).map_err(|_|INVALID)?{
@@ -101,7 +101,7 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
             }}
             if completed!=2&&!matches!(row.phase,super::super::fast_jobs::JobPhaseV1::Unexecuted{..})
                 &&clock<terms.original_deadline_ms&&release.daa_score<=terms.original_deadline_daa{return Err(INVALID)}
-        }else if locks.remove(&a.head)!=Some(a.offer)||active.remove(&a.offer)!=Some(a.lease){return Err(INVALID)}
+        }else if locks.remove(&(a.head.transaction_id,a.head.index))!=Some(a.offer)||active.remove(&a.offer)!=Some(a.lease){return Err(INVALID)}
     }
     if !locks.is_empty()||!active.is_empty()||!slots.is_empty()||!finals.is_empty()||seen_payments.len()!=payments.len(){return Err(INVALID)}
     for ((t,k),raw) in route.aux.range((TABLE,super::super::fast_jobs::OFFER.to_vec())..){

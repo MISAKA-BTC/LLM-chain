@@ -59,14 +59,14 @@ pub(super) fn bind(b:&mut TransitionBuilder<'_>,claim:Hash64,receipt:&AwardRecei
     proof:&super::gc2_confirmation::MinimalRewardSourceProofV1)
     ->Result<(),PalwStateV2Error>{
     let invalid=PalwStateV2Error::DeltaMismatch("minimal issuance changes original fee settlement");
-    let route=b.state.kernel_route.as_ref().ok_or(invalid)?;
+    let route=b.state.kernel_route.as_ref().ok_or(invalid.clone())?;
     let old=slot_key(false,q.offer);let new=slot_key(true,claim);
-    let mut s=decode(&old,route.aux.get(&(TABLE,old.clone())).ok_or(invalid)?).map_err(|_|invalid)?;
+    let mut s=decode(&old,route.aux.get(&(TABLE,old.clone())).ok_or(invalid.clone())?).map_err(|_|invalid.clone())?;
     if s.awarded||route.aux.contains_key(&(TABLE,new.clone()))||q.claim!=claim
-        ||b.state.minimal_review_reward_quote(claim,receipt.coinbase).map_err(|_|invalid)?.as_ref()!=Some(q){return Err(invalid)}
+        ||b.state.minimal_review_reward_quote(claim,receipt.coinbase).map_err(|_|invalid.clone())?.as_ref()!=Some(q){return Err(invalid)}
     if s.confirmation.capacity()!=proof.confirmation().capacity()
-        || borsh::to_vec(&s.confirmation).map_err(|_|invalid)?.len()
-            !=borsh::to_vec(proof.confirmation()).map_err(|_|invalid)?.len(){return Err(invalid)}
+        || borsh::to_vec(&s.confirmation).map_err(|_|invalid.clone())?.len()
+            !=borsh::to_vec(proof.confirmation()).map_err(|_|invalid.clone())?.len(){return Err(invalid)}
     s.confirmation=proof.confirmation().clone();
     s.awarded=true;s.receipt=MinimalReviewAwardReceiptV2{version:2,source:receipt.source,block:receipt.block,
         work:receipt.work,reservation:receipt.reservation,quote:q.clone()};
@@ -130,31 +130,31 @@ pub(in crate::palw_state_v2) fn validate_state(state:&PalwChainStateV2)->Result<
     let Some(route)=state.kernel_route.as_ref() else{return Ok(())};let mut owners=BTreeMap::new();let mut awarded=BTreeMap::new();
     for ((t,k),raw) in route.aux.range((TABLE,PREFIX.to_vec())..){
         if *t!=TABLE||!k.starts_with(PREFIX){break}
-        let s=decode(k,raw).map_err(|_|invalid)?;
-        let offer=state.fast_cycle_offer(s.offer).map_err(|_|invalid)?.ok_or(invalid)?;
+        let s=decode(k,raw).map_err(|_|invalid.clone())?;
+        let offer=state.fast_cycle_offer(s.offer).map_err(|_|invalid.clone())?.ok_or(invalid.clone())?;
         if offer.offer.review.is_none()||offer.offer.lease!=s.lease||owners.insert(s.offer,()).is_some(){return Err(invalid)}
         if s.awarded{
             if awarded.insert(s.receipt.quote.claim,s.offer).is_some(){return Err(invalid)}
-            s.confirmation.check_retained(state,s.receipt.quote.claim,s.receipt.source).map_err(|_|invalid)?;
-            let receipt=state.moe3_award_receipt(s.receipt.quote.claim).ok_or(invalid)?;
-            checked(route,s.receipt.quote.claim,&receipt).map_err(|_|invalid)?;
-            if state.minimal_review_reward_quote(s.receipt.quote.claim,receipt.coinbase).map_err(|_|invalid)?
+            s.confirmation.check_retained(state,s.receipt.quote.claim,s.receipt.source).map_err(|_|invalid.clone())?;
+            let receipt=state.moe3_award_receipt(s.receipt.quote.claim).ok_or(invalid.clone())?;
+            checked(route,s.receipt.quote.claim,&receipt).map_err(|_|invalid.clone())?;
+            if state.minimal_review_reward_quote(s.receipt.quote.claim,receipt.coinbase).map_err(|_|invalid.clone())?
                 !=Some(s.receipt.quote){return Err(invalid)}
             if route.aux.contains_key(&(TABLE,row(b'L',s.receipt.quote.claim.as_byte_slice()))){return Err(invalid)}
-        } else if s.confirmation!=super::gc2_confirmation::MinimalSourceConfirmationV1::placeholder(state).map_err(|_|invalid)? {
+        } else if s.confirmation!=super::gc2_confirmation::MinimalSourceConfirmationV1::placeholder(state).map_err(|_|invalid.clone())? {
             return Err(invalid)
         }
     }
     for ((t,k),raw) in route.aux.range((TABLE,super::super::fast_jobs::OFFER.to_vec())..){
         if *t!=TABLE||!k.starts_with(super::super::fast_jobs::OFFER){break}
-        let offer:super::super::fast_jobs::AcceptedJobOfferV1=borsh::from_slice(raw).map_err(|_|invalid)?;
+        let offer:super::super::fast_jobs::AcceptedJobOfferV1=borsh::from_slice(raw).map_err(|_|invalid.clone())?;
         if offer.offer.review.is_some()!=owners.contains_key(&offer.id()){return Err(invalid)}
     }
     let prefix=row(b'r',&[]);
     for ((t,k),_) in route.aux.range((TABLE,prefix.clone())..){
         if *t!=TABLE||!k.starts_with(&prefix){break}
-        let claim=Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_|invalid)?);
-        if let Some(offer)=state.minimal_review_original_offer(claim).map_err(|_|invalid)?
+        let claim=Hash64::from_bytes(k[prefix.len()..].try_into().map_err(|_|invalid.clone())?);
+        if let Some(offer)=state.minimal_review_original_offer(claim).map_err(|_|invalid.clone())?
             && offer.offer.review.is_some() && awarded.get(&claim)!=Some(&offer.id()){return Err(invalid)}
     }
     Ok(())
@@ -165,9 +165,9 @@ pub(in crate::palw_state_v2) fn check_delta(delta:&PalwStateDeltaV2)->Result<(),
         let PalwDeltaEntryV2::KernelRouteRow{table,key:k,old,new}=e else{continue};
         if !k.starts_with(PREFIX){continue}if *table!=TABLE{return Err(invalid)}
         match (old,new){
-            (None,Some(raw))=>{let s=decode(k,raw).map_err(|_|invalid)?;
+            (None,Some(raw))=>{let s=decode(k,raw).map_err(|_|invalid.clone())?;
                 if s.awarded&&s.receipt.block!=delta.point.block{return Err(invalid)}},
-            (Some(raw),None)=>{if decode(k,raw).map_err(|_|invalid)?.awarded{return Err(invalid)}},
+            (Some(raw),None)=>{if decode(k,raw).map_err(|_|invalid.clone())?.awarded{return Err(invalid)}},
             _=>return Err(invalid),
         }
     }Ok(())

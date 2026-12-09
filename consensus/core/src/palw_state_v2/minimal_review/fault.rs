@@ -1,5 +1,6 @@
 //! Ordinary objective CCU Court receipt and individually funded recovery.
 use super::*;
+use crate::palw_offence_v1::PalwOffenceKindV1;
 use crate::palw_minimal_review_v1::court::{self,WorkFactsCaseV1,WorkFactsFaultReceiptV1,IndividualWorkFaultV1,WorkFaultActorV1};
 pub(super) const FAULT:&[u8]=b"MinimalReview/v2/work-fault/";
 #[derive(Clone,Debug,BorshSerialize,BorshDeserialize)]

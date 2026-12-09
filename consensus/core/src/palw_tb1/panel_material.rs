@@ -479,6 +479,7 @@ pub struct PanelMaterialCase {
     pub(crate) index: u64,
     pub(crate) pending: bool,
 }
+crate::palw_native_resource_v1::native_struct!(PanelMaterialCase; request, deadline, attempt, root, count, index, pending);
 
 impl PanelMaterialCase {
     /// Select just the requested record from a producer's retained End disclosure.
@@ -658,6 +659,7 @@ pub struct MaterialPayment {
     pub payer: Hash64,
     pub fee: u64,
 }
+crate::palw_native_resource_v1::native_struct!(MaterialPayment; transaction, input, payer, fee);
 
 pub struct VerifiedMaterialPayment {
     block: Hash64,

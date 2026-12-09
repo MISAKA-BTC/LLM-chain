@@ -252,7 +252,7 @@ pub(super) fn fold_dealer_plan(
         .transpose()
         .map_err(|_| err.clone())?
         .unwrap_or(0);
-    let shared = crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(builder.state, pending.policy.id().map_err(|_| err.clone())?).map_err(|_| err.clone())?;
+    let shared = crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(&builder.state, pending.policy.id().map_err(|_| err.clone())?).map_err(|_| err.clone())?;
     if &plan.context != point
         || shared != (plan.shared_units.is_some() || plan.selected.is_some())
         || plan.selected.is_some() != plan.authorization.is_some_and(|a| plan2::uses_selected_funding(a.version))
@@ -413,7 +413,7 @@ pub(super) fn settle_unactivated(builder: &mut TransitionBuilder<'_>, point: &Pa
         }
         if plan2_opening.is_some_and(|a| plan2::uses_selected_funding(a.version)) {
             selected_slots::remove(builder, reservation)?;
-        } else if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(builder.state, pending.policy.id().map_err(|_| err.clone())?).map_err(|_| err.clone())? {
+        } else if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(&builder.state, pending.policy.id().map_err(|_| err.clone())?).map_err(|_| err.clone())? {
             builder.write_kernel_row_encoded_v1::<shared_units::BookedUnits>(TABLE, &key(shared_units::PREFIX, reservation), None)?;
         }
         if plan2_opening.is_some_and(|a| plan2::uses_conditional_funding(a.version)) {

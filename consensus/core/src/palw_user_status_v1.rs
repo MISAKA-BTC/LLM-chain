@@ -822,7 +822,7 @@ fn palw_status_view_unchecked_with_cut_v1(
             let receipt = state.moe3_award_receipt(claim);
             let service = funding.as_ref().zip(receipt.as_ref()).filter(|(f, _)| f.expiry_close_slot.is_some())
                 .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_native_award(
-                    state.kernel_route.as_ref()?,claim,r,f).ok());
+                    state.kernel_route()?,claim,r,f).ok());
             let minimal=state.moe3_minimal_review_award(claim).ok().flatten();
             Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award", "root": state.state_root(),

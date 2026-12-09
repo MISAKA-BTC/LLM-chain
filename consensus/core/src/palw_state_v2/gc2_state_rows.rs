@@ -26,8 +26,6 @@ wire_struct!(IsolatedGc2Manifest; u16, Hash64, Hash64, u16, u64, BootstrapCommit
     CertificationRules, fold::IsolatedDealerDescriptor, [u8; 64], u32, Option<MaturityRules>, Option<ForfeitureRules>);
 wire_struct!(super::gc2_protocol_profile::ProtocolProfileRow; u16, IsolatedGc2Manifest);
 use crate::palw_gc2::public_activation::{PublicActivationV1, PublicServiceRulesV1};
-wire_struct!(crate::palw_tb1::winner_clock::Policy; u64, u64, u64, u64, u64, u64, u64, u64,
-    u64, u64, u64, u64, u64, u64, u64, u32);
 wire_struct!(PublicServiceRulesV1; u16, Hash64, Hash64, u64, u64,
     crate::palw_tb1::winner_clock::Policy, calendar::SharedSupply);
 wire_struct!(PublicActivationV1; u16, IsolatedGc2Manifest, PublicServiceRulesV1);

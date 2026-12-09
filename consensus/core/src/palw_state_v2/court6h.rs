@@ -140,6 +140,9 @@ pub struct PayloadPinsV1 {
     pub unavailable_evidence: bool,
     pub fault_collection: bool,
 }
+crate::palw_native_resource_v1::native_struct!(PayloadPinsV1; missing_public_window, public_window_open, timely_followup,
+    unresolved_case_or_supply, unfinished_split, unavailable_evidence, fault_collection);
+crate::palw_native_resource_v1::wire::wire_struct!(PayloadPinsV1; bool, bool, bool, bool, bool, bool, bool);
 impl PayloadPinsV1 {
     pub fn required(&self) -> bool {
         self.missing_public_window

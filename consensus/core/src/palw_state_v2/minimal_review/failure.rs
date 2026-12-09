@@ -16,7 +16,7 @@ fn clear(p:PayloadPinsV1)->bool {
     p.missing_public_window&&!p.public_window_open&&!p.timely_followup&&!p.unresolved_case_or_supply
         &&!p.unfinished_split&&!p.unavailable_evidence&&!p.fault_collection
 }
-pub(super) fn failure_from_route(route:&PalwKernelRouteStateV1,claim:Hash64)->io::Result<Option<FailedMinimalReviewV1>> {
+pub(in crate::palw_state_v2) fn failure_from_route(route:&PalwKernelRouteStateV1,claim:Hash64)->io::Result<Option<FailedMinimalReviewV1>> {
     let Some(row):Option<FailedMinimalReviewV1>=read(route,key(FAILED,claim))? else{return Ok(None)};
     let snapshot:MinimalCandidateSnapshotV1=read(route,key(SNAPSHOT,row.snapshot))?.ok_or_else(||invalid("failed Job lost immutable snapshot"))?;
     let work=work_from_route(route,claim)?;

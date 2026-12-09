@@ -268,9 +268,6 @@ impl<'de> serde::Deserialize<'de> for PublicActivationV1 {
     }
 }
 
-crate::palw_native_resource_v1::native_struct!(CourtPolicy; from_daa, notice, hard, material, liability,
-    data, reexecution, filing, adjudication, inclusion, daa_per_service_unit, replay_units_per_daa,
-    network_stock_bytes, evidence_bytes, source_body_bytes, max_position_tiles);
 crate::palw_native_resource_v1::native_struct!(PublicServiceRulesV1; version, first_assignment,
     predecessor_assignment, predecessor_generation, default_rules_version, court, shared);
 crate::palw_native_resource_v1::native_struct!(PublicActivationV1; version, manifest, rules);
