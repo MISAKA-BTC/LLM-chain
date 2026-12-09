@@ -94,3 +94,15 @@ R10時点では、新規P2 Claimの通常EXEC closeは当時の条件で受付�
 1. 選択枝でTB1復旧・役務鍵とSmolLM2の状態を再照合。残っている正規署名・資金工程を承認範囲内で行い、SmolLM2の結合、MAD2認可、市場移行、資本割当とseasoning後のモデル配分を確認する。
 2. 配分に初回TB1のEXEC日程を合わせ、正規登録・VSS・EXEC/PANEL・実推論・自然当選・G14・Final・PALW実ブロックを同じClaimで追跡する。
 3. 4台でTicket一回消費、MOE3の原資と配分、POSITION残高増加、市場reserveを照合し、必要な購入・売却も取引IDと前後残高で確認する。commit、digest、Claim・Final・受賞block、決済ID、POSITION配分量をPLANS.mdと公開証跡へ記録する。
+
+
+## 12月9日　既定日程589の検証状況と公開入口の照合
+
+12月09日 17時01分 JST時点。固定候補は `589e9b456b707654ef71ad34deac70f3c2425479`、treeは `89847a623733ddf5a1cd597b1ee33b64c96f6f00`。全11,579入力の一致を確認した。通常コードとテストコードの型検査は終了0、306.3秒、入力変化0件。ML-DSA対応OpenSSLを使うPython回帰は595件全件合格、skip 0件。Rustの実行回帰はテスト実行ファイルを生成中で、実行合格の判定は未取得。候補589の通常Linux releaseもビルド中で、同候補によるG09/G10は未実施。 [型検査](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/cargo-default-589e9b456b70-typecheck-20261209T072603Z.result.json) ／ [Python回帰](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/independent-default-589e9b456b70-python-regressions.json)
+
+比較基準 `98db3b7378b9a17bd9e877bc87dc3c6a38ee2295` はnative Linux x86_64 muslの通常releaseを完成し、正規T12のDAA24,338から24,620までを照合した。保存点の1本体と通常投入577本体、564受理群、6carriage、7時点の全型付き資産インベントリが一致。cold restart後も578本体と564受理群が一致し、953ファイル・6,548,965,088 Bの旧バックアップからの復旧で元のPALW・UTXO・EVM commitmentを再現した。旧版更新前、候補更新後、候補cold復旧、旧版backup復旧の4起動はすべて正常終了。最終状態の26 Bond、83 Claim、84段階別Court、194 Panel責任、既存POSITION等を比較した。開いたCourt sessionは0件。 [G09/G10総括](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/published/native-records/g09-g10-summary.json) ／ [全gate結果](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/published/native-records/historical-gates.json)
+
+公開入口のsource照合では、589のKEY06既定日程とGC2PLAN6は、隔離Devnet-1の固定profile・履歴anchor・第5世代assignmentに結び付くことを確認した。通常Linuxの公開T12履歴検証が覆う範囲は既存台帳の保全と更新・復旧である。次期機能の公開採択には、公開network/genesis/profile、最初の未署名後継cohort、発効条件を通常Node/CLI・署名・受付・復元へ接続した候補を固定し、その候補の実行結果と配布digestを照合する必要がある。DAA2630は隔離採択の値。公開Fenceの判定は保留を継続する。 [公開入口と検証範囲](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/candidate-589-public-entry-scope.md)
+
+
+Linux候補589の実行状態は [継続更新する現在状態](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/default-589e9b456b70/canonical-current-status.json) に保存する。16時41分JSTのビルド開始、実Cargoプロセス、source照合、資源推移、再生・復旧の実行段階と各receiptへの参照を含む。転送完了時の記録には、その時点の実施状況と観測時刻を保持している。

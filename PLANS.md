@@ -3197,3 +3197,24 @@ Linuxは前身98db3b7378b9a17bd9e877bc87dc3c6a38ee2295の通常releaseと正規T
 - 新KEY06の手数料は旧652062 sompi上限を超える見込み。実パラメータ/入力/出力を使う署名前見積りを追加し、全4入力を確認してからproof/journalへ進む。上限の変更・第5世代の署名・送金は未実行。
 - 17b3c66a41a6旧手動日程snapshotの型検査は合格したが、test buildはSIGTERM終了(-15)。未実行回帰を合格扱いしない。以下の統合候補について型検査・Rust回帰・バイナリ作成をこれから実施する。
 - 公開testnet-12への配備・Fence発効は保留を継続。
+
+
+## 12月9日　既定日程589の検証状況と公開入口の照合
+
+12月09日 17時01分 JST時点。固定候補は `589e9b456b707654ef71ad34deac70f3c2425479`、treeは `89847a623733ddf5a1cd597b1ee33b64c96f6f00`。全11,579入力の一致を確認した。通常コードとテストコードの型検査は終了0、306.3秒、入力変化0件。ML-DSA対応OpenSSLを使うPython回帰は595件全件合格、skip 0件。Rustの実行回帰はテスト実行ファイルを生成中で、実行合格の判定は未取得。候補589の通常Linux releaseもビルド中で、同候補によるG09/G10は未実施。 [型検査](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/cargo-default-589e9b456b70-typecheck-20261209T072603Z.result.json) ／ [Python回帰](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/independent-default-589e9b456b70-python-regressions.json)
+
+比較基準 `98db3b7378b9a17bd9e877bc87dc3c6a38ee2295` はnative Linux x86_64 muslの通常releaseを完成し、正規T12のDAA24,338から24,620までを照合した。保存点の1本体と通常投入577本体、564受理群、6carriage、7時点の全型付き資産インベントリが一致。cold restart後も578本体と564受理群が一致し、953ファイル・6,548,965,088 Bの旧バックアップからの復旧で元のPALW・UTXO・EVM commitmentを再現した。旧版更新前、候補更新後、候補cold復旧、旧版backup復旧の4起動はすべて正常終了。最終状態の26 Bond、83 Claim、84段階別Court、194 Panel責任、既存POSITION等を比較した。開いたCourt sessionは0件。 [G09/G10総括](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/published/native-records/g09-g10-summary.json) ／ [全gate結果](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/published/native-records/historical-gates.json)
+
+公開入口のsource照合では、589のKEY06既定日程とGC2PLAN6は、隔離Devnet-1の固定profile・履歴anchor・第5世代assignmentに結び付くことを確認した。通常Linuxの公開T12履歴検証が覆う範囲は既存台帳の保全と更新・復旧である。次期機能の公開採択には、公開network/genesis/profile、最初の未署名後継cohort、発効条件を通常Node/CLI・署名・受付・復元へ接続した候補を固定し、その候補の実行結果と配布digestを照合する必要がある。DAA2630は隔離採択の値。公開Fenceの判定は保留を継続する。 [公開入口と検証範囲](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-held-fleet/candidate-589-public-entry-scope.md)
+
+
+Linux候補589の実行状態は [継続更新する現在状態](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-linux-preflight.LVNfgU/default-589e9b456b70/canonical-current-status.json) に保存する。16時41分JSTのビルド開始、実Cargoプロセス、source照合、資源推移、再生・復旧の実行段階と各receiptへの参照を含む。転送完了時の記録には、その時点の実施状況と観測時刻を保持している。
+
+
+### 既定日程589のRust実行回帰とテスト前提の修正
+
+12月9日、589e9b456b707654ef71ad34deac70f3c2425479 の9対象のRust実行回帰を完了。選択1,248件中1,231件合格、8件失敗、9件は既存のignore指定。テスト用コンパイルは終了0、2,275.52秒、入力変化0件。証跡は plan6-native-validation/regression-summary-20261209T080907Z.json。失敗を含むため、この候補の実動用Macバイナリ作成・4台切替には進めていない。
+
+失敗8件の原因を照合し、テストの前提だけを修正した。日程保存・復元3件は、永続化されないcohort censusのgenesis時cacheとcold復元時cacheを同一視していたため、fixtureを通常carriageの復元済み状態から開始し、完全state一致に加えてcarriage全bytesの一致を確認する。GC2 cursorの合成fixture1件は、意図して持たないOriginal・progress行まで完全route復元に要求していたため、不完全routeの拒否を明示し、対象Cursorの復元・apply・undo・replayを確認する。既存のsource走査2件はtests moduleの正確な境界へ、所有stateの走査1件は実際のfold・walkへの委譲先へ追従させた。Court容量1件は、既存責任と入場料を十分に賄うテスト元本を用意し、未拘束元本の前提も検査する。通常の受付・資金・期限・復元規則は緩和していない。
+
+修正したテストを含む次候補を固定し、型検査・Rust実行回帰・配布用binaryの同一性を再確認する。589のLinux検証は比較証跡として継続し、最終候補の代用とはしない。隔離4台はblue5259/DAA2629のまま、新しいKEY06署名とBond登録は未実行。KEY06手数料についてはユーザーが各657962 sompi・4件合計2631848 sompiまでの増額を明示承認済みで、署名前の通常見積りを必須とする。公開配備は保留を継続する。

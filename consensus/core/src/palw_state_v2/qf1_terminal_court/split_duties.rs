@@ -552,6 +552,12 @@ mod tests {
         put(&mut route, row_key(COMMON_ROLE_ASSIGNMENT, parent.round()), &selected);
         let mut state = PalwChainStateV2::genesis();
         state.kernel_route = Some(route);
+        // The cold state rebuilds transient cohort-census readiness for these
+        // parameters. Begin from that native form rather than genesis's warm
+        // cache flags, which are neither rooted nor serialized.
+        let state = crate::palw_state_v2::PalwStateCarriageV2::from_state(&state)
+            .into_state(&state_params(), Some(state.state_root()))
+            .unwrap();
         ScheduleFixture { state, parent, freeze, selected, original, proposed, proposal, intent, bindings }
     }
 
@@ -586,6 +592,7 @@ mod tests {
         let decoded: PalwStateCarriageV2 = borsh::from_slice(&bytes).unwrap();
         let restored = decoded.into_state(&state_params(), Some(state.state_root())).unwrap();
         assert_eq!(restored.state_root(), state.state_root());
+        assert_eq!(borsh::to_vec(&PalwStateCarriageV2::from_state(&restored)).unwrap(), bytes);
         assert_eq!(restored, *state);
         restored
     }

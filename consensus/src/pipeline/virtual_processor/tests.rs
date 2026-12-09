@@ -13440,9 +13440,11 @@ async fn palw_v2_no_read_side_impl_takes_an_uncached_tip_materialization() {
     // act, which is the point — the sixteen sites above were converted one audit at a time exactly
     // because nothing made the boundary visible.
     const OWNED_STATE_CALLERS: &[&str] = &[
-        "calculate_utxo_state_relatively",
-        "calculate_virtual_state",
-        "palw_candidate_state_v2_checked",
+        // The virtual fold and candidate walk now own the reads delegated by
+        // calculate_virtual_state and palw_candidate_state_v2_checked. The
+        // relative UTXO walk transfers its owner with take_tip_for_transition_v1.
+        "calculate_virtual_fold_v1",
+        "palw_candidate_state_v2_checked_until",
         "palw_weighing_point_v2_checked",
         "palw_pruning_point_allowed_v2",
         // The 10-13 split moved the template's and the pruning capture's owned reads into their own files (RFC-0008 retained

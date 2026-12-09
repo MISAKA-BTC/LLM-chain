@@ -8074,6 +8074,14 @@ fn r5_f03_colluders_refill_every_slot_and_one_outsider_reaches_a_verdict_in_time
         assert_eq!(cap, 8, "the fixture's cap");
         let genesis = PalwChainStateV2::genesis();
         let mut objects = register_class_and_bond();
+        // This test isolates the session cap. The coalition must also fund the
+        // four existing claims/seats and every possible court principal before
+        // any ingress fee can be burned from its remaining free collateral.
+        let collateral = objects.iter_mut().find_map(|object| match object {
+            PalwConsensusObjectV2::BondRegistered { bond, collateral, .. } if *bond == bond_key(1) => Some(collateral),
+            _ => None,
+        }).expect("the coalition registration");
+        *collateral = 10_000;
         objects.push(PalwConsensusObjectV2::BondRegistered {
             bond: bond_key(2),
             pubkey: vec![8; 4],
@@ -8106,6 +8114,15 @@ fn r5_f03_colluders_refill_every_slot_and_one_outsider_reaches_a_verdict_in_time
             claims.iter().map(|c| PalwConsensusObjectV2::ReceiptLicensed { claim: *c, receipts: seat_says(true) }).collect();
         (s, _) = apply(&s, &p, &ctx(daa, daa, daa), &licences, None);
         daa += 1;
+        let extras = PalwTransitionExtrasV1::default();
+        let builder = TransitionBuilder::new(&s, &p, false, false, false, false, &extras);
+        let held = crate::palw_state_v2::palw_court_capacity_fold_v1::fee_reserved_principal_v1(&builder, &bond_key(1), daa)
+            .expect("the coalition's existing principal is accounted");
+        let free = u128::from(s.bond(&bond_key(1)).unwrap().collateral).saturating_sub(held);
+        assert!(
+            free >= u128::from(cap) * (s.claim(&target).unwrap().reserved + u128::from(FEE)),
+            "the coalition can fund every court slot and its fee without burning reserved principal"
+        );
         // The coalition opens one court a block on every decoy and space until the fold refuses: the non-reserved room
         // (cap − R = 4 armed; the whole cap's legacy share below) is theirs.
         let mut coalition: Vec<PalwConsensusObjectV2> = Vec::new();
@@ -14431,7 +14448,7 @@ mod fp_compute_pricing {
         //    the object at all, so the fold has nothing to read it from.
         assert_ne!(PALW_FP_PROMPT_MODE_USER, PALW_FP_PROMPT_MODE_CANONICAL, "the two modes are distinct on the wire");
         let fold_source = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-        let body = &fold_source[..fold_source.find("\n#[cfg(test)]").expect("the tests follow the fold")];
+        let body = &fold_source[..fold_source.find("\n#[cfg(test)]\npub(crate) mod tests;").expect("the tests follow the fold")];
         assert!(
             body.lines().count() > 30_000,
             "the production body the guard scans is the whole fold, not a prefix a column-0 `#[cfg(test)]` cut short"
@@ -35689,7 +35706,7 @@ mod class_verify_deadline {
     #[test]
     fn td0_the_final_floor_has_one_producer() {
         let source = crate::palw_state_v2::palw_state_v2_fold_source_v1();
-        let rules = &source[..source.find("\n#[cfg(test)]").expect("the rules precede the tests")];
+        let rules = &source[..source.find("\n#[cfg(test)]\npub(crate) mod tests;").expect("the rules precede the tests")];
         let lines: Vec<&str> = rules.lines().collect();
         let helper_start = lines.iter().position(|l| l.starts_with("pub fn palw_claim_final_floor_v1(")).expect("the helper");
         let helper_end = helper_start + lines[helper_start..].iter().position(|l| *l == "}").expect("its end");

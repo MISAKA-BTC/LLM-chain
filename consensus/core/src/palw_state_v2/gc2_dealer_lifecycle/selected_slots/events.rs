@@ -518,8 +518,21 @@ mod tests {
         put(&mut builder, id, &row).unwrap();
         let approval = PalwStateDeltaV2 { point: q, entries: builder.entries };
         let accepted_pair = apply_delta_v2(&accepted, &approval, &bundle.state).unwrap();
-        let reopened: PalwKernelRouteStateV1 =
-            borsh::from_slice(&borsh::to_vec(accepted_pair.kernel_route().unwrap()).unwrap()).unwrap();
+        let accepted_route = accepted_pair.kernel_route().unwrap();
+        // This unit fixture owns only the reversible cursor, not a complete
+        // signed plan and its authoritative Original/G14 source records.
+        // Native route restoration must continue rejecting that incomplete
+        // owner graph; round-trip the cursor row whose replay is tested here.
+        let incomplete = borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(accepted_route).unwrap())
+            .err().expect("an orphan conditional cursor is not a restorable native route");
+        assert_eq!(incomplete.kind(), io::ErrorKind::InvalidData);
+        assert!(incomplete.to_string().contains("selected GC2 original or progress row missing"));
+        let cursor_bytes = accepted_route.aux.get(&(TABLE, key(STATE, id))).unwrap();
+        let restored: Cursor = borsh::from_slice(cursor_bytes).unwrap();
+        assert_eq!(borsh::to_vec(&restored).unwrap(), *cursor_bytes);
+        let mut reopened = accepted_route.clone();
+        reopened.aux.insert((TABLE, key(STATE, id)), borsh::to_vec(&restored).unwrap());
+        assert_eq!(&reopened, accepted_route);
         assert_eq!(claims::completed_claim(&reopened, id).unwrap(), Some(h(12)));
         assert!(!claims::conditional_claim_available(&reopened, id, 8).unwrap());
         let reverted = revert_delta_v2(&accepted_pair, &approval, &bundle.state).unwrap();
