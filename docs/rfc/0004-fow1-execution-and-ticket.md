@@ -195,3 +195,13 @@ CertificateID = H(
 生のseed、登録ID、modelの別名、rule番号は、実際の数値計算を変えない限りComputationalWorkKeyを増やさない。乱数が計算内部で消費される場合は、そのcanonical初期状態を含める。checker/TRACE包装だけを更新した版については、仕事同一性写像を更新契約に固定する。実行結果から決まるStop・positionは、Gate C完全再実行で正しさを照合した値だけを使う。
 
 完全に正しいprefix再利用や計算最適化を、実際の演算回数を理由としてSlashしない。共有部分があるときの仕事価値は、元profileの計量規則とG-COST評価の問題であり、署名数で解消しない。
+
+## 最小検証GC2との接続
+
+600秒周期の新規契約でも、登録、正規EXEC、期限、資金、有限の資源予約を検査する。登録時に元targetとsnapshotを束縛し、EXEC公開後は書き換えない。正規の推論と四Rootから元Ticketを一度だけ導出し、既存どおり unsigned 256 bitとしてtargetと比較する。Ticketがtarget未満の場合だけ当選候補Originalを提出でき、一致も落選とする。周期に当選0件や複数件があり得る。周期を埋めるためのClaim選出・再抽選・強制当選を行わない。
+
+Nodeは元登録、固定済みsnapshot、四Root、Ticket、資金・期限を通常入口で再検証する。受理した各Claimに対するG14・独立Gate Cと暫定承認は[RFC-0011](0011-gate-c-and-consensus-credit.md#最小検証gc2の新規契約2026-12-09採択)に従う。将来の登録に使うtargetは[RFC-0014](0014-exec-schedule-and-capacity.md#最小検証gc2の自然当選と難易度調整)に従い更新し、既受理契約の元Ticket・target・期限は受付時の規則で維持する。
+
+### モデル別targetのsnapshot
+
+[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)を有効にした新規契約では、当該モデルの認可済み基準CCUとグローバルsnapshotから `theta_m` を導出して登録時に固定する。個別JobのCCUを当選条件に掛けず、正規の1試行1Ticketと `Ticket < theta_m` を維持する。

@@ -461,3 +461,7 @@ short-freeze、release batch、publication certificate、必要な後継認可�
 EXEC・PANELの元freezeは元のblue cutと一致し、元のrelease開始DAAより前であることを要する。short-freezeは元のfreezeに続く実際の選択祖先3辺を確認した後に搬送できる。releaseには同じ枝のshort-freeze、certificateには先行して受理した有償batchが必要である。最も早いblueは順にcut +4、+5、+6となる。先行役務の受理が遅れた場合や実ブロックの共通枠に空きがない場合、元のDAA上限未満の後続の候補で再検査する。DAAの増加を各辺の必須条件にしない。元の厳密なfreeze blueを飛ばした場合に別のblueでfreezeを作り直すことはできない。
 
 1入力・1出力の有償取引について用途別payload、ML-DSA-87署名、計算・一時Mass、実UTXOからのstorage Massを検査する。storage Massの上限はその用途・phaseの署名済みcompute/transient Massの大きい方である。実際の搬送時にTB1の専用分、通常処理、Court、他の有償枠を差し引いて照合する。将来の空きブロック全てにこの役務のMassやマーカーを計上しない。ROLE・後継鍵・HCR・切替は従来の有償日程を持ち、既存TB1KEY02・TB1KEY03は署名時の条件に従う。復元では同意、元予約、後継の元計画と3署名、前任からの選択枝の辺を検査する。
+
+## 最小検証GC2との接続
+
+最小検証GC2の600秒周期では、EXEC・PANELのroundを役務世代から区別し、通常のROLE引継ぎと並行して次の仕事の準備を進める。GC2再実行席の1席化は、TB1のVSS・freeze・独立用途・公開証明・後継認証に必要な定足数を変えない。採掘周期と容量は[RFC-0014](0014-exec-schedule-and-capacity.md#最小検証gc2の600秒周期と容量)に従う。

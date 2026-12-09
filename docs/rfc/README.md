@@ -33,12 +33,16 @@
 | RFC-0019 | [Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md) |
 | RFC-0020 | [T13旧経路削除・監査整理・安定確認と移行](0020-devnet-release-and-migration.md) |
 
+## 最小検証GC2とCCUの設計
+
+[最小検証GC2](0011-gate-c-and-consensus-credit.md#最小検証gc2の新規契約2026-12-09採択)はG14・独立Gate C各1席、6時間の公開反証、600秒の開始周期と平均600秒に1件の自然当選を用いる。[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)に、モデル別targetとJob毎のCCU比による報酬原資を定める。公開profileは未発効。
+
 ## レビュー中の横断RFC変更提案
 
 - [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
 - [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)
 
-両案は未採択・未実装です。上表の現行20本への改訂を検討するための資料です。
+両案は提案時点の資料です。9分周期、最大target、Final間隔の固定保証は提案上の条件です。現在の設計は上記の最小検証GC2と該当する番号付きRFCを参照してください。
 
 設計採択、実装完了、試験成功、公開有効化は別です。MWA1（RFC-0013）と新しい認証state map（RFC-0018の提案節）は提案のままです。
 
