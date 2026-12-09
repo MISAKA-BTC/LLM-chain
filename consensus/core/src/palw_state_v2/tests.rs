@@ -29344,6 +29344,9 @@ mod evm_market {
 
     fn extras(actions: Vec<PalwEvmMarketActionV1>) -> PalwTransitionExtrasV1 {
         PalwTransitionExtrasV1 {
+            fast_job_original_proposal: None,
+            fast_job_original_debits: Vec::new(),
+            minimal_review_fee_debits: Vec::new(),
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
             gc2_dealer_plan: None,
@@ -29711,6 +29714,9 @@ mod evm_market {
         assert_eq!(st[0].escrow_sompi, 10 * MSK, "a refused buy's escrow is the refund the child pays");
         // Below the fence the same actions write nothing.
         let dormant = PalwTransitionExtrasV1 {
+            fast_job_original_proposal: None,
+            fast_job_original_debits: Vec::new(),
+            minimal_review_fee_debits: Vec::new(),
             gc2_dealer_activation: None,
             gc2_dealer_funding: None,
             gc2_dealer_plan: None,
