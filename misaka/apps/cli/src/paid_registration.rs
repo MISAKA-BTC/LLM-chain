@@ -221,6 +221,75 @@ impl RegistrationIntent {
     }
 }
 
+
+/// Prospective funding evidence for a bonded PostFinal registration. These are
+/// retained liability/service bounds, not an earliest market clock or maturity proof.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PostFinalQuoteBounds {
+    latest_original_daa: u64,
+    last_final_daa: u64,
+    last_final_notice_until_daa: u64,
+    latest_original_hard_until_daa: u64,
+    latest_post_final_adjudication_daa: u64,
+    material_until_daa: u64,
+    liability_until_daa: u64,
+    last_award_daa: Option<u64>,
+}
+
+fn post_final_quote_bounds(
+    clock: kaspa_consensus_core::palw_tb1::winner_clock::Policy,
+    post: kaspa_consensus_core::palw_tb1::exec_registration::PostFinalTerms,
+    deferred: Option<kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms>,
+    open: u64,
+    close: u64,
+    end: u64,
+    funded: u64,
+) -> Result<PostFinalQuoteBounds, &'static str> {
+    use kaspa_consensus_core::palw_tb1::exec_registration::DeferredAwardTerms;
+    let invalid = "post-Final quote does not retain its signed Court, material, liability or award bounds";
+    if open > close || close >= end || funded == u64::MAX || funded < end
+        || post.last_final_daa < close || !post.fits(open, end, funded, clock)
+    {
+        return Err(invalid);
+    }
+    let first = clock.deadlines(close, end, funded).ok_or(invalid)?;
+    let (_, last_hard) = clock.hard_deadline_window(close, end, funded).ok_or(invalid)?;
+    // Original intake separately enforces the authenticated last Final. Quote
+    // the latest Original permitted by both the Court/funding and Final clocks.
+    let latest_original = last_hard.checked_sub(clock.hard).ok_or(invalid)?.min(post.last_final_daa);
+    if latest_original < close { return Err(invalid); }
+    let last = clock.deadlines(latest_original, end, funded).ok_or(invalid)?;
+    let notice = post.notice_until(post.last_final_daa).ok_or(invalid)?;
+    let adjudication = post.latest_adjudication_daa(clock).ok_or(invalid)?;
+    if notice > first.notice_until || adjudication > funded
+        || last.material_until > funded || last.liability_until > funded
+    {
+        return Err(invalid);
+    }
+    let last_award = match deferred {
+        None => None,
+        Some(terms) => {
+            if DeferredAwardTerms::from_policy(terms.policy_digest, post, funded, terms.economic_depth) != Some(terms)
+                || terms.last_award_at(post, post.last_final_daa) != Some(terms.last_award_daa)
+            {
+                return Err(invalid);
+            }
+            Some(terms.last_award_daa)
+        }
+    };
+    Ok(PostFinalQuoteBounds {
+        latest_original_daa: latest_original,
+        last_final_daa: post.last_final_daa,
+        last_final_notice_until_daa: notice,
+        latest_original_hard_until_daa: last.hard_until,
+        latest_post_final_adjudication_daa: adjudication,
+        material_until_daa: last.material_until,
+        liability_until_daa: last.liability_until,
+        last_award_daa: last_award,
+    })
+}
+
 fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
@@ -319,15 +388,32 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
                 .ok_or("no funded adjudication window for the signed registration")
         }).transpose()?;
         let latest_acceptance = deadline_range.map_or(request.deadline_exclusive - 1, |(_, last)| last);
-        let market_floor = kaspa_consensus_core::palw_security_certification_v1::Fow1CertifiedPaymentV1::public_market_clock_floor(
-            &bundle.state, latest_acceptance, request.deadline_exclusive,
-        ).ok_or("public reward clocks exceed the representable funding horizon")?;
-        if quote.deadline < market_floor || quote.deadline == u64::MAX {
-            return Err(format!("paid quote deadline {} must cover the MOE3 market clock floor {market_floor} and have a representable expiry",
-                quote.deadline).into());
-        }
+        // PostFinal is derived above from the adopted policy and authenticated opening.
+        // Its payment keeps the original liability rather than waiting for legacy E + Court.
+        let post_final_bounds = post_final.map(|post| post_final_quote_bounds(
+            court_policy.ok_or("missing post-Final Court clock")?, post, deferred_award,
+            open_daa, close_daa, request.deadline_exclusive, quote.deadline,
+        )).transpose()?;
+        let market_floor = if post_final_bounds.is_some() {
+            None
+        } else {
+            let market_floor = kaspa_consensus_core::palw_security_certification_v1::Fow1CertifiedPaymentV1::public_market_clock_floor(
+                &bundle.state, latest_acceptance, request.deadline_exclusive,
+            ).ok_or("public reward clocks exceed the representable funding horizon")?;
+            if quote.deadline < market_floor || quote.deadline == u64::MAX {
+                return Err(format!("paid quote deadline {} must cover the MOE3 market clock floor {market_floor} and have a representable expiry",
+                    quote.deadline).into());
+            }
+            Some(market_floor)
+        };
+        // The raw Court/funding range is also the native close's capacity reservation.
+        // Preserve it here and below. PostFinal's additional intake cap is reported
+        // separately in postFinalFundingBounds, not used to weaken that reservation.
         let mut preview = serde_json::json!({"block":point.block, "evaluatedAtDaa":close_daa, "quoteDeadline":quote.deadline,
             "latestOriginalForQuoteDaa":latest_acceptance,"marketClockFloorDaa":market_floor});
+        if let Some(bounds) = post_final_bounds {
+            preview["postFinalFundingBounds"] = serde_json::json!(bounds);
+        }
         let room = if let Some(((first_hard, last_hard), _)) = deadline_range {
             // This CLI emits a single signed slot. Reserve its service even if every registered slot wins.
             let room = kaspa_consensus_core::palw_state_v2::timed_winner_court_room(
@@ -709,5 +795,164 @@ mod assignment_intent_tests {
         input["parent"] = serde_json::json!(id);
         assert_eq!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().parent, id);
         assert_eq!(serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input).unwrap().parent, Some(id));
+    }
+}
+
+
+#[cfg(test)]
+mod post_final_quote_bounds_tests {
+    use super::post_final_quote_bounds;
+    use kaspa_consensus_core::{
+        Hash64,
+        palw_tb1::{
+            exec_registration::{DeferredAwardPolicy, DeferredAwardTerms, PostFinalPolicy, PostFinalTerms},
+            winner_clock::Policy,
+        },
+    };
+
+    const OPEN: u64 = 2781;
+    const END: u64 = 171624;
+    const FUNDED: u64 = 171745;
+
+    // Public policy values retained by the actual blue-5564/DAA-2781 refusal.
+    // No key, signature, transaction, node state or successful Claim is fabricated.
+    fn clock() -> Policy {
+        Policy {
+            from_daa: 1972, notice: 320, hard: 168778, material: 168900, liability: 168900,
+            data: 140926, reexecution: 3520, filing: 23502, adjudication: 214, inclusion: 40,
+            daa_per_service_unit: 41, replay_units_per_daa: 4994136943, network_stock_bytes: 671088640,
+            evidence_bytes: 9939228, source_body_bytes: 500000, max_position_tiles: 20800,
+        }
+    }
+
+    fn policy() -> PostFinalPolicy {
+        PostFinalPolicy {
+            from_daa: 40, notice_width_daa: 256, miner_liability_sompi: 1778248056000,
+            panel_liability_sompi: 1778248056000, max_reward_sompi: 444562014000,
+            deferred_award: Some(DeferredAwardPolicy { from_daa: 40, economic_depth: 30, court_marker_period: 4 }),
+        }
+    }
+
+    fn post() -> PostFinalTerms {
+        policy().terms(OPEN, clock(), policy().max_reward_sompi).unwrap()
+    }
+
+    fn award(post: PostFinalTerms) -> DeferredAwardTerms {
+        // This unit fixture exercises the cap binding, not a real policy commitment.
+        DeferredAwardTerms::from_policy(Hash64::from_u64_word(7), post, FUNDED, 30).unwrap()
+    }
+
+    #[test]
+    fn actual_5564_bounds_keep_material_liability_and_separate_final_award() {
+        let terms = post();
+        let checked = post_final_quote_bounds(clock(), terms, Some(award(terms)), OPEN, OPEN, END, FUNDED).unwrap();
+        assert_eq!((checked.latest_original_daa, checked.last_final_daa), (2845, 2845));
+        assert_eq!((checked.last_final_notice_until_daa, checked.last_award_daa), (3101, Some(3101)));
+        assert_eq!(checked.latest_original_hard_until_daa, 171623);
+        assert_eq!(checked.latest_post_final_adjudication_daa, 171559);
+        assert_eq!((checked.material_until_daa, checked.liability_until_daa), (171745, 171745));
+        assert_eq!((END, FUNDED), (171624, 171745));
+    }
+
+    #[test]
+    fn every_permitted_original_retains_both_native_horizons() {
+        let p = clock();
+        let checked = post_final_quote_bounds(p, post(), None, OPEN, OPEN, END, FUNDED).unwrap();
+        let base = Policy { from_daa: 40, hard: 165898, reexecution: 640,
+            replay_units_per_daa: 27467753185, network_stock_bytes: 134217728, ..p };
+        let old_end = OPEN + 64 + base.hard + 1;
+        for accepted in OPEN..=checked.latest_original_daa {
+            let prior = base.deadlines(accepted, old_end, FUNDED).unwrap();
+            let current = p.deadlines(accepted, END, FUNDED).unwrap();
+            assert_eq!((current.notice_until, current.material_until, current.liability_until),
+                (prior.notice_until, prior.material_until, prior.liability_until));
+            assert!(current.material_until <= checked.material_until_daa);
+            assert!(current.liability_until <= checked.liability_until_daa);
+        }
+        assert!(p.deadlines(checked.latest_original_daa + 1, END, FUNDED).is_none());
+    }
+
+    #[test]
+    fn post_final_v4_without_deferred_award_keeps_its_valid_route() {
+        let checked = post_final_quote_bounds(clock(), post(), None, OPEN, OPEN, END, FUNDED).unwrap();
+        assert_eq!(checked.last_award_daa, None);
+        assert_eq!(checked.liability_until_daa, FUNDED);
+    }
+
+    #[test]
+    fn insufficient_funding_weak_notice_and_invalid_final_terms_are_refused() {
+        let terms = post();
+        assert!(post_final_quote_bounds(clock(), terms, None, OPEN, OPEN, END, OPEN + 168899).is_err());
+        for invalid in [
+            PostFinalTerms { miner_liability_sompi: 0, ..terms },
+            PostFinalTerms { panel_liability_sompi: 0, ..terms },
+            PostFinalTerms { notice_width_daa: 0, ..terms },
+            PostFinalTerms { notice_width_daa: 257, ..terms },
+            PostFinalTerms { last_final_daa: OPEN - 1, ..terms },
+            PostFinalTerms { last_final_daa: OPEN + 65, ..terms },
+        ] {
+            assert!(post_final_quote_bounds(clock(), invalid, None, OPEN, OPEN, END, FUNDED).is_err());
+        }
+        assert!(post_final_quote_bounds(clock(), terms, None, OPEN, terms.last_final_daa + 1, END, FUNDED).is_err());
+        assert!(post_final_quote_bounds(clock(), terms, None, OPEN + 1, OPEN, END, FUNDED).is_err());
+    }
+
+    #[test]
+    fn deferred_award_cap_digest_and_positive_depth_remain_bound() {
+        let terms = post();
+        let cap = award(terms);
+        for invalid in [
+            DeferredAwardTerms { last_award_daa: cap.last_award_daa + 1, ..cap },
+            DeferredAwardTerms { last_award_daa: cap.last_award_daa - 1, ..cap },
+            DeferredAwardTerms { economic_depth: 0, ..cap },
+            DeferredAwardTerms { policy_digest: Hash64::default(), ..cap },
+        ] {
+            assert!(post_final_quote_bounds(clock(), terms, Some(invalid), OPEN, OPEN, END, FUNDED).is_err());
+        }
+    }
+
+    #[test]
+    fn exclusive_quote_and_arithmetic_overflow_guards_remain_strict() {
+        assert!(post_final_quote_bounds(clock(), post(), None, OPEN, OPEN, END, u64::MAX).is_err());
+        assert!(post_final_quote_bounds(clock(), post(), None, OPEN, OPEN, FUNDED + 1, FUNDED).is_err());
+        let open = u64::MAX - 80;
+        let terms = policy().terms(open, clock(), policy().max_reward_sompi).unwrap();
+        assert!(post_final_quote_bounds(clock(), terms, None, open, open, u64::MAX - 1, u64::MAX - 1).is_err());
+    }
+
+    #[test]
+    fn legacy_floor_still_uses_the_original_expiry_and_reward_hold() {
+        use kaspa_consensus_core::{config::params::palw_t12_shipped_params,
+            palw_mode_v2::PalwConsensusMode, palw_security_certification_v1::Fow1CertifiedPaymentV1};
+        let params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+        let state = bundle.state.clone().with_reward_liability_horizon_from_daa(Some(100));
+        for (accepted, expected) in [(99, END + state.window_court()), (100, END + state.window_court() + 1)] {
+            assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&state, accepted, END), Some(expected));
+            assert!(expected > FUNDED);
+        }
+        assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&state, 100, u64::MAX), None);
+    }
+
+
+    #[test]
+    fn v4_native_reservation_range_and_permissible_intake_remain_distinct() {
+        let p = Policy { from_daa: 40, hard: 165898, reexecution: 640,
+            replay_units_per_daa: 27467753185, network_stock_bytes: 134217728, ..clock() };
+        let adopted = PostFinalPolicy { deferred_award: None, ..policy() };
+        let terms = adopted.terms(OPEN, p, adopted.max_reward_sompi).unwrap();
+        let (end, funded) = (172000, 172100);
+        let reserved = p.hard_deadline_window(OPEN, end, funded).unwrap();
+        let raw_latest = reserved.1 - p.hard;
+        let checked = post_final_quote_bounds(p, terms, None, OPEN, OPEN, end, funded).unwrap();
+        // The unchanged native close and both CLI capacity checks reserve the raw range.
+        assert_eq!(reserved, (168679, 169098));
+        assert_eq!(raw_latest, 3200);
+        // The separate authenticated Final contract limits actual Original intake.
+        assert_eq!(checked.latest_original_daa, 2845);
+        assert_eq!(checked.latest_original_hard_until_daa, 168743);
+        // The signed Original expiry and its liability floor are never shortened.
+        assert_eq!((checked.material_until_daa, checked.liability_until_daa), (172000, 171999));
+        assert!(checked.latest_original_hard_until_daa < reserved.1);
     }
 }

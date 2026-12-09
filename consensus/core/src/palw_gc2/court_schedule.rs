@@ -123,4 +123,27 @@ mod tests {
         assert!(!matches(Hash64::default(),p2,FROM_DAA));
         assert!(!matches(genesis,Hash64::default(),FROM_DAA));
     }
+
+
+    #[test]
+    fn observed_2781_quote_keeps_all_58_expiries_and_exact_original_funding() {
+        let base = Policy {from_daa:40, notice:320, hard:165898, material:168900, liability:168900, data:140926,
+            reexecution:640, filing:23502, adjudication:214, inclusion:40, daa_per_service_unit:41,
+            replay_units_per_daa:OLD_REPLAY_RATE,network_stock_bytes:OLD_STOCK_BYTES,evidence_bytes:9939228,
+            source_body_bytes:500000,max_position_tiles:20800};
+        let updated = revised(base).unwrap();
+        let open = 2781;
+        let first = open + ORIGINAL_WINDOW_DAA + updated.hard + 1;
+        let last = open + base.material.min(base.liability);
+        let funded = open + ORIGINAL_WINDOW_DAA + base.material.max(base.liability);
+        assert_eq!((first, last, funded), (171624, 171681, 171745));
+        assert_eq!(last - first + 1, 58);
+        for end in first..=last {
+            assert!(check_horizons(base, updated, open, end, funded).is_ok());
+            assert!(check_horizons(base, updated, open, end, funded - 1).is_err());
+            assert!(check_horizons(base, updated, open, end, funded + 1).is_err());
+        }
+        assert!(check_horizons(base, updated, open, first - 1, funded).is_err());
+        assert!(check_horizons(base, updated, open, last + 1, funded).is_err());
+    }
 }
