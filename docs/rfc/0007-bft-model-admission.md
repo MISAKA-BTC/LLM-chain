@@ -6,6 +6,8 @@
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
 
+T13の暗号方式更新は[RFC-0001 §11](0001-principles-and-governance.md)の専用authorityで扱う。共通参加者・roster・journalを再利用するが、モデル票の転用、台帳finality、reorg vetoは認めない。T13初期の重要決定はML-DSA-87 AND SLH-DSA-SHAKE-256s、後続世代は事前確定governance policyの独立suite条件に従う。既受理のモデル票は当時の署名規則で読む。
+
 ## 1. 採用経路
 
 **新しいモデルを追加・採用する経路は `BFT_DECISION` のみとする。** `KERNEL_AUTO` / `AUTO_APPROVED`による新規成功、全自動検査PASSによる採用、BFTを待たないfallback、timeoutによる採用を廃止する。
@@ -222,3 +224,7 @@ testnet-12 の初回担保付き MAD2 profile は投票後の証拠期間とし�
 初回4席の役務担保は1席20,165,333,013 sompi、合計80,661,332,052 sompiとする。発効DAAを A とし、役務の排他的終端を A＋4,096、通常の解放可能点を A＋4,160 に固定する。未決事件がある席は事件終結まで拘束を継続する。初回登録時には各所有者が絶対DAAと金額を含む元契約に同意する。
 
 相反quorumは双方を保持し、その提案に基づく新規成功を保留する。退任後も元roster、鍵、journal、決定・責任を保持する。対応する証拠期間が満了し、当該席の未決事件がすべて終結するまで担保を解放しない。既受理claimと正当に成立した精算は元契約に従う。旧DNSのstakeによるinactivity leakと再入場条件は人数定足数を変更する根拠にならない。
+
+## モデル別難易度とCCUの登録承認
+
+版付きの最小検証GC2では、BFTの採用決定に認証済みモデル、meter版、共通基準Job、基準CCU、最大CCU、導出した難易度係数と報酬規則を含める。Nodeは共通規則で再導出し、BFT票で任意の値を設定することを認めない。既存のBFT権限・定足数を用い、個別Jobは自動算出と通常検証に委ねる。[RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)

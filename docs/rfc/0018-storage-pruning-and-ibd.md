@@ -14,6 +14,8 @@ node-local cache、再取得可能な派生pack、終端済み資料、古いsna
 
 モデル別ルール更新後も、旧claimが参照する実行descriptor、rule hash/世代、Panel/Court契約、正規発効record、旧新仕事キーの対応をlive setへ含める。旧契約を解釈するchecker/codecを現行バイナリに保持し、最新版だけを取得して過去の責任を検査不能にしない。全旧バイナリや全旧台帳の複製を無期限保存する要件ではなく、参照・責任・reorg・IBDに必要な意味と認証根拠を保持する。
 
+T13の暗号suite・policy・account世代・専用BFT決定・認可済みcode・復旧nonceは[RFC-0001 §11.8](0001-principles-and-governance.md)に従って既存の可逆stateへ結合する。署名journalの非巻戻しと、認証済み移行起点を保全する。旧readerの物理削除は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)の履歴継続/新genesis条件を満たす場合に限る。
+
 ## 2. pruning不変条件
 
 hot state、cold state、snapshot、IBD staging、Court body、trace、delta、署名・曝露journalのlive setを明示する。claimがFinalでも公開異議期間、支払い、係争、依存、保持が終わるまでpinを外さない。
@@ -166,3 +168,9 @@ snapshot importは各rootの一致だけでなく、lot・receipt・未決事件
 全TRACEはMiner・Panel・正規providerが認証可能な形で保持・配信する。モデル資材はartifact root単位で共有し、再利用可能な断片と認証経路を重複排除する。Nodeの通常保持をRFC-0009の期限で解放する際は、元契約、全参照、未決Court、資料供給、復元上の保全義務を照合する。共有資材は最後の参照義務まで保持する。取得経路の成立やFinalの可否を各Nodeのローカルキャッシュで判定しない。
 
 選択枝上の論理予約の解放は可逆な状態遷移として保存し、物理GCは復元可能性を確認した後に行う。restart・reorg・pruned/archival IBDで、元の期限・参照・予約を再構成し、早期削除や二重解放が起きないことを確認する。
+
+## 最小検証GC2の反証資料と復元
+
+モデル資材はartifact root単位で共有する。Nodeは合意に必要な四Root・承認・責任記録と採用済み局所証拠を保持し、大型TRACEは元契約で定めたMiner・検証者・供給者が認証可能な形式で提供する。公開反証窓を通じた取得を可能にし、期限内に受理された事件の必要資料と責任情報は裁定・回収に必要な間を保全する。6時間の公開窓を、未決資料の一律削除期限として適用しない。解放は同じ選択枝での義務終端、共有参照、責任の状態を照合して行う。
+
+restart・reorg・pruned／archival IBDで、契約版、選出、承認、反証窓の起点・期限、未決事件、資料参照、Bondおよび決済を復元する。署名と乱数曝露のjournalは枝の巻戻しと独立に保全する。旧契約の保持期限と復元規則を旧版のまま検証する。

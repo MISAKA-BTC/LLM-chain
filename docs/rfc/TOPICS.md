@@ -4,7 +4,7 @@
 
 ## 原則・実行
 
-- [RFC-0001 — 設計原則・責務・適用範囲](0001-principles-and-governance.md)
+- [RFC-0001 — 設計原則・testnet13耐量子認可・BFT暗号更新](0001-principles-and-governance.md)
 - [RFC-0002 — 共通PALWランタイム・実行契約・独自実装の責任](0002-tensor-ir-kernels-and-runtime.md)
 - [RFC-0003 — Job・tokenizer・決定論的生成](0003-jobs-tokenizers-and-generation.md)
 - [RFC-0004 — FOW1実行・Readout・Ticket・仕事の一回性](0004-fow1-execution-and-ticket.md)
@@ -35,5 +35,5 @@
 
 - [RFC-0018 — 状態保存・pruning・IBD](0018-storage-pruning-and-ibd.md)
 - [RFC-0019 — Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md)
-- [RFC-0020 — ローカルdevnet・公開条件・移行](0020-devnet-release-and-migration.md)
+- [RFC-0020 — testnet13前の旧経路削除・監査整理・安定確認と移行](0020-devnet-release-and-migration.md)
 

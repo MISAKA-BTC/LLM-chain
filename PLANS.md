@@ -3218,3 +3218,13 @@ Linux候補589の実行状態は [継続更新する現在状態](../t12-candida
 失敗8件の原因を照合し、テストの前提だけを修正した。日程保存・復元3件は、永続化されないcohort censusのgenesis時cacheとcold復元時cacheを同一視していたため、fixtureを通常carriageの復元済み状態から開始し、完全state一致に加えてcarriage全bytesの一致を確認する。GC2 cursorの合成fixture1件は、意図して持たないOriginal・progress行まで完全route復元に要求していたため、不完全routeの拒否を明示し、対象Cursorの復元・apply・undo・replayを確認する。既存のsource走査2件はtests moduleの正確な境界へ、所有stateの走査1件は実際のfold・walkへの委譲先へ追従させた。Court容量1件は、既存責任と入場料を十分に賄うテスト元本を用意し、未拘束元本の前提も検査する。通常の受付・資金・期限・復元規則は緩和していない。
 
 修正したテストを含む次候補を固定し、型検査・Rust実行回帰・配布用binaryの同一性を再確認する。589のLinux検証は比較証跡として継続し、最終候補の代用とはしない。隔離4台はblue5259/DAA2629のまま、新しいKEY06署名とBond登録は未実行。KEY06手数料についてはユーザーが各657962 sompi・4件合計2631848 sompiまでの増額を明示承認済みで、署名前の通常見積りを必須とする。公開配備は保留を継続する。
+
+## 2026-12-09　添付版からのT13向けRFC改訂
+
+本記録はZIPコメント8d90d1434e25561c10eee22490fe66d9e0c30bec、ZIP SHA256 5b4d581e23ea0b6da652ed2038c3b130b1a9988a2af54708cc2cee67d6eade51の添付コピーに対する文書作業。稼働Mac/Linux、進行中のT12運転、GitHub最新状態の照合・変更をしていない。
+
+RFC-0001を全EVM PQ認可・共通suite/owner台帳・専用BFT暗号更新・独立復旧・費用とblock包含・移行/IBD・受入17項目へ改訂した。RFC-0020を削除33項目・共用/歴史区分・監査索引・T12安定/T13移行・受入11項目と最終8ゲートへ改訂した。対応原則・関連RFC/ADR・索引を同期する。規範詳細はT13実装仕様案であり、公開発効値の採択を行っていない。
+
+静的所見は共通PQ部品とEVM受付が既存、公開EVM PQとUTXO V2は未発効、T13 preset未導入、MAD2通常票の両署名/汎用suite切替不足、ML停止後の有償復旧carrierの接続不整合、PQ smart account内の旧EC session残存。対話roundのdispatchは残っており、未使用との一括断定はしない。
+
+今回の変更は文書のみ。Rust/Solidity実装変更・物理削除、コンパイル、実台帳・4台実動、暗号投票、鍵操作、公開配備は未実施。文書構造・参照検査と添付前後の比較結果を納品のvalidation.jsonへ記録する。元資料に存在する欠落リンクを成功で覆い隠さない。

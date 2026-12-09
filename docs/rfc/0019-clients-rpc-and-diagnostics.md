@@ -6,6 +6,8 @@
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
 
+T13のwallet/SDK/CLIは[RFC-0001 §10・§11](0001-principles-and-governance.md)の通常登録・鍵交換・暗号投票・停止・復旧fee・後継支出を同じpolicyで扱う。照会は現在/予定suite、crypto/account/roster世代、発効DAA、親state、凍結理由、事前復旧資格の有無、正規費用の不足、未移行資産を区別する。未知方式・廃止CLIを古い認可へfallbackさせない。[RFC-0020 §11](0020-devnet-release-and-migration.md)で削除する旧対話・EC session等の生成導線をUI/RPC schema/SDKから除く。
+
 ## 1. clientとNodeの分担
 
 Studio/Minerは認証済み実行profileで推論・claim署名・資料供給を行う。Gateway/RPCは見積もり・提出・状態照会を提供するが、合意上の受理・認証・決済の代わりにならない。
@@ -163,3 +165,7 @@ CLI・Studio・wallet・indexerは暫定受賞、Gate C待ち・認証不成立�
 `palw gc2-plan quote --calendar-version 6` は `gc2-selected-calendar-v6` から元親、profile、署名対象のcommitmentと七段階・Original・G14の上限を取得する。応答の `placements` は空配列である。固定位置を使う契約は同じ入口の `--calendar-version 4` で照会する。新契約の `adopted` は実際の選択枝で認証した後継世代を示す。`signableAtCandidate` は元親と現在の親が一致し、取得した候補blue・DAAで署名を進められることを表す。入力不正、履歴の一時的な取得不能、選択親の容量不足、profileの不成立を原因別に返す。署名直前と受付時は同じ元契約を再度確認する。
 
 `gc2-selected-funding-v6` はDEAL2の署名前に、支払い済みの元PLAN・元世代・予約を資金拘束予定の親で開く。Bond所有者とディーラーの署名は各4件で、実際のUTXOと未拘束額は通常の資金拘束時に検査する。`palw gc2-plan status --tip … --reservation … --candidate-blue … --candidate-daa …` の `gc2-conditional-status-v6` は、各段階の上限・期限、実受理数、各段階を閉じたブロック、資金・有効化状態、指定候補での容量を返す。応答に示す選択親・候補時計を検査する。各段階の搬送元と手数料の受理ブロックを別に記録する。`claimUse` は同じslotのClaim IDと、実際にOriginal・G14を受理した選択ブロックを返す。未有効化の精算後に共通の小型receiptだけが残った場合は、元証跡が保持している期限・実精算DAA・予算を返し、契約版は空とする。条件付きslotの終端記録を保存している場合は版6と、記録済みのClaim・両受理ブロックも返す。
+
+## 最小検証GC2との接続
+
+通常Node・CLI・Studioは、採掘周期、G14／Gate Cの割当・交代、暫定承認、公開窓の起点・期限、未決Court、決済保留理由、支出可能資金を区別して表示する。RPCで表示した情報は受理・支払いの代用とせず、選択枝のreceiptと対応付ける。無人運転の受入は[RFC-0020](0020-devnet-release-and-migration.md#最小検証gc2の実装公開判定)に従う。

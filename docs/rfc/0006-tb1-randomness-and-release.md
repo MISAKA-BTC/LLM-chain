@@ -482,3 +482,7 @@ TB1KEY06は新規鍵登録本文と472 BのDefaultScheduleProposalを含む。�
 前任3/4席は、4席の同意と既定規則で導出したopeningに基づく後継計画にHCR01の認証を行う。署名対象のplanは新版の同意digestを含み、scheduleは既定規則で導出したopeningのcommitmentと一致する。通常CHOと容量予約は同じ日程を選択枝で受理する。4席の同意、前任3署名、実引継ぎ、実予約がそろった時点から、その新任割当はGC2PLAN6と条件付きEXEC／PANEL公開を使用する。
 
 復元・reorg・IBDでは、KEY06本文、4席の同意、提案行、元の前任開示、選択結果、HCR署名、CHOと予約を双方向に照合する。各変更は既存のreversible deltaに入れる。署名・曝露journalは通常のDB巻戻しに含めず、既存の責任資料を当該契約の終端まで保持する。公開testnet-12のprofileとFenceはネットワークごとの公開採択に従う。
+
+## 最小検証GC2との接続
+
+最小検証GC2の600秒周期では、EXEC・PANELのroundを役務世代から区別し、通常のROLE引継ぎと並行して次の仕事の準備を進める。GC2再実行席の1席化は、TB1のVSS・freeze・独立用途・公開証明・後継認証に必要な定足数を変えない。採掘周期と容量は[RFC-0014](0014-exec-schedule-and-capacity.md#最小検証gc2の600秒周期と容量)に従う。
