@@ -3145,3 +3145,14 @@ GC2PLAN6は実Closeを根拠に独立再実行の開始DAAを凍結する。元�
 候補の固定時点ではRustの型検査、新候補の実台帳・restart・reorg・IBD、Linux G09/G10、公開有効化と公開後のFinal・決済は未確認。対象commit、対象・features、ソース照合表と実行ログを同じ記録ディレクトリに保存する。 [候補の記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/verification.json) ／ [統合ファイルとSHA256](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/integrated-files.sha256) ／ [7段階の容量計算](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/policy-arithmetic.json)
 
 保存済み公開testnet-12の連続565ヘッダー（12時間35分）では、末尾まで6時間以上を観測できた292窓のDAA増分は133〜137、中央値134だった。隔離4台の短い加速記録と異なる条件で採った同じ時期の重複窓であり、隔離契約の保持幅・発効境界は未採択。 [6時間の観測記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/trace-clock/observations.json)
+
+
+## 2026-12-09　添付版からのT13向けRFC改訂
+
+本記録はZIPコメント8d90d1434e25561c10eee22490fe66d9e0c30bec、ZIP SHA256 5b4d581e23ea0b6da652ed2038c3b130b1a9988a2af54708cc2cee67d6eade51の添付コピーに対する文書作業。稼働Mac/Linux、進行中のT12運転、GitHub最新状態の照合・変更をしていない。
+
+RFC-0001を全EVM PQ認可・共通suite/owner台帳・専用BFT暗号更新・独立復旧・費用とblock包含・移行/IBD・受入17項目へ改訂した。RFC-0020を削除33項目・共用/歴史区分・監査索引・T12安定/T13移行・受入11項目と最終8ゲートへ改訂した。対応原則・関連RFC/ADR・索引を同期する。規範詳細はT13実装仕様案であり、公開発効値の採択を行っていない。
+
+静的所見は共通PQ部品とEVM受付が既存、公開EVM PQとUTXO V2は未発効、T13 preset未導入、MAD2通常票の両署名/汎用suite切替不足、ML停止後の有償復旧carrierの接続不整合、PQ smart account内の旧EC session残存。対話roundのdispatchは残っており、未使用との一括断定はしない。
+
+今回の変更は文書のみ。Rust/Solidity実装変更・物理削除、コンパイル、実台帳・4台実動、暗号投票、鍵操作、公開配備は未実施。文書構造・参照検査と添付前後の比較結果を納品のvalidation.jsonへ記録する。元資料に存在する欠落リンクを成功で覆い隠さない。

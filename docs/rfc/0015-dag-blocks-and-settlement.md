@@ -10,7 +10,7 @@
 
 PALWの正規仕事・権利・合意規則に基づいてDAGを選択する。BFTのモデル採用/停止は対象モデルの認可であり、DNS validator、別BFT ledger finality、reorg vetoを復活させない。
 
-今回の旧経路整理では、既存DNS/BFTを現在の規則のまま統合する。既存profileで有効なconfirmed anchorの検査、PALW比較との評価順、退役を判定する枝とDAA、履歴再生の結果を保全する。退役済みのprofileには再適用しない。MAD2のモデル採否票にはDAG選択権限を付与しない。[RFC-0020 §11](0020-devnet-release-and-migration.md#legacy-paths)
+T12の既存profileで有効だったconfirmed anchorの検査、PALW比較との評価順、退役を判定する枝とDAAは履歴再生で保全する。T13では独立DNS/BFT投票・新anchor・reorg vetoの新規生成と受付を撤去し、必要最小の旧readerだけを履歴に限定する。共用のcoinbase決済判定を抽出し、peer discoveryのDNSを巻き添えにしない。MAD2のモデル採否票・暗号更新票にDAG選択権限を付与しない。[RFC-0020 §11](0020-devnet-release-and-migration.md#legacy-paths)
 
 同じ親状態、ブロック本体、適用policyから全Nodeが同じ遷移とPALW state rootを計算する。RPC応答や外部サービスの「承認済み」を合意状態の代替にしない。
 
@@ -66,6 +66,9 @@ chain ID、gas schedule、payload limit、script bridge、receipt形式と発効
 
 ### 9.1 旧Ethereumアドレス方式の廃止（ローンチ設計、未発効）
 
+T13の全口座・資産・管理権限、汎用suite、独立復旧、code許可台帳の正本は[RFC-0001 §10・§11](0001-principles-and-governance.md)。以下のLMC-EVM1とF003は添付実装のv1契約を定義し、T13次版がsuite/policy世代を追加する場合もbytes/domainを上書きしない。T13の未審査コードは合意上の永続実行を拒否し、非永続simulationだけを別扱いにする。自動fee/tip、market返金、旧EOA資産もT13の認可・移行検査へ含める。
+
+
 発効後はsecp256k1公開鍵から導出したEOAを送信元・所有資格・新規入金先として受け付けない。EVMの20-byte値はアカウントとコントラクトを識別する内部番号として維持する。外部利用者の所有資格はRFC-0001 §10の完全長native所有者IDとpolicy世代で検証する。台帳上の対応表に一意制約を設け、既存EOA、既存・予約済みcontract、precompile、他所有者との重複を拒否する。単なる160-bit切詰め、一番乗り登録、旧ECDSAによる自己申告では所有権を得られない。CREATE／CREATE2にも同じ占有検査を適用する。
 
 新規取引は版付きPQ envelopeにchain ID、所有者・policy世代、内部送信元、宛先またはcreate、nonce、value、calldata、gas上限・手数料、期限を結合する。Nodeが共通検証器で認可した送信元だけをEVMに渡す。native入金、出金、EVM内LMC移転、POSITION・allowance、代理実行、bridge、バンドル・relayにも同じ境界を適用する。入出金は元の原資・reserve・一回消費を照合する。旧Ethereum署名取引はRPC・mempool・P2P・ブロック受理の全入口で拒否する。RPCの照会、ABI、Solidity、bytecode、通常のopcode・gasおよびERC-20/721のインターフェースは適用可能な範囲で維持する。署名・送信にはPQ対応wallet・SDKを要する。
@@ -85,7 +88,7 @@ destination は生成時に 0 の1バイト、呼出時に 1 の1バイトと20�
 
 旧ECRECOVERの認可、ECDSA permit・meta-transaction、楕円曲線署名・pairingを用いる旧bridge等を保護資産の認可経路から除く。ローンチprofileは該当precompileを無効化または保護資産から隔離し、版付きML-DSA・SLH-DSA検証precompileの入出力、失敗時の挙動、gasと最大入力を固定する。任意bytecodeは旧検証を自前で実装できるため、precompile停止のみで全アプリの耐量子性を保証できない。初回ローンチで正規LMC・POSITIONを保有・操作できる契約は、管理者、実装code hash、許可する委任先とその実装を事前に審査・固定したものに限る。未登録契約、未固定proxy、実行時に任意の委任先へ渡せる契約は対象外とする。登録時だけでなく直接・内部呼出し、delegatecall、契約生成、強制的な残高移動、bridge、allowanceの各経路で固定条件を検査する。境界を実証できない経路は有効化しない。
 
-初回の固定コード実装では、管理者・実装先をruntime bytecode内に固定して審査した契約を対象とする。審査記録はアドレス、実コードhash、許可する委任先を結合し、実行中にも委任先のコードhashを照合する。新規入金と値付きCALLは選択枝のPQ所有者または審査済みコードを受取先とする。初期profileではSELFDESTRUCTによる強制移転と残高付きCREATEを閉じる。残高・登録済み所有者・予約済み役務アドレスに重なるCREATEも拒否する。経済操作のない通常のbytecode実行は継続できる。
+初回の固定コード実装では、管理者・実装先をruntime bytecode内に固定して審査した契約を対象とする。審査記録はアドレス、実コードhash、許可する委任先を結合し、実行中にも委任先のコードhashを照合する。新規入金と値付きCALLは選択枝のPQ所有者または審査済みコードを受取先とする。初期profileではSELFDESTRUCTによる強制移転と残高付きCREATEを閉じる。残高・登録済み所有者・予約済み役務アドレスに重なるCREATEも拒否する。旧profileで許す非経済実行と、T13の未審査コード拒否を分ける。T13では経済的意味を推測して未知コードの永続実行を許可しない。
 
 PQ実行profileではF003の版3でSLH-DSA-SHAKE-256sを検証する。入力は版1バイト、公開鍵64バイト、メッセージdigest 64バイト、署名29,792バイトの順とし、署名domainは `MISAKA/evm/F003/slh-shake-256s/v1` とする。返り値はABI boolで、形式不備にも所定の検証gasを先に課す。旧profileでは版3は未知の版として扱う。公開時のgas単価は別途固定し、F003の既存検証単価を下限とする。
 

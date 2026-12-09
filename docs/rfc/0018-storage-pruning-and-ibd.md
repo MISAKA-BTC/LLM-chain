@@ -14,6 +14,8 @@ node-local cache、再取得可能な派生pack、終端済み資料、古いsna
 
 モデル別ルール更新後も、旧claimが参照する実行descriptor、rule hash/世代、Panel/Court契約、正規発効record、旧新仕事キーの対応をlive setへ含める。旧契約を解釈するchecker/codecを現行バイナリに保持し、最新版だけを取得して過去の責任を検査不能にしない。全旧バイナリや全旧台帳の複製を無期限保存する要件ではなく、参照・責任・reorg・IBDに必要な意味と認証根拠を保持する。
 
+T13の暗号suite・policy・account世代・専用BFT決定・認可済みcode・復旧nonceは[RFC-0001 §11.8](0001-principles-and-governance.md)に従って既存の可逆stateへ結合する。署名journalの非巻戻しと、認証済み移行起点を保全する。旧readerの物理削除は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)の履歴継続/新genesis条件を満たす場合に限る。
+
 ## 2. pruning不変条件
 
 hot state、cold state、snapshot、IBD staging、Court body、trace、delta、署名・曝露journalのlive setを明示する。claimがFinalでも公開異議期間、支払い、係争、依存、保持が終わるまでpinを外さない。

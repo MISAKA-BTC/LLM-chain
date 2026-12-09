@@ -1,10 +1,12 @@
-# RFC-0001 — 設計原則・責務・適用範囲
+# RFC-0001 — 設計原則・testnet13耐量子認可・BFT暗号更新
 
-- 文書日付：2026-12-03（Asia/Tokyo）
+- 文書日付：2026-12-09（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0001](../adr/0001-principles-and-authority.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
-- 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
+- 本文は実装の設計を定める。§10・§11は2026-12-09の方針に基づくtestnet13実装仕様案で、実装・実測・公開発効を宣言しない。
+
+**testnet13の読み順：** §10「全アドレスのPQ認可」→§11「BFT暗号更新・緊急復旧」→付録A「添付コードの実装差分」。削除・安定・移行条件は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)。
 
 ## 1. 目的と適用単位
 
@@ -32,7 +34,7 @@ LLM・モデル計算の正しさを示す暗号学的validity proofは使用し
 | Node / Court | 同一性・署名・有界局所関係・状態遷移の検査 | 未取得モデルの全体再実行をしたという主張 |
 | 選出外の監視者 | 公開資料の独立再実行、資料要求、個別反証 | BFTモデル採用 |
 | TB1 holder | 秘密準備・保持・規定時点での公開 | 台帳finality・任意の再抽選 |
-| BFTモデル管理者 | モデル採用YES/NO、モデル別ルール更新、規定の停止・解除・廃止 | 個別claim検証の免除、遡及的な計算有罪認定、fork choice、reorg veto |
+| BFTモデル管理者／T13専用暗号authority | モデル採用YES/NO、モデル別ルール更新、規定の停止・解除・廃止。T13では§11の別用途決議による暗号更新 | 個別claim検証の免除、遡及的な計算有罪認定、fork choice、reorg veto |
 
 署名domain・権限・bondを各役割に結合する。選出1席、実際の監視者数、Node数、BFT定足数を個別に記録する。
 
@@ -110,31 +112,263 @@ genesisのnative premine総額は各networkで10,000,000,000 BILIに固定し、
 
 詳細な基盤encodingは[暗号仕様](../spec/pq/kaspa-pq-spec.md)と[PQ設計](../design/pq/kaspa-pq-design-mldsa87.md)へ型単位で結び付ける。これらの旧記述と競合する場合は本節の現行profileと明示的なnetwork migrationを優先し、同一台帳の意味を黙って変更しない。
 
-## 10. ローンチ用の共通耐量子認可（2026-12-04 設計採択、未発効）
+## 10. testnet13の共通耐量子認可
 
-### 認証方式と鍵の世代
+### 10.1 適用範囲・現在地・優先関係
 
-nativeとEVMは同じ認証ポリシー台帳と方式検証器を参照する。署名、KEM、共通鍵暗号、UTXO commitment、署名対象hashは用途別に方式ID・版・domainを固定する。初期の通常署名はML-DSA-87、独立復旧署名はSLH-DSA-SHAKE-256s、TB1通信はML-KEM-768・AES-256-GCMと当該用途の署名を使用する。§9.1のnativeアドレス導出は方式切替の対象外とする。署名対象hashは版管理し、既存契約のpreimageを保存する。[FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)・[FIPS 205](https://doi.org/10.6028/NIST.FIPS.205)
+2026-12-09のユーザー方針を、**testnet12更新→安定確認→testnet13移行**の順で実装する。testnet13ではnativeとEVMの新規資産認可をPQ方式だけにし、後日の方式変更を共通BFTの専用決議で扱う。本節と§11はtestnet13用の実装仕様案であり、testnet12の現用preset、旧契約、署名済み期限を変更しない。公開発効値のない仕様を稼働済みと扱わない。
 
-| 操作 | 必要な認証 |
-|---|---|
-| 通常送金、Miner・Panelの日常役務 | 登録された通常鍵によるML-DSA-87。高保護UTXOはML-DSAとSLH-DSAの両署名 |
-| 通常の鍵・policy更新、方式移行 | 同一本文への両署名、新鍵の所持確認、世代の単調増加 |
-| 個別の緊急復旧 | 障害前に登録した独立復旧資格と、該当する緊急状態の専用遷移 |
-| モデルの重要決定、暗号方式の通常更新 | 各投票席が独立鍵で同一本文に両署名し、凍結rosterの定足数を満たす |
+2026-12-04のローンチ方針を本節へ統合する。通常ML-DSA-87、独立復旧SLH-DSA-SHAKE-256s、両署名を要求する操作、既存nativeアドレス導出の固定を継承する。方式選択と更新は本RFC、EVMの実行・原資保存はRFC-0015、保存・IBDはRFC-0018、削除と移行判定はRFC-0020を正本とする。20本とは別のRFC体系を作らない。
 
-AUTH_REGISTERは現所有者と新鍵の所持を検証して初期世代を一度だけ作る。旧UTXOの所有者は元scriptと完全長の鍵識別子で照合する。標準walletは初回利用時に独立した乱数で作った復旧鍵を登録する。AUTH_ROTATE、AUTH_UPGRADE、AUTH_POLICY_UPDATEは現在世代を条件に次世代へ移す。AUTH_FREEZEは規定した資格で対象の新規支出を保留し、AUTH_RECOVERは事前登録済みの復旧先へ権限を移す。登録後は旧鍵単独で元UTXOや代理経路を消費できない。復旧資格がないまま通常方式が破られた資産は保留し、事後に提示された鍵や委員判断で所有者を再割当しない。
+添付版には共通PQ検証器、鍵世代台帳、PQ EVM envelopeと受付、限定的な緊急停止がある。一方、公開presetのEVM PQ発効値、testnet13 preset、汎用方式更新、停止後の復旧搬送は完成を確認できない。実装の証拠と不足は付録Aに記録する。**「PQ設計がある」「実装部品がある」「全経路が動く」「公開済み」を別々に判定する。**
 
-初期実装の native carrier 候補は `LMCAUTH1`、操作1バイト（0登録・1通常交換・2緊急復旧）、完全長所有者、両署名要否1バイト、鍵と署名の順で構成する。通常交換は旧鍵組の認可と新鍵組の所持証明を別domainで検査する。緊急復旧は通常方式の停止境界以降に限り、事前登録済みSLH鍵が元の所有者・現世代・後継鍵を認証し、新鍵の両署名で所持を確認する。復旧後も方式の停止は継続し、元の支出policyを維持する。認証鍵の再設定自体による資産移転は発生しない。
+### 10.2 保証する認可と暗号の用途
 
-### 方式の発効と履歴
+| 用途 | testnet13初期方式・規則 | 境界 |
+| --- | --- | --- |
+| 通常送金・Miner/Panel/Courtの日常署名 | ML-DSA-87 | 用途別domain、対象、世代、元契約を結合 |
+| 高保護口座、通常の鍵・policy交換、重要BFT決議 | ML-DSA-87 **AND** SLH-DSA-SHAKE-256s | 同じ本文へ独立鍵で両署名。OR受付や任意の片署名への格下げは禁止 |
+| 独立復旧・方式の緊急停止 | 事前登録SLH-DSA-SHAKE-256s | §11の限定遷移にだけ使う |
+| TB1秘密通信 | ML-KEM-768、AES-256-GCM、用途別PQ認証 | KEMは署名と別用途。新sessionのsuiteと旧sessionの完結を分離 |
+| native所有者・block/tx identity | 既存の完全長Hash64と固定導出 | 本改訂でアドレス、domain、鍵派生を暗黙変更しない |
+| UTXO commitment | RFC-0018の版付き要素写像 | V2の実装存在とnetworkでの発効を分ける |
+| EVM内部番号・ABI値 | 20-byte番号、既存32-byte値 | 短い番号だけを所有権証明にしない。下位hashの安全性は別評価 |
 
-REGISTERED、ACTIVE、DEPRECATED、MIGRATION、FROZEN、RETIREDごとに新規登録・通常支出・移行・履歴検証の許可を定める。非推奨は新規登録を閉じ、移行中は指定した旧新世代の移行資格を検査する。停止・廃止後は当該方式単独の新規認可を拒否する。共通BFTの署名・roster・journalを利用し、モデル認可と別の権限、domain、定足数証明を要求する。委員は独立した両鍵を事前登録する。対象方式の新規利用の緊急停止は、障害前に独立復旧鍵を登録した固定rosterの異なる2f+1席で認証する。証明は対象方式・世代・network・境界に拘束し、後継方式の発効、鍵の差替え、個人資産の移転には使用できない。復旧鍵の方式自体が信頼できない場合にこの証明を受理しない。平常時の片署名への格下げを禁止する。投票で許可できるのは配布済み検証器と既定の状態遷移のみ。個人の鍵・残高を書き換える権限を与えない。
+ML-DSA-87の公開鍵は2,592 B、署名は4,627 B。SLH-DSA-SHAKE-256sの公開鍵は64 B、署名は29,792 B。両署名は34,419 Bであり、公開鍵や取引本文は別に加算する。方式・パラメータの根拠は[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)と[FIPS 205](https://doi.org/10.6028/NIST.FIPS.205)、KEMは[FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)による。
 
-初回の緊急証明は既存のlifecycle取引で搬送する。本文は `LMCFRZ01`、8 byte big-endianの停止DAA、席番号1 byteとSLH署名29,792 bytesの反復とする。席は昇順で重複を拒否する。順序付き公開鍵と世代はnetwork profileに固定する。署名対象は専用domainで方式ID、network、選択親、世代、停止DAA、順序付きrosterに結合する。受理済み取引を台帳順に評価し、最初の有効な証明のみ停止予定を登録する。停止DAAは受付DAAより後とする。現行の公開presetではこの経路は未発効である。
+NISTのsecurity category、元エントロピー、hash出力幅、システム全体の安全性を同じ数字で表現しない。PQ方式の採用だけで「全体が量子256-bit」「将来も破られない」としない。独立した格子系とハッシュ系を併用しても、同じ端末の侵害、共通ライブラリ、CSPRNG、共通digest、SHAKE等の共通要素は別の故障原因として残る。
 
-署名本文にはnetwork/genesis、操作、方式・policy ID、世代、対象・額、nonceと適用境界を結合する。全入口で同じ選択枝の規則を検査する。署名本数・長さ・検証回数・bytesには既存Massと固定上限を適用する。過去の鍵と決定証明を再生できるsnapshotを保持し、reorgでpolicy・nonce・資産を一緒にundo/redoする。破綻後の旧署名だけでは正しい履歴を識別できない。破綻前に認証された状態commitmentとIBDの信頼起点、その更新と配布手順を確定するまで公開しない。
+### 10.3 アドレス・所有者・policy世代
 
-実装前にwire形式、方式別の許可表、復旧の発動・解除条件、復旧rosterの初期commitment、保持期限と検証コストを確定する。公開前には鍵交換、旧署名拒否、片方式停止中の復旧、二重使用拒否、境界reorg、pruned／archival IBDの状態一致を試験する。ローンチ設計の採択は現用testnetの発効を意味しない。
+1. nativeの既存鍵派生、64-byte address payload、network/account/change/index、codec、version、prefixは§9.1のまま保持する。鍵を交換しても既存所有者IDと資産の同一性を変えない。
+2. EVMの20-byte値は内部の所在を表す番号とする。認可は完全長owner ID、選択枝のAccountPolicy、suite、鍵commitment、account世代で行う。20-byte値に一致する別鍵を提示しても所有者になれない。
+3. 対応表はowner→内部番号と内部番号→ownerを整合させる。旧EOA、既存残高、未決注文・返金、contract、予約済みCREATE/CREATE2、precompile、他ownerの占有を検査する。衝突した新規登録は拒否し、既存行を上書きしない。
+4. account世代、暗号policy世代、BFT roster世代は別フィールドとする。nonceは用途別で、owner世代更新をnonce再利用の許可にしない。
+5. AccountPolicyの次版はowner、account generation、通常署名suite集合とAND条件、公開鍵commitment、事前復旧資格、許可する復旧先policy、状態、nonceを認証状態へ持つ。既存AccountPolicy v1は当時の固定鍵長・認可で読む。
+6. 未登録の旧ownerへ、方式破綻後に新しい復旧鍵を後付け登録してはならない。安全な後継suiteの新規owner作成に別address/登録codecが必要なら、配布済みの版を明示的に有効化する。旧方式による初回所有証明を必要とする経路は、その方式の停止中は閉じる。
 
-初回PQ profileのnative UTXOでは、認証済み所有者の通常支出・期限到来後のbridge返金を、受理ブロックの選択親に記録された世代で検証する。初回登録・鍵交換の効果はその状態を親とする検証から適用する。署名スクリプトの候補形式は `LMCUTXO1 || ML-DSA-87公開鍵 || SLH-DSA-SHAKE-256s公開鍵 || 署名` とする。署名は通常policyでML署名、両方必須のpolicyでML署名にSLH署名を連結する。全出力に署名する既存の64バイトSIGHASH_ALL、network domain、所有者、世代、鍵commitment、policyを署名対象に結合する。支出用domainは `MISAKA/native/utxo-spend/v1`。両方必須の入力は検証2回分を申告する。発効DAA以降、正規タグ・長さ37,083 B・申告2回が揃った入力に専用のサイズ枠を適用する。他の入力の長さ上限と全取引のMass上限を維持する。選択親で登録済みの所有者について従来の単独鍵支出に戻る経路を閉じる。停止境界後は通常方式に依存する支出を拒否する。
+### 10.4 鍵生成・登録・交換
+
+新規walletはCSPRNGの256-bit以上の元エントロピーを使う。ML鍵と復旧SLH鍵は独立した乱数から生成・保管し、同じ秘密seedを使い回さない。既存12語walletの復元と同一アドレスは維持するが、復元できることを新規24語と同じ元エントロピーの証明にしない。標準wallet/SDKは復旧資格の登録・backup・世代照会まで提供する。
+
+| 操作 | 認可・効果 |
+| --- | --- |
+| AUTH_REGISTER | 正規の初期所有資格と新鍵の所持を検査し、初期policyを一度だけ登録。復旧資格も確定 |
+| AUTH_ROTATE | 現在policyの両署名と新鍵の所持証明を別domainで検証。同じownerの世代を1だけ進める |
+| AUTH_POLICY_UPDATE / AUTH_UPGRADE | 許可されたACTIVE suiteと現在policyによる両署名が必要。取引自身の指定で検証方式を選ばない |
+| AUTH_FREEZE | 事前に定めた主体・条件で対象認可を止める。資産移転・所有者の変更はしない |
+| AUTH_RECOVER | 障害前の復旧資格、元owner/世代、許可された後継policy、新鍵所持、専用nonceを検査。後継policyへ移す |
+
+登録後は旧鍵だけによる従来script、代理実行、未更新session等の迂回を閉じる。鍵変更と費用消費とnonce更新を原子的に保存する。鍵交換は暗号方式変更ではなく、同じ破綻方式の新しい鍵だけを作っても支出を再開しない。
+
+既存LMCAUTH1、LMCUTXO1、LMC-EVM1のbytesとdomainは履歴互換のため固定する。suite ID等を追加する次版には別のcodec・署名domain・schemaを割り当てる。既存の固定長字段の途中へ情報を差し込まない。
+
+### 10.5 EVMのPQ-only実行境界
+
+T13では、外部利用者が操作するすべてのEVM口座の認可を共通PQ台帳へ結ぶ。旧Ethereum EOA署名、secp256k1 session、ECDSA permit、旧meta-transaction、ECDSAによる代理権付与を新規認可として受け付けない。EOAの認可を含む未知のtyped transactionや将来追加の委任方式も、明示的なPQ実装・採択がなければ拒否する。
+
+PQ envelopeはgenesis/network、chain ID、codec、crypto policy世代、owner、account世代、suite、sender、宛先またはcreate、nonce、額、calldata、gas上限・単価・priority fee、失効DAAへ署名を結合する。canonical encoding、長さ上界、余剰bytes、未知suite、nonce、expiryを重い検証の前に検査する。送信者のPQ署名を検査した後でのみEVMのcallerを設定する。
+
+次の入口は同じ選択枝の認可規則を使用する。
+
+| 入口・効果 | 必須検査 |
+| --- | --- |
+| RPC / mempool / P2P / block body / execution / IBD | 旧署名拒否、suite有効性、owner/世代、正規本文、適用境界 |
+| native入金・EVM出金・払い戻し | 元原資、reserve、一回消費、PQ受取資格、資産保存 |
+| CALL / DELEGATECALL / CREATE / CREATE2 | 管理者、実行codeと委任先、番号占有、許可する資産操作 |
+| allowance / permit / ERC-1271 / session / relay | 最後に権限を与える署名もPQ。世代・額・用途・期限・失効へ束縛 |
+| coinbase / priority fee / tip / market払出し・拒否返金 | 自動入金先にも同じ受取資格。旧債務の履行は別の移行台帳で保存 |
+| bridge / multisig / custodian | 出金・管理者変更・upgrade等の全権限をPQ化。外部chainの暗号安全性は別 |
+
+**任意bytecodeを動かしながら、全アプリが使う認証を一般的にPQと断定してはならない。** ECRECOVER停止だけでは自作ECDSA検証や別の管理者経路を除去できない。T13で「EVM全アドレスをPQ-only」とするため、初期profileは資産・注文・NFT・独自token・管理権限を扱う実行を、PQ認可だけを使うと審査した固定code集合へ限定する。LMC/POSITIONだけを保護した状態で、全アプリ対応済みとはしない。
+
+許可台帳はconstructor/初期化、runtime code、管理者policy、proxy実装、delegate先、upgrade条件を結合する。変更可能proxy、任意delegate先、未審査の資産contractは有効化しない。CALL/CREATE経由の到達も検査する。未審査コードによる合意上の永続状態更新、認可台帳・資産・注文・token・管理権限への到達は既定で拒否する。残す試験用途はeth_call等の非永続simulation、又は資産・認可状態から完全に分離した環境に限る。未知の呼出先を「経済操作ではない」と推測して許可しない。
+
+EVMの既存code hashは内部互換用として保持できるが、T13の認可用code台帳には正規bytecode全体・長さ・domainを直接入力した完全長commitmentも保存する。32-byte hashを512-bitへ再hashするだけで失われた強度を回復したとしない。EVM state root、trie、storage key等の既存32-byte構造は別途評価し、全体強度の主張に残る制限を記載する。
+
+旧SELFDESTRUCTの強制移転、未登録宛の残高付きCREATE、旧ECDSAセッションの実行を閉じる。ABIやSolidityのうち維持する範囲と、PQ wallet/SDKを必要とする署名・送信・認証の範囲を公開する。標準Ethereum walletで変更なしに署名できるとは案内しない。
+
+### 10.6 旧EVM資産と未決権利の移行
+
+切替前の認証された選択枝で、EOA残高、native預入、出金、reserve、allowance、注文、LP/POSITION、NFT/独自token、管理者・proxy権限、session、nonce、未払いを全数棚卸しする。合計だけでなくowner単位・資産単位の対応をcommitする。
+
+健全と扱う旧方式の移行受付窓では、旧ownerの有効な認可と新PQ鍵の所持を同じ移行本文に結び、chain・source outpoint/権利ID・受取PQ owner・nonce・期限を検査する。T13へ入れる対応は、切替前に認証されたcommitmentへ固定する。旧方式の破綻後の単独署名を移行権原として受け付けない。
+
+未移行資産は識別可能なまま保全・凍結する。無断のburn、運営/BFTによる再割当、未署名の代替owner、同じ原資のT12/T13両方での二重払出しを禁止する。T12の旧読取・精算とT13の新規認可を混ぜない。未決権利の履行に必要なreaderの扱いはRFC-0020 §11・§12による。
+
+## 11. BFT承認による暗号方式の切替
+
+### 11.1 権限と実装単位
+
+モデルBFT（MAD2）の共通参加者、roster、署名journal、証拠受付、可逆な決定台帳を再利用し、暗号更新専用のauthorityとdomainを追加する。モデル採用票・停止票を暗号更新票として転用しない。別のDNS/BFT finalityを作らず、DAG選択・reorg veto・個人資産の没収を権限に含めない。
+
+投票できるのは、バイナリへ事前に実装され、codec・検証上限・test vector・失敗条件が固定されたPQ suiteだけとする。BFT票で任意コードや未実装の暗号を取り込まない。新primitiveは実装・配布・互換検査の後で有効化する。未対応Nodeは型付きUnsupportedCryptoPolicyで停止し、旧方式へfallbackしない。
+
+| 構造 | 必須項目 |
+| --- | --- |
+| SuiteDescriptor | 不変suite ID、用途、算法とparameter set、codec/domain/prehash、鍵/署名長上界、検証上界、test-vector digest、resource policy、依存hash・KEM等 |
+| CryptoPolicy | 世代、用途別許可suiteとAND条件、suite状態、各受付境界、前世代hash、決定証明、緊急plan hash |
+| AccountPolicy | §10.3のowner・鍵世代・通常/復旧資格・nonce |
+| CryptoDecision | network/genesis、専用operation、proposal ID、from/to世代、policy/descriptor hash、凍結roster root/世代、元親/前提state、期間、発効DAA、vote結果 |
+| SignatureJournal | network、operation、proposal競合scope、世代、投票bytes、送信状況、二重署名lock |
+
+署名対象のpolicy/descriptor hashは、不変の正規payloadから計算し、決定証明・署名bytes・その後の状態を含めない。証明は別recordでpayload hashへ結合する。policyが自分を認証する証明のhashを含む循環を作らない。
+
+suite ID・wire tag・DB tableは再利用しない。数値割当は既存registryとの衝突検査後に固定し、未割当値は拒否する。prehash/contextの変更も別suite版とする。algorithm名が同じというだけで異なる符号化を互換としない。
+
+### 11.2 用途ごとの消費側をすべて接続する
+
+登録・署名生成・署名検証・cache・保存・復元の全体を同じpolicyへ接続する。対象はnative支出、EVM envelope、BFT、Miner、G14、GC2、Court、TB1認証/VSS/Ready/release、wallet/SDK/CLI、P2P認証、運用署名を含む。現在のpq_normal_activeだけで全用途が停止したとは扱わない。
+
+署名cacheのkeyには検証方式、domain、鍵commitment、account/crypto/roster世代、適用stateまたは同値な認証contextを含める。親枝やpolicyが違う成功cacheを流用しない。KEM切替は秘密channelの新sessionから適用し、既知share・VSS・freezeの元契約を勝手に付け替えない。
+
+### 11.3 定足数・投票・決定
+
+n = 3f + 1、f ≥ 1、q = 2f + 1とする。4席なら3席、7席なら5席である。投票前に適格roster、両鍵commitment、世代、対象proposalを凍結する。投票中の除外・復帰・閾値変更は禁止する。
+
+初期の通常BFT認可はML-DSA-87 AND SLH-DSA-SHAKE-256sとする。後続世代は、更新前のACTIVEなgovernance policyが指定する独立した健全suiteのAND条件で認証する。同じq席それぞれが同一本文に必要な全署名を行う。別々の席集合で得たq票を単純に足さない。異なる適格席だけを数え、重複、roster外、古い世代、同じ前世代に対する矛盾票、別用途・別networkの票を拒否する。停止した方式を将来の通常更新の必須資格へ無条件に戻さない。
+
+初期登録と委員世代交代では、席ID・operator・各鍵の所持証明を結合し、必要な独立鍵の重複を検査する。現在policyの必要方式が停止した場合、通常更新を通さず§11.5の事前固定した限定遷移だけを使う。署名journalは競合scopeをnetwork/用途/前世代/次世代へ結び、別forkへ相反する計画を再署名しない。
+
+決定は選択枝の正規台帳で一度だけ受理する。承認証明、方式descriptor、移行契約、資源policy、発効DAAは同じproposalへ結合する。承認済み表示やq個のオンライン報告だけでは有効化しない。投票期限切れ、NO、前提state不一致、告知不足を型付きの未発効終端にする。
+
+### 11.4 通常切替の状態と時計
+
+| suite状態 | 新規登録 | 通常認可 | 移行・復旧 | 履歴検証 |
+| --- | --- | --- | --- | --- |
+| REGISTERED | 不可 | 不可 | 試験のみ | 元契約が参照する場合のみ |
+| ACTIVE | 許可 | 許可 | 許可 | 必須 |
+| DEPRECATED | 不可 | 既登録policyの指定範囲 | 明示された後継へ | 必須 |
+| MIGRATION | 不可 | 固定spend_until以前の許可範囲だけ | 固定窓の正規移行だけ | 必須 |
+| FROZEN | 不可 | 不可 | 破綻方式に依存しない事前資格だけ | 元規則と認証済み起点で検証 |
+| RETIRED | 不可 | 不可 | 旧方式での認可は不可。独立復旧資格は別policyで評価 | 必要な旧verifierを保持 |
+
+標準の順序は「検証器配布→REGISTERED→専用BFT決定→予定登録→ACTIVE→旧方式DEPRECATED/MIGRATION→旧方式RETIRED」とする。併用は旧口座と移行済み口座を明確に区分する期間であり、同じ取引が都合のよい弱い方式を選ぶ期間ではない。
+
+受付/発効判定は選択親stateと、当該取引を受理するheaderの正規DAAに固定し、ローカル時刻、現在virtual tip、mempool到着時刻を使わない。merge-setの正規受理順と、その受理に対応するheader/親stateを記録して再生する。決定を受理した取引自身の新policyで、その決定を自己認証してはならない。最小告知幅、移行開始、旧新支出期限、取消可能な範囲はproposalに事前固定する。包含遅延で告知幅を満たせなければActivationWindowMissedとし、Nodeが勝手に日程を後ろへずらさない。
+
+未決Claim等の旧署名済み契約は、受付時のsuite/domain/期限を参照する。継続して新しい署名を要する義務には、元契約が許す安全な資格更新か保全停止を定義する。旧責任を履行する名目で、FROZEN方式の偽造可能な新規認可を無条件に受け付けない。
+
+### 11.5 破綻時の停止と安全な後継への再開
+
+緊急停止と後継の有効化は別operation・別domain・別証明とする。初回のLMCFRZ01はML-DSA-87停止専用の旧形式として保持し、汎用更新証明へ読み替えない。
+
+平時の両署名BFT決定またはT13初期manifestに、EmergencyFallbackPlanを固定する。planは対象障害suite、実装済みの後継suite/用途、事前登録復旧rosterと世代、許される操作、資源上限、最小猶予、ownerの復旧資格を結合する。初期候補はSLH-DSA-SHAKE-256sを安全側の後継認可に使う方式とするが、gas/Massと全consumerの実測を満たしてからprofileへ採択する。
+
+1. 事前登録済みの独立復旧鍵を持つ固定rosterのq席で、CRYPTO_FREEZEを認証する。対象suiteの新規認可だけを停止する。
+2. CRYPTO_RECOVERY_ACTIVATEの別証明が、元停止decision、固定plan、期待する前世代、配布済み後継、発効DAAへ署名する。平時に許可した独立復旧方式のq席で検証し、破綻した方式の署名を必須にしない。
+3. 後継policyがACTIVEになった後、ownerが事前復旧資格でAUTH_RECOVERを行い、新suiteの新鍵所持を示す。BFTは個人の新鍵を選ばない。
+4. 後継suite・新account世代で通常支出を再開する。停止した旧suiteはFROZENのままとする。
+
+停止証明を後継有効化へ流用する、緊急時に未登録鍵/roster/任意suiteへ差し替える、既定のAND policyを無断で単署名へ下げることを禁止する。ownerが事前に許可した緊急移行先を検査し、許可がなければ保全停止する。fallback planなし、独立復旧方式も破綻、q不足の場合は資産を保全して停止する。暗号が全て破られた後にBFTだけで安全性を作り直せるとはしない。
+
+SLH単独の非常時運用では、平時の二系統による保護は維持されない。復旧後に使う次の独立復旧資格、費用、用途制限を明示する。二系統へ戻すには監査済みの後継方式と、事前に許可された復旧遷移又は明示的protocol upgradeが必要である。単署名状態を任意の通常policy変更や通常時のOR受付へ一般化しない。
+
+**復旧証明を包含するblock自体の成立性も必要である。** T13初期manifestには、復旧搬送用途の独立した認証policyと必要役務鍵を事前にACTIVEとして登録する。停止時に初めて未知方式を追加しない。通信認証、TB1、Miner、G14、GC2、block包含まで、当該用途で必要な全参加者が事前の独立資格で署名できることを条件とする。同じactor/元契約を認証し、選出資格・定足数・実計算・元Ticket・DAG規則を維持する。許可する効果は復旧操作、その搬送に必要な正規役務・規定の会計に限定し、任意送金を混ぜない。既存worker・受付・台帳を使い、第二のschedulerや別finality、強制block受理、検証skipを作らない。
+
+独立鍵、健全なKEM/hash依存、役務参加者、保護容量を揃えられない場合、全停止後のオンライン復旧可能性を主張しない。停止前に安全な後継を含めて予定を正規包含するか、事前に決めた保全停止・復旧手順へ移る。初期manifestでこの搬送policyを確定・実証することを公開条件にする。
+
+### 11.6 停止中でも搬送できる限定復旧取引
+
+現行の停止判定はnative支出全体を拒否する一方、復旧carrierは有償native取引で運ぶため、通常経路の接続に不整合がある。T13では正規native認可に版付きRECOVERY_FEE witnessを追加し、この用途を署名検査の省略なしに処理する。
+
+| 項目 | 必須条件 |
+| --- | --- |
+| 費用の支払者 | 障害前に独立復旧資格を登録済みのowner。委員自身の正規資金も利用可能 |
+| 入力 | 支払ownerの未拘束通常UTXOだけ。責任Bond、bridge reserve、他者資金、旧ML-only入力混在を拒否 |
+| 出力 | 同じownerへの釣銭だけ。差額は既存の取引手数料。第三者送金・任意callを不可にする |
+| 署名対象 | network/genesis、operation、全payload digest、crypto/account世代、現owner policyと鍵commitment、全入力outpoint/sequence、全出力/額、fee上限、nonce、失効DAA |
+| 許可payload | AUTH_RECOVER、CRYPTO_RECOVERY_ACTIVATE等、当該復旧planで列挙した操作のみ |
+| 認可 | 費用支出の事前SLH資格と、payload自体のowner認可または専用q証明を両方検査 |
+| 原子性 | 費用消費、復旧nonce、account/policy更新を一つの状態遷移として受理・undo/redo |
+| 資源 | 通常のMass・byte・検証上限と復旧用に採択された有限枠。無制限・無償carrierにしない |
+
+同じpayloadの再送は二重に課金・実行しない。payload検証に失敗したものを有効な復旧操作として費用消費しない。復旧feeの釣銭が同じ所有者の新policyで使えることを照合する。
+
+標準walletとBFT運用は平時に復旧用の未拘束native資金を準備する。EVM内資産しかなく、この正規費用経路を使えない場合に無許可のmint・担保流用をしない。**停止→費用付き復旧証明→後継発効→owner復旧→通常支出**を4ノードの実経路で確認するまで完成としない。
+
+### 11.7 資源・署名対象hash・方式追加
+
+少なくともq席の署名bytes、検証回数と時間上界、鍵長、db増分、snapshot/IBD増分、wallet/RPC/P2P最大message、EVM gas、native Massを再計算する。4席・q=3の平時両署名は署名だけで103,257 Bとなる。これを既存の上限へ収容する実測・搬送設計がなければ発効しない。
+
+一括証明が収まらない場合は、既存の有界な分割搬送・予約を利用して全署名を取得・検証してから一つの決定にする。部分集合だけで発効、閾値引下げ、検証skip、根拠のないMass上限拡大をしない。アルゴリズムごとの検証費は一律「署名1回」に丸めない。有効なEVM取引内の失敗検証には規定gasを課す。不正native取引は状態・feeを消費せず拒否し、事前の入力上界・有界検査・relay制限で負荷を抑える。
+
+署名対象hash、KEM、AEAD、commitmentにも用途別IDと版を持たせるが、同じ手続だけで全変更を自動実施しない。hash変更は元データから新commitmentを計算し、再計算不能な旧状態を新方式と称さない。nativeアドレス派生、genesis、経済規則、DAG選択を暗号suite決議のついでに変更しない。
+
+### 11.8 保存・reorg・IBDと信頼起点
+
+CryptoPolicy、descriptor、決定、owner世代、認可済みcode、nonce、資産/reserveを同じ可逆stateへcommitする。snapshotは全ての参照を含み、未知suite・欠落key・欠落決定を最新policyで補わない。pruned/archival IBDで同じ受理順序とrootを再現する。
+
+chain stateのundoと、署名済み投票・公開済み秘密のjournalは分離する。reorgやDB復元でも二重署名lockを消さない。旧suite廃止後も必要な旧署名verifierを履歴検証へ限定して残す。
+
+破綻した旧署名だけでは、後から偽造された履歴と破綻前の正規履歴を区別できない。公開前に、破綻前の認証済みstate commitment、checkpointの取得/検証方法、配布・更新、異議時の停止条件を固定する。BFT update証明を台帳finalityや無条件の信頼起点へ読み替えない。
+
+### 11.9 実装の順序と担当境界
+
+| 順序 | 接続する通常経路 | 完了の証拠 |
+| --- | --- | --- |
+| PQ-I01 | suite/AccountPolicy次版・共通検証器・codec | 旧版bytes保持、未知値拒否、固定test vector、全入口の対応表 |
+| PQ-I02 | MAD2共通roster・両鍵登録・専用decision fold | q証明、競合拒否、journal、永続化・undo/redo |
+| PQ-I03 | native/全PALW役務/EVMのpolicy参照 | 生成から受付・再検査・保存まで同じ世代、旧鍵迂回なし |
+| PQ-I04 | 緊急plan・限定復旧fee・安全な再開 | 停止中の通常搬送と後継署名での送金 |
+| PQ-I05 | EVM全認可・審査済みcode・旧資産移行 | session/permit/自動入金等の迂回拒否と保存則 |
+| PQ-I06 | wallet/SDK/CLI・監視RPC・T13 preset | 登録・交換・投票・復旧・診断を通常操作で実行 |
+| PQ-I07 | 資源測定・移行・障害・監査準備 | §11.10とRFC-0020のゲートを同じ候補で満たす |
+
+実装の主な接続先はcrypto/pq-auth、consensus/coreのpq_accounts・mad2_*・params、transaction validator、virtual processor、protocol/flows、misaka/evm/coreとcontracts、wallet/SDK/CLIである。現存する実装を置き換えるためだけの第二の認可台帳を作らない。
+
+### 11.10 必須受入試験
+
+| ID | 試験 | 合格条件 |
+| --- | --- | --- |
+| PQ-01 | 旧ECDSA取引を全入口へ投入 | T13新規は一貫して拒否。T12履歴は元規則で再生 |
+| PQ-02 | owner登録・鍵交換・account/crypto世代不一致 | 正規更新だけ成立。旧鍵単独、別owner、nonce再利用を拒否 |
+| PQ-03 | BFT 4/3・4/2、7/5・7/4、重複・roster外・矛盾 | 正規qのみ決定。人数不足で閾値を下げない |
+| PQ-04 | モデル票転用、片署名、別席集合、別chain | 暗号決定として全て拒否 |
+| PQ-05 | 未配布suite、改変descriptor、未知codec、過長入力 | 有効化せず有界に拒否。fallbackなし |
+| PQ-06 | 発効前・同じblock・直後、遅延包含、競合proposal | 親stateと元境界で一意。告知不足は予定変更せず失敗 |
+| PQ-07 | ML停止→RECOVERY_FEE→後継発効→owner復旧→支出 | 通信認証/TB1/Miner/G14/GC2/包含を含む通常経路で完了。旧ML支出は拒否継続 |
+| PQ-08 | 復旧feeで他者送金、Bond消費、任意call、過大fee | 全拒否。二重費用/実行なし |
+| PQ-09 | 事後登録復旧鍵、別停止証明、無断policy緩和 | 所有権取得・復旧・発効を拒否 |
+| PQ-10 | EC session / permit / ERC-1271 / relay / proxy / bridge | 最終認可までPQ。未審査コードと旧selectorを拒否 |
+| PQ-11 | 入出金・返金・fee/tip・market・CREATE強制入金 | 受取資格と原資保存、nonce、未決権利が一致 |
+| PQ-12 | 12語復元、新規24語、独立復旧鍵 | 旧派生不変、新規entropy条件、復旧backup/登録可能 |
+| PQ-13 | 全用途の方式停止・更新 | native/EVMだけでなくBFT・Miner/Panel/GC2/Court/TB1へ適用 |
+| PQ-14 | 異常終了、reorg、cache再利用、pruned/archival IBD | policy/owner/資産/root一致。署名journalは巻き戻らない |
+| PQ-15 | 最大署名・q証明・悪性入力・復旧負荷 | 採択済みbyte/Mass/gas/検証量/保管量内で処理 |
+| PQ-16 | 未移行EOAと未決旧債務、T12/T13再送 | 保全され、二重移行・二重払出し・遡及没収なし |
+| PQ-17 | LtHash V2・EVM内部hash・TB1合成評価 | 方式/実装/発効/保証限界を分け、未完分析を明記 |
+
+試験ファイルの存在や単体verify成功を、通常経路・公開有効化の完了と数えない。公開manifestの空欄、既知の接続不整合、未実証の資産迂回があればT13公開を保留する。発効DAA、chain/genesis、suite数値ID、費用上限、移行窓、独立復旧roster、fallback plan、code許可集合、信頼起点は候補固定前に確定する。
+
+## 付録A. 添付コードで確認した状態
+
+2026-12-09（Asia/Tokyo）の静的確認。添付ZIP SHA256は5b4d581e23ea0b6da652ed2038c3b130b1a9988a2af54708cc2cee67d6eade51。ZIPコメントのcommitは8d90d1434e25561c10eee22490fe66d9e0c30bec。実checkoutのHEAD、稼働バイナリ、公開台帳との一致は今回確認していない。行位置は改訂前添付版。
+
+| 判定 | 根拠・主な入口 | 確認内容 |
+| --- | --- | --- |
+| 実装あり | crypto/pq-auth/src/lib.rs 13–42、account.rs 19–147 | ML/SLH/AND、登録・鍵交換・復旧の部品 |
+| 実装あり | consensus/core/src/pq_accounts.rs 65–122、234–336 | 完全長owner、番号衝突防止、認可行、世代 |
+| 接続あり・未実証 | crypto/pq-auth/src/evm.rs 29–118、protocol/flows/src/flow_context.rs 2444–2535、v8/txrelay_evm.rs 174–184 | PQ envelope、RPC/mempool/P2Pの認可 |
+| 接続あり・未実証 | consensus/src/processes/evm/mod.rs 28–47、misaka/evm/core/src/executor.rs 277–288 | block本文と実行時の再検査 |
+| 部分実装 | misaka/evm/core/src/pq_assets.rs 32–152 | 保護LMC/POSITIONと固定codeの境界。全アプリの保証ではない |
+| 限定実装 | crypto/pq-auth/src/freeze.rs 17–64 | 固定SLH rosterのqによるML停止。汎用方式更新・再開ではない |
+| 追加実装が必要 | consensus/core/src/palw_tb1/mad2_quorum.rs 16–54、151–208、同mad2_authority.rs 17–39 | MAD2通常票はML専用。重要決定のANDと汎用suite decisionが不足 |
+| 接続不整合 | consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs 76–118、consensus/src/pipeline/virtual_processor/utxo_validation.rs 1890–1895、pq_accounts.rs 285–300 | 停止後はnative入力を先に拒否し、停止後限定の有償復旧carrierを運べない |
+| 削除/置換が必要 | misaka/evm/contracts/pq-account/src/MisakaPqSmartAccount.sol 872以降、1174以降、1363–1367、MisakaPqEntryPoint.sol 65–68 | PQ名の口座にもECDSA session・ecrecoverが残る |
+| 追加照合が必要 | misaka/evm/core/src/executor.rs 325–354、389–400、632–638、782–785 | DepositClaimと自動fee/market返金で受取資格検査の適用が異なる。盗難成立は未実証 |
+| 未発効・未導入 | consensus/core/src/config/params.rs 7359–7383、8519、8964、9327、14730 | suffix 13は未対応。EVM PQ公開presetはNone |
+| 実装あり・未発効 | crypto/muhash/src/lib.rs、consensus/src/pipeline/virtual_processor/processor/utxo_commitment_v2.rs、params.rs 8509、8942、9317、14713 | UTXO V2移行部品あり。公開presetの発効はNone |
+
+この表は静的な設計・接続レビューであり、コンパイル、脆弱性再現、資産移行、4ノード実証、外部監査の完了を表さない。
+
+## 参考資料
+
+- [NIST FIPS 204 — ML-DSA](https://csrc.nist.gov/pubs/fips/204/final)
+- [NIST FIPS 205 — SLH-DSA](https://doi.org/10.6028/NIST.FIPS.205)
+- [NIST FIPS 203 — ML-KEM](https://csrc.nist.gov/pubs/fips/203/final)
+- [NIST CSWP 39 upd1 — Crypto Agility](https://csrc.nist.gov/pubs/cswp/39/upd1/considerations-for-achieving-crypto-agility/final)
+- [ERC-1271 — Contract Signature Validation](https://eips.ethereum.org/EIPS/eip-1271)
+- [EIP-7702 — Set Code for EOAs](https://eips.ethereum.org/EIPS/eip-7702)
+
+NIST資料は算法と移行設計の参考であり、本chainの合意・実装・経済安全性の認証ではない。EIPは既存Ethereumの認可を棚卸しする参考であり、T13への採用を意味しない。

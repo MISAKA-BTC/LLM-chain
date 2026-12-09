@@ -429,7 +429,11 @@
 
 ## devnet
 
+- [devnet/palw-autonomous-four.md](../devnet/palw-autonomous-four.md)
+- [devnet/palw-award-anchor-liability-analysis.md](../devnet/palw-award-anchor-liability-analysis.md)
+- [devnet/palw-public-model-changes.md](../devnet/palw-public-model-changes.md)
 - [devnet/palw-release-readiness.md](../devnet/palw-release-readiness.md)
+- [devnet/palw-rust-test-contracts.md](../devnet/palw-rust-test-contracts.md)
 - [devnet/palw-testnet-fleet.md](../devnet/palw-testnet-fleet.md)
 - [devnet/palw-testnet-holder.md](../devnet/palw-testnet-holder.md)
 - [devnet/palw-testnet-legacy-routes.md](../devnet/palw-testnet-legacy-routes.md)
@@ -469,6 +473,7 @@
 - [evidence/palw/studio-main-claim-2026-11-20/README.md](../evidence/palw/studio-main-claim-2026-11-20/README.md)
 - [evidence/palw/studio-winning-receipt-2026-11-20/README.md](../evidence/palw/studio-winning-receipt-2026-11-20/README.md)
 - [evidence/palw/tb1-moe2-native-2026-11-21/README.md](../evidence/palw/tb1-moe2-native-2026-11-21/README.md)
+- [evidence/palw/testnet12-tb1-capacity-adoption-review.md](../evidence/palw/testnet12-tb1-capacity-adoption-review.md)
 - [evidence/palw/tfo3-genesis-award-2026-11-24/s3-difficulty.md](../evidence/palw/tfo3-genesis-award-2026-11-24/s3-difficulty.md)
 - [evidence/palw/tfo3-native-pairing-2026-11-11/README.md](../evidence/palw/tfo3-native-pairing-2026-11-11/README.md)
 - [evidence/palw/tfo3-native-pairing-2026-11-11/complete-profile-gaps.md](../evidence/palw/tfo3-native-pairing-2026-11-11/complete-profile-gaps.md)
@@ -502,6 +507,7 @@
 - [evidence/palw/tokenizer-registration-mass-2026-11-11/README.md](../evidence/palw/tokenizer-registration-mass-2026-11-11/README.md)
 - [evidence/palw/tokenizer-registration-native-candidate-2026-11-11/README.md](../evidence/palw/tokenizer-registration-native-candidate-2026-11-11/README.md)
 - [evidence/palw/tokenizer-registration-physical-db-actual-2026-11-11/README.md](../evidence/palw/tokenizer-registration-physical-db-actual-2026-11-11/README.md)
+- [evidence/pq-hardening-2026-12-03.md](../evidence/pq-hardening-2026-12-03.md)
 
 ## getting-started
 
@@ -559,6 +565,7 @@
 - [operations/models/model-requests.md](../operations/models/model-requests.md)
 - [operations/models/palw-add-a-model-runbook.md](../operations/models/palw-add-a-model-runbook.md)
 - [operations/models/palw-model-onboarding-sdk.md](../operations/models/palw-model-onboarding-sdk.md)
+- [operations/models/testnet12-smol-binding.md](../operations/models/testnet12-smol-binding.md)
 - [operations/node/README.md](../operations/node/README.md)
 - [operations/node/archival.md](../operations/node/archival.md)
 - [operations/node/misaka-miner-address-check-ja.md](../operations/node/misaka-miner-address-check-ja.md)

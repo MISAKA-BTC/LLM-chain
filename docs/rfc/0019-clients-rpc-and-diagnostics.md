@@ -6,6 +6,8 @@
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
 
+T13のwallet/SDK/CLIは[RFC-0001 §10・§11](0001-principles-and-governance.md)の通常登録・鍵交換・暗号投票・停止・復旧fee・後継支出を同じpolicyで扱う。照会は現在/予定suite、crypto/account/roster世代、発効DAA、親state、凍結理由、事前復旧資格の有無、正規費用の不足、未移行資産を区別する。未知方式・廃止CLIを古い認可へfallbackさせない。[RFC-0020 §11](0020-devnet-release-and-migration.md)で削除する旧対話・EC session等の生成導線をUI/RPC schema/SDKから除く。
+
 ## 1. clientとNodeの分担
 
 Studio/Minerは認証済み実行profileで推論・claim署名・資料供給を行う。Gateway/RPCは見積もり・提出・状態照会を提供するが、合意上の受理・認証・決済の代わりにならない。

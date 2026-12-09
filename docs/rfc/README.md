@@ -2,6 +2,8 @@
 
 現行の設計仕様は **0001〜0020の20本**です。旧71本文・旧本文の複製・RFC-v1/RFC-v2の別体系はこの配布物に含めません。
 
+**testnet13準備の入口（2026-12-09、未発効）：** [RFC-0001 §10・§11：PQ-only認可・BFT暗号更新](0001-principles-and-governance.md)と[RFC-0020 §11・§12：削除33項目・監査整理・T12安定後の移行](0020-devnet-release-and-migration.md)。コードの存在、試験、公開発効は別に判定します。
+
 各RFCは数式・形式・状態遷移・制約・受入条件を定めます。背景・選択理由・比較した案は[同じ番号のADR](../adr/README.md)へ置きます。
 
 モデル追加は **BFT YES/NOのみ**です。kernel解析・lowering・互換検査は実行準備であり、承認を代替しません。個別claimのG14 Panelと公開Courtは維持します。
@@ -10,7 +12,7 @@
 
 | 現行番号 | 設計の範囲 |
 | --- | --- |
-| RFC-0001 | [設計原則・責務・適用範囲](0001-principles-and-governance.md) |
+| RFC-0001 | [設計原則・T13耐量子認可・BFT暗号更新](0001-principles-and-governance.md) |
 | RFC-0002 | [共通PALWランタイム・実行契約・独自実装の責任](0002-tensor-ir-kernels-and-runtime.md) |
 | RFC-0003 | [Job・tokenizer・決定論的生成](0003-jobs-tokenizers-and-generation.md) |
 | RFC-0004 | [FOW1実行・Readout・Ticket・仕事の一回性](0004-fow1-execution-and-ticket.md) |
@@ -29,7 +31,7 @@
 | RFC-0017 | [モデル停止・解除・BMR1恒久廃止](0017-model-stop-and-retirement.md) |
 | RFC-0018 | [状態保存・pruning・IBD](0018-storage-pruning-and-ibd.md) |
 | RFC-0019 | [Studio・Miner・RPC・原因診断](0019-clients-rpc-and-diagnostics.md) |
-| RFC-0020 | [ローカルdevnet・公開条件・移行](0020-devnet-release-and-migration.md) |
+| RFC-0020 | [T13旧経路削除・監査整理・安定確認と移行](0020-devnet-release-and-migration.md) |
 
 設計採択、実装完了、試験成功、公開有効化は別です。MWA1（RFC-0013）と新しい認証state map（RFC-0018の提案節）は提案のままです。
 

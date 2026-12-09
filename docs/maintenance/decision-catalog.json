@@ -5,7 +5,7 @@
       "kind": "rfc",
       "number": "0001",
       "path": "docs/rfc/0001-principles-and-governance.md",
-      "title": "RFC-0001 — 設計原則・責務・適用範囲",
+      "title": "RFC-0001 — 設計原則・testnet13耐量子認可・BFT暗号更新",
       "status": "DESIGN_SPECIFICATION"
     },
     {
@@ -138,7 +138,7 @@
       "kind": "rfc",
       "number": "0020",
       "path": "docs/rfc/0020-devnet-release-and-migration.md",
-      "title": "RFC-0020 — ローカルdevnet・公開条件・移行",
+      "title": "RFC-0020 — testnet13前の旧経路削除・監査整理・安定確認と移行",
       "status": "DESIGN_SPECIFICATION"
     },
     {

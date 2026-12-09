@@ -6,6 +6,8 @@
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
 - 本文は実装の設計を定める。実装・実測・公開有効化の完了を示すものではない。
 
+T13の暗号方式更新は[RFC-0001 §11](0001-principles-and-governance.md)の専用authorityで扱う。共通参加者・roster・journalを再利用するが、モデル票の転用、台帳finality、reorg vetoは認めない。T13初期の重要決定はML-DSA-87 AND SLH-DSA-SHAKE-256s、後続世代は事前確定governance policyの独立suite条件に従う。既受理のモデル票は当時の署名規則で読む。
+
 ## 1. 採用経路
 
 **新しいモデルを追加・採用する経路は `BFT_DECISION` のみとする。** `KERNEL_AUTO` / `AUTO_APPROVED`による新規成功、全自動検査PASSによる採用、BFTを待たないfallback、timeoutによる採用を廃止する。
