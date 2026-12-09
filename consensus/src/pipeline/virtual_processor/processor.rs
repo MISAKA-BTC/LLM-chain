@@ -1471,6 +1471,7 @@ mod gc2_ancestry_v1;
 mod gc2_maturity_rewind_v1;
 mod gc2_history_checked_v1;
 mod palw_historical_state_v1;
+mod palw_schedule_history_v2;
 pub(crate) use palw_historical_state_v1::PalwHistoricalStateV1;
 pub(super) mod gc2_original_input_v1;
 mod gc2_original_review_v1;

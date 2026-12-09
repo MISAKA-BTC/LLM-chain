@@ -1,0 +1,406 @@
+//! Native three-purpose BGW preparation. Distinct EXEC/G14/Gate C rounds
+//! use a version-2 policy and never reinterpret old pair rows or ROLE duties.
+
+use super::*;
+use crate::{
+    Hash64,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_fast_final600::{
+        ConsensusTimeMs, ExecutionRoundRefV2, FastFinalProfileV1,
+        three_purpose::{CyclePlanV2, PURPOSES},
+    },
+    palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
+    palw_tb1::fast_cycle_vss::{self as crypto, QualifiedRoundV1},
+    tx::TransactionOutpoint,
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use sha3::{Digest, Sha3_512};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub mod channels;
+pub(super) use channels::bind_channels;
+pub use channels::{ChannelKeysReceiptV2, VerifiedChannelKeysV2, verify_channels};
+mod release;
+mod transition;
+mod validation;
+pub use release::{
+    FastCertificateReceiptV2, FastPublicationPacketV2, FastRoundFreezeReceiptV2, VerifiedFastFreezeV2, VerifiedPublicationV2,
+    freeze_commitment, verify_freeze_scope, verify_publication,
+};
+pub(super) use release::{bind_publication, bind_round_freeze};
+pub(super) use transition::{advance, bind_packet};
+pub use validation::retained_bytes;
+pub(crate) use validation::scan_row;
+pub(super) use validation::{check_delta, finish_delta, validate_restored_state, validate_state};
+
+pub const PREFIX: &[u8] = b"FastVss/v2/";
+const CYCLE: &[u8] = b"FastVss/v2/cycle/";
+const ROUND: &[u8] = b"FastVss/v2/round/";
+const ACTIVE: &[u8] = b"FastVss/v2/active/";
+const PUBLIC: &[u8] = b"FastVss/v2/public/";
+const READY: &[u8] = b"FastVss/v2/ready/";
+const TABLE: u8 = super::qf1_terminal_court::TABLE;
+const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("inconsistent selected recurring BGW cycle");
+fn invalid(s: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, s)
+}
+fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
+    [prefix, id.as_byte_slice()].concat()
+}
+fn digest(domain: &[u8], bytes: &[u8]) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(bytes).finalize().into())
+}
+pub fn cycle_id(lease: Hash64, sequence: u64) -> Hash64 {
+    digest(b"MISAKA/PALW/three-purpose/accepted-cycle/v2", &[lease.as_byte_slice().as_slice(), &sequence.to_be_bytes()].concat())
+}
+
+/// Actual native inclusion point plus the selected monotonic consensus clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct PhaseCutV2 {
+    pub block: Hash64,
+    pub blue_score: u64,
+    pub daa_score: u64,
+    pub clock_ms: u64,
+}
+impl PhaseCutV2 {
+    fn at(point: PalwBlockContextV2, clock: ConsensusTimeMs) -> Self {
+        Self { block: point.block, blue_score: point.blue_score, daa_score: point.daa_score, clock_ms: clock.0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct CycleReadyReceiptV2 {
+    pub lease: Hash64,
+    pub cycle_sequence: u64,
+    /// Actual carrier that finalized the complete Ready cut. Registration uses
+    /// this preparation/anchor and this block's DAA, not a predicted timestamp.
+    pub accepted: PhaseCutV2,
+    pub rounds: [QualifiedRoundV1; 3],
+}
+impl CycleReadyReceiptV2 {
+    pub fn id(&self) -> Hash64 {
+        digest(b"MISAKA/PALW/three-purpose/joint-Ready/v2", &borsh::to_vec(self).expect("fixed cycle Ready"))
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum PreparationOutcomeV2 {
+    Ready(CycleReadyReceiptV2),
+    Failed(PhaseCutV2),
+}
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct CycleVssStateV2 {
+    pub plan: CyclePlanV2,
+    pub profile: FastFinalProfileV1,
+    pub initialized: PhaseCutV2,
+    /// Inclusive end of exchange, complaints, reveals, Consistent, Ready.
+    pub cuts: [Option<PhaseCutV2>; 5],
+    pub outcome: Option<PreparationOutcomeV2>,
+    /// Payload reclamation is an explicit native state transition.
+    pub reclaimed_at: Option<PhaseCutV2>,
+}
+impl CycleVssStateV2 {
+    pub fn id(&self) -> Hash64 {
+        cycle_id(self.plan.lease, self.plan.cycle_sequence)
+    }
+    pub fn ready(&self) -> Option<CycleReadyReceiptV2> {
+        match self.outcome {
+            Some(PreparationOutcomeV2::Ready(row)) => Some(row),
+            _ => None,
+        }
+    }
+    fn round_refs(&self, state: &PalwChainStateV2) -> io::Result<[ExecutionRoundRefV2; 3]> {
+        let lease = state.fast_cycle_lease(self.plan.lease)?.ok_or_else(|| invalid("cycle lost its signed lease"))?;
+        self.plan.round_refs(&lease.lease, &self.profile).map_err(invalid)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct AcceptedCyclePacketV2 {
+    pub cycle: Hash64,
+    pub purpose: u8,
+    pub accepted: PhaseCutV2,
+    pub payload: Vec<u8>,
+}
+#[derive(Clone)]
+pub struct VerifiedCyclePacketV2 {
+    expected_parent: Hash64,
+    row: AcceptedCyclePacketV2,
+    storage_key: Vec<u8>,
+}
+impl VerifiedCyclePacketV2 {
+    pub fn receipt(&self) -> &AcceptedCyclePacketV2 {
+        &self.row
+    }
+}
+
+fn derive_plan(state: &PalwChainStateV2, lease: Hash64, sequence: u64) -> io::Result<(CyclePlanV2, FastFinalProfileV1)> {
+    let duty = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("cycle queue lacks native lease"))?;
+    let queue = state.fast_cycle_queue(lease, sequence)?.ok_or_else(|| invalid("cycle lacks prior frozen job queue"))?;
+    if duty.profile.publication.is_none()
+        || queue.profile != duty.profile.id()
+        || queue.inner_offer_ids.is_empty()
+        || queue.inner_offer_ids.len() as u64 > duty.profile.max_jobs_per_cycle
+    {
+        return Err(invalid("cycle queue and accepted lease differ"));
+    }
+    if !state.fast_vss_v2_channels_ready(lease)? {
+        return Err(invalid("three-purpose channels are not actually enrolled"));
+    }
+    let bytes = borsh::to_vec(&queue)?;
+    let plan = CyclePlanV2 {
+        version: 2,
+        lease,
+        cycle_sequence: sequence,
+        source_anchor: queue.source_anchor,
+        registration_set: queue.registration_set,
+        contexts: std::array::from_fn(|i| {
+            digest(
+                b"MISAKA/PALW/three-purpose/queued-context/v2",
+                &borsh::to_vec(&(PURPOSES[i], &bytes)).expect("bounded queue commitment"),
+            )
+        }),
+    };
+    plan.round_refs(&duty.lease, &duty.profile).map_err(invalid)?;
+    Ok((plan, duty.profile))
+}
+
+pub use super::fast_vss::role_keys;
+
+impl PalwChainStateV2 {
+    pub fn cycle_round_v2(
+        &self,
+        lease: Hash64,
+        sequence: u64,
+        purpose: crate::palw_fast_final600::PurposeV2,
+    ) -> io::Result<Option<ExecutionRoundRefV2>> {
+        let Some(index) = crate::palw_fast_final600::three_purpose::index(purpose) else {
+            return Err(invalid("legacy purpose cannot select a three-purpose round"));
+        };
+        Ok(self.fast_vss_v2_plan(lease, sequence)?.map(|(_, rounds)| rounds[index]))
+    }
+    /// Available before private BGW starts: it derives from the actual native
+    /// queue and finite lease, so holders never invent local round identifiers.
+    pub fn fast_vss_v2_plan(&self, lease: Hash64, sequence: u64) -> io::Result<Option<(CyclePlanV2, [ExecutionRoundRefV2; 3])>> {
+        if self.fast_cycle_queue(lease, sequence)?.is_none() {
+            return Ok(None);
+        }
+        let (plan, profile) = derive_plan(self, lease, sequence)?;
+        let duty = self.fast_cycle_lease(lease)?.ok_or_else(|| invalid("plan lost native lease"))?;
+        let refs = plan.round_refs(&duty.lease, &profile).map_err(invalid)?;
+        Ok(Some((plan, refs)))
+    }
+    pub fn fast_vss_v2_cycle(&self, id: Hash64) -> io::Result<Option<CycleVssStateV2>> {
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(CYCLE, id)))) else { return Ok(None) };
+        let row: CycleVssStateV2 = borsh::from_slice(raw)?;
+        if row.id() != id {
+            return Err(invalid("cycle row changed its immutable scope"));
+        }
+        Ok(Some(row))
+    }
+    pub fn fast_vss_v2_ready(&self, lease: Hash64, sequence: u64) -> io::Result<Option<CycleReadyReceiptV2>> {
+        Ok(self.fast_vss_v2_cycle(cycle_id(lease, sequence))?.and_then(|row| row.ready()))
+    }
+    pub fn fast_vss_v2_active(&self) -> io::Result<Vec<CycleVssStateV2>> {
+        let Some(route) = &self.kernel_route else { return Ok(Vec::new()) };
+        let mut rows = Vec::new();
+        for ((table, k), raw) in route.aux.range((TABLE, ACTIVE.to_vec())..) {
+            if *table != TABLE || !k.starts_with(ACTIVE) {
+                break;
+            }
+            if rows.len() >= 256 {
+                return Err(invalid("active recurring preparation index exceeds finite bound"));
+            }
+            let id = Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_| invalid("invalid active cycle key"))?);
+            let lease: Hash64 = borsh::from_slice(raw)?;
+            let row = self.fast_vss_v2_cycle(id)?.ok_or_else(|| invalid("active cycle has no receipt"))?;
+            if row.plan.lease != lease || row.reclaimed_at.is_some() {
+                return Err(invalid("active recurring preparation owner mismatch"));
+            }
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+    pub fn fast_vss_v2_packets(&self, round: Hash64, ready: bool) -> io::Result<Vec<AcceptedCyclePacketV2>> {
+        let Some(route) = &self.kernel_route else { return Ok(Vec::new()) };
+        let prefix = key(if ready { READY } else { PUBLIC }, round);
+        let maximum = if ready { crypto::MAX_READY_RECORDS } else { crypto::MAX_PUBLIC_RECORDS };
+        let mut rows = Vec::new();
+        for ((table, k), raw) in route.aux.range((TABLE, prefix.clone())..) {
+            if *table != TABLE || !k.starts_with(&prefix) {
+                break;
+            }
+            if rows.len() == maximum {
+                return Err(invalid("retained cycle packet budget exceeded"));
+            }
+            let row: AcceptedCyclePacketV2 = borsh::from_slice(raw)?;
+            if packet_key(&row.payload)?.0 != *k {
+                return Err(invalid("retained packet key differs from signed slot"));
+            }
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+    pub fn fast_vss_v2_dealer_ends(
+        &self,
+        round: Hash64,
+    ) -> io::Result<Option<[Option<crate::palw_tb1::qualification::Tb1DealerEnd>; 4]>> {
+        let Some((row, purpose)) = find_round(self, round)? else { return Ok(None) };
+        if row.cuts[3].is_none() {
+            return Ok(None);
+        }
+        ends(self, &row, purpose, false)
+    }
+}
+fn packet_key(payload: &[u8]) -> io::Result<(Vec<u8>, Hash64, u8, u8)> {
+    if payload.starts_with(crypto::PUBLIC_TAG) {
+        let h = crypto::inspect_public(payload)?;
+        Ok((
+            [PUBLIC, h.round.as_byte_slice(), &[h.slot.phase, h.slot.dealer, h.slot.sender, h.slot.destination]].concat(),
+            h.round,
+            h.slot.sender,
+            h.slot.phase,
+        ))
+    } else {
+        let h = crypto::inspect_ready(payload)?;
+        Ok(([READY, h.round.as_byte_slice(), &[h.dealer, h.holder]].concat(), h.round, h.holder, 3))
+    }
+}
+fn find_round(state: &PalwChainStateV2, round: Hash64) -> io::Result<Option<(CycleVssStateV2, u8)>> {
+    let Some(raw) = state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(ROUND, round)))) else { return Ok(None) };
+    let (id, purpose): (Hash64, u8) = borsh::from_slice(raw)?;
+    let row = state.fast_vss_v2_cycle(id)?.ok_or_else(|| invalid("round index lost its cycle"))?;
+    if purpose > 2 || row.round_refs(state)?[purpose as usize].id() != round {
+        return Err(invalid("cycle round index mismatch"));
+    }
+    Ok(Some((row, purpose)))
+}
+fn ends(
+    state: &PalwChainStateV2,
+    row: &CycleVssStateV2,
+    purpose: u8,
+    verify: bool,
+) -> io::Result<Option<[Option<crate::palw_tb1::qualification::Tb1DealerEnd>; 4]>> {
+    let Some(consistent) = row.cuts[3] else { return Ok(None) };
+    let refs = row.round_refs(state)?;
+    let round = refs[purpose as usize].id();
+    let keys = role_keys(state, row.plan.lease)?;
+    let cuts = std::array::from_fn(|i| row.cuts[i].map_or(Hash64::default(), |c| c.block));
+    let packets = state.fast_vss_v2_packets(round, false)?;
+    let payloads: Vec<_> = packets.iter().map(|p| p.payload.as_slice()).collect();
+    if verify {
+        crypto::project_ends(&keys, round, cuts, consistent.blue_score, &payloads).map(Some)
+    } else {
+        crypto::project_ends_retained(&keys, round, cuts, consistent.blue_score, &payloads).map(Some)
+    }
+}
+
+/// Admission checks the real parent, original signer lot and its UTXO. No
+/// packet may consume a role key merely because a local cycle was scheduled.
+pub fn verify_packet(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    payload: &[u8],
+    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> io::Result<VerifiedCyclePacketV2> {
+    let (storage_key, round, sender, phase) = packet_key(payload)?;
+    let parent = state.last_point().ok_or_else(|| invalid("cycle packet lacks native parent"))?;
+    let (mut row, purpose) =
+        find_round(state, round)?.ok_or_else(|| invalid("cycle packet round is not initialized by native queue"))?;
+    let active = params.palw_fast_final600_at(point.daa_score).ok_or_else(|| invalid("inactive recurring VSS profile"))?;
+    if active != row.profile || row.outcome.is_some() || row.reclaimed_at.is_some() {
+        return Err(invalid("cycle VSS is not open"));
+    }
+    let clock = super::fast_jobs::inclusion_clock(params, native, state, &row.profile)?;
+    transition::project_cuts(state, &mut row, point, clock)?;
+    let lease = state.fast_cycle_lease(row.plan.lease)?.ok_or_else(|| invalid("cycle packet lost its native lease"))?;
+    let limits = lease.lease.phases.absolute(row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?).map_err(invalid)?;
+    let left = limits[phase as usize + 1];
+    let right = limits[phase as usize + 2];
+    if !(left < clock.0 && clock.0 <= right)
+        || point.daa_score >= lease.lease.original_service_until_exclusive_daa
+        || !state.fast_cycle_service_backed(row.plan.lease, sender as usize, clock, &mut unspent)?
+        || state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, storage_key.clone())))
+    {
+        return Err(invalid("cycle packet is outside its signed phase, reuses a slot or lacks real collateral"));
+    }
+    let keys = role_keys(state, row.plan.lease)?;
+    if phase < 3 {
+        let header = crypto::verify_public_signature(&keys, payload)?;
+        let expected = row.cuts[phase as usize].ok_or_else(|| invalid("public phase lacks exact preceding native cut"))?;
+        if header.preceding_cut != expected.block {
+            return Err(invalid("cycle public packet changes preceding cut"));
+        }
+        let mut packets = state.fast_vss_v2_packets(round, false)?;
+        packets.push(AcceptedCyclePacketV2 {
+            cycle: row.id(),
+            purpose,
+            accepted: PhaseCutV2::at(point, clock),
+            payload: payload.to_vec(),
+        });
+        packets.sort_by_key(|p| crypto::inspect_public(&p.payload).expect("already parsed native packet").slot);
+        let payloads: Vec<_> = packets.iter().map(|p| p.payload.as_slice()).collect();
+        let cuts = std::array::from_fn(|i| row.cuts[i].map_or(Hash64::default(), |p| p.block));
+        crypto::project_ends_retained(&keys, round, cuts, row.cuts[3].map_or(point.blue_score, |p| p.blue_score), &payloads)?;
+    } else {
+        let ends = ends(state, &row, purpose, false)?.ok_or_else(|| invalid("Ready precedes complete public VSS cut"))?;
+        crypto::verify_ready(&keys, payload, round, &ends, point.blue_score)?;
+    }
+    Ok(VerifiedCyclePacketV2 {
+        expected_parent: parent.block,
+        row: AcceptedCyclePacketV2 { cycle: row.id(), purpose, accepted: PhaseCutV2::at(point, clock), payload: payload.to_vec() },
+        storage_key,
+    })
+}
+
+crate::palw_native_resource_v1::native_struct!(PhaseCutV2;block,blue_score,daa_score,clock_ms);
+crate::palw_native_resource_v1::native_struct!(CycleReadyReceiptV2;lease,cycle_sequence,accepted,rounds);
+crate::palw_native_resource_v1::native_struct!(CycleVssStateV2;plan,profile,initialized,cuts,outcome,reclaimed_at);
+crate::palw_native_resource_v1::native_struct!(AcceptedCyclePacketV2;cycle,purpose,accepted,payload);
+crate::palw_native_resource_v1::native_struct!(VerifiedCyclePacketV2;expected_parent,row,storage_key);
+impl crate::palw_native_resource_v1::NativeHeapV1 for PreparationOutcomeV2 {
+    fn native_heap_v1(&self, _: &str) -> crate::palw_native_resource_v1::NativeCoverageV1 {
+        crate::palw_native_resource_v1::NativeCoverageV1::zero()
+    }
+}
+crate::palw_native_resource_v1::wire::wire_struct!(PhaseCutV2;Hash64,u64,u64,u64);
+crate::palw_native_resource_v1::wire::wire_struct!(CycleReadyReceiptV2;Hash64,u64,PhaseCutV2,[QualifiedRoundV1;3]);
+crate::palw_native_resource_v1::wire::wire_struct!(CycleVssStateV2;CyclePlanV2,FastFinalProfileV1,PhaseCutV2,
+    [Option<PhaseCutV2>;5],Option<PreparationOutcomeV2>,Option<PhaseCutV2>);
+crate::palw_native_resource_v1::wire::wire_struct!(AcceptedCyclePacketV2;Hash64,u8,PhaseCutV2,Vec<u8>);
+impl NativeWireScanV1 for PreparationOutcomeV2 {
+    fn scan_native_wire_v1<R: io::Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+        frame.step()?;
+        let tag = frame.byte()?;
+        let row = match tag {
+            0 => CycleReadyReceiptV2::scan_native_wire_v1(frame)?,
+            1 => PhaseCutV2::scan_native_wire_v1(frame)?,
+            _ => return Err(invalid("invalid recurring VSS outcome tag")),
+        };
+        Ok(row)
+    }
+}
+
+fn consumers_released(state: &PalwChainStateV2, row: &CycleVssStateV2) -> io::Result<bool> {
+    state.minimal_cycle_material_releasable(row.plan.lease, row.plan.cycle_sequence)
+}
+
+pub fn owns_vss_packet(state: &PalwChainStateV2, payload: &[u8]) -> io::Result<bool> {
+    let (_, round, _, _) = packet_key(payload)?;
+    Ok(find_round(state, round)?.is_some())
+}
+pub fn owns_publication_packet(state: &PalwChainStateV2, payload: &[u8]) -> io::Result<bool> {
+    use crate::palw_tb1::fast_cycle_release as wire;
+    let round = if payload.starts_with(wire::SHORT_TAG) {
+        wire::short_header(payload)?.0
+    } else if payload.starts_with(wire::RELEASE_TAG) {
+        wire::decode_release(payload)?.round
+    } else {
+        wire::certificate_header(payload)?.0
+    };
+    Ok(find_round(state, round)?.is_some())
+}

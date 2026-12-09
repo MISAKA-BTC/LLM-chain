@@ -649,6 +649,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     super::gc2_panel_v2::validate_snapshot(route)?;
     super::gc2_dealer_publication::validate_snapshot(route)?;
     super::gc2_certification::validate_snapshot(route)?;
+    super::court6h::validate_snapshot(route)?;
     super::gc2_fault_receipt::validate_snapshot(route)?;
     super::bmr1::qf1::check_suspensions(route)?;
     supplier_turn::validate_retries(route)?;
@@ -1039,6 +1040,15 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    if let Some(result) = super::court6h::scan(key, frame) { return result; }
+    if let Some(result) = super::minimal_reward::scan(key, frame) { return result; }
+    if key.starts_with(super::fast_cycle::PREFIX) { return super::fast_cycle::scan_row(key, frame); }
+    if key.starts_with(super::fast_jobs::PREFIX) { return super::fast_jobs::scan_row(key, frame); }
+    if key.starts_with(super::fast_vss::PREFIX) { return super::fast_vss::scan_row(key, frame); }
+    if key.starts_with(super::fast_vss_v2::PREFIX) { return super::fast_vss_v2::scan_row(key, frame); }
+    if key.starts_with(super::model_ccu::PREFIX) { return super::model_ccu::scan_row(key, frame); }
+    if let Some(result) = super::minimal_operator::scan(key, frame) { return result; }
+    if key.starts_with(super::natural_target::PREFIX) { return super::natural_target::scan_row(key, frame); }
     if let Some(result) = super::moe3_award::scan_maturity_row(key, frame) { return result; }
     if key.starts_with(super::bmr1::qf1::PREFIX) {
         return super::bmr1::qf1::scan(key, frame);
@@ -1479,6 +1489,14 @@ pub enum Qf1TerminalUpdate {
     CommonRecovery(Box<crate::palw_tb1::common_rebootstrap::CommonRecoveryReceipt>, Box<stage_capacity::Allocation>, Option<Box<crate::palw_tb1::common_rebootstrap::KeyBoundRecovery>>),
     ShortFreeze(Box<crate::palw_tb1::short_freeze::VerifiedFreeze>),
     CommonDutyKeys(Box<crate::palw_tb1::common_keys::VerifiedCommonDutyKeys>),
+    FastCycleLease(Box<super::fast_cycle::VerifiedLeaseAdmission>),
+    MinimalOperator(Box<super::minimal_operator::VerifiedOperatorAdmissionV1>),
+    FastJobOffer(Box<super::fast_jobs::VerifiedJobAdmission>),
+    FastCyclePacket(Box<super::fast_vss::VerifiedCyclePacketV1>),
+    FastCyclePublication(Box<super::fast_vss::VerifiedPublicationV1>),
+    ThreePurposeChannels(Box<super::fast_vss_v2::VerifiedChannelKeysV2>),
+    ThreePurposePacket(Box<super::fast_vss_v2::VerifiedCyclePacketV2>),
+    ThreePurposePublication(Box<super::fast_vss_v2::VerifiedPublicationV2>),
     HolderLeaseOpen(Box<HolderLease>),
     HolderLeaseExpire(Hash64),
     Recovery(Box<RecoveryReceipt>),
@@ -2163,6 +2181,17 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn qf1_court_outcome_at(&self, original: Hash64, daa: u64) -> Option<Qf1CourtOutcome> {
+        if let Some(terminal) = self.fast_final_court_terminal(original).ok()? {
+            use super::court6h::CourtTerminalKindV1;
+            return Some(match terminal.kind {
+                CourtTerminalKindV1::ClosedVerified => Qf1CourtOutcome::ReplayVerified,
+                CourtTerminalKindV1::ClosedRefuted => Qf1CourtOutcome::Refuted,
+                CourtTerminalKindV1::ClosedUnresolved => Qf1CourtOutcome::Unverified,
+            });
+        }
+        if self.fast_final_contract_exists(original).ok()? {
+            return Some(if self.qf1_has_valid_refutation(original) { Qf1CourtOutcome::Refuted } else { Qf1CourtOutcome::Pending });
+        }
         let deadline = self.qf1_hard_end(original)?;
         let status = self.qf1_court_status(original);
         if status.refuted {
@@ -2181,6 +2210,14 @@ impl PalwChainStateV2 {
             return Some(Qf1CourtOutcome::Pending);
         }
         Some(Qf1CourtOutcome::ReplayVerified)
+    }
+
+    /// Exact native evidence, without consulting a legacy DAA timeout.
+    pub(super) fn fast_final_verified_evidence(&self, claim: Hash64) -> bool {
+        let status=self.qf1_court_status(claim);
+        !status.refuted && self.qf1_panel_approval_block(claim).is_some()
+            && !self.qf1_court_holds_open(claim,&status) && !self.qf1_split_open(claim)
+            && self.qf1_opening_exhaustion(claim).is_none()
     }
 
     pub fn qf1_winner_trace_descriptor(&self, original: Hash64) -> Option<Hash64> {
@@ -2206,6 +2243,7 @@ impl PalwChainStateV2 {
     /// External evidence required at the actual selected tip under its original
     /// signed window and the same unresolved holds used by the normal reclamation fold.
     pub fn qf1_material_required_at_tip(&self, claim: Hash64) -> std::io::Result<bool> {
+        if self.fast_final_payload_release(claim)?.is_some() { return Ok(false); }
         use std::io::{Error, ErrorKind};
         let now = self.last_point().ok_or(ErrorKind::InvalidData)?.daa_score;
         let route = self.kernel_route.as_ref().ok_or(ErrorKind::InvalidData)?;
@@ -2382,7 +2420,7 @@ impl PalwChainStateV2 {
         self.kernel_route
             .as_ref()
             .and_then(|route| route.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', marker)))
-            .is_some_and(|ruling| daa < ruling.deadline)
+            .is_some_and(|ruling| self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa))
     }
 
     /// Select a verified winner case for the next otherwise available block marker.
@@ -2412,7 +2450,7 @@ impl PalwChainStateV2 {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
             *after = Some(marker);
-            if daa < ruling.deadline && (self.qf1_bmr1_requires_consent(ruling.original)
+            if self.qf1_case_window_open_at(ruling.original,ruling.deadline,daa) && (self.qf1_bmr1_requires_consent(ruling.original)
                 || route.aux.contains_key(&(TABLE, public_key(WINNER_TRACE_DESCRIPTOR, ruling.original)))) {
                 return Ok(Some(marker));
             }
@@ -2445,7 +2483,7 @@ impl PalwChainStateV2 {
         let used = if open.supplied.is_some() && self.qf1_material_request_exists(open.original, open.actor) {
             let due: PanelMaterialCase = route.aux_row(TABLE, &material_key(open.original, open.actor))?;
             let placeholder = route.aux.get(&(TABLE, opening_part_key(open.original, open.actor)))?;
-            if !due.pending || daa < due.deadline || !placeholder.is_empty()
+            if !due.pending || self.qf1_material_response_due(open.original,open.actor,&due,daa) || !placeholder.is_empty()
                 || (due.attempt, due.root, due.index, due.count) != (open.case.attempt, open.case.root, open.case.index, open.case.count)
                 || charge > due.reserved_reply_bytes() { return None; }
             prior.checked_sub(due.reserved_reply_bytes())?
@@ -2482,10 +2520,16 @@ impl PalwChainStateV2 {
         let claim = open.original;
         if self.qf1_local_evidence_policy(claim).is_none() || !open.retain || open.coordinates() != 1
             || self.qf1_material_request_exists(claim, open.actor)
-            || self.qf1_filing_end(claim).is_none_or(|end| daa >= end)
+            || !self.qf1_filing_open_at(claim,daa)
             || self.qf1_opening_exhaustion(claim).is_some() { return false; }
         let Some((bytes, cap)) = self.public_opening_budget(open, daa) else { return false; };
         let Some((_, after)) = self.local_opening_quota(open) else { return false; };
+        if let Ok(Some(window))=self.fast_court_window(claim){
+            if !window.material_fits(usize::from(open.supplied.is_none())){return false;}
+            let Some(policy)=self.qf1_local_evidence_policy(claim) else{return false};
+            return bytes>cap || after>u64::from(policy.concurrent_cases)*u64::from(policy.openings_per_case)
+                || !self.qf1_service_tail_fits(claim,daa,open.unanswered_coordinates());
+        }
         let Some((interval, tail, _)) = self.material_service_terms(claim) else { return false; };
         let Some(clock) = self.qf1_deadlines(claim) else { return false; };
         let wait = if open.supplied.is_some() { 0 } else { tail };
@@ -2497,7 +2541,7 @@ impl PalwChainStateV2 {
         bytes > cap || coordinates_exhausted || !self.qf1_service_tail_fits(claim, daa, open.unanswered_coordinates())
     }
 
-    fn qf1_opening_exhaustion(&self, claim: Hash64) -> Option<(PanelMaterialCase, Hash64, u64)> {
+    pub(super) fn qf1_opening_exhaustion(&self, claim: Hash64) -> Option<(PanelMaterialCase, Hash64, u64)> {
         self.kernel_route.as_ref()?.aux_row(TABLE, &public_key(OPENING_EXHAUSTED, claim))
     }
 
@@ -2540,7 +2584,7 @@ impl PalwChainStateV2 {
             let claim = Hash64::from_bytes(*claim);
             let actor = Hash64::from_bytes(actor.try_into().map_err(|_| std::io::ErrorKind::InvalidData)?);
             let case: PanelMaterialCase = borsh::from_slice(bytes)?;
-            if self.qf1_material_response_due(claim, &case, now)
+            if self.qf1_material_response_due(claim, actor, &case, now)
                 && let Some(position) = case.public_position(claim, actor) {
                 page.positions.push((claim, position));
             }
@@ -2560,6 +2604,7 @@ impl PalwChainStateV2 {
     /// marker opportunities using the same exclusive deadline as the writer.
     /// Returning zero still permits an ordinary third-party request.
     pub(crate) fn qf1_uncontested_request_prefix(&self, claim: Hash64, daa: u64, coordinates: usize) -> Option<usize> {
+        if let Some(fits)=self.fast_material_service_fits(claim,coordinates).ok()? {return fits.then_some(coordinates);}
         if self.qf1_supplier_liability(claim).is_none() { return Some(coordinates); }
         let end = self.qf1_response_end(claim, daa, coordinates, true)?;
         let (interval, _, covered) = self.material_service_terms(claim)?;
@@ -2658,7 +2703,10 @@ impl PalwChainStateV2 {
 
     /// A pre-held authenticated opening creates no future response obligation.
     pub fn qf1_service_tail_fits(&self, claim: Hash64, request_daa: u64, coordinates: usize) -> bool {
-        self.qf1_deadlines(claim).is_none() || self.qf1_response_end(claim, request_daa, coordinates, false).is_some()
+        match self.fast_material_service_fits(claim,coordinates){
+            Ok(Some(fits))=>fits,Err(_)=>false,Ok(None)=>
+                self.qf1_deadlines(claim).is_none() || self.qf1_response_end(claim, request_daa, coordinates, false).is_some()
+        }
     }
 
     /// Exclusive response cutoff fixed when the batch is included. All positions
@@ -2821,10 +2869,11 @@ impl PalwChainStateV2 {
         }
         let case: PanelMaterialCase = borsh::from_slice(bytes)?;
         let daa = self.last_point().ok_or(std::io::ErrorKind::InvalidData)?.daa_score;
-        Ok(self.qf1_material_response_due(original, &case, daa).then_some(case))
+        Ok(self.qf1_material_response_due(original, actor, &case, daa).then_some(case))
     }
 
-    fn qf1_material_response_due(&self, claim: Hash64, case: &PanelMaterialCase, daa: u64) -> bool {
+    fn qf1_material_response_due(&self, claim: Hash64, actor:Hash64, case: &PanelMaterialCase, daa: u64) -> bool {
+        match self.fast_material_response_open(claim,actor,case){Ok(Some(open))=>return open,Err(_)=>return false,Ok(None)=>{}}
         case.pending && daa < case.deadline
             && (self.qf1_deadlines(claim).is_some() || !self.qf1_court_status(claim).refuted)
     }
@@ -2833,7 +2882,7 @@ impl PalwChainStateV2 {
     pub fn qf1_pending_material_case_at(
         &self, original: Hash64, actor: Hash64, daa: u64,
     ) -> std::io::Result<Option<PanelMaterialCase>> {
-        Ok(self.qf1_pending_material_case(original, actor)?.filter(|case| daa < case.deadline))
+        Ok(self.qf1_pending_material_case(original, actor)?.filter(|case| self.qf1_material_response_due(original,actor,case,daa)))
     }
 
     /// Selected request block for a fulfilled shared position. Older seat requests
@@ -2883,7 +2932,7 @@ impl PalwChainStateV2 {
         let (actor, case, descriptor) = self.material_reply_terms(original, reply)?;
         if case.public_position(original, actor).is_some_and(|p| p.tile.is_some() || p.tree != crate::palw_qf1::TreeKind::Trace) { return None; }
         let index = case.count.checked_sub(from_end)?;
-        crate::palw_tb1::panel_material::answered_opening(reply, original, actor, &case, descriptor, index)
+        crate::palw_tb1::panel_material::answered_opening(reply, original, actor, &case, descriptor, index,self.fast_material_answer_matches(original,actor,case.request,reply.hash()).ok()?.unwrap_or(reply.header.daa_score<case.deadline))
     }
 
     /// Authenticate a fulfilled request at an absolute TRACE position on this state.
@@ -2892,7 +2941,7 @@ impl PalwChainStateV2 {
     ) -> Option<(&'a [u8], &'a [u8])> {
         let (actor, case, descriptor) = self.material_reply_terms(original, reply)?;
         if case.public_position(original, actor).is_some_and(|p| p.tile.is_some() || p.tree != crate::palw_qf1::TreeKind::Trace) { return None; }
-        crate::palw_tb1::panel_material::answered_opening(reply, original, actor, &case, descriptor, index)
+        crate::palw_tb1::panel_material::answered_opening(reply, original, actor, &case, descriptor, index,self.fast_material_answer_matches(original,actor,case.request,reply.hash()).ok()?.unwrap_or(reply.header.daa_score<case.deadline))
     }
 
     pub fn qf1_opened_position(&self, original: Hash64, position: u32) -> Option<(u32, Hash64)> {
@@ -2916,6 +2965,7 @@ impl PalwChainStateV2 {
     /// A model leaf has no allegation about an execution. Indirect arithmetic
     /// evidence already needs a public work opening, whose request is the notice.
     pub(crate) fn qf1_parameter_window_open(&self, claim: Hash64, daa: u64) -> bool {
+        match self.fast_court_window(claim){Ok(Some(w))=>return w.noticed&&w.hard_open()&&w.data_end_ms.is_some_and(|end|w.selected_ms<end)&&!self.qf1_court_status(claim).refuted,Err(_)=>return false,Ok(None)=>{}}
         match self.qf1_deadlines(claim) {
             Some(clock) => self.qf1_first_notice(claim).is_some_and(|(_, notice)| notice <= clock.notice_until && notice <= daa)
                 && daa <= clock.hard_until && !self.qf1_court_status(claim).refuted,
@@ -2960,7 +3010,7 @@ impl PalwChainStateV2 {
         opening: crate::palw_tb1::panel_material::PublicOpening) -> Option<(&'a [u8], &'a [u8])> {
         let (actor, case, descriptor) = self.material_reply_terms(original, reply)?;
         if actor != opening.key(original) { return None; }
-        crate::palw_tb1::panel_material::answered_opening(reply, original, actor, &case, descriptor, opening.wire_index()?)
+        crate::palw_tb1::panel_material::answered_opening(reply, original, actor, &case, descriptor, opening.wire_index()?,self.fast_material_answer_matches(original,actor,case.request,reply.hash()).ok()?.unwrap_or(reply.header.daa_score<case.deadline))
     }
 
     pub fn qf1_check_public_material_reply(&self, claim: Hash64, actor: Hash64, payload: &[u8]) -> std::io::Result<bool> {
@@ -2972,7 +3022,7 @@ impl PalwChainStateV2 {
 
     pub fn qf1_material_reply_marker(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<[u8; 64]> {
         let (actor, case, descriptor) = self.material_reply_case(original, parent, candidate)?;
-        crate::palw_tb1::panel_material::checked_material_reply(original, actor, &case, descriptor, parent, candidate).map(|(_, marker)| marker)
+        crate::palw_tb1::panel_material::checked_material_reply(original, actor, &case, descriptor, parent, candidate,self.qf1_material_response_due(original,actor,&case,candidate.header.daa_score)).map(|(_, marker)| marker)
     }
 
     pub fn qf1_material_reply_for_candidate(
@@ -2982,7 +3032,7 @@ impl PalwChainStateV2 {
         candidate: &crate::block::Block,
     ) -> Option<MaterialCaseAnswered> {
         let (actor, case, descriptor) = self.material_reply_case(original, parent, candidate)?;
-        verify_material_reply(original, actor, &case, descriptor, parent, candidate)
+        verify_material_reply(original, actor, &case, descriptor, parent, candidate,self.qf1_material_response_due(original,actor,&case,candidate.header.daa_score))
     }
 
     fn material_reply_case(&self, original: Hash64, parent: Hash64, candidate: &crate::block::Block) -> Option<(Hash64, PanelMaterialCase, Option<Hash64>)> {
@@ -3091,6 +3141,14 @@ impl PalwChainStateV2 {
     /// Eligibility only for a separately fetched node cache. Miner, PANEL,
     /// signed supplier journals and model assets have their own obligations.
     pub fn gc2_trace_cache_release(&self, claim: Hash64) -> Result<Option<Hash64>, PalwStateV2Error> {
+        if self.fast_final_contract_exists(claim)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid fast cache ownership"))? {
+            // New contracts have exactly one release authority. An absent public
+            // window or an unresolved case cannot fall through to a legacy TTL.
+            return self.fast_final_payload_release(claim)
+                .map(|release| release.map(|receipt| receipt.original_block))
+                .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid fast payload release"));
+        }
         let Some(point) = self.last_point() else { return Ok(None) };
         let Some(terms) = self.gc2_trace_retention(claim, point.daa_score)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid certified TRACE cache clock"))?
@@ -3105,6 +3163,15 @@ impl PalwChainStateV2 {
     }
 
     pub(super) fn winner_material_retained(&self, claim: Hash64, now: u64) -> Result<bool, PalwStateV2Error> {
+        if self.fast_final_contract_exists(claim)
+            .map_err(|e|PalwStateV2Error::CarriageInconsistent(format!("fast material owner: {e}")))? {
+            return self.fast_final_payload_release(claim).map(|r|r.is_none())
+                .map_err(|e|PalwStateV2Error::CarriageInconsistent(format!("fast material release: {e}")));
+        }
+        if self.fast_final_payload_release(claim)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid fast payload release"))?.is_some() {
+            return Ok(false);
+        }
         let retention = self.gc2_trace_retention(claim, now)
             .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid post-certification TRACE retention contract"))?;
         if retention.is_some_and(|r| r.clock_holds || self.qf1_unresolved_post_final_duty(claim))
@@ -3218,6 +3285,9 @@ impl PalwChainStateV2 {
     /// counter requires historical reconciliation; do not walk that prefix
     /// inside an otherwise bounded monetary candidate.
     pub(super) fn qf1_v5_release_court_ready(&self, claim: Hash64, daa: u64) -> Result<bool, &'static str> {
+        if !self.fast_final_new_effects_checked(claim).map_err(|_| "invalid fast Court terminal")? {
+            return Ok(false);
+        }
         let route = self.kernel_route.as_ref().ok_or("missing v5 Court state")?;
         let rows = &route.aux;
         if self.qf1_deadlines(claim).is_none() || self.qf1_original_receipt(claim).is_none()
@@ -3341,6 +3411,9 @@ impl PalwChainStateV2 {
     pub(crate) fn qf1_deferred_award_ready(
         &self, claim: Hash64, subject: Hash64, daa: u64,
     ) -> Result<Option<DeferredAwardTerms>, &'static str> {
+        if !self.fast_final_new_effects_checked(claim).map_err(|_| "invalid fast Court terminal")? {
+            return Err("fast award after signed economic terminal");
+        }
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(raw) = route.aux.get(&(TABLE, public_key(DEFERRED_AWARD_CONTRACT, claim))) else { return Ok(None) };
         let (policy_digest, last_award_daa, economic_depth) = borsh::from_slice(raw).map_err(|_| "invalid retained award terms")?;
@@ -3365,6 +3438,7 @@ impl PalwChainStateV2 {
     }
 
     pub(crate) fn qf1_award_court_ready(&self, claim: Hash64, daa: u64) -> bool {
+        if !self.fast_final_confirmation_allowed(claim).unwrap_or(false) { return false; }
         let Some(route) = self.kernel_route.as_ref() else { return false };
         let Some(raw) = route.aux.get(&(TABLE, public_key(POST_FINAL_CONTRACT, claim))) else {
             return self.qf1_court_outcome_at(claim, daa) == Some(Qf1CourtOutcome::ReplayVerified)
@@ -3387,6 +3461,7 @@ impl PalwChainStateV2 {
 pub(super) fn compact_closed_material(
     builder: &mut TransitionBuilder<'_>, claim: Hash64, now: u64,
 ) -> Result<(), PalwStateV2Error> {
+    if builder.state.fast_final_contract_exists(claim).map_err(|_|PalwStateV2Error::DeltaMismatch("invalid ms material ownership"))? {return Ok(());}
     // The owner checked winner_material_retained before releasing the deadline index.
     let prefix = key(b'M', &claim.as_bytes());
     let mut cursor = std::ops::Bound::Included((TABLE, prefix.clone()));
@@ -3511,7 +3586,8 @@ pub(super) fn close_elapsed_winner_cases(builder: &mut TransitionBuilder<'_>, po
         let block: Hash64 = borsh::from_slice(value).map_err(|_| bad())?;
         let case = route.aux_row::<PanelMaterialCase>(TABLE, &material_key(claim, actor)).ok_or_else(bad)?;
         if case.deadline != deadline { return Err(bad()); }
-        if case.pending && builder.state.qf1_deadlines(claim).is_some_and(|clock| point.daa_score <= clock.hard_until) {
+        if case.pending && super::court6h::supplier_assessment_open(builder,point,claim)?
+            && builder.state.qf1_deadlines(claim).is_some_and(|clock| point.daa_score <= clock.hard_until) {
             let (request, accepted) = builder.state.qf1_material_request_at(claim, actor).ok_or_else(bad)?;
             let inputs = [MATERIAL_FUNDED_INPUTS.as_slice(), claim.as_byte_slice(), actor.as_byte_slice()].concat();
             let observed: Option<(Hash64, [crate::tx::TransactionOutpoint; 2])> = route.aux_row(TABLE, &inputs);
@@ -3627,7 +3703,7 @@ pub(super) fn release_source_body(b: &mut TransitionBuilder<'_>, hash: Hash64) -
 /// resolves the receipt. The paid request and reference remain in history.
 fn resolve_opening_exhaustion(builder: &mut TransitionBuilder<'_>, claim: Hash64, actor: Hash64, daa: u64) -> Result<(), PalwStateV2Error> {
     if let Some((case, waiting, lodged)) = builder.state.qf1_opening_exhaustion(claim)
-        && actor == waiting && daa >= lodged && daa < case.deadline
+        && actor == waiting && daa >= lodged && builder.state.qf1_case_window_open_at(claim,case.deadline,daa)
     {
         builder.write_kernel_row(TABLE, public_key(OPENING_EXHAUSTED, claim), None)?;
     }
@@ -3638,10 +3714,52 @@ fn resolve_opening_exhaustion(builder: &mut TransitionBuilder<'_>, claim: Hash64
 /// obligation, verdict and financial rows remain available for later accounting.
 /// Each fragment was charged before insertion. Erasures share the slot release delta.
 pub(super) fn release_winner_material(builder: &mut TransitionBuilder<'_>, claim: Hash64, now: u64) -> Result<(), PalwStateV2Error> {
+    if builder.state.fast_final_payload_release(claim)
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid fast payload release"))?.is_some() {
+        return Ok(());
+    }
     let Some(clock) = builder.state.qf1_deadlines(claim) else { return Ok(()) };
     if now <= clock.material_until || now <= clock.hard_until {
         return Err(PalwStateV2Error::DeltaMismatch("early winner material release"));
     }
+    release_winner_material_payload(builder, claim, now)
+}
+
+/// Once the signed fast contract is retained, only its absolute due index
+/// owns Court/payload expiry. DAA financial contracts keep their own rows.
+pub(super) fn transfer_fast_expiry_ownership(builder: &mut TransitionBuilder<'_>, claim: Hash64) -> Result<(),PalwStateV2Error> {
+    if let Some(clock)=builder.state.qf1_deadlines(claim) {
+        for (prefix,until) in [(HARD_DUE,clock.hard_until),(MATERIAL_DUE,clock.material_until)] {
+            builder.write_kernel_row(TABLE,[prefix.as_slice(),&until.to_be_bytes(),claim.as_byte_slice()].concat(),None)?;
+        }
+    }
+    Ok(())
+}
+
+/// End this signed fast claim's heavy lease, preserving shared owners and compact
+/// financial/BMR1 obligations. Remove original due keys to prevent a second release.
+pub(super) fn release_fast_winner_material(
+    builder: &mut TransitionBuilder<'_>, claim: Hash64, point: &PalwBlockContextV2,
+) -> Result<(), PalwStateV2Error> {
+    let release = builder.state.fast_final_payload_release(claim)
+        .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid fast release authority"))?
+        .ok_or(PalwStateV2Error::DeltaMismatch("missing fast release authority"))?;
+    if release.released_block != point.block {
+        return Err(PalwStateV2Error::DeltaMismatch("fast release belongs to another transition"));
+    }
+    if builder.state.qf1_unresolved_post_final_duty(claim) {
+        return Err(PalwStateV2Error::DeltaMismatch("timely unresolved case still pins the required evidence"));
+    }
+    if let Some(clock) = builder.state.qf1_deadlines(claim) {
+        for (prefix, until) in [(HARD_DUE, clock.hard_until), (MATERIAL_DUE, clock.material_until)] {
+            let due = [prefix.as_slice(), &until.to_be_bytes(), claim.as_byte_slice()].concat();
+            builder.write_kernel_row(TABLE, due, None)?;
+        }
+    }
+    release_winner_material_payload(builder, claim, point.daa_score)
+}
+
+fn release_winner_material_payload(builder: &mut TransitionBuilder<'_>, claim: Hash64, now: u64) -> Result<(), PalwStateV2Error> {
     if let Some((origin, _)) = builder.state.qf1_original_receipt(claim) { release_source_body(builder, origin)?; }
     if let Some(close) = builder.state.qf1_source_close(claim) { release_source_body(builder, close)?; }
     split_cases::release(builder, claim, now)?;
@@ -3712,6 +3830,8 @@ impl Qf1TerminalUpdate {
         match self {
             Self::CommonAuthority { .. } | Self::CommonOpening(..) | Self::CommonDecision(_)
             | Self::CommonConflict(_) | Self::CommonRecovery(..) | Self::CommonDutyKeys(_) | Self::ShortFreeze(_)
+            | Self::MinimalOperator(_) | Self::FastCycleLease(_) | Self::FastJobOffer(_) | Self::FastCyclePacket(_) | Self::FastCyclePublication(_)
+            | Self::ThreePurposeChannels(_) | Self::ThreePurposePacket(_) | Self::ThreePurposePublication(_)
             | Self::CommonJointReady(..) | Self::CommonRoleFreeze(_) | Self::CommonHandover(..)
             | Self::CommonReleaseConflict(_) | Self::CommonRoleAssignment(_) | Self::CohortAuthorization(_) => common,
             Self::ExecClose(receipt, roots, decisions) => winners && roots.is_some() && !decisions.is_empty()
@@ -3777,6 +3897,21 @@ pub(super) fn fold_terminal_court(
     update: Qf1TerminalUpdate,
 ) -> Result<(), PalwStateV2Error> {
     let mismatch = PalwStateV2Error::DeltaMismatch;
+    let fast_court_target = match &update {
+        Qf1TerminalUpdate::PanelMismatch(notice) => Some((notice.original, true)),
+        Qf1TerminalUpdate::MaterialOpened(open) => Some((open.original, true)),
+        Qf1TerminalUpdate::MaterialAnswered(answer) => Some((answer.original, false)),
+        Qf1TerminalUpdate::ParameterPiece(piece) => Some((piece.original, false)),
+        Qf1TerminalUpdate::SplitFiling(update) => Some((update.manifest.claim, update.index == 0)),
+        Qf1TerminalUpdate::OpenCertified { ruling, .. } | Qf1TerminalUpdate::Open(ruling) => Some((ruling.original, true)),
+        Qf1TerminalUpdate::Verdict { marker, .. } => builder.state.kernel_route.as_ref()
+            .and_then(|r| r.aux_row::<Qf1TerminalRuling>(TABLE, &key(b'V', marker)))
+            .map(|ruling| (ruling.original, false)),
+        _ => None,
+    };
+    if let Some((claim, first_notice)) = fast_court_target {
+        super::court6h::check_court_update(builder, point, claim, first_notice)?;
+    }
     let model_update = builder.extras.private_common_admission
         && builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut)
         && match &update {
@@ -3791,7 +3926,7 @@ pub(super) fn fold_terminal_court(
         return Err(mismatch("QF1 terminal update outside its active profile"));
     }
     if let Qf1TerminalUpdate::PanelApproval(reply) = &update {
-        if builder.state.qf1_deadlines(reply.original()).is_some_and(|clocks| point.daa_score > clocks.hard_until)
+        if (builder.state.qf1_deadlines(reply.original()).is_some() && !builder.state.qf1_hard_open_at(reply.original(),point.daa_score))
             || (builder.state.qf1_deadlines(reply.original()).is_some() && builder.state.qf1_court_status(reply.original()).refuted) {
             return Err(mismatch("G14 reply outside active winner contract"));
         }
@@ -3803,16 +3938,19 @@ pub(super) fn fold_terminal_court(
         Qf1TerminalUpdate::MaterialAnswered(answer) => Some(answer.original),
         Qf1TerminalUpdate::PanelMismatch(notice) => Some(notice.original),
         Qf1TerminalUpdate::OpenCertified { ruling, .. } | Qf1TerminalUpdate::Open(ruling) => Some(ruling.original),
+        Qf1TerminalUpdate::Verdict {..}=>fast_court_target.map(|(claim,_)|claim),
         _ => None,
     };
-    if transport_claim.is_some_and(|claim| {
-        !builder.state.qf1_marker_turn_at(claim, point.daa_score)
-            || builder.state.court_marker_held_by_other(claim, point.daa_score)
-    }) {
-        return Err(mismatch("Court transport is outside its reserved marker turn"));
+    if let Some(claim)=transport_claim {
+        if !super::court6h::reserve_court_turn(builder,point,claim)?
+            && (!builder.state.qf1_marker_turn_at(claim,point.daa_score)
+                || builder.state.court_marker_held_by_other(claim,point.daa_score)){
+            return Err(mismatch("Court transport is outside its reserved marker turn"));
+        }
     }
     let notice = match &update {
         Qf1TerminalUpdate::MaterialOpened(open) => Some(open.original),
+        Qf1TerminalUpdate::SplitFiling(part) if part.index==0 && builder.state.fast_final_contract_exists(part.manifest.claim).unwrap_or(true) => Some(part.manifest.claim),
         Qf1TerminalUpdate::PanelMismatch(notice) => Some(notice.original),
         Qf1TerminalUpdate::OpenCertified { ruling, .. } | Qf1TerminalUpdate::Open(ruling) => Some(ruling.original),
         _ => None,
@@ -3821,7 +3959,7 @@ pub(super) fn fold_terminal_court(
         if builder.state.qf1_court_status(original).refuted {
             return Err(mismatch("winner Court has already adjudicated this Original"));
         }
-        if builder.state.qf1_filing_end(original).is_none_or(|end| point.daa_score >= end) {
+        if !builder.state.qf1_filing_open_at(original,point.daa_score) {
             return Err(mismatch("QF1 filing outside accepted notice or adjudication window"));
         }
         if builder.state.qf1_first_notice(original).is_none() {
@@ -3864,9 +4002,10 @@ pub(super) fn fold_terminal_court(
                 let end = p.deadline_exclusive.checked_add(window).ok_or(mismatch("invalid MAD2 evidence deadline"))?;
                 builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::EVIDENCE_END, point.block.as_byte_slice()].concat(), Some(&end))?;
             }
-            if opening == crate::palw_tb1::mad2_admission::registration::RegistrationOpening::RegisteredHex64 {
+            if opening.registered_hex64() {
                 builder.write_kernel_row_encoded_v1(TABLE, &[super::common_admission::REGISTERED_HEX64_OPENING, p.model.as_byte_slice()].concat(), Some(&point.block))?;
             }
+            super::model_ccu::record_opening(builder,point,&p,&opening)?;
             return super::common_admission::record_opening(builder, point, &p);
         }
         Qf1TerminalUpdate::CommonConflict(vote) if builder.extras.current_protocol_cut.is_some_and(|cut| point.daa_score >= cut) => {
@@ -4008,6 +4147,30 @@ pub(super) fn fold_terminal_court(
             }
             return builder.write_kernel_row_encoded_v1(TABLE, &public_key(crate::palw_tb1::short_freeze::TAG, verified.round),
                 Some(&[point.block, verified.close, verified.freeze_id]));
+        }
+        Qf1TerminalUpdate::MinimalOperator(verified) => {
+            return super::minimal_operator::bind(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::FastCycleLease(verified) => {
+            return super::fast_cycle::bind(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::FastJobOffer(verified) => {
+            return super::fast_jobs::bind(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::FastCyclePacket(verified) => {
+            return super::fast_vss::bind_packet(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::FastCyclePublication(verified) => {
+            return super::fast_vss::bind_publication(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::ThreePurposeChannels(verified) => {
+            return super::fast_vss_v2::bind_channels(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::ThreePurposePacket(verified) => {
+            return super::fast_vss_v2::bind_packet(builder, point, &verified);
+        }
+        Qf1TerminalUpdate::ThreePurposePublication(verified) => {
+            return super::fast_vss_v2::bind_publication(builder, point, &verified);
         }
         Qf1TerminalUpdate::CommonDutyKeys(verified) => {
             let binding = verified.binding();
@@ -4264,7 +4427,7 @@ pub(super) fn fold_terminal_court(
                     }
                     let bodies = original.source_bodies.as_ref().ok_or(mismatch("missing funded Court sources"))?;
                     if bodies[0].0 != point.block || bodies[1].0 != reference.close { return Err(mismatch("incorrect retained Court sources")); }
-                    for (hash, bytes) in bodies {
+                    for (hash, bytes) in bodies.iter() {
                         if bytes.len() as u64 > clock.source_body_bytes { return Err(mismatch("Court source exceeds reservation")); }
                         retain_source_body(builder, *hash, bytes)?;
                     }
@@ -4352,10 +4515,18 @@ pub(super) fn fold_terminal_court(
             if let Some(gc2) = &original.gc2 {
                 super::gc2_original_receipt::retain_source(builder, point, gc2)?;
             }
+            if let Some(terms) = original.fast_final {
+                let registration = original.signed_local_registration
+                    .ok_or(mismatch("fast Original requires signed local Court terms"))?.1;
+                super::court6h::retain_contract(builder, point, original.original, registration, terms,
+                    original.fast_court.ok_or(mismatch("missing adopted FastCourt policy"))?)?;
+            }
+            super::model_ccu::retain_job_work(builder, point, &original.canonical_work)?;
             return Ok(());
         }
         Qf1TerminalUpdate::SuccessFinal(finality) if finality.point == *point && selected_parent == Some(finality.parent) => {
             let subject = &finality.subject;
+            super::court6h::accept_final(builder, point, subject.source.claim, Hash64::from_bytes(*subject.id()))?;
             if crate::palw_model_pause_v1::blocks_new_effect(&builder.state, builder.params, subject.class, point.daa_score)
                 || (builder.extras.private_common_admission && (builder.state.common_model_stopped(subject.class)
                     || builder.state.retirement_review(subject.class).is_some_and(|case| case.active(point.daa_score))))
@@ -4519,9 +4690,10 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row(TABLE, parameter_key(piece.original, piece.index), Some(piece.bytes.clone()));
         }
         Qf1TerminalUpdate::MaterialOpened(mut open)
-            if open.case.request == point.block && selected_parent == Some(open.parent) && point.daa_score < open.case.deadline =>
+            if open.case.request == point.block && selected_parent == Some(open.parent) && builder.state.qf1_case_window_open_at(open.original,open.case.deadline,point.daa_score) =>
         {
-            if let Some(clock) = builder.state.qf1_deadlines(open.original) {
+            let fast_ms=super::court6h::reserve_material_batch(builder,point,&open)?;
+            if let Some(clock) = builder.state.qf1_deadlines(open.original).filter(|_|!fast_ms) {
                 let end = clock.hard_until.checked_add(1).ok_or(mismatch("invalid Court service window"))?;
                 if open.case.deadline != end || open.additional.iter().any(|(_, case)| case.deadline != end) {
                     return Err(mismatch("material request differs from signed hard horizon"));
@@ -4596,7 +4768,7 @@ pub(super) fn fold_terminal_court(
                 let payment = open.payment.ok_or(mismatch("winner material request has no authenticated fee"))?;
                 builder.write_kernel_row_encoded_v1(TABLE, &public_key(MATERIAL_PAYMENT, point.block), Some(&payment))?;
                 let supplier = if open.retain { builder.state.qf1_supplier_liability(open.original) } else { None };
-                let mut turn = if supplier.is_some() {
+                let mut turn = if supplier.is_some() && !fast_ms {
                     let (interval, _, covered) = builder.state.material_service_terms(open.original)
                         .ok_or(mismatch("supplier lacks registered service rate"))?;
                     let start = supplier_batch_start(open.case.deadline, interval, open.coordinates())
@@ -4638,7 +4810,7 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row(TABLE, material_key(open.original, open.actor), Some(bytes));
         }
         Qf1TerminalUpdate::MaterialAnswered(answer) if answer.block == point.block && selected_parent == Some(answer.parent) => {
-            if builder.state.qf1_deadlines(answer.original).is_some_and(|clock| point.daa_score > clock.hard_until) {
+            if builder.state.qf1_deadlines(answer.original).is_some() && !builder.state.qf1_hard_open_at(answer.original,point.daa_score) {
                 return Err(mismatch("QF1 response beyond adjudication window"));
             }
             if builder.state.qf1_deadlines(answer.original).is_some()
@@ -4652,8 +4824,9 @@ pub(super) fn fold_terminal_court(
                 .kernel_route
                 .as_ref()
                 .and_then(|route| route.aux_row(TABLE, &key))
-                .filter(|case: &PanelMaterialCase| case.pending && case.request == answer.request && point.daa_score < case.deadline)
+                .filter(|case: &PanelMaterialCase| case.request == answer.request && builder.state.qf1_material_response_due(answer.original,answer.actor,case,point.daa_score))
                 .ok_or_else(|| mismatch("QF1 material reply has no matching timely request"))?;
+            super::court6h::accept_material_reply(builder,point,&answer)?;
             if case.public_position(answer.original, answer.actor).is_some() {
                 if let Some((at, count, root)) = answer.position {
                     builder.write_kernel_row_encoded_v1(TABLE, &tile_root_key(answer.original, at), Some(&(count, root)))?;
@@ -4744,7 +4917,7 @@ pub(super) fn fold_terminal_court(
             return Ok(());
         }
         Qf1TerminalUpdate::PanelMismatch(notice)
-            if notice.block == point.block && selected_parent == Some(notice.parent) && point.daa_score < notice.deadline =>
+            if notice.block == point.block && selected_parent == Some(notice.parent) && builder.state.qf1_case_window_open_at(notice.original,notice.deadline,point.daa_score) =>
         {
             let key = mismatch_key(notice.original, notice.relation);
             let route = builder.state.kernel_route.as_ref().ok_or_else(|| mismatch("QF1 mismatch notice has no PANEL draw"))?;
@@ -4753,17 +4926,17 @@ pub(super) fn fold_terminal_court(
             }
             return builder.write_kernel_row(TABLE, key, Some(vec![1]));
         }
-        Qf1TerminalUpdate::OpenCertified { ruling, relation, filing } if ruling.case == point.block && point.daa_score < ruling.deadline => {
+        Qf1TerminalUpdate::OpenCertified { ruling, relation, filing } if ruling.case == point.block && builder.state.qf1_case_window_open_at(ruling.original,ruling.deadline,point.daa_score) => {
             (ruling, false, Some(relation), filing)
         }
-        Qf1TerminalUpdate::Open(ruling) if ruling.case == point.block && point.daa_score < ruling.deadline => (ruling, false, None, None),
+        Qf1TerminalUpdate::Open(ruling) if ruling.case == point.block && builder.state.qf1_case_window_open_at(ruling.original,ruling.deadline,point.daa_score) => (ruling, false, None, None),
         Qf1TerminalUpdate::Verdict { block, marker } if block == point.block => {
             let ruling: Qf1TerminalRuling = builder
                 .state
                 .kernel_route
                 .as_ref()
                 .and_then(|route| route.aux_row(TABLE, &key(b'V', &marker)))
-                .filter(|ruling: &Qf1TerminalRuling| point.daa_score < ruling.deadline && ruling.case != point.block)
+                .filter(|ruling: &Qf1TerminalRuling| builder.state.qf1_case_window_open_at(ruling.original,ruling.deadline,point.daa_score) && ruling.case != point.block)
                 .ok_or_else(|| mismatch("QF1 verdict has no timely pending case"))?;
             let relation = builder
                 .state
@@ -4832,7 +5005,7 @@ pub(super) fn fold_terminal_court(
     builder.write_kernel_row(TABLE, status_key, status)
 }
 
-fn fold_panel_draw(
+pub(super) fn fold_panel_draw(
     builder: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
     draw: PanelReplayDuty,

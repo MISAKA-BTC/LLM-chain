@@ -10,6 +10,10 @@ use super::material_request::LocalOriginalBody;
 
 #[path = "provider_archive.rs"]
 pub mod provider_archive;
+#[path = "payload_retirement.rs"]
+pub mod payload_retirement;
+#[path = "managed_archive.rs"]
+pub mod managed_archive;
 use std::io::{BufRead, BufReader};
 
 #[derive(serde::Deserialize)]
@@ -51,6 +55,7 @@ fn open(directory: &Path, name: String) -> io::Result<std::fs::File> {
 }
 
 fn header(directory: &Path, claim: Hash64, work: &HistoryWork) -> io::Result<(Header, BufReader<std::fs::File>)> {
+    payload_retirement::require_available(directory,claim)?;
     let file = match open(directory, format!("original-{claim}.jsonl")) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => open(directory, format!("panel-{claim}.jsonl"))?,
         file => file?,

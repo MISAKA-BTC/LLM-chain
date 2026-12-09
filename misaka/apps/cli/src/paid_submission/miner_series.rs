@@ -1,5 +1,5 @@
 //! One miner's finite authorizations. Other participants follow selected state independently.
-use super::{assignment::Assignment, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment};
+use super::{assignment::Assignment, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment, signing_journal};
 use crate::{CliResult, node::Ctx};
 use kaspa_consensus_core::Hash64;
 use serde::Deserialize;
@@ -8,6 +8,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+const MAX_ASSIGNMENTS: usize = 4096;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,8 +33,8 @@ struct Job {
 
 impl Series {
     fn validate(&self, isolated_devnet: bool) -> CliResult {
-        if self.assignments.is_empty() {
-            return Err(error("miner series requires at least one assignment"));
+        if self.assignments.is_empty() || self.assignments.len() > MAX_ASSIGNMENTS {
+            return Err(error("miner series requires one to 4096 finite assignments"));
         }
         let mut seen = HashSet::new();
         for job in &self.assignments {
@@ -64,7 +66,7 @@ pub(crate) async fn run(
     ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
-    let bytes = misaka_cli::paid_hex64::read(manifest, 64 << 10).map_err(error)?;
+    let bytes = misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)?;
     let series: Series = serde_json::from_slice(&bytes).map_err(error)?;
     series.validate(ctx.paid_devnet.is_some())?;
     let base = manifest.parent().unwrap_or(Path::new("."));
@@ -87,6 +89,15 @@ pub(crate) async fn run(
             None => super::ExecDraftRoute::Individual,
         };
         pending.push((job.assignment, miner, inputs, job.panel_archive_provider));
+    }
+    // Reserve all named fee inputs as one finite authority before any job can
+    // sign. A duplicate in a later job must fail before the first job starts.
+    let mut all_sources = HashSet::new();
+    for (_, _, inputs, _) in &pending {
+        let owner = inputs.intent.inspect_funding(&mut all_sources).map_err(error)?;
+        for signer in inputs.signers.iter().flatten() { signer.inspect_funding(&mut all_sources)?; }
+        inputs.miner.inspect_funding(owner, &mut all_sources).map_err(error)?;
+        super::checked_miner_job(&inputs.intent, &inputs.miner)?;
     }
     if inspect_authority {
         let mut jobs = Vec::new();
@@ -114,12 +125,36 @@ pub(crate) async fn run(
         println!("{}", serde_json::json!({"genesis":series.genesis,"authorizedJobs":pending.len(),"jobs":jobs}));
         return Ok(());
     }
+    let lease = fs::File::open(&root).map_err(error)?;
+    misaka_palw_remote::monetary_material::try_exclusive_lease(&lease)
+        .map_err(|why| error(format!("another miner series owns this outbox: {why}")))?;
+    let manifest_digest = signing_journal::digest(&bytes)?;
+    let bindings = pending.iter().map(|(assignment, miner, inputs, provider)| {
+        Ok(serde_json::json!({
+            "assignment": assignment, "minerPath": miner, "provider": provider,
+            "registration": signing_journal::digest(&inputs.registration_bytes)?,
+            "miner": signing_journal::digest(&inputs.miner_bytes)?,
+            "signers": inputs.signer_bytes.as_ref().map(signing_journal::digest).transpose()?
+        }))
+    }).collect::<Result<Vec<_>, crate::CliError>>()?;
+    signing_journal::retain(&root.join("miner-series-authority.json"),
+        &serde_json::json!({"version":1, "genesis":series.genesis,
+            "manifest":manifest_digest, "jobs":bindings, "cwd":std::env::current_dir().map_err(error)?}), 1 << 20)?;
     let mut resolved = HashSet::new();
     for (assignment, miner, inputs, provider) in pending {
         let dir = root.join(assignment.directory_name());
         fs::create_dir_all(&dir).map_err(error)?;
         fs::File::open(&root).and_then(|parent| parent.sync_all()).map_err(error)?;
         let output = dir.join("original.json");
+        let failure_path = dir.join("expired.json");
+        let expected_failure = serde_json::json!({"version":1, "genesis":series.genesis,
+            "manifest":manifest_digest, "assignment":assignment, "outcome":"window_expired",
+            "countsAsMissingCycle":true});
+        if let Some(saved) = signing_journal::read::<serde_json::Value>(&failure_path, 4096)? {
+            if saved != expected_failure { return Err(error("expired miner authority changed")); }
+            println!("{}", saved);
+            continue;
+        }
         let result = mine_authorized_assignment(
             ctx,
             assignment,
@@ -131,7 +166,10 @@ pub(crate) async fn run(
         )
         .await;
         if let Err(e) = result {
-            if e.code == crate::exit::PAID_WINDOW_EXPIRED { continue; }
+            if e.code == crate::exit::PAID_WINDOW_EXPIRED {
+                signing_journal::retain(&failure_path, &expected_failure, 4096)?;
+                continue;
+            }
             return Err(e);
         }
         if let Some(provider) = provider {

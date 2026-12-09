@@ -17,7 +17,7 @@ fn evaluate(poly: &[Tb1Field], coordinate: Tb1Field) -> Tb1Field {
 }
 
 /// Evaluate the holder's row and column at the peer's coordinate.
-pub fn cross_check_values(row: &[Tb1Field], column: &[Tb1Field], coordinate: Tb1Field) -> (Tb1Field,Tb1Field) {
+pub fn cross_check_values(row: &[Tb1Field], column: &[Tb1Field], coordinate: Tb1Field) -> (Tb1Field, Tb1Field) {
     (evaluate(row, coordinate), evaluate(column, coordinate))
 }
 
@@ -171,47 +171,84 @@ impl<'a> VssHolder<'a> {
 
     /// Produce only the public messages required by the selected SCHEDULE phase.
     pub fn schedule_messages(
-        &self, native: &dyn ConsensusApi, parent: Hash64, timing: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
-        max_span: u64, mut max_entries: usize, local_coefficients: Option<[Tb1Field; 4]>,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
+        timing: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
+        max_span: u64,
+        mut max_entries: usize,
+        local_coefficients: Option<[Tb1Field; 4]>,
     ) -> io::Result<Vec<Vec<u8>>> {
         let scores = [timing.exchange_through, timing.complaints_through, timing.reveals_through, timing.ready_after];
         let blue = native.get_header_blue_score(parent).map_err(io::Error::other)?;
         let Some(phase) = scores.windows(2).position(|w| (w[0]..w[1]).contains(&blue)) else { return Ok(Vec::new()) };
-        let (transcripts, cuts) = super::vss_public::schedule_phase_transcripts(native, parent, self.roster, &self.round, scores,
-            max_span, &mut max_entries, phase)?;
+        let (transcripts, cuts) = super::vss_public::schedule_phase_transcripts(
+            native,
+            parent,
+            self.roster,
+            &self.round,
+            scores,
+            max_span,
+            &mut max_entries,
+            phase,
+        )?;
         let transcript = &transcripts[self.dealer as usize];
-        if phase == 0 { return self.complaint_messages(cuts[0]); }
+        if phase == 0 {
+            return self.complaint_messages(cuts[0]);
+        }
         if phase == 2 {
             self.require_complete_exchange()?;
-            return Ok(self.consistent_from_transcript(transcript,cuts[2])?.into_iter().collect());
+            return Ok(self.consistent_from_transcript(transcript, cuts[2])?.into_iter().collect());
         }
-        if self.dealer != self.holder { return Ok(Vec::new()); }
+        if self.dealer != self.holder {
+            return Ok(Vec::new());
+        }
         let coeff = local_coefficients.ok_or_else(|| invalid("missing SCHEDULE dealer polynomial"))?;
         let mut accused = None;
         for (&(holder, peer), values) in &transcript.complaints {
-            let (row,column) = bootstrap_dealer_pair(coeff,self.roster.coordinates[holder]);
-            let actual = cross_check_values(&row,&column,self.roster.coordinates[peer]);
-            if actual == *values {continue;}
-            if accused.is_some_and(|prior| prior != holder) {return Err(invalid("SCHEDULE dealer correction exceeds disclosure budget"));}
+            let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+            let actual = cross_check_values(&row, &column, self.roster.coordinates[peer]);
+            if actual == *values {
+                continue;
+            }
+            if accused.is_some_and(|prior| prior != holder) {
+                return Err(invalid("SCHEDULE dealer correction exceeds disclosure budget"));
+            }
             accused = Some(holder);
         }
-        Ok(accused.map(|holder| {
-            let (row,column) = bootstrap_dealer_pair(coeff,self.roster.coordinates[holder]);
-            vss_broadcast_message(&self.round,self.dealer,self.holder,cuts[1],VssBroadcast::Reveal {holder:holder as u32,row:&row,column:&column})
-        }).into_iter().collect())
+        Ok(accused
+            .map(|holder| {
+                let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+                vss_broadcast_message(
+                    &self.round,
+                    self.dealer,
+                    self.holder,
+                    cuts[1],
+                    VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column },
+                )
+            })
+            .into_iter()
+            .collect())
     }
 
     pub fn schedule_ready(
-        &self, native: &dyn ConsensusApi, parent: Hash64,
+        &self,
+        native: &dyn ConsensusApi,
+        parent: Hash64,
         round: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleRound,
         timing: &crate::palw_unified_carrier_and_eligibility_v1::schedule::ScheduleTimingPlan,
-        seat: u32, key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
-        max_span: u64, mut max_entries: usize,
+        seat: u32,
+        key: &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey,
+        max_span: u64,
+        mut max_entries: usize,
     ) -> io::Result<Option<(Tb1Field, Tb1Ready<'_>)>> {
         self.require_complete_exchange()?;
-        if round.round_ref().as_bytes() != self.round || round.timing_plan != timing.commitment()?
+        if round.round_ref().as_bytes() != self.round
+            || round.timing_plan != timing.commitment()?
             || self.roster.root().map_err(|_| invalid("invalid SCHEDULE roster"))? != round.roster.as_bytes()
-            || self.holder != seat || self.roster.holder_keys[self.holder as usize].as_slice() != key.as_slice() {
+            || self.holder != seat
+            || self.roster.holder_keys[self.holder as usize].as_slice() != key.as_slice()
+        {
             return Err(invalid("private SCHEDULE exchange differs from enrollment"));
         }
         let tip = native.get_header(parent).map_err(io::Error::other)?;
@@ -219,8 +256,8 @@ impl<'a> VssHolder<'a> {
             return Err(invalid("SCHEDULE Ready signing outside preparation window"));
         }
         let scores = [timing.exchange_through, timing.complaints_through, timing.reveals_through, timing.ready_after];
-        let (transcripts, cuts) = super::vss_public::schedule_transcripts(native, parent, self.roster, &self.round,
-            scores, max_span, &mut max_entries)?;
+        let (transcripts, cuts) =
+            super::vss_public::schedule_transcripts(native, parent, self.roster, &self.round, scores, max_span, &mut max_entries)?;
         Ok(self.ready_from_transcript(&transcripts[self.dealer as usize], &cuts, timing.ready_after))
     }
 
@@ -256,28 +293,44 @@ impl<'a> VssHolder<'a> {
                 for (&(holder, peer), values) in &transcript.complaints {
                     let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
                     let actual = cross_check_values(&row, &column, self.roster.coordinates[peer]);
-                    if actual == *values { continue; }
+                    if actual == *values {
+                        continue;
+                    }
                     if accused.is_some_and(|prior| prior != holder) {
                         return Err(NativeDecodeErrorV1::Decode(invalid("GC2 dealer correction exceeds original disclosure budget")));
                     }
                     accused = Some(holder);
                 }
-                Ok(accused.map(|holder| {
-                    let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
-                    vss_broadcast_message(&self.round, self.dealer, self.holder, cuts[1],
-                        VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column })
-                }).into_iter().collect())
+                Ok(accused
+                    .map(|holder| {
+                        let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+                        vss_broadcast_message(
+                            &self.round,
+                            self.dealer,
+                            self.holder,
+                            cuts[1],
+                            VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column },
+                        )
+                    })
+                    .into_iter()
+                    .collect())
             }
             Gc2VssStage::Reveal => Ok(Vec::new()),
             _ => return Err(NativeDecodeErrorV1::Decode(invalid("GC2 public signing requires its original public phase"))),
-        }.map_err(NativeDecodeErrorV1::Decode)?;
-        if let Some(lease) = &lease { lease.materialized_v1(); }
-        for message in &messages { emit(message).map_err(NativeDecodeErrorV1::Decode)?; }
+        }
+        .map_err(NativeDecodeErrorV1::Decode)?;
+        if let Some(lease) = &lease {
+            lease.materialized_v1();
+        }
+        for message in &messages {
+            emit(message).map_err(NativeDecodeErrorV1::Decode)?;
+        }
         Ok(messages.len())
     }
 
     pub fn gc2_ready(
-        &self, history: &super::vss_public::gc2::Gc2VssHistory,
+        &self,
+        history: &super::vss_public::gc2::Gc2VssHistory,
     ) -> Result<Option<(Tb1Field, Tb1Ready<'_>)>, super::vss_public::gc2::Gc2VssError> {
         use super::vss_public::gc2::Gc2VssStage;
         use crate::palw_native_resource_v1::NativeDecodeErrorV1;
@@ -289,7 +342,10 @@ impl<'a> VssHolder<'a> {
     }
 
     fn ready_from_transcript(
-        &self, transcript: &PublicTranscript, cuts: &[Hash64; 4], end_score: u64,
+        &self,
+        transcript: &PublicTranscript,
+        cuts: &[Hash64; 4],
+        end_score: u64,
     ) -> Option<(Tb1Field, Tb1Ready<'_>)> {
         let dealer = self.dealer as usize;
         let end = transcript.dealer_end(self.roster, &self.round, dealer, cuts, end_score)?;
@@ -308,6 +364,118 @@ impl<'a> VssHolder<'a> {
                 end: end.end,
             },
         ))
+    }
+}
+
+// The new cycle path uses the existing BGW equations but never instantiates a
+// legacy CommonVssEpoch or GateCRound for a repeated execution round.
+impl VssHolder<'_> {
+    fn fast_cycle_transcript(
+        &self,
+        keys: &[[u8; 2592]; 4],
+        round: Hash64,
+        cuts: &[Hash64; 4],
+        packets: &[&[u8]],
+    ) -> io::Result<PublicTranscript> {
+        use super::fast_cycle_vss as cycle;
+        if round.as_bytes() != self.round
+            || self.roster.holder_keys.len() != 4
+            || keys.iter().zip(self.roster.holder_keys).any(|(a, b)| a.as_slice() != b.as_slice())
+            || packets.len() > cycle::MAX_PUBLIC_RECORDS
+        {
+            return Err(invalid("new cycle public view differs from original private round"));
+        }
+        let mut transcript = PublicTranscript::default();
+        let mut previous = None;
+        for packet in packets {
+            let header = cycle::verify_public_signature(keys, packet)?;
+            if header.round != round
+                || header.preceding_cut != cuts[header.slot.phase as usize]
+                || header.preceding_cut == Hash64::default()
+                || previous.is_some_and(|p| p >= header.slot)
+            {
+                return Err(invalid("new cycle packet changes native cut or canonical order"));
+            }
+            previous = Some(header.slot);
+            if header.slot.dealer as u32 == self.dealer {
+                transcript
+                    .apply_fast_cycle(keys, &self.round, self.dealer as usize, header.slot.phase, header.preceding_cut, packet, false)
+                    .ok_or_else(|| invalid("new cycle public transcript is unresolved or invalid"))?;
+            }
+        }
+        Ok(transcript)
+    }
+
+    pub fn fast_cycle_messages(
+        &self,
+        keys: &[[u8; 2592]; 4],
+        round: Hash64,
+        cuts: [Hash64; 4],
+        phase: u8,
+        packets: &[&[u8]],
+        local_coefficients: Option<[Tb1Field; 4]>,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        use super::fast_cycle_vss as cycle;
+        if phase > 2 || cuts[phase as usize] == Hash64::default() {
+            return Err(invalid("new cycle public phase has no native cut"));
+        }
+        self.require_complete_exchange()?;
+        let transcript = self.fast_cycle_transcript(keys, round, &cuts, packets)?;
+        let messages = match phase {
+            0 => self.complaint_messages(cuts[0])?,
+            2 => self.consistent_from_transcript(&transcript, cuts[2])?.into_iter().collect(),
+            1 if self.dealer == self.holder => {
+                let coeff = local_coefficients.ok_or_else(|| invalid("new cycle dealer polynomial is missing"))?;
+                let mut accused = None;
+                for (&(holder, peer), values) in &transcript.complaints {
+                    let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+                    if cross_check_values(&row, &column, self.roster.coordinates[peer]) == *values {
+                        continue;
+                    }
+                    if accused.is_some_and(|prior| prior != holder) {
+                        return Err(invalid("new cycle correction exceeds one-holder disclosure budget"));
+                    }
+                    accused = Some(holder);
+                }
+                accused
+                    .map(|holder| {
+                        let (row, column) = bootstrap_dealer_pair(coeff, self.roster.coordinates[holder]);
+                        cycle::broadcast_message(
+                            round,
+                            self.dealer,
+                            self.holder,
+                            cuts[1],
+                            VssBroadcast::Reveal { holder: holder as u32, row: &row, column: &column },
+                        )
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        Ok(messages
+            .into_iter()
+            .map(|mut message| {
+                message[..8].copy_from_slice(cycle::PUBLIC_TAG);
+                message
+            })
+            .collect())
+    }
+
+    pub fn fast_cycle_ready(
+        &self,
+        keys: &[[u8; 2592]; 4],
+        round: Hash64,
+        cuts: [Hash64; 4],
+        consistent_blue: u64,
+        packets: &[&[u8]],
+    ) -> io::Result<Option<(Tb1Field, super::qualification::Tb1VssEnd)>> {
+        if cuts.contains(&Hash64::default()) {
+            return Err(invalid("new cycle Ready lacks complete accepted phase cuts"));
+        }
+        self.require_complete_exchange()?;
+        let transcript = self.fast_cycle_transcript(keys, round, &cuts, packets)?;
+        Ok(self.ready_from_transcript(&transcript, &cuts, consistent_blue).map(|(share, ready)| (share, ready.end)))
     }
 }
 

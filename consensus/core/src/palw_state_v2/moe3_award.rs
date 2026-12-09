@@ -457,6 +457,10 @@ pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
 impl PalwChainStateV2 {
     /// Pending winners spend the market allocation of their already accepted award.
     fn market_retry_authorized(&self, claim: Hash64, receipt: &AwardReceipt, daa: u64, cut: Option<u64>) -> Result<bool, PalwStateV2Error> {
+        if !self.fast_final_new_effects_checked(claim)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid FastFinal600 market contract"))? {
+            return Ok(false);
+        }
         let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 retry ledger"))?;
         if !winner_permit::qualified(route, claim) {
             return Ok(self.model_mining_authorized_at_cut(receipt.model, daa, cut));
@@ -927,7 +931,13 @@ pub(super) fn retry_market(builder: &mut TransitionBuilder<'_>, point: &PalwBloc
 }
 
 #[derive(Clone)]
-pub struct Award {
+pub enum Award {
+    Source(PositiveAward),
+    MinimalZero { verified: Box<super::minimal_reward::VerifiedMinimalRewardV1>, slot: Moe2ExecSlot },
+}
+
+#[derive(Clone)]
+pub struct PositiveAward {
     source: Hash64,
     subject: Fow1CertificationSubjectV1,
     slot: Moe2ExecSlot,
@@ -937,9 +947,47 @@ pub struct Award {
     output_value: u64,
     expiry_burn: bool,
     panel: Vec<(PalwBondKeyV2, u64)>,
+    minimal: Option<super::minimal_reward::VerifiedMinimalRewardV1>,
 }
 
 impl Award {
+
+    /// New-profile award from compact native approval, Final and public completion.
+    pub fn from_minimal_work(
+        parent: &PalwChainStateV2, anchor: &PalwChainStateV2, slot: Moe2ExecSlot,
+        funding: crate::tx::TransactionOutpoint, output_value: u64, expiry_burn: bool,
+        verified: super::minimal_reward::VerifiedMinimalRewardV1, protocol_cut: Option<u64>,
+    ) -> Result<Self, &'static str> {
+        verified.check_slot(&slot)?;
+        let source = parent.last_point().ok_or("minimal reward source absent")?;
+        let subject = *verified.completion().final_receipt().subject();
+        let amount = verified.quote().reward.reward;
+        if verified.completion().checked_at() != source
+            || slot.quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms
+            || subject.class != slot.quote.model || subject.work != verified.quote().work
+            || anchor.last_point().is_none_or(|p| p.block != slot.quote.quote_anchor
+                || !anchor.model_mining_authorized_at_cut(subject.class, p.daa_score, protocol_cut))
+            || !parent.paid_work_authorized(&subject, source.daa_score, protocol_cut)
+            || amount == 0 || amount > output_value || amount > source.subsidy || amount > slot.quote.limits.max_reward
+        { return Err("minimal CCU award differs from selected source or original quote"); }
+        let seats = verified.completion().final_receipt().role_bonds();
+        if seats[0] == seats[1] { return Err("minimal award requires distinct native replay seats"); }
+        let panel = crate::palw_model_market_v1::moe3::service_payments(&seats, amount / 20).collect();
+        Ok(Self::Source(PositiveAward { source: source.block, subject, slot, source_sompi: amount, funding,
+            output_value, expiry_burn, panel, minimal: Some(verified),
+            anchor_market: anchor.moe3_market(subject.class).ok_or("missing minimal reward price anchor")? }))
+    }
+
+    pub fn zero_from_minimal(
+        parent: &PalwChainStateV2, slot: Moe2ExecSlot, verified: super::minimal_reward::VerifiedMinimalRewardV1,
+    ) -> Result<Self, &'static str> {
+        verified.check_slot(&slot)?;
+        if verified.quote().reward.reward != 0 || parent.last_point() != Some(verified.completion().checked_at()) {
+            return Err("zero disposition differs from selected native completion");
+        }
+        Ok(Self::MinimalZero { verified: Box::new(verified), slot })
+    }
+
     /// The block owner checks the exact worker subsidy destination, ordinary
     /// coinbase outputs and quote anchor header. Work includes the winning
     /// ticket, public Readout and authenticated PANEL directions.
@@ -966,8 +1014,8 @@ impl Award {
             if seats.is_empty() { return Err("missing MOE3 approved Panel seats"); }
             crate::palw_model_market_v1::moe3::service_payments(&seats, panel_total).collect()
         };
-        Ok(Self { source: source.block, subject, slot, source_sompi, funding, output_value, expiry_burn, panel,
-            anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")? })
+        Ok(Self::Source(PositiveAward { source: source.block, subject, slot, source_sompi, funding, output_value, expiry_burn, panel, minimal: None,
+            anchor_market: anchor.moe3_market(subject.class).ok_or("missing MOE3 price anchor")? }))
     }
 }
 
@@ -977,6 +1025,17 @@ pub(super) fn apply(
     use super::palw_bond_budget_fold_v1::PalwBudgetGrowthV1;
     use crate::palw_settlement_liability_v1::{palw_settlement_liability_sourced_v1, PalwSettlementTermsSourcedV1};
     let bad = PalwStateV2Error::DeltaMismatch;
+    let award = match award {
+        Award::Source(award) => award,
+        Award::MinimalZero { verified, slot } => return super::minimal_reward::apply_zero(builder, parent, point, *verified, slot),
+    };
+    if let Some(verified) = &award.minimal {
+        let current = builder.state.verified_minimal_reward(verified.quote().claim)
+            .map_err(|_| bad("invalid native CCU completion at award"))?.ok_or(bad("public completion unavailable at award"))?;
+        if current.quote() != verified.quote() || verified.completion().checked_at() != parent.last_point().ok_or(bad("award parent absent"))? {
+            return Err(bad("minimal CCU award authority changed during candidate transition"));
+        }
+    }
     let subject = award.subject;
     let reference = subject.source;
     let model = subject.class;
@@ -1081,7 +1140,12 @@ pub(super) fn apply(
         panel: allocation.verification as u64, bft: allocation.bft as u64, bft_authority: authority.block, bft_paid: immediate && service.is_some(),
         deadline: slot.quote.deadline, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0 };
     builder.bond_budget_op(PalwBudgetGrowthV1::point(), |budget, _, journal| {
-        budget.consume_exec_slot_reward(&reference.reservation, c, journal)
+        if let Some(verified) = &award.minimal {
+            let q = verified.quote();
+            budget.settle_minimal_exec_reward_v1(&slot, q.reward.reserved, c, journal)
+                .and_then(|released| if released == q.reward.unconsumed { Ok(()) }
+                    else { Err(crate::palw_bond_budget_v1::PalwBudgetRefusalV1::BadShrink) })
+        } else { budget.consume_exec_slot_reward(&reference.reservation, c, journal) }
     })?.ok_or(bad("missing MOE3 budget journal"))?.map_err(|_| bad("MOE3 slot debit refused"))?;
     let bft_service_planned = service.is_some();
     let mut queued_service = 0u64;
@@ -1156,6 +1220,7 @@ pub(super) fn apply(
     for k in uses.into_iter().flatten() { builder.write_kernel_row_encoded_v1(TABLE, &k, Some(&reference.claim))?; }
     let retained_gc2 = super::gc2_original_receipt::retain_attempt_consumption(builder, reference, work)?;
     if retained_gc2 != gc2_attempt.is_some() { return Err(bad("award source changed while recording attempt consumption")); }
+    if let Some(verified) = &award.minimal { super::minimal_reward::record_positive(builder, point, verified, award.source)?; }
     // A mature paid work has exactly one source row, regardless of how its
     // market leg settles. Market retries never run the mint again.
     if immediate && builder.extras.testnet_winner_contracts && parent.tb1_winner_close_assignment(reference.close).is_some()

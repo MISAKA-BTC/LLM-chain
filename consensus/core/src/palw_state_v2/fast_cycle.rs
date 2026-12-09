@@ -1,0 +1,800 @@
+//! Accepted finite repeated-cycle duties. Consent is checked before this module
+//! creates real BMR1 lots; a nonzero intent is never treated as funding.
+//! The selected native state owns every index, so branch undo restores holds,
+//! capacity, case pins and receipts together.
+use super::{
+    PalwBlockContextV2, PalwBondKeyV2, PalwChainStateV2, PalwRcoreGateV1, PalwStateV2Error, TransitionBuilder,
+    palw_bond_may_take_work_v2,
+};
+use crate::{
+    Hash64,
+    api::ConsensusApi,
+    config::params::Params,
+    palw_fast_final600::{
+        ConsensusTimeMs, FastFinalProfileV1,
+        cycle::{CycleLeaseV1, verify_consent},
+    },
+    palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
+    palw_tb1::stage_capacity::Resources,
+    palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePlan},
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use std::{collections::BTreeSet, io};
+mod stock;
+pub use stock::retained_stock;
+pub(super) use stock::{can_grow_retained_stock, charge_retained_rows, charge_retained_stock};
+
+pub const PREFIX: &[u8] = b"FastCycle/v1/";
+const LEASE: &[u8] = b"FastCycle/v1/lease/";
+const ACTIVE: &[u8] = b"FastCycle/v1/active/";
+const INTENT: &[u8] = b"FastCycle/v1/intent/";
+const CAPACITY: &[u8] = b"FastCycle/v1/capacity/";
+const DUE: &[u8] = b"FastCycle/v1/due/";
+const CASE: &[u8] = b"FastCycle/v1/case/";
+const PENDING: &[u8] = b"FastCycle/v1/pending/";
+const TABLE: u8 = super::qf1_terminal_court::TABLE;
+const INVALID: PalwStateV2Error = PalwStateV2Error::DeltaMismatch("inconsistent native FastFinal600 cycle lease");
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+fn key(prefix: &[u8], id: Hash64) -> Vec<u8> {
+    [prefix, id.as_byte_slice()].concat()
+}
+fn due(lease: &CycleLeaseV1) -> Vec<u8> {
+    [
+        DUE,
+        &lease.coverage_until_ms.to_be_bytes(),
+        &lease.original_evidence_until_exclusive_daa.to_be_bytes(),
+        lease.id().as_byte_slice(),
+    ]
+    .concat()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize, serde::Serialize, serde::Deserialize)]
+pub struct FastCycleLeaseReceipt {
+    pub lease: CycleLeaseV1,
+    pub profile: FastFinalProfileV1,
+    pub accepted_block: Hash64,
+    pub accepted_daa: u64,
+    /// Absolute consensus epoch milliseconds, not elapsed cursor time or DAA.
+    pub accepted_clock_ms: u64,
+    pub seats: [(Hash64, PalwBondKeyV2); 4],
+    pub lot_indices: [u64; 4],
+    pub released_seats: u8,
+}
+
+impl FastCycleLeaseReceipt {
+    pub fn id(&self) -> Hash64 {
+        self.lease.id()
+    }
+    pub fn closed(&self) -> bool {
+        self.released_seats == 0x0f
+    }
+    pub fn elapsed_clock(&self, elapsed_ms: u64) -> io::Result<ConsensusTimeMs> {
+        self.profile.origin_ms.checked_add(elapsed_ms).map(ConsensusTimeMs).ok_or_else(|| invalid("native cycle lease clock overflow"))
+    }
+    fn validate(&self) -> io::Result<()> {
+        self.lease.validate(&self.profile).map_err(invalid)?;
+        let first_phase =
+            self.lease.phases.absolute(self.profile.cycle_start(self.lease.first_sequence).map_err(invalid)?).map_err(invalid)?[0];
+        if self.accepted_clock_ms < self.profile.origin_ms || self.accepted_clock_ms > first_phase {
+            return Err(invalid("accepted cycle lease lies outside its signed preparation horizon"));
+        }
+        if self.accepted_block == Hash64::default()
+            || self.released_seats > 15
+            || self.lot_indices.contains(&0)
+            || self.accepted_daa < self.profile.activation_daa
+            || self.seats.iter().any(|(owner, _)| *owner == Hash64::default())
+            || self.seats.iter().map(|(owner, _)| *owner).collect::<BTreeSet<_>>().len() != 4
+            || self.seats.iter().map(|(_, bond)| *bond).collect::<BTreeSet<_>>().len() != 4
+        {
+            return Err(invalid("invalid accepted cycle lease receipt"));
+        }
+        Ok(())
+    }
+}
+
+/// Private fields ensure the fold cannot be asked to reserve a caller-created
+/// consent. The native reader authenticated the exact source, old duties and
+/// all underlying UTXOs, and checked the common capacity partition.
+#[derive(Clone)]
+pub struct VerifiedLeaseAdmission {
+    receipt: FastCycleLeaseReceipt,
+    available: Resources,
+    max_live: u16,
+}
+impl VerifiedLeaseAdmission {
+    pub fn lease(&self) -> &CycleLeaseV1 {
+        &self.receipt.lease
+    }
+    pub fn receipt(&self) -> &FastCycleLeaseReceipt {
+        &self.receipt
+    }
+}
+
+fn add(a: Resources, b: Resources) -> io::Result<Resources> {
+    let mut sum = a.0;
+    for (out, value) in sum.iter_mut().zip(b.0) {
+        *out = out.checked_add(value).ok_or_else(|| invalid("cycle resource total overflow"))?;
+    }
+    Ok(Resources(sum))
+}
+
+/// A conservative peak never borrows capacity from an existing signed plan
+/// merely because its DAA/blue clock advances differently from milliseconds.
+fn schedule_available(
+    policy: &crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy,
+    plans: &[SchedulePlan],
+) -> io::Result<Resources> {
+    let mut used = Resources([0; 6]);
+    used.0[5] = policy.history_stock_bytes().ok_or_else(|| invalid("invalid SCHEDULE history stock"))?;
+    for plan in plans {
+        let mut peak = [0u64; 6];
+        for phase in &plan.phase_resources()[..8] {
+            for (out, value) in peak.iter_mut().zip(phase.0) {
+                *out = (*out).max(value);
+            }
+        }
+        // Retained stock coexists with the phase peak.
+        peak[5] = peak[5].checked_add(plan.phase_resources()[8].0[5]).ok_or_else(|| invalid("SCHEDULE retained peak overflow"))?;
+        used = add(used, Resources(peak))?;
+    }
+    policy.schedule_partition.subtract(used).ok_or_else(|| invalid("existing SCHEDULE owns the available cycle capacity"))
+}
+
+fn check_lease_carriage(params: &Params, lease: &CycleLeaseV1) -> io::Result<()> {
+    use crate::palw_native_carriage_v22::{NativeCarriageMassParamsV22, NativeCarrierEnvelopeV22};
+    let payload = CycleLeaseV1::PAYLOAD_BYTES as u64;
+    let native = NativeCarriageMassParamsV22::from_consensus_params(params);
+    let mass = native
+        .non_contextual_envelope(&NativeCarrierEnvelopeV22 {
+            max_payload_bytes: payload,
+            ..crate::palw_tb1::winner_capacity::funded_control_envelope()
+        })
+        .map_err(io::Error::other)?;
+    // Future offer/VSS rows are charged from exact native writer changes.
+    // A predicted number of bytes per cycle is not a funding proof.
+    let axes = lease.resources.0;
+    if axes[0] < mass.compute_mass
+        || axes[1] < mass.transient_mass
+        || axes[0] > native.max_block_mass
+        || axes[1] > native.max_block_mass
+        || axes[2] < 8
+        || axes[3] < payload
+        || axes[4] < payload
+    {
+        return Err(invalid("cycle lease cannot carry and retain its complete native admission"));
+    }
+    Ok(())
+}
+
+pub(super) fn lease_from_route(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+    id: Hash64,
+) -> io::Result<Option<FastCycleLeaseReceipt>> {
+    let Some(raw) = route.aux.get(&(TABLE, key(LEASE, id))) else { return Ok(None) };
+    let row: FastCycleLeaseReceipt = borsh::from_slice(raw).map_err(|_| invalid("invalid native cycle lease"))?;
+    row.validate()?;
+    if row.id() != id {
+        return Err(invalid("native cycle lease key differs from signed contract"));
+    }
+    Ok(Some(row))
+}
+
+impl PalwChainStateV2 {
+    fn fast_cycle_active_ids(&self) -> io::Result<BTreeSet<Hash64>> {
+        let mut ids = BTreeSet::new();
+        let Some(route) = &self.kernel_route else { return Ok(ids) };
+        for ((table, k), raw) in route.aux.range((TABLE, ACTIVE.to_vec())..) {
+            if *table != TABLE || !k.starts_with(ACTIVE) {
+                break;
+            }
+            let id = Hash64::from_bytes(k[ACTIVE.len()..].try_into().map_err(|_| invalid("invalid active lease key"))?);
+            if id == Hash64::default()
+                || !borsh::from_slice::<bool>(raw).map_err(|_| invalid("invalid active lease flag"))?
+                || !ids.insert(id)
+                || ids.len() > usize::from(crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.max_open_assignments)
+            {
+                return Err(invalid("unbounded or duplicate active lease index"));
+            }
+        }
+        Ok(ids)
+    }
+
+    pub fn fast_cycle_lease(&self, id: Hash64) -> io::Result<Option<FastCycleLeaseReceipt>> {
+        let Some(raw) = self.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(LEASE, id)))) else { return Ok(None) };
+        let row: FastCycleLeaseReceipt = borsh::from_slice(raw).map_err(|_| invalid("invalid native cycle lease"))?;
+        row.validate()?;
+        if row.id() != id {
+            return Err(invalid("native cycle lease key differs from signed contract"));
+        }
+        Ok(Some(row))
+    }
+
+    /// Only currently held leases are enumerated. Historical closed receipts
+    /// remain directly addressable for audit without growing the worker scan.
+    pub fn fast_cycle_leases(&self) -> io::Result<Vec<FastCycleLeaseReceipt>> {
+        self.fast_cycle_active_ids()?
+            .into_iter()
+            .map(|id| {
+                let row = self.fast_cycle_lease(id)?.ok_or_else(|| invalid("active cycle lease is missing"))?;
+                if row.closed() {
+                    return Err(invalid("closed lease remains active"));
+                }
+                Ok(row)
+            })
+            .collect()
+    }
+
+    pub fn fast_cycle_service_backed(
+        &self,
+        id: Hash64,
+        seat: usize,
+        clock: ConsensusTimeMs,
+        mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+    ) -> io::Result<bool> {
+        let Some(row) = self.fast_cycle_lease(id)? else { return Ok(false) };
+        let Some(&(owner, bond)) = row.seats.get(seat) else { return Ok(false) };
+        if clock.0 < row.accepted_clock_ms || clock.0 >= row.lease.coverage_until_ms || row.released_seats & (1 << seat) != 0 {
+            return Ok(false);
+        }
+        let (Some(backing), Some(lot), Some(source)) = (self.bond(&bond), self.gc2_held_service_lot(id, bond), self.bmr1_source(bond))
+        else {
+            return Ok(false);
+        };
+        Ok(backing.operator_id == owner
+            && lot.owner == owner
+            && lot.index == row.lot_indices[seat]
+            && lot.remaining == row.lease.per_seat_exposure_sompi
+            && source.owner == owner
+            && source.reserved >= lot.remaining
+            && source.reserved <= backing.collateral
+            && unspent(&bond.0).is_some_and(|amount| amount >= backing.collateral))
+    }
+
+    fn fast_cycle_resources_fit(&self, lease: &CycleLeaseV1, available: Resources, max_live: u16) -> io::Result<bool> {
+        let rows = self.fast_cycle_leases()?;
+        if max_live == 0 || rows.len() >= usize::from(max_live) {
+            return Ok(false);
+        }
+        let mut remaining = available;
+        let mut closed_stock = stock::total(self)?;
+        for row in &rows {
+            closed_stock =
+                closed_stock.checked_sub(retained_stock(self, row.id())?).ok_or_else(|| invalid("cycle stock total underflow"))?;
+        }
+        let fixed = closed_stock.checked_add(stock::GLOBAL_OVERHEAD).ok_or_else(|| invalid("cycle fixed stock overflow"))?;
+        let Some(stock) = remaining.0[5].checked_sub(fixed) else { return Ok(false) };
+        remaining.0[5] = stock;
+        for row in rows {
+            if row.lease.profile != lease.profile || row.lease.network != lease.network {
+                return Ok(false);
+            }
+            if row.lease.role_assignment == lease.role_assignment
+                && row.lease.first_sequence < lease.end_sequence_exclusive
+                && lease.first_sequence < row.lease.end_sequence_exclusive
+            {
+                return Ok(false);
+            }
+            let Some(next) = remaining.subtract(row.lease.resources) else { return Ok(false) };
+            remaining = next;
+        }
+        Ok(remaining.subtract(lease.resources).is_some())
+    }
+}
+
+pub fn verify_admission(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    accepted_block: Hash64,
+    accepted_daa: u64,
+    payload: &[u8],
+    mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+) -> io::Result<VerifiedLeaseAdmission> {
+    let point = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?;
+    let profile = params.palw_fast_final600_at(accepted_daa).ok_or_else(|| invalid("inactive native cycle profile"))?;
+    let policy = params.palw_exec_schedule.ok_or_else(|| invalid("missing funded cycle carrier policy"))?;
+    if !matches!(policy.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } if origin_ms == profile.origin_ms)
+        || profile.carrier_policy != Params::fast_final600_schedule_id(&policy)
+        || accepted_block == Hash64::default()
+        || accepted_daa < point.daa_score
+    {
+        return Err(invalid("native cycle carrier differs from signed monotonic profile"));
+    }
+    let previous = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("missing exact selected-parent cycle clock"))?;
+    let parent_header = native.get_header(point.block).map_err(io::Error::other)?;
+    if crate::hashing::header::hash(&parent_header) != point.block {
+        return Err(invalid("cycle source header does not match selected state"));
+    }
+    let elapsed = policy
+        .rate_clock
+        .fold_elapsed_ms(Some(previous), parent_header.timestamp)
+        .ok_or_else(|| invalid("cycle clock precedes its adopted origin"))?;
+    let clock = ConsensusTimeMs(profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle inclusion clock overflow"))?);
+    let consent = verify_consent(&profile, state, clock, payload)?;
+    let lease = *consent.lease();
+    let duty = state
+        .tb1_common_service_duty(lease.role_assignment)
+        .map_err(io::Error::other)?
+        .ok_or_else(|| invalid("missing original native ROLE duty"))?;
+    if lease.per_seat_exposure_sompi < duty.exposure_sompi {
+        return Err(invalid("cycle lease weakens the original per-seat responsibility"));
+    }
+    let mut lot_indices = [0u64; 4];
+    for seat in 0..4 {
+        if !state.tb1_mining_duty_backed(lease.role_assignment, seat, accepted_daa, &mut unspent).map_err(io::Error::other)? {
+            return Err(invalid("original cycle owner duty lacks its real unspent collateral"));
+        }
+        let (owner, bond) = duty.seats[seat];
+        let backing = state.bond(&bond).ok_or_else(|| invalid("missing cycle collateral owner"))?;
+        let source = state.bmr1_source(bond).ok_or_else(|| invalid("missing source for the original held duty"))?;
+        lot_indices[seat] = source.sequence.checked_add(1).ok_or_else(|| invalid("cycle lot index overflow"))?;
+        if backing.operator_id != owner
+            || source.owner != owner
+            || source.funding != bond
+            || source.reserved.checked_add(lease.per_seat_exposure_sompi).is_none_or(|n| n > backing.collateral)
+        {
+            return Err(invalid("cycle source cannot reserve the additional owner-authorized amount"));
+        }
+    }
+    check_lease_carriage(params, &lease)?;
+    if point.block != policy.plan_anchor && !native.is_chain_ancestor_of(policy.plan_anchor, point.block).map_err(io::Error::other)? {
+        return Err(invalid("cycle schedule anchor is not in selected history"));
+    }
+    let plans = SchedulePlan::read_all(native, &policy, point.block)?;
+    if plans.is_empty() {
+        return Err(invalid("cycle admission lacks authenticated SCHEDULE plans"));
+    }
+    let available = schedule_available(&policy, &plans)?;
+    let max_live =
+        params.palw_tb1_stage_capacity_policy().ok_or_else(|| invalid("missing native TB1 capacity profile"))?.max_open_assignments;
+    if !state.fast_cycle_resources_fit(&lease, available, max_live)? || state.fast_cycle_lease(lease.id())?.is_some() {
+        return Err(invalid("cycle range or common native capacity already reserved"));
+    }
+    let receipt = FastCycleLeaseReceipt {
+        lease,
+        profile,
+        accepted_block,
+        accepted_daa,
+        accepted_clock_ms: clock.0,
+        seats: duty.seats,
+        lot_indices,
+        released_seats: 0,
+    };
+    receipt.validate()?;
+    Ok(VerifiedLeaseAdmission { receipt, available, max_live })
+}
+
+pub(super) fn bind(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    verified: &VerifiedLeaseAdmission,
+) -> Result<(), PalwStateV2Error> {
+    let row = &verified.receipt;
+    let lease = &row.lease;
+    let id = row.id();
+    row.validate().map_err(|_| INVALID)?;
+    if point.block != row.accepted_block
+        || point.daa_score != row.accepted_daa
+        || builder.state.last_point().is_none_or(|parent| parent.block != lease.source_anchor)
+        || builder.state.fast_cycle_lease(id).map_err(|_| INVALID)?.is_some()
+        || !builder.state.fast_cycle_resources_fit(lease, verified.available, verified.max_live).map_err(|_| INVALID)?
+    {
+        return Err(INVALID);
+    }
+    for &(owner, bond) in &row.seats {
+        let backing = builder.state.bond(&bond).ok_or(INVALID)?;
+        if backing.operator_id != owner
+            || !palw_bond_may_take_work_v2(backing, builder.params.min_collateral_sompi)
+            || builder.gate_room(&bond, point.daa_score, PalwRcoreGateV1::Work)? < u128::from(lease.per_seat_exposure_sompi)
+        {
+            return Err(INVALID);
+        }
+    }
+    let route = builder.state.kernel_route.as_ref().ok_or(INVALID)?;
+    if route.aux.contains_key(&(TABLE, key(INTENT, lease.funding_intent)))
+        || route.aux.contains_key(&(TABLE, key(CAPACITY, lease.capacity_reservation)))
+    {
+        return Err(INVALID);
+    }
+    let stock_start = builder.entries.len();
+    for (seat, &(_, bond)) in row.seats.iter().enumerate() {
+        super::bmr1::common_tb1::reserve_service_seat(builder, id, bond, lease.per_seat_exposure_sompi)?;
+        if builder.state.gc2_held_service_lot(id, bond).is_none_or(|lot| lot.index != row.lot_indices[seat]) {
+            return Err(INVALID);
+        }
+    }
+    if builder.state.fast_cycle_active_ids().map_err(|_| INVALID)?.contains(&id) {
+        return Err(INVALID);
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, &key(LEASE, id), Some(row))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &key(ACTIVE, id), Some(&true))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &key(INTENT, lease.funding_intent), Some(&id))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &key(CAPACITY, lease.capacity_reservation), Some(&id))?;
+    builder.write_kernel_row_encoded_v1(TABLE, &due(lease), Some(&id))?;
+    stock::initialize(builder, id, stock_start)
+}
+
+/// The new cycle conflict route calls this only after authenticating its
+/// offence and seat. Old CommonService duties retain their original DAA rows.
+pub(super) fn evidence_case(
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    seat: u8,
+    case: Hash64,
+    clock: ConsensusTimeMs,
+    open: bool,
+) -> Result<(), PalwStateV2Error> {
+    let row = builder.state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+    if seat >= 4
+        || case == Hash64::default()
+        || row.released_seats & (1 << seat) != 0
+        || (open && clock.0 >= row.lease.coverage_until_ms)
+    {
+        return Err(INVALID);
+    }
+    let k = [CASE, id.as_byte_slice(), &[seat], case.as_byte_slice()].concat();
+    let exists = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, k.clone()));
+    if exists == open {
+        return Err(INVALID);
+    }
+    let start = builder.entries.len();
+    builder.write_kernel_row_encoded_v1(TABLE, &k, open.then_some(&case))?;
+    charge_retained_rows(builder, id, start)
+}
+
+/// A cycle cannot disappear from the lease just because a VSS or Final timed
+/// out. Its normal terminal path must first close all funded obligations.
+pub(super) fn pending_cycle(
+    builder: &mut TransitionBuilder<'_>,
+    id: Hash64,
+    sequence: u64,
+    open: bool,
+) -> Result<(), PalwStateV2Error> {
+    let row = builder.state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+    if row.closed() || !row.lease.admits_sequence(sequence) {
+        return Err(INVALID);
+    }
+    let k = [PENDING, id.as_byte_slice(), &sequence.to_be_bytes()].concat();
+    let exists = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, k.clone()));
+    if exists == open {
+        return Err(INVALID);
+    }
+    let start = builder.entries.len();
+    builder.write_kernel_row_encoded_v1(TABLE, &k, open.then_some(&sequence))?;
+    charge_retained_rows(builder, id, start)
+}
+
+fn has_prefix(state: &PalwChainStateV2, prefix: &[u8]) -> Result<bool, PalwStateV2Error> {
+    Ok(state
+        .kernel_route
+        .as_ref()
+        .ok_or(INVALID)?
+        .aux
+        .range((TABLE, prefix.to_vec())..)
+        .next()
+        .is_some_and(|((table, k), _)| *table == TABLE && k.starts_with(prefix)))
+}
+
+/// The active index is bounded at admission. Each transition releases at most
+/// one four-seat lease, after BOTH original DAA and the separately signed ms
+/// horizon, and only once the new cycle and case indexes are empty.
+pub(super) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64, elapsed_clock_ms: u64) -> Result<(), PalwStateV2Error> {
+    let rows = builder.state.fast_cycle_leases().map_err(|_| INVALID)?;
+    for mut row in rows {
+        let now = row.elapsed_clock(elapsed_clock_ms).map_err(|_| INVALID)?;
+        let lease = row.lease;
+        if daa < lease.original_evidence_until_exclusive_daa || now.0 < lease.coverage_until_ms {
+            continue;
+        }
+        let id = row.id();
+        if has_prefix(&builder.state, &key(PENDING, id))? {
+            continue;
+        }
+        let expected = due(&lease);
+        let stored: Option<Hash64> = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux_row(TABLE, &expected);
+        if stored != Some(id) {
+            return Err(INVALID);
+        }
+        let stock_start = builder.entries.len();
+        let mut released = false;
+        for seat in 0..4u8 {
+            if row.released_seats & (1 << seat) != 0 || has_prefix(&builder.state, &[CASE, id.as_byte_slice(), &[seat]].concat())? {
+                continue;
+            }
+            let (owner, bond) = row.seats[usize::from(seat)];
+            let lot = builder.state.gc2_held_service_lot(id, bond).ok_or(INVALID)?;
+            if lot.remaining > lease.per_seat_exposure_sompi || lot.index != row.lot_indices[usize::from(seat)] {
+                return Err(INVALID);
+            }
+            super::bmr1::common_tb1::release_service_seat(builder, id, owner, bond, lot.remaining)?;
+            row.released_seats |= 1 << seat;
+            released = true;
+        }
+        if released {
+            builder.write_kernel_row_encoded_v1(TABLE, &key(LEASE, id), Some(&row))?;
+        }
+        if row.closed() {
+            if !builder.state.fast_cycle_active_ids().map_err(|_| INVALID)?.contains(&id) {
+                return Err(INVALID);
+            }
+            builder.write_kernel_row(TABLE, key(ACTIVE, id), None)?;
+            builder.write_kernel_row(TABLE, expected, None)?;
+        }
+        if released {
+            charge_retained_rows(builder, id, stock_start)?;
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn scan_row<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    if let Some(result) = stock::scan(key, frame) {
+        return result;
+    }
+    if key.strip_prefix(ACTIVE).is_some_and(|s| s.len() == 64) {
+        return bool::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(LEASE).is_some_and(|s| s.len() == 64) {
+        return FastCycleLeaseReceipt::scan_native_wire_v1(frame);
+    }
+    if [INTENT, CAPACITY].iter().any(|prefix| key.strip_prefix(*prefix).is_some_and(|s| s.len() == 64))
+        || key.strip_prefix(DUE).is_some_and(|s| s.len() == 80)
+        || key.strip_prefix(CASE).is_some_and(|s| s.len() == 129)
+    {
+        return Hash64::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(PENDING).is_some_and(|s| s.len() == 72) {
+        return u64::scan_native_wire_v1(frame);
+    }
+    Err(invalid("unknown native FastCycle row"))
+}
+
+crate::palw_native_resource_v1::native_struct!(FastCycleLeaseReceipt; lease,profile,accepted_block,
+    accepted_daa,accepted_clock_ms,seats,lot_indices,released_seats);
+crate::palw_native_resource_v1::native_struct!(VerifiedLeaseAdmission; receipt,available,max_live);
+crate::palw_native_resource_v1::wire::wire_struct!(FastCycleLeaseReceipt;CycleLeaseV1,FastFinalProfileV1,
+    Hash64,u64,u64,[(Hash64,PalwBondKeyV2);4],[u64;4],u8);
+
+/// Restore/replay consistency is derived from accepted rows, never repaired by
+/// guessing a missing reservation. Compact closed receipts retain their exact
+/// lot indexes so a pruned pointer cannot be mistaken for a successful release.
+pub(super) fn validate_state(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    let Some(route) = &state.kernel_route else { return Ok(()) };
+    let active = state.fast_cycle_active_ids().map_err(|_| INVALID)?;
+    let mut found = BTreeSet::new();
+    for ((table, k), raw) in route.aux.range((TABLE, PREFIX.to_vec())..) {
+        if *table != TABLE || !k.starts_with(PREFIX) {
+            break;
+        }
+        if k.starts_with(ACTIVE) || stock::owned_key(k) {
+            continue;
+        }
+        if let Some(suffix) = k.strip_prefix(LEASE) {
+            let bytes: [u8; 64] = suffix.try_into().map_err(|_| INVALID)?;
+            let id = Hash64::from_bytes(bytes);
+            let row = state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            let point = state.last_point().ok_or(INVALID)?;
+            let elapsed = state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if point.daa_score < row.accepted_daa || row.elapsed_clock(elapsed).map_err(|_| INVALID)?.0 < row.accepted_clock_ms {
+                return Err(INVALID);
+            }
+            check_released_horizons(state, &row)?;
+            if active.contains(&id) == row.closed() {
+                return Err(INVALID);
+            }
+            if !row.closed() {
+                found.insert(id);
+            }
+            if route.aux_row::<Hash64>(TABLE, &key(INTENT, row.lease.funding_intent)) != Some(id)
+                || route.aux_row::<Hash64>(TABLE, &key(CAPACITY, row.lease.capacity_reservation)) != Some(id)
+                || route.aux_row::<Hash64>(TABLE, &due(&row.lease)) != (!row.closed()).then_some(id)
+            {
+                return Err(INVALID);
+            }
+            for seat in 0..4usize {
+                let (owner, bond) = row.seats[seat];
+                if row.released_seats & (1 << seat) == 0 {
+                    let lot = state.gc2_held_service_lot(id, bond).ok_or(INVALID)?;
+                    if lot.index != row.lot_indices[seat] || lot.owner != owner || lot.remaining > row.lease.per_seat_exposure_sompi {
+                        return Err(INVALID);
+                    }
+                } else if !super::bmr1::common_tb1::gc2_closed_service_lot(route, id, bond, owner, row.lot_indices[seat]) {
+                    return Err(INVALID);
+                }
+            }
+        } else if let Some(suffix) = k.strip_prefix(INTENT) {
+            let id: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            let row = state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if suffix != row.lease.funding_intent.as_byte_slice() {
+                return Err(INVALID);
+            }
+        } else if let Some(suffix) = k.strip_prefix(CAPACITY) {
+            let id: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            let row = state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if suffix != row.lease.capacity_reservation.as_byte_slice() {
+                return Err(INVALID);
+            }
+        } else if k.starts_with(DUE) {
+            let id: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            let row = state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if row.closed() || *k != due(&row.lease) {
+                return Err(INVALID);
+            }
+        } else if let Some(suffix) = k.strip_prefix(CASE) {
+            if suffix.len() != 129 {
+                return Err(INVALID);
+            }
+            let id = Hash64::from_bytes(suffix[..64].try_into().map_err(|_| INVALID)?);
+            let seat = suffix[64];
+            let case: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            let row = state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if seat >= 4 || row.released_seats & (1 << seat) != 0 || case == Hash64::default() || &suffix[65..] != case.as_byte_slice()
+            {
+                return Err(INVALID);
+            }
+        } else if let Some(suffix) = k.strip_prefix(PENDING) {
+            if suffix.len() != 72 {
+                return Err(INVALID);
+            }
+            let id = Hash64::from_bytes(suffix[..64].try_into().map_err(|_| INVALID)?);
+            let sequence: u64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            let row = state.fast_cycle_lease(id).map_err(|_| INVALID)?.ok_or(INVALID)?;
+            if row.closed() || !row.lease.admits_sequence(sequence) || suffix[64..] != sequence.to_be_bytes() {
+                return Err(INVALID);
+            }
+        } else {
+            return Err(INVALID);
+        }
+    }
+    if found != active {
+        return Err(INVALID);
+    }
+    stock::validate_snapshot(state)
+}
+
+fn validate_live(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    let rows = state.fast_cycle_leases().map_err(|_| INVALID)?;
+    if rows.len() > usize::from(crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.max_open_assignments) {
+        return Err(INVALID);
+    }
+    for row in rows {
+        for (seat, &(owner, bond)) in row.seats.iter().enumerate() {
+            if row.released_seats & (1 << seat) == 0 {
+                let lot = state.gc2_held_service_lot(row.id(), bond).ok_or(INVALID)?;
+                if lot.index != row.lot_indices[seat] || lot.owner != owner || lot.remaining > row.lease.per_seat_exposure_sompi {
+                    return Err(INVALID);
+                }
+            } else {
+                let route = state.kernel_route.as_ref().ok_or(INVALID)?;
+                if !super::bmr1::common_tb1::gc2_closed_service_lot(route, row.id(), bond, owner, row.lot_indices[seat]) {
+                    return Err(INVALID);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_released_horizons(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> Result<(), PalwStateV2Error> {
+    if row.released_seats == 0 {
+        return Ok(());
+    }
+    let point = state.last_point().ok_or(INVALID)?;
+    let elapsed = state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?;
+    if point.daa_score < row.lease.original_evidence_until_exclusive_daa
+        || row.elapsed_clock(elapsed).map_err(|_| INVALID)?.0 < row.lease.coverage_until_ms
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+/// Validate the forward meaning of the ordinary journal even on undo. Neither
+/// direction may rewrite owner consent, revive a released seat, recycle an
+/// intent, or silently drop one half of an index transition.
+pub(super) fn check_delta(state: &PalwChainStateV2, delta: &super::PalwStateDeltaV2, revert: bool) -> Result<(), PalwStateV2Error> {
+    let mut changed = false;
+    for entry in &delta.entries {
+        let super::PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        if !k.starts_with(PREFIX) {
+            continue;
+        }
+        changed = true;
+        if k.starts_with(LEASE) {
+            let next: FastCycleLeaseReceipt = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            next.validate().map_err(|_| INVALID)?;
+            if *k != key(LEASE, next.id()) {
+                return Err(INVALID);
+            }
+            if let Some(raw) = old {
+                let prior: FastCycleLeaseReceipt = borsh::from_slice(raw).map_err(|_| INVALID)?;
+                let mut same = prior.clone();
+                same.released_seats = next.released_seats;
+                if same != next
+                    || next.released_seats == prior.released_seats
+                    || (next.released_seats | prior.released_seats) != next.released_seats
+                {
+                    return Err(INVALID);
+                }
+            } else if next.accepted_block != delta.point.block
+                || next.accepted_daa != delta.point.daa_score
+                || next.released_seats != 0
+            {
+                return Err(INVALID);
+            }
+        } else if k.starts_with(INTENT) || k.starts_with(CAPACITY) {
+            if old.is_some() || new.is_none() {
+                return Err(INVALID);
+            }
+            let id: Hash64 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            if id == Hash64::default() {
+                return Err(INVALID);
+            }
+        } else if stock::owned_key(k) {
+            continue;
+        } else if k.starts_with(ACTIVE) {
+            if k.len() != ACTIVE.len() + 64 || old.is_some() == new.is_some() {
+                return Err(INVALID);
+            }
+            if !borsh::from_slice::<bool>(new.as_ref().or(old.as_ref()).ok_or(INVALID)?).map_err(|_| INVALID)? {
+                return Err(INVALID);
+            }
+        } else if [DUE, CASE, PENDING].iter().any(|prefix| k.starts_with(prefix)) {
+            if old.is_some() == new.is_some() {
+                return Err(INVALID);
+            }
+        } else {
+            return Err(INVALID);
+        }
+    }
+    stock::check_delta(delta)?;
+    if changed {
+        validate_state(state)?;
+        if revert && state.last_point().map(|p| p.block) != Some(delta.point.block) {
+            return Err(INVALID);
+        }
+    } else {
+        validate_live(state)?;
+    }
+    Ok(())
+}
+
+/// Native delta replay may touch BMR1 rows without changing a lease row (for
+/// example an actual adverse principal collection). Live holds are therefore
+/// checked even on those deltas. Full historical checks run on changed leases.
+pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &super::PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    let changed = delta.entries.iter().any(|entry| {
+        matches!(entry,
+        super::PalwDeltaEntryV2::KernelRouteRow{table:TABLE,key,..} if key.starts_with(PREFIX))
+    });
+    if changed {
+        validate_state(state)?;
+    } else {
+        validate_live(state)?;
+    }
+    if let Some(route) = &state.kernel_route {
+        for entry in &delta.entries {
+            let super::PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = entry else { continue };
+            if !k.starts_with(LEASE) {
+                continue;
+            }
+            let Some(raw) = route.aux.get(&(TABLE, k.clone())) else { continue };
+            let row: FastCycleLeaseReceipt = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            check_released_horizons(state, &row)?;
+            if state.last_point().is_some_and(|p| p.block == row.accepted_block) {
+                let elapsed = state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?;
+                if row.elapsed_clock(elapsed).map_err(|_| INVALID)?.0 != row.accepted_clock_ms {
+                    return Err(INVALID);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

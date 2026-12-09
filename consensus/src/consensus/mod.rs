@@ -244,7 +244,7 @@ impl Consensus {
             let Some((block, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
             let daa = self.get_virtual_daa_score();
             if daa < state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score
-                || (if payer.is_some() && state.qf1_split_open(claim) { state.qf1_hard_end(claim) } else { state.qf1_filing_end(claim) }).is_none_or(|end| daa >= end)
+                || !(if payer.is_some() && state.qf1_split_open(claim) { state.qf1_hard_open_at(claim, daa) } else { state.qf1_filing_open_at(claim, daa) })
                 || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
                 || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
             let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
@@ -2361,22 +2361,36 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_fast_job_original_funding_v1(&self, tip: Hash64, offer: Hash64, payload: &[u8],
+        input: kaspa_consensus_core::tx::TransactionOutpoint)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding>> {
+        self.virtual_processor.gc2_checked_history_read_v1(|| {
+            if self.get_sink() != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+            let Some(entry) = self.get_virtual_utxo_entry(input) else { return Ok(None) };
+            if self.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(input)).is_some()
+                || entry.is_coinbase && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                    entry.block_daa_score,self.get_virtual_daa_score(),self.config.params.coinbase_spend_maturity(),None) {
+                return Ok(None);
+            }
+            let quote = self.read_holder_state(tip, |state,_|
+                kaspa_consensus_core::palw_state_v2::fast_jobs::funding::quote(&self.config.params,self,state,offer,payload,input))?;
+            if self.get_sink() != tip || self.get_virtual_utxo_entry(input).as_ref() != Some(&entry) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Ok(quote.filter(|q|q.source_amount()==entry.amount
+                && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)==Some(q.payer())))
+        })
+    }
+
+    fn palw_autonomous_service_income_v1(&self, tip: BlockHash, allocation: BlockHash, recipient: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_autonomous_income::NativeServiceIncomeV1>> {
+        kaspa_consensus_core::palw_autonomous_income::read(self, &self.config.params, tip, allocation, recipient)
+    }
+
     fn palw_tb1_read_schedule_state(&self, tip: BlockHash, block: BlockHash,
         read: &mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        self.read_holder_state(tip, |state, _| {
-            if tip == block { return read(state); }
-            if !self.is_chain_ancestor_of(block, tip).map_err(std::io::Error::other)? {
-                return Err(std::io::Error::other("SCHEDULE freeze is outside the selected branch"));
-            }
-            let Some((at, original)) = self.virtual_processor.palw_v2_state_at(block) else {
-                return Err(std::io::Error::other("SCHEDULE original reservation state unavailable"));
-            };
-            if at != block || original.last_point().is_none_or(|point| point.block != block) {
-                return Err(std::io::Error::other("SCHEDULE reservation checkpoint differs from request"));
-            }
-            read(&original)
-        })
+        self.virtual_processor.palw_read_schedule_state_checked_v2(tip, block, read)
     }
 
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::RoleSource>> {
@@ -2506,7 +2520,7 @@ impl ConsensusApi for Consensus {
             let Some(terms) = kaspa_consensus_core::palw_tb1::panel_material::PublicMaterialTerms::selected(state, domain.as_bytes(), claim)
                 else { return Ok(None) };
             if !self.config.params.palw_final_material_validation_at(daa)
-                || state.qf1_filing_end(claim).is_none_or(|end| daa >= end)
+                || !state.qf1_filing_open_at(claim, daa)
                 || state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted) { return Ok(None); }
             let retained = self.virtual_processor.qf1_imported_material.read().get(&terms.original_block).map(|row| row.1);
             let material = if let Some(material) = retained { material } else {
@@ -2531,7 +2545,10 @@ impl ConsensusApi for Consensus {
             let deadline = if state.qf1_split_open(claim) {
                 state.qf1_hard_end(claim).ok_or(ErrorKind::InvalidData)?
             } else { deadline };
-            if daa >= deadline || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
+            // Keep the legacy DAA value as the signed history commitment; Fast
+            // admission follows the accepted native millisecond contract.
+            let open = state.fast_court_window(claim)?.map_or(daa < deadline, |window| window.hard_open());
+            if !open || self.config.params.palw_tb1_panel_policy_at(daa).is_none()
                 || (state.qf1_court_outcome(claim) == Some(Qf1CourtOutcome::Refuted)
                     && (state.qf1_deadlines(claim).is_none() || !state.qf1_panel_material_pending(claim))) { return Ok(None); }
             let origin = self.virtual_processor.qf1_source_block_at(state, block).map_err(Error::other)?;
@@ -2578,8 +2595,8 @@ impl ConsensusApi for Consensus {
             }
             let Some((block, _)) = state.qf1_original_receipt(claim) else { return Ok(None) };
             if state.qf1_deadlines(claim).is_none() && state.qf1_panel_draw(claim).is_none() { return Ok(None); }
-            Ok((state.qf1_filing_end(claim).is_some_and(|end| daa < end)
-                && daa.checked_add(1).is_some_and(|at| state.qf1_hard_end(claim).is_some_and(|end| at < end))
+            Ok((state.qf1_filing_open_at(claim, daa)
+                && daa.checked_add(1).is_some_and(|at| state.qf1_hard_open_at(claim, at))
                 && !state.qf1_material_request_exists(claim, record.request_key(claim))
                 && state.qf1_court_outcome(claim) != Some(kaspa_consensus_core::palw_state_v2::Qf1CourtOutcome::Refuted))
                 .then_some(block))
@@ -6236,10 +6253,37 @@ impl ConsensusApi for Consensus {
             let Some((anchor, finalized)) = self.palw_finalized_committed_archive_state(|_| Ok(())).map_err(std::io::Error::other)? else {
                 return Ok(None);
             };
-            let settled = finalized.qf1_archive_release(claim).map_err(std::io::Error::other)?;
             return self.read_holder_state(tip, |state, _| {
-                let current = state.qf1_archive_release(claim).map_err(std::io::Error::other)?;
                 let point = state.last_point().ok_or(std::io::ErrorKind::WouldBlock)?;
+                if state.fast_final_contract_exists(claim)? {
+                    let current = state.fast_final_payload_release(claim)?;
+                    let confirmed = finalized.fast_final_payload_release(claim)?;
+                    let approved = match current {
+                        Some(receipt) if Some(receipt) == confirmed
+                            && receipt.released_block != kaspa_consensus_core::Hash64::default() => {
+                            self.is_chain_ancestor_of(receipt.released_block, anchor).map_err(std::io::Error::other)?
+                                && self.is_chain_ancestor_of(anchor, tip).map_err(std::io::Error::other)?
+                        }
+                        _ => false,
+                    };
+                    let release = current.filter(|_| approved);
+                    let release_id = release.as_ref().map(|r| r.id()).transpose()?;
+                    return Ok(Some((point.daa_score, Some(serde_json::json!({
+                        "kind": "palwCourtArchiveRelease", "version": 3, "claimId": claim,
+                        "genesis": self.config.params.genesis.hash, "selectedBlock": tip,
+                        "selectedStateRoot": state.state_root(), "finalizedAnchor": anchor,
+                        "finalizedStateRoot": finalized.state_root(), "release": approved,
+                        "payloadRelease": release, "releaseId": release_id,
+                        "rollbackFloor": release.map(|r| r.released_block),
+                        "originalBlock": release.map(|r| r.original_block),
+                        "courtTerminal": state.fast_final_court_terminal(claim)?,
+                        "fastCourtWindow": state.fast_court_window(claim)?,
+                        "publicRefutationWindow": state.fast_public_window(claim)?,
+                        "payloadPins": state.fast_payload_pins(claim)?,
+                    }).to_string()))));
+                }
+                let settled = finalized.qf1_archive_release(claim).map_err(std::io::Error::other)?;
+                let current = state.qf1_archive_release(claim).map_err(std::io::Error::other)?;
                 let retention = state.gc2_trace_retention(claim, point.daa_score)?;
                 let confirmed_retention = finalized.last_point()
                     .map(|p| finalized.gc2_trace_retention(claim, p.daa_score)).transpose()?.flatten();
@@ -6272,11 +6316,18 @@ impl ConsensusApi for Consensus {
         ) {
             return self.virtual_processor.palw_batch_plain_output_quote_v2_impl(target).map_err(std::io::Error::other);
         }
+        let fast_claim = match &target { Target::Claim(claim) => Some(*claim), _ => None };
         self.virtual_processor.palw_user_view_typed(|state, params, clock, _| {
             let declaration = self.config.params.palw_protected_planning_v3_at(clock.next_daa).map(|fence| fence.declaration);
             let mut doc = kaspa_consensus_core::palw_user_views_v1::palw_court_state_json_with_planning_v3(
                 state, params, target, clock, declaration,
             )?;
+            if let Some(claim) = fast_claim {
+                // A corrupt native millisecond contract must not become a legacy view.
+                if let Some(window) = state.fast_court_window(claim).ok()? {
+                    doc["fastCourtWindow"] = serde_json::json!(window);
+                }
+            }
             if doc.get("winnerCourtContract").is_some() {
                 let profile = &self.config.params;
                 // These limits apply to new registrations at this point. An existing

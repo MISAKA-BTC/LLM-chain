@@ -1260,6 +1260,7 @@ impl Params {
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
+            palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -1778,6 +1779,7 @@ impl Params {
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
+            ("palw_fast_final600", palw_fast_final600.map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
@@ -1877,11 +1879,19 @@ impl Params {
             h.write(cap.transient_mass.to_le_bytes());
             h.write(cap.verification_units.to_le_bytes());
         }
+        if let Some(profile) = self.palw_fast_final600 {
+            h.write(b"palw_fast_final600_court6h_v1");
+            h.write(profile.id().as_byte_slice());
+        }
         if let Some(schedule) = self.palw_exec_schedule.filter(|policy| policy.activation_daa != u64::MAX) {
             h.write(b"palw_winner_exec_schedule_v1");
             match schedule.rate_clock {
                 crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms } => {
                     h.write(b"rate_clock_selected_parent_timestamp_v1");
+                    h.write(origin_ms.to_le_bytes());
+                }
+                crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } => {
+                    h.write(b"rate_clock_selected_prefix_monotonic_v2");
                     h.write(origin_ms.to_le_bytes());
                 }
             }
@@ -3347,6 +3357,7 @@ impl Params {
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
+            palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,
@@ -4463,6 +4474,9 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(profile) = palw_fast_final600.as_mut() {
+            visit(&mut profile.activation_daa);
+        }
         if let Some(policy) = palw_exec_schedule.as_mut()
             && policy.activation_daa != u64::MAX
         {
@@ -5084,6 +5098,7 @@ impl Params {
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule: _,
+            palw_fast_final600: _,
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,
             palw_moe3_market_burn_v2,

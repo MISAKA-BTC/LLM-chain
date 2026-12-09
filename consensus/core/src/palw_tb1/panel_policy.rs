@@ -182,7 +182,7 @@ fn pinned_panel_carrier(block: &Block, policy_for: impl FnOnce(Hash64) -> Hash64
     decode_panel_payload(payload, policy_for(Hash64::from_bytes(*close))).map(Some)
 }
 
-fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Result<(Hash64, Tb1PanelPolicy, &[u8])> {
+pub(crate) fn decode_panel_payload(payload: &[u8], policy_id: Hash64) -> io::Result<(Hash64, Tb1PanelPolicy, &[u8])> {
     let (close, mut payload) = payload.split_first_chunk::<64>().ok_or_else(|| invalid("short QF1 PANEL close carrier"))?;
     let close = Hash64::from_bytes(*close);
     let policy = Tb1PanelPolicy::deserialize(&mut payload).map_err(|_| invalid("invalid QF1 PANEL policy encoding"))?;

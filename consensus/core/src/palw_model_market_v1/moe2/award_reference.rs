@@ -93,6 +93,10 @@ impl Moe2AwardReference {
         &self, parent: &'s PalwChainStateV2, daa: u64,
     ) -> Result<&'s PalwBudgetClaimRowV1, (std::io::ErrorKind, &'static str)> {
         use std::io::ErrorKind::*;
+        if parent.minimal_reward_consumed_slot(self.reservation)
+            .map_err(|_| (InvalidData, "invalid minimal CCU slot disposition"))?.is_some() {
+            return Err((AlreadyExists, "signed EXEC slot was consumed by a minimal CCU disposition"));
+        }
         if parent.moe3_consumed_slot(self.reservation)
             .map_err(|_| (InvalidData, "invalid MOE3 EXEC slot receipt"))?.is_some() {
             return Err((AlreadyExists, "signed EXEC slot was consumed by a MOE3 award"));

@@ -1,0 +1,634 @@
+//! Whole managed-copy reclamation requires the exact selected/finalized fast
+//! release. The sealed plan survives a crash; a tombstone prevents old restores.
+//! Only files in the pinned inventory (plus its original G14 data alias) qualify.
+use super::super::payload_retirement::{self, PayloadRetirementV1};
+use super::*;
+use kaspa_consensus_core::palw_state_v2::court6h::PayloadReleaseReceiptV1;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseProof {
+    pub kind: String,
+    pub version: u32,
+    pub claim_id: Hash64,
+    pub genesis: Hash64,
+    pub release: bool,
+    pub finalized_anchor: Hash64,
+    pub selected_state_root: Hash64,
+    pub finalized_state_root: Hash64,
+    pub rollback_floor: Hash64,
+    pub release_id: Hash64,
+    pub payload_release: PayloadReleaseReceiptV1,
+}
+impl ReleaseProof {
+    pub fn validate(&self, claim: Hash64, genesis: Hash64) -> io::Result<()> {
+        let r = &self.payload_release;
+        if self.kind != "palwCourtArchiveRelease"
+            || self.version != 3
+            || !self.release
+            || self.claim_id != claim
+            || self.genesis != genesis
+            || r.claim != claim
+            || r.terminal.claim != claim
+            || r.terminal.profile != r.profile
+            || self.finalized_anchor == Hash64::default()
+            || self.selected_state_root == Hash64::default()
+            || self.finalized_state_root == Hash64::default()
+            || r.released_block == Hash64::default()
+            || self.rollback_floor != r.released_block
+            || r.id()? != self.release_id
+            || r.compact_obligations_root == Hash64::default()
+            || r.version != 3
+            || r.public_window == Hash64::default()
+            || r.public_window_opened_ms.checked_add(21_600_000) != Some(r.public_window_closed_ms)
+            || r.released_ms < r.public_window_closed_ms
+            || r.terminal.closed_ms < r.public_window_closed_ms
+            || r.pins_at_release.required()
+            || r.terminal.kind == kaspa_consensus_core::palw_state_v2::court6h::CourtTerminalKindV1::ClosedUnresolved
+        {
+            return Err(invalid("missing matching finalized fast release and rollback frontier"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Location {
+    Hot,
+    Cold,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyEntry {
+    location: Location,
+    entry: Entry,
+    device: u64,
+    inode: u64,
+    allocated_bytes: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Volume {
+    device: u64,
+    location: Location,
+    available_before: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    version: u32,
+    genesis: Hash64,
+    claim: Hash64,
+    inventory_digest: String,
+    release_id: Hash64,
+    rollback_floor: Hash64,
+    copies: Vec<CopyEntry>,
+    volumes: Vec<Volume>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GcReceipt {
+    pub version: u32,
+    pub claim: Hash64,
+    pub genesis: Hash64,
+    pub release_id: Hash64,
+    pub rollback_floor: Hash64,
+    pub selected_state_root: Hash64,
+    pub finalized_state_root: Hash64,
+    pub inventory_digest: String,
+    pub removed_paths: usize,
+    pub allocated_bytes_before: u64,
+    pub observed_free_bytes_increase: u64,
+    pub retained_gc_journal_bytes: u64,
+    pub volumes: Vec<VolumeObservation>,
+    pub physical_gc_done: bool,
+    pub completed_wall_ms: u64,
+}
+
+/// Filesystem observations are checked independently on each managed volume.
+/// Other writers may decrease available space; such a run stays unconfirmed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VolumeObservation {
+    pub device: u64,
+    pub available_before: u64,
+    pub available_after: u64,
+    pub payload_allocated_bytes: u64,
+    pub retained_gc_journal_bytes: u64,
+    pub observed_free_bytes_increase: u64,
+    pub physical_gc_done: bool,
+}
+
+fn capacity_observed(payload: u64, overhead: u64, before: u64, after: u64) -> bool {
+    payload == 0 || (after > before && after.saturating_sub(before).saturating_add(overhead) >= payload)
+}
+
+// A measurement may advance from pending to confirmed on a later holder tick.
+// The immutable plan and retirement fence remain untouched. Replacing this
+// compact observation never grants deletion authority or changes its scope.
+fn save_observation(dir: &Path, name: &str, receipt: &GcReceipt) -> io::Result<()> {
+    let bytes = serde_json::to_vec(receipt)?;
+    if bytes.len() > 16_384 {
+        return Err(invalid("oversized GC observation"));
+    }
+    let dest = dir.join(name);
+    if let Some(old) = read_json::<GcReceipt>(&dest)? {
+        if old.claim != receipt.claim
+            || old.genesis != receipt.genesis
+            || old.release_id != receipt.release_id
+            || old.rollback_floor != receipt.rollback_floor
+            || old.inventory_digest != receipt.inventory_digest
+            || old.physical_gc_done && !receipt.physical_gc_done
+        {
+            return Err(invalid("GC observation changes its immutable authority"));
+        }
+    }
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(&bytes)?;
+    // A fixed allocation prevents the final true/false or timestamp from
+    // consuming another data block after the free-space observation.
+    file.write_all(&vec![b' '; 16_384 - bytes.len()])?;
+    file.as_file().sync_all()?;
+    file.persist(&dest).map_err(|e| e.error)?;
+    File::open(dir)?.sync_all()
+}
+
+fn compact_allocations(a: &Archive) -> io::Result<BTreeMap<u64, u64>> {
+    let mut inodes = BTreeMap::new();
+    for dir in [&a.dir, &a.cold] {
+        for name in [marker(a), done_marker(a), payload_retirement::filename(a.claim)] {
+            match regular(&dir.join(name)) {
+                Ok(file) => {
+                    let m = file.metadata()?;
+                    inodes
+                        .insert((m.dev(), m.ino()), m.blocks().checked_mul(512).ok_or_else(|| invalid("GC metadata size overflow"))?);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    let mut result = BTreeMap::<u64, u64>::new();
+    for ((dev, _), bytes) in inodes {
+        let count = result.entry(dev).or_default();
+        *count = count.checked_add(bytes).ok_or_else(|| invalid("GC metadata sum overflow"))?;
+    }
+    Ok(result)
+}
+
+fn marker(a: &Archive) -> String {
+    format!("gc-{}", inventory_name(a.genesis, a.claim))
+}
+fn done_marker(a: &Archive) -> String {
+    format!("gc-done-{}", inventory_name(a.genesis, a.claim))
+}
+fn location<'a>(a: &'a Archive, where_: Location) -> &'a Path {
+    match where_ {
+        Location::Hot => &a.dir,
+        Location::Cold => &a.cold,
+    }
+}
+fn read_json<T: for<'a> Deserialize<'a>>(path: &Path) -> io::Result<Option<T>> {
+    let mut file = match regular(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    std::io::Read::by_ref(&mut file).take(65_537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65_536 {
+        return Err(invalid("oversized managed GC journal"));
+    }
+    serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
+}
+fn persist<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    let dest = dir.join(name);
+    if let Ok(mut existing) = regular(&dest) {
+        let mut raw = Vec::new();
+        existing.take(65_537).read_to_end(&mut raw)?;
+        return if raw == bytes { Ok(()) } else { Err(invalid("conflicting managed GC journal")) };
+    }
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&dest).map_err(|e| e.error)?;
+    File::open(dir)?.sync_all()
+}
+fn free_bytes(dir: &Path) -> io::Result<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let path = CString::new(dir.as_os_str().as_bytes()).map_err(|_| invalid("invalid storage path"))?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stat = unsafe { stat.assume_init() };
+    (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64).ok_or_else(|| invalid("storage free-space overflow"))
+}
+
+/// A local tombstone is a restore fence, never a consensus Court verdict.
+pub(super) fn refuse_expired_restore(a: &Archive) -> io::Result<()> {
+    for dir in [&a.dir, &a.cold] {
+        payload_retirement::require_available(dir, a.claim)?;
+        if read_json::<Plan>(&dir.join(marker(a)))?.is_some() {
+            return Err(invalid(
+                "HistoricalMaterialUnavailable: managed payload was released; restore requires a checkpoint at or after its rollback frontier",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn append_copy(a: &Archive, copies: &mut Vec<CopyEntry>, loc: Location, e: Entry, required: bool) -> io::Result<()> {
+    let path = location(a, loc).join(&e.name);
+    let file = match regular(&path) {
+        Ok(file) => file,
+        Err(err) if !required && err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    check(&path, &e)?;
+    let m = file.metadata()?;
+    copies.push(CopyEntry {
+        location: loc,
+        entry: e,
+        device: m.dev(),
+        inode: m.ino(),
+        allocated_bytes: m.blocks().checked_mul(512).ok_or_else(|| invalid("allocated size overflow"))?,
+    });
+    Ok(())
+}
+
+fn prepare(a: &Archive, proof: &ReleaseProof, raw: &[u8], inv: &Inventory) -> io::Result<Plan> {
+    let mut copies = Vec::new();
+    for e in &inv.entries {
+        append_copy(a, &mut copies, Location::Hot, e.clone(), false)?;
+        append_copy(a, &mut copies, Location::Cold, e.clone(), true)?;
+        if let Some(duty) = &e.duty_journal {
+            let mut alias = e.clone();
+            alias.name = duty.clone();
+            append_copy(a, &mut copies, Location::Hot, alias, false)?;
+        }
+    }
+    // Every hardlink must be in this exact inventory. A legacy/shared owner
+    // retains the entire copy; GC never guesses that another alias is unused.
+    let mut owners = BTreeMap::<(u64, u64), usize>::new();
+    for c in &copies {
+        *owners.entry((c.device, c.inode)).or_default() += 1;
+    }
+    for c in &copies {
+        let m = regular(&location(a, c.location).join(&c.entry.name))?.metadata()?;
+        if m.nlink() != owners[&(c.device, c.inode)] as u64 {
+            return Err(invalid("managed payload has a legacy or unlisted shared hardlink"));
+        }
+    }
+    let mut volumes = Vec::new();
+    for loc in [Location::Hot, Location::Cold] {
+        let dir = location(a, loc);
+        let device = fs::metadata(dir)?.dev();
+        if !volumes.iter().any(|v: &Volume| v.device == device) {
+            volumes.push(Volume { device, location: loc, available_before: free_bytes(dir)? });
+        }
+    }
+    Ok(Plan {
+        version: 1,
+        genesis: a.genesis,
+        claim: a.claim,
+        inventory_digest: blake2b_simd::blake2b(raw).to_hex().to_string(),
+        release_id: proof.release_id,
+        rollback_floor: proof.rollback_floor,
+        copies,
+        volumes,
+    })
+}
+
+fn validate_plan(a: &Archive, p: &Plan, proof: &ReleaseProof, raw: &[u8], inv: &Inventory) -> io::Result<()> {
+    if p.version != 1
+        || p.genesis != a.genesis
+        || p.claim != a.claim
+        || p.release_id != proof.release_id
+        || p.rollback_floor != proof.rollback_floor
+        || p.inventory_digest != blake2b_simd::blake2b(raw).to_hex().to_string()
+        || p.copies.is_empty()
+        || p.copies.len() > 7
+        || p.volumes.is_empty()
+        || p.volumes.len() > 2
+    {
+        return Err(invalid("managed GC plan no longer matches its sealed authority"));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for copy in &p.copies {
+        if !names.insert((matches!(copy.location, Location::Hot), copy.entry.name.clone()))
+            || !inv.entries.iter().any(|e| {
+                e == &copy.entry
+                    || (copy.location == Location::Hot
+                        && e.duty_journal.as_ref() == Some(&copy.entry.name)
+                        && e.bytes == copy.entry.bytes
+                        && e.digest == copy.entry.digest
+                        && e.duty_journal == copy.entry.duty_journal)
+            })
+        {
+            return Err(invalid("GC plan contains an unpinned filename"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn run(a: &Archive, proof: ReleaseProof) -> io::Result<GcReceipt> {
+    proof.validate(a.claim, a.genesis)?;
+    let _guard = a.lock()?;
+    let raw = inventory_bytes(&a.inventory_at(&a.dir)?)?;
+    let inv = a.decode(&raw)?;
+    if inventory_bytes(&a.inventory_at(&a.cold)?)? != raw {
+        return Err(invalid("managed GC backup inventory changed"));
+    }
+    let hot: Option<Plan> = read_json(&a.dir.join(marker(a)))?;
+    let cold: Option<Plan> = read_json(&a.cold.join(marker(a)))?;
+    if hot.is_some() && cold.is_some() && hot != cold {
+        return Err(invalid("conflicting GC recovery plans"));
+    }
+    let plan = match hot.or(cold) {
+        Some(plan) => plan,
+        None => prepare(a, &proof, &raw, &inv)?,
+    };
+    validate_plan(a, &plan, &proof, &raw, &inv)?;
+    persist(&a.dir, &marker(a), &plan)?;
+    persist(&a.cold, &marker(a), &plan)?;
+    let retirement = PayloadRetirementV1::from_release(a.genesis, &proof.payload_release, plan.inventory_digest.clone())?;
+    for dir in [&a.dir, &a.cold] {
+        persist(dir, &payload_retirement::filename(a.claim), &retirement)?;
+    }
+    if let Some(done) = read_json::<GcReceipt>(&a.dir.join(done_marker(a)))? {
+        if done.claim != a.claim
+            || done.genesis != a.genesis
+            || done.release_id != plan.release_id
+            || done.rollback_floor != plan.rollback_floor
+            || done.inventory_digest != plan.inventory_digest
+        {
+            return Err(invalid("conflicting completed GC receipt"));
+        }
+        if done.physical_gc_done {
+            for c in &plan.copies {
+                match regular(&location(a, c.location).join(&c.entry.name)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    _ => return Err(invalid("retired payload reappeared after completed GC")),
+                }
+            }
+            save_observation(&a.cold, &done_marker(a), &done)?;
+            return Ok(done);
+        }
+    }
+    let mut unique = BTreeMap::new();
+    for c in &plan.copies {
+        unique.insert((c.device, c.inode), c.allocated_bytes);
+    }
+    let mut remaining = BTreeMap::<(u64, u64), u64>::new();
+    for c in &plan.copies {
+        match regular(&location(a, c.location).join(&c.entry.name)) {
+            Ok(file) => {
+                let m = file.metadata()?;
+                if (m.dev(), m.ino()) != (c.device, c.inode) {
+                    return Err(invalid("marked copy changed identity"));
+                }
+                *remaining.entry((c.device, c.inode)).or_default() += 1;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    for c in &plan.copies {
+        match regular(&location(a, c.location).join(&c.entry.name)) {
+            Ok(file) if file.metadata()?.nlink() != remaining[&(c.device, c.inode)] => {
+                return Err(invalid("a legacy or unmanaged hardlink now pins this payload"));
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    for c in &plan.copies {
+        let path = location(a, c.location).join(&c.entry.name);
+        match regular(&path) {
+            Ok(file) => {
+                let m = file.metadata()?;
+                if (m.dev(), m.ino()) != (c.device, c.inode) {
+                    return Err(invalid("GC file identity changed after marking"));
+                }
+                check(&path, &c.entry)?;
+                drop(file);
+                fs::remove_file(path)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    for dir in [&a.dir, &a.cold] {
+        File::open(dir)?.sync_all()?;
+    }
+    let allocated_bytes_before =
+        unique.values().try_fold(0u64, |n, b| n.checked_add(*b)).ok_or_else(|| invalid("GC byte count overflow"))?;
+    let completed_wall_ms =
+        u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_millis())
+            .map_err(|_| invalid("wall clock overflow"))?;
+    let mut receipt = GcReceipt {
+        version: 1,
+        claim: a.claim,
+        genesis: a.genesis,
+        release_id: plan.release_id,
+        rollback_floor: plan.rollback_floor,
+        selected_state_root: proof.selected_state_root,
+        finalized_state_root: proof.finalized_state_root,
+        inventory_digest: plan.inventory_digest,
+        removed_paths: plan.copies.len(),
+        allocated_bytes_before,
+        observed_free_bytes_increase: 0,
+        retained_gc_journal_bytes: 0,
+        volumes: Vec::new(),
+        physical_gc_done: false,
+        completed_wall_ms,
+    };
+    // Account for compact retirement metadata before measuring reclamation.
+    // Missing payload files never constitute this capacity observation.
+    save_observation(&a.dir, &done_marker(a), &receipt)?;
+    save_observation(&a.cold, &done_marker(a), &receipt)?;
+    let overhead = compact_allocations(a)?;
+    for v in &plan.volumes {
+        let payload = unique
+            .iter()
+            .filter(|((dev, _), _)| *dev == v.device)
+            .try_fold(0u64, |n, (_, b)| n.checked_add(*b))
+            .ok_or_else(|| invalid("GC volume size overflow"))?;
+        let retained = overhead.get(&v.device).copied().unwrap_or(0);
+        let after = free_bytes(location(a, v.location))?;
+        let freed = after.saturating_sub(v.available_before);
+        receipt.observed_free_bytes_increase =
+            receipt.observed_free_bytes_increase.checked_add(freed).ok_or_else(|| invalid("GC free-space sum overflow"))?;
+        receipt.retained_gc_journal_bytes =
+            receipt.retained_gc_journal_bytes.checked_add(retained).ok_or_else(|| invalid("GC metadata sum overflow"))?;
+        receipt.volumes.push(VolumeObservation {
+            device: v.device,
+            available_before: v.available_before,
+            available_after: after,
+            payload_allocated_bytes: payload,
+            retained_gc_journal_bytes: retained,
+            observed_free_bytes_increase: freed,
+            physical_gc_done: capacity_observed(payload, retained, v.available_before, after),
+        });
+    }
+    receipt.physical_gc_done = receipt.volumes.iter().all(|v| v.physical_gc_done);
+    save_observation(&a.dir, &done_marker(a), &receipt)?;
+    save_observation(&a.cold, &done_marker(a), &receipt)?;
+    Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::palw_state_v2::court6h::{CourtTerminalKindV1, CourtTerminalReceiptV1, FinancialDispositionV1};
+
+    fn fixture() -> ([tempfile::TempDir; 2], Archive, ReleaseProof) {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let h = Hash64::from_u64_word;
+        let a = Archive::open(&ArchivePaths {
+            claim: h(2),
+            genesis: h(1),
+            directory: dirs[0].path().into(),
+            backup: dirs[1].path().into(),
+        })
+        .unwrap();
+        let [tiles, original, panel] = names(a.claim);
+        let duty = format!("g14-{}.jsonl", h(3));
+        fs::write(a.dir.join(tiles), vec![7u8; 65_536]).unwrap();
+        fs::write(a.dir.join(original), b"producer data").unwrap();
+        fs::write(a.dir.join(&duty), b"replay data").unwrap();
+        fs::hard_link(a.dir.join(duty), a.dir.join(panel)).unwrap();
+        fs::write(a.dir.join("signing-journal.jsonl"), b"permanent signing history").unwrap();
+        a.save().unwrap();
+        let release = PayloadReleaseReceiptV1 {
+            version: 3,
+            claim: a.claim,
+            profile: h(10),
+            registration: h(11),
+            original_block: h(12),
+            terminal: CourtTerminalReceiptV1 {
+                version: 2,
+                claim: a.claim,
+                profile: h(10),
+                block: h(13),
+                closed_ms: 30_000_000,
+                kind: CourtTerminalKindV1::ClosedVerified,
+            },
+            public_window: h(19),
+            public_window_opened_ms: 7_000_000,
+            public_window_closed_ms: 28_600_000,
+            pins_at_release: Default::default(),
+            released_block: h(14),
+            released_ms: 30_000_100,
+            compact_obligations_root: h(15),
+            financial_disposition: FinancialDispositionV1::PreserveIssuedCustody,
+            original_issued_sompi: 500,
+        };
+        let proof = ReleaseProof {
+            kind: "palwCourtArchiveRelease".into(),
+            version: 3,
+            claim_id: a.claim,
+            genesis: a.genesis,
+            release: true,
+            finalized_anchor: h(16),
+            selected_state_root: h(17),
+            finalized_state_root: h(18),
+            rollback_floor: release.released_block,
+            release_id: release.id().unwrap(),
+            payload_release: release,
+        };
+        (dirs, a, proof)
+    }
+    #[test]
+    fn physical_observation_accounts_for_retained_metadata_but_requires_real_free_space() {
+        assert!(capacity_observed(100, 20, 1000, 1080));
+        assert!(!capacity_observed(100, 20, 1000, 1079));
+        assert!(!capacity_observed(100, 1000, 1000, 1000));
+        assert!(!capacity_observed(100, 20, 1000, 990));
+        assert!(capacity_observed(0, 20, 1000, 990));
+    }
+    #[test]
+    fn managed_gc_retires_all_pinned_copies_and_data_alias_without_removing_signing_history() {
+        let (_dirs, a, proof) = fixture();
+        let receipt = run(&a, proof.clone()).unwrap();
+        for dir in [&a.dir, &a.cold] {
+            for name in names(a.claim) {
+                assert!(!dir.join(name).exists());
+            }
+            assert!(payload_retirement::read(dir, a.claim).unwrap().is_some());
+        }
+        assert!(!a.dir.join(format!("g14-{}.jsonl", Hash64::from_u64_word(3))).exists());
+        assert_eq!(fs::read(a.dir.join("signing-journal.jsonl")).unwrap(), b"permanent signing history");
+        assert_eq!(receipt.removed_paths, 7);
+        assert!(receipt.allocated_bytes_before > 0);
+        assert!(receipt.completed_wall_ms > proof.payload_release.public_window_closed_ms);
+        assert!(a.restore(None).is_err());
+        assert!(a.save().is_err());
+        assert_eq!(run(&a, proof).unwrap().release_id, receipt.release_id);
+    }
+    #[test]
+    fn mismatched_release_and_legacy_shared_hardlink_prevent_any_payload_deletion() {
+        let (_dirs, a, proof) = fixture();
+        let mut wrong = proof.clone();
+        wrong.payload_release.terminal.kind = CourtTerminalKindV1::ClosedRefuted;
+        assert!(run(&a, wrong).is_err());
+        let tiles = a.dir.join(names(a.claim)[0].clone());
+        assert!(tiles.exists());
+        fs::hard_link(&tiles, a.dir.join("legacy-required-copy")).unwrap();
+        assert!(run(&a, proof).is_err());
+        assert!(tiles.exists());
+        assert!(!a.dir.join(marker(&a)).exists());
+        assert!(payload_retirement::read(&a.dir, a.claim).unwrap().is_none());
+    }
+    #[test]
+    fn timely_unresolved_duty_prevents_plan_tombstone_and_deletion_after_six_hours() {
+        let (_dirs, a, mut proof) = fixture();
+        proof.payload_release.pins_at_release.unresolved_case_or_supply = true;
+        proof.release_id = proof.payload_release.id().unwrap();
+        assert!(run(&a, proof).is_err());
+        assert!(a.dir.join(names(a.claim)[0].clone()).exists());
+        assert!(!a.dir.join(marker(&a)).exists());
+        assert!(payload_retirement::read(&a.dir, a.claim).unwrap().is_none());
+    }
+    #[test]
+    fn durable_plan_recovers_partial_deletion_and_republishes_missing_completion_marker() {
+        let (_dirs, a, proof) = fixture();
+        let raw = inventory_bytes(&a.inventory_at(&a.dir).unwrap()).unwrap();
+        let inv = a.decode(&raw).unwrap();
+        let plan = prepare(&a, &proof, &raw, &inv).unwrap();
+        persist(&a.dir, &marker(&a), &plan).unwrap();
+        persist(&a.cold, &marker(&a), &plan).unwrap();
+        let first = &plan.copies[0];
+        fs::remove_file(location(&a, first.location).join(&first.entry.name)).unwrap();
+        assert!(a.restore(None).is_err(), "a prepared GC already fences restore");
+        let done = run(&a, proof.clone()).unwrap();
+        fs::remove_file(a.cold.join(done_marker(&a))).unwrap();
+        assert_eq!(run(&a, proof).unwrap().release_id, done.release_id);
+        assert!(a.cold.join(done_marker(&a)).exists());
+        for copy in &plan.copies {
+            assert!(!location(&a, copy.location).join(&copy.entry.name).exists());
+        }
+    }
+    #[test]
+    fn shared_owner_created_after_marking_is_detected_on_restart() {
+        let (_dirs, a, proof) = fixture();
+        let raw = inventory_bytes(&a.inventory_at(&a.dir).unwrap()).unwrap();
+        let inv = a.decode(&raw).unwrap();
+        let plan = prepare(&a, &proof, &raw, &inv).unwrap();
+        persist(&a.dir, &marker(&a), &plan).unwrap();
+        persist(&a.cold, &marker(&a), &plan).unwrap();
+        let tiles = a.dir.join(names(a.claim)[0].clone());
+        fs::hard_link(&tiles, a.dir.join("legacy-restore-owner")).unwrap();
+        assert!(run(&a, proof).is_err());
+        assert!(tiles.exists());
+        for name in names(a.claim) {
+            assert!(a.cold.join(name).exists());
+        }
+    }
+}

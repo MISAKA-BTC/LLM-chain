@@ -58,43 +58,133 @@ pub fn quote_holder_carrier(
     Ok(quote)
 }
 
-/// Price and sign only a pre-authorized GC2 source subset. The caller selects
-/// eligible coins from the original reservation and verifies the final signed
-/// native envelope before exposing the transaction.
-pub fn fund_gc2_sponsor_group(config:&Config,key:&ml_dsa_87::MLDSA87KeyPair,packet:&[u8],
-    coins:&[(TransactionOutpoint,UtxoEntry)],cap:u64)->Result<Option<Transaction>,String> {
-    let params=&config.params;
-    if coins.is_empty() || coins.len()>64 || cap==0{return Err("invalid GC2 finite sponsor request".into());}
-    let script=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&blake2b_512_address_payload(key.verification_key.as_ref()).as_bytes());
-    if coins.iter().enumerate().any(|(i,(p,e))|e.script_public_key!=script || coins[..i].iter().any(|(prior,_)|prior==p)){
+/// An exact unsigned carrier. Preparing this value never uses a signing key.
+/// A durable caller records its intent before calling sign, and validates
+/// recovered bytes against this envelope instead of signing a second time.
+pub struct PreparedFeeCarrier {
+    unsigned: MutableTransaction<Transaction>,
+    public_key: ml_dsa_87::MLDSA87VerificationKey,
+}
+
+impl PreparedFeeCarrier {
+    pub fn unsigned_transaction(&self) -> &Transaction { &self.unsigned.tx }
+
+    pub fn sign(&self, key: &ml_dsa_87::MLDSA87KeyPair) -> Result<Transaction, String> {
+        if key.verification_key.as_slice() != self.public_key.as_slice() {
+            return Err("prepared carrier signer changed".into());
+        }
+        let reused = Mldsa87SigHashReusedValuesUnsync::new();
+        let mut tx = self.unsigned.tx.clone();
+        for (i, input) in tx.inputs.iter_mut().enumerate() {
+            let digest = calc_mldsa87_signature_hash(&self.unsigned.as_verifiable(), i, SIG_HASH_ALL, &reused);
+            let mut signature = ml_dsa_87::sign(&key.signing_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, [0; 32])
+                .map_err(|e| format!("prepared carrier signing: {e:?}"))?.as_ref().to_vec();
+            signature.push(SIG_HASH_ALL.to_u8());
+            input.signature_script = carrier_signature_script(&signature, self.public_key.as_slice())?;
+        }
+        tx.finalize();
+        Ok(tx)
+    }
+
+    /// Check both the exact authorized unsigned envelope and every stored
+    /// ML-DSA-87 signature. Corrupt bytes never authorize another signature.
+    pub fn verify_signed(&self, signed: &Transaction) -> Result<(), String> {
+        let mut unsigned = signed.clone();
+        for input in &mut unsigned.inputs { input.signature_script.clear(); }
+        unsigned.finalize();
+        if borsh::to_vec(&unsigned).map_err(|e| e.to_string())?
+            != borsh::to_vec(&self.unsigned.tx).map_err(|e| e.to_string())? {
+            return Err("saved carrier differs from its authorized unsigned envelope".into());
+        }
+        const SIG: usize = kaspa_txscript::MLDSA87_SIG_LEN;
+        const KEY: usize = kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN;
+        let reused = Mldsa87SigHashReusedValuesUnsync::new();
+        for (index, input) in signed.inputs.iter().enumerate() {
+            let bytes = &input.signature_script;
+            let sig_push = [0x4d, ((SIG + 1) & 255) as u8, ((SIG + 1) >> 8) as u8];
+            let key_push = [0x4d, (KEY & 255) as u8, (KEY >> 8) as u8];
+            if bytes.len() != 3 + SIG + 1 + 3 + KEY
+                || bytes[..3] != sig_push || bytes[3 + SIG] != SIG_HASH_ALL.to_u8()
+                || bytes[4 + SIG..7 + SIG] != key_push
+                || &bytes[7 + SIG..] != self.public_key.as_slice() {
+                return Err("saved carrier has a noncanonical signature script".into());
+            }
+            let signature = ml_dsa_87::MLDSA87Signature::new(bytes[3..3 + SIG].try_into()
+                .map_err(|_| "saved carrier signature length differs")?);
+            let digest = calc_mldsa87_signature_hash(&self.unsigned.as_verifiable(), index, SIG_HASH_ALL, &reused);
+            ml_dsa_87::portable::verify(&self.public_key, digest.as_byte_slice(), MLDSA87_TX_CONTEXT, &signature)
+                .map_err(|_| "saved carrier signature verification failed")?;
+        }
+        Ok(())
+    }
+}
+
+fn carrier_signature_script(signature: &[u8], public_key: &[u8]) -> Result<Vec<u8>, String> {
+    kaspa_txscript::script_builder::ScriptBuilder::new().add_data(signature)
+        .and_then(|b| b.add_data(public_key)).map(|b| b.drain()).map_err(|e| e.to_string())
+}
+
+/// Unsigned preparation for the ordinary, explicitly named holder fee input.
+pub fn prepare_holder_carrier(
+    config: &Config, public_key: &ml_dsa_87::MLDSA87VerificationKey,
+    point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>, cap: u64,
+) -> Result<PreparedFeeCarrier, String> {
+    let payer = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+        &blake2b_512_address_payload(public_key.as_slice()).as_bytes());
+    if entry.script_public_key != payer {
+        return Err("holder funding does not belong to configured payer".into());
+    }
+    let quote = quote_holder_carrier(config, point, entry, &packet, cap, 0)?;
+    let (unsigned, _) = unsigned_carrier(config, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0, &[], point, entry, None, None, quote.fee_sompi)?;
+    Ok(PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(
+        public_key.as_slice().try_into().map_err(|_| "invalid holder public key")?) })
+}
+
+/// Price a pre-authorized GC2 source subset without signing. Insufficient
+/// funding returns None before the caller creates any permanent signing intent.
+pub fn prepare_gc2_sponsor_group(
+    config: &Config, public_key: &ml_dsa_87::MLDSA87VerificationKey, packet: &[u8],
+    coins: &[(TransactionOutpoint, UtxoEntry)], cap: u64,
+) -> Result<Option<PreparedFeeCarrier>, String> {
+    let params = &config.params;
+    if coins.is_empty() || coins.len() > 64 || cap == 0 {
+        return Err("invalid GC2 finite sponsor request".into());
+    }
+    let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+        &blake2b_512_address_payload(public_key.as_slice()).as_bytes());
+    if coins.iter().enumerate().any(|(i, (point, entry))|
+        entry.script_public_key != script || coins[..i].iter().any(|(prior, _)| prior == point)) {
         return Err("GC2 sponsor group repeats a source or changes the original owner".into());
     }
-    let total=coins.iter().try_fold(0u64,|n,(_,e)|n.checked_add(e.amount)).ok_or("GC2 sponsor value overflows")?;
-    let make_script=|signature:&[u8]|kaspa_txscript::script_builder::ScriptBuilder::new().add_data(signature)
-        .and_then(|b|b.add_data(key.verification_key.as_slice())).map(|b|b.drain()).map_err(|e|e.to_string());
-    let dummy=make_script(&vec![0;kaspa_txscript::MLDSA87_SIG_LEN+1])?;
-    let mut tx=Transaction::new(TX_VERSION,coins.iter().map(|(p,_)|TransactionInput::new(*p,dummy.clone(),MAX_TX_IN_SEQUENCE_NUM,1)).collect(),
-        vec![TransactionOutput::new(total,script)],0,SUBNETWORK_ID_PALW_LIFECYCLE.clone(),0,packet.to_vec());
-    let calculator=MassCalculator::new(params.mass_per_tx_byte,params.mass_per_script_pub_key_byte,params.mass_per_sig_op,params.storage_mass_parameter);
-    let fee=relay_fee_for_compute_mass(calculator.calc_non_contextual_masses(&tx).compute_mass);
-    if total<=fee || fee>cap{return Ok(None);}
-    tx.outputs[0].value=total-fee;
-    for i in &mut tx.inputs{i.signature_script.clear();}
+    let total = coins.iter().try_fold(0u64, |n, (_, e)| n.checked_add(e.amount)).ok_or("GC2 sponsor value overflows")?;
+    let dummy = carrier_signature_script(&vec![0; kaspa_txscript::MLDSA87_SIG_LEN + 1], public_key.as_slice())?;
+    let mut tx = Transaction::new(TX_VERSION,
+        coins.iter().map(|(point, _)| TransactionInput::new(*point, dummy.clone(), MAX_TX_IN_SEQUENCE_NUM, 1)).collect(),
+        vec![TransactionOutput::new(total, script)], 0, SUBNETWORK_ID_PALW_LIFECYCLE.clone(), 0, packet.to_vec());
+    let calculator = MassCalculator::new(params.mass_per_tx_byte, params.mass_per_script_pub_key_byte,
+        params.mass_per_sig_op, params.storage_mass_parameter);
+    let fee = relay_fee_for_compute_mass(calculator.calc_non_contextual_masses(&tx).compute_mass);
+    if total <= fee || fee > cap { return Ok(None); }
+    tx.outputs[0].value = total - fee;
+    for input in &mut tx.inputs { input.signature_script.clear(); }
     tx.finalize();
-    let mtx=MutableTransaction::with_entries(tx,coins.iter().map(|(_,e)|e.clone()).collect());
-    let storage=calculator.calc_contextual_masses(&mtx.as_verifiable()).ok_or("GC2 sponsor final storage mass unavailable")?.storage_mass;
-    mtx.tx.set_mass(storage);
-    let reused=Mldsa87SigHashReusedValuesUnsync::new();let mut scripts=Vec::with_capacity(coins.len());
-    for i in 0..coins.len(){
-        let digest=calc_mldsa87_signature_hash(&mtx.as_verifiable(),i,SIG_HASH_ALL,&reused);
-        let mut sig=ml_dsa_87::sign(&key.signing_key,digest.as_byte_slice(),MLDSA87_TX_CONTEXT,[0;32])
-            .map_err(|e|format!("GC2 sponsor signing: {e:?}"))?.as_ref().to_vec();
-        sig.push(SIG_HASH_ALL.to_u8());scripts.push(make_script(&sig)?);
-    }
-    let mut tx=mtx.tx;
-    for (i,signature) in tx.inputs.iter_mut().zip(scripts){i.signature_script=signature;}
-    tx.finalize();
-    Ok(Some(tx))
+    let unsigned = MutableTransaction::with_entries(tx, coins.iter().map(|(_, entry)| entry.clone()).collect());
+    let storage = calculator.calc_contextual_masses(&unsigned.as_verifiable())
+        .ok_or("GC2 sponsor final storage mass unavailable")?.storage_mass;
+    unsigned.tx.set_mass(storage);
+    Ok(Some(PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(
+        public_key.as_slice().try_into().map_err(|_| "invalid GC2 sponsor public key")?) }))
+}
+
+/// Compatibility API for callers that already provide their own durable
+/// signing boundary. Resident holders use unsigned preparation directly.
+pub fn fund_gc2_sponsor_group(
+    config: &Config, key: &ml_dsa_87::MLDSA87KeyPair, packet: &[u8],
+    coins: &[(TransactionOutpoint, UtxoEntry)], cap: u64,
+) -> Result<Option<Transaction>, String> {
+    prepare_gc2_sponsor_group(config, &key.verification_key, packet, coins, cap)?
+        .map(|prepared| prepared.sign(key)).transpose()
 }
 
 /// **The fee a replacement pays** so the pool takes it over the carrier it replaces: the relay floor,
@@ -121,6 +211,21 @@ pub fn finish_signed_carrier_v1(
     replaces_feerate: Option<f64>,
 ) -> Result<Transaction, String> {
     signed_carrier(config, kp, payload, subnetwork, rent, extra_outputs, funding_outpoint, funding, replaces_feerate, None, 0)
+}
+
+/// Prepare the exact fee authorized by a native supplier reply contract.
+/// A caller must durably reserve this immutable envelope before signing it.
+pub fn prepare_supplier_response(config: &Config, key: &ml_dsa_87::MLDSA87VerificationKey,
+    point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>, fee: u64, local_cap: u64,
+) -> Result<PreparedFeeCarrier, String> {
+    let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+        &kaspa_hashes::blake2b_512_address_payload(key.as_ref()).as_bytes());
+    if fee == 0 || fee > local_cap || entry.is_coinbase || entry.script_public_key != script {
+        return Err("supplier input or price outside local fee authority".into());
+    }
+    let (unsigned, _) = unsigned_carrier(config, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0, &[], point, entry, None, Some(fee), 0)?;
+    Ok(PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(*key.as_ref()) })
 }
 
 /// Pay the fee authorized for a specific material reply or its reference.

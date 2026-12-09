@@ -1080,6 +1080,16 @@ impl VirtualStateProcessor {
         if (self.private_moe2_registration_from.is_some() || public_winner_history)
             && let Some(budget) = state.bond_budget()
         {
+            for anchor in budget.fast_job_quote_anchors() {
+                let Ok(source) = self.headers_store.get_header(anchor) else {
+                    warn!("PALW pruning held: candidate={candidate_point} reason=FAST_JOB_QUOTE_UNREADABLE");
+                    return false;
+                };
+                if header.blue_score >= source.blue_score {
+                    info!("PALW pruning held: candidate={candidate_point} reason=FAST_JOB_QUOTE_ACTIVE");
+                    return false;
+                }
+            }
             let ceiling = budget.exec_reservation_pruning_ceiling(|close, slot, reservation| {
                 let tip = state.last_point().ok_or("missing EXEC ledger tip")?.block;
                 self.exec_reservation_anchor_score(&state, tip, close, slot, reservation)
@@ -5125,6 +5135,9 @@ impl VirtualStateProcessor {
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
             ))?);
         }
+        out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))?);
         if self.palw_bond_params_v2.is_none() {return Ok(out);}
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
@@ -13084,8 +13097,30 @@ impl VirtualStateProcessor {
     ) -> Result<u64, kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError> {
         use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
         use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;
+        use kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+        use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1;
         let stamp = self.headers_store.get_timestamp(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
-        policy.rate_clock.elapsed_ms(stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
+        let previous = match policy.rate_clock {
+            NativeRateClockPolicy::SelectedParentTimestampV1 { .. } => None,
+            NativeRateClockPolicy::SelectedPrefixMonotonicV2 { .. } => {
+                let daa = self.headers_store.get_daa_score(parent).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+                if daa < policy.activation_daa {
+                    None
+                } else {
+                    let state = self.palw_candidate_state_v2_checked(parent).map_err(|why| LookupError::Local(match why {
+                        PalwWeighFaultV2::NoOpinion => HistoryUnavailable,
+                        PalwWeighFaultV2::StoreUnreadable => PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+                        PalwWeighFaultV2::NativeCapacityUnavailable => PalwSourceBootstrapContextFaultV1::CapacityUnavailable,
+                    }))?;
+                    if state.last_point().map(|point| point.block) != Some(parent) {
+                        return Err(LookupError::Local(HistoryUnavailable));
+                    }
+                    Some(state.selected_rate_clock_ms().map_err(|_| LookupError::Local(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?
+                        .ok_or(LookupError::Local(HistoryUnavailable))?)
+                }
+            }
+        };
+        policy.rate_clock.fold_elapsed_ms(previous, stamp).ok_or(LookupError::Invalid("SCHEDULE parent clock precedes profile origin"))
     }
 
     pub(crate) fn exec_schedule_policy_at(&self, daa: u64) -> Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {

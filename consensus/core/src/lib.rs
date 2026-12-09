@@ -735,6 +735,16 @@ pub mod palw_seat_availability_v1;
 pub mod palw_seat_coverage_v1;
 /// **RFC-0018 §7 — SecurityCertified** (Gate C, adopted 2026-10-15, dormant): commit-then-draw m-of-k positive attestation from the
 /// global verifier pool; the policy, rows and pure rules.
+pub mod palw_fast_final600;
+pub mod palw_minimal_economics_v1;
+pub mod palw_canonical_ccu_v1;
+pub mod palw_natural_target_v1;
+
+pub mod palw_minimal_review_v1;
+pub mod palw_minimal_operator_v1;
+pub mod palw_minimal_supply_v1;
+pub mod palw_fast_worker_v1;
+pub mod palw_autonomous_income;
 pub mod palw_gc2;
 pub mod palw_security_certification_v1;
 /// ADR-0133 S1 runtime: map a V2 segment onto the decode-call window a checkpoint resume covers.

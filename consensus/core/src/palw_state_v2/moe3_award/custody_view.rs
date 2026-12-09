@@ -190,6 +190,58 @@ impl PalwChainStateV2{
     }
 }
 
+/// Read only the original accepted recipients and the real service debit.
+/// A pending or forfeited award never creates an income event.
+impl PalwChainStateV2 {
+    pub fn moe3_deferred_service_event(&self, claim: Hash64, recipient: Hash64)
+        -> std::io::Result<Option<crate::palw_autonomous_income::ServiceIncomeEventV1>> {
+        let bad = |why| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+        let Some(view) = self.moe3_deferred_custody_view(claim).map_err(std::io::Error::other)? else { return Ok(None) };
+        let Some(service) = view.service else { return Ok(None) };
+        let Some(source) = self.gc2_original_source(claim)? else { return Ok(None) };
+        let route = self.kernel_route.as_ref().ok_or_else(|| bad("missing original income custody"))?;
+        let raw = route.aux.get(&(TABLE, row(b'L', claim.as_byte_slice()))).ok_or_else(|| bad("missing income source row"))?;
+        let locked = LockedAward::decode_bounded(raw, MAX_DEFERRED_AWARD_CUSTODY_BYTES).map_err(bad)?;
+        let amount = locked.service.iter().filter(|(payee, _)| *payee == recipient)
+            .try_fold(0u64, |sum, (_, amount)| sum.checked_add(*amount)).ok_or_else(|| bad("income amount overflow"))?;
+        if amount == 0 { return Ok(None) }
+        let award = self.moe3_award_receipt(claim).ok_or_else(|| bad("missing income award receipt"))?;
+        if award.work != source.subject.work_key || service.debit == 0 || amount > service.debit {
+            return Err(bad("service income differs from authenticated source debit"));
+        }
+        Ok(Some(crate::palw_autonomous_income::ServiceIncomeEventV1 {
+            claim, work: award.work, protocol_profile: source.work.protocol_profile, award: award.block,
+            original_funding: view.original_funding, allocated_at: service.point.block,
+            allocated_daa: service.point.daa, recipient, sompi: amount,
+        }))
+    }
+
+    /// Page by immutable custody keys. At most limit + 1 keys are examined,
+    /// including still-locked awards that have no service income yet.
+    pub fn moe3_deferred_service_page(&self, recipient: Hash64, after: Option<Hash64>, limit: usize)
+        -> std::io::Result<(Vec<crate::palw_autonomous_income::ServiceIncomeEventV1>, Option<Hash64>)> {
+        if limit == 0 || limit > crate::palw_autonomous_income::PAGE_ROWS {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid income page bound"));
+        }
+        let Some(route) = &self.kernel_route else { return Ok((Vec::new(), None)) };
+        let prefix = row(b'L', &[]);
+        let start = after.map_or_else(|| prefix.clone(), |id| row(b'L', id.as_byte_slice()));
+        let mut events = Vec::new();
+        let mut last = None;
+        let rows = route.aux.range((TABLE, start.clone())..)
+            .take_while(|((table, key), _)| *table == TABLE && key.starts_with(&prefix))
+            .filter(|((_, key), _)| after.is_none() || *key != start).take(limit + 1);
+        for (index, ((_, key), _)) in rows.enumerate() {
+            if index == limit { return Ok((events, last)) }
+            let id = Hash64::from_bytes(key[prefix.len()..].try_into().map_err(|_| std::io::Error::new(
+                std::io::ErrorKind::InvalidData, "invalid income custody key"))?);
+            last = Some(id);
+            if let Some(event) = self.moe3_deferred_service_event(id, recipient)? { events.push(event); }
+        }
+        Ok((events, None))
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

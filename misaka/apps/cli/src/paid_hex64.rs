@@ -2,6 +2,8 @@
 use kaspa_consensus_core::tx::{TransactionOutpoint, UtxoEntry};
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::io::Read;
+#[path = "paid_hex64_packet_journal.rs"]
+mod packet_journal;
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
@@ -1493,6 +1495,7 @@ fn prepare_with_tip(
             }
             let encoded = borsh::to_vec(&body)?;
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, encoded.as_slice().try_into()?);
+            misaka_palw_remote::tb1_exposure::exec_input::opening_journal::payload_retirement::require_available(directory,claim)?;
             if let Some(out) = journal.as_mut() {
                 write_replay_row(out, &serde_json::json!({"claim":claim,"body":body,"answer":answer}))?;
                 out.flush()?;
@@ -1504,6 +1507,27 @@ fn prepare_with_tip(
                 let path = retain_record(file, directory, &format!("original-{}.jsonl", hex(claim.as_byte_slice())))?;
                 Ok((path, journal_bytes))
             }).transpose()?;
+            let award = Moe2AwardReference::for_slot(claim, attempt, &slot);
+            let fast_journal = if registration.fast_final.is_some() {
+                let supplier_pin = supplier.as_ref().map(|(fee, terms, funding, policy, signer)|
+                    -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+                    let message = funding.message(*terms,&chain,&award,&registration.key,encoded.as_slice().try_into()?,*policy);
+                    Ok(serde_json::json!({"fee":packet_journal::funding_pin(fee)?,"contract":hex(&message),
+                        "owner":kaspa_hashes::blake2b_512_address_payload(signer.verification_key.as_slice())}))
+                }).transpose()?;
+                let scope=serde_json::json!({"network":Hash64::from_bytes(chain),"registration":Hash64::from_bytes(registration.key),
+                    "slot":request.slot,"role":"original"});
+                let authority=serde_json::json!({"params":params.consensus_params_id(),"schedule":params.consensus_schedule_id(),
+                    "cycle":registration.fast_final,"claim":claim,"body":hex(&encoded),"close":close.hash(),"certificate":cert.certificate(),
+                    "owner":kaspa_hashes::blake2b_512_address_payload(owner.verification_key.as_slice()),
+                    "producer":kaspa_hashes::blake2b_512_address_payload(producer.verification_key.as_slice()),
+                    "producerBond":key,"producerSequence":state.bmr1_source(key).map(|s|s.sequence),
+                    "producerLiability":state.bond_budget().and_then(|b|b.claim_row(&slot.reservation_key())).map(|r|r.liability_sompi.to_string()),
+                    "fees":[packet_journal::funding_pin(&a)?,packet_journal::funding_pin(&b)?,packet_journal::funding_pin(&c)?],
+                    "supplier":supplier_pin,"input":input.gc2_journal()});
+                Some((scope,authority))
+            } else { None };
+            let create_packet = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
             let sig = ml_dsa_87::sign(&owner.signing_key, claim.as_byte_slice(), LOCAL_ORIGINAL_DOMAIN, randomness()?)
                 .map_err(|_| "owner signature")?;
             let consent = ml_dsa_87::sign(
@@ -1513,7 +1537,6 @@ fn prepare_with_tip(
                 randomness()?,
             )
             .map_err(|_| "producer signature")?;
-            let award = Moe2AwardReference::for_slot(claim, attempt, &slot);
             let reference = award.encode_with_registration(context).map_err(|_| "invalid Original reference")?;
             let mut original_payload = body.publication_payload(&sig);
             if let Some(binding) = input.proposed_binding(claim, &body)? {
@@ -1524,21 +1547,46 @@ fn prepare_with_tip(
                 OriginalAnnex { binding, signature: signature.as_slice().try_into()?, job_tokens: Some(JobTokenOpening::from_tokens(&ids)?) }
                     .append_to(&mut original_payload);
             }
+            let mut producer_payload=producer_consent_payload(&key,&consent);
+            if let Some(cycle)=registration.fast_final {
+                use kaspa_consensus_core::palw_tb1::fast_court_consent::{DutyTermsV1,DutyRoleV1,DOMAIN};
+                let policy=params.palw_bmr1_policy.ok_or("FastCourt miner has no native BMR1 policy")?;
+                let funding=state.bond_budget().and_then(|book|book.claim_row(&slot.reservation_key()))
+                    .ok_or("FastCourt miner has no actual funded reservation")?;
+                let principal=u64::try_from(funding.liability_sompi.min(u128::from(policy.miner_cap)))?;
+                let lot=state.bmr1_source(key).map_or(0,|source|source.sequence).checked_add(1).ok_or("FastCourt miner lot overflow")?;
+                let duty=DutyTermsV1::new(cycle,Hash64::from_bytes(registration.key),claim,DutyRoleV1::Miner,bond.operator_id,
+                    key,lot,principal,&producer_payload)?;
+                let sig=ml_dsa_87::sign(&producer.signing_key,&duty.message(),DOMAIN,randomness()?).map_err(|_|"FastCourt miner ms consent")?;
+                producer_payload=duty.wrap(&producer_payload,&[&sig])?;
+            }
             let mut transactions = vec![fund(&config,a,original_payload)?,
-                fund(&config,b,reference)?,fund(&config,c,producer_consent_payload(&key,&consent))?];
+                fund(&config,b,reference)?,fund(&config,c,producer_payload)?];
             if let Some((publication_fee, terms, funding, policy, signer)) = supplier {
                 use kaspa_consensus_core::palw_tb1::material_supplier::FUNDED_DOMAIN;
                 let msg = funding.message(terms, &chain, &award, &registration.key, encoded.as_slice().try_into()?, policy);
                 let signature = ml_dsa_87::sign(&signer.signing_key, &msg, FUNDED_DOMAIN, randomness()?)
                     .map_err(|_| "supplier signature")?;
-                transactions.push(fund(&config, publication_fee, funding.payload(terms, &signature))?);
+                let mut payload=funding.payload(terms,&signature);
+                if let Some(cycle)=registration.fast_final {
+                    use kaspa_consensus_core::palw_tb1::fast_court_consent::{DutyTermsV1,DutyRoleV1,DOMAIN};
+                    let actor=state.bond(&terms.bond).ok_or("missing FastCourt supplier owner")?.operator_id;
+                    let duty=DutyTermsV1::new(cycle,Hash64::from_bytes(registration.key),claim,DutyRoleV1::Supplier,actor,
+                        terms.bond,terms.lot,terms.principal,&payload)?;
+                    let sig=ml_dsa_87::sign(&signer.signing_key,&duty.message(),DOMAIN,randomness()?).map_err(|_|"FastCourt supplier ms consent")?;
+                    payload=duty.wrap(&payload,&[&sig])?;
+                }
+                transactions.push(fund(&config, publication_fee, payload)?);
             }
             let mut packet = serde_json::json!({"claim":claim,"marker":claim,"body":body,"answer":answer,"gc2":input.gc2_journal(),"transactions":transactions});
             if let Some((path, bytes)) = retained {
                 packet["retainedOriginal"] = serde_json::json!(path);
                 packet["retainedOriginalJournalBytes"] = serde_json::json!(bytes);
             }
-            packet
+            Ok(packet)
+            };
+            if let Some((scope,authority))=fast_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
+            else { create_packet()? }
         }
         Operation::Replay { original_block, panel_seed, replay_directory, history_filing_directory, responsibility, fees: [reply_fee, reference_fee] } => {
             let original = original_block.open(state)?;
@@ -1653,6 +1701,7 @@ fn prepare_with_tip(
                 }
                 return Err(format!("G14 replay cannot approve this Original; comparison retained at {}", retained.display()).into());
             }
+            misaka_palw_remote::tb1_exposure::exec_input::opening_journal::payload_retirement::require_available(directory,reference.claim)?;
             let retained = retain_record(pending, directory, &format!("g14-{}.jsonl", hex(&draw.duty)))?;
             if let Some(file) = tiles {
                 retain_record(file, directory, &format!("original-{}.tiles", reference.claim))?;
@@ -1668,6 +1717,22 @@ fn prepare_with_tip(
                     Err(e) => return Err(e.into()),
                 }
             }
+            let fast_journal = if registration.fast_final.is_some() {
+                let responsibility_pin=responsibility.as_ref().map(|(liability,owner,fee)|
+                    -> Result<serde_json::Value,Box<dyn std::error::Error>> {
+                    Ok(serde_json::json!({"contract":hex(&liability.message(&panel.verification_key,&owner.verification_key)),
+                        "fee":packet_journal::funding_pin(fee)?,"owner":kaspa_hashes::blake2b_512_address_payload(owner.verification_key.as_slice())}))
+                }).transpose()?;
+                let scope=serde_json::json!({"network":Hash64::from_bytes(chain),"registration":Hash64::from_bytes(registration.key),
+                    "slot":request.slot,"role":"panel","worker":kaspa_hashes::blake2b_512_address_payload(panel.verification_key.as_slice())});
+                let authority=serde_json::json!({"params":params.consensus_params_id(),"schedule":params.consensus_schedule_id(),
+                    "cycle":registration.fast_final,"claim":reference.claim,"original":original.hash(),"duty":hex(&draw.duty),
+                    "body":hex(&borsh::to_vec(&body)?),"close":close.hash(),"certificate":cert.certificate(),
+                    "deadline":approval_end,"responsibility":responsibility_pin,
+                    "fees":[packet_journal::funding_pin(&reply_fee)?,packet_journal::funding_pin(&reference_fee)?]});
+                Some((scope,authority))
+            } else { None };
+            let create_packet = || -> Result<serde_json::Value,Box<dyn std::error::Error>> {
             let sig = retained_panel_approval(&panel_seed, &draw.duty, &panel)?;
             let replies = [(&panel.verification_key, &sig)];
             let marker = Hash64::from_bytes(panel_reply_commitment(&draw.duty, &draw.selected, &replies)?);
@@ -1681,11 +1746,22 @@ fn prepare_with_tip(
                     .map_err(|_| "G14 liability signature")?;
                 let owner_signature = ml_dsa_87::sign(&owner.signing_key, &message, DOMAIN, randomness()?)
                     .map_err(|_| "G14 Bond owner consent")?;
-                transactions.push(fund(&config, fee,
-                    liability.payload(&panel.verification_key, &panel_signature, &owner_signature))?);
+                let mut payload=liability.payload(&panel.verification_key,&panel_signature,&owner_signature);
+                if let Some(cycle)=registration.fast_final {
+                    use kaspa_consensus_core::palw_tb1::fast_court_consent::{DutyTermsV1,DutyRoleV1,DOMAIN};
+                    let duty=DutyTermsV1::new(cycle,Hash64::from_bytes(registration.key),reference.claim,DutyRoleV1::Panel,liability.actor,
+                        liability.bond,liability.lot,liability.cap,&payload)?;
+                    let approval=ml_dsa_87::sign(&panel.signing_key,&duty.message(),DOMAIN,randomness()?).map_err(|_|"FastCourt PANEL ms approval")?;
+                    let consent=ml_dsa_87::sign(&owner.signing_key,&duty.message(),DOMAIN,randomness()?).map_err(|_|"FastCourt PANEL owner ms consent")?;
+                    payload=duty.wrap(&payload,&[&approval,&consent])?;
+                }
+                transactions.push(fund(&config,fee,payload)?);
             }
-            serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
-                "marker":marker,"g14Approval":terms,"transactions":transactions})
+            Ok(serde_json::json!({"claim":reference.claim,"body":body,"answer":answer,"retainedReplay":retained,"jobTokenIds":ids,
+                "marker":marker,"g14Approval":terms,"transactions":transactions}))
+            };
+            if let Some((scope,authority))=fast_journal { packet_journal::once(directory,&scope,&authority,create_packet)? }
+            else { create_packet()? }
         }
     };
     Ok(serde_json::json!({"point":point.block,"close":close.hash(),"certificate":cert.certificate(),"slot":request.slot,

@@ -610,6 +610,7 @@ impl PalwChainStateV2 {
 
     /// Whether this candidate DAA belongs to the Claim's reserved marker turn.
     pub fn qf1_marker_turn_at(&self, claim: Hash64, daa: u64) -> bool {
+        match self.fast_court_marker_available(claim){Ok(Some(available))=>return available,Err(_)=>return false,Ok(None)=>{}}
         self.qf1_next_marker_daa(claim, daa) == Some(daa)
     }
 
@@ -696,6 +697,8 @@ impl PalwChainStateV2 {
             let Ok((deadline, reservation)) = identity(key) else { return true };
             let Ok((close, hard, _, _, _)) = read_row(raw, deadline) else { return true };
             let Ok(owner) = checked_owner(route, deadline, reservation, close, hard) else { return true };
+            if owner.is_some_and(|c|self.fast_final_contract_exists(c).unwrap_or(false))
+                || self.fast_court_owns_reservation(reservation).unwrap_or(false){continue;}
             if daa > hard && owner.is_none_or(|owner| !self.qf1_unresolved_post_final_duty(owner)) {
                 continue;
             }
@@ -777,11 +780,29 @@ impl PalwChainStateV2 {
         fits(limit, occupied.used)
     }
 
+    /// Native legacy residue before admitting the separate ms Court lane.
+    pub(crate) fn fast_court_legacy_service(&self,now:u64)->Result<(ServiceVector,bool),&'static str>{
+        let Some(route)=self.kernel_route.as_ref() else{return Ok((ServiceVector::default(),false))};
+        let base=self.service_occupancy_base(route,now,ServiceVector::default(),false,false)?;
+        let unit=ServiceVector {compute_mass:1,transient_mass:1,verification_units:1};
+        let maximum=ServiceVector {compute_mass:u64::MAX,transient_mass:u64::MAX,verification_units:u64::MAX};
+        let marker=match self.check_service_vector_at_close(now,now,unit,maximum,None,false,false){
+            Ok(())=>base.other_live,
+            Err("historical winner still holds unquantified Court service"|"GC2 occupies the shared Court marker window")=>true,
+            Err(e)=>return Err(e),
+        };
+        Ok((base.used,marker))
+    }
+
     /// Mass that can share the candidate's block, plus every live verification total.
     /// Another shared turn is a different block. An unphased candidate can meet the busiest turn.
     fn service_occupancy(
         &self, route: &PalwKernelRouteStateV1, now: u64, demand: ServiceVector, candidate_phased: bool,
     ) -> Result<ServiceOccupancy, &'static str> {
+        self.service_occupancy_base(route,now,demand,candidate_phased,true)
+    }
+    fn service_occupancy_base(&self,route:&PalwKernelRouteStateV1,now:u64,demand:ServiceVector,candidate_phased:bool,include_ms:bool)
+        ->Result<ServiceOccupancy,&'static str>{
         let mut legacy_compute = if candidate_phased { 0 } else { demand.compute_mass };
         let mut legacy_transient = if candidate_phased { 0 } else { demand.transient_mass };
         let mut phased_compute = if candidate_phased { demand.compute_mass } else { 0 };
@@ -795,6 +816,12 @@ impl PalwChainStateV2 {
                 return Err("winner service vector starts after candidate DAA");
             }
             let owner = checked_owner(route, deadline, reservation, close, hard)?;
+            if self.fast_court_owns_reservation(reservation).map_err(|_|"invalid prior ms Court capacity")?{continue;}
+            // Only a newly signed ms contract transfers service ownership.
+            // Actual stock/funding keep their original native ownership.
+            if let Some(claim)=owner {
+                if self.fast_final_contract_exists(claim).map_err(|_|"invalid native ms Court contract")? {continue;}
+            }
             // Same duty as the marker turn: open material, split filing, or
             // opening exhaustion keeps the Mass after the hard DAA.
             if now > hard && owner.is_none_or(|claim| !self.qf1_unresolved_post_final_duty(claim)) {
@@ -821,6 +848,13 @@ impl PalwChainStateV2 {
                 legacy_compute = legacy_compute.checked_add(compute).ok_or("winner service compute Mass exhausted")?;
                 legacy_transient = legacy_transient.checked_add(transient).ok_or("winner service transient Mass exhausted")?;
             }
+        }
+        if include_ms {
+            let (count,ms)=self.fast_court_reserved_service().map_err(|_|"invalid reserved ms Court service")?;
+            other_live|=count>0;
+            legacy_compute=legacy_compute.checked_add(ms.compute_mass).ok_or("ms Court compute capacity overflow")?;
+            legacy_transient=legacy_transient.checked_add(ms.transient_mass).ok_or("ms Court transient capacity overflow")?;
+            verification=verification.checked_add(ms.verification_units).ok_or("ms Court verification capacity overflow")?;
         }
         Ok(ServiceOccupancy {
             other_live,

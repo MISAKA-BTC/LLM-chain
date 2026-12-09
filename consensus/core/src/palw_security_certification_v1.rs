@@ -520,6 +520,9 @@ impl Fow1CertificationSubjectV1 {
     /// Read only the dedicated, decided native Gate C row for this subject.
     /// The Gate C writer must independently commit, draw and decide that row.
     pub fn is_security_certified(&self, state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, now: u64) -> bool {
+        if self.minimal_contract(state) != Some(false) {
+            return self.minimal_payment(state, params, now).is_some();
+        }
         self.certified_row(state, params, now).is_some()
     }
 
@@ -539,6 +542,7 @@ impl Fow1CertificationSubjectV1 {
         params: &crate::palw_state_v2::PalwStateParamsV2,
         now: u64,
     ) -> Option<Fow1CertifiedPaymentV1> {
+        if self.minimal_contract(state)? { return self.minimal_payment(state, params, now); }
         let producer = self.producer?;
         let payout = state.bond(&producer)?.payout_payload;
         if let Some(owner) = state.qf1_post_final_subject(self.source.claim) {
@@ -589,6 +593,36 @@ impl Fow1CertificationSubjectV1 {
             workers_vest: params.rcore_plus_active_at(final_daa),
             reward_held_until: crate::palw_g14_gates_v1::palw_certified_final_reward_held_until_v1(params, self.accepted_daa, liability_start),
         })
+    }
+
+    fn minimal_contract(&self, state: &PalwChainStateV2) -> Option<bool> {
+        let Some((terms, _)) = state.fast_final_cycle_terms(self.source.claim).ok()? else { return Some(false) };
+        Some(state.fast_cycle_offer_for_terms(&terms).ok()??.offer.job.economics.is_some())
+    }
+
+    /// New-profile payment authority uses its two native independent replays,
+    /// funded public start and completed public window. Legacy certification
+    /// rows are neither synthesized nor used as substitutes for these issuers.
+    fn minimal_payment(
+        &self, state: &PalwChainStateV2, params: &crate::palw_state_v2::PalwStateParamsV2, now: u64,
+    ) -> Option<Fow1CertifiedPaymentV1> {
+        let completion = state.verified_minimal_public_completion(self.source.claim).ok()??;
+        let final_receipt = completion.final_receipt();
+        let producer = final_receipt.producer();
+        let payout = state.bond(&producer)?.payout_payload;
+        let final_daa = final_receipt.final_point().daa_score;
+        if *final_receipt.subject() != *self || self.producer != Some(producer)
+            || state.last_point() != Some(completion.checked_at()) || final_daa > now
+            || !self.matches_original_receipt(state)
+            || state.qf1_final_work_owner(self.work) != Some(Hash64::from_bytes(self.id))
+            || state.qf1_final_attempt_owner_for(self.source).ok()? != Some(Hash64::from_bytes(self.id))
+            || crate::palw_tb1::exec_registration::bonded_beneficiary(&producer, payout) != self.beneficiary
+            || !state.paid_work_authorized(self, now, None) || !state.qf1_award_court_ready(self.source.claim, now)
+        { return None; }
+        let horizon = state.qf1_deadlines(self.source.claim)?.liability_until;
+        Some(Fow1CertifiedPaymentV1 { miner: producer, evidence_expiry: horizon.checked_add(1)?,
+            bonded_final_daa: Some(final_daa), settled_at_final: Some(final_receipt.settled_at_final()),
+            workers_vest: params.rcore_plus_active_at(final_daa), reward_held_until: None })
     }
 
     fn certified_row(

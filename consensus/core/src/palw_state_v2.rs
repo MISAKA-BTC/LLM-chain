@@ -2532,7 +2532,7 @@ pub fn palw_claim_safe_contribution_v3(
 /// A bond identity — its registration outpoint — with the total order `TransactionOutpoint`
 /// itself does not carry. The order is `(transaction_id, index)`, both fixed-width, so map
 /// iteration (and therefore every root) is identical on every ISA.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct PalwBondKeyV2(pub TransactionOutpoint);
 
 impl PartialOrd for PalwBondKeyV2 {
@@ -6010,7 +6010,7 @@ pub struct PalwEpochBudgetsV2 {
 
 /// One chain point, as the transition consumes it. `blue_score` must strictly increase along a
 /// chain and `daa_score` must not decrease; the transition enforces both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize, serde::Serialize, serde::Deserialize)]
 pub struct PalwBlockContextV2 {
     pub block: BlockHash,
     pub daa_score: u64,
@@ -12023,6 +12023,17 @@ mod gc2_state_rows;
 pub mod gc2_original_receipt;
 pub mod gc2_protocol_profile;
 pub mod gc2_certification;
+pub mod court6h;
+pub mod fast_cycle;
+pub mod fast_jobs;
+pub mod minimal_selection;
+pub mod minimal_review;
+pub mod model_ccu;
+pub mod minimal_operator;
+pub mod natural_target;
+pub mod minimal_reward;
+pub mod fast_vss;
+pub mod fast_vss_v2;
 mod gc2_fault_receipt;
 pub use gc2_fault_receipt::Gc2FaultReceipt;
 pub mod gc2_dealer_reader;
@@ -16344,6 +16355,28 @@ fn apply_palw_transition_v7_inner(
     if let Some(gc2) = &extras.gc2_dealer_activation {
         gc2_dealer_fold::fold_dealer_activation(&mut builder, parent, ctx, gc2)?;
     }
+    for debit in &extras.fast_job_original_debits {
+        fast_jobs::funding::fold_original_debit(&mut builder,parent,ctx,debit)?;
+    }
+    // Advance recurring preparation on the accepting parent's authenticated
+    // clock before QF1 consumes Ready and before the carrier cursor changes.
+    if let Some(Ok(carrier))=&extras.exec_carrier {
+        if carrier.block()!=ctx.block {
+            return Err(PalwStateV2Error::DeltaMismatch("recurring preparation carrier differs from accepting block"));
+        }
+        natural_target::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+        fast_vss::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+        fast_vss_v2::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+    }
+    court6h::begin_block(&mut builder, ctx)?;
+    let has_fast_original=matches!(private_qf1_court.as_ref(),Some(Qf1TerminalUpdate::Original(admission)) if admission.fast_final.is_some());
+    let natural_winner=match private_qf1_court.as_ref() {
+        Some(Qf1TerminalUpdate::Original(admission)) if admission.fast_final.is_some()=>Some(admission.original),
+        _=>None,
+    };
+    if has_fast_original!=extras.fast_job_original_proposal.is_some(){
+        return Err(PalwStateV2Error::DeltaMismatch("Fast Original lacks its exact funded native proposal"));
+    }
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
     if let Some(court) = private_qf1_court {
         if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
@@ -16352,6 +16385,26 @@ fn apply_palw_transition_v7_inner(
             qf1_terminal_court::fold_terminal_court(&mut builder, parent.last_point().map(|point| point.block), ctx, court)?;
             gc2_fault_receipt::commit(&mut builder, *ctx, fault)?;
         }
+    }
+    if let Some(proposal)=&extras.fast_job_original_proposal {
+        fast_jobs::funding::fold_original_proposal(&mut builder,ctx,proposal)?;
+    }
+    if let Some(claim)=natural_winner { natural_target::record_winner(&mut builder,ctx,claim)?; }
+    // Timely evidence precedes expiration; new certification and settlement follow it.
+    court6h::sweep(&mut builder, ctx)?;
+    if !builder.state.fast_cycle_leases()
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 active leases: {error}")))?.is_empty()
+    {
+        let carrier = extras.exec_carrier.as_ref().and_then(|value| value.as_ref().ok())
+            .filter(|carrier| carrier.block() == ctx.block)
+            .ok_or(PalwStateV2Error::DeltaMismatch("active cycle lease lacks an authenticated accepting clock"))?;
+        let leases = builder.state.fast_cycle_leases()
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid active job lease"))?;
+        let clock = leases.first().ok_or(PalwStateV2Error::DeltaMismatch("missing active job lease"))?
+            .elapsed_clock(carrier.inclusion_window().rate_clock_ms)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid accepting job clock"))?;
+        fast_jobs::sweep(&mut builder, ctx, clock)?;
+        fast_cycle::sweep(&mut builder, ctx.daa_score, carrier.inclusion_window().rate_clock_ms)?;
     }
     gc2_dealer_lifecycle::selected_slots::finish_block(&mut builder, ctx, extras.gc2_dealer_stage.as_ref())?;
     gc2_dealer_lifecycle::selected_slots::finish_conditional(&mut builder,parent,ctx,extras.gc2_dealer_stage.as_ref(),free_conditional)?;
@@ -17145,7 +17198,23 @@ fn apply_palw_transition_v7_inner(
     builder.claim_local_retired_exec_events_v24.clear();
     builder.claim_local_retired_claim_events_v25.clear();
     builder.state.validate_public_verification_delta_v1(&builder.entries, false)?;
+    court6h::validate_completed_state(&builder.state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed clock: {error}")))?;
+    fast_cycle::validate_state(&builder.state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed lease: {error}")))?;
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
+    fast_jobs::finish_delta(&builder.state,&delta)?;
+    fast_vss::finish_delta(&builder.state,&delta)?;
+    fast_vss_v2::finish_delta(&builder.state,&delta)?;
+    minimal_review::check_delta(&delta)?;
+    minimal_reward::check_delta(&delta)?;
+    minimal_reward::finish_delta(&builder.state, &delta)?;
+    minimal_selection::check_delta(&delta)?;
+    model_ccu::check_delta(&delta)?;
+    minimal_operator::check_delta(&delta)?;
+    model_ccu::finish_delta(&builder.state,&delta)?;
+    minimal_operator::finish_delta(&builder.state,&delta)?;
+    natural_target::check_delta(&builder.state,&delta)?;
     let materials =
         PositiveAssignmentMaterialOutcomeV2 { records: builder.assignment_materials, case_records: builder.assignment_case_materials };
     materials.validate_v2(&delta.entries)?;
@@ -22055,6 +22124,10 @@ pub struct PalwTransitionExtrasV1 {
     pub gc2_idle_source:Option<gc2_dealer_lifecycle::Gc2IdleOpportunity>,
     pub gc2_claim_quota:Option<gc2_dealer_lifecycle::ClaimQuotaProof>,
     pub gc2_dealer_stage_debits: Vec<gc2_dealer_publication::Gc2StageDebit>,
+    /// Authenticated Original source is only a proposal. Ordinary accepted
+    /// native UTXO spending below supplies the separate economic receipt.
+    pub fast_job_original_proposal: Option<fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
+    pub fast_job_original_debits: Vec<fast_jobs::funding::FastJobOriginalDebit>,
     pub gc2_panel_enrollments: Vec<gc2_panel_v2::AcceptedPanelEnrollmentV2>,
     /// A verified branch-local GC2 observation. The global certificate
     /// stream has an independent authenticated input.
@@ -24528,6 +24601,19 @@ pub(crate) fn replay_delta_owned_v1(
     params: &PalwStateParamsV2,
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
+    court6h::check_delta(&state, delta, revert)?;
+    fast_cycle::check_delta(&state, delta, revert)?;
+    fast_jobs::check_delta(&state, delta, revert)?;
+    fast_vss::check_delta(&state, delta, revert)?;
+    fast_vss_v2::check_delta(&state, delta, revert)?;
+    minimal_review::check_delta(delta)?;
+    minimal_reward::check_delta(delta)?;
+    minimal_selection::check_delta(delta)?;
+    model_ccu::check_delta(delta)?;
+    minimal_operator::check_delta(delta)?;
+    natural_target::check_delta(&state,delta)?;
+    fast_cycle::validate_state(&state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
     palw_claim_local_execution_cohort_census_v15::prepare_compact_replay_activity_v15(&mut state, params, delta);
     use crate::palw_staged_court_state_v1::{PalwStagedCourtKeyV1 as CourtKey, PalwStagedCourtRowV1 as CourtRow};
     // A verified tokenizer may only enter a trusted journal as an immutable
@@ -24703,6 +24789,17 @@ pub(crate) fn replay_delta_owned_v1(
     rebuild_capacity_weight_index_v1(&mut state, params);
     palw_claim_local_execution_cohort_census_v15::settle_replay_boundary_v15(&mut state, params)?;
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
+    court6h::finish_delta(&state, delta)?;
+    fast_cycle::finish_delta(&state, delta)?;
+    fast_jobs::finish_delta(&state, delta)?;
+    fast_vss::finish_delta(&state, delta)?;
+    fast_vss_v2::finish_delta(&state, delta)?;
+    model_ccu::finish_delta(&state,delta)?;
+    minimal_reward::finish_delta(&state, delta)?;
+    minimal_operator::finish_delta(&state,delta)?;
+    natural_target::check_delta(&state,delta)?;
+    fast_cycle::validate_state(&state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
     Ok(state)
 }
 
@@ -27876,6 +27973,19 @@ impl PalwStateCarriageV2 {
         state.rebuild_vesting_indices();
         state.assert_internal_consistency_v3(params, uncertified_weightless, canonical_work_daa)?;
         state.assert_deadline_consistency(params)?;
+        court6h::validate_completed_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored clock: {error}")))?;
+        fast_cycle::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
+        fast_jobs::validate_state(&state)?;
+        fast_vss::validate_restored_state(&state)?;
+        fast_vss_v2::validate_restored_state(&state)?;
+        minimal_review::validate_restored_state(&state)?;
+        minimal_reward::validate_restored_state(&state)?;
+        minimal_selection::validate_restored_state(&state)?;
+        model_ccu::validate_restored_state(&state)?;
+        minimal_operator::validate_restored_state(&state)?;
+        natural_target::validate_state(&state).map_err(|_| PalwStateV2Error::DeltaMismatch("restored natural target state"))?;
         if let Some(expected) = expected_root {
             let got = state.state_root();
             if got != expected {

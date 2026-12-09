@@ -536,7 +536,7 @@ pub(super) fn apply_registration(
         || point.daa_score >= vote.proposal.deadline_exclusive
         || head != Some((vote.anchor, vote.proposal.generation))
         || builder.state.retired_artifact(vote.proposal.artifact_root)
-        || !vote.proposal.matches_registration(object, kernel)
+        || !super::model_ccu::matches_registration(&builder.state, &vote, object, kernel)
     {
         return Err(refused("registration differs from the current approved execution contract"));
     }

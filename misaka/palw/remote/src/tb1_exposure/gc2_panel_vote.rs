@@ -290,6 +290,40 @@ pub fn poll_local_vote(
     slot: Hash64,
     root: &Path,
 ) -> io::Result<Option<SignedPanelVoteV2>> {
+    if params.palw_fast_final600.is_some() {
+        return Err(invalid("FastFinal600 P2 worker requires finite signing authority"));
+    }
+    poll_local_vote_with_authority(native, params, tip, slot, root, &mut |_| Ok(()))
+}
+
+/// Exact settings and native selected duty passed to the host's finite operation
+/// authority before replay, recovery and signing. It exposes no secret key.
+#[derive(Clone, Debug)]
+pub struct WorkerVoteScopeV1 {
+    pub worker_configuration: Hash64,
+    pub duty: Hash64,
+    pub binding: Hash64,
+    pub worker_key: [u8; 2592],
+    pub admitted_daa: u64,
+    pub tip: Hash64,
+    pub import_epoch: u64,
+}
+
+pub fn worker_configuration_id(raw: &[u8]) -> Hash64 {
+    let mut hash = Sha3_512::new();
+    hash.update(b"MISAKA/autonomous-worker-configuration/v1");
+    hash.update(raw);
+    Hash64::from_bytes(hash.finalize().into())
+}
+
+pub fn poll_local_vote_with_authority(
+    native: &dyn ConsensusApi,
+    params: &Params,
+    tip: Hash64,
+    slot: Hash64,
+    root: &Path,
+    authority: &mut dyn FnMut(&WorkerVoteScopeV1) -> io::Result<()>,
+) -> io::Result<Option<SignedPanelVoteV2>> {
     let Some(profile) = params.isolated_gc2_profile().filter(|p| p.manifest().version == 2) else {
         return Ok(None);
     };
@@ -310,6 +344,18 @@ pub fn poll_local_vote(
     // A fork may change the accepted Original, draw or seed certificate for this
     // registered duty. None of those mutable coordinates may create another lock.
     let name = journal_name(cfg.genesis, cfg.profile, scope.context.registration_id, scope.context.exec_slot, &scope.key);
+    let worker_scope = |native: &dyn ConsensusApi| -> io::Result<WorkerVoteScopeV1> {
+        Ok(WorkerVoteScopeV1 {
+            worker_configuration: worker_configuration_id(&raw),
+            duty: Hash64::from_bytes(Sha3_512::digest(name.as_bytes()).into()),
+            binding: Hash64::from_bytes(Sha3_512::digest(borsh::to_vec(&scope.intent)?).into()),
+            worker_key: scope.key,
+            admitted_daa: native.get_header(tip).map_err(io::Error::other)?.daa_score.max(native.get_virtual_daa_score()),
+            tip,
+            import_epoch: epoch,
+        })
+    };
+    authority(&worker_scope(native)?)?;
     let recheck = || -> io::Result<()> {
         if read_scope(native, native.get_sink(), slot, epoch, &cfg)?.as_ref() != Some(&scope) {
             return Err(io::ErrorKind::WouldBlock.into());
@@ -318,12 +364,14 @@ pub fn poll_local_vote(
     };
     if let Some(vote) = restored(journal, &name, &scope.intent, &scope.key)? {
         recheck()?;
+        authority(&worker_scope(native)?)?;
         return Ok(Some(vote));
     }
     let Some(matched) = replay_result(native, tip, slot, model, &scope)? else {
         return Ok(None);
     };
     recheck()?;
+    authority(&worker_scope(native)?)?;
     let vote = authorize_vote(matched, journal, &name, &scope.intent, &seed_path, &scope.key)?;
     recheck()?;
     Ok(Some(vote))

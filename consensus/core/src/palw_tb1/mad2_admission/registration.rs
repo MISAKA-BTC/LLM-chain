@@ -136,13 +136,39 @@ pub fn open_registered_hex64(
     (bound.bound_daa <= daa && bound.inner_leaf_count == u64::from(decoded.spec.inventory_leaves)).then_some(decoded)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum RegistrationOpening {
     NewRegistration,
     RegisteredHex64,
+    CanonicalWork(Box<crate::palw_canonical_ccu_v1::admission::VerifiedModelWorkOpeningV1>),
+}
+impl RegistrationOpening {
+    pub fn registered_hex64(&self) -> bool {
+        match self {
+            Self::RegisteredHex64 => true,
+            Self::CanonicalWork(v) => v.registered_hex64(),
+            Self::NewRegistration => false,
+        }
+    }
 }
 
 pub(crate) fn compatible(
+    proposal: &AdmissionProposal, transactions: &[crate::tx::Transaction],
+    params: &Params, state: &crate::palw_state_v2::PalwChainStateV2, daa: u64,
+    signed: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2, &PalwConsensusObjectV2) -> bool,
+) -> Option<RegistrationOpening> {
+    use crate::palw_canonical_ccu_v1::admission::{ModelWorkAdmissionV1, verify_opening};
+    let body = ModelWorkAdmissionV1::from_transactions(transactions).ok()?;
+    let Some(body) = body else { return compatible_base(proposal, transactions, params, state, daa, signed); };
+    if proposal.registration_ref != body.registration_ref() { return None; }
+    let mut base = *proposal;
+    base.registration_ref = body.base_registration;
+    let opening = compatible_base(&base, transactions, params, state, daa, signed)?;
+    let verified = verify_opening(body, proposal, &base, transactions, params, state, daa, opening.registered_hex64()).ok()?;
+    Some(RegistrationOpening::CanonicalWork(Box::new(verified)))
+}
+
+fn compatible_base(
     proposal: &AdmissionProposal,
     transactions: &[crate::tx::Transaction],
     params: &Params,

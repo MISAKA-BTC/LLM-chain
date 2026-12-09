@@ -49,6 +49,11 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
+        self.0.palw_read_schedule_state_checked_v2(tip, block, visit)
+    }
+
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
         terms: &kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::FundingTerms,
         visit: &mut dyn FnMut(kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StagePayment) -> std::io::Result<()>,
@@ -197,6 +202,14 @@ struct CandidateCloseHistory<'a> {
     ghostdag: Option<&'a crate::model::stores::ghostdag::GhostdagData>,
 }
 impl ConsensusApi for CandidateCloseHistory<'_> {
+    fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
+        if tip == self.candidate.hash() || block == self.candidate.hash() {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "prospective candidate is not an accepted scheduling anchor"));
+        }
+        self.base.palw_tb1_read_schedule_state(tip, block, visit)
+    }
+
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
         terms: &kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::FundingTerms,
         visit: &mut dyn FnMut(kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StagePayment) -> std::io::Result<()>,
@@ -1165,7 +1178,111 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         mut lookup: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<kaspa_consensus_core::tx::UtxoEntry>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        if let Some(tx) = candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_fast_final600::offer::TAG))
+        {
+            if candidate.transactions.iter().filter(|tx|
+                tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                || state.last_point().is_none_or(|point| point.block != parent)
+                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+            { return Ok(None); }
+            let locks = self.palw_v2_locked_bond_outpoints(state, candidate.header.daa_score)?;
+            let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
+                blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
+            let checked = kaspa_consensus_core::palw_state_v2::fast_jobs::verify_admission(
+                &self.native_redemption_params_v33, &CloseHistory(self,Some(state)), state, point, &tx.payload,
+                |input| candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|i|i.previous_outpoint==*input)),
+                &mut lookup, |input|locks.contains(input));
+            return Ok(private_tb1_evidence_result(checked)?
+                .map(|proof| Qf1TerminalUpdate::FastJobOffer(Box::new(proof))));
+        }
+        if let Some(tx)=candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::fast_vss_v2::channels::TAG)) {
+            if candidate.transactions.iter().filter(|tx|tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count()!=1
+                || state.last_point().is_none_or(|point|point.block!=parent)
+                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err() {return Ok(None);}
+            let point=PalwBlockContextV2{block:candidate.hash(),daa_score:candidate.header.daa_score,
+                blue_score:candidate.header.blue_score,subsidy:self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score)};
+            let checked=kaspa_consensus_core::palw_state_v2::fast_vss_v2::verify_channels(
+                &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,&tx.payload,
+                |source|if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source)){None}
+                    else{lookup(source).map(|entry|entry.amount)});
+            return Ok(private_tb1_evidence_result(checked)?.map(|receipt|Qf1TerminalUpdate::ThreePurposeChannels(Box::new(receipt))));
+        }
+        if let Some(tx)=candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_minimal_operator_v1::TAG)) {
+            if candidate.transactions.iter().filter(|tx|tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count()!=1
+                || state.last_point().is_none_or(|point|point.block!=parent)
+                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err(){return Ok(None);}
+            let point=PalwBlockContextV2{block:candidate.hash(),daa_score:candidate.header.daa_score,
+                blue_score:candidate.header.blue_score,subsidy:self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score)};
+            let checked=kaspa_consensus_core::palw_state_v2::minimal_operator::verify_admission(
+                &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,&tx.payload,
+                |source|if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source)){None}
+                    else{lookup(source).map(|entry|entry.amount)});
+            return Ok(private_tb1_evidence_result(checked)?.map(|receipt|Qf1TerminalUpdate::MinimalOperator(Box::new(receipt))));
+        }
         let mut unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| lookup(point).map(|entry| entry.amount);
+        if let Some(tx) = candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && (tx.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_vss::PUBLIC_TAG)
+                    || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_vss::READY_TAG)))
+        {
+            if candidate.transactions.iter().filter(|tx|
+                tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                || state.last_point().is_none_or(|point| point.block != parent)
+                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+            { return Ok(None); }
+            let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
+                blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
+            let Some(new_round)=private_tb1_evidence_result(
+                kaspa_consensus_core::palw_state_v2::fast_vss_v2::owns_vss_packet(state,&tx.payload))? else{return Ok(None)};
+            if new_round {
+                let checked=kaspa_consensus_core::palw_state_v2::fast_vss_v2::verify_packet(
+                    &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,&tx.payload,
+                    |source|if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source)){None}
+                        else{unspent(source)});
+                return Ok(private_tb1_evidence_result(checked)?.map(|receipt|Qf1TerminalUpdate::ThreePurposePacket(Box::new(receipt))));
+            }
+            let checked = kaspa_consensus_core::palw_state_v2::fast_vss::verify_packet(
+                &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state, point, &tx.payload,
+                |source| if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source))
+                    {None} else {unspent(source)});
+            return Ok(private_tb1_evidence_result(checked)?
+                .map(|receipt| Qf1TerminalUpdate::FastCyclePacket(Box::new(receipt))));
+        }
+        if let Some(tx) = candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && (tx.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_release::SHORT_TAG)
+                    || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_release::RELEASE_TAG)
+                    || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_release::CERTIFICATE_TAG)))
+        {
+            if candidate.transactions.iter().filter(|tx|
+                tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                || state.last_point().is_none_or(|point| point.block != parent)
+                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+            { return Ok(None); }
+            let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
+                blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
+            let Some(new_round)=private_tb1_evidence_result(
+                kaspa_consensus_core::palw_state_v2::fast_vss_v2::owns_publication_packet(state,&tx.payload))? else{return Ok(None)};
+            if new_round {
+                let checked=kaspa_consensus_core::palw_state_v2::fast_vss_v2::verify_publication(
+                    &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,&tx.payload,
+                    |source|if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source)){None}
+                        else{unspent(source)});
+                return Ok(private_tb1_evidence_result(checked)?.map(|receipt|Qf1TerminalUpdate::ThreePurposePublication(Box::new(receipt))));
+            }
+            let checked = kaspa_consensus_core::palw_state_v2::fast_vss::verify_publication(
+                &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state, point, &tx.payload,
+                |source| if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source))
+                    {None} else {unspent(source)});
+            return Ok(private_tb1_evidence_result(checked)?
+                .map(|receipt| Qf1TerminalUpdate::FastCyclePublication(Box::new(receipt))));
+        }
         use kaspa_consensus_core::palw_tb1::{
             rebootstrap::{RecoveryReceipt, certificate_from_block},
             vss_public::successor_ready::{JOINT_READY_TAG, joint_ready_at_parent},
@@ -1174,6 +1291,19 @@ impl VirtualStateProcessor {
             use kaspa_consensus_core::{palw_tb1::common_keys, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
             use kaspa_consensus_core::palw_tb1::{common_rebootstrap, stage_capacity::Allocation};
             use kaspa_consensus_core::palw_tb1::vss_public::successor_ready::{COMMON_JOINT_TAG, CommonVssEpoch, common_joint_ready_at_parent};
+            if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_fast_final600::cycle::LEASE_TAG))
+            {
+                if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                    || state.last_point().is_none_or(|point| point.block != parent)
+                    || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+                { return Ok(None); }
+                let checked = kaspa_consensus_core::palw_state_v2::fast_cycle::verify_admission(
+                    &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state,
+                    candidate.hash(), candidate.header.daa_score, &tx.payload, &mut unspent);
+                return Ok(private_tb1_evidence_result(checked)?
+                    .map(|receipt| Qf1TerminalUpdate::FastCycleLease(Box::new(receipt))));
+            }
             if let Some(tx) = candidate.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && (tx.payload.starts_with(common_rebootstrap::TAG) || tx.payload.starts_with(common_rebootstrap::KEY_BOUND_TAG))) {
                 let unavailable = |_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable);
                 if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1

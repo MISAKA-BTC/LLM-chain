@@ -128,11 +128,15 @@ impl SupplierTerms {
 pub(crate) fn consent(state: &PalwChainStateV2, txs: &[Transaction], chain: &[u8;64], reference: &Moe2AwardReference,
     registration: &[u8;64], body: &[u8;QF1_ORIGINAL_BODY_BYTES], policy: Policy, liability_until: u64)
     -> Result<Option<(SupplierTerms, Option<SupplierFunding>)>, &'static str> {
-    let mut rows = txs.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
-        .filter_map(|tx| tx.payload.strip_prefix(TAG).map(|wire| (wire, false))
-            .or_else(|| tx.payload.strip_prefix(FUNDED_TAG).map(|wire| (wire, true))));
-    let Some((mut wire, funded)) = rows.next() else { return Ok(None) };
-    if rows.next().is_some() { return Err("duplicate QF1 material supplier"); }
+    let mut found=None;
+    for tx in txs.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE) {
+        let payload=super::fast_court_consent::legacy_payload(&tx.payload)?;
+        if let Some(row)=payload.strip_prefix(TAG).map(|wire|(wire,false))
+            .or_else(||payload.strip_prefix(FUNDED_TAG).map(|wire|(wire,true))) {
+            if found.replace(row).is_some(){return Err("duplicate QF1 material supplier");}
+        }
+    }
+    let Some((mut wire,funded))=found else {return Ok(None)};
     let terms = SupplierTerms::deserialize(&mut wire).map_err(|_| "invalid supplier contract")?;
     let funding = if funded {
         let f = SupplierFunding::deserialize(&mut wire).map_err(|_| "invalid signed supplier funding")?;

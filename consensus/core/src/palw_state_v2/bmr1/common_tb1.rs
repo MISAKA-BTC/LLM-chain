@@ -241,3 +241,26 @@ pub(in crate::palw_state_v2) fn release_service_seat(builder: &mut TransitionBui
     builder.write_kernel_row_encoded_v1(TABLE, &holder_lease_balance_key(bond), (total != 0).then_some(&total))?;
     Ok(())
 }
+
+
+/// Exact retained rows owned by a new cycle service reservation. Existing
+/// source balances belong to their original source and have fixed-width value
+/// updates; each new duty owns its own immutable lot and live duty pointer.
+pub(in crate::palw_state_v2) fn cycle_retained_bytes(
+    state: &PalwChainStateV2, id: Hash64, seats: &[(Hash64, PalwBondKeyV2); 4], indices: &[u64; 4],
+) -> Result<u64, PalwStateV2Error> {
+    let route = state.kernel_route.as_ref().ok_or(INVALID)?;
+    let mut total = 0u64;
+    for ((_, bond), index) in seats.iter().zip(indices) {
+        for key in [lot_key(*bond, *index), Duty::CommonService.key(id, *bond)] {
+            if let Some(raw) = route.aux.get(&(TABLE, key.clone())) {
+                let bytes = u64::try_from(key.len()).ok().and_then(|n| n.checked_add(raw.len() as u64))
+                    .and_then(|n| n.checked_add(9)).ok_or(INVALID)?;
+                total = total.checked_add(bytes).ok_or(INVALID)?;
+            }
+        }
+        let lot=state.bmr1_lot(*bond,*index).ok_or(INVALID)?;
+        if lot.model!=id||lot.funding!=*bond||lot.purpose!=Purpose::CommonService {return Err(INVALID);}
+    }
+    Ok(total)
+}

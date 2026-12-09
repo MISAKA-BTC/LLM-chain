@@ -5502,6 +5502,7 @@ dependencies = [
  "tokio",
  "toml",
  "workflow-log",
+ "zeroize",
 ]
 
 [[package]]

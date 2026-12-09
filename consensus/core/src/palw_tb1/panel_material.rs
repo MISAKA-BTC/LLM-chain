@@ -72,9 +72,12 @@ pub struct PublicMaterialTerms {
     chain: [u8;64],
     deadline: u64,
     duty: [u8;64],
+    fast:Option<crate::palw_state_v2::court6h::FastCourtWindowV1>,
 }
 
 impl PublicMaterialTerms {
+    fn hard_open(&self,daa:u64)->bool{self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
+    fn batch_fits(&self,daa:u64,count:usize)->bool{self.fast.map_or_else(||batch_fits_before_deadline(daa,count,self.deadline),|w|count>0&&w.filing_open()&&w.material_fits(count))}
     pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8;64], original: Hash64) -> Option<Self> {
         let (original_block, _) = state.qf1_original_receipt(original)?;
         let (deadline, duty) = if state.qf1_deadlines(original).is_some() {
@@ -86,7 +89,7 @@ impl PublicMaterialTerms {
             if draw.original_block != original_block || draw.chain != chain || draw.original != original { return None; }
             (draw.deadline, draw.duty)
         };
-        Some(Self { descriptor: state.qf1_winner_trace_descriptor(original), original, original_block, chain, deadline, duty, retained: state.qf1_deadlines(original).is_some() })
+        Some(Self { fast:state.fast_court_window(original).ok()?, descriptor: state.qf1_winner_trace_descriptor(original), original, original_block, chain, deadline, duty, retained: state.qf1_deadlines(original).is_some() })
     }
 }
 
@@ -102,7 +105,7 @@ impl OriginalMaterial {
 
     pub fn quote_openings(&self, state: &crate::palw_state_v2::PalwChainStateV2, duty: &PublicMaterialTerms,
         tip: Hash64, candidate_daa: u64, openings: &[PublicOpening]) -> Option<[Vec<u8>; 2]> {
-        if candidate_daa < state.last_point()?.daa_score || candidate_daa >= state.qf1_filing_end(duty.original)? { return None; }
+        if candidate_daa < state.last_point()?.daa_score || !state.qf1_filing_open_at(duty.original,candidate_daa) { return None; }
         PublicOpening::encode_batch(duty.original, openings)?;
         let mut missing = Vec::with_capacity(openings.len());
         for &position in openings {
@@ -120,7 +123,7 @@ impl OriginalMaterial {
         let request = VerifiedMaterialRequest::opening_batch(duty, tip, tip, missing.clone(), true)?;
         let mut case = request.bind_state_material(*self, self.reference, |position| state.qf1_opened_position(duty.original, position))?;
         loop {
-            if batch_fits_before_deadline(candidate_daa, missing.len(), duty.deadline)
+            if duty.batch_fits(candidate_daa, missing.len())
                 && state.qf1_material_service_fits(duty.original, candidate_daa, missing.len())
                 && state.public_opening_charge_after(&case, candidate_daa).is_some() {
                 // A free prefix can be requested now, leaving the contended
@@ -150,7 +153,7 @@ impl OriginalMaterial {
     ) -> bool {
         let [deposit, reference_tx] = pair;
         let Some(parent) = state.last_point() else { return false };
-        if candidate_daa < parent.daa_score || state.qf1_filing_end(terms.original).is_none_or(|end| candidate_daa >= end)
+        if candidate_daa < parent.daa_score || !state.qf1_filing_open_at(terms.original,candidate_daa)
             || state.qf1_court_outcome(terms.original) == Some(crate::palw_state_v2::Qf1CourtOutcome::Refuted)
             || deposit.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
             || !state.qf1_service_tail_fits(terms.original, candidate_daa, 0) { return false; }
@@ -327,7 +330,7 @@ impl VerifiedMaterialRequest {
         let index = fields.strip_prefix(&[0x83])?;
         let (coordinates, opening) = index.split_at_checked(10)?;
         if !duty.retained || original != duty.original.as_byte_slice() || coordinates[0] != 1
-            || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH || daa >= duty.deadline { return None; }
+            || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH || !duty.hard_open(daa) { return None; }
         let mut request = Self::opening_batch(duty, parent, block, PublicOpening::read_batch(duty.original, coordinates)?, true)?;
         request.supplied = Some((duty.descriptor?, opening.to_vec()));
         Some(request)
@@ -347,11 +350,11 @@ impl VerifiedMaterialRequest {
         }
         if (duty.retained && !matches!(offset, 0x82 | 0x84)) || (offset == 0x84 && !duty.retained) { return None; }
         if matches!(offset, 0x80 | 0x82 | 0x84) {
-            if duty.original.as_bytes() != *original || candidate.header.daa_score.checked_add(1)? >= duty.deadline
+            if duty.original.as_bytes() != *original || !duty.hard_open(candidate.header.daa_score.checked_add(1)?)
                 || !candidate.header.direct_parents().contains(&parent) { return None; }
             let openings = if offset == 0x84 { PublicOpening::read_range(duty.original, index)? }
                 else { PublicOpening::read_batch(duty.original, index)? };
-            if !batch_fits_before_deadline(candidate.header.daa_score, openings.len(), duty.deadline) { return None; }
+            if !duty.batch_fits(candidate.header.daa_score, openings.len()) { return None; }
             let marker = Sha3_512::new().chain_update(b"MISAKA/PALW/QF1/public-opening-request/v1")
                 .chain_update(duty.chain).chain_update(duty.duty).chain_update(duty.original_block.as_bytes())
                 .chain_update(duty.deadline.to_be_bytes()).chain_update(bytes).finalize().into();
@@ -359,7 +362,7 @@ impl VerifiedMaterialRequest {
         }
         let record = match offset { 1 => PublicEndRecord::End, 2 => PublicEndRecord::LastChunk, _ => return None };
         let index = u64::from_be_bytes(index.try_into().ok()?);
-        if duty.original.as_bytes() != *original || candidate.header.daa_score.checked_add(1)? >= duty.deadline
+        if duty.original.as_bytes() != *original || !duty.hard_open(candidate.header.daa_score.checked_add(1)?)
             || !candidate.header.direct_parents().contains(&parent) {
             return None;
         }
@@ -787,15 +790,16 @@ pub(crate) fn verify_material_reply(
     descriptor: Option<Hash64>,
     parent: Hash64,
     candidate: &Block,
+    deadline_open:bool,
 ) -> Option<MaterialCaseAnswered> {
-    let (answer, marker) = checked_material_reply(original, actor, case, descriptor, parent, candidate)?;
+    let (answer, marker) = checked_material_reply(original, actor, case, descriptor, parent, candidate,deadline_open)?;
     (qf1_marker(candidate) == Some(marker)).then_some(answer)
 }
 
 pub(crate) fn checked_material_reply(
-    original: Hash64, actor: Hash64, case: &PanelMaterialCase, descriptor: Option<Hash64>, parent: Hash64, candidate: &Block,
+    original: Hash64, actor: Hash64, case: &PanelMaterialCase, descriptor: Option<Hash64>, parent: Hash64, candidate: &Block, deadline_open:bool,
 ) -> Option<(MaterialCaseAnswered, [u8; 64])> {
-    if !case.pending || candidate.header.daa_score >= case.deadline || !candidate.header.direct_parents().contains(&parent) {
+    if !case.pending || !deadline_open || !candidate.header.direct_parents().contains(&parent) {
         return None;
     }
     let bytes = payload(candidate, REPLY_TAG)?;
@@ -866,11 +870,12 @@ fn material_opening(bytes: &[u8]) -> Option<(Hash64, &[u8], &[u8])> {
 pub(crate) fn answered_opening<'a>(
     block: &'a Block, original: Hash64, actor: Hash64, case: &PanelMaterialCase, descriptor: Option<Hash64>,
     index: u64,
+    accepted_in_window:bool,
 ) -> Option<(&'a [u8], &'a [u8])> {
     if Moe2AwardReference::from_transactions(block.transactions.iter()).ok()?.claim != original {
         return None;
     }
-    if case.pending || case.index != index || block.header.daa_score >= case.deadline {
+    if case.pending || case.index != index || !accepted_in_window {
         return None;
     }
     let bytes = payload(block, REPLY_TAG)?;
@@ -907,7 +912,7 @@ mod winner_reply_capacity_tests {
     #[test]
     fn supplied_deposit_parser_binds_one_coordinate_claim_and_exclusive_deadline() {
         let id = Hash64::from_u64_word;
-        let terms = PublicMaterialTerms {
+        let terms = PublicMaterialTerms { fast:None,
             descriptor: Some(id(1)), retained: true, original: id(2), original_block: id(3),
             chain: [4; 64], deadline: 12, duty: [5; 64],
         };

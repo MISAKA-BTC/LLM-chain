@@ -101,6 +101,9 @@ impl std::ops::Deref for PalwFpAnswerExtrasV1 {
     }
 }
 impl PalwFpAnswerExtrasV1 {
+    pub fn set_fast_job_original_proposal(&mut self,proof:crate::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer){
+        self.extras.fast_job_original_proposal=Some(proof);
+    }
     /// Install the fixed-size Court proof after validating the complete candidate.
     pub fn set_gc2_claim_quota(&mut self,proof:Option<crate::palw_state_v2::gc2_dealer_lifecycle::ClaimQuotaProof>){self.extras.gc2_claim_quota=proof;}
 
