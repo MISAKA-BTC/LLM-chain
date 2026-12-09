@@ -73,4 +73,3 @@ pub(crate) fn store(
     fs::rename(temp, path).map_err(error)?;
     File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
 }
-
