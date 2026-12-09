@@ -122,7 +122,7 @@ impl Terms {
             || self.consensus_params != params.consensus_params_id()
             || self.consensus_schedule != params.consensus_schedule_id()
             || params.palw_fast_final600.map(|p| p.id()) != Some(self.profile)
-            || self.holder != Hash64::from_bytes(kaspa_hashes::blake2b_512_address_payload(key.as_ref()))
+            || self.holder != kaspa_hashes::blake2b_512_address_payload(key.as_ref())
             || self.not_before_daa >= self.expires_daa
             || self.expires_daa > self.drain_until_daa
             || self.drain_until_daa == u64::MAX

@@ -6,7 +6,7 @@ use kaspa_consensus_core::{
 };
 use kaspa_consensusmanager::ConsensusManager;
 use kaspa_core::{
-    task::service::{AsyncService, AsyncServiceFuture},
+    task::service::{AsyncService, AsyncServiceError, AsyncServiceFuture},
     warn,
 };
 use kaspa_utils::triggers::SingleTrigger;
@@ -591,7 +591,7 @@ impl AsyncService for HolderService {
                 tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(delay)=>()}
             }
             if let Some(task) = gc_task {
-                task.await.map_err(io::Error::other)?;
+                task.await.map_err(|error| AsyncServiceError::Service(format!("TB1 holder managed GC task join failed: {error}")))?;
             }
             Ok(())
         })

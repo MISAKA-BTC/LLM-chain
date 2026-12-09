@@ -1101,7 +1101,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let (script_public_key, miner_extra, funding_job, minimal_source) = if let Some(contract) = source {
             let job = moe3_award::source_template_reference(self.config.params.genesis.hash, &request.extra_data)
                 .map_err(|why| moe3_invalid_request(None, why.to_owned()))?;
-            let (source_parent,quote)=session.spawn_blocking(move|c|{
+            let (source_parent,quote)=session.clone().spawn_blocking(move|c|{
                 let parent=c.get_sink();
                 (parent,c.palw_minimal_reward_source_quote_v1(parent,job))
             }).await;

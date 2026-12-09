@@ -345,7 +345,7 @@ impl Policy {
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
             if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
-                != Some(self.terms.payer.as_bytes())
+                != Some(self.terms.payer)
                 || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()
                 || entry.is_coinbase
                     && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
@@ -646,7 +646,12 @@ mod tests {
             fn is_consensus_in_transitional_ibd_state(&self) -> bool {
                 false
             }
-            fn pruning_import_status(&self) -> io::Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool)> {
+            fn pruning_import_status(
+                &self,
+            ) -> kaspa_consensus_core::errors::pruning::PruningImportResult<(
+                kaspa_consensus_core::pruning::PruningImportSessionStateV1,
+                bool,
+            )> {
                 Ok((Default::default(), true))
             }
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {

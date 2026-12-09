@@ -609,7 +609,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
             let (context, _, _) = opening.parts()?;
             let row = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::inspect_context(&context)
                 .map_err(|_| "invalid retained P2 owner context")?;
-            ml_dsa_87::MLDSA87VerificationKey::new(row.owner)
+            ml_dsa_87::MLDSA87VerificationKey::new(*row.owner)
         }
         _ => owner.as_ref().ok_or("missing registration owner")?.verification_key.clone(),
     };

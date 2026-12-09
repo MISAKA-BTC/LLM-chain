@@ -68,7 +68,7 @@ async fn submit(nv:&NodeView,tx:&Transaction,enabled:bool)->Result<(),CliError>{
     Ok(())
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct QuoteArgs {
     #[arg(long)] pub pinned_block:Hash64,
     #[arg(long)] pub offer:Hash64,
@@ -105,7 +105,7 @@ pub(crate) async fn quote(ctx:&Ctx,a:QuoteArgs)->CliResult{
         }else{format!("No pending earned fee for offer {} and allocation {} at {}.\n",a.offer,a.allocation,a.pinned_block)});
     Ok(())
 }
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct PendingArgs {
     #[arg(long)] pub pinned_block:Hash64,
     #[arg(long)] pub after:Option<Hash64>,

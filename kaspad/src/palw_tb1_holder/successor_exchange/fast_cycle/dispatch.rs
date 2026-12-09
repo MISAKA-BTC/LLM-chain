@@ -109,7 +109,7 @@ impl ActiveWorker {
     /// Observations may be rolled back while signatures and their payloads may
     /// not. Re-read the bounded immutable outbox whenever native selection or
     /// pruning import moves to another branch, even without a process restart.
-    fn reconcile_selection(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
+    pub(super) fn reconcile_selection(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64) -> io::Result<()> {
         view::current(native, tip, epoch)?;
         if let Some((previous, previous_epoch)) = self.last_selection {
             let extends = previous_epoch == epoch
@@ -185,7 +185,7 @@ impl ActiveWorker {
 }
 
 impl Worker {
-    pub(super) fn fundable_packet(
+    pub(in crate::palw_tb1_holder::successor_exchange) fn fundable_packet(
         &mut self,
         native: &dyn ConsensusApi,
         tip: Hash64,

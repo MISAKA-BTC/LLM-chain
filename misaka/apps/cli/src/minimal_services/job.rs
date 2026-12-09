@@ -1,7 +1,7 @@
 use super::*;
 use kaspa_consensus_core::palw_fast_final600::offer::{JobOfferV1,MAX_BODY_BYTES};
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct JobArgs {
     #[arg(long)] pub pinned_block:Hash64,
     /// Prepared immutable v2 JobOfferV1 Borsh.

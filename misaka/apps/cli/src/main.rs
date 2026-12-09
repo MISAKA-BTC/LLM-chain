@@ -93,6 +93,7 @@ mod wallet;
 mod wallet_auth;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use kaspa_hashes::Hash64;
 
 /// Stable process exit codes (shared with the wider `misaka` CLI design).
 pub mod exit {

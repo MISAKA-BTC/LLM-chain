@@ -416,7 +416,18 @@ pub(super) fn selected_profile<'a>(
         .filter(|d| (d.from_daa..d.enroll_until_daa).contains(&daa))
         .ok_or_else(|| invalid("GC2 dealer funding requires a pinned isolated profile"))?;
     let id = policy.id()?;
-    if descriptor.capacity_policy != id && !(crate::palw_gc2::shared_court_schedule::selected(params, daa)
+    let capacity = params.isolated_gc2_profile_at(daa)
+        .filter(|profile| &profile.manifest().dealer == descriptor)
+        .and_then(|profile| profile.capacity_at(daa))
+        .filter(|capacity| capacity.funding_policy_id == id);
+    if let Some(capacity) = capacity {
+        // This only admits the exact active policy opening. The ordinary PLAN
+        // and DEAL paths still authenticate its source, cohort and consent.
+        if policy.shared != capacity.rules.shared {
+            return Err(invalid("capacity funding policy differs from the adopted shared supply"));
+        }
+        policy.original_service_quote()?;
+    } else if descriptor.capacity_policy != id && !(crate::palw_gc2::shared_court_schedule::selected(params, daa)
         && descriptor.capacity_policy == crate::palw_gc2::shared_court_schedule::predecessor_id()
         && crate::palw_gc2::shared_court_schedule::is_shared_id(id)) {
         return Err(invalid("unadopted GC2 capacity policy opening"));
@@ -562,3 +573,6 @@ crate::palw_native_resource_v1::native_struct!(StageWindow; earliest_daa, deadli
 
 crate::palw_native_resource_v1::native_struct!(FundingPolicy; dealer_principal, retention_after_certificate_daa, retained_extra_bytes, minimum_admission_fee, fees_per_service_unit, admission, shared, stage);
 crate::palw_native_resource_v1::native_struct!(StagePolicy; envelope, units, after_previous_daa, verification_units, io_bytes, transport_bytes);
+
+#[cfg(all(test, feature = "private-integration-config"))]
+mod capacity_admission_tests;
