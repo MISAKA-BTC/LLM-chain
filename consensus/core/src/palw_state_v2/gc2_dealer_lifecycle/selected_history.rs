@@ -224,6 +224,43 @@ pub(in crate::palw_state_v2) fn verify_funding_cohort(native: &dyn ConsensusApi,
     Ok(())
 }
 
+/// Select capacity from the original signed source, not the later acceptance
+/// clock. This also keeps an old PLAN6 resumable after the capacity fence.
+fn capacity_policy_at_source(profile: Gc2Profile, source_daa: u64, generation: u64,
+    assignment: Hash64, policy: Hash64, version: u16,
+) -> io::Result<Option<crate::palw_gc2::capacity_v1::IsolatedCapacityV1>> {
+    let Some(capacity) = profile.capacity() else { return Ok(None); };
+    let expected = crate::palw_gc2::shared_court_schedule::funding_policy_id_for_cohort(
+        profile, source_daa, generation, assignment,
+    )?;
+    if policy != expected || (policy == capacity.funding_policy_id && version != super::plan2::EVENT_VERSION) {
+        return Err(invalid("selected calendar capacity differs from its original cohort contract"));
+    }
+    Ok((policy == capacity.funding_policy_id).then_some(capacity))
+}
+
+/// The ordinary signer quote and accepting fold share this source/cohort
+/// boundary. Knowing a capacity ID alone cannot grant its new service scope.
+fn verify_capacity_scope(params: &Params, native: &dyn ConsensusApi, state: &PalwChainStateV2,
+    source: PalwBlockContextV2, policy: &FundingPolicy, version: u16,
+) -> io::Result<()> {
+    let Some(profile) = params.isolated_gc2_profile() else {
+        return Err(invalid("selected capacity source has no protocol profile"));
+    };
+    if profile.capacity().is_none() { return Ok(()); }
+    let Some(RoleSource::Common(epoch)) = RoleSource::selected(state)? else {
+        return Err(invalid("selected capacity source has no authenticated cohort"));
+    };
+    if let Some(capacity) = capacity_policy_at_source(profile, source.daa_score, epoch.epoch_number,
+        epoch.assignment, policy.id()?, version)? {
+        if state.gc2_capacity()? != Some(capacity)
+            || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, source.block)? {
+            return Err(invalid("selected capacity quote lacks its authenticated adoption ancestor"));
+        }
+    }
+    Ok(())
+}
+
 /// Reopen the original signed allocation at the prospective DEAL parent. The
 /// caller validating a carrier separately checks all eight consents and UTXOs.
 pub(in crate::palw_state_v2) fn event_funding_parent(params: &Params, native: &dyn ConsensusApi, state: &PalwChainStateV2,
@@ -239,6 +276,7 @@ pub(in crate::palw_state_v2) fn event_funding_parent(params: &Params, native: &d
     let (limit, _) = super::shared_supply::selected_edge_limits(params, accepted_daa)?;
     let (point, edges, _) = origin(native, booked.origin, parent, limit)?;
     verify_funding_cohort(native, state, parent, grant)?;
+    verify_capacity_scope(params, native, state, point, policy, booked.version)?;
     let checked = CheckedParent::new(params, accepted_daa, point, edges, booked.version)?;
     checked.recheck(state, accepted_daa, grant, policy, booking, booked.commitment()?, Some(grant.reserved_capacity), None)?;
     Ok(checked)
@@ -371,6 +409,7 @@ pub fn quote(
     let (limit, _) = super::shared_supply::selected_edge_limits(params, accepted_daa)?;
     let (origin, distance, child) = origin(native, anchor, tip.block, limit)?;
     verify_funding_cohort(native, state, tip.block, grant)?;
+    verify_capacity_scope(params, native, state, origin, policy, version)?;
     let mut pinned = None;
     if let Some(child) = child {
         let mut checked = false;
@@ -379,6 +418,7 @@ pub fn quote(
                 return Err(invalid("duplicate source cohort"));
             }
             verify_funding_cohort(native, source, anchor, grant)?;
+            verify_capacity_scope(params, native, source, origin, policy, version)?;
             if version == super::plan2::EVENT_VERSION && exclude.is_none() {
                 pinned = Some(source.quote_selected_dealer_calendar(params, origin, 0, origin.daa_score, grant, policy, windows, None, version)?);
             }
@@ -430,4 +470,36 @@ pub(super) fn check_plan(
         return Err(invalid("GC2 selected allocation differs from the signed commitment"));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn signer_scope_uses_original_source_and_exact_successor_consent() {
+        let (base, capacity) = crate::palw_gc2::capacity_v1::fixture();
+        let profile = base.with_capacity(capacity).unwrap();
+        let old = crate::palw_gc2::shared_court_schedule::funding_policy_id_for_manifest(
+            profile.manifest(), capacity.activation_daa,
+        ).unwrap();
+        let generation = capacity.rules.predecessor_generation;
+        let assignment = capacity.rules.first_assignment;
+        let new = capacity.funding_policy_id;
+        // A late current parent does not rewrite the earlier source contract.
+        assert_eq!(capacity_policy_at_source(profile, capacity.activation_daa - 1,
+            generation + 1, assignment, old, super::super::plan2::EVENT_VERSION).unwrap(), None);
+        assert_eq!(capacity_policy_at_source(profile, capacity.activation_daa,
+            generation, capacity.rules.predecessor_assignment, old, super::super::plan2::EVENT_VERSION).unwrap(), None);
+        assert!(capacity_policy_at_source(profile, capacity.activation_daa,
+            generation, capacity.rules.predecessor_assignment, new, super::super::plan2::EVENT_VERSION).is_err());
+        assert!(capacity_policy_at_source(profile, capacity.activation_daa,
+            generation + 1, assignment, old, super::super::plan2::EVENT_VERSION).is_err());
+        assert_eq!(capacity_policy_at_source(profile, capacity.activation_daa,
+            generation + 1, assignment, new, super::super::plan2::EVENT_VERSION).unwrap(), Some(capacity));
+        assert!(capacity_policy_at_source(profile, capacity.activation_daa,
+            generation + 1, assignment, new, super::super::plan2::SELECTED_VERSION).is_err());
+        assert!(capacity_policy_at_source(profile, capacity.activation_daa,
+            generation + 1, Hash64::from_u64_word(999), new, super::super::plan2::EVENT_VERSION).is_err());
+    }
 }

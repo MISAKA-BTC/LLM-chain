@@ -12,7 +12,7 @@ use super::{TABLE, conditional, invalid, key, plan2, shared_units};
 use crate::{
     Hash64,
     config::params::Params,
-    palw_gc2::shared_court_schedule::{PERIOD, UNIT_WIDTH, is_shared_id_for_state, supply_for_params, supply_for_state},
+    palw_gc2::shared_court_schedule::{UNIT_WIDTH, calendar_for_state, is_shared_id_for_state, supply_for_params, supply_for_state},
     palw_tb1::{stage_capacity::SelectedRangeReader, winner_capacity::gc2_budget::conditional::ConditionalStage},
 };
 use std::io;
@@ -281,6 +281,34 @@ fn add(a: u64, b: u64) -> io::Result<u64> {
 fn stage_load(s: &ConditionalStage) -> PhaseLoad {
     PhaseLoad { resources: s.demand, io: s.io, transport: s.transport }
 }
+
+/// Retained R12 terms are exact historical contracts. The prospective capacity
+/// descriptor may add stock, while every other supply axis and old demand stays
+/// unchanged. Arbitrary smaller supplies are never treated as predecessors.
+
+/// Planning an existing signed policy uses its original phase codec. Actual
+/// candidate dispatch below uses the active grid and all immutable Court rows.
+fn calendar_for_policy(state: &PalwChainStateV2, policy: &FundingPolicy) -> io::Result<(u8, u64)> {
+    use crate::palw_gc2::shared_court_schedule::{policy_id, PERIOD};
+    if policy.id()? == policy_id() { return Ok((PERIOD, UNIT_WIDTH)); }
+    calendar_for_state(state)
+}
+
+fn check_shared_policy(state: &PalwChainStateV2, policy: &FundingPolicy,
+    supply: crate::palw_state_v2::gc2_shared_calendar::SharedSupply) -> io::Result<()> {
+    use crate::palw_gc2::shared_court_schedule::{policy_id, SHARED_SUPPLY};
+    let id = policy.id()?;
+    if !is_shared_id_for_state(state, id)? { return Err(invalid("invalid shared dealer funding policy")); }
+    if policy.shared == supply { return Ok(()); }
+    let historical = state.gc2_capacity()?.is_some() && id == policy_id() && policy.shared == SHARED_SUPPLY;
+    let mut original = SHARED_SUPPLY;
+    original.retained_bytes = supply.retained_bytes;
+    if !historical || original != supply || supply.retained_bytes < SHARED_SUPPLY.retained_bytes {
+        return Err(invalid("shared dealer supply differs from exact original or prospective policy"));
+    }
+    Ok(())
+}
+
 fn check_stock(state: &PalwChainStateV2, now: u64, old: u64, new: u64, tb1: u64, ceiling: u64) -> io::Result<()> {
     let (a, b) = state.winner_work_material_totals(now).map_err(invalid)?;
     let used = a
@@ -317,9 +345,8 @@ pub(super) fn plan_with_court(
     projected: Option<(u64, u64, (u8, u8, u64), crate::palw_tb1::winner_capacity::ServiceVector, u64)>,
 ) -> io::Result<Vec<UnitWindow>> {
     let supply = supply_for_state(state)?;
-    if policy.shared != supply || !is_shared_id_for_state(state, policy.id()?)? {
-        return Err(invalid("invalid shared dealer funding policy"));
-    }
+    let (period, width) = calendar_for_policy(state, policy)?;
+    check_shared_policy(state, policy, supply)?;
     let mut court = CourtPhaseCalendar::from_state(state)?;
     let additional = if let Some((first, last, turn, rate, stock)) = projected {
         court.include_projected_court(first, last, turn, rate)?;
@@ -336,9 +363,9 @@ pub(super) fn plan_with_court(
         .deadline
         .checked_add(policy.retention_after_certificate_daa)
         .ok_or_else(|| invalid("shared Court horizon overflows"))?;
-    let free = court.candidate_mask(accepted, horizon, PERIOD, UNIT_WIDTH)?;
+    let free = court.candidate_mask(accepted, horizon, period, width)?;
     let (eligible, _) =
-        keep_future_court_phase(PERIOD, UNIT_WIDTH, free, accepted, horizon, other.held.iter().map(|w| (w.first, w.last)))?;
+        keep_future_court_phase(period, width, free, accepted, horizon, other.held.iter().map(|w| (w.first, w.last)))?;
     let specs = stages.map(|s| PhaseStage {
         earliest: s.earliest,
         deadline: s.deadline,
@@ -347,12 +374,12 @@ pub(super) fn plan_with_court(
         load: stage_load(&s),
     });
     let point = state.last_point().ok_or_else(|| invalid("missing actual shared dealer parent"))?;
-    let specs = funded_vss_source_stages(accepted, point.blue_score, exchange_until_blue, UNIT_WIDTH, &specs)?;
+    let specs = funded_vss_source_stages(accepted, point.blue_score, exchange_until_blue, width, &specs)?;
     let total =
         PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
     let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
     let (_, windows) =
-        plan_units_in_protected_phases(accepted, UNIT_WIDTH, supply.positions, &specs, PERIOD, eligible, |low, high, own| {
+        plan_units_in_protected_phases(accepted, width, supply.positions, &specs, period, eligible, |low, high, own| {
             let old = court.load_in_range(low, high)?;
             if let Some(end) = old.blocked_through {
                 return Ok(Some(end));
@@ -380,9 +407,7 @@ pub(super) fn agreed_windows(
     prior: &shared_units::BookedUnits,
 ) -> io::Result<()> {
     let supply = supply_for_state(state)?;
-    if !is_shared_id_for_state(state, policy.id()?)? || policy.shared != supply {
-        return Err(invalid("original shared dealer terms missing"));
-    }
+    check_shared_policy(state, policy, supply)?;
     let mut court = CourtPhaseCalendar::from_state(state)?;
     let mut other = DealerCalendar::load(state, exclude)?;
     let mut tb1 = SelectedRangeReader::new(state)?;
@@ -644,6 +669,7 @@ fn selected_stages(
     let point = state.last_point().ok_or_else(|| invalid("selected calendar parent is missing"))?;
     let policy_id = policy.id()?;
     let supply = supply_for_state(state)?;
+    let (period, width) = calendar_for_policy(state, policy)?;
     let prospective_claim = match version {
         selected_calendar::VERSION => false,
         selected_calendar::CLAIM_VERSION => true,
@@ -651,9 +677,13 @@ fn selected_stages(
     };
     if origin.block == Hash64::default() || (parent_edge == 0) != (origin.block == point.block)
         || parent_edge > u64::from(max_edges) || u64::from(max_edges) > selected_calendar::MAX_SELECTED_EDGES
-        || !matches!(edge_step, None | Some(1)) || !is_shared_id_for_state(state, policy_id)? || policy.shared != supply
+        || !matches!(edge_step, None | Some(1))
     {
         return Err(invalid("selected dealer calendar scope, origin or native edge bound differs"));
+    }
+    check_shared_policy(state, policy, supply)?;
+    if state.gc2_capacity()?.is_some_and(|c| c.funding_policy_id == policy_id) && !prospective_claim {
+        return Err(invalid("prospective capacity requires the original PLAN6 contract"));
     }
     let single = edge_step.is_some();
     let range = selected_calendar::bounds(&origin, parent_edge, single)?;
@@ -806,8 +836,8 @@ fn selected_stages(
     selected_calendar::check_opening(point, stages[0].earliest, 0)?;
     let stock = tb1.upper(accepted_daa, u64::MAX)?[5];
     check_stock(state, accepted_daa, other.retained, retained, stock, other.stock_cap)?;
-    let free = court.candidate_mask(accepted_daa, horizon, PERIOD, UNIT_WIDTH)?;
-    let (eligible, _) = keep_future_court_phase(PERIOD, UNIT_WIDTH, free, accepted_daa, horizon,
+    let free = court.candidate_mask(accepted_daa, horizon, period, width)?;
+    let (eligible, _) = keep_future_court_phase(period, width, free, accepted_daa, horizon,
         other.held.iter().map(|w| (w.first, w.last)))?;
     let mut available = |edge, range: crate::palw_tb1::stage_capacity::SelectedPositionBounds, load| {
             if role_positions.binary_search_by_key(&edge, |p| p.edge).is_ok() || successor.occupies(range) {
@@ -815,9 +845,9 @@ fn selected_stages(
             }
             let low = range.daa_min;
             let high = range.daa_max;
-            for phase in 0..PERIOD {
+            for phase in 0..period {
                 if eligible & (1u16 << phase) == 0
-                    && turn_conflict((PERIOD, phase, UNIT_WIDTH), low, high, accepted_daa, horizon)?.is_some()
+                    && turn_conflict((period, phase, width), low, high, accepted_daa, horizon)?.is_some()
                 {
                     return Ok(false);
                 }
@@ -871,6 +901,7 @@ type ActualRoom = ([u64; 6], u64, u64);
 /// obligations have no interval claims on future free markers.
 fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Option<ActualRoom>> {
     let supply = supply_for_state(state)?;
+    let (period, width) = calendar_for_state(state)?;
     let parent = state.last_point().ok_or_else(|| invalid("missing selected parent for conditional service"))?;
     if blue <= parent.blue_score || daa < parent.daa_score {
         return Ok(None);
@@ -889,14 +920,14 @@ fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Opti
     }
     // Account for the other phases of the same actual Court cycle. Two
     // already admitted Courts meet the existing counterpart reservation.
-    let cycle_end = daa.saturating_add(u64::from(PERIOD) * UNIT_WIDTH - 1);
-    let free = court.candidate_mask(daa, cycle_end, PERIOD, UNIT_WIDTH)?;
-    let eligible = match keep_future_court_phase(PERIOD, UNIT_WIDTH, free, daa, cycle_end, dealers.held.iter().map(|w| (w.first, w.last))) {
+    let cycle_end = daa.saturating_add(u64::from(period) * width - 1);
+    let free = court.candidate_mask(daa, cycle_end, period, width)?;
+    let eligible = match keep_future_court_phase(period, width, free, daa, cycle_end, dealers.held.iter().map(|w| (w.first, w.last))) {
         Ok((mask, _)) => mask,
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
         Err(e) => return Err(e),
     };
-    let phase = ((daa / UNIT_WIDTH) % u64::from(PERIOD)) as u32;
+    let phase = ((daa / width) % u64::from(period)) as u32;
     if eligible & (1u16 << phase) == 0 {
         return Ok(None);
     }

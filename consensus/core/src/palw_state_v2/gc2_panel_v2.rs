@@ -29,7 +29,7 @@ mod rows;
 pub(super) use super::bmr1::panel_v2::{balance, selected_g14_lot_v2, transfer_g14_v2};
 pub(crate) use booking::prepare_exec_reservation_v2;
 pub(super) use booking::{MemberBookingV2, PoolBookingV2, fold_exec_reservation_v2};
-pub use booking::{NativePanelMemberV2, NativePanelPopulationV2, PanelExecReservationV2};
+pub use booking::{NativePanelMemberV2, NativePanelPopulationV2, PanelExecReservationV2, PanelExecDemandPreviewV2, MinimumPanelExecDemandV2, preview_exec_reservation_v2, minimum_exec_reservation_v2};
 pub(super) use release::sweep_one;
 pub(super) use rows::{scan, validate_snapshot};
 

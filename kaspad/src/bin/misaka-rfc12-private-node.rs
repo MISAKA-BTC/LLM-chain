@@ -228,9 +228,15 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut params = manifest.assemble(Path::new(economics))?;
         let mut options = options.to_vec();
         let mut isolated = None;
+        let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--gc2-capacity" {
+                if capacity_input.is_some() || options.len() < index + 3 { return Err("expected one --gc2-capacity FILE SHA256".into()); }
+                capacity_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3); continue;
+            }
             if options[index]=="--gc2-bootstrap-sources" {
                 if audit_sources.is_some() || options.len()<index+3{return Err("expected one --gc2-bootstrap-sources FILE SHA256".into());}
                 audit_sources=Some((options[index+1].clone().into(),options[index+2].clone()));
@@ -246,6 +252,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             options.drain(index..index + 3);
         }
         if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
+        if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
         if let Some(manifest) = isolated {
             if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
                 return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
@@ -256,6 +263,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 summary["fourDbBootstrapInventory"]=serde_json::to_value(&findings).map_err(|e|e.to_string())?;
             }
             params.install_isolated_gc2_profile(manifest)?;
+            if let Some((path, pin)) = &capacity_input {
+                params.install_gc2_capacity_file(path, pin)?;
+            }
             params.validate_palw_v2().map_err(|e| e.to_string())?;
             let profile = params.isolated_gc2_profile().ok_or("isolated GC2 installation failed")?;
             summary["isolatedGc2"] = serde_json::json!({
@@ -268,6 +278,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 "maturityFromDaa": profile.manifest().maturity.map(|rules| rules.from_daa),
                 "maturityRulesId": profile.manifest().maturity_rules_id().map_err(|e| format!("{e:?}"))?.map(|id| id.to_string()),
             });
+        }
+        if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
+            summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;
         }
         summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
         summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();

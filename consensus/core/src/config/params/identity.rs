@@ -28,6 +28,10 @@ impl Params {
     /// The same shape applies to `TokenParams`: its fences cannot be armed without also freezing
     /// the emission constants that are `TBD` while it is inert, and those are not fences either.
     pub(super) fn normalize_values_a_scheduled_fence_drags_with_it(&mut self) {
+        // Capacity is a future isolated rule; the base profile and legacy
+        // identity remain exact until the candidate's separately hashed fence.
+        #[cfg(feature = "private-integration-config")]
+        { self.isolated_gc2 = self.isolated_gc2.map(|profile| profile.without_capacity()); }
         // The immutable public capability carries its schedule with it. Drop it
         // only from this identity-only clone; a future deployment must still peer
         // with its predecessor before activation. Full params/schedule retain it.
@@ -1790,6 +1794,7 @@ impl Params {
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
             ("palw_public_gc2", self.palw_public_gc2.map(|profile| ForkActivation::new(profile.manifest().activation_daa))),
+            ("palw_gc2_capacity_v1", self.isolated_gc2_profile().and_then(|p| p.capacity()).map(|c| ForkActivation::new(c.activation_daa))),
             ("palw_public_gc2_maturity", self.palw_public_gc2.and_then(|profile|
                 profile.manifest().maturity.map(|rules| ForkActivation::new(rules.from_daa)))),
             ("palw_public_gc2_forfeiture", self.palw_public_gc2.and_then(|profile|
@@ -3198,6 +3203,10 @@ impl Params {
             h.write(b"palw_public_gc2_activation_v1");
             h.write(id.as_byte_slice());
         }
+        if let Some(capacity) = self.isolated_gc2_profile().and_then(|profile| profile.capacity()) {
+            h.write(b"palw_gc2_capacity_v1");
+            h.write(capacity.id().expect("installed capacity is validated").as_byte_slice());
+        }
         h.finalize()
     }
 
@@ -3576,12 +3585,18 @@ impl Params {
             evm_pq_launch,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
-            isolated_gc2: _,
+            isolated_gc2,
             // Public capability is hashed separately in full; predecessor is audit-only
             // configuration whose exact consensus pins are already in that capability.
             palw_public_gc2,
             palw_public_gc2_predecessor: _,
         } = self;
+
+        #[cfg(feature = "private-integration-config")]
+        if let Some(capacity) = (*isolated_gc2).and_then(|profile| profile.capacity()) {
+            let mut coordinate = capacity.activation_daa;
+            visit(&mut coordinate);
+        }
 
         // Report the independently validated capability's fence to schedule and
         // readiness visitors. Do not rewrite its signed descriptor; identity-only
@@ -7034,6 +7049,10 @@ impl Params {
         if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
             h.write(b"palw_public_gc2_activation_v1");
             h.write(id.as_byte_slice());
+        }
+        if let Some(capacity) = self.isolated_gc2_profile().and_then(|profile| profile.capacity()) {
+            h.write(b"palw_gc2_capacity_v1");
+            h.write(capacity.id().expect("installed capacity is validated").as_byte_slice());
         }
         h.finalize()
     }

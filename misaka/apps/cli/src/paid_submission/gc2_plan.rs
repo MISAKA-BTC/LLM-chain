@@ -121,6 +121,9 @@ struct PlanSpec {
     /// Public opening of the signed PLAN3 source hash. Its computed DAA selects prospective policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_header: Option<kaspa_rpc_core::RpcHeader>,
+    /// Exact canonical capacity descriptor, encoded as hex by its native codec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capacity: Option<kaspa_consensus_core::palw_gc2::capacity_v1::IsolatedCapacityV1>,
     slot: Hash64,
     authority_anchor: Hash64,
     holder_keys: [String; 4],
@@ -281,6 +284,16 @@ fn write_json(path: &Path, value: &impl Serialize, limit: usize) -> CliResult {
     persist_new(path, |file| file.write_all(&raw).map_err(error))
 }
 
+fn check_capacity_context(ctx: &Ctx, spec: &PlanSpec) -> CliResult {
+    let Some(capacity) = spec.capacity else { return Ok(()); };
+    let network = ctx.network.parse::<kaspa_consensus_core::network::NetworkId>().map_err(error)?;
+    let (params, _) = crate::wallet::chain_params(ctx, network)?;
+    if params.isolated_gc2_profile().and_then(|p| p.capacity()) != Some(capacity) {
+        return Err(error("draft capacity descriptor differs from the explicit local consensus configuration"));
+    }
+    Ok(())
+}
+
 fn construct(manifest: &IsolatedGc2Manifest, policy: FundingPolicy, spec: &PlanSpec) -> Result<(DealerPlan, Derived), CliError> {
     construct_selected(manifest, policy, spec, None)
 }
@@ -309,9 +322,19 @@ fn construct_for_calendar(manifest: &IsolatedGc2Manifest, policy: FundingPolicy,
             {
                 return Err(error("PLAN3 source header differs from the signed parent or protocol profile"));
             }
-            kaspa_consensus_core::palw_gc2::shared_court_schedule::funding_policy_id_for_manifest(manifest, native.daa_score).map_err(error)?
+            if let Some(capacity) = spec.capacity {
+                capacity.validate_for_profile(manifest).map_err(error)?;
+                if version != EVENT_VERSION || native.daa_score < capacity.activation_daa
+                    || policy.shared != capacity.rules.shared {
+                    return Err(error("new capacity needs PLAN6, its active signed source and exact shared supply"));
+                }
+                capacity.funding_policy_id
+            } else {
+                kaspa_consensus_core::palw_gc2::shared_court_schedule::funding_policy_id_for_manifest(manifest, native.daa_score).map_err(error)?
+            }
         }
-        None => manifest.dealer.capacity_policy,
+        None if spec.capacity.is_none() => manifest.dealer.capacity_policy,
+        None => return Err(error("capacity PLAN6 requires its original source header")),
     };
     if policy_id != expected_policy { return Err(error("FundingPolicy differs from the signed source parent and profile")); }
     kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::check_publication_capacity(&policy).map_err(error)?;
@@ -439,6 +462,7 @@ fn seal(plan: &DealerPlan, derived: &Derived, approvals: &[Approval]) -> Result<
 fn report(draft: &Draft, plan: &DealerPlan) -> Result<serde_json::Value, CliError> {
     let policy = &plan.funding.policy;
     let (total, reserves) = policy.service_fee_reserves().map_err(error)?;
+    let capacity = draft.spec.capacity.map(|c| c.view()).transpose().map_err(error)?;
     let stages = ["complaint", "reveal", "consistency", "ready", "freeze", "release", "certificate"];
     let stage_fees: Vec<_> = stages.iter().enumerate().map(|(index, stage)| serde_json::json!({
         "stage": stage, "units": policy.stage[index].units, "reservedSompi": reserves[index],
@@ -448,6 +472,7 @@ fn report(draft: &Draft, plan: &DealerPlan) -> Result<serde_json::Value, CliErro
         "protocolProfile": draft.derived.protocol_profile, "dealerProfile": draft.derived.dealer_profile,
         "slot": draft.spec.slot, "parent": draft.spec.parent, "authorityAnchor": draft.spec.authority_anchor,
         "signedCapacityPolicy": plan.terms.capacity_policy, "sourceHeaderDaa": draft.spec.source_header.as_ref().map(|h| h.daa_score),
+        "prospectiveCapacity": capacity,
         "paymentBudget": draft.derived.payment_budget, "reservation": draft.derived.reservation,
         "authorization": draft.derived.authorization, "message": draft.derived.message,
         "exchangeFromBlue": draft.spec.exchange_from_blue, "exchangeUntilBlue": draft.spec.exchange_until_blue,
@@ -547,6 +572,18 @@ async fn current_quote(ctx: &Ctx, pinned: Option<Hash64>, schedule: PublicSchedu
     accepted_daa: u64, version: u16) -> Result<SelectedQuote, CliError> {
     let reader = crate::palw_derived::connect(ctx).await?;
     let result = async {
+        // Quotes which authorize signatures use the same local/node fingerprint
+        // check as the wallet, without requiring an unrelated UTXO index.
+        let network = ctx.network.parse::<kaspa_consensus_core::network::NetworkId>().map_err(error)?;
+        let (params, _) = crate::wallet::chain_params(ctx, network)?;
+        if ctx.override_params_file.is_some() || params.is_paid_devnet() {
+            let status = reader.client.get_palw_node_status().await.map_err(error)?;
+            if status.genesis_hash != params.genesis.hash.to_string()
+                || status.consensus_params_id != params.consensus_params_id().to_string()
+                || status.consensus_schedule_id != params.consensus_schedule_id().to_string() {
+                return Err(error("GC2 quote node and local consensus capacity fingerprints differ"));
+            }
+        }
         let tip = reader.client.get_block_dag_info().await.map_err(error)?.sink;
         if pinned.is_some_and(|expected| expected != tip) { return Err(error("node has a different selected tip from the requested quote")); }
         selected_quote(&reader.client, tip, schedule, profile, accepted_daa, version).await
@@ -588,6 +625,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
         }
         Gc2PlanCmd::Draft { spec, profile: path, profile_sha256, policy: policy_path, selected_at_daa, calendar_version, out } => {
             let spec: PlanSpec = json(&spec, MAX_SPEC_BYTES)?;
+            check_capacity_context(ctx, &spec)?;
             let raw = bytes(&path, MAX_MANIFEST_BYTES)?;
             let manifest = profile(&raw, &profile_sha256)?;
             let policy_raw = bytes(&policy_path, MAX_POLICY_BYTES)?;
@@ -615,6 +653,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
         }
         Gc2PlanCmd::Sign { draft, party, key, journal, out } => {
             let (draft, plan) = load_draft(&draft)?;
+            check_capacity_context(ctx, &draft.spec)?;
             if let Some(selected) = draft.derived.selected {
                 let pinned = (selected.version == EVENT_VERSION).then_some(plan.terms.parent);
                 let quote = current_quote(ctx, pinned, (&plan).into(), draft.derived.protocol_profile, selected.accepted_daa, selected.version).await?;
@@ -708,7 +747,7 @@ pub(super) mod tests {
                 max_trials: 32, capacity_policy: policy.id().unwrap() },
             confirmation_work_le: confirmation, confirmation_depth: 2, maturity: None, forfeiture: None,
         };
-        let spec = PlanSpec { conditional_daa: false, source_header: None,
+        let spec = PlanSpec { conditional_daa: false, source_header: None, capacity: None,
             parent: h(12), slot: h(6), authority_anchor: h(8),
             holder_keys: std::array::from_fn(|i| faster_hex::hex_string(signers[i].public_key())),
             channel_keys: std::array::from_fn(|i| faster_hex::hex_string(channels[i].public_key())),

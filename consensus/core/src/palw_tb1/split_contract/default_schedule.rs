@@ -47,6 +47,18 @@ pub(crate) fn rules_id_for_scope(public: Option<PublicActivationV1>) -> io::Resu
         .chain_update(b"MISAKA/testnet-12/TB1/default-schedule-rules/v1")
         .chain_update(id.as_byte_slice()).chain_update(rules_id().as_byte_slice()).finalize().into()))
 }
+pub(crate) fn rules_id_for_contract(public: Option<PublicActivationV1>, capacity: Option<IsolatedCapacityV1>) -> io::Result<Hash64> {
+    let previous = rules_id_for_scope(public)?;
+    let Some(capacity) = capacity else { return Ok(previous) };
+    Ok(Hash64::from_bytes(Sha3_512::new()
+        .chain_update(b"MISAKA/TB1/default-capacity-schedule-rules/v2")
+        .chain_update(previous.as_byte_slice())
+        .chain_update(capacity.id().map_err(|why| io::Error::other(format!("{why:?}")))?.as_byte_slice())
+        .finalize().into()))
+}
+fn rules_version(capacity: Option<IsolatedCapacityV1>) -> u64 {
+    capacity.map_or(RULES_VERSION, |_| crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION)
+}
 fn activation_daa(params: &Params) -> u64 {
     params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
         .map_or(ACTIVATION_DAA, |activation| activation.manifest.activation_daa)
@@ -79,8 +91,34 @@ pub fn required_for_assignment(
         if parent.epoch_number < activation.rules.predecessor_generation { return Ok(false); }
         return Ok(state.tb1_successor_proposal(parent.assignment)?.is_some());
     }
+    if let Some(capacity) = params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(daa)) {
+        if state.gc2_capacity()? != Some(capacity) {
+            return Err(invalid("selected capacity row differs from configured capability"));
+        }
+        let previous_version = if parent.epoch_number > capacity.rules.predecessor_generation {
+            state.tb1_successor_proposal(parent.assignment)?.map(|proposal| proposal.rules_version)
+        } else { None };
+        return capacity_lineage_requires_proposal(capacity, (parent.epoch_number, parent.assignment), assignment, previous_version);
+    }
     if assignment == first_assignment() { return Ok(true); }
     Ok(state.tb1_successor_proposal(parent.assignment)?.is_some())
+}
+
+// The explicit adoption can name a different first successor from the earlier
+// fixed default schedule. Missing versioned ancestry cannot downgrade it to KEY05.
+fn capacity_lineage_requires_proposal(capacity: IsolatedCapacityV1, predecessor: (u64, Hash64),
+    assignment: Hash64, previous_version: Option<u64>) -> io::Result<bool> {
+    let rules = capacity.rules;
+    if predecessor.0 < rules.predecessor_generation { return Ok(false); }
+    if predecessor.0 == rules.predecessor_generation {
+        return if predecessor.1 == rules.predecessor_assignment && assignment == rules.first_assignment {
+            Ok(true)
+        } else { Err(invalid("capacity successor differs from its adopted first assignment")) };
+    }
+    if previous_version != Some(crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION) {
+        return Err(invalid("capacity successor is missing its retained versioned predecessor"));
+    }
+    Ok(true)
 }
 
 fn canonical_blue(opening: &ScheduleOpening) -> bool {
@@ -130,7 +168,11 @@ fn candidate(original: &ScheduleOpening, source_blue: u64, shift: u64) -> io::Re
 /// Restoration checks the rule shape. Initial enrollment separately rederives
 /// the first eligible candidate from the authenticated source state.
 pub(crate) fn validate_shape(original: &ScheduleOpening, proposal: &DefaultScheduleProposal) -> io::Result<()> {
-    if proposal.rules_version != RULES_VERSION || proposal.source_parent == Hash64::default() {
+    validate_shape_for_capacity(original, proposal, None)
+}
+pub(crate) fn validate_shape_for_capacity(original: &ScheduleOpening, proposal: &DefaultScheduleProposal,
+    capacity: Option<IsolatedCapacityV1>) -> io::Result<()> {
+    if proposal.rules_version != rules_version(capacity) || proposal.source_parent == Hash64::default() {
         return Err(invalid("unknown default rule or missing source"));
     }
     let o = &proposal.opening;
@@ -189,10 +231,10 @@ impl Refusal {
 
 /// These are necessary wire minima. The real PLAN6 signed envelopes, stock,
 /// funds and contextual UTXO storage remain separately checked at admission.
-fn gc2_minima_fit(params: &Params) -> io::Result<bool> {
+fn gc2_minima_fit(params: &Params, daa: u64) -> io::Result<bool> {
     use crate::palw_native_carriage_v22::{NativeCarrierEnvelopeV22, NativeCarriageMassParamsV22};
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
-    let supply = shared_court_schedule::supply_for_params(params);
+    let supply = shared_court_schedule::supply_for_params_at(params, daa);
     let mut remaining = [0; 6];
     for (axis, value) in remaining.iter_mut().enumerate() {
         let Some(left) = supply.total[axis].checked_sub(supply.ordinary[axis]) else { return Ok(false) };
@@ -233,7 +275,7 @@ fn review_candidate(params: &Params, state: &PalwChainStateV2, assignment: Hash6
     let Ok(effective) = proposed_role_terms(original, opening, &freeze.terms) else { return Ok(Err(Refusal::Contract)) };
     let Some(plan) = opening.plan(&effective, &selected.seats) else { return Ok(Err(Refusal::Contract)) };
     if !causal_order(params, point.blue_score, daa, opening) { return Ok(Err(Refusal::Causality)); }
-    if !gc2_minima_fit(params)? { return Ok(Err(Refusal::Gc2Minima)); }
+    if !gc2_minima_fit(params, daa)? { return Ok(Err(Refusal::Gc2Minima)); }
     Ok(super::super::stage_capacity::Allocation::review_new_schedule(params, state, assignment, &plan,
         add(point.blue_score, 1)?, daa, freeze.terms.evidence_until_exclusive)?.map(|_| ()).map_err(Refusal::Native))
 }
@@ -242,7 +284,7 @@ pub fn derive(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa
     if daa < activation_daa(params) || !required_for_assignment(params, state, assignment, daa)? {
         return Err(invalid("default schedule is outside its adopted lineage or activation"));
     }
-    unsigned(params, state, assignment, daa)?;
+    let terms = unsigned(params, state, assignment, daa)?;
     if let Some(proposal) = state.tb1_successor_proposal(assignment)? {
         proposal_signing_terms(params, state, assignment, daa, &proposal, None)?;
         return Ok(proposal);
@@ -268,7 +310,7 @@ pub fn derive(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa
     for shift in 0..=original.blue_stride.min(MAX_BLUE_SHIFT) {
         let opening = candidate(&original, point.blue_score, shift)?;
         match review_candidate(params, state, assignment, daa, &original, &opening, &freeze, &selected)? {
-            Ok(()) => return Ok(DefaultScheduleProposal { source_parent: point.block, rules_version: RULES_VERSION, opening }),
+            Ok(()) => return Ok(DefaultScheduleProposal { source_parent: point.block, rules_version: rules_version(terms.capacity), opening }),
             Err(why) => reason = why,
         }
     }
@@ -279,7 +321,7 @@ pub fn derive(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa
 
 pub fn verify_source(params: &Params, source: &PalwChainStateV2, assignment: Hash64, proposal: &DefaultScheduleProposal) -> io::Result<()> {
     let point = source.last_point().ok_or_else(|| invalid("missing authenticated schedule origin"))?;
-    if proposal.rules_version != RULES_VERSION || proposal.source_parent != point.block
+    if proposal.rules_version != rules_version(selected_terms_with_proposal(source, assignment, None)?.capacity) || proposal.source_parent != point.block
         || source.tb1_successor_proposal(assignment)?.is_some() {
         return Err(invalid("default source differs or already contains an enrolled proposal"));
     }
@@ -301,13 +343,18 @@ pub(crate) fn recheck_capacity(params: &Params, state: &PalwChainStateV2, assign
     let original = parent.opening.next().ok_or_else(|| invalid("exhausted successor opening"))?;
     let freeze = state.tb1_common_role_freeze(source)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
     let selected = state.tb1_common_role_assignment(source)?.ok_or_else(|| invalid("missing selected ROLE result"))?;
-    validate_shape(&original, proposal)?;
+    validate_shape_for_capacity(&original, proposal, capacity_for_history(state.gc2_capacity()?, &parent, assignment)?)?;
     review_candidate(params, state, assignment, daa, &original, &proposal.opening, &freeze, &selected)?
         .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.reason()))
 }
 
 pub(crate) fn rules_details(public: Option<PublicActivationV1>) -> io::Result<serde_json::Value> {
-    Ok(serde_json::json!({"version":RULES_VERSION,"id":rules_id_for_scope(public)?,
+    rules_details_for_contract(public, None)
+}
+pub(crate) fn rules_details_for_contract(public: Option<PublicActivationV1>, capacity: Option<IsolatedCapacityV1>) -> io::Result<serde_json::Value> {
+    Ok(serde_json::json!({"version":rules_version(capacity),"id":rules_id_for_contract(public, capacity)?,
+        "capacityId":capacity.map(|c| c.id()).transpose().map_err(|why| io::Error::other(format!("{why:?}")))?,
+        "courtCalendar":capacity.map(|c| (c.period,c.width)),
         "scope":if public.is_some() { "public testnet-12" } else { "isolated adopted lineage" },"maxBlueShift":MAX_BLUE_SHIFT,
         "sourceLeadBlue":SOURCE_LEAD_BLUE,"panelAdvanceBlue":PANEL_ADVANCE_BLUE,
         "execAfterPanelReadyBlue":EXEC_AFTER_PANEL_READY_BLUE,"execReadyToCloseBlue":EXEC_READY_TO_CLOSE_BLUE,
@@ -326,6 +373,30 @@ mod tests {
             RecoveryRound { vss_and_freeze_blue:[5370,5418,5442,5466,5490,5730],release_from_daa:2869,deadline_exclusive_daa:2893,freeze_policy:Hash64::from_u64_word(2) },
             RecoveryRound { vss_and_freeze_blue:[5734,5782,5806,5830,5854,5892],release_from_daa:2957,deadline_exclusive_daa:2989,freeze_policy:Hash64::default() },
         ],blue_stride:680,daa_stride:340 }
+    }
+    #[test]
+    fn capacity_lineage_requires_version_two_without_reusing_the_fixed_first_assignment() {
+        let (_, capacity) = crate::palw_gc2::capacity_v1::fixture();
+        let rules = capacity.rules;
+        let prior = (rules.predecessor_generation, rules.predecessor_assignment);
+        assert_ne!(rules.first_assignment, first_assignment());
+        assert!(capacity_lineage_requires_proposal(capacity, prior, rules.first_assignment, None).unwrap());
+        assert!(capacity_lineage_requires_proposal(capacity, prior, first_assignment(), None).is_err());
+        let earlier = (prior.0 - 1, Hash64::from_u64_word(87));
+        assert!(!capacity_lineage_requires_proposal(capacity, earlier, earlier.1, None).unwrap());
+        let later = (prior.0 + 1, rules.first_assignment);
+        let next = Hash64::from_u64_word(88);
+        assert!(capacity_lineage_requires_proposal(capacity, later, next, None).is_err());
+        assert!(capacity_lineage_requires_proposal(capacity, later, next, Some(RULES_VERSION)).is_err());
+        assert!(capacity_lineage_requires_proposal(capacity, later, next,
+            Some(crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION)).unwrap());
+        let mut proposal = DefaultScheduleProposal { source_parent: Hash64::from_u64_word(89),
+            rules_version: RULES_VERSION, opening: candidate(&original(), 5213, 0).unwrap() };
+        validate_shape(&original(), &proposal).unwrap();
+        assert!(validate_shape_for_capacity(&original(), &proposal, Some(capacity)).is_err());
+        proposal.rules_version = crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION;
+        validate_shape_for_capacity(&original(), &proposal, Some(capacity)).unwrap();
+        assert!(validate_shape(&original(), &proposal).is_err());
     }
     #[test]
     fn profile_seed_is_reproducible_without_a_clock_rate() {

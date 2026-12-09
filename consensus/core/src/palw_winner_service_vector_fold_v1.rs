@@ -104,6 +104,142 @@ fn prospective_shared_court_preserves_two_alternating_dealer_phases() {
     assert!(match_shared_court_phases(&[0b0100,0b0100],0b1111).is_err());
 }
 
+
+/// Match immutable slot periods on a bounded common grid. Old four-phase slots
+/// consume two cells of an eight-phase grid and retain their original phase ID.
+/// The same-period legacy path keeps the established ordering byte-for-byte.
+fn match_mixed_court_phases(
+    calendars: &[(u8, u64)], eligible: &[u16], grid: u8, width: u64,
+    free: u16, protect_dealers: bool,
+) -> Result<Vec<u8>, &'static str> {
+    if calendars.len() != eligible.len() || calendars.is_empty() || calendars.len() > 16
+        || !(2..=16).contains(&grid) || width == 0 {
+        return Err("invalid mixed Court phase inputs");
+    }
+    let mut options = Vec::with_capacity(calendars.len());
+    for (&(period, own_width), &mask) in calendars.iter().zip(eligible) {
+        if !(2..=16).contains(&period) || own_width != width || grid % period != 0 { return Err("incompatible bounded Court grid"); }
+        let mut choices = Vec::new();
+        for phase in 0..period {
+            if mask & (1u16 << phase) == 0 { continue; }
+            let cells = gc2_shared_phase::calendar::blocked_mask(grid, width, (period, phase, width))?;
+            if cells & !free == 0 { choices.push((phase, cells)); }
+        }
+        if choices.is_empty() { return Err("no distinct Court phases meet all slot deadlines"); }
+        options.push(choices);
+    }
+    let mut order: Vec<_> = (0..options.len()).collect();
+    // Place coarser historical reservations first, then the most constrained
+    // domain. Both ties use the original slot order; no hash iteration occurs.
+    order.sort_by_key(|&i| (std::cmp::Reverse(grid / calendars[i].0), options[i].len(), i));
+    fn place(index: usize, order: &[usize], choices: &[Vec<(u8, u16)>], used: u16,
+        remaining: &mut usize, phases: &mut [u8]) -> Result<bool, &'static str> {
+        if index == order.len() { return Ok(true); }
+        let slot = order[index];
+        for &(phase, cells) in &choices[slot] {
+            *remaining = remaining.checked_sub(1).ok_or("mixed Court phase search bound exceeded")?;
+            if cells & used != 0 { continue; }
+            phases[slot] = phase;
+            if place(index + 1, order, choices, used | cells, remaining, phases)? { return Ok(true); }
+        }
+        Ok(false)
+    }
+    let mut remaining = 65_536usize;
+    let mut phases = vec![0; calendars.len()];
+    if protect_dealers {
+        if grid % 2 != 0 { return Err("shared Court grid cannot protect an opposite dealer pair"); }
+        for phase in 0..grid / 2 {
+            let dealer = (1u16 << phase) | (1u16 << (phase + grid / 2));
+            if dealer & !free != 0 { continue; }
+            if place(0, &order, &options, !free | dealer, &mut remaining, &mut phases)? { return Ok(phases); }
+        }
+        return Err("no distinct Court phases preserve the funded dealer pair");
+    }
+    if place(0, &order, &options, !free, &mut remaining, &mut phases)? { return Ok(phases); }
+    Err("no distinct Court phases meet all slot deadlines")
+}
+
+#[cfg(test)]
+#[test]
+fn capacity_eight_phases_keep_old_turn_four_new_pools_and_two_dealer_turns() {
+    let old = (4, 1, 10);
+    let free = free_marker_phases(8, 10, [Some(old)]).unwrap();
+    assert_eq!(free, 0b1101_1101);
+    let phases = match_mixed_court_phases(&[(8, 10); 4], &[free; 4], 8, 10, free, true).unwrap();
+    let mut occupied = !free;
+    for phase in phases {
+        let bit = 1u16 << phase;
+        assert_eq!(occupied & bit, 0);
+        assert!(!gc2_shared_phase::calendar::overlap(old, (8, phase, 10)).unwrap());
+        occupied |= bit;
+    }
+    let dealer = !occupied & 0xff;
+    assert_eq!(dealer.count_ones(), 2);
+    let first = dealer.trailing_zeros() as u8;
+    assert_eq!(dealer, (1u16 << first) | (1u16 << (first + 4)));
+    assert!(match_mixed_court_phases(&[(8, 10); 5], &[free; 5], 8, 10, free, true).is_err());
+    // A crossing close may contain both original signed periods.
+    let mixed = match_mixed_court_phases(&[(4, 10), (8, 10), (8, 10)], &[0b1101, free, free], 8, 10, free, true).unwrap();
+    let turns = [(4, mixed[0], 10), (8, mixed[1], 10), (8, mixed[2], 10)];
+    for (i, &a) in turns.iter().enumerate() {
+        assert!(!gc2_shared_phase::calendar::overlap(old, a).unwrap());
+        for &b in &turns[..i] { assert!(!gc2_shared_phase::calendar::overlap(a, b).unwrap()); }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn capacity_sixteen_phases_keep_two_old_turns_and_three_follow_on_pools() {
+    // The original target may already hold an R11 four-phase contract when
+    // capacity is adopted. Keep it and the older reservation unchanged.
+    let mut combinations = 0;
+    for first in 0..4 {
+        assert!(free_marker_phases(16, 10, [Some((4, first, 10)); 2]).is_err());
+        for second in first + 1..4 {
+            combinations += 1;
+            let old = [(4, first, 10), (4, second, 10)];
+            let free = free_marker_phases(16, 10, old.map(Some)).unwrap();
+            assert_eq!(free.count_ones(), 8);
+            assert_eq!(free_marker_phases(16, 10, [Some(old[1]), Some(old[0])]).unwrap(), free);
+            // Eight phases cannot keep both old turns, three new pools and
+            // two dealer turns. Increasing stock alone cannot change this.
+            let eight = free_marker_phases(8, 10, old.map(Some)).unwrap();
+            assert_eq!(eight.count_ones(), 4);
+            assert!(match_mixed_court_phases(&[(8, 10); 3], &[eight; 3], 8, 10, eight, true).is_err());
+            let phases = match_mixed_court_phases(&[(16, 10); 3], &[free; 3], 16, 10, free, true).unwrap();
+            let mut held = old.to_vec();
+            for phase in phases {
+                let new = (16, phase, 10);
+                assert!(held.iter().all(|&turn| !gc2_shared_phase::calendar::overlap(turn, new).unwrap()));
+                held.push(new);
+            }
+            let remaining = free_marker_phases(16, 10, held.iter().copied().map(Some)).unwrap();
+            assert_eq!(remaining.count_ones(), 5);
+            assert!((0..8).any(|phase| {
+                let dealer = (1u16 << phase) | (1u16 << (phase + 8));
+                dealer & remaining == dealer
+            }));
+            assert_eq!(&held[..2], &old);
+            // The normal sequential arrival order preserves the same pair
+            // without changing either old signed phase or later admitted turns.
+            let mut sequential = old.to_vec();
+            for _ in 0..3 {
+                let free = free_marker_phases(16, 10, sequential.iter().copied().map(Some)).unwrap();
+                let phase = match_mixed_court_phases(&[(16, 10)], &[free], 16, 10, free, true).unwrap()[0];
+                sequential.push((16, phase, 10));
+            }
+            let remaining = free_marker_phases(16, 10, sequential.iter().copied().map(Some)).unwrap();
+            assert_eq!(remaining.count_ones(), 5);
+            assert!((0..8).any(|phase| {
+                let dealer = (1u16 << phase) | (1u16 << (phase + 8));
+                dealer & remaining == dealer
+            }));
+            assert_eq!(&sequential[..2], &old);
+        }
+    }
+    assert_eq!(combinations, 6);
+}
+
 fn read_marker_turn(raw: &[u8]) -> Result<MarkerTurn, &'static str> {
     read_marker_booking(raw).map(|(turn, _)| turn)
 }
@@ -172,12 +308,17 @@ pub(in crate::palw_state_v2) fn staged_turn_covers(route: &PalwKernelRouteStateV
 fn free_marker_phases(period: u8, width: u64, turns: impl IntoIterator<Item = Option<MarkerTurn>>) -> Result<u16, &'static str> {
     if !(2..=16).contains(&period) || width == 0 { return Err("invalid Court marker period or width"); }
     let mut used = 0u16;
+    let mut previous = Vec::with_capacity(16);
     for turn in turns {
-        let (other_period, phase, other_width) = turn.ok_or("legacy winner still has an exclusive Court marker")?;
-        if other_period != period || other_width != width || phase >= period { return Err("incompatible Court marker calendars"); }
-        let bit = 1u16 << phase;
-        if used & bit != 0 { return Err("Court marker phase reserved twice"); }
-        used |= bit;
+        let turn = turn.ok_or("legacy winner still has an exclusive Court marker")?;
+        if previous.len() == 16 { return Err("too many live Court marker turns"); }
+        for &old in &previous {
+            if gc2_shared_phase::calendar::overlap(old, turn)? {
+                return Err("Court marker phase reserved twice");
+            }
+        }
+        used |= gc2_shared_phase::calendar::blocked_mask(period, width, turn)?;
+        previous.push(turn);
     }
     Ok((u16::MAX >> (16 - period)) & !used)
 }
@@ -300,17 +441,22 @@ pub(in crate::palw_state_v2) fn validate_service_vector_snapshot(route: &PalwKer
             return Err("winner marker turn differs from its assigned Claim");
         }
     }
-    // Admission fixes one (period, width) among all simultaneous turns.
-    // Check in time order so a later non-overlapping contract may change both.
+    // Keep every immutable period/phase. Equal-width mixed periods are safe
+    // only when their complete recurring turns are disjoint. Disjoint time
+    // intervals may still change both period and width.
     marker_intervals.sort_unstable();
     let mut active: Vec<(u64, MarkerTurn)> = Vec::new();
     for (close, hard, turn) in marker_intervals {
         active.retain(|(end, _)| *end >= close);
         for &(_, other) in &active {
             if (other.0, other.2) != (turn.0, turn.2) {
-                return Err("incompatible Court marker calendars");
+                let capacity = crate::palw_state_v2::gc2_protocol_profile::read_capacity(route)
+                    .map_err(|_|"invalid prospective Court capacity")?
+                    .ok_or("incompatible Court marker calendars")?;
+                let allowed = |t: MarkerTurn| t.2 == capacity.width && (t.0 == 4 || t.0 == capacity.period);
+                if !allowed(other) || !allowed(turn) { return Err("incompatible Court marker calendars"); }
             }
-            if other.1 == turn.1 {
+            if gc2_shared_phase::calendar::overlap(other, turn)? {
                 return Err("overlapping Court reservations share a marker turn");
             }
         }
@@ -512,24 +658,29 @@ impl PalwChainStateV2 {
         slots:&[(u64,ServiceVector,u8,u64)],stages:&[Option<(PeriodicCourtStages,u64)>],planned_close:Option<u64>,
         dealer:&mut crate::palw_state_v2::gc2_dealer_lifecycle::shared_supply::DealerCalendar
     )->Result<Vec<MarkerTurn>,&'static str>{
-        use crate::palw_gc2::shared_court_schedule::{PERIOD,UNIT_WIDTH};
+        use crate::palw_gc2::shared_court_schedule::{PERIOD, UNIT_WIDTH, calendar_for_state};
         if slots.len()!=stages.len() || slots.is_empty() || slots.len()>16 || stock==0 {
             return Err("invalid prospective Court batch");
+        }
+        let (selected_period, width) = calendar_for_state(self).map_err(|_|"invalid selected Court calendar")?;
+        let calendars: Vec<_> = slots.iter().map(|s| (s.2, s.3)).collect();
+        let grid = gc2_shared_phase::calendar::common_period(std::iter::once(selected_period).chain(calendars.iter().map(|c|c.0)))?;
+        if calendars.iter().any(|&(period, w)| w != width || (period != selected_period && (period, w) != (PERIOD, UNIT_WIDTH))) {
+            return Err("shared Court uses an unauthenticated native phase period");
         }
         let until=slots.iter().map(|s|s.0).max().ok_or("missing shared Court horizon")?;
         let (verification,mass)=dealer.court_bounds(self,now,until,stock).map_err(|_|"shared stock or ordinary supply exhausted")?;
         let shared=ServiceVector{compute_mass:limit.compute_mass.min(mass[0]),transient_mass:limit.transient_mass.min(mass[1]),
             verification_units:limit.verification_units.min(verification)};
-        let close=crate::palw_tb1::stage_capacity::latest_reserved_mining_close(self,blue,now,UNIT_WIDTH)
+        let close=crate::palw_tb1::stage_capacity::latest_reserved_mining_close(self,blue,now,width)
             .map_err(|_|"invalid active TB1 close reservations")?.max(planned_close).unwrap_or(now);
-        let free=self.free_winner_marker_phases(now,PERIOD,UNIT_WIDTH,&[])?;
+        let free=self.free_winner_marker_phases(now,grid,width,&[])?;
         let mut eligible=Vec::with_capacity(slots.len());
         let mut verification=0;
         for (&(last,demand,period,width),staged) in slots.iter().zip(stages) {
-            if (period,width)!=(PERIOD,UNIT_WIDTH){return Err("shared Court uses a different native phase period");}
             self.check_service_vector_with_calendar(now,last,demand,shared,None,false,true,true)?;
             verification=u64::checked_add(verification,demand.verification_units).ok_or("shared Court verifier overflows")?;
-            let mut mask=free;
+            let mut mask=self.free_winner_marker_phases(now,period,width,&[])?;
             for phase in 0..period {
                 let turn=(period,phase,width);
                 if mask&(1<<phase)==0 {continue;}
@@ -542,7 +693,21 @@ impl PalwChainStateV2 {
         }
         let old=match self.kernel_route.as_ref(){Some(r)=>self.service_occupancy(r,now,ServiceVector::default(),true)?.used.verification_units,None=>0};
         if old.checked_add(verification).is_none_or(|n|n>shared.verification_units){return Err("shared ordinary and Court verification capacity exhausted");}
-        Ok(match_shared_court_phases(&eligible,free)?.into_iter().map(|p|(PERIOD,p,UNIT_WIDTH)).collect())
+        let phases = if selected_period == PERIOD && grid == PERIOD {
+            match_shared_court_phases(&eligible,free)?
+        } else {
+            // New slots keep two opposite cells available for dealer progress.
+            // Pure historical batches retain the old permissive fallback only
+            // after trying the same protection on the enlarged physical grid.
+            let protect = calendars.iter().any(|c| c.0 == selected_period);
+            if protect {
+                match_mixed_court_phases(&calendars,&eligible,grid,width,free,true)?
+            } else {
+                match_mixed_court_phases(&calendars,&eligible,grid,width,free,true)
+                    .or_else(|_|match_mixed_court_phases(&calendars,&eligible,grid,width,free,false))?
+            }
+        };
+        Ok(phases.into_iter().zip(calendars).map(|(phase,(period,width))|(period,phase,width)).collect())
     }
 
     /// Select phases for a single verified batch after aggregate service admission.

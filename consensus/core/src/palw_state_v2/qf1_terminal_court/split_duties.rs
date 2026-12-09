@@ -24,7 +24,8 @@ fn invalid() -> io::Error {
 }
 fn decode_proposal(raw: &[u8]) -> io::Result<DefaultScheduleProposal> {
     let proposal: DefaultScheduleProposal = borsh::from_slice(raw)?;
-    if proposal.rules_version != RULES_VERSION || proposal.source_parent == Hash64::default() {
+    if !matches!(proposal.rules_version, RULES_VERSION | crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION)
+        || proposal.source_parent == Hash64::default() {
         return Err(invalid());
     }
     Ok(proposal)
@@ -298,7 +299,14 @@ fn restored_terms(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Res
     {
         return Err(invalid());
     }
-    split_contract::terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed.as_ref(), public)
+    let capacity = crate::palw_state_v2::gc2_protocol_profile::read_capacity(route)?;
+    if capacity.is_some_and(|c| parent.epoch_number > c.rules.predecessor_generation) {
+        let prior = route.aux.get(&(TABLE, schedule_key(parent.assignment))).ok_or_else(invalid)?;
+        if decode_proposal(prior)?.rules_version != crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION {
+            return Err(invalid());
+        }
+    }
+    split_contract::terms_from_history_with_capacity(&parent, auth, &freeze, &selected, assignment, proposed.as_ref(), public, capacity)
 }
 
 /// Cross-check the native quorum record and its selected predecessor edge.
@@ -473,6 +481,10 @@ mod tests {
         let mut extended = raw;
         extended.push(0);
         assert!(decode_proposal(&extended).is_err());
+        proposal.rules_version = crate::palw_gc2::capacity_v1::SCHEDULE_RULES_VERSION;
+        assert_eq!(decode_proposal(&borsh::to_vec(&proposal).unwrap()).unwrap().rules_version, proposal.rules_version);
+        // Structural decoding accepts v2; the retained cohort/descriptor check
+        // is mandatory before it can become a signing authority.
         proposal.rules_version += 1;
         assert!(decode_proposal(&borsh::to_vec(&proposal).unwrap()).is_err());
         proposal.rules_version = RULES_VERSION;
@@ -896,6 +908,72 @@ mod tests {
         changed.rules.predecessor_generation = 1;
         put(&mut missing_parent, gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec(), &changed);
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing_parent).unwrap()).is_err());
+    }
+
+    #[test]
+    fn capacity_native_activation_requires_exact_unsigned_parent_and_reverts() {
+        use crate::palw_state_v2::{apply_delta_v2, revert_delta_v2, gc2_protocol_profile,
+            PalwDeltaEntryV2, PalwStateDeltaV2};
+        let mut fixture = schedule_fixture();
+        let (base, mut capacity) = crate::palw_gc2::capacity_v1::fixture();
+        capacity.rules.first_assignment = fixture.selected.freeze;
+        capacity.rules.predecessor_assignment = fixture.parent.assignment;
+        capacity.rules.predecessor_generation = fixture.parent.epoch_number;
+        let row = gc2_protocol_profile::ProtocolProfileRow { version: 1, manifest: *base.manifest() };
+        put(fixture.state.kernel_route.as_mut().unwrap(), gc2_protocol_profile::PROFILE_KEY.to_vec(), &row);
+        fixture.state.last_point = Some(PalwBlockContextV2 {
+            block: capacity.adoption_anchor.block, daa_score: capacity.adoption_anchor.daa_score,
+            blue_score: capacity.adoption_anchor.blue_score, subsidy: 0,
+        });
+        capacity.adoption_anchor.palw_state = fixture.state.state_root();
+        let profile = base.with_capacity(capacity).unwrap();
+        capacity.check_adoption_parent(&fixture.state).unwrap();
+        let before = borsh::to_vec(fixture.state.kernel_route().unwrap()).unwrap();
+        fixture.state.check_gc2_protocol_profile(Some(profile)).unwrap();
+        let params = state_params();
+        let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
+        let point = PalwBlockContextV2 { block: h(950), daa_score: capacity.activation_daa,
+            blue_score: capacity.adoption_anchor.blue_score + 1, subsidy: 0 };
+        let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
+        gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state,
+            &PalwBlockContextV2 { daa_score: capacity.activation_daa - 1, ..point }, Some(profile)).unwrap();
+        assert!(builder.entries.is_empty());
+        assert_eq!(borsh::to_vec(builder.state.kernel_route().unwrap()).unwrap(), before);
+        gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(profile)).unwrap();
+        gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(profile)).unwrap();
+        gc2_protocol_profile::fold(&mut builder, &point, profile).unwrap();
+        assert_eq!(builder.entries.len(), 1);
+        builder.entries.push(PalwDeltaEntryV2::LastPoint { old: fixture.state.last_point, new: Some(point) });
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        let child = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
+        child.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(child.gc2_capacity().unwrap(), Some(capacity));
+        let restored = roundtrip(&child);
+        restored.check_gc2_protocol_profile(Some(profile)).unwrap();
+        let reverted = revert_delta_v2(&restored, &delta, &params).unwrap();
+        reverted.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(reverted, fixture.state);
+        assert_eq!(borsh::to_vec(reverted.kernel_route().unwrap()).unwrap(), before);
+        assert_eq!(apply_delta_v2(&reverted, &delta, &params).unwrap().state_root(), child.state_root());
+
+        for change in 0..3 {
+            let mut parent = fixture.state.clone();
+            let at = parent.last_point.as_mut().unwrap();
+            match change { 0 => at.block = h(999), 1 => at.daa_score += 1, _ => at.blue_score += 1 }
+            let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+            assert!(gc2_protocol_profile::fold_capacity(&mut builder, &parent, &point, Some(profile)).is_err());
+            assert!(builder.entries.is_empty());
+        }
+        // Even a newly pinned root cannot move a successor whose first KEY
+        // has already been accepted into another capacity/expiry agreement.
+        put(fixture.state.kernel_route.as_mut().unwrap(),
+            common_keys_row(fixture.selected.freeze, 0), &fixture.bindings[0]);
+        capacity.adoption_anchor.palw_state = fixture.state.state_root();
+        assert!(capacity.check_adoption_parent(&fixture.state).is_err());
+        let signed_profile = base.with_capacity(capacity).unwrap();
+        let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
+        assert!(gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(signed_profile)).is_err());
+        assert!(builder.entries.is_empty());
     }
 
 }

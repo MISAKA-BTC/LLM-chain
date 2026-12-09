@@ -61,7 +61,7 @@ impl ConditionalBooking {
             policy: plan.terms.capacity_policy, source: opening.packet_commitment, sponsor: kaspa_hashes::blake2b_512_address_payload(&plan.sponsor), retained_bytes: retention,
             stages: conditional::derive_for_version(params, point.daa_score, &stages, policy.shared.positions, opening.version)? };
         if selected { return Ok((booking, None)); }
-        if crate::palw_gc2::shared_court_schedule::is_shared_id(booking.policy) {
+        if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(state, booking.policy)? {
             super::shared_supply::native_width(params)?;
             let planned=super::shared_supply::plan_units_for(state,point.daa_score,pending.grant.exchange_until_blue,policy,&booking.stages,retention,None)?;
             let mut windows:[Vec<[u64;2]>;7]=Default::default();
@@ -171,13 +171,20 @@ impl PalwChainStateV2 {
         limit:crate::palw_tb1::winner_capacity::ServiceVector,stock:u64,
         staged:Option<(crate::palw_tb1::winner_capacity::PeriodicCourtStages,u64)>,planned_close:Option<u64>,dealer_first:bool,
     )->io::Result<(u8,u64,Vec<(u8,u16,u64,u64)>)>{
-        use crate::palw_gc2::shared_court_schedule::{PERIOD,UNIT_WIDTH};
+        use crate::palw_gc2::shared_court_schedule;
+        // The funding policy names the original resource generation, even if
+        // a retained pre-activation quote is rechecked after the new boundary.
+        let (period, width) = if policy.id()? == shared_court_schedule::policy_id() {
+            (shared_court_schedule::PERIOD, shared_court_schedule::UNIT_WIDTH)
+        } else {
+            shared_court_schedule::calendar_for_params_at(params, accepted_daa)
+        };
         if !crate::palw_gc2::shared_court_schedule::selected(params,accepted_daa) ||
             !crate::palw_gc2::shared_court_schedule::selected(params,close_daa) {return Err(invalid("shared calendar is inactive"));}
         super::shared_supply::native_width(params)?;
         let (stages,retained)=Self::prospective_dealer_stages(params,policy,windows,accepted_daa)?;
         let mut other=super::shared_supply::DealerCalendar::load(self,None)?;
-        let slots=[(last_hard,rate,PERIOD,UNIT_WIDTH)];
+        let slots=[(last_hard,rate,period,width)];
         let (turn,units)=if dealer_first {
             let planned=super::shared_supply::plan_units_for(self,accepted_daa,exchange_until_blue,policy,&stages,retained,None)?;
             other.include_quoted(&stages,&planned,retained)?;

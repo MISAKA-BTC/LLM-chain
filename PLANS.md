@@ -3307,3 +3307,53 @@ RFC-0001を全EVM PQ認可・共通suite/owner台帳・専用BFT暗号更新・�
 今回のCargo/check/test/rustc/候補build、新差分でのLinux replayと4台実動は **未実施**。bc45の過去の回帰とLinux G09/G10成功は比較基準として保全し、今回の合格値に読み替えない。公開profile／DAAの採択、実際の4 DB監査、現行640 MiBでの新規順次target＋3確認pool不足の解決、実決済・restart・reorg・IBDはそれぞれ残る判定である。
 
 全実装と試験準備を上記の具体的な差分へ統合した。次はAGENTSの明示許可条件に従い、当該ソースを固定して、通常featureの型検査、対象回帰、隔離互換、必要なMac／native Linux Node・CLI候補と正規T12履歴の更新・復旧を主担当管理で一括検証する。公開・隔離の署名、送金、時計、運転担当の権限はこの検証許可へ含めない。
+
+
+## 2026-12-09 21:12 JST — 隔離Gen5の承認済み2ファイル候補 4a8c8821b579 とMac検証開始
+
+利用者の明示回答「この2ファイル差分を次の固定候補として、Macでの型検査・対象Rust回帰・node／CLIビルドを開始してよい」を受領。対象はPostFinal quote preflightの承認済みv3差分だけであり、並行して進む公開T12残実装・FastFinal600の差分はこの候補に含めない。公開testnet-12配備とFence発効の保留は継続。
+
+- 固定commit `4a8c8821b579f6b3d5dd4318402ccc41d832e693`、単一親 `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`、tree `a795232dd7b696ab91a1ac11abb80e5a5d7e6199`。差分は `misaka/apps/cli/src/paid_registration.rs` と `consensus/core/src/palw_gc2/court_schedule.rs`（追加試験のみ）の2件。承認patch SHA256 `bb110036950b4ba2946cc8f510a484aee26a2ef73b4777742a1243609756fa2c`。
+- 既存のcleanな旧02aed worktreeをGit tree archiveと元manifest照合で保全して再利用。worktree総数103を維持し、main HEAD/indexと作業中FastFinal sourceは不変。固定source `plan6-native-validation/source-postfinal-4a8c8821b579` はロック済み。全11,579入力が `postfinal-preflight-build-20261209/candidate-inputs.json`（SHA256 `42c30e73470a34edfda8a54d6c83a48718907298d3ed27200a477ef5ab9f9d5b`）と完全一致。
+- Git commit metadataは既存build scriptで通常branch／detached／linked／packed refs／更新／期待値不一致を検証し、実checkoutが40桁commitを正しく出すことを確認。`postfinal-preflight-build-20261209/build-commit-preflight.json`。
+- 2026-12-07の容量整理許可に従い、用途終了した旧Mac release core中間物8件を各path・inode・size・mtime・SHA・lsof・compiler idle・現行node/native helper依存と照合して整理。現行成果物・debug cache・DB・鍵・journal・モデル・証跡を保全。実空き26,626,011,136→29,861,666,816 B。`capacity-eight-core-deletion.json`。運転保存下限24,719,239,750 Bを検査中も維持。
+- 型検査を2026-12-09 12:11:48 UTC（21:11:48 JST）開始。`cargo-4a8c8821b579-typecheck-20261209T121148Z.json`、同`.log`／`.resources.jsonl`。同じtarget cache、既存features、debug profile、flags、`-j2`を維持。完了結果は未確認。以後は旧完全名1,248件＋追加9件を別集計し、node／CLIを同じ固定sourceから作成・commit／SHA照合する。
+- 4台はblue5564／DAA2781で同一head、synced、mempool0。旧bc45実行中、owner opening／Claim署名はまだ無い。新候補切替前に歴史的KEY06・担保・資金・PREPAREDと4台全状態／journalを照合する。歴史receiptを新binaryの値へ書換えず、明示的な移行receiptで接続する。
+
+固定source・回帰・ビルドの証跡ルート: `../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-native-validation/postfinal-preflight-build-20261209/`。型検査・回帰・ビルド・稼働切替・Gen5 Final／受賞／決済は個別に判定し、未完了段階を成功扱いしない。
+
+### 4a8c8821b579 続報 — 型検査合格・同一対象のRust試験バイナリ作成中
+
+Mac型検査はexit0、318.1秒、固定HEADと全source input不変。結果 `postfinal-preflight-build-20261209/cargo-4a8c8821b579-typecheck-20261209T121148Z.result.json`、log SHA256 `d586b7f13274e638ce7c9f8e45789724533e25d7946bd0273741850556cf652a`。12:17:09 UTCに旧候補と同じ9target/featuresの `cargo test --locked --offline --no-run -j2` を開始。旧完全名1248件（pass1239/ignored9の選択集合）を維持し、新9件を別実行・集計する。回帰実行とnode/CLI完成はまだ未確認。
+
+運用側の署名済みFinal/award期限ガードを、native sourceと分離した既存3 Python fileへ適用。元のreaderを共用し、全edgeで元lastFinal+1／実Final後min(lastAward,F+notice)+1を既存上限とのminで検査。独立native10file照合・純粋36件境界試験・旧slot計算5値の一致を確認。適用記録 `postfinal-preflight-build-20261209/operations-deadline-application/applied.json` SHA256 `22edeea70694ba02453c28c300aa000a8b1117aba76c7c26308fb6cb7c054308`。native候補の2fileと署名済み契約・期限・clock・nodeは不変。旧KEY06から新候補へのtransition v4は別途独立レビュー済み、実artifact/4台reopen receipt待ちで未適用。
+
+
+### 2026-12-09 22:01 JST — 4a8c8821b579 全9対象のRust回帰合格、Mac node／CLI作成中
+
+固定2ファイル候補の全対象Rust回帰を完了した。旧完全名1,248件は **1,239 passed / 0 failed / 9 ignored**、今回追加9件（CLI8＋consensus-core1）は **9 passed / 0 failed / 0 ignored**。重複を除く選択総数1,257件、合計 **1,248 passed / 0 failed / 9 ignored**。全9targetの実Cargo test artifact・登録test名・実行log・binary SHAを接続し、source／全11,579入力／HEAD／試験binaryの前後不変を確認。集計 `postfinal-preflight-build-20261209/regression/summary.json` SHA256 `765e8a02daac6c82213b17c13baddcf74b40db960303a1897264daf7a3b3c76b`。
+
+試験コンパイルはexit0、2,359.4秒（controller計測）、log SHA256 `cfd6e3c9b6514c5445ad18c894b78e904c23c2c52d458e57b51ed1ad2623cd4c`。続いて12:59:47 UTC（21:59:47 JST）、同じ固定sourceからMac node `misaka-rfc12-private-node` とCLI `misaka` のbuildを開始。`cargo-4a8c8821b579-binaries-20261209T125948Z.json` とlog/resources/time、既存features・debug cache・-j2・容量下限24,719,239,750 Bを保持。ビルド完了・固定artifactのfull commit照合・4台切替・新規Claimの成立はこの時点では未確認。
+
+切替driverは独立レビュー／pure9件合格に加えてMac上の限定read-only host probe（旧launcher＋4listenerのPID/argv/cwd/public環境、clock bytes、stale permit、directory fsync）を実施し適合。`switch-driver-readonly-host-probe.json` SHA256 `28c235b89ef0b56b56e43f12bf3b3cc83b6c5c1d81cb1e52549dd70f6b7b81c1`。このprobeによるnative/RPC/停止起動/clock/署名/送金はない。公開testnet-12/Fenceの保留を継続。
+
+
+## 2026-12-09 JST — POSITION初回決済の容量経路を実装
+
+利用者の「Remote Desktopを使用してPOSITION配分まで成立させるための容量問題の解決の実装完了まで」に対応した。基点は `88501446af6a73820979581c89bbf532aecb8577` と作業開始時の統合ソース。今回の実装は [T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md](T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md) に整理した。
+
+| 仕様 | 実装入口 | 保存・復元と試験準備 |
+| --- | --- | --- |
+| RFC-0014・0020の明示capacity | capacity_v1、Params/identity、CLI prepare/inspect、private node | 既定None、元identity保持、exact unsigned親、capacity行codec、undo/reapply |
+| RFC-0014の旧新共有予約 | winner_clock、exec_registration、shared_phase/calendar、winner service fold、shared_supply | 旧period/phase・期限・需要を固定、gcd/lcm、8/16相、dealer対向2枠、全資源合算 |
+| RFC-0011・0014のP2需要 | gc2_panel_v2 booking、paid_registration | 実foldと同じpopulation計算、fault二重加算防止、未確定typed pending |
+| RFC-0014の有限後続確認 | follow_on_capacity、follow_on、miner_series | 同一親合算、future下限と確定需要分離、署名前guard、既存signed resume優先 |
+| RFC-0014・0020の元cohort scope | split_contract/default_schedule、gc2_plan/deal、selected_history/lifecycle | KEY06規則版2、原source DAAと実世代、旧policy継続、node/local fingerprint、旧履歴互換 |
+
+作業開始baselineは11,590入力、SHA256 `aefab338f8b6b9f1fab5b97d5fc3889571e32f33d1ee4e9c1f551d281b6664c4`。今回の37 RustファイルはRustfmt parse-onlyを全件通過し、解析前後bytes一致。これは型検査・回帰実行の結果ではない。対象差分の `git diff --check` も確認した。全証跡は `../t12-capacity-implementation-20261209/` の `consolidated-parse-only.json`、`candidate-arithmetic.json`、`review-candidate.json`、`implementation.patch` とbefore/afterへ保存する。
+
+保存済みnative観測に基づく4pool＋旧保持量は743,682,296 B。1 GiBの例はstockに余地があるが、全4pool新clockの8相/10,240 DAA案を、先に旧R11で成立したtargetへ流用するとverification・markerが不足する。旧targetを保全する16相/32,768 DAAの例と、旧4相2件の全6組合せ＋新16相3pool＋dealer2枠の回帰ソースも準備した。算術はTB1/dealer等の全需要と実搬送機会のnative判定に代えない。
+
+capacity値・adoption親・発効DAAは未採択、既定None。現在の4台、キー、送金、署名journal、時計、旧予約は操作していない。公開T12の配備・Fence、最小検証GC2・600秒・6時間Court・7日運転の別作業はこの差分の実証と混同しない。他担当による文書更新・既存2ファイル候補の検証は保持した。
+
+次は今回の具体的な固定入力を対象に、通常featureと隔離featureの型検査・関連Rust回帰・必要なMac Node/CLIの一括ビルド許可を得る。AGENTSがcargo check/testを含めて明示許可を要求し、4a8c8821b579の2ファイル許可は今回の37ファイル差分を含まない。実native quote、同一Claimの成熟・MOE3・POSITION、4台restart/reorg/IBDはその後の結果として記録する。

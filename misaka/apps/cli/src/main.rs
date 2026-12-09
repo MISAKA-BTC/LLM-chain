@@ -64,6 +64,7 @@ mod palw_model;
 mod palw_position;
 mod palw_model_ops;
 mod public_gc2;
+mod gc2_capacity;
 mod palw_panel;
 mod palw_panel_da;
 /// RFC-0010: `palw panel-v3` — the permissionless Panel's observation of a claim (op 220).
@@ -245,6 +246,12 @@ struct Cli {
     #[arg(long, global = true, num_args = 2, value_names = ["FILE", "SHA256"],
         requires = "paid_devnet_profile")]
     gc2_isolated_profile: Vec<String>,
+
+    /// Explicit, content-pinned capacity contract on the installed isolated P2 profile.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, num_args = 2, value_names = ["FILE", "SHA256"],
+        requires = "gc2_isolated_profile")]
+    gc2_capacity: Vec<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -2024,6 +2031,9 @@ enum PalwCmd {
     /// Prepare or inspect an explicit public GC2 activation offline.
     #[command(subcommand)]
     Gc2Activation(public_gc2::PublicGc2Cmd),
+    /// Prepare or inspect a new capacity contract without activating or signing it.
+    #[command(subcommand)]
+    Gc2Capacity(gc2_capacity::Gc2CapacityCmd),
     /// RFC-0051 unsigned Open quote and accepted Open/Part/Finish status.
     #[command(subcommand)]
     TokenizerRegistration(palw_tokenizer_registration::TokenizerRegistrationCmd),
@@ -4154,7 +4164,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
-                    | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_)
+                    | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
                     | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
@@ -4168,6 +4178,12 @@ async fn run_cli() -> std::process::ExitCode {
                     params.validate_palw_v2().map_err(|e| e.to_string())?;
                 } else if !cli.gc2_isolated_profile.is_empty() {
                     return Err("expected --gc2-isolated-profile FILE SHA256".into());
+                }
+                if let [path, digest] = cli.gc2_capacity.as_slice() {
+                    params.install_gc2_capacity_file(path.as_ref(), digest)?;
+                    params.validate_palw_v2().map_err(|e| e.to_string())?;
+                } else if !cli.gc2_capacity.is_empty() {
+                    return Err("expected --gc2-capacity FILE SHA256".into());
                 }
                 Ok(params)
             }) {
@@ -4972,6 +4988,7 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
         Command::Palw(PalwCmd::Gc2Activation(cmd)) => Box::pin(async move { public_gc2::run(ctx, cmd) }),
+        Command::Palw(PalwCmd::Gc2Capacity(cmd)) => Box::pin(async move { gc2_capacity::run(ctx, cmd) }),
         Command::Palw(PalwCmd::RoundLane { bond }) => Box::pin(async move { palw_round_lane(ctx, bond.as_deref()).await }),
         Command::Palw(PalwCmd::Settlement { daa, min_depth }) => {
             Box::pin(async move { palw_settlement::run(ctx, daa, min_depth).await })

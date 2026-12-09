@@ -96,6 +96,10 @@ impl EffectiveAcceptanceOrder {
         if crate::palw_tb1::split_contract::active_profile(profile, candidate_daa) {
             hasher.update(crate::palw_tb1::split_contract::family_for_profile(profile).as_byte_slice());
         }
+        if let Some(capacity) = profile.capacity_at(candidate_daa) {
+            hasher.update(b"MISAKA/PALW/GC2/prospective-capacity-order/v1");
+            hasher.update(capacity.id().map_err(|_| OrderError::Limit)?.as_byte_slice());
+        }
         use crate::palw_state_v2::gc2_dealer_lifecycle::{plan2, selected_history};
         // The event-based successor is committed by its authenticated TB1 epoch.
         if let Some((from, checkpoint)) = selected_history::activation(profile, candidate_daa, plan2::SELECTED_VERSION) {

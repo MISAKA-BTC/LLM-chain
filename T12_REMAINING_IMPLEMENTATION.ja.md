@@ -133,6 +133,14 @@ P2独立性から1 poolには最低9 full replayが必要である。署名済�
 
 計算と独立reviewは [成立性の追記](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/independent-review/follow-on-material-20261209T103851Z/ADDENDUM.ja.md) と [修正選択肢・未採択](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/independent-review/follow-on-material-20261209T103851Z/CORRECTIVE_OPTIONS.proposal.ja.md) を参照する。実際の新規4 poolの成功／拒否実験とは区別する。
 
+### 4.1 POSITIONまでの容量経路を追加（2026-12-09）
+
+上記の不足に対し、既存P2を維持する明示的な後継capacity descriptor、旧4相と新8/12/16相の共存、長い新規Court予約、KEY06規則版2・PLAN6の世代別policy、通常quoteのP2全需要計算、有限後続Workの同一親合算を実装した。[実装記録](T12_POSITION_CAPACITY_IMPLEMENTATION.ja.md)を参照する。
+
+37 Rustファイルの構文解析と静的レビューまで完了し、型検査・Rust回帰実行・候補ビルド・新候補native quote・実POSITIONは未実施。容量値は既定Noneのままであり、新しい1 GiB・period8/16等の例を稼働中の契約へ適用していない。
+
+元targetが旧R11で先に受理された場合、全4poolを新clockと仮定した8相案は使えない。旧4相2件＋新16相3pool＋dealer2枠の回帰ソースと、元targetの旧verificationを保った算術例も追加した。実際の選択状態から全TB1・dealer・metadata・資金を含む通常見積りを行う工程が残る。
+
 ## 5. I17の境界
 
 既存SCHEDULE／RateClock／ExecCreditの有効化は明示する。GC2の遅延決済では、認可されたモデル・Bond、元Workの消費、selected EXEC close、正確なfirst maturityを通常のnative経路で検査し、一度だけcreditのexpiry rowを保存する。再観測によるexpiry延長、成熟済みWorkの走査による後付け発行、現在の権限から過去の適格性を推測する処理は追加しない。

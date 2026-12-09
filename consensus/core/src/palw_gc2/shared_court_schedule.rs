@@ -60,26 +60,42 @@ pub fn is_shared_id(id: Hash64) -> bool {
 /// Public policy identity is the explicitly adopted descriptor, never the
 /// historical isolated predecessor-to-shared substitution.
 pub fn is_shared_id_for_profile(profile: Gc2Profile, id: Hash64) -> bool {
-    profile.public_activation().map_or_else(|| is_shared_id(id),
-        |activation| id == activation.manifest.dealer.capacity_policy)
+    profile.capacity().is_some_and(|capacity| capacity.funding_policy_id == id)
+        || profile.public_activation().map_or_else(|| is_shared_id(id),
+            |activation| id == activation.manifest.dealer.capacity_policy)
 }
 pub fn is_shared_id_for_params(params: &Params, id: Hash64) -> bool {
     params.isolated_gc2_profile().is_some_and(|profile| is_shared_id_for_profile(profile, id))
 }
 pub(crate) fn is_shared_id_for_state(state: &PalwChainStateV2, id: Hash64) -> io::Result<bool> {
-    Ok(state.gc2_public_activation()?.map_or_else(|| is_shared_id(id),
-        |activation| id == activation.manifest.dealer.capacity_policy))
+    Ok(state.gc2_capacity()?.is_some_and(|capacity| capacity.funding_policy_id == id)
+        || state.gc2_public_activation()?.map_or_else(|| is_shared_id(id),
+            |activation| id == activation.manifest.dealer.capacity_policy))
 }
 pub(crate) fn is_shared_id_for_route(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, id: Hash64) -> io::Result<bool> {
-    Ok(crate::palw_state_v2::gc2_protocol_profile::read_public_activation(route)?.map_or_else(|| is_shared_id(id),
-        |activation| id == activation.manifest.dealer.capacity_policy))
+    Ok(crate::palw_state_v2::gc2_protocol_profile::read_capacity(route)?
+        .is_some_and(|capacity| capacity.funding_policy_id == id)
+        || crate::palw_state_v2::gc2_protocol_profile::read_public_activation(route)?.map_or_else(|| is_shared_id(id),
+            |activation| id == activation.manifest.dealer.capacity_policy))
 }
 pub(crate) fn supply_for_params(params: &Params) -> crate::palw_state_v2::gc2_shared_calendar::SharedSupply {
     params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
         .map_or(SHARED_SUPPLY, |activation| activation.rules.shared)
 }
+pub fn supply_for_params_at(params: &Params, daa: u64) -> crate::palw_state_v2::gc2_shared_calendar::SharedSupply {
+    params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(daa))
+        .map_or_else(|| supply_for_params(params), |capacity| capacity.rules.shared)
+}
+pub fn calendar_for_params_at(params: &Params, daa: u64) -> (u8, u64) {
+    params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(daa))
+        .map_or((PERIOD, UNIT_WIDTH), |capacity| (capacity.period, capacity.width))
+}
+pub(crate) fn calendar_for_state(state: &PalwChainStateV2) -> io::Result<(u8, u64)> {
+    Ok(state.gc2_capacity()?.map_or((PERIOD, UNIT_WIDTH), |capacity| (capacity.period, capacity.width)))
+}
 pub(crate) fn supply_for_state(state: &PalwChainStateV2)
     -> io::Result<crate::palw_state_v2::gc2_shared_calendar::SharedSupply> {
+    if let Some(capacity) = state.gc2_capacity()? { return Ok(capacity.rules.shared); }
     Ok(state.gc2_public_activation()?.map_or(SHARED_SUPPLY, |activation| activation.rules.shared))
 }
 pub(crate) fn id_for_profile(profile: Gc2Profile) -> Hash64 {
@@ -127,6 +143,37 @@ pub fn funding_policy_id_for_manifest(manifest: &super::profile::IsolatedGc2Mani
         Ok(manifest.dealer.capacity_policy)
     }
 }
+/// Resolve an unsigned PLAN from its original cohort as well as its source
+/// clock. Activation alone does not replace a predecessor cohort's policy.
+pub fn funding_policy_id_for_cohort(profile: Gc2Profile, open: u64, generation: u64, assignment: Hash64) -> io::Result<Hash64> {
+    if let Some(capacity) = profile.capacity_at(open) {
+        if generation > capacity.rules.predecessor_generation {
+            if generation == capacity.rules.predecessor_generation + 1 && assignment != capacity.rules.first_assignment {
+                return Err(invalid("capacity funding names a different first successor"));
+            }
+            return Ok(capacity.funding_policy_id);
+        }
+    }
+    funding_policy_id_for_manifest(profile.manifest(), open)
+}
+
+/// Build a policy for the exact cohort. The original template remains the
+/// manifest's canonical bytes; only the explicitly adopted shared stock differs.
+pub fn funding_policy_for_cohort(params: &Params, open: u64, generation: u64, assignment: Hash64,
+    original: &FundingPolicy) -> io::Result<FundingPolicy> {
+    let mut offer = funding_policy_for_plan(params, open, original)?;
+    let Some(profile) = params.isolated_gc2_profile_at(open) else { return Ok(offer); };
+    let expected = funding_policy_id_for_cohort(profile, open, generation, assignment)?;
+    if let Some(capacity) = profile.capacity_at(open).filter(|c| c.funding_policy_id == expected) {
+        offer.shared = capacity.rules.shared;
+    }
+    if offer.id()? != expected { return Err(invalid("cohort capacity differs from the signed funding template")); }
+    offer.original_service_quote()?;
+    Ok(offer)
+}
+
+/// Preserve the historical template choice when no cohort is available.
+/// A new prospective agreement must use `funding_policy_for_cohort` instead.
 pub fn funding_policy_for_plan(params: &Params, open: u64, original: &FundingPolicy) -> io::Result<FundingPolicy> {
     let desc = params.isolated_gc2_dealer_descriptor().ok_or_else(|| invalid("isolated dealer descriptor missing"))?;
     if original.id()? != desc.capacity_policy {
@@ -135,6 +182,8 @@ pub fn funding_policy_for_plan(params: &Params, open: u64, original: &FundingPol
     let Some(profile) = params.isolated_gc2_profile_at(open) else {
         return Ok(original.clone());
     };
+    // This historical helper has no cohort argument and retains its old
+    // policy selection. Prospective callers use funding_policy_for_cohort.
     if let Some(activation) = profile.public_activation() {
         if !selected(params, open) || original.shared != activation.rules.shared {
             return Err(invalid("public dealer funding differs from the adopted shared supply"));
@@ -171,6 +220,17 @@ pub(crate) fn check_plan_source(
     if !selected(params, anchor.daa_score) {
         return if id == desc.capacity_policy { Ok(()) } else { Err(invalid("early signed original cannot change dealer policy")) };
     }
+    if let Some(capacity) = params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(anchor.daa_score)) {
+        if id == capacity.funding_policy_id {
+            if !on_held_history(params, native, signed_parent)?
+                || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, signed_parent)? {
+                return Err(invalid("new capacity PLAN6 lacks its authenticated adoption ancestor"));
+            }
+            return Ok(());
+        }
+        // Old signed cohorts may finish under their exact R12 shared policy.
+        // The PLAN6 cohort-consent check below still rejects cross-generation use.
+    }
     if let Some(activation) = params.isolated_gc2_profile().and_then(Gc2Profile::public_activation) {
         if id != activation.manifest.dealer.capacity_policy || !on_held_history(params, native, signed_parent)? {
             return Err(invalid("public PLAN6 differs from its adopted policy or bootstrap history"));
@@ -191,11 +251,41 @@ pub(crate) fn retained_policy_matches(params: &Params, base: Hash64, id: Hash64,
     if id == base {
         return true;
     }
-    base == predecessor_id()
-        && is_shared_id(id)
-        && opening.is_some_and(|a| {
-            uses_conditional_funding(a.version)
-                && selected(params, a.accepted_daa)
-                && params.isolated_gc2_profile_at(a.accepted_daa).is_some_and(|p| p.id() == a.protocol_profile)
-        })
+    if base != predecessor_id() { return false; }
+    opening.is_some_and(|a| {
+        uses_conditional_funding(a.version)
+            && selected(params, a.accepted_daa)
+            && params.isolated_gc2_profile_at(a.accepted_daa).is_some_and(|p| {
+                p.id() == a.protocol_profile
+                    && (is_shared_id(id) || p.capacity_at(a.accepted_daa)
+                        .is_some_and(|c| c.funding_policy_id == id && a.version == 6))
+            })
+    })
+}
+
+
+#[cfg(test)]
+mod capacity_cohort_tests {
+    use super::*;
+
+    #[test]
+    fn capacity_policy_is_selected_by_original_cohort_and_clock() {
+        let (base, capacity) = super::super::capacity_v1::fixture();
+        let profile = base.with_capacity(capacity).unwrap();
+        let at = capacity.activation_daa;
+        let generation = capacity.rules.predecessor_generation;
+        let old = funding_policy_id_for_manifest(base.manifest(), at).unwrap();
+        assert_eq!(funding_policy_id_for_cohort(profile, at - 1, generation,
+            capacity.rules.predecessor_assignment).unwrap(), old);
+        assert_eq!(funding_policy_id_for_cohort(profile, at, generation,
+            capacity.rules.predecessor_assignment).unwrap(), old);
+        assert_eq!(funding_policy_id_for_cohort(profile, at, generation + 1,
+            capacity.rules.first_assignment).unwrap(), capacity.funding_policy_id);
+        assert!(funding_policy_id_for_cohort(profile, at, generation + 1,
+            Hash64::from_u64_word(99)).is_err());
+        assert_eq!(funding_policy_id_for_cohort(profile, at + 1, generation + 2,
+            Hash64::from_u64_word(100)).unwrap(), capacity.funding_policy_id);
+        // This stateless selector does not authenticate lineage. Ordinary
+        // selected-state checks supply that separate proof before signatures.
+    }
 }

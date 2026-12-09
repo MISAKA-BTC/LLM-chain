@@ -3,6 +3,8 @@
 //! with ordinary Court admission; the historical booking format stays unchanged.
 #[path = "gc2_shared_phase/planner.rs"]
 mod planner;
+#[path = "gc2_shared_phase/calendar.rs"]
+pub(crate) mod calendar;
 use super::*;
 pub(crate) use planner::{
     PhaseLoad, PhaseStage, UnitWindow, fits, funded_vss_source_stages, gc2_new_court_intersects_dealer, keep_future_court_phase,
@@ -98,8 +100,8 @@ impl CourtPhaseCalendar {
     }
 
     /// Mask for a prospective Court that cannot share a still-live earlier
-    /// turn. A different simultaneous period/width or an unquantified legacy
-    /// owner cannot be treated as a new free phase.
+    /// turn. Older equal-width periods occupy every congruent new phase; an
+    /// incompatible width or unquantified legacy owner remains exclusive.
     pub(crate) fn candidate_mask(&mut self, first: u64, last: u64, period: u8, width: u64) -> io::Result<u16> {
         if first < self.parent_daa || first > last || !(2..=16).contains(&period) || width == 0 {
             return Err(io::Error::other("invalid prospective Court horizon or turn"));
@@ -111,11 +113,9 @@ impl CourtPhaseCalendar {
                 continue;
             }
             let Some(turn) = row.turn else { return Ok(0) };
-            if (turn.0, turn.2) != (period, width) {
-                return Ok(0);
-            }
+            if turn.2 != width { return Ok(0); }
             if turn_conflict(turn, first, last, row.from, row.through)?.is_some() {
-                mask &= !(1u16 << turn.1);
+                mask &= !calendar::blocked_mask(period, width, turn).map_err(io::Error::other)?;
             }
         }
         Ok(mask)
@@ -223,6 +223,27 @@ mod tests {
         assert_eq!(cal.load_in_range(201, 210).unwrap().load, PhaseLoad::default());
         state.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, vector_key(205, id)));
         assert!(CourtPhaseCalendar::from_state(&state).is_err());
+    }
+
+    #[test]
+    fn prospective_phase_reader_preserves_old_four_phase_and_adds_all_verification() {
+        let old_rate = ServiceVector { compute_mass: 3, transient_mass: 5, verification_units: 7 };
+        let new_rate = ServiceVector { compute_mass: 4, transient_mass: 6, verification_units: 11 };
+        let mut calendar = CourtPhaseCalendar { parent_daa: 4,
+            obligations: vec![Obligation { from: 4, through: 200, turn: Some((4, 1, 10)), rate: old_rate }],
+            remaining_work: planner::MAX_PHASE_WORK };
+        assert_eq!(calendar.candidate_mask(4, 200, 8, 10).unwrap(), 0b1101_1101);
+        assert!(calendar.include_projected_court(4, 200, (8, 5, 10), new_rate).is_err());
+        calendar.include_projected_court(4, 200, (8, 2, 10), new_rate).unwrap();
+        assert_eq!(calendar.candidate_mask(4, 200, 8, 10).unwrap(), 0b1101_1001);
+        // DAA 50 is the old phase's second turn in the enlarged cycle.
+        let old = calendar.load_in_range(50, 59).unwrap();
+        assert_eq!(old.blocked_through, Some(59));
+        assert_eq!(old.load.resources, [1, 0, 3, 5, 0, 18]);
+        let new = calendar.load_in_range(20, 29).unwrap();
+        assert_eq!(new.blocked_through, Some(29));
+        assert_eq!(new.load.resources, [1, 0, 4, 6, 0, 18]);
+        assert_eq!(calendar.load_in_range(201, 210).unwrap().load, PhaseLoad::default());
     }
 
     #[test]

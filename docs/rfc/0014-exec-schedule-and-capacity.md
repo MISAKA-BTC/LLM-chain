@@ -256,6 +256,34 @@ DAAが据え置かれても実候補が異なれば、その候補の空きを�
 
 最初のNative適格候補だけを返す。範囲内に候補がない場合は理由を付けて待機し、選択状態・予約の変化後に再照会する。履歴の不整合や読出し失敗を空き不足へ置き換えない。初回KEY06受付で元状態から同じ探索を再実行し、後続席は保存済み提案の全472 Bを照合する。
 
+### 既存隔離P2の有限決済に必要な後継容量契約
+
+この節は元の独立Gate C・P2多重positionを維持する隔離契約の拡張に適用する。後述の最小検証GC2へ旧P2を読み替える規則ではない。新規容量値・発効点・実際の採択親は明示入力とし、既定では無効にする。容量契約のidentity・起動・履歴境界はRFC-0020に従う。
+
+元Claimと必要な後続確認Workの有限集合について、既存Courtの保持量、全P2引受役務の再実行、TB1、dealerの既存予約、通常処理、metadataを同一の認証状態から合算する。後続Workのtarget・認証仕事量・確認深度を容量不足の回避目的で変えず、未認証仕事や未成熟報酬を追加供給に数えない。
+
+#### 変更可能な軸と新規契約の署名
+
+明示descriptorが変更できる軸は、新規Courtの資料取得・再実行・filing・adjudication・inclusionの期間と、それらを包含するhard/material/liability、再実行予約rate、network retained stock、既存周期の厳密な細分化である。notice、evidence bytes、source-body上限、位置上限、raw resource上限、通常取引保護量、IO・帯域、TB1/dealer料金・人数・署名条件は維持する。
+
+旧4相・幅10の周期は、新契約では8・12・16相のいずれか、幅10へ細分化する。service-unit DAAは `period * width + 1`、inclusionは `period * width` 以上とする。段階ごとの元のservice-unit数、全再実行budget、余裕DAAを減らさず、変更後のmaterial/liabilityは元の値以上かつhard+65以上とする。公開raw limitやordinary reserveを増減させて成立扱いにしない。
+
+新しい署名は容量descriptorのIDをKEY06のfamily・rules commitmentとGC2 orderへ結び付ける。KEY06のproposalは規則版2を使い、元の版1と混同しない。新規PLANはPLAN6に限定し、元のsource親のDAA、元cohortの世代・assignment、funding policyを照合する。発効後も前任cohortの元policyは継続する。新policyを使う初代後継はdescriptorのfirst assignmentと一致させ、以後は受理済み版2の前任proposalを根拠にする。
+
+#### 旧新の同居と原子的受付
+
+旧Courtのturn/period/width、保持期限、責任、実資料を変更しない。異なるperiodの交差はgcdで判定し、上限16のlcm gridで全新規slotを一括割当する。旧4相の1 turnは新8相では2枠を占める。新規capacityを使うbatchでは、Court割当後にもdealer用の対向2枠を残す。既存turnを動かすことやdealer保護を外すfallbackで新規受付を通さない。
+
+既存pending PLANの旧policyは、既知の元ID・元shared supplyの完全一致を条件として保持し、その需要を全量加算する。元policyのstock ceilingを新しい物理総枠へ再適用して全体を旧上限へ戻すことも、任意の小さいpolicyを旧契約として受け入れることも行わない。新しいCourt clockとperiodは登録のopeningで選び、境界前に署名された登録が境界後にcloseしても元clockを使う。
+
+新規openingの0〜64 DAAの全受理位置について、hardが署名済みend-exclusiveの前に収まり、material/liability全体がfunded-untilに収まることを検査する。旧登録は元のfunded horizonを維持する。capacity行と予約を選択状態の可逆差分で保存し、undo/redo・snapshot・restart/importで版と元予約を再構成する。
+
+#### 見積りと完了の判定
+
+通常registration quoteは実EXEC foldと同じP2需要計算を呼ぶ。有限seriesのquoteは同一親で確定需要を合算し、未確定の将来jobには独立性規則から導く最小需要だけを表示する。既知の下限だけで超過すれば新規署名を止める。下限が収まっても将来job全件の受理成立とは報告せず、各fresh jobの署名前に実population・元契約・実予約で再計算する。既存の署名済み仕事のresumeを、新規jobの見積り不足で破棄しない。
+
+採択候補の算術、構文解析、型検査、Rust回帰、実native quote、同一Claimの経済成熟・MOE3・POSITION配分は別の判定とする。位相や上限の設定だけで実供給・自然当選・資金・全段階の期限内完了を保証しない。
+
 ## 最小検証GC2の600秒周期と容量
 
 [RFC-0011の新規契約](0011-gate-c-and-consensus-credit.md#最小検証gc2の新規契約2026-12-09採択)の採掘開始周期は600秒とする。ROLE世代、EXEC/PANEL round、公開反証、経済成熟を独立に扱い、前の仕事のCourtや支払いを次の正規登録の前提にしない。未払い・未決責任は有界に管理する。時計停止や有効な仕事・枠の不足は診断して待機または元契約の終端へ進める。採掘開始周期とは別に、平均600秒に1件の自然当選を目標とする。元Ticketとtargetの比較は[RFC-0004](0004-fow1-execution-and-ticket.md#最小検証gc2との接続)に従う。

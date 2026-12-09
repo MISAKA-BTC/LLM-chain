@@ -318,8 +318,15 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
         // immutable selected PLAN3, including plans signed before this change.
         let active = node.params.isolated_gc2_profile_at(head.daa_score)
             .ok_or_else(|| error("PLAN3 source parent has no active isolated profile"))?;
-        let expected = kaspa_consensus_core::palw_gc2::shared_court_schedule::funding_policy_id_for_manifest(
-            active.manifest(), head.daa_score,
+        let Some(kaspa_consensus_core::palw_tb1::common_role::RoleSource::Common(cohort)) =
+            kaspa_consensus_core::palw_tb1::common_role::RoleSource::selected(&view.state).map_err(error)? else {
+                return Err(error("PLAN source has no selected common cohort"));
+            };
+        if view.state.gc2_capacity().map_err(error)? != active.capacity_at(head.daa_score) {
+            return Err(error("PLAN source capacity differs from its authenticated state"));
+        }
+        let expected = kaspa_consensus_core::palw_gc2::shared_court_schedule::funding_policy_id_for_cohort(
+            active, head.daa_score, cohort.epoch_number, cohort.assignment,
         ).map_err(error)?;
         if plan.terms.capacity_policy != expected {
             return Err(error("PLAN3 differs from the capacity policy of its signed source parent"));

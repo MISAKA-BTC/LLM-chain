@@ -19,6 +19,10 @@ use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
 
 const MAX_RECORD: usize = 2 << 20;
 
+#[path = "follow_on_capacity.rs"]
+mod capacity;
+pub(super) use capacity::{CapacityJob, SeriesCapacity};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Goal {
@@ -322,6 +326,7 @@ pub(super) struct JobGuard {
     mine_request:PathBuf,
     panel_signers:Option<PathBuf>,
     series_funding:Option<Arc<SeriesFunding>>,
+    series_capacity:Option<Arc<SeriesCapacity>>,
 }
 
 impl JobGuard {
@@ -330,11 +335,15 @@ impl JobGuard {
         role.validate()?;
         let initial=input_binding(inputs)?;
         Ok(Self{target,index,base:base.into(),directory:directory.into(),role,initial,
-            request:request.into(),mine_request:mine_request.into(),panel_signers:panel_signers.map(Path::to_owned),series_funding:None})
+            request:request.into(),mine_request:mine_request.into(),panel_signers:panel_signers.map(Path::to_owned),series_funding:None,series_capacity:None})
     }
 
     pub(super) fn bind_series_funding(&mut self, funding: Arc<SeriesFunding>) {
         self.series_funding=Some(funding);
+    }
+
+    pub(super) fn bind_series_capacity(&mut self, capacity: Arc<SeriesCapacity>) {
+        self.series_capacity=Some(capacity);
     }
 
     fn check_series_funding(&self)->CliResult {
@@ -401,6 +410,11 @@ impl JobGuard {
         }
         let decision=self.at_parent(node,view,head,Some(assignment),true).await?;
         if decision!=Decision::Admit {return Ok(decision);}
+        let capacity=self.series_capacity.as_ref().ok_or_else(||error("finite job lacks its whole-manifest capacity inventory"))?
+            .evaluate(node,view,head,Some((self.index,quote))).await?;
+        println!("{}",json!({"outcome":"follow_on_capacity_preflight","job":self.index,
+            "capacity":capacity.report,"currentNativeQuoteRequired":true,"newSignatures":0}));
+        if !capacity.no_known_overcommit { return Ok(Decision::Wait); }
         let opening_path=inputs.intent.opening_path().ok_or_else(||error("missing P2 opening path"))?;
         let opening:misaka_cli::paid_registration::p2_opening::SignedOpening=serde_json::from_slice(
             &read(opening_path,misaka_cli::paid_registration::p2_opening::MAX_OPENING_BYTES).map_err(error)?).map_err(error)?;

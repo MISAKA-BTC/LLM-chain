@@ -17,6 +17,8 @@ use std::io;
 
 pub const PROFILE_KEY: &[u8] = b"gc2/protocol-profile/v1";
 pub const PUBLIC_ACTIVATION_KEY: &[u8] = b"gc2/public-activation/v1";
+pub const CAPACITY_KEY: &[u8] = b"gc2/isolated-capacity/v1";
+use crate::palw_gc2::capacity_v1::IsolatedCapacityV1;
 use crate::palw_gc2::public_activation::PublicActivationV1;
 
 /// The public activation is separate from the historical profile row so old
@@ -30,6 +32,20 @@ pub(crate) fn read_public_activation(
     activation.validate().map_err(|_| invalid())?;
     if read(route)?.map(|row| row.manifest) != Some(activation.manifest) { return Err(invalid()) }
     Ok(Some(activation))
+}
+
+/// One immutable prospective descriptor is retained independently of the base
+/// manifest. Snapshot decoding cannot promote it to an unconfigured capability.
+pub(crate) fn read_capacity(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> io::Result<Option<IsolatedCapacityV1>> {
+    let Some(raw) = route.aux.get(&(TABLE, CAPACITY_KEY.to_vec())) else { return Ok(None) };
+    if raw.len() > crate::palw_gc2::capacity_v1::MAX_BYTES { return Err(invalid()) }
+    let capacity: IsolatedCapacityV1 = borsh::from_slice(raw)?;
+    let manifest = read(route)?.ok_or_else(invalid)?.manifest;
+    capacity.validate_for_profile(&manifest)?;
+    if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) { return Err(invalid()) }
+    Ok(Some(capacity))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
@@ -92,6 +108,7 @@ pub(super) fn validate_snapshot(
 ) -> io::Result<()> {
     let profile = read(route)?;
     let public = read_public_activation(route)?;
+    read_capacity(route)?;
     if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
         && public.is_none()
     {
@@ -106,17 +123,24 @@ impl PalwChainStateV2 {
     pub fn check_gc2_protocol_profile(&self, expected: Option<Gc2Profile>) -> io::Result<()> {
         let retained = self.gc2_protocol_manifest()?;
         let public = self.gc2_public_activation()?;
+        let capacity = self.gc2_capacity()?;
         match expected {
-            None if retained.is_none() && public.is_none() => Ok(()),
+            None if retained.is_none() && public.is_none() && capacity.is_none() => Ok(()),
             None => Err(invalid()),
             Some(profile) => {
                 let active = self.last_point().is_some_and(|point| profile.active_at(point.daa_score));
-                if (active && retained == Some(*profile.manifest()) && public == profile.public_activation())
-                    || (!active && retained.is_none() && public.is_none()) {
+                let exact_capacity = self.last_point().and_then(|point| profile.capacity_at(point.daa_score));
+                if (active && retained == Some(*profile.manifest()) && public == profile.public_activation()
+                    && capacity == exact_capacity)
+                    || (!active && retained.is_none() && public.is_none() && capacity.is_none()) {
                     Ok(())
                 } else { Err(invalid()) }
             }
         }
+    }
+
+    pub fn gc2_capacity(&self) -> io::Result<Option<IsolatedCapacityV1>> {
+        self.kernel_route.as_ref().map_or(Ok(None), read_capacity)
     }
 
     pub fn gc2_public_activation(&self) -> io::Result<Option<PublicActivationV1>> {
@@ -128,6 +152,31 @@ impl PalwChainStateV2 {
             .as_ref()
             .map_or(Ok(None), |route| Ok(read(route)?.map(|row| row.manifest)))
     }
+}
+
+/// The full native fold supplies the real selected parent before accepting
+/// any new registration or enrollment. An unconfigured/pre-boundary block
+/// writes nothing; the first active child must extend the exact audited state.
+pub(super) fn fold_capacity(
+    builder: &mut TransitionBuilder<'_>,
+    parent: &PalwChainStateV2,
+    point: &PalwBlockContextV2,
+    profile: Option<Gc2Profile>,
+) -> Result<(), PalwStateV2Error> {
+    let mismatch = || PalwStateV2Error::DeltaMismatch("GC2 capacity differs from its selected activation parent");
+    let retained = builder.state.gc2_capacity().map_err(|_| mismatch())?;
+    let expected = profile.and_then(|profile| profile.capacity_at(point.daa_score));
+    match (retained, expected) {
+        (None, Some(capacity)) => {
+            // DAA can skip a coordinate, but the original adoption parent may
+            // not be skipped or replaced by an unaudited later checkpoint.
+            capacity.check_adoption_parent(parent).map_err(|_| mismatch())?;
+            builder.write_kernel_row_encoded_v1(TABLE, CAPACITY_KEY, Some(&capacity))?;
+        }
+        (old, expected) if old == expected => (),
+        _ => return Err(mismatch()),
+    }
+    Ok(())
 }
 
 /// Called only by the ordinary accepting fold under its independently pinned
@@ -156,6 +205,9 @@ pub(super) fn fold(
     {
         return Err(mismatch());
     }
+    let retained_capacity = read_capacity(route).map_err(|_| mismatch())?;
+    let expected_capacity = profile.capacity_at(point.daa_score);
+    if retained_capacity != expected_capacity { return Err(mismatch()); }
     if retained.is_some() { return Ok(()) }
     if let Some(raw) = route.aux.get(&(TABLE, DEALER_PROFILE_KEY.to_vec())) {
         let old: DealerProfile = borsh::from_slice(raw).map_err(|_| mismatch())?;
@@ -367,4 +419,71 @@ mod tests {
         assert_eq!(reverted.gc2_protocol_manifest().unwrap(), None);
         assert_eq!(reverted.gc2_public_activation().unwrap(), None);
     }
+    #[test]
+    fn capacity_checkpoint_requires_exact_scope_and_journal_round_trips() {
+        let (base, mut capacity) = crate::palw_gc2::capacity_v1::fixture();
+        let params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("expected v2") };
+        let h = Hash64::from_u64_word;
+        let mut parent = PalwChainStateV2::genesis();
+        parent.last_point = Some(PalwBlockContextV2 { block: capacity.adoption_anchor.block,
+            daa_score: capacity.adoption_anchor.daa_score, blue_score: capacity.adoption_anchor.blue_score, subsidy: 0 });
+        let mut route = PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(base.manifest().network, base.manifest().genesis), None, Default::default());
+        let row = ProtocolProfileRow { version: 1, manifest: *base.manifest() };
+        route.aux.insert((TABLE, PROFILE_KEY.to_vec()), borsh::to_vec(&row).unwrap());
+        parent.kernel_route = Some(route);
+        capacity.adoption_anchor.palw_state = parent.state_root();
+        let profile = base.with_capacity(capacity).unwrap();
+        parent.check_gc2_protocol_profile(Some(profile)).unwrap();
+        let extras = PalwTransitionExtrasV1::default();
+        let mut builder = TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
+        let point = PalwBlockContextV2 { block: h(950), daa_score: capacity.activation_daa, blue_score: 101, subsidy: 0 };
+        fold(&mut builder, &PalwBlockContextV2 { daa_score: point.daa_score - 1, ..point }, profile).unwrap();
+        assert!(builder.entries.is_empty());
+        // An exact block/root is insufficient without the real unsigned ROLE.
+        assert!(fold_capacity(&mut builder, &parent, &point, Some(profile)).is_err());
+        assert!(fold(&mut builder, &point, profile).is_err());
+        assert!(builder.entries.is_empty());
+
+        // Exercise the allocated row codec and journal independently of the
+        // ROLE acceptance test: this fixture does not claim an adopted chain.
+        builder.write_kernel_row_encoded_v1(TABLE, CAPACITY_KEY, Some(&capacity)).unwrap();
+        builder.entries.push(super::super::PalwDeltaEntryV2::LastPoint { old: parent.last_point, new: Some(point) });
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        let child = apply_delta_v2(&parent, &delta, &bundle.state).unwrap();
+        child.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(child.gc2_capacity().unwrap(), Some(capacity));
+        assert!(child.check_gc2_protocol_profile(Some(base)).is_err());
+        assert!(child.check_gc2_protocol_profile(None).is_err());
+        let mut ongoing = TransitionBuilder::new(&child, &bundle.state, false, false, false, false, &extras);
+        fold(&mut ongoing, &point, profile).unwrap();
+        assert!(ongoing.entries.is_empty());
+        assert!(fold(&mut ongoing, &PalwBlockContextV2 { daa_score: point.daa_score - 1, ..point }, profile).is_err());
+
+        let route = child.kernel_route.as_ref().unwrap();
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(route).unwrap()).unwrap();
+        validate_snapshot(&restored).unwrap();
+        let mut cold = child.clone(); cold.kernel_route = Some(restored);
+        cold.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(cold.state_root(), child.state_root());
+        cold.last_point.as_mut().unwrap().daa_score = capacity.activation_daa - 1;
+        assert!(cold.check_gc2_protocol_profile(Some(profile)).is_err());
+        let mut wrong = route.clone();
+        wrong.aux.get_mut(&(TABLE, CAPACITY_KEY.to_vec())).unwrap().push(0);
+        assert!(validate_snapshot(&wrong).is_err());
+        let mut wrong = route.clone(); wrong.aux.remove(&(TABLE, PROFILE_KEY.to_vec()));
+        assert!(validate_snapshot(&wrong).is_err());
+        let mut wrong = capacity; wrong.rules.first_assignment = h(999);
+        let mut substituted = child.clone();
+        substituted.kernel_route.as_mut().unwrap().aux.insert((TABLE, CAPACITY_KEY.to_vec()), borsh::to_vec(&wrong).unwrap());
+        assert!(substituted.check_gc2_protocol_profile(Some(profile)).is_err());
+
+        let reverted = revert_delta_v2(&child, &delta, &bundle.state).unwrap();
+        reverted.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(reverted.state_root(), parent.state_root());
+        assert_eq!(reverted.gc2_capacity().unwrap(), None);
+        assert_eq!(apply_delta_v2(&reverted, &delta, &bundle.state).unwrap().state_root(), child.state_root());
+    }
+
 }

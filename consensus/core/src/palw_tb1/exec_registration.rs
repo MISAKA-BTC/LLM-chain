@@ -93,11 +93,17 @@ impl DeferredAwardPolicy {
     pub fn marker_calendar(
         self, params: &crate::config::params::Params, clock: super::winner_clock::Policy,
     ) -> Result<(u8, u64), &'static str> {
-        if !(2..=16).contains(&self.court_marker_period) { return Err("invalid shared Court marker period"); }
+        // The signed Court clock identifies the prospective calendar. A close
+        // after the fence must not reinterpret an earlier opening's old clock.
+        let (period, width) = params.isolated_gc2_profile().and_then(|p| p.capacity())
+            .filter(|capacity| clock == capacity.rules.court)
+            .map_or((self.court_marker_period, params.mergeset_size_limit_history().upper_bound()),
+                |capacity| (capacity.period, capacity.width));
+        if !(2..=16).contains(&period) { return Err("invalid shared Court marker period"); }
         // A selected-chain DAA step cannot exceed the ordinary merge-set bound.
         // Round lane members are excluded from both the bound and the DAA score.
-        let width = params.mergeset_size_limit_history().upper_bound();
-        let span = width.checked_mul(u64::from(self.court_marker_period)).filter(|span| *span > 0)
+        if width != params.mergeset_size_limit_history().upper_bound() { return Err("Court marker width differs from native DAA bound"); }
+        let span = width.checked_mul(u64::from(period)).filter(|span| *span > 0)
             .ok_or("Court marker cycle overflow")?;
         let delay = params.palw_qf1_supplier_attribution.map_or(0, |terms| terms.inclusion_delay_daa);
         if clock.daa_per_service_unit < span.checked_add(delay).ok_or("Court marker inclusion margin overflow")?
@@ -105,7 +111,7 @@ impl DeferredAwardPolicy {
         {
             return Err("signed Court stages cannot fit their shared marker windows");
         }
-        Ok((self.court_marker_period, width))
+        Ok((period, width))
     }
 }
 
@@ -637,5 +643,36 @@ impl ExecInputSetBinding {
             return Err(InputSetRoot);
         }
         Ok(rows)
+    }
+}
+
+
+#[cfg(all(test, feature = "private-integration-config"))]
+mod capacity_calendar_tests {
+    use super::*;
+
+    #[test]
+    fn signed_clock_keeps_old_calendar_and_requires_eighty_daa_for_the_new_one() {
+        let (profile, capacity) = crate::palw_gc2::capacity_v1::fixture();
+        let mut params = crate::config::params::DEVNET_PARAMS;
+        params.blockrate.mergeset_size_limit = 10;
+        params.palw_dag_width_schedule_v1 = None;
+        params.palw_qf1_supplier_attribution = None;
+        params.isolated_gc2 = Some(profile);
+        let award = DeferredAwardPolicy { from_daa: 1, economic_depth: 2, court_marker_period: 4 };
+        let mut old = capacity.rules.court;
+        old.from_daa = 1;
+        old.daa_per_service_unit = 41;
+        old.inclusion = 40;
+        let before = award.marker_calendar(&params, old).unwrap();
+        assert_eq!(before, (4, 10));
+        params.isolated_gc2 = Some(profile.with_capacity(capacity).unwrap());
+        assert_eq!(award.marker_calendar(&params, old).unwrap(), before);
+        assert_eq!(award.marker_calendar(&params, capacity.rules.court).unwrap(), (8, 10));
+        assert_eq!(capacity.rules.court.inclusion, 80);
+        let eight = DeferredAwardPolicy { court_marker_period: 8, ..award };
+        assert!(eight.marker_calendar(&params, old).is_err());
+        params.blockrate.mergeset_size_limit = 11;
+        assert!(award.marker_calendar(&params, capacity.rules.court).is_err());
     }
 }

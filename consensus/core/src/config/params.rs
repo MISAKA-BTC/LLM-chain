@@ -322,6 +322,9 @@ pub struct OverrideParams {
     /// Explicit public T12 GC2/TB1 activation. Unset preserves all shipped identity bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_public_gc2: Option<crate::palw_gc2::public_activation::PublicActivationV1>,
+    /// Explicit prospective capacity; requires the already installed isolated P2 base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_gc2_capacity: Option<crate::palw_gc2::capacity_v1::IsolatedCapacityV1>,
     /// Exact historical overlay for public bootstrap verification. At most one level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_public_gc2_predecessor: Option<Box<OverrideParams>>,
@@ -401,6 +404,7 @@ impl From<Params> for OverrideParams {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
+            palw_gc2_capacity: p.isolated_gc2_profile().and_then(|profile| profile.capacity()),
             palw_public_gc2_predecessor: p.public_gc2_predecessor().cloned().map(|prior| Box::new(Self::from(prior))),
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
             pre_crescendo_target_time_per_block: Some(p.pre_crescendo_target_time_per_block),
@@ -5680,6 +5684,50 @@ impl Params {
         Ok(())
     }
 
+    /// Add one explicitly reviewed capacity descriptor to its unchanged base
+    /// capability. Only the descriptor is removed in the hash comparison below;
+    /// no clock, fee, target, confirmation condition or predecessor is inferred.
+    pub fn install_gc2_capacity(
+        &mut self, capacity: crate::palw_gc2::capacity_v1::IsolatedCapacityV1,
+    ) -> Result<(), String> {
+        #[cfg(not(feature = "private-integration-config"))]
+        {
+            let _ = capacity;
+            Err("isolated prospective capacity requires the isolated integration capability".into())
+        }
+        #[cfg(feature = "private-integration-config")]
+        {
+            if self.palw_public_gc2.is_some() {
+                return Err("isolated prospective capacity cannot overlay a public activation".into());
+            }
+            let original = self.isolated_gc2.ok_or("capacity requires an installed isolated P2 base")?;
+            if original.capacity().is_some_and(|old| old != capacity) {
+                return Err("an installed prospective capacity cannot be replaced".into());
+            }
+            let mut prior = self.clone();
+            prior.isolated_gc2 = Some(original.without_capacity());
+            capacity.validate_against_params(&prior)?;
+            self.isolated_gc2 = Some(original.with_capacity(capacity).map_err(|e| e.to_string())?);
+            Ok(())
+        }
+    }
+
+    pub fn install_gc2_capacity_file(&mut self, path: &std::path::Path, sha256: &str) -> Result<(), String> {
+        self.install_gc2_capacity(crate::palw_gc2::capacity_v1::IsolatedCapacityV1::load_pinned(path, sha256)?)
+    }
+
+    pub(crate) fn validate_gc2_capacity(&self) -> Result<(), String> {
+        #[cfg(feature = "private-integration-config")]
+        if let Some(profile) = self.isolated_gc2 {
+            if let Some(capacity) = profile.capacity() {
+                let mut prior = self.clone();
+                prior.isolated_gc2 = Some(profile.without_capacity());
+                capacity.validate_against_params(&prior)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Installed capability already checked against its exact network and predecessor pins.
     /// The historical name is kept for common GC2 consumers on both permitted profiles.
     pub fn isolated_gc2_profile(&self) -> Option<crate::palw_gc2::profile::Gc2Profile> {
@@ -5711,8 +5759,15 @@ impl Params {
     pub fn install_isolated_gc2_profile(
         &mut self, manifest: crate::palw_gc2::profile::IsolatedGc2Manifest,
     ) -> Result<(), String> {
-        let profile = crate::palw_gc2::profile::Gc2Profile::adopt(self, manifest)
+        let retained_capacity = self.isolated_gc2.and_then(|profile| profile.capacity());
+        let mut base = self.clone();
+        base.isolated_gc2 = base.isolated_gc2.map(|profile| profile.without_capacity());
+        let mut profile = crate::palw_gc2::profile::Gc2Profile::adopt(&base, manifest)
             .map_err(|e| format!("isolated GC2 profile is incompatible with this paid genesis: {e:?}"))?;
+        if let Some(capacity) = retained_capacity {
+            capacity.validate_against_params(&base)?;
+            profile = profile.with_capacity(capacity).map_err(|e| e.to_string())?;
+        }
         if self.isolated_gc2.is_some_and(|existing| existing != profile) {
             return Err("an installed isolated GC2 profile cannot be replaced".into());
         }
@@ -5824,7 +5879,7 @@ impl Params {
     fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
         if let Some(clock) = self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa) {
             let clock = if self.isolated_court_schedule_active_at(daa) {
-                crate::palw_gc2::court_schedule::revised_for_profile(self.isolated_gc2_profile_at(daa)?, clock).ok()?
+                crate::palw_gc2::court_schedule::revised_for_profile_at(self.isolated_gc2_profile_at(daa)?, clock, daa).ok()?
             } else {
                 clock
             };
@@ -6935,6 +6990,8 @@ impl Params {
     }
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        let prospective_capacity = overrides.palw_gc2_capacity
+            .or_else(|| self.isolated_gc2_profile().and_then(|profile| profile.capacity()));
         let public_activation = overrides.palw_public_gc2
             .or_else(|| self.palw_public_gc2.and_then(|profile| profile.public_activation()));
         if self.palw_public_gc2.is_some_and(|installed| installed.public_activation() != public_activation) {
@@ -6961,7 +7018,7 @@ impl Params {
         }
         // A paid-duty/public-GC2 overlay on the unchanged public genesis retains
         // historical fences. Native parameter experiments keep their existing rules.
-        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some())
+        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some())
             && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
         let mut configured = Self {
             dns_seeders: self.dns_seeders,
@@ -7364,6 +7421,9 @@ impl Params {
         };
         if let (Some(activation), Some(predecessor)) = (public_activation, public_predecessor) {
             configured.install_public_gc2_profile(activation, predecessor)?;
+        }
+        if let Some(capacity) = prospective_capacity {
+            configured.install_gc2_capacity(capacity)?;
         }
         Ok(configured)
     }

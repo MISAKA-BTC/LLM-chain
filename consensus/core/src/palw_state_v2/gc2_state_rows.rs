@@ -31,6 +31,10 @@ wire_struct!(crate::palw_tb1::winner_clock::Policy; u64, u64, u64, u64, u64, u64
 wire_struct!(PublicServiceRulesV1; u16, Hash64, Hash64, u64, u64,
     crate::palw_tb1::winner_clock::Policy, calendar::SharedSupply);
 wire_struct!(PublicActivationV1; u16, IsolatedGc2Manifest, PublicServiceRulesV1);
+use crate::palw_gc2::capacity_v1::{CapacityAnchorV1, IsolatedCapacityV1};
+wire_struct!(CapacityAnchorV1; Hash64, u64, u64, Hash64);
+wire_struct!(IsolatedCapacityV1; u16, Hash64, Hash64, Hash64, u64, CapacityAnchorV1,
+    kaspa_hashes::Hash, kaspa_hashes::Hash, PublicServiceRulesV1, u8, u64, Hash64);
 
 wire_struct!(gc2_certification::DatedReceipt; u16, Hash64, Hash64, Hash64, Hash64, u64);
 wire_struct!(SelectedCertificationReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, [u8; 64]);
@@ -86,6 +90,7 @@ pub(super) fn scan<R: Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io
     }
     if key == super::gc2_protocol_profile::PROFILE_KEY { return super::gc2_protocol_profile::ProtocolProfileRow::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY { return PublicActivationV1::scan_native_wire_v1(frame); }
+    if key == super::gc2_protocol_profile::CAPACITY_KEY { return IsolatedCapacityV1::scan_native_wire_v1(frame); }
     if key == dealer::PROFILE_KEY { return dealer::DealerProfile::scan_native_wire_v1(frame); }
     if key == fold::TRIALS_KEY || key == lifecycle::PLAN_COUNT { return u32::scan_native_wire_v1(frame); }
     if has_suffix(dealer::ACTIVE_SLOT_PREFIX, 64) { return dealer::DealerGrant::scan_native_wire_v1(frame); }
@@ -152,6 +157,19 @@ mod tests {
         trailing.push(0);
         assert!(!accepts(key, &trailing));
         assert!(!accepts(b"gc2/public-activation/v2", &raw));
+    }
+
+    #[test]
+    fn prospective_capacity_row_has_one_exact_bounded_native_shape() {
+        let (_, capacity) = crate::palw_gc2::capacity_v1::fixture();
+        let key = super::super::gc2_protocol_profile::CAPACITY_KEY;
+        let raw = borsh::to_vec(&capacity).unwrap();
+        assert!(raw.len() <= crate::palw_gc2::capacity_v1::MAX_BYTES);
+        assert!(accepts(key, &raw));
+        assert!(!accepts(key, &raw[..raw.len() - 1]));
+        let mut trailing = raw.clone(); trailing.push(0);
+        assert!(!accepts(key, &trailing));
+        assert!(!accepts(b"gc2/isolated-capacity/v2", &raw));
     }
 
 }

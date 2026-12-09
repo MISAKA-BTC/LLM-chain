@@ -376,6 +376,14 @@ Terms version and role-generation are both one. The fixed terms bind full profil
 
 The isolated P2 contract retains the union of verified positive signers and their assigned positions across equivalent C1 certificates actually included on the selected branch within the original signed replay window. Duplicate carriers and signer subsets preserve one credit and one charge per liable position. Gossip alone creates no economic liability. Original scope, selected assignment, independent seed, exact signed position and native lot must match. After an eligible ordinary computational refutation, append the individually proven Gate C debits in canonical PanelID and position order to Miner/G14 collection for the same filing. Allocate only the increment in floor(49% of cumulative actual recovery). Unsigned positions incur no debit. Release the remaining backing under the original deadlines and unresolved obligations. Prebook the bounded signer evidence, positions, recovery and distribution rows inside the original P2 EXEC stock. Transfer the permanently retained adverse-work allowance from the live booking in that same selected-state delta.
 
+### 既存P2の通常見積りと有限後続Work
+
+元のP2では、各登録slotの全enrollmentについてG14と引受positionの役務を計上する。通常quoteは、実EXEC foldが使う同じvalidatorと需要計算からfull replay数、資料・metadata保持量、service vector、hard/retention horizonを取得する。元仕事1件分だけの見積りをP2全体の受付可能量として返さない。既にP2需要に含まれるfault/evidence stockを重複加算しない。
+
+担当母集団・position・独立性を検査できない見積りはpendingであり、complete populationを確認した見積りと区別する。必要な最小full replay数は選出人数・引受上限・同一ClaimでのG14除外から導き、現行例の定数9を別の規則として固定しない。元Claimと後続の各登録slotは別poolとして数え、同じ署名や資料予約を別Workの役務として再利用しない。
+
+有限後続Workのquoteと署名前guardはRFC-0014の同一親合算を使う。必要な確認仕事量・深度、独立性、元期限、Courtの保持義務、成熟と一回決済を維持する。新規capacity descriptorは資格や経済条件を緩和せず、新しい資源・日程契約をどのunsigned後継から使うかをRFC-0020の境界に結び付ける。
+
 ### GC2の正常時にNodeが検証する内容
 
 完全再実行は元のG14担当と独立したGate C担当の役務として検証する。Nodeの正常経路は、元Claim・四Root・署名domain・選出割当・定足数・期限・選択枝に束縛した証明書を検証する。証明書に全TRACEと共通モデル重みの搬送を要求しない。証明書以外の開示と取引を含む実搬送量はRFC-0014の予約に含める。Courtの局所反証、資料供給、署名者責任および安全性障害の規則を維持する。

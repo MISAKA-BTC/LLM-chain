@@ -16301,6 +16301,7 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    gc2_protocol_profile::fold_capacity(&mut builder, parent, ctx, extras.gc2_protocol_profile)?;
     if let Some(witness) = retirement_witness {
         builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
             &[common_admission::DECISION_WITNESS, ctx.block.as_byte_slice()].concat(), Some(&witness))?;

@@ -22,7 +22,7 @@ const MAX_SERIES_JOBS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum SeriesAssignment {
+pub(super) enum SeriesAssignment {
     Selected(Assignment),
     Prior { successor_of_job: usize },
 }
@@ -31,7 +31,7 @@ impl SeriesAssignment {
     fn directory_name(self) -> String {
         match self { Self::Selected(a)=>a.directory_name(), Self::Prior{successor_of_job}=>format!("successor-of-job-{successor_of_job}") }
     }
-    fn resolve(self, index:usize, prior:&[Option<Hash64>]) -> Result<Assignment,crate::CliError> {
+    pub(super) fn resolve(self, index:usize, prior:&[Option<Hash64>]) -> Result<Assignment,crate::CliError> {
         match self {
             Self::Selected(a)=>Ok(a),
             Self::Prior{successor_of_job} if successor_of_job<index => prior.get(successor_of_job).copied().flatten()
@@ -117,6 +117,7 @@ pub(crate) async fn run(
     let mut pending = Vec::new();
     let mut unique_inputs=HashSet::new();
     let mut role_funding_files=Vec::new();
+    let mut capacity_jobs=Vec::new();
     for (index,job) in series.assignments.into_iter().enumerate() {
         let miner = base.join(&job.mine_request);
         let request=base.join(&job.request);
@@ -132,6 +133,10 @@ pub(crate) async fn run(
         };
         if target.is_some() && let Some(role)=&job.role_inputs {
             role_funding_files.extend(role.funding_files(base).into_iter().map(|path|(index,path)));
+        }
+        if target.is_some() {
+            capacity_jobs.push(follow_on::CapacityJob::new(job.assignment,root.join(job.assignment.directory_name()),
+                request.clone(),miner.clone(),signers.clone(),&inputs)?);
         }
         let guard=match (&target,job.role_inputs) {
             (Some(target),Some(role))=>Some(JobGuard::new(target.clone(),index,base,&root.join(job.assignment.directory_name()),
@@ -154,6 +159,12 @@ pub(crate) async fn run(
         if quote_only || inspect_authority {funding.check()?;}
         for (_,_,_,_,guard) in &mut pending {
             if let Some(guard)=guard {guard.bind_series_funding(funding.clone());}
+        }
+    }
+    let series_capacity=target.as_ref().map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs));
+    if let Some(capacity)=&series_capacity {
+        for (_,_,_,_,guard) in &mut pending {
+            if let Some(guard)=guard { guard.bind_series_capacity(capacity.clone()); }
         }
     }
     if quote_only {
@@ -182,13 +193,16 @@ pub(crate) async fn run(
                 "registrationQuote":registration_quote}));
             prior.push(retained);
         }
+        let capacity=match series_capacity {
+            Some(capacity)=>Some(capacity.evaluate(&node,&view,&head,None).await?.report),None=>None,
+        };
         let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
         if let Some(funding)=&series_funding {funding.check()?;}
         if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
         println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
             "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
-            "target":target,"jobs":jobs,"privateKeyReads":0,"signatures":0,"submitted":false}));
+            "target":target,"jobs":jobs,"capacity":capacity,"privateKeyReads":0,"signatures":0,"submitted":false}));
         return Ok(());
     }
     if inspect_authority {

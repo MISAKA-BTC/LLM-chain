@@ -71,6 +71,37 @@ pub(crate) fn revised_for_profile(profile: Gc2Profile, base: Policy) -> Result<P
     }
 }
 
+/// The opening, rather than the eventual close, selects a separately adopted
+/// capacity contract. Old signed registrations retain the original clock.
+pub(crate) fn revised_for_profile_at(profile: Gc2Profile, base: Policy, opening_daa: u64) -> Result<Policy, &'static str> {
+    if let Some(capacity) = profile.capacity_at(opening_daa) {
+        return Ok(capacity.rules.court);
+    }
+    revised_for_profile(profile, base)
+}
+
+/// Read the adopted clock for a fresh P2 opening. This is only a quote input;
+/// the ordinary registration path still checks both exact signed horizons.
+pub fn opening_policy(params: &crate::config::params::Params, opening_daa: u64) -> Result<Policy, &'static str> {
+    let base = params.palw_winner_court_clock.ok_or("missing winner Court policy")?;
+    if !base.valid() || opening_daa < base.from_daa {
+        return Err("winner Court policy is inactive or invalid");
+    }
+    if params.isolated_court_schedule_active_at(opening_daa) {
+        let profile = params.isolated_gc2_profile_at(opening_daa).ok_or("missing active GC2 Court profile")?;
+        revised_for_profile_at(profile, base, opening_daa)
+    } else { Ok(base) }
+}
+
+pub(crate) fn check_profile_horizons(
+    profile: Gc2Profile, base: Policy, updated: Policy, open: u64, end: u64, funded: u64,
+) -> Result<(), &'static str> {
+    // A new capacity contract funds its own complete horizon. The historical
+    // R11 contract continues to use the exact original funded horizon.
+    let original = if profile.capacity_at(open).is_some() { updated } else { base };
+    check_horizons(original, updated, open, end, funded)
+}
+
 pub(crate) fn revised(base: Policy) -> Result<Policy, &'static str> {
     if (base.reexecution,base.replay_units_per_daa,base.network_stock_bytes)
         != (OLD_REEXECUTION_DAA,OLD_REPLAY_RATE,OLD_STOCK_BYTES) {
@@ -141,6 +172,39 @@ mod tests {
         assert!(!matches(genesis,Hash64::default(),FROM_DAA));
     }
 
+
+    #[test]
+    fn capacity_opening_keeps_old_policy_and_funds_every_new_offset() {
+        let (profile, capacity) = super::super::capacity_v1::fixture();
+        let profile = profile.with_capacity(capacity).unwrap();
+        let base = Policy { from_daa:40, notice:320, hard:165898, material:168900, liability:168900,
+            data:140926, reexecution:640, filing:23502, adjudication:214, inclusion:40, daa_per_service_unit:41,
+            replay_units_per_daa:OLD_REPLAY_RATE, network_stock_bytes:OLD_STOCK_BYTES,
+            evidence_bytes:9939228, source_body_bytes:500000, max_position_tiles:20800 };
+        let before = revised_for_profile_at(profile, base, capacity.activation_daa - 1).unwrap();
+        assert_eq!(before, revised(base).unwrap());
+        let clock = revised_for_profile_at(profile, base, capacity.activation_daa).unwrap();
+        assert_eq!(clock, capacity.rules.court);
+        let open = capacity.activation_daa;
+        let first = open + ORIGINAL_WINDOW_DAA + clock.hard + 1;
+        let last = open + clock.material.min(clock.liability);
+        let funded = open + ORIGINAL_WINDOW_DAA + clock.material.max(clock.liability);
+        for end in first..=last {
+            check_profile_horizons(profile, base, clock, open, end, funded).unwrap();
+            for accepted in open..=open + ORIGINAL_WINDOW_DAA {
+                let terms = clock.deadlines(accepted, end, funded).unwrap();
+                assert_eq!(terms.material_until, accepted + clock.material);
+                assert_eq!(terms.liability_until, accepted + clock.liability);
+            }
+        }
+        assert!(check_profile_horizons(profile, base, clock, open, first - 1, funded).is_err());
+        assert!(check_profile_horizons(profile, base, clock, open, last + 1, funded).is_err());
+        assert!(check_profile_horizons(profile, base, clock, open, first, funded - 1).is_err());
+        assert!(check_profile_horizons(profile, base, clock, open, first, funded + 1).is_err());
+        assert!(clock.deadlines(open + ORIGINAL_WINDOW_DAA + 1, first, funded).is_none());
+        assert!(check_profile_horizons(profile, base, clock, open, first,
+            open + ORIGINAL_WINDOW_DAA + base.material.max(base.liability)).is_err());
+    }
 
     #[test]
     fn observed_2781_quote_keeps_all_58_expiries_and_exact_original_funding() {

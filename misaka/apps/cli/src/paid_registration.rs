@@ -57,6 +57,11 @@ fn court_capacity_error(reason: &'static str) -> Box<dyn std::error::Error> {
         | "native Court marker is reserved by another winner slot"
         | "legacy winner still has an exclusive Court marker"
         | "no distinct Court phases meet all slot deadlines"
+        | "no distinct Court phases preserve the funded dealer pair"
+        | "shared stock or ordinary supply exhausted"
+        | "shared ordinary and Court verification capacity exhausted"
+        | "historical winner still holds unquantified Court service"
+        | "GC2 occupies the shared Court marker window"
         | "insufficient winner material stock" => Box::new(CourtCapacityRefusal { reason, details: None }),
         _ => reason.into(),
     }
@@ -318,6 +323,23 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let p2 = params.isolated_gc2_profile_at(close_daa).filter(|p| p.manifest().version == 2);
     let open_daa = phase.open_daa(p2, preparation, request.slot, close_daa)?;
+    if let Some(capacity) = p2.and_then(|profile|profile.capacity_at(open_daa)) {
+        let round = rounds.exec();
+        let first_generation = capacity.rules.predecessor_generation.checked_add(1)
+            .ok_or("prospective capacity predecessor generation overflows")?;
+        if round.role_epoch < first_generation
+            || (round.role_epoch == first_generation
+                && Hash64::from_bytes(round.schedule_id) != capacity.rules.first_assignment)
+        {
+            return Err(Box::new(CourtCapacityRefusal {
+                reason: "new capacity requires its selected unsigned successor cohort",
+                details: Some(serde_json::json!({"kind":"capacity-successor-pending","openingDaa":open_daa,
+                    "actualGeneration":round.role_epoch,"actualAssignment":Hash64::from_bytes(round.schedule_id),
+                    "firstGeneration":first_generation,"firstAssignment":capacity.rules.first_assignment,
+                    "newSignatureAllowed":false})),
+            }));
+        }
+    }
     let parent = request.parent.into().or_else(|| snapshot.as_ref().map(|_| close_parent))
         .ok_or("missing authorized close parent")?;
     let decision = state.common_admission_decision(request.accepted).ok_or("missing requested common decision")?;
@@ -617,11 +639,13 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         terms.gc2_registration_preimage(profile, preparation, rounds, &owner_public, max_positions as usize,
             &artifact.class()?, gc2_base.as_deref().ok_or("missing GC2 registered base")?)?
     } else { terms.registration_preimage(preparation, rounds, &owner_public, max_positions as usize)? };
-    let winner_stage_masses = if let Some((bytes, direct)) = winner_material {
+    let mut p2_demand = None;
+    let mut reserved_material_bytes = None;
+    let winner_stage_masses = if let Some((base_bytes, direct)) = winner_material {
         use kaspa_consensus_core::palw_tb1::winner_capacity;
         let signed = kaspa_consensus_core::palw_gc2::registration::split_wrapper(&context)
             .map_err(|_| "invalid GC2 winner stock contract")?.map(|(_, terms)| terms);
-        let bytes = kaspa_consensus_core::palw_gc2::registration::with_fault_stock(bytes, signed)?;
+        let mut bytes = kaspa_consensus_core::palw_gc2::registration::with_fault_stock(base_bytes, signed)?;
         let clocked = matches!(terms.qf1, Some(Qf1Use::RegisteredHex64 { court_policy: Some(_), .. }));
         let tokens = u32::try_from(job_tokens.len())?;
         if clocked {
@@ -640,6 +664,27 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
             let capacity = params.palw_winner_service_capacity_at(close_daa).ok_or("no adopted Court service capacity")?;
             let (first_hard, last_hard) = policy.hard_deadline_window(close_daa, request.deadline_exclusive, quote.deadline)
                 .ok_or("no funded service window")?;
+            if p2.is_some() && !matches!(phase, Phase::Review(_)) {
+                let registration = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::inspect_context(&context)
+                    .map_err(|_| "invalid P2 unsigned registration context")?;
+                let actual_program = program.get(8 + 64..).ok_or("missing P2 program disclosure")?;
+                let preview = kaspa_consensus_core::palw_state_v2::gc2_panel_v2::preview_exec_reservation_v2(
+                    params, state, close_blue, close_daa, request.slot, &registration, actual_program,
+                    rounds.exec(), base_bytes, demand, first_hard, last_hard,
+                ).map_err(|cause| -> Box<dyn std::error::Error> {
+                    if cause.kind() == std::io::ErrorKind::WouldBlock {
+                        Box::new(CourtCapacityRefusal { reason: "complete selected P2 demand is not yet available",
+                            details: Some(serde_json::json!({"kind":"p2-population-pending", "stateAt":point.block,
+                                "stateDaa":point.daa_score,"evaluatedAtDaa":close_daa,"cause":cause.to_string(),
+                                "completePopulationVerified":false,"newSignatureAllowed":false})) })
+                    } else { Box::new(cause) }
+                })?.ok_or("P2 demand preview did not select the adopted profile")?;
+                // The native owner adds fault storage after all population
+                // replays and metadata. Pass base_bytes above to add it once.
+                bytes = preview.material_bytes;
+                demand = preview.service;
+                p2_demand = Some(preview);
+            }
             let prospective = shared_court.is_some()
                 && params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.original_window && Some(p.id()) == original_capacity_id);
             let close_bound = if prospective {
@@ -659,6 +704,12 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
                 } else {
                     None
                 };
+                if let Some(room) = court_room.as_mut() {
+                    room["nativeAggregateInput"] = serde_json::json!({"candidateBlue":close_blue,"candidateDaa":close_daa,
+                        "stockBytes":bytes,"lastHard":last_hard,"service":demand,"period":period,"width":width,
+                        "plannedClose":close_bound,"stages":periodic.map(|(s,h)|serde_json::json!({
+                            "notice":s.notice,"windows":s.windows,"markers":s.markers,"firstHard":h}))});
+                }
                 if p2.is_some() && kaspa_consensus_core::palw_gc2::shared_court_schedule::selected(params, open_daa) {
                     let phases = state.preview_shared_court_admission(
                         close_blue, close_daa, capacity, bytes, &[(last_hard, demand, period, width)], &[periodic], close_bound,
@@ -701,6 +752,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
             room["serviceDemandPerDaa"] = serde_json::json!(demand);
             room["serviceCapacityPerDaa"] = serde_json::json!(capacity);
         }
+        reserved_material_bytes = Some(bytes);
         // A pre-fence Original keeps its signed stock limit even if it closes after the fence.
         let stock = params.palw_winner_material_stock_at(close_daa)
             .map(|total| court_policy.map_or(total, |signed| total.min(signed.network_stock_bytes)));
@@ -774,6 +826,11 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         "executorActor":kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner_public),
         "requiresPanelPayees":requires_panel_payees,"ticketQualifiedPanel":ticket_qualified_panel});
     if let Some(preview) = funding_preview { report["fundingAtParent"] = preview; }
+    if let Some(preview) = p2_demand {
+        report["p2ReservationDemand"] = serde_json::to_value(preview)?;
+        report["completeP2PopulationVerified"] = serde_json::json!(true);
+    }
+    report["reservedWorkMaterialBytes"] = serde_json::json!(reserved_material_bytes);
     if let Some(room) = court_room { report["courtBucketAtParent"] = room; }
     if let Some((bytes, _)) = winner_material {
         let (unassigned, assigned) = state.winner_work_material_totals(close_daa)?;

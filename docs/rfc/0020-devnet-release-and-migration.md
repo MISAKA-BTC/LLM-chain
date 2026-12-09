@@ -531,6 +531,35 @@ For a dedicated worker also supply `gc2-panel-gateway.json` with `version` (2), 
 
 本番の実証では同じslot・Claimが競合時に待機すること、適格な後続候補での再試行、元期限での未成功終端、元の手数料・担保・未決Courtの精算を観測する。実受理前の予定位置を成功証跡に使わない。Original、G14、七段階の搬送元・支払い、Final、元Ticket、認証、成熟、受賞原資、MOE3とPOSITIONの枝別履歴を記録し、restart、reorg、pruned/archival IBD後に同じ採用枝で照合する。
 
+<a id="isolated-p2-prospective-capacity-v1"></a>
+
+### T12隔離P2の将来容量契約（実装候補・未発効、2026-12-09）
+
+本節は、既存の隔離P2で初回受賞から後続確認Work、成熟、MOE3決済、POSITION配分まで成立させる容量拡張の**実装候補**を定める。具体的な容量値・親checkpoint・発効DAAの採択、型検査・回帰・ビルドの合格、実運転、公開T12への配備を示さない。最小検証GC2、600秒周期、6時間Court、7日無人運転の採否・実証とは別の変更である。
+
+base P2のraw manifest、profile ID、dealer profile ID、既存Originalの契約IDと署名を維持し、`IsolatedCapacityV1`を独立した任意descriptorとして追加する。全presetでcapacity設定は既定`None`とし、既存定数を増やしただけでは有効にしない。版1の外部magicは`MSKGC2Q1`、上限は2,048 bytes、IDは`MISAKA/isolated/GC2/prospective-capacity/v1`とcanonical BorshへのSHA3-512である。descriptorにはnetwork、genesis、base profile ID、activation DAA、採用親のblock/DAA/blue/inner PALW state root、変更直前のparams/schedule ID、最初の後継assignment、前任assignment/世代、新規Court・共有容量の全規則、period/width、独立funding policy IDを固定する。
+
+CLIの`--gc2-capacity FILE SHA256`はpinned descriptorを読み、明示的な`palw_gc2_capacity` overrideも同じchecked installerを通す。隔離nodeは元Paramsの四DB/bootstrap監査、元P2の導入、capacityの導入の順とし、descriptor導入後も元bootstrapの監査を現在のparams hashへ読み替えない。baseのconsensus identityを保持し、新descriptor IDと発効境界を完全なparams/schedule fingerprintへ追加する。`None`の場合は従来のfingerprint bytesを追加・変更しない。公開T12の`PublicActivationV1`への重ね掛けと、通常presetからの黙示導入を拒否する。
+
+| 項目 | 新規容量契約の制約 |
+|---|---|
+| 対象 | 明示導入した既存隔離P2。同じbase profileと元のtarget・確認Work 6／depth 2を保持する。 |
+| periodと時計 | 旧period 4を厳密に細分する8・12・16だけを許し、widthは元の10を保持する。新規`daa_per_service_unit = period × width + 1`、新規inclusionは元値以上かつ`period × width`以上とする。period 4を新規版の別名として受け入れない。 |
+| 保護する上限 | raw service総量、ordinary枠、Mass、fee、共有IO・transport、notice、証拠量・source body量・最大position tilesを元値に保持する。 |
+| 新規期間と予約 | data・filing・adjudicationの保証service単位と完全reexecutionの総量を減らさない。新規hard/material/liabilityを明示し、Originalの元64 DAA機会と終端の余裕を確保する。拡張したstockは旧義務を含む合計予約に対して検査する。 |
+| 旧契約 | 元period・phase、replay rate、元期限、保持、Court、Bond、未決責任、資産・署名を固定する。G14や確認が済んだという理由で残存予約を解放しない。 |
+| 新規署名 | capacityに結び付く新規KEY06/default scheduleは規則版2を使う。旧署名済みKEY06/PLANは元の規則と期限で読み、現在のdescriptorで再解釈しない。 |
+
+最初の発効blockはdescriptorが固定したselected parentを直接継承する。DAAだけの通過を採用証拠とせず、親block、DAA、blue、`PalwChainStateV2::state_root`の実値を全て照合する。このinner state rootを、headerのcommitted leafを包んだcommitmentと混同しない。元のROLE freeze・選出・前任世代を照合し、最初の後継assignmentにKEY、consent、schedule proposal、authority又は予約が既に成立していれば拒否する。署名済み世代をこのdescriptorへ付け替えず、新たな未署名後継を選び直す。
+
+native full foldは、新規登録・enrollmentを受け入れる前に`gc2/isolated-capacity/v1`の専用行を一度書く。元protocol-profile行を上書きしない。境界前はcapacity行がなく、境界後は設定と完全一致する行があることを要求する。snapshot/import、historical reader、成熟復元、restartで同じ検査を使い、未知版、切断・余分なbytes、base行なし、公開activationとの混在、設定差替えを拒否する。行は既存のnative codec、資源計上、delta、undo/redoへ含める。境界を戻すと旧行なしの状態へ戻り、再適用は同じrootと予約を復元する。
+
+受入条件は、旧予約を残した通常の見積りと、同一候補の通常経路で確認する。対象Originalと確認Workの全poolについて、stock、連続service、旧4と新periodの競合、Court phaseとdealerの必要枠を同時に計数する。後続候補を一件ずつ見積もれたことだけで全体成立としない。容量値を設定できること、論理上の予算検算、物理性能の実測を別に記録する。
+
+実証では同一Claimの新規登録、Original、G14、独立GC2、Final、受賞、一回消費、後続Work、成熟、MOE3の実支払い、POSITION配分までを結び、旧契約の保全と4台のroot・予約・残高を比較する。境界前後、異なる親/root、先行KEY、capacityなし/異なる設定、restart、reorg、両IBDの拒否と復元を含める。具体descriptorの採用・配備・発効はこの実装候補とは別に明示する。
+
+実装境界は[capacity descriptor](../../consensus/core/src/palw_gc2/capacity_v1.rs)、[Params導入・検証](../../consensus/core/src/config/params.rs)、[native profile/capacity行](../../consensus/core/src/palw_state_v2/gc2_protocol_profile.rs)とする。予約・期間の新旧共存は[RFC-0011](0011-gate-c-and-consensus-credit.md)・[RFC-0014](0014-exec-schedule-and-capacity.md)の該当契約と照合する。
+
 ## 12. testnet12の安定確認とtestnet13への移行
 
 本節はtestnet12更新後に安定を確認し、続いてtestnet13へ移行するための条件を定める。

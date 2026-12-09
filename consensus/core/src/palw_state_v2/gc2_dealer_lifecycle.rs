@@ -125,6 +125,11 @@ pub fn verify_dealer_plan(
     selected_history::check_version(params, native, state, source, terms.parent, context.daa_score, parsed.assignment.map(|s| s.version))?;
     source_parent::verify(native, parsed.conditional, source, terms.parent, parent)?;
     crate::palw_gc2::shared_court_schedule::check_plan_source(params, native, terms.parent, parsed.conditional, terms.capacity_policy, context.daa_score)?;
+    if params.isolated_gc2_profile().and_then(|p| p.capacity())
+        .is_some_and(|capacity| capacity.funding_policy_id == terms.capacity_policy)
+        && parsed.assignment.is_none_or(|a| a.version != plan2::EVENT_VERSION) {
+        return Err(invalid("prospective capacity requires the signed PLAN6 event contract"));
+    }
     if parsed.conditional {
         source_parent::check_original_bonds(native, source, state, &terms.bonds)?;
     }
@@ -148,6 +153,16 @@ pub fn verify_dealer_plan(
         let Some(RoleSource::Common(epoch)) = RoleSource::selected(cohort_state)? else {
             return Err(invalid("GC2 dealer plan requires the selected authenticated cohort"));
         };
+        if let Some(capacity) = cohort_state.gc2_capacity()? {
+            let new_cohort = epoch.epoch_number > capacity.rules.predecessor_generation;
+            if (new_cohort && (terms.capacity_policy != capacity.funding_policy_id
+                || parsed.assignment.is_none_or(|a| a.version != plan2::EVENT_VERSION)))
+                || (!new_cohort && terms.capacity_policy == capacity.funding_policy_id)
+                || (epoch.epoch_number == capacity.rules.predecessor_generation + 1
+                    && epoch.assignment != capacity.rules.first_assignment) {
+                return Err(invalid("PLAN6 capacity policy differs from its original cohort contract"));
+            }
+        }
         if !epoch.authenticated_at(native, at)? || grant.authority_anchor != epoch.activated_at || grant.holder_keys != epoch.keys
             || grant.channel_keys.iter().any(|key| epoch.channels.iter().flatten().any(|old| *old == channel_commitment(key))) {
             return Err(invalid("GC2 plan uses a different cohort or another purpose's channel binding"));

@@ -370,6 +370,18 @@ pub fn verify_exec_close_with_rules(
             } else {
                 row.open_daa
             };
+            if is_p2 {
+                if let Some(capacity) = config.isolated_gc2_profile().and_then(|p| p.capacity_at(opening_daa)) {
+                    let round = rounds.exec();
+                    if round.role_epoch <= capacity.rules.predecessor_generation
+                        || (round.role_epoch == capacity.rules.predecessor_generation + 1
+                            && round.schedule_id != capacity.rules.first_assignment.as_bytes())
+                        || parent.gc2_capacity()? != Some(capacity)
+                        || !native.palw_gc2_checked_ancestor_v1(capacity.adoption_anchor.block, row.registration_anchor)? {
+                        return Err(invalid("new Court capacity requires its adopted successor and authenticated opening"));
+                    }
+                }
+            }
             if is_p2 && crate::palw_gc2::shared_court_schedule::selected(config, opening_daa) {
                 if !crate::palw_gc2::shared_court_schedule::on_held_history(params,native,row.registration_anchor)? {
                     return Err(invalid("shared Court signed Original is outside adopted R11 history"));

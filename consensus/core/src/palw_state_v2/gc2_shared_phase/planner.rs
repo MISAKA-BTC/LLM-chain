@@ -525,6 +525,30 @@ mod single_phase_tests {
     }
 
     #[test]
+    fn prospective_eight_phase_dealer_keeps_old_turn_and_four_complete_new_courts() {
+        let mut stages = signed_plan();
+        for (i, stage) in stages.iter_mut().enumerate() {
+            (stage.earliest, stage.deadline) = if i < 5 { (1, 8_000) } else { (8_001, 9_000) };
+        }
+        let courts = [(4, 1, 10), (8, 2, 10), (8, 3, 10), (8, 6, 10), (8, 7, 10)];
+        let free = 0b0001_0001;
+        let (mask, units) = plan_units_in_protected_phases(0, 10, 128, &stages, 8, free,
+            |first, last, _| {
+                let mut end = None;
+                for turn in courts { end = end.max(turn_conflict(turn, first, last, 0, 9_000)?); }
+                Ok(end)
+            }).unwrap();
+        assert_eq!(units.len(), 101);
+        assert_eq!(mask & !free, 0);
+        for turn in courts {
+            assert!(!gc2_new_court_intersects_dealer(turn, 0, 9_000, units.iter().map(|w|(w.first,w.last))).unwrap());
+        }
+        assert!(units.iter().all(|w| w.first % 10 == 0 && w.last == w.first + 9));
+        // No extra marker, DAA-to-block conversion or old phase renumbering.
+        assert!(units.windows(2).all(|p| p[0].last < p[1].first));
+    }
+
+    #[test]
     fn r12_refuses_split_phase_only_plan_and_propagates_invalid_state() {
         let mut stages = signed_plan();
         for (i, s) in stages.iter_mut().enumerate() {
