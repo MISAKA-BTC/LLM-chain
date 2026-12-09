@@ -11,6 +11,7 @@ use sha3::{Digest, Sha3_512};
 
 pub const TAG: &[u8; 8] = b"TB1KEY02";
 pub const EVENT_TAG: &[u8; 8] = b"TB1KEY05";
+pub const SCHEDULE_TAG: &[u8; 8] = b"TB1KEY06";
 pub const SPLIT_TAG: &[u8; 8] = b"TB1KEY03";
 pub const OWNER_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/owner-binding/v2";
 pub const POSSESSION_DOMAIN: &[u8] = b"MISAKA/TB1/common-role/operational-key-possession/v2";
@@ -20,6 +21,7 @@ pub const CHANNEL_ROW: usize = 2592 + 4627;
 pub const BODY_LEN: usize = 64 * 3 + 68 + 1 + 2592 + 3 * 64;
 
 pub const PAYLOAD_LEN: usize = TAG.len() + BODY_LEN + 2 * 4627 + 3 * CHANNEL_ROW;
+pub const SCHEDULE_PAYLOAD_LEN: usize = PAYLOAD_LEN + super::common_role::handover::authorization::OPENING_BYTES;
 
 /// Which transaction and off-chain signatures the selected Bond owner and worker authorize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +29,7 @@ pub enum BindingConsent {
     Original,
     Split(Hash64),
     Event(Hash64),
+    Schedule(Hash64),
 }
 
 impl BindingConsent {
@@ -47,14 +50,30 @@ impl BindingConsent {
         Ok(Self::Split(actual))
     }
 
+    pub fn requested_with_opening(
+        params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
+        expected: Option<Hash64>, opening: Option<&super::common_role::handover::ScheduleOpening>,
+    ) -> io::Result<Self> {
+        let Some(opening) = opening else {
+            return Self::requested(params, state, assignment, daa, expected);
+        };
+        let expected = expected.ok_or_else(|| io::Error::other("review the exact TB1KEY06 schedule terms before signing"))?;
+        let actual = super::split_contract::schedule_signing_terms(params, state, assignment, daa, opening)?;
+        if expected != actual {
+            return Err(io::Error::other("reviewed TB1KEY06 schedule differs from the selected successor"));
+        }
+        Ok(Self::Schedule(actual))
+    }
+
     pub fn tag(self) -> &'static [u8; 8] {
-        match self { Self::Original => TAG, Self::Split(_) => SPLIT_TAG, Self::Event(_) => EVENT_TAG }
+        match self { Self::Original => TAG, Self::Split(_) => SPLIT_TAG, Self::Event(_) => EVENT_TAG, Self::Schedule(_) => SCHEDULE_TAG }
     }
 
     pub fn owner_domain(self) -> &'static [u8] {
         match self {
             Self::Original => OWNER_DOMAIN,
             Self::Event(_) => b"MISAKA/TB1/common-role/event-owner-binding/v5",
+            Self::Schedule(_) => b"MISAKA/TB1/common-role/schedule-owner-binding/v6",
             Self::Split(_) => b"MISAKA/TB1/common-role/split-window-owner-binding/v3",
         }
     }
@@ -63,6 +82,7 @@ impl BindingConsent {
         match self {
             Self::Original => POSSESSION_DOMAIN,
             Self::Event(_) => b"MISAKA/TB1/common-role/event-worker-binding/v5",
+            Self::Schedule(_) => b"MISAKA/TB1/common-role/schedule-worker-binding/v6",
             Self::Split(_) => b"MISAKA/TB1/common-role/split-window-worker-binding/v3",
         }
     }
@@ -70,13 +90,13 @@ impl BindingConsent {
     pub fn message(self, body: &[u8; BODY_LEN]) -> Cow<'_, [u8]> {
         match self {
             Self::Original => Cow::Borrowed(body.as_slice()),
-            Self::Split(terms) | Self::Event(terms) => Cow::Owned([body.as_slice(), terms.as_byte_slice()].concat()),
+            Self::Split(terms) | Self::Event(terms) | Self::Schedule(terms) => Cow::Owned([body.as_slice(), terms.as_byte_slice()].concat()),
         }
     }
 }
 
 pub fn is_binding(payload: &[u8]) -> bool {
-    payload.starts_with(TAG) || payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG)
+    payload.starts_with(TAG) || payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG) || payload.starts_with(SCHEDULE_TAG)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -92,17 +112,19 @@ pub struct CommonDutyKeyBinding {
 }
 
 #[derive(Clone)]
-pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding, BindingConsent);
+pub struct VerifiedCommonDutyKeys(CommonDutyKeyBinding, BindingConsent, Option<super::common_role::handover::ScheduleOpening>);
 
 impl VerifiedCommonDutyKeys {
     pub fn binding(&self) -> &CommonDutyKeyBinding {
         &self.0
     }
 
-    pub fn event_binding(&self) -> bool { matches!(self.1, BindingConsent::Event(_)) }
+    pub fn event_binding(&self) -> bool { matches!(self.1, BindingConsent::Event(_) | BindingConsent::Schedule(_)) }
+
+    pub fn schedule(&self) -> Option<&super::common_role::handover::ScheduleOpening> { self.2.as_ref() }
 
     pub fn split_terms_id(&self) -> Option<Hash64> {
-        match self.1 { BindingConsent::Original => None, BindingConsent::Split(terms) | BindingConsent::Event(terms) => Some(terms) }
+        match self.1 { BindingConsent::Original => None, BindingConsent::Split(terms) | BindingConsent::Event(terms) | BindingConsent::Schedule(terms) => Some(terms) }
     }
 }
 
@@ -221,6 +243,9 @@ impl CommonDutyKeyBinding {
         if !is_binding(payload) { return None; }
         let (body, rest) = payload.get(TAG.len()..)?.split_first_chunk::<BODY_LEN>()?;
         let binding: Self = borsh::from_slice(body).ok()?;
+        let rest = if payload.starts_with(SCHEDULE_TAG) {
+            rest.get(super::common_role::handover::authorization::OPENING_BYTES..)?
+        } else { rest };
         let index = purpose.ordinal() as usize;
         if binding.assignment != assignment || binding.seat != seat || binding.channels[index] != expected
             || rest.len() != 4627 + 4627 + 3 * CHANNEL_ROW {
@@ -234,6 +259,15 @@ impl CommonDutyKeyBinding {
     /// Verify the original authority or reconstruct the exact proposed subwindows on this branch.
     pub fn verify_at(params: &Params, payload: &[u8], state: &PalwChainStateV2, network: Hash64,
         daa: u64) -> Result<VerifiedCommonDutyKeys, &'static str> {
+        if payload.starts_with(SCHEDULE_TAG) {
+            if payload.len() != SCHEDULE_PAYLOAD_LEN { return Err("invalid selected schedule TB1 binding length"); }
+            let binding: Self = borsh::from_slice(&payload[8..8 + BODY_LEN]).map_err(|_| "invalid selected schedule duty keys")?;
+            let end = 8 + BODY_LEN + super::common_role::handover::authorization::OPENING_BYTES;
+            let opening = borsh::from_slice(&payload[8 + BODY_LEN..end]).map_err(|_| "invalid selected successor opening")?;
+            let terms = super::split_contract::schedule_signing_terms(params, state, binding.assignment, daa, &opening)
+                .map_err(|_| "TB1KEY06 requires an eligible unsigned successor and feasible selected schedule")?;
+            return Self::verify_contract(payload, state, network, daa, BindingConsent::Schedule(terms));
+        }
         if payload.starts_with(EVENT_TAG) {
             if payload.len() != PAYLOAD_LEN { return Err("invalid event TB1 binding length"); }
             let body: Self = borsh::from_slice(&payload[8..8+BODY_LEN]).map_err(|_| "invalid event duty keys")?;
@@ -264,6 +298,11 @@ impl CommonDutyKeyBinding {
     fn verify_contract(payload: &[u8], state: &PalwChainStateV2, network: Hash64, daa: u64,
         consent: BindingConsent) -> Result<VerifiedCommonDutyKeys, &'static str> {
         let (body, rest) = payload.strip_prefix(consent.tag()).and_then(|p| p.split_first_chunk::<BODY_LEN>()).ok_or("short TB1 key binding")?;
+        let (opening, rest) = if matches!(consent, BindingConsent::Schedule(_)) {
+            let (encoded, rest) = rest.split_first_chunk::<{super::common_role::handover::authorization::OPENING_BYTES}>()
+                .ok_or("short selected successor opening")?;
+            (Some(borsh::from_slice(encoded).map_err(|_| "invalid selected successor opening")?), rest)
+        } else { (None, rest) };
         let (possession, rest) = rest.split_first_chunk::<4627>().ok_or("short TB1 key possession")?;
         let (owner_sig, channels) = rest.split_first_chunk::<4627>().ok_or("invalid TB1 owner signature length")?;
         if channels.len() != 3 * CHANNEL_ROW {
@@ -271,7 +310,7 @@ impl CommonDutyKeyBinding {
         }
         let binding: Self = borsh::from_slice(body).map_err(|_| "invalid TB1 duty key fields")?;
         binding.check_selection(state, network, daa)?;
-        if !matches!(consent,BindingConsent::Event(_)) && state.tb1_has_event_consent(binding.assignment)
+        if !matches!(consent,BindingConsent::Event(_) | BindingConsent::Schedule(_)) && state.tb1_has_event_consent(binding.assignment)
             .map_err(|_|"invalid selected TB1 consent history")? {return Err("original binding conflicts with event enrollment");}
         let bond = state.bond(&binding.bond).ok_or("missing selected common bond")?;
         if bond.operator_id != binding.operator {
@@ -279,7 +318,7 @@ impl CommonDutyKeyBinding {
         }
         binding.verify_key_signatures(body, consent, &bond.pubkey, owner_sig, possession)?;
         binding.verify_channels(body, channels)?;
-        Ok(VerifiedCommonDutyKeys(binding, consent))
+        Ok(VerifiedCommonDutyKeys(binding, consent, opening))
     }
 }
 
@@ -327,6 +366,16 @@ mod tests {
         assert!(verify(split, authorization.as_slice(), split_worker.as_slice()).is_err());
         assert!(verify(split, split_owner.as_slice(), possession.as_slice()).is_err());
         assert!(verify(BindingConsent::Original, split_owner.as_slice(), split_worker.as_slice()).is_err());
+        let selected = BindingConsent::Schedule(id(8));
+        let schedule_body = selected.message(&body);
+        let schedule_owner = ml_dsa_87::sign(&owner.signing_key, &schedule_body, selected.owner_domain(), [0; 32]).unwrap();
+        let schedule_worker = ml_dsa_87::sign(&operational.signing_key, &schedule_body, selected.worker_domain(), [0; 32]).unwrap();
+        assert!(verify(selected, schedule_owner.as_slice(), schedule_worker.as_slice()).is_ok());
+        assert!(verify(BindingConsent::Schedule(id(9)), schedule_owner.as_slice(), schedule_worker.as_slice()).is_err());
+        for prior in [BindingConsent::Original, split, BindingConsent::Event(id(8))] {
+            assert!(verify(prior, schedule_owner.as_slice(), schedule_worker.as_slice()).is_err());
+        }
+        assert!(verify(selected, split_owner.as_slice(), split_worker.as_slice()).is_err());
         let keys = [11, 12, 13].map(|s| ml_dsa_87::generate_key_pair([s; 32]));
         let binding = CommonDutyKeyBinding {
             channels: keys.each_ref().map(|kp| channel_commitment(kp.verification_key.as_slice().try_into().unwrap())),
@@ -364,6 +413,22 @@ mod tests {
             payload[start] ^= 1;
             assert!(open(&payload, binding.assignment, binding.seat, digest).is_none());
             payload[start] ^= 1;
+        }
+        let selected_payload = [
+            SCHEDULE_TAG.as_slice(), body.as_slice(),
+            &[0; super::super::common_role::handover::authorization::OPENING_BYTES],
+            &[0; 4627 + 4627], rows.as_slice(),
+        ].concat();
+        assert!(is_binding(&selected_payload));
+        assert_eq!(selected_payload.len(), SCHEDULE_PAYLOAD_LEN);
+        for purpose in super::super::rebootstrap::RecoveryPurpose::ORDERED {
+            let index = purpose.ordinal() as usize;
+            assert_eq!(CommonDutyKeyBinding::open_selected_channel(
+                &selected_payload, binding.assignment, binding.seat, purpose, binding.channels[index],
+            ).unwrap().as_slice(), keys[index].verification_key.as_slice());
+            assert!(CommonDutyKeyBinding::open_selected_channel(
+                &selected_payload[..selected_payload.len() - 1], binding.assignment, binding.seat, purpose, binding.channels[index],
+            ).is_none());
         }
         rows.rotate_left(CHANNEL_ROW);
         assert!(binding.verify_channels(&body, &rows).is_err());

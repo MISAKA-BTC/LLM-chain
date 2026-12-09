@@ -429,8 +429,8 @@ impl Exchange {
                 let Some(packet) = self.schedule.packet(tip, status.epoch, assignment, &name) else {continue};
                 packet
             } else if let Some(seat) = (0..4u8).find(|s| name == format!("duty-key-{s}.packet")) {
-                use kaspa_consensus_core::palw_tb1::common_keys::PAYLOAD_LEN;
-                let Some(packet) = submitted_packet(&self.root, assignment, &name, PAYLOAD_LEN)? else { continue };
+                use kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN;
+                let Some(packet) = submitted_packet(&self.root, assignment, &name, SCHEDULE_PAYLOAD_LEN)? else { continue };
                 if !native.palw_tb1_check_duty_key_packet(tip, assignment, seat, &packet)? {
                     continue;
                 }

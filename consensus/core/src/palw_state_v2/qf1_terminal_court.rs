@@ -1339,6 +1339,9 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.strip_prefix(b"TB1/held/").is_some_and(|b| b.len() == 68) { return u64::scan_native_wire_v1(frame); }
     if key.strip_prefix(b"TB1/lot/").is_some_and(|b| b.len() == 64) { return <(PalwBondKeyV2, u64)>::scan_native_wire_v1(frame); }
+    if key.strip_prefix(split_duties::SCHEDULE).is_some_and(|id| id.len() == 64) {
+        return <[u8; handover::authorization::OPENING_BYTES]>::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(split_duties::CONSENT).is_some_and(|id| id.len() == 65 && id[64] < 4) {
         return Hash64::scan_native_wire_v1(frame);
     }
@@ -4014,8 +4017,13 @@ pub(super) fn fold_terminal_court(
                 return Err(mismatch("successor already enrolled in event timing"));
             }
             if let Some(id) = verified.split_terms_id() {
-                let terms = crate::palw_tb1::split_contract::selected_terms(&builder.state,binding.assignment)
-                    .map_err(|_| mismatch("split consent is outside its selected generation"))?;
+                let terms = if let Some(opening) = verified.schedule() {
+                    builder.state.tb1_check_schedule_enrollment(binding.assignment, opening, id)
+                        .map_err(|_| mismatch("prior binding differs from selected successor schedule"))?;
+                    crate::palw_tb1::split_contract::selected_terms_with_opening(&builder.state, binding.assignment, Some(opening))
+                } else {
+                    crate::palw_tb1::split_contract::selected_terms(&builder.state, binding.assignment)
+                }.map_err(|_| mismatch("split consent is outside its selected generation"))?;
                 let expected = if event {
                     builder.state.tb1_check_event_enrollment(binding.assignment,id).map_err(|_| mismatch("prior binding differs from event consent"))?;
                     crate::palw_tb1::split_contract::event_digest(&terms).map_err(|_| mismatch("ineligible event successor"))?
@@ -4023,6 +4031,12 @@ pub(super) fn fold_terminal_court(
                 if expected != id || builder.state.tb1_cohort_authority(binding.assignment).map_err(|_| mismatch("invalid authority"))?.is_some()
                     || builder.state.tb1_stage_reservation(binding.assignment).map_err(|_| mismatch("invalid reservation"))?.is_some() {
                     return Err(mismatch("stale or retrospective TB1 split consent"));
+                }
+                if let Some(opening) = verified.schedule() {
+                    if builder.state.tb1_successor_schedule(binding.assignment).map_err(|_| mismatch("invalid successor schedule"))?.is_none() {
+                        builder.write_kernel_row(TABLE, split_duties::schedule_key(binding.assignment),
+                            Some(borsh::to_vec(opening).map_err(|_| mismatch("invalid successor schedule encoding"))?))?;
+                    }
                 }
                 builder.write_kernel_row_encoded_v1(TABLE, &split_duties::key(binding.assignment,binding.seat), Some(&id))?;
             }

@@ -3145,3 +3145,16 @@ GC2PLAN6は実Closeを根拠に独立再実行の開始DAAを凍結する。元�
 候補の固定時点ではRustの型検査、新候補の実台帳・restart・reorg・IBD、Linux G09/G10、公開有効化と公開後のFinal・決済は未確認。対象commit、対象・features、ソース照合表と実行ログを同じ記録ディレクトリに保存する。 [候補の記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/verification.json) ／ [統合ファイルとSHA256](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/integrated-files.sha256) ／ [7段階の容量計算](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/policy-arithmetic.json)
 
 保存済み公開testnet-12の連続565ヘッダー（12時間35分）では、末尾まで6時間以上を観測できた292窓のDAA増分は133〜137、中央値134だった。隔離4台の短い加速記録と異なる条件で採った同じ時期の重複窓であり、隔離契約の保持幅・発効境界は未採択。 [6時間の観測記録](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/conditional-plan6-source/trace-clock/observations.json)
+
+
+## 12月9日　GC2PLAN6候補の検証と新規後継日程の認可
+
+今回のユーザー指示は残作業の完了まで進めること。隔離4台のblue 4,967／DAA 2,483を再照会し、共同PREPARED、PALWとUTXO commitment、496,213 Bの状態原本、鍵と署名journalの一致を確認した。登録Bond 8本の実出力先を各登録所有者と照合した結果、GC2 DEAL2の既存適格Bondは0本であった。
+
+ユーザーは成立する新規隔離日程と資金条件を前提に、通常Bond 4本の元本を合計14,225,984,448,000 sompiまで登録し、正規所有者・担当者による署名と責任拘束まで進めることを承認した。各席の元本は3,556,496,112,000 sompi。役務費と取引手数料は元契約の上限を用いる。実行の採証先は ../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/plan6-execution/ 。
+
+型検査で見つかった共通後継計画commitmentの可視性をcrate内へ修正し、同じ検証計算を再利用した。その後に並行納品が更新されたため、途中の検査を現候補の証跡から外し、公開されたローカルcommit 98db3b7378b9a17bd9e877bc87dc3c6a38ee2295 の全11,576ファイルを照合した。固定候補のNode・CLI型検査は終了0、140.99秒、入力変化0件。Python回帰は595件中593件合格、2件skip。Macの実バイナリとLinuxの通常featureビルド・正規履歴再生を実行中である。
+
+新規第5世代の通常投影ではPANEL cutがblue 5,730、short-freezeが最速5,734、ROLEの正Mass予約が5,735〜5,892となる。通常の観測済み+0/+1 DAA進行が続く場合、releaseの最速5,893はDAA約2,946となり、元期限2,893を超える。ROLE予約の算定は全署名区間を保持し、未使用期間もその区間として計上する。既存のrolling openingは680 blue／340 DAAのstrideで次世代を拘束している。
+
+ユーザーは新規の未署名後継契約について、前任3/4席と新任4席の同意で衝突しない日程を選べる版の設計・実装・隔離採択・4台実動を承認した。既存第4世代の原本・期限・責任を引き継ぐ。正規の同意、同じ日程への3署名、選択枝と状態保存、通常CLI・Node、restart・reorg・IBDまでを一つの版付き入口へ接続する。現行候補の保存点復元とLinux再生はこの変更の基準証跡として扱い、最終候補を固定した後に影響範囲を再検証する。

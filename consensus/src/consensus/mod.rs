@@ -1761,8 +1761,9 @@ impl ConsensusApi for Consensus {
                 return Err(Error::new(ErrorKind::InvalidInput, "inactive common TB1 roles"));
             }
             let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-            use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SPLIT_TAG}, split_contract};
-            if (payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG)) && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) {
+            use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SCHEDULE_TAG, SPLIT_TAG}, split_contract};
+            if (payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG) || payload.starts_with(SCHEDULE_TAG))
+                && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) {
                 return Err(Error::new(ErrorKind::InvalidInput, "TB1 split window outside its adopted history"));
             }
             let verified = CommonDutyKeyBinding::verify_at(params, payload, state, network, daa)
@@ -1774,6 +1775,44 @@ impl ConsensusApi for Consensus {
             let opening = PalwCommittedOpeningV2::of(state, params)
                 .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing TB1 key registration parent opening"))?;
             Ok((point.daa_score, opening.committed_root()))
+        })
+    }
+
+    fn palw_tb1_successor_schedule_review(
+        &self, tip: BlockHash, assignment: BlockHash, opening: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, serde_json::Value)> {
+        use kaspa_consensus_core::palw_tb1::{common_role::handover::ScheduleOpening, split_contract};
+        use std::io::{Error, ErrorKind};
+        const OPENING_BYTES: usize = 3 * (8 * 8 + 64) + 2 * 8;
+        if opening.len() != OPENING_BYTES {
+            return Err(Error::new(ErrorKind::InvalidInput, "successor opening has a different wire extent"));
+        }
+        let opening: ScheduleOpening = borsh::from_slice(opening)?;
+        self.virtual_processor.gc2_checked_history_read_v1(|| {
+            if self.get_sink() != tip {
+                return Err(Error::new(ErrorKind::WouldBlock, "successor schedule review requires the current selected tip"));
+            }
+            if !split_contract::on_held_history(self, tip)? {
+                return Err(Error::new(ErrorKind::InvalidInput, "successor schedule is outside its adopted isolated history"));
+            }
+            let parent = self.get_selected_parent_hash(tip).map_err(Error::other)?;
+            let mut result = None;
+            self.palw_gc2_read_parent_state_v1(tip, tip, &mut |state| {
+                let point = state.last_point().filter(|point| point.block == parent)
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidData, "committed successor schedule state has a different parent"))?;
+                if result.is_some() {
+                    return Err(Error::new(ErrorKind::InvalidData, "duplicate committed successor schedule state"));
+                }
+                let details = split_contract::schedule_signing_terms_details(
+                    &self.config.params, state, assignment, point.daa_score, &opening,
+                )?;
+                result = Some((point.daa_score, parent, details));
+                Ok(())
+            })?;
+            if self.get_sink() != tip {
+                return Err(Error::new(ErrorKind::WouldBlock, "selected tip changed during successor schedule review"));
+            }
+            result.ok_or_else(|| Error::new(ErrorKind::WouldBlock, "committed successor schedule state unavailable"))
         })
     }
 
@@ -2060,8 +2099,9 @@ impl ConsensusApi for Consensus {
                 || !state.tb1_mining_duty_backed(assignment,usize::from(seat),daa,unspent).map_err(std::io::Error::other)? {
                 return Ok(false);
             }
-            use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SPLIT_TAG}, split_contract};
-            if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG)) && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) { return Ok(false); }
+            use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SCHEDULE_TAG, SPLIT_TAG}, split_contract};
+            if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG) || packet.starts_with(SCHEDULE_TAG))
+                && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) { return Ok(false); }
             let keys = CommonDutyKeyBinding::verify_at(params,packet,state,network,daa).map_err(std::io::Error::other)?;
             Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
         })
@@ -2091,7 +2131,7 @@ impl ConsensusApi for Consensus {
                 if handover.assignment != assignment || handover.round() != round || predecessor.id() != handover.assignment {
                     return Err(std::io::Error::other("ROLE predecessor differs from the selected handover"));
                 }
-                handover.opening.successor(&predecessor.terms).ok_or_else(|| std::io::Error::other("invalid successor terms"))?.1
+                handover.opening.successor_for_assignment(state, handover.assignment, &predecessor.terms)?.ok_or_else(|| std::io::Error::other("invalid successor terms"))?.1
             } else {
                 let Some(terms) = initial_terms else {return Ok(None)};
                 terms.clone()
@@ -2282,7 +2322,11 @@ impl ConsensusApi for Consensus {
             let Some(point) = state.last_point() else { return Ok(None) };
             let opening = if let Some(round) = state.tb1_current_common_handover()? {
                 let receipt = state.tb1_common_handover(round)?.ok_or_else(|| Error::other("missing selected handover"))?;
-                receipt.opening.next().ok_or_else(|| Error::other("TB1 schedule exhausted"))?
+                let Some(selected) = state.tb1_common_role_assignment(receipt.round())? else { return Ok(None) };
+                match state.tb1_successor_schedule(selected.freeze)? {
+                    Some(opening) => opening,
+                    None => receipt.opening.next().ok_or_else(|| Error::other("TB1 schedule exhausted"))?,
+                }
             } else {
                 let Some(encoded) = initial_opening else { return Ok(None) };
                 borsh::from_slice::<ScheduleOpening>(encoded)?

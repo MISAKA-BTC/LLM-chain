@@ -1192,7 +1192,8 @@ impl VirtualStateProcessor {
             let mut packets = candidate.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE);
             if let Some(tx) = packets.find(|tx| common_keys::is_binding(&tx.payload)) {
                 if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1 { return Ok(None); }
-                if tx.payload.starts_with(common_keys::SPLIT_TAG) || tx.payload.starts_with(common_keys::EVENT_TAG) {
+                if tx.payload.starts_with(common_keys::SPLIT_TAG) || tx.payload.starts_with(common_keys::EVENT_TAG)
+                    || tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
                     use kaspa_consensus_core::palw_tb1::split_contract;
                     if !split_contract::active(&self.native_redemption_params_v33, candidate.header.daa_score)
                         || !split_contract::on_held_history(&CloseHistory(self, Some(state)), parent)

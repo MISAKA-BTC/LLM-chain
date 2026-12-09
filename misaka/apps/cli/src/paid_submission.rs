@@ -1041,12 +1041,49 @@ async fn check_split_binding_origin(node: &wallet::NodeView, pinned: Hash64) -> 
     Ok(())
 }
 
-pub async fn review_tb1_key_terms(ctx: &Ctx, pinned: Hash64, assignment: Hash64, event_service: bool) -> CliResult {
+fn successor_opening(path: &Path) -> Result<kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening, CliError> {
+    use kaspa_consensus_core::palw_tb1::common_role::handover::authorization::OPENING_BYTES;
+    let bytes = misaka_cli::paid_hex64::read(path, OPENING_BYTES).map_err(error)?;
+    borsh::from_slice(&bytes).map_err(error)
+}
+
+async fn checked_successor_schedule_terms(
+    node: &wallet::NodeView, pinned: Hash64, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    assignment: Hash64, opening: &kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening,
+) -> Result<(Hash64, serde_json::Value), CliError> {
     use kaspa_consensus_core::palw_tb1::split_contract;
+    let point = state.last_point().ok_or_else(|| error("missing TB1 state point"))?;
+    let daa = point.daa_score;
+    let terms = split_contract::schedule_signing_terms(&node.params, state, assignment, daa, opening).map_err(error)?;
+    let details = split_contract::schedule_signing_terms_details(&node.params, state, assignment, daa, opening).map_err(error)?;
+    let bytes = borsh::to_vec(opening).map_err(error)?;
+    let key = format!("{pinned}/{assignment}/{}", faster_hex::hex_string(&bytes));
+    let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+        view: "tb1-successor-schedule-review-v6".into(), key: key.clone(),
+    })).await.map_err(error)?;
+    let review: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+    if !response.available || !response.found || response.now_daa != daa
+        || review["point"] != pinned.to_string() || review["statePoint"] != point.block.to_string()
+        || review["assignment"] != assignment.to_string()
+        || review["terms"] != details || details["termsId"] != terms.to_string()
+        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned
+    {
+        return Err(error("successor schedule differs from the native selected-parent review"));
+    }
+    Ok((terms, details))
+}
+
+pub async fn review_tb1_key_terms(
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, event_service: bool, schedule_path: Option<&Path>,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::split_contract;
+    let opening = schedule_path.map(successor_opening).transpose()?;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
     let daa = view.state.last_point().ok_or_else(|| error("missing TB1 state point"))?.daa_score;
-    let (terms, details) = if event_service {
+    let (terms, details) = if let Some(opening) = &opening {
+        checked_successor_schedule_terms(&node, pinned, &view.state, assignment, opening).await?
+    } else if event_service {
         (split_contract::event_signing_terms(&node.params, &view.state, assignment, daa).map_err(error)?,
          split_contract::event_signing_terms_details(&node.params, &view.state, assignment, daa).map_err(error)?)
     } else {
@@ -1056,37 +1093,51 @@ pub async fn review_tb1_key_terms(ctx: &Ctx, pinned: Hash64, assignment: Hash64,
     check_split_binding_origin(&node, pinned).await?;
     println!("{}", serde_json::json!({"pinnedBlock":pinned,"statePoint":view.parent,"assignment":assignment,
         "splitTerms":terms,"terms":details,
-        "eventService":event_service, "consent": if event_service {
+        "successorScheduleCommitment":opening.as_ref().map(|o| o.commitment()),
+        "eventService":event_service || opening.is_some(), "consent": if opening.is_some() {
+            "Four new seats sign the exact successor opening and service terms. Three predecessor seats authorize the selected schedule."
+        } else if event_service {
             "All four new seats bind identical EXEC/PANEL terms. The predecessor quorum must authorize that event contract."
         } else { "Original outer-window service applies unless all four selected seats consent to the same split terms." }}));
     Ok(())
 }
 
 pub async fn prove_tb1_keys(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path, split_terms: Option<Hash64>,
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, custody: &Path, output: &Path,
+    split_terms: Option<Hash64>, schedule_path: Option<&Path>,
 ) -> CliResult {
     use std::io::Write;
+    let opening = schedule_path.map(successor_opening).transpose()?;
     let node = wallet::connect(ctx).await?;
     let (view, _) = selected_carriage(&node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1 possession signatures require the current sink"));
     }
     if split_terms.is_some() { check_split_binding_origin(&node, pinned).await?; }
-    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_for(
-        &node.params, &view.state, assignment, seat, custody, split_terms,
+    if let Some(opening) = &opening {
+        let (terms, _) = checked_successor_schedule_terms(&node, pinned, &view.state, assignment, opening).await?;
+        if split_terms != Some(terms) { return Err(error("successor schedule requires its explicitly reviewed terms digest")); }
+    }
+    let proofs = misaka_palw_remote::tb1_exposure::common_keys::prepare_common_role_key_proofs_with_opening(
+        &node.params, &view.state, assignment, seat, custody, split_terms, opening.as_ref(),
     ).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed while preparing TB1 possession signatures"));
     }
     persist_new(output, |file| file.write_all(&proofs).map_err(error))?;
-    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),"splitTerms":split_terms,"output":output}));
+    println!("{}", serde_json::json!({"pinnedBlock":pinned,"assignment":assignment,"seat":seat,"proofBytes":proofs.len(),
+        "splitTerms":split_terms,"successorScheduleCommitment":opening.as_ref().map(|o| o.commitment()),"output":output}));
     Ok(())
 }
 
 pub async fn prepare_tb1_binding(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>, proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path, split_terms: Option<Hash64>,
+    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>,
+    proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path,
+    split_terms: Option<Hash64>, schedule_path: Option<&Path>,
 ) -> CliResult {
     use misaka_cli::paid_hex64;
+    use misaka_palw_remote::tb1_exposure::common_keys::{COMMON_ROLE_KEY_PROOF_BYTES, SCHEDULE_ROLE_KEY_PROOF_BYTES};
+    let opening = schedule_path.map(successor_opening).transpose()?;
     let node = wallet::connect(ctx).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1 key registration requires the current sink"));
@@ -1098,11 +1149,20 @@ pub async fn prepare_tb1_binding(
         return Err(error("selected tip changed during TB1 key registration review"));
     }
     if split_terms.is_some() { check_split_binding_origin(&node, pinned).await?; }
+    if let Some(opening) = &opening {
+        let (terms, _) = checked_successor_schedule_terms(&node, pinned, &view.state, assignment, opening).await?;
+        if split_terms != Some(terms) { return Err(error("successor schedule requires its explicitly reviewed terms digest")); }
+    }
     let packet = match (custody, proofs_file, owner_journal) {
-        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding_for(&node.params, &view.state, assignment, seat, owner, keys, input, split_terms),
+        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding_with_opening(
+            &node.params, &view.state, assignment, seat, owner, keys, input, split_terms, opening.as_ref(),
+        ),
         (None, Some(path), Some(journal)) => {
-            let proofs = paid_hex64::read(path, misaka_palw_remote::tb1_exposure::common_keys::COMMON_ROLE_KEY_PROOF_BYTES).map_err(error)?;
-            paid_hex64::prepare_tb1_key_binding_from_proofs_for(&node.params, &view.state, assignment, seat, owner, journal, &proofs, input, split_terms)
+            let limit = if opening.is_some() { SCHEDULE_ROLE_KEY_PROOF_BYTES } else { COMMON_ROLE_KEY_PROOF_BYTES };
+            let proofs = paid_hex64::read(path, limit).map_err(error)?;
+            paid_hex64::prepare_tb1_key_binding_from_proofs_with_opening(
+                &node.params, &view.state, assignment, seat, owner, journal, &proofs, input, split_terms, opening.as_ref(),
+            )
         }
         _ => return Err(error("supply --custody or both --proofs-file and --owner-journal")),
     }.map_err(error)?;
@@ -1965,7 +2025,12 @@ async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -
     };
     use kaspa_consensus_core::palw_tb1::common_keys;
     if let Some(tx) = native.iter().find(|tx| common_keys::is_binding(&tx.payload)) {
-        if native.len() != 1 || tx.payload.len() != common_keys::PAYLOAD_LEN {
+        let expected_len = if tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
+            common_keys::SCHEDULE_PAYLOAD_LEN
+        } else {
+            common_keys::PAYLOAD_LEN
+        };
+        if native.len() != 1 || tx.payload.len() != expected_len {
             return Err(error("TB1 key registration requires one complete binding carrier"));
         }
         let tip = worker_sink(&node).await?;

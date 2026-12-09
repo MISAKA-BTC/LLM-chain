@@ -563,6 +563,13 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 key registration preview unavailable"))
     }
 
+    /// Review a successor opening against the predecessor state authenticated by the pinned header.
+    fn palw_tb1_successor_schedule_review(
+        &self, _tip: BlockHash, _assignment: BlockHash, _opening: &[u8],
+    ) -> std::io::Result<(u64, BlockHash, serde_json::Value)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 successor schedule review unavailable"))
+    }
+
     /// Producer candidate only. No accepted link, certification or economic authority.
     fn palw_gc2_work_proposal(
         &self, _selected_header: BlockHash, _state_point: BlockHash, _close: BlockHash, _slot: u64, _reservation: BlockHash,

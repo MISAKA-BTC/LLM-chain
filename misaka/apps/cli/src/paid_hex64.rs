@@ -1919,8 +1919,18 @@ pub fn prepare_tb1_key_binding_for(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, custody: &std::path::Path, funding: Funding, terms: Option<Hash64>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_tb1_key_binding_with_opening(params, state, assignment, seat, owner, custody, funding, terms, None)
+}
+
+pub fn prepare_tb1_key_binding_with_opening(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, custody: &std::path::Path, funding: Funding, terms: Option<Hash64>,
+    opening: Option<&kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     fund_tb1_binding(params, state, assignment, seat, funding, || {
-        misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys_for(params, state, assignment, seat, owner, custody, terms)
+        misaka_palw_remote::tb1_exposure::common_keys::sign_common_role_keys_with_opening(
+            params, state, assignment, seat, owner, custody, terms, opening,
+        )
     })
 }
 
@@ -1935,9 +1945,19 @@ pub fn prepare_tb1_key_binding_from_proofs_for(
     params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
     owner: &std::path::Path, owner_journal: &std::path::Path, proofs: &[u8], funding: Funding, terms: Option<Hash64>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_tb1_key_binding_from_proofs_with_opening(
+        params, state, assignment, seat, owner, owner_journal, proofs, funding, terms, None,
+    )
+}
+
+pub fn prepare_tb1_key_binding_from_proofs_with_opening(
+    params: &Params, state: &PalwChainStateV2, assignment: Hash64, seat: u8,
+    owner: &std::path::Path, owner_journal: &std::path::Path, proofs: &[u8], funding: Funding, terms: Option<Hash64>,
+    opening: Option<&kaspa_consensus_core::palw_tb1::common_role::handover::ScheduleOpening>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     fund_tb1_binding(params, state, assignment, seat, funding, || {
-        misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs_for(
-            params, state, assignment, seat, owner, owner_journal, proofs, terms,
+        misaka_palw_remote::tb1_exposure::common_keys::authorize_common_role_key_proofs_with_opening(
+            params, state, assignment, seat, owner, owner_journal, proofs, terms, opening,
         )
     })
 }

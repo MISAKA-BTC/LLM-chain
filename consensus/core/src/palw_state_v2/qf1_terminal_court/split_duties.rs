@@ -2,7 +2,7 @@
 use super::*;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
 use crate::palw_tb1::{
-    common_role::handover::Handover,
+    common_role::handover::{Handover, ScheduleOpening},
     rebootstrap::{RecoveryPurpose, RecoveryRound},
     split_contract::{self, Terms},
     split_windows::{Service, SplitWindows},
@@ -11,6 +11,11 @@ use crate::palw_tb1::{
 use std::io;
 
 pub(super) const CONSENT: &[u8; 8] = b"TB1SCN01";
+pub(super) const SCHEDULE: &[u8; 8] = b"TB1SCH06";
+
+pub(super) fn schedule_key(assignment: Hash64) -> Vec<u8> {
+    [SCHEDULE.as_slice(), assignment.as_byte_slice()].concat()
+}
 pub(super) fn key(assignment: Hash64, seat: u8) -> Vec<u8> {
     [CONSENT.as_slice(), assignment.as_byte_slice(), &[seat]].concat()
 }
@@ -34,6 +39,9 @@ fn unanimous(ids: [Option<Hash64>; 4], exact: Hash64) -> io::Result<bool> {
 /// Partial legacy opt-in retains the original paid floor. Event opt-in never
 /// mixes with a key whose owner accepted a different generation contract.
 fn consent_mode(ids: [Option<Hash64>; 4], terms: &Terms) -> io::Result<(bool, bool)> {
+    if terms.amendment.is_some() {
+        return Ok((unanimous(ids, split_contract::event_digest(terms)?)?, true));
+    }
     if ids.iter().flatten().all(|id| *id == terms.digest) {
         return Ok((unanimous(ids, terms.digest)?, false));
     }
@@ -41,6 +49,24 @@ fn consent_mode(ids: [Option<Hash64>; 4], terms: &Terms) -> io::Result<(bool, bo
     Ok((unanimous(ids, event)?, true))
 }
 impl PalwChainStateV2 {
+    /// The exact opening first accepted from a selected KEY06 owner and worker.
+    /// Activation still requires all four seats and the predecessor quorum.
+    pub fn tb1_successor_schedule(&self, assignment: Hash64) -> io::Result<Option<ScheduleOpening>> {
+        self.kernel_route().and_then(|route| route.aux.get(&(TABLE, schedule_key(assignment))))
+            .map(|bytes| borsh::from_slice(bytes)).transpose()
+    }
+
+    pub(crate) fn tb1_check_schedule_enrollment(
+        &self, assignment: Hash64, opening: &ScheduleOpening, digest: Hash64,
+    ) -> io::Result<()> {
+        if let Some(enrolled) = self.tb1_successor_schedule(assignment)? {
+            if borsh::to_vec(&enrolled)? != borsh::to_vec(opening)? {
+                return Err(invalid());
+            }
+        }
+        self.tb1_check_event_enrollment(assignment, digest)
+    }
+
     pub(crate) fn tb1_split_for_new_allocation(&self, assignment: Hash64, rounds: &[RecoveryRound; 3]) -> io::Result<Option<SplitWindows>> {
         let Some(route) = self.kernel_route() else { return Ok(None) };
         let ids = consents(route, assignment)?;
@@ -231,7 +257,9 @@ fn restored_terms(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Res
     if parent.round() != source {
         return Err(invalid());
     }
-    split_contract::terms_from_history(&parent, auth, &freeze, &selected, assignment)
+    let proposed: Option<ScheduleOpening> = route.aux.get(&(TABLE, schedule_key(assignment)))
+        .map(|raw| borsh::from_slice(raw)).transpose()?;
+    split_contract::terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed.as_ref())
 }
 
 /// Cross-check the native quorum record and its selected predecessor edge.
@@ -257,6 +285,14 @@ fn check_activated_authority(
     let prefix = retained.len().checked_sub(authorization::CERTIFICATE_BYTES).ok_or_else(invalid)?;
     let (raw, packet) = retained.split_at(prefix);
     let statement: Statement = borsh::from_slice(raw)?;
+    let effective = if let Some(raw) = route.aux.get(&(TABLE, schedule_key(r.assignment))) {
+        let proposed: ScheduleOpening = borsh::from_slice(raw)?;
+        if borsh::to_vec(&proposed)? != borsh::to_vec(&handover.opening)? { return Err(invalid()); }
+        let original = parent.opening.next().ok_or_else(invalid)?;
+        split_contract::proposed_role_terms(&original, &proposed, &freeze.terms)?
+    } else { freeze.terms.clone() };
+    let expected_plan = handover.opening.plan(&effective, &selected.seats).ok_or_else(invalid)?;
+    if borsh::to_vec(&expected_plan)? != borsh::to_vec(&handover.plan)? { return Err(invalid()); }
     let base = handover.plan.commitments().map_err(|_| invalid())?.0;
     if round != handover.round()
         || handover.assignment != r.assignment
@@ -298,6 +334,18 @@ fn check_activated_authority(
 }
 
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
+    for ((_, key), raw) in route.aux.range((TABLE, SCHEDULE.to_vec())..)
+        .take_while(|((table, key), _)| *table == TABLE && key.starts_with(SCHEDULE))
+    {
+        let assignment = Hash64::from_bytes(key[SCHEDULE.len()..].try_into().map_err(|_| invalid())?);
+        let opening: ScheduleOpening = borsh::from_slice(raw)?;
+        let terms = restored_terms(route, assignment)?;
+        let ids = consents(route, assignment)?;
+        if terms.amendment != Some(opening.commitment()) || ids.iter().all(Option::is_none) {
+            return Err(invalid());
+        }
+        consent_mode(ids, &terms)?;
+    }
     let entries = route.aux.range((TABLE, CONSENT.to_vec())..).take_while(|((table, k), _)| *table == TABLE && k.starts_with(CONSENT));
     for ((_, k), raw) in entries {
         let bytes: &[u8; 65] = k[CONSENT.len()..].try_into().map_err(|_| invalid())?;

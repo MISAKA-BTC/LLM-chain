@@ -153,6 +153,12 @@ impl Policy {
         self.reserves_public_evidence_with_role_rows(max_candidates, FOUR_CONSENT_ROWS)
     }
 
+    pub(crate) fn reserves_schedule_consents(&self, max_candidates: u32) -> bool {
+        const FOUR_CONSENT_ROWS: u64 = 4 * (1 + 4 + 8 + 64 + 1 + 4 + 64);
+        const OPENING_ROW: u64 = 1 + 4 + 8 + 64 + 4 + super::common_role::handover::authorization::OPENING_BYTES as u64;
+        self.reserves_public_evidence_with_role_rows(max_candidates, FOUR_CONSENT_ROWS + OPENING_ROW)
+    }
+
     fn reserves_public_evidence_with_role_rows(&self, max_candidates: u32, extra_role: u64) -> bool {
         let vss: u64 = PUBLIC_VSS.iter().map(|&(_, count, bytes)| count * bytes).sum();
         let proof = 8 + super::common_rebootstrap::KEY_BOUND_BODY_LEN + 10520 + 1 + 4 * 4628 + 4 + 4 * 64 + 64;
@@ -823,6 +829,26 @@ impl Allocation {
         daa: u64,
         evidence_end: u64,
     ) -> io::Result<Result<Self, AllocationRefusal>> {
+        Self::review_with_proposed_split(params, state, assignment, plan, blue, daa, evidence_end, None)
+    }
+
+    /// Evaluate the new opening before any seat signs it. This read-only path
+    /// returns only a decision and cannot provide an allocation for admission.
+    pub(crate) fn review_new_schedule(
+        params: &Params, state: &PalwChainStateV2, assignment: Hash64, plan: &RecoveryPlan,
+        blue: u64, daa: u64, evidence_end: u64,
+    ) -> io::Result<Result<(), AllocationRefusal>> {
+        let windows = SplitWindows::from_rounds(&plan.rounds)?;
+        Ok(Self::review_with_proposed_split(
+            params, state, assignment, plan, blue, daa, evidence_end, Some(windows),
+        )?.map(|_| ()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn review_with_proposed_split(
+        params: &Params, state: &PalwChainStateV2, assignment: Hash64, plan: &RecoveryPlan,
+        blue: u64, daa: u64, evidence_end: u64, proposed_split: Option<SplitWindows>,
+    ) -> io::Result<Result<Self, AllocationRefusal>> {
         use AllocationRefusal::*;
         let Some(policy) = params.palw_tb1_stage_capacity_policy() else { return Ok(Err(PolicyUnavailable)) };
         if policy.authenticated_handover && (!policy.short_freeze || !policy.reserves_verification_work() || !policy.reserves_public_evidence(4)) {
@@ -832,11 +858,18 @@ impl Allocation {
             return Ok(Err(AlreadyReserved));
         }
         let shared_supply = crate::palw_gc2::shared_court_schedule::selected(params, daa);
-        let event=shared_supply && state.tb1_unanimous_event_intent(assignment)?.is_some();
+        let event = shared_supply
+            && (proposed_split.is_some() || state.tb1_unanimous_event_intent(assignment)?.is_some());
         let Some(mut reservation) = Reservation::make_for_clock(
             policy, assignment, plan, blue, daa, evidence_end, params.mergeset_size_limit_history().upper_bound(),event,
         ) else { return Ok(Err(ScheduleInfeasible)) };
-        if shared_supply && let Some(split) = state.tb1_split_for_new_allocation(assignment, &plan.rounds)? {
+        let split = if shared_supply {
+            match proposed_split {
+                Some(split) => Some(split),
+                None => state.tb1_split_for_new_allocation(assignment, &plan.rounds)?,
+            }
+        } else { None };
+        if let Some(split) = split {
             let exec = &plan.rounds[0];
             let panel = &plan.rounds[1];
             if !policy.original_window || !policy.short_freeze || !policy.authenticated_handover
@@ -920,6 +953,56 @@ mod tests {
             original_window: false,
         };
         Reservation::make(&policy, Hash64::default(), &plan, 9, 10, 30, 1).unwrap()
+    }
+
+    #[test]
+    fn generation_five_original_role_windows_keep_every_marker_until_a_new_opening_is_selected() {
+        let h = Hash64::from_u64_word;
+        let plan = RecoveryPlan {
+            suite: h(1), roster: h(2),
+            rounds: [
+                RecoveryRound {
+                    vss_and_freeze_blue: [5522, 5570, 5594, 5618, 5642, 5682],
+                    release_from_daa: 2843, deadline_exclusive_daa: 2864, freeze_policy: h(3),
+                },
+                RecoveryRound {
+                    vss_and_freeze_blue: [5370, 5418, 5442, 5466, 5490, 5730],
+                    release_from_daa: 2869, deadline_exclusive_daa: 2893, freeze_policy: h(4),
+                },
+                RecoveryRound {
+                    vss_and_freeze_blue: [5734, 5782, 5806, 5830, 5854, 5892],
+                    release_from_daa: 2957, deadline_exclusive_daa: 2989, freeze_policy: h(5),
+                },
+            ],
+        };
+        let make = |plan: &RecoveryPlan| {
+            let mut row = Reservation::make_for_clock(&ORIGINAL_WINDOW_POLICY, h(6), plan, 5302, 2651, 3100, 128, true).unwrap();
+            row.bind_event(&SplitWindows::from_rounds(&plan.rounds).unwrap()).unwrap();
+            row
+        };
+        let original = make(&plan);
+        for blue in 5735..5893 {
+            let bounds = SelectedPositionBounds { blue_min: blue, blue_max: blue, daa_min: 2867, daa_max: 2867 };
+            let used = range_upper_bound(&[(original.clone(), false)], bounds).unwrap();
+            assert!(used.0[0] > 0 && used.0[1] > 0);
+        }
+        let mut proposed = plan.clone();
+        for cut in &mut proposed.rounds[2].vss_and_freeze_blue { *cut += 16; }
+        let selected = make(&proposed);
+        for (blue, service) in [(5734, Service::ShortFreeze), (5735, Service::Release), (5736, Service::Certificate)] {
+            let bounds = SelectedPositionBounds { blue_min: blue, blue_max: blue, daa_min: 2867, daa_max: 2867 };
+            let used = range_upper_bound(&[(selected.clone(), false)], bounds).unwrap();
+            assert_eq!(&used.0[..2], &[0, 0]);
+            assert!(selected.event_permits(RecoveryPurpose::Panel, service, blue, 2867));
+        }
+        for phase in 1..=5 {
+            assert_eq!(selected.windows[2][phase].start, original.windows[2][phase].start + 16);
+            assert_eq!(selected.windows[2][phase].end, original.windows[2][phase].end + 16);
+            assert_eq!(selected.windows[2][phase].resources, original.windows[2][phase].resources);
+        }
+        assert_eq!(selected.windows[2][6], original.windows[2][6]);
+        assert_eq!(selected.windows[2][7], original.windows[2][7]);
+        assert!(ORIGINAL_WINDOW_POLICY.reserves_schedule_consents(4));
     }
 
     #[test]

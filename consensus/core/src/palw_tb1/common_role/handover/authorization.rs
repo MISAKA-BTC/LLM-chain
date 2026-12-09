@@ -87,7 +87,8 @@ impl Statement {
         if freeze.round != round || selected.round != round || selected.freeze != freeze.id() {
             return Err(fail("ROLE result and freeze differ"));
         }
-        let plan = opening.plan(&freeze.terms, &selected.seats).ok_or_else(|| fail("invalid precommitted schedule opening"))?;
+        let plan = opening.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)?
+            .ok_or_else(|| fail("invalid committed or unanimously selected schedule opening"))?;
         let duty =
             state.tb1_common_service_duty(selected.freeze).map_err(io::Error::other)?.ok_or_else(|| fail("missing successor duty"))?;
         let predecessor_duty =
@@ -199,7 +200,7 @@ impl Statement {
         let freeze = state.tb1_common_role_freeze(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE freeze"))?;
         let selected =
             state.tb1_common_role_assignment(self.role_round)?.ok_or_else(|| io::Error::other("missing ROLE result"))?;
-        let Some(plan) = opening.plan(&freeze.terms, &selected.seats) else {
+        let Some(plan) = opening.selected_plan(state, selected.freeze, &freeze.terms, &selected.seats)? else {
             return Ok(Some("successor schedule differs from the committed ROLE terms"));
         };
         Ok(Allocation::review(params, state, self.freeze, &plan, blue, daa, freeze.terms.evidence_until_exclusive)?
