@@ -16,12 +16,14 @@ use std::{
 
 pub(super) const TAG: &[u8; 4] = b"TGC3";
 pub(super) const CROSS_TAG: &[u8; 4] = b"TGC4";
-pub(super) fn handles(tag: &[u8; 4]) -> bool { tag == TAG || tag == CROSS_TAG || tag == quorum::TAG || tag == c1::TAG }
+pub(super) fn handles(tag: &[u8; 4]) -> bool {
+    tag == TAG || tag == CROSS_TAG || tag == quorum::TAG || tag == c1::TAG
+}
 const TIMEOUT: Duration = Duration::from_millis(700);
 type View = (Hash64, u64);
+pub(super) mod c1;
 mod publication;
 mod quorum;
-pub(super) mod c1;
 
 pub(super) struct Worker {
     network: Option<(Hash64, Hash64)>,
@@ -31,6 +33,7 @@ pub(super) struct Worker {
     c1_params: Option<Params>,
     c1_after: Option<Hash64>,
     c1_cycle: usize,
+    c1_authority: Option<crate::palw_tb1_holder::worker_authority::Authority>,
     grants: Vec<DealerGrant>,
     completed: BTreeMap<Hash64, BTreeSet<(Option<usize>, usize, usize)>>,
     cursor: usize,
@@ -58,6 +61,7 @@ impl Worker {
             c1_params: (enabled && profile.is_some_and(|p| p.manifest().version==2)).then(||params.clone()),
             c1_after: None,
             c1_cycle: 0,
+            c1_authority: None,
             grants: Vec::new(),
             completed: BTreeMap::new(),
             cursor: 0,
@@ -80,7 +84,9 @@ impl Worker {
         // A failed read must not publish a partial or stale grant list. Preserve
         // the last completed view for branch detection even if this read fails.
         let same_view = self.view == Some(view);
-        if !same_view { self.public_done.clear(); }
+        if !same_view {
+            self.public_done.clear();
+        }
         let previously_verified = std::mem::take(&mut self.grants);
         self.retry_funding = true;
         if let Some(old) = self.view
@@ -139,13 +145,15 @@ impl Worker {
         // A missing public slot cannot starve another original's private route.
         let public = self.poll_public(native, view, root, settings, header.blue_score);
         let private = self.poll_private(native, view, root, settings, header.blue_score);
-        let gossip=self.poll_gossip(native,view,root,settings);
+        let gossip = self.poll_gossip(native, view, root, settings);
         public.and(private).and(gossip).and(c1)
     }
 
     fn poll_private(&mut self, native: &dyn ConsensusApi, view: View, root: &Path, settings: &Settings, blue: u64) -> io::Result<()> {
         let private = || self.grants.iter().filter(|grant| (grant.exchange_from_blue..grant.exchange_until_blue).contains(&blue));
-        if private().next().is_none() { return Ok(()); }
+        if private().next().is_none() {
+            return Ok(());
+        }
         let Some(keys) = LocalKeys::load_for(root, private(), settings)? else { return Ok(()) };
         let mut routes = Vec::new();
         for grant in private() {
@@ -168,7 +176,9 @@ impl Worker {
         stream.write_all(profile.as_byte_slice())?;
         stream.write_all(round.as_byte_slice())?;
         stream.write_all(&[sender as u8, recipient as u8])?;
-        if let Some(dealer) = cross_dealer { stream.write_all(&[dealer as u8])?; }
+        if let Some(dealer) = cross_dealer {
+            stream.write_all(&[dealer as u8])?;
+        }
         keys.transfer(native, view, root, profile, grant, seat, cross_dealer, sender, recipient, &mut stream)?;
         self.completed.entry(round).or_default().insert((cross_dealer, sender, recipient));
         Ok(())
@@ -183,12 +193,16 @@ impl Worker {
         tag: &[u8; 4],
         stream: &mut TimedStream,
     ) -> io::Result<()> {
-        if tag==c1::TAG {return self.receive_c1(native,view,root,settings,stream);}
+        if tag == c1::TAG {
+            return self.receive_c1(native, view, root, settings, stream);
+        }
         self.read_selected(native, view)?;
         if self.grants.is_empty() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "GC2 dealer exchange is inactive"));
         }
-        if tag==quorum::TAG {return self.receive_public(native,view,root,settings,stream);}
+        if tag == quorum::TAG {
+            return self.receive_public(native, view, root, settings, stream);
+        }
         let mut profile = [0; 64];
         let mut round = [0; 64];
         let mut route = [0; 2];
@@ -202,9 +216,13 @@ impl Worker {
         let cross_dealer = if tag == CROSS_TAG {
             let mut dealer = [0; 1];
             stream.read_exact(&mut dealer)?;
-            if dealer[0] >= 4 { return Err(io::Error::other("unknown GC2 cross-check dealer")); }
+            if dealer[0] >= 4 {
+                return Err(io::Error::other("unknown GC2 cross-check dealer"));
+            }
             Some(usize::from(dealer[0]))
-        } else { None };
+        } else {
+            None
+        };
         let round = Hash64::from_bytes(round);
         let mut selected = None;
         for grant in &self.grants {
@@ -243,8 +261,8 @@ fn funded_grants(
             Ok(false) => {
                 // A negative answer grants no authority. Keep the original retry
                 // behavior even at the same tip, since the API returns no proof.
-                deferred.get_or_insert_with(|| io::Error::new(io::ErrorKind::WouldBlock,
-                    "GC2 original accepted funding is unavailable"));
+                deferred
+                    .get_or_insert_with(|| io::Error::new(io::ErrorKind::WouldBlock, "GC2 original accepted funding is unavailable"));
             }
             Err(why) if why.kind() == io::ErrorKind::WouldBlock => {
                 deferred.get_or_insert(why);
@@ -333,7 +351,9 @@ impl LocalKeys {
 /// Reuse the single bounded poll. Dealer pairs and all four dealers' cross-checks
 /// share its round-robin work budget; a missing pair cannot starve other routes.
 fn routes_for(seat: usize) -> Vec<(Option<usize>, usize, usize, usize)> {
-    if seat >= 4 { return Vec::new(); }
+    if seat >= 4 {
+        return Vec::new();
+    }
     let mut rows = Vec::with_capacity((3 - seat) * 10);
     for phase in 0..5 {
         let dealer = if phase == 0 { None } else { Some(phase - 1) };
@@ -362,11 +382,22 @@ mod tests {
         let h = Hash64::from_u64_word;
         DealerGrant {
             round: kaspa_consensus_core::palw_tb1::publication::gc2::GateCRound {
-                network: h(1), genesis: h(2), profile: h(3), authorization: h(4), slot: h(slot),
-                roster_root: h(5), close_blue_score: 10, release_from_daa: 15, deadline_exclusive_daa: 20,
+                network: h(1),
+                genesis: h(2),
+                profile: h(3),
+                authorization: h(4),
+                slot: h(slot),
+                roster_root: h(5),
+                close_blue_score: 10,
+                release_from_daa: 15,
+                deadline_exclusive_daa: 20,
             },
-            authority_anchor: h(6), reserved_capacity: h(7), exchange_from_blue: 4, exchange_until_blue: 8,
-            holder_keys: [[1; 2592]; 4], channel_keys: [[2; 2592]; 4],
+            authority_anchor: h(6),
+            reserved_capacity: h(7),
+            exchange_from_blue: 4,
+            exchange_until_blue: 8,
+            holder_keys: [[1; 2592]; 4],
+            channel_keys: [[2; 2592]; 4],
         }
     }
 
@@ -374,9 +405,9 @@ mod tests {
     fn gc2_worker_pending_slot_does_not_starve_funded_slots_or_install_legacy_authority() {
         let h = Hash64::from_u64_word;
         let (grants, deferred) = funded_grants(vec![grant(9), grant(10), grant(11)], |grant| {
-            if grant.round.slot == h(9) { Err(io::ErrorKind::WouldBlock.into()) }
-            else { Ok(grant.round.slot == h(10)) }
-        }).unwrap();
+            if grant.round.slot == h(9) { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(grant.round.slot == h(10)) }
+        })
+        .unwrap();
         assert_eq!(deferred.unwrap().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].round.slot, h(10));
@@ -384,9 +415,8 @@ mod tests {
         assert!(unavailable.is_empty());
         assert_eq!(retry.unwrap().kind(), io::ErrorKind::WouldBlock);
         for kind in [io::ErrorKind::InvalidData, io::ErrorKind::Unsupported] {
-            let result = funded_grants(vec![grant(10), grant(11)], |grant| {
-                if grant.round.slot == h(11) { Err(kind.into()) } else { Ok(true) }
-            });
+            let result =
+                funded_grants(vec![grant(10), grant(11)], |grant| if grant.round.slot == h(11) { Err(kind.into()) } else { Ok(true) });
             assert_eq!(result.unwrap_err().kind(), kind);
         }
     }
@@ -395,12 +425,12 @@ mod tests {
     fn every_original_dealer_cross_check_uses_one_existing_lower_peer_route() {
         let rows: Vec<_> = (0..4).flat_map(routes_for).collect();
         assert_eq!(rows.len(), 60);
-        let unique: BTreeSet<_> = rows.iter().map(|&(dealer,sender,recipient,_)|(dealer,sender,recipient)).collect();
+        let unique: BTreeSet<_> = rows.iter().map(|&(dealer, sender, recipient, _)| (dealer, sender, recipient)).collect();
         assert_eq!(unique.len(), 60);
-        for dealer in [None,Some(0),Some(1),Some(2),Some(3)] {
+        for dealer in [None, Some(0), Some(1), Some(2), Some(3)] {
             for sender in 0..4 {
                 for recipient in 0..4 {
-                    assert_eq!(unique.contains(&(dealer,sender,recipient)), sender != recipient);
+                    assert_eq!(unique.contains(&(dealer, sender, recipient)), sender != recipient);
                 }
             }
         }

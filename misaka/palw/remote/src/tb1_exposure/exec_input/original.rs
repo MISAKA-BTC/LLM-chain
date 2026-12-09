@@ -638,8 +638,8 @@ impl<'a> ExecInputBatch<'a> {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let (block, _) = state.qf1_original_receipt(original).ok_or(io::ErrorKind::NotFound)?;
-        let deadline = state.qf1_filing_end(original).ok_or(io::ErrorKind::InvalidData)?;
-        if point.daa_score >= deadline {
+        state.qf1_filing_end(original).ok_or(io::ErrorKind::InvalidData)?;
+        if !state.qf1_filing_open_at(original,point.daa_score) {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let source = read_accepted_block(native, block)?;

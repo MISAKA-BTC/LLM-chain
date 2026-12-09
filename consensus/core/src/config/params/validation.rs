@@ -225,6 +225,30 @@ impl Params {
                 ));
             }
         }
+        if let Some(profile) = self.palw_fast_final600 {
+            use crate::palw_mode_v2::PalwModeV2Error::Invalid;
+            use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
+            profile.validate().map_err(Invalid)?;
+            let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
+                self.net.to_string().as_bytes(), Some(self.genesis.hash),
+            );
+            if profile.network != network {
+                return Err(Invalid("FastFinal600 profile differs from network and genesis"));
+            }
+            let schedule = self.palw_exec_schedule.ok_or(Invalid("FastFinal600 requires an adopted common carrier schedule"))?;
+            let NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms } = schedule.rate_clock else {
+                return Err(Invalid("FastFinal600 requires the selected-prefix monotonic V2 clock"));
+            };
+            if origin_ms != profile.origin_ms || profile.carrier_policy != Self::fast_final600_schedule_id(&schedule)
+                || schedule.activation_daa > profile.activation_daa
+            {
+                return Err(Invalid("FastFinal600 and carrier clocks, network or activation disagree"));
+            }
+            if self.isolated_gc2_profile_at(profile.activation_daa).is_none() {
+                return Err(Invalid("FastFinal600 requires an independently adopted GC2 contract"));
+            }
+            crate::palw_fast_final600::native_activation_ready().map_err(Invalid)?;
+        }
         if let Some(profile) = &self.evm_pq_launch {
             if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
                 || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())

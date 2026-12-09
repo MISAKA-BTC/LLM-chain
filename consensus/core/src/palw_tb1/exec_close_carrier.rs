@@ -46,6 +46,11 @@ const POST_FINAL_CONTEXT_BYTES: usize = SPLIT_CONTEXT_BYTES + super::exec_regist
 const DEFERRED_AWARD_CONTEXT_BYTES: usize = POST_FINAL_CONTEXT_BYTES + super::exec_registration::DeferredAwardTerms::WIRE_BYTES;
 
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
+    match crate::palw_fast_final600::registration::split_wrapper(context) {
+        Ok(Some((inner, _))) => return valid_context_size(inner),
+        Err(_) => return false,
+        Ok(None) => {}
+    }
     match crate::palw_gc2::registration::split_wrapper(context) {
         Ok(Some((base, _))) => return valid_context_size(base),
         Err(_) => return false,
@@ -132,7 +137,7 @@ impl<'a> RecordBytes<'a> {
         let slot = u64::from_be_bytes(take(bytes)?);
         let funding_ref = take(bytes)?;
         let len = usize::from(u16::from_be_bytes(take(bytes)?));
-        if len == 0 || len > PAID_CONTEXT_BYTES.max(DEFERRED_AWARD_CONTEXT_BYTES) + crate::palw_gc2::registration::WRAPPER_OVERHEAD {
+        if len == 0 || len > PAID_CONTEXT_BYTES.max(DEFERRED_AWARD_CONTEXT_BYTES) + crate::palw_gc2::registration::WRAPPER_OVERHEAD + crate::palw_fast_final600::registration::WRAPPER_OVERHEAD {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
@@ -480,7 +485,10 @@ impl<'a> ExecCloseCarrier<'a> {
         rows.into_iter().try_fold(header, |size, (context, consent)| {
             let gc2_size = context.checked_sub(crate::palw_gc2::registration::WRAPPER_OVERHEAD)
                 .is_some_and(|base| matches!(base, HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES));
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !((matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES) || gc2_size) && consent) {
+            let fast_size = context.checked_sub(crate::palw_fast_final600::registration::WRAPPER_OVERHEAD
+                + crate::palw_gc2::registration::WRAPPER_OVERHEAD)
+                .is_some_and(|base| matches!(base, POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES));
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !((matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES) || gc2_size || fast_size) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;

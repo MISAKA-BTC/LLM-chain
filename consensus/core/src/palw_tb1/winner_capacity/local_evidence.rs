@@ -12,6 +12,7 @@ pub struct LocalEvidencePolicy {
     pub parallel_openings: u32,
 }
 
+crate::palw_native_resource_v1::native_struct!(LocalEvidencePolicy;from_daa,concurrent_cases,openings_per_case,parameter_pieces_per_case,parallel_openings);
 crate::palw_native_resource_v1::wire::wire_struct!(LocalEvidencePolicy;u64,u32,u32,u32,u32);
 
 impl LocalEvidencePolicy {
@@ -40,7 +41,7 @@ impl LocalEvidencePolicy {
     }
 }
 
-fn discovery_openings(trees: [u64; 4], tile_depth: usize) -> u128 {
+pub(super) fn discovery_openings(trees: [u64; 4], tile_depth: usize) -> u128 {
     // Scan the four outer trees once. Each readout chunk can open its
     // corresponding Trace tile and each decision can open two logit tiles.
     // The first differing position needs one root-to-leaf descent. A local

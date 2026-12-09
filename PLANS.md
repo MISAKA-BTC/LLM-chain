@@ -3357,3 +3357,11 @@ Mac型検査はexit0、318.1秒、固定HEADと全source input不変。結果 `p
 capacity値・adoption親・発効DAAは未採択、既定None。現在の4台、キー、送金、署名journal、時計、旧予約は操作していない。公開T12の配備・Fence、最小検証GC2・600秒・6時間Court・7日運転の別作業はこの差分の実証と混同しない。他担当による文書更新・既存2ファイル候補の検証は保持した。
 
 次は今回の具体的な固定入力を対象に、通常featureと隔離featureの型検査・関連Rust回帰・必要なMac Node/CLIの一括ビルド許可を得る。AGENTSがcargo check/testを含めて明示許可を要求し、4a8c8821b579の2ファイル許可は今回の37ファイル差分を含まない。実native quote、同一Claimの成熟・MOE3・POSITION、4台restart/reorg/IBDはその後の結果として記録する。
+
+## 2026-12-09 RDC納品のソース統合
+
+公開preの8003df0f8、固定Gen5受付修正4a8c8821b、公開T12残実装、POSITION容量実装、最小検証GC2／CCU／無人運転の開発ソースを、codex/rdc-integration-20261209へ統合した。公開T12とPOSITION容量はレビュー済みのbefore/after原本とファイルSHAを照合して取り込んだ。開発ツリーの原資料はcodex/rdc-minimal-ccu-snapshot-20261209に保存した。規範本文は公開preの自然当選・平均600秒・モデル別target・CCU虚偽申告拒否を基準とする。
+
+重なるParams・fork表示は公開GC2と隔離の各capabilityを保持した。有限後続Workの元の署名前検査を維持し、無人運転側の署名journalと期限切れ記録を接続した。既存の4台、DB、鍵、署名journal、承認済みビルド入力は変更していない。
+
+統合版の型検査・Rust回帰・バイナリ作成は未実施。旧候補の試験結果を統合版へ引き継がない。容量値の採択、native quote、実決済とPOSITION配分、公開配備・発効は個別判定を維持する。

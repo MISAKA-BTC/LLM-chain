@@ -458,6 +458,10 @@ pub(super) fn position(model: Hash64, miner: PalwBondKeyV2) -> Vec<u8> {
 impl PalwChainStateV2 {
     /// Pending winners spend the market allocation of their already accepted award.
     fn market_retry_authorized(&self, claim: Hash64, receipt: &AwardReceipt, daa: u64, cut: Option<u64>) -> Result<bool, PalwStateV2Error> {
+        if !self.fast_final_new_effects_checked(claim)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("invalid FastFinal600 market contract"))? {
+            return Ok(false);
+        }
         let route = self.kernel_route.as_ref().ok_or(PalwStateV2Error::DeltaMismatch("missing MOE3 retry ledger"))?;
         if !winner_permit::qualified(route, claim) {
             return Ok(self.model_mining_authorized_at_cut(receipt.model, daa, cut));

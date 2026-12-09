@@ -205,6 +205,7 @@ fn inputs(dir: &Path, round: Hash64, dealer: usize, holder: usize, storage: &[u8
 
 pub mod correction;
 pub mod gc2;
+pub mod fast_cycle;
 pub mod schedule;
 pub fn retained_ready(
     native: &dyn ConsensusApi,

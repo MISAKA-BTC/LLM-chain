@@ -46,14 +46,19 @@ impl Responsibility {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VerifiedConsent(pub(crate) Responsibility);
+pub struct VerifiedConsent(pub(crate) Responsibility, pub(crate) Option<crate::palw_tb1::fast_court_consent::VerifiedDutyConsentV1>);
 
 pub fn verify(
     state: &PalwChainStateV2, draw: &PanelReplayDuty, transactions: &[Transaction],
 ) -> Result<VerifiedConsent, &'static str> {
-    let mut carriers = transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG));
-    let mut bytes = &carriers.next().ok_or("missing G14 responsibility")?.payload[TAG.len()..];
-    if carriers.next().is_some() { return Err("duplicate G14 responsibility"); }
+    let mut found=None;
+    for tx in transactions.iter().filter(|tx|tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE) {
+        let payload=crate::palw_tb1::fast_court_consent::legacy_payload(&tx.payload)?;
+        if let Some(body)=payload.strip_prefix(TAG) {
+            if found.replace((&tx.payload,body)).is_some(){return Err("duplicate G14 responsibility");}
+        }
+    }
+    let (outer,mut bytes)=found.ok_or("missing G14 responsibility")?;
     let terms = Responsibility::deserialize(&mut bytes).map_err(|_| "invalid G14 responsibility")?;
     if draw.selected.as_slice() != [terms.actor] || terms.chain != draw.chain || terms.claim != draw.original
         || terms.original_block != draw.original_block || terms.duty != draw.duty || terms.certificate != draw.certificate
@@ -69,7 +74,22 @@ pub fn verify(
     let message = terms.message(&key, &owner);
     ml_dsa_87::verify(&key, &message, DOMAIN, &MLDSA87Signature::new(*approval)).map_err(|_| "invalid G14 responsibility signature")?;
     ml_dsa_87::verify(&owner, &message, DOMAIN, &MLDSA87Signature::new(owner_sig)).map_err(|_| "invalid G14 bond consent")?;
-    Ok(VerifiedConsent(terms))
+    let ms=match state.fast_final_cycle_terms(terms.claim).map_err(|_|"invalid native FastCourt contract")? {
+        Some((cycle,registration))=>{
+            let consent=crate::palw_tb1::fast_court_consent::verify(state,outer,Some(&key))?;
+            let scoped=consent.terms();scoped.check_cycle(cycle,registration,terms.claim)?;
+            if (scoped.role,scoped.actor,scoped.bond,scoped.lot,scoped.principal)
+                !=(crate::palw_tb1::fast_court_consent::DutyRoleV1::Panel,terms.actor,terms.bond,terms.lot,terms.cap){
+                return Err("FastCourt PANEL extension differs from its actual native lot");
+            }
+            Some(consent)
+        }
+        None=>{
+            if crate::palw_tb1::fast_court_consent::role(outer).is_some(){return Err("legacy PANEL responsibility cannot gain an ms extension");}
+            None
+        }
+    };
+    Ok(VerifiedConsent(terms,ms))
 }
 
 /// Some-only network schedule. Every field is part of the consensus identity.
@@ -103,8 +123,9 @@ pub fn candidate_inputs(state: &PalwChainStateV2, block: &crate::block::Block)
     let execution = Qf1OriginalCarrier::from_block(block).ok().map(|original|
         Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/QF1/execution/v1")
             .chain_update(original.body).finalize().into()));
-    let consent = block.transactions.iter().find(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(TAG))
-        .and_then(|tx| Responsibility::deserialize(&mut &tx.payload[TAG.len()..]).ok())
+    let consent = block.transactions.iter().filter(|tx| tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE)
+        .filter_map(|tx|crate::palw_tb1::fast_court_consent::legacy_payload(&tx.payload).ok()?.strip_prefix(TAG)).next()
+        .and_then(|body| Responsibility::deserialize(&mut &body[..]).ok())
         .and_then(|terms| state.qf1_panel_draw(terms.claim))
         .and_then(|draw| verify(state, &draw, &block.transactions).ok());
     let evidence = Qf1TerminalCarrier::filing_from_block(block).ok().map(|(_, tx)|

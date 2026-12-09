@@ -35,6 +35,12 @@ pub struct Deadlines {
     pub max_position_tiles: u32,
 }
 
+crate::palw_native_resource_v1::native_struct!(Policy;from_daa,notice,hard,material,liability,
+    data,reexecution,filing,adjudication,inclusion,daa_per_service_unit,replay_units_per_daa,
+    network_stock_bytes,evidence_bytes,source_body_bytes,max_position_tiles);
+crate::palw_native_resource_v1::wire::wire_struct!(Policy;
+    u64,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64,u64,u32);
+
 pub const POLICY_BYTES: usize = 15 * 8 + 4;
 
 pub fn source_body_size(block: &crate::block::Block) -> Option<u64> {

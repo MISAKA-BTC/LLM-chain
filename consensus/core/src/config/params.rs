@@ -18,6 +18,8 @@ use crate::{
 /// a deliberate, visible break rather than a silent one.
 const CONSENSUS_FINGERPRINT_DOMAIN_V1: &[u8] = b"misaka/consensus-fingerprint/v1";
 
+mod fast_final600;
+
 use kaspa_addresses::Prefix;
 use kaspa_hashes::{ConsensusParamsId, Hash};
 use kaspa_math::{Uint256, Uint576};
@@ -2601,6 +2603,9 @@ pub struct Params {
     pub palw_winner_difficulty: Option<(crate::Hash64, [u8; 33])>,
     /// Independently adopted future-slot schedule for ExecCredit.
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    /// Explicit prospective FastFinal600 contract. No preset or override enables
+    /// this value; native readiness, a pinned schedule and the genesis must agree.
+    pub palw_fast_final600: Option<crate::palw_fast_final600::FastFinalProfileV1>,
     /// Dedicated canonical winner material bytes, after protecting existing storage obligations.
     pub palw_winner_material_stock_bytes: Option<u64>,
     /// RFC-0004 winner-only intake, fixed at funded registration. Dormant on shipped networks.
@@ -5728,6 +5733,12 @@ impl Params {
         Ok(())
     }
 
+    /// An adopted candidate contract is distinct from a production capability.
+    /// Full startup validation still checks the native activation prerequisites.
+    pub fn palw_fast_final600_at(&self, daa: u64) -> Option<crate::palw_fast_final600::FastFinalProfileV1> {
+        self.palw_fast_final600.filter(|profile| profile.active_at(daa))
+    }
+
     /// Installed capability already checked against its exact network and predecessor pins.
     /// The historical name is kept for common GC2 consumers on both permitted profiles.
     pub fn isolated_gc2_profile(&self) -> Option<crate::palw_gc2::profile::Gc2Profile> {
@@ -7205,6 +7216,7 @@ impl Params {
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_public_gc2: self.palw_public_gc2,
             palw_public_gc2_predecessor: self.palw_public_gc2_predecessor.clone(),
+            palw_fast_final600: self.palw_fast_final600,
             #[cfg(feature = "private-integration-config")]
             paid_devnet: self.paid_devnet.clone(),
             #[cfg(feature = "private-integration-config")]
@@ -8458,6 +8470,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8873,6 +8886,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -9270,6 +9284,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -15094,6 +15109,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_exec_schedule: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
+    palw_fast_final600: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,

@@ -166,6 +166,9 @@ pub(super) fn fold(
     let reference = u.reference_payment;
     let p = builder.state.qf1_split_filing_policy(m.claim).ok_or(bad("missing signed split filing contract"))?;
     let clock = builder.state.qf1_deadlines(m.claim).ok_or(bad("missing split filing clocks"))?;
+    if builder.state.fast_court_window(m.claim).map_err(|_|bad("invalid ms Court contract"))?.is_some_and(|w|!w.filing_open()){
+        return Err(bad("split filing after its signed ms stage"));
+    }
     let (source, signer) = u.filing.funding.ok_or(bad("split filing has no authenticated payer"))?;
     if parent != Some(u.parent)
         || u.block != point.block
@@ -179,7 +182,7 @@ pub(super) fn fold(
         || !shape(m, p)
         || u.case != m.case(&u.chain)
         || m.hard_until != clock.hard_until
-        || point.daa_score > clock.hard_until
+        || !builder.state.qf1_case_window_open_at(m.claim,clock.hard_until.saturating_add(1),point.daa_score)
         || builder.state.qf1_original_receipt(m.claim).map(|r| r.0) != Some(m.original)
         || builder.state.qf1_court_status(m.claim).refuted
         || Qf1TerminalRelation::from_code(m.relation) != Some(Qf1TerminalRelation::TirLane)
@@ -200,7 +203,7 @@ pub(super) fn fold(
         }
         Some(_) => return Err(bad("split filing changed or ended")),
         None => {
-            if u.index != 0 || point.daa_score > clock.notice_until || used >= p.cases_per_claim {
+            if u.index != 0 || !builder.state.qf1_notice_open_at(m.claim,point.daa_score) || used >= p.cases_per_claim {
                 return Err(bad("split case admission closed"));
             }
             used = used.checked_add(1).ok_or(bad("split case count overflow"))?;

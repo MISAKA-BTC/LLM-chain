@@ -256,6 +256,23 @@ pub fn verify_exec_close_with_rules(
         })
         .map_err(evidence_error)?;
 
+    let fast_rows = rows.values().filter(|row| row.fast_final.is_some()).count();
+    if fast_rows != 0 {
+        if fast_rows != 1 || rows.len() != 1 {
+            return Err(invalid("FastFinal600 admits exactly one global registered job per cycle"));
+        }
+        crate::palw_fast_final600::native_activation_ready().map_err(invalid)?;
+        let profile = config.palw_fast_final600_at(point.daa_score)
+            .ok_or_else(|| invalid("FastFinal600 registration has no adopted active profile"))?;
+        let terms = rows.values().next().and_then(|row| row.fast_final)
+            .ok_or_else(|| invalid("missing signed FastFinal600 cycle"))?;
+        terms.check_profile(&profile, point.daa_score).map_err(invalid)?;
+        // The tagged v2 close must bind these independent round references to
+        // its accepted native close/qualification. A v1 round hash is not a
+        // RoundRefV2 and the earlier capability gate remains closed until that
+        // mapping and recurring lifecycle are available.
+    }
+
     if rows.values().any(|row| row.ticket_qualified_panel) {
         // Local QF1 submissions can also enter the same indexed PANEL close.
         let competing = rows.values().filter(|row| matches!(row.profile,

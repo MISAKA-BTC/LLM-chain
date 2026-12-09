@@ -99,6 +99,9 @@ impl<'a> Qf1OriginalCarrier<'a> {
 /// The signed subject and original deadline used by the native Court.
 #[derive(Clone)]
 pub struct Qf1OriginalAdmission {
+    pub(crate) fast_final: Option<crate::palw_fast_final600::CycleTermsV1>,
+    pub(crate) fast_court: Option<crate::palw_tb1::winner_capacity::fast_court::FastCourtPolicyV1>,
+    pub(crate) fast_court_consents: Option<[super::fast_court_consent::VerifiedDutyConsentV1;2]>,
     pub(crate) gc2: Option<VerifiedOriginalInput>,
     pub(crate) source_bodies: Option<[(Hash64, Vec<u8>); 2]>,
     pub(crate) supplier: Option<super::material_supplier::SupplierTerms>,
@@ -131,6 +134,12 @@ pub(crate) struct CertifiedQf1Original {
 }
 
 impl Qf1OriginalAdmission {
+    /// Read-only discriminator for the native fee-proposal path. The signed
+    /// terms remain sealed inside the verified Original admission.
+    pub fn has_fast_cycle_contract(&self) -> bool {
+        self.fast_final.is_some()
+    }
+
     pub fn supplier_funding_available(&self, params: &crate::config::params::Params, state: &PalwChainStateV2,
         lookup: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<crate::tx::UtxoEntry>) -> bool {
         self.supplier_funding.is_none_or(|funding|
@@ -142,7 +151,13 @@ impl Qf1OriginalAdmission {
 
     /// A local inference slot may be registered for other services, but only a
     /// funded winner from a post-cut close may enter the public Original index.
-    pub fn with_acceptance_rules_at(self, params: &crate::config::params::Params, close_daa: u64, daa_score: u64) -> Option<Self> {
+    pub fn with_acceptance_rules_at(mut self, params: &crate::config::params::Params, close_daa: u64, daa_score: u64) -> Option<Self> {
+        if let Some(terms) = self.fast_final {
+            let profile = params.palw_fast_final600_at(close_daa)?;
+            terms.check_profile(&profile, close_daa).ok()?;
+            profile.court.check_native_supply(params,close_daa).ok()?;
+            self.fast_court=Some(profile.court);
+        }
         let active = params.palw_qf1_supplier_attribution.filter(|policy| close_daa >= policy.from_daa);
         if self.service_policy.is_some() && self.supplier_funding.map(|funding| funding.attribution) != active {
             return None;
@@ -184,11 +199,11 @@ impl Qf1OriginalAdmission {
         }
         source.reference.check_parent_reservation(parent, block.header.daa_score)?;
         let (_, registration) = authenticate_original(chain, source, close_daa, block)?;
-        if registration.ticket_qualified_panel {
+        if registration.ticket_qualified_panel || registration.fast_final.is_some() {
             return Err("winner-only Original requires the certified EXEC registration");
         }
         Ok(Self {
-            gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
+            fast_final: None, fast_court: None, fast_court_consents: None, gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -305,6 +320,8 @@ impl Qf1OriginalAdmission {
                 else { return Err("local Court evidence requires funded supplier consent") };
             funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
         }
+        let fast_court_consents=super::fast_court_consent::original(parent,&block.transactions,registration.fast_final,
+            Hash64::from_bytes(registration.key),reference.claim,producer,supplier.map(|(terms,_)|terms))?;
         let source_bodies = if let Some(clock) = clocks {
             let pack = |b: &Block| -> Result<_, &'static str> {
                 if super::winner_clock::source_body_size(b).is_none_or(|n| n > clock.source_body_bytes) {
@@ -323,7 +340,7 @@ impl Qf1OriginalAdmission {
             Some([pack(block)?, pack(close)?])
         } else { None };
         Ok(Self {
-            gc2: verified_gc2.cloned(), source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
+            fast_final: registration.fast_final, fast_court: None, fast_court_consents, gc2: verified_gc2.cloned(), source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
             class: registration.class_id,
             original: source.reference.claim,
             block: block.hash(),
@@ -772,7 +789,7 @@ mod tests {
     fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {
         let id = Hash64::from_u64_word;
         let mut admission = Qf1OriginalAdmission {
-            gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
+            fast_final: None, fast_court: None, fast_court_consents: None, gc2: None, source_bodies: None, supplier: None, supplier_funding: None, post_final: None, deferred_award: None, split_filing_policy: None, signed_local_registration: None, local_evidence: None, service_policy: None, clocks: None,
             public_final: false, class: id(1), original: id(2), block: id(3),
             deadline: 50, panel_intake: None, producer: None,
         };

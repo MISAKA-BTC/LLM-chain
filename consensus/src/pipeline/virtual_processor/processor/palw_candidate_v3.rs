@@ -5,6 +5,7 @@
 //! still execute the same checks and in the same order as the original walk.
 
 use super::*;
+use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction};
 
 pub(super) struct PreparedPalwCandidateV3 {
     pub next: kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
@@ -173,10 +174,13 @@ impl VirtualStateProcessor {
         if state.is_some() {
             let declared = self.palw_v2_bonds_declared_in_mergeset(ctx);
             ctx.palw_v2_locked_bonds.extend(declared.iter().copied());
-            if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2) {
+            let fast=self.native_redemption_params_v33.palw_fast_final600
+                .is_some_and(|profile|daa>=profile.activation_daa);
+            if self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2) || fast {
                 ctx.gc2_declared_principal = declared;
                 ctx.gc2_stage_accepting_point = Some(point);
             }
+            if fast { ctx.fast_job_accepting_point=Some(point); }
         }
         ctx.palw_v2_escrow_withheld = state.map(|s| self.palw_v2_escrow_withheld_at(s, ctx.selected_parent(), daa)).unwrap_or(0);
         ctx.palw_v2_unentitled_blues = state
@@ -1022,6 +1026,7 @@ impl VirtualStateProcessor {
             extras.gc2_dealer_stage_transfer = gc2_stage_transfer;
             extras.gc2_idle_source=gc2_idle_source;
             extras.gc2_dealer_stage_debits.clone_from(&ctx.gc2_stage_debits);
+            extras.fast_job_original_debits.clone_from(&ctx.fast_job_debits);
             extras.gc2_panel_enrollments = gc2_panel_enrollments;
             extras.gc2_selected_frames=gc2_selected_frames;
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
@@ -1416,6 +1421,39 @@ impl VirtualStateProcessor {
                 Ok(proof)=>transition_extras.set_gc2_claim_quota(proof),
                 Err(error) if matches!(error.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::InvalidInput)=>
                     return Ok(PalwCandidateResultV3::Refused{stage:"GC2 conditional Claim",why:error.to_string()}),
+                Err(_)=>return Err(missing()),
+            }
+        }
+        if let Some(kaspa_consensus_core::palw_state_v2::Qf1TerminalUpdate::Original(admission))=private_qf1_court.as_ref()
+            && admission.has_fast_cycle_contract()
+        {
+            let missing=||PalwLocalTransitionFaultV1::Context(
+                kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+            let candidate=if let Some(input)=template_state.as_ref(){input.candidate.clone()}else{
+                kaspa_consensus_core::block::Block::from_arcs(header.clone(),
+                    self.block_transactions_store.get(current).map_err(|_|missing())?)
+            };
+            let mut carriers=candidate.transactions.iter().skip(1).filter(|tx|
+                tx.subnetwork_id==SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG));
+            let Some(tx)=carriers.next() else{
+                return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"missing native Original carrier".into()});
+            };
+            if carriers.next().is_some(){
+                return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"ambiguous native Original carrier".into()});
+            }
+            let view=selected_parent_utxo_view.compose(&ctx.mergeset_diff);
+            let Some(inputs)=tx.inputs.iter().map(|input|view.get(&input.previous_outpoint)).collect::<Option<Vec<_>>>() else{
+                return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"reserved fee input unavailable".into()});
+            };
+            let proof=self.with_carrier_history(state,|native|
+                kaspa_consensus_core::palw_state_v2::fast_jobs::funding::prepare_original_payment(
+                    &self.native_redemption_params_v33,native,state,&point,&candidate,admission,&PopulatedTransaction::new(tx,inputs)));
+            match proof {
+                Ok(Some(proof))=>transition_extras.set_fast_job_original_proposal(proof),
+                Ok(None)=>return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:"no accepted fee authority for Original".into()}),
+                Err(error) if matches!(error.kind(),std::io::ErrorKind::InvalidInput|std::io::ErrorKind::InvalidData|std::io::ErrorKind::TimedOut)=>
+                    return Ok(PalwCandidateResultV3::Refused{stage:"Fast Original funding",why:error.to_string()}),
                 Err(_)=>return Err(missing()),
             }
         }

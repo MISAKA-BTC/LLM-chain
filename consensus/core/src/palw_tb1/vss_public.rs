@@ -75,7 +75,11 @@ pub const COMMON_TAG: &[u8; 8] = b"TB1VSP03";
 pub const COMMON_PUBLIC_CONTEXT: &[u8] = b"MISAKA/TB1/testnet12/common/VSS/public-phase/v2";
 
 pub fn common_broadcast_message(
-    round: &[u8; 64], dealer: u32, sender: u32, preceding_cut: Hash64, broadcast: VssBroadcast<'_>,
+    round: &[u8; 64],
+    dealer: u32,
+    sender: u32,
+    preceding_cut: Hash64,
+    broadcast: VssBroadcast<'_>,
 ) -> Vec<u8> {
     let mut bytes = vss_broadcast_message(round, dealer, sender, preceding_cut, broadcast);
     bytes[..8].copy_from_slice(COMMON_TAG);
@@ -102,6 +106,8 @@ enum PublicRoster<'a> {
     Bootstrap(Tb1Roster<'a>),
     Successor(&'a super::rebootstrap::RecoveryReceipt),
     Common(&'a successor_ready::CommonVssEpoch),
+    FastCycle(&'a [[u8; 2592]; 4]),
+    FastCycleRetained(&'a [[u8; 2592]; 4]),
 }
 impl PublicRoster<'_> {
     fn dimensions(self) -> (usize, usize) {
@@ -109,6 +115,7 @@ impl PublicRoster<'_> {
             Self::Bootstrap(r) => (r.coordinates.len(), r.f),
             Self::Successor(r) => (r.holders.len(), 1),
             Self::Common(epoch) => (epoch.keys.len(), 1),
+            Self::FastCycle(keys) | Self::FastCycleRetained(keys) => (keys.len(), 1),
         }
     }
     fn wire(self) -> (&'static [u8; 8], usize) {
@@ -116,6 +123,7 @@ impl PublicRoster<'_> {
             Self::Bootstrap(_) => (TAG, SIGNATURE_BYTES),
             Self::Successor(_) => (SUCCESSOR_TAG, 3309),
             Self::Common(_) => (COMMON_TAG, SIGNATURE_BYTES),
+            Self::FastCycle(_) | Self::FastCycleRetained(_) => (super::fast_cycle_vss::PUBLIC_TAG, SIGNATURE_BYTES),
         }
     }
     fn verify(self, frame: &PublicFrame<'_>) -> bool {
@@ -124,8 +132,23 @@ impl PublicRoster<'_> {
                 .holder_keys
                 .get(frame.sender)
                 .is_some_and(|key| signatures::verify(key, frame.signature, frame.message, VSS_PUBLIC_CONTEXT)),
-            Self::Common(epoch) => epoch.keys.get(frame.sender).is_some_and(|key|
-                signatures::verify(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key), frame.signature, frame.message, COMMON_PUBLIC_CONTEXT)),
+            Self::Common(epoch) => epoch.keys.get(frame.sender).is_some_and(|key| {
+                signatures::verify(
+                    &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key),
+                    frame.signature,
+                    frame.message,
+                    COMMON_PUBLIC_CONTEXT,
+                )
+            }),
+            Self::FastCycleRetained(keys) => frame.sender < keys.len(),
+            Self::FastCycle(keys) => keys.get(frame.sender).is_some_and(|key| {
+                signatures::verify(
+                    &libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key),
+                    frame.signature,
+                    frame.message,
+                    super::fast_cycle_vss::PUBLIC_CONTEXT,
+                )
+            }),
             Self::Successor(r) => {
                 use libcrux_ml_dsa::ml_dsa_65::{MLDSA65Signature, MLDSA65VerificationKey, portable};
                 let key = r.holders.get(frame.sender).map(|h| &h.key);
@@ -232,6 +255,26 @@ impl PublicTranscript {
         Some(())
     }
 
+    /// Repeated-cycle bodies use the same BGW adjudication with a distinct
+    /// signed tag and round domain. A duplicate or ignored body is not an
+    /// accepted action, even if its signature is structurally valid.
+    pub(super) fn apply_fast_cycle(
+        &mut self,
+        keys: &[[u8; 2592]; 4],
+        round: &[u8; 64],
+        dealer: usize,
+        phase: u8,
+        cut: Hash64,
+        payload: &[u8],
+        verify: bool,
+    ) -> Option<()> {
+        let before = self.complaints.len() + self.reveals.len() + self.consistent.len();
+        let roster = if verify { PublicRoster::FastCycle(keys) } else { PublicRoster::FastCycleRetained(keys) };
+        let frame = decode_frame(roster, payload, round, dealer, phase, cut)?;
+        self.apply(phase, dealer, roster, frame)?;
+        (self.complaints.len() + self.reveals.len() + self.consistent.len() == before + 1).then_some(())
+    }
+
     pub(super) fn has_complaints(&self) -> bool {
         !self.complaints.is_empty()
     }
@@ -309,8 +352,13 @@ pub fn resolve_vss_end(
 }
 
 pub(crate) fn schedule_dealer_ends(
-    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
-    scores: [u64; 4], max_span: u64, remaining: &mut usize,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    roster: Tb1Roster<'_>,
+    round: &[u8; 64],
+    scores: [u64; 4],
+    max_span: u64,
+    remaining: &mut usize,
 ) -> io::Result<[Option<Tb1DealerEnd>; 4]> {
     let (transcripts, cuts) = schedule_transcripts(native, parent, roster, round, scores, max_span, remaining)?;
     Ok(std::array::from_fn(|dealer| transcripts[dealer].dealer_end(roster, round, dealer, &cuts, scores[3])))
@@ -318,15 +366,26 @@ pub(crate) fn schedule_dealer_ends(
 
 /// Fold all four dealers in the same acceptance order for Node qualification and private Ready.
 pub(super) fn schedule_transcripts(
-    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
-    scores: [u64; 4], max_span: u64, remaining: &mut usize,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    roster: Tb1Roster<'_>,
+    round: &[u8; 64],
+    scores: [u64; 4],
+    max_span: u64,
+    remaining: &mut usize,
 ) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
     schedule_phase_transcripts(native, parent, roster, round, scores, max_span, remaining, 3)
 }
 
 pub(super) fn schedule_phase_transcripts(
-    native: &dyn ConsensusApi, parent: Hash64, roster: Tb1Roster<'_>, round: &[u8; 64],
-    scores: [u64; 4], max_span: u64, remaining: &mut usize, through: usize,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    roster: Tb1Roster<'_>,
+    round: &[u8; 64],
+    scores: [u64; 4],
+    max_span: u64,
+    remaining: &mut usize,
+    through: usize,
 ) -> io::Result<([PublicTranscript; 4], [Hash64; 4])> {
     if roster.f != 1 || roster.coordinates.len() != 4 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected SCHEDULE VSS roster"));
@@ -336,10 +395,14 @@ pub(super) fn schedule_phase_transcripts(
     let public = PublicRoster::Bootstrap(roster);
     for (hash, blue) in blocks.into_iter().rev() {
         let phase = scores[1..].partition_point(|&end| end < blue);
-        if phase != 0 && transcripts.iter().all(|t| !t.has_complaints()) { break; }
+        if phase != 0 && transcripts.iter().all(|t| !t.has_complaints()) {
+            break;
+        }
         crate::palw_unified_carrier_and_eligibility_v1::schedule::visit_schedule_carriers(native, hash, remaining, |tx| {
             for (dealer, transcript) in transcripts.iter_mut().enumerate() {
-                if phase != 0 && !transcript.has_complaints() { continue; }
+                if phase != 0 && !transcript.has_complaints() {
+                    continue;
+                }
                 if let Some(frame) = decode_frame(public, &tx.payload, round, dealer, phase as u8, cuts[phase]) {
                     let _ = transcript.apply(phase as u8, dealer, public, frame);
                     break;
@@ -490,12 +553,18 @@ pub fn successor_consistency(
     }
     let (transcript, cut) = successor_phase(native, parent, &receipt, purpose, dealer, max_span, 2)?;
     let cut = cut[2];
-    Ok((cut, consistency_allowed(&transcript, holder, row, column, incoming)?.then(||
-        successor_broadcast_message(&receipt, purpose, dealer as u32, holder as u32, cut, VssBroadcast::Consistent))))
+    Ok((
+        cut,
+        consistency_allowed(&transcript, holder, row, column, incoming)?
+            .then(|| successor_broadcast_message(&receipt, purpose, dealer as u32, holder as u32, cut, VssBroadcast::Consistent)),
+    ))
 }
 
 fn consistency_allowed(
-    transcript: &PublicTranscript, holder: usize, row: &[Tb1Field; 2], column: &[Tb1Field; 2],
+    transcript: &PublicTranscript,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
     incoming: &[Option<[Tb1Field; 2]>; 4],
 ) -> io::Result<bool> {
     let coords = super::bootstrap::Tb1BootstrapPlan::coordinates();
@@ -557,9 +626,16 @@ pub fn successor_ready_share(
 /// supplied cut. The live preparation and cold recovery use the same rule.
 #[allow(clippy::too_many_arguments)]
 fn ready_share_at_cut(
-    native: &dyn ConsensusApi, parent: Hash64, receipt: &super::rebootstrap::RecoveryReceipt,
-    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, holder: usize,
-    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4], max_span: u64,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    receipt: &super::rebootstrap::RecoveryReceipt,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
+    max_span: u64,
 ) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
     if holder >= receipt.holders.len() || dealer >= receipt.holders.len() {
         return Err(io::Error::other("unknown successor VSS slot"));
@@ -572,9 +648,16 @@ fn ready_share_at_cut(
 /// A selected common duty may derive a Ready share only from its own authenticated exchange
 /// and the dealer transcript and cut reconstructed on the current selected chain.
 pub fn common_ready_share(
-    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, holder: usize,
-    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4], max_span: u64,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
+    max_span: u64,
 ) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
     if holder >= epoch.keys.len() || dealer >= epoch.keys.len() {
         return Err(io::Error::other("unknown common duty VSS seat"));
@@ -585,16 +668,33 @@ pub fn common_ready_share(
 }
 
 fn common_phase(
-    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, max_span: u64, last_cut: usize,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    max_span: u64,
+    last_cut: usize,
 ) -> io::Result<(PublicTranscript, [Hash64; 4])> {
     let scores = epoch.plan.rounds[purpose.ordinal() as usize].vss_and_freeze_blue;
     let window = VssPublicWindow {
-        exchange_end: Hash64::default(), complaints_end: scores[1], reveals_end: scores[2], consistent_end: scores[3],
+        exchange_end: Hash64::default(),
+        complaints_end: scores[1],
+        reveals_end: scores[2],
+        consistent_end: scores[3],
     };
     let round = epoch.round_ref(purpose);
-    let (transcript, cuts) = read_public(native, parent, PublicRoster::Common(epoch), &round.as_bytes(),
-        dealer, window, max_span, last_cut, Some(scores[0]))?;
+    let (transcript, cuts) = read_public(
+        native,
+        parent,
+        PublicRoster::Common(epoch),
+        &round.as_bytes(),
+        dealer,
+        window,
+        max_span,
+        last_cut,
+        Some(scores[0]),
+    )?;
     if !native.is_chain_ancestor_of(epoch.activated_at, cuts[0]).map_err(io::Error::other)? {
         return Err(io::Error::other("common operational keys did not precede exchange cutoff"));
     }
@@ -602,34 +702,58 @@ fn common_phase(
 }
 
 pub fn common_exchange_cut(
-    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, max_span: u64,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    max_span: u64,
 ) -> io::Result<Hash64> {
     Ok(common_phase(native, parent, epoch, purpose, dealer, max_span, 0)?.1[0])
 }
 
 pub fn common_complaint_cut(
-    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, max_span: u64,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    max_span: u64,
 ) -> io::Result<SuccessorComplaints> {
     let (transcript, cuts) = common_phase(native, parent, epoch, purpose, dealer, max_span, 1)?;
     Ok(SuccessorComplaints { round: epoch.round_ref(purpose), dealer, cut: cuts[1], rows: transcript.complaints })
 }
 
 pub fn common_consistency(
-    native: &dyn ConsensusApi, parent: Hash64, epoch: &successor_ready::CommonVssEpoch,
-    purpose: super::rebootstrap::RecoveryPurpose, dealer: usize, holder: usize,
-    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4], max_span: u64,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    epoch: &successor_ready::CommonVssEpoch,
+    purpose: super::rebootstrap::RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
+    max_span: u64,
 ) -> io::Result<Option<Vec<u8>>> {
-    if holder >= epoch.keys.len() { return Err(io::Error::other("unknown common VSS holder")); }
+    if holder >= epoch.keys.len() {
+        return Err(io::Error::other("unknown common VSS holder"));
+    }
     let (transcript, cuts) = common_phase(native, parent, epoch, purpose, dealer, max_span, 2)?;
-    Ok(consistency_allowed(&transcript, holder, row, column, incoming)?.then(||
-        common_broadcast_message(&epoch.round_ref(purpose).as_bytes(), dealer as u32, holder as u32, cuts[2], VssBroadcast::Consistent)))
+    Ok(consistency_allowed(&transcript, holder, row, column, incoming)?.then(|| {
+        common_broadcast_message(&epoch.round_ref(purpose).as_bytes(), dealer as u32, holder as u32, cuts[2], VssBroadcast::Consistent)
+    }))
 }
 
 fn private_ready_output(
-    transcript: PublicTranscript, cuts: [Hash64; 4], expected_round: Hash64, dealer: usize, holder: usize,
-    row: &[Tb1Field; 2], column: &[Tb1Field; 2], incoming: &[Option<[Tb1Field; 2]>; 4],
+    transcript: PublicTranscript,
+    cuts: [Hash64; 4],
+    expected_round: Hash64,
+    dealer: usize,
+    holder: usize,
+    row: &[Tb1Field; 2],
+    column: &[Tb1Field; 2],
+    incoming: &[Option<[Tb1Field; 2]>; 4],
 ) -> io::Result<(Hash64, Option<(Tb1VssEnd, Tb1Field)>)> {
     if !local_complaints_included(&transcript, holder, row, column, incoming)? || !transcript.passed(3) {
         return Ok((cuts[3], None));
@@ -661,7 +785,9 @@ fn read_public(
         None => native.get_header(window.exchange_end).map_err(io::Error::other)?.blue_score,
     };
     let boundaries = [start, window.complaints_end, window.reveals_end, window.consistent_end];
-    if dealer >= roster.dimensions().0 { return Err(invalid("invalid VSS dealer")); }
+    if dealer >= roster.dimensions().0 {
+        return Err(invalid("invalid VSS dealer"));
+    }
     let (cuts, blocks) = phase_history(native, parent, boundaries, max_span, last_cut)?;
     if scheduled_start.is_none() && cuts[0] != window.exchange_end {
         return Err(invalid("VSS exchange cutoff differs from the selected branch"));
@@ -686,7 +812,11 @@ fn read_public(
 }
 
 fn phase_history(
-    native: &dyn ConsensusApi, parent: Hash64, boundaries: [u64; 4], max_span: u64, last_cut: usize,
+    native: &dyn ConsensusApi,
+    parent: Hash64,
+    boundaries: [u64; 4],
+    max_span: u64,
+    last_cut: usize,
 ) -> io::Result<([Hash64; 4], Vec<(Hash64, u64)>)> {
     let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
     let start = boundaries[0];

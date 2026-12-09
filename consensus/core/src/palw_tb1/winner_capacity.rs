@@ -12,6 +12,7 @@ use crate::{
 mod local_evidence;
 mod deadline_calendar;
 pub mod gc2_budget;
+pub mod fast_court;
 pub(super) use deadline_calendar::check_periodic_deadlines;
 pub use local_evidence::LocalEvidencePolicy;
 
@@ -38,6 +39,7 @@ pub struct SplitFilingPolicy {
     pub min_fee_per_part: u64,
 }
 
+crate::palw_native_resource_v1::native_struct!(SplitFilingPolicy;from_daa,cases_per_claim,witness_bytes,chunk_bytes,min_fee_per_part);
 crate::palw_native_resource_v1::wire::wire_struct!(SplitFilingPolicy;u64,u32,u32,u32,u64);
 
 impl SplitFilingPolicy {

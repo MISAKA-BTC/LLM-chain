@@ -31,7 +31,9 @@ struct Selected {
 }
 
 impl ConsensusApi for Selected {
-    fn get_virtual_daa_score(&self) -> u64 { self.blocks.last().unwrap().header.daa_score }
+    fn get_virtual_daa_score(&self) -> u64 {
+        self.blocks.last().unwrap().header.daa_score
+    }
     fn get_sink(&self) -> Hash64 {
         self.blocks.last().unwrap().hash()
     }
@@ -64,13 +66,24 @@ impl ConsensusApi for Selected {
             blues_anticone_sizes: Default::default(),
         })
     }
+    fn palw_locked_bond_outpoints_checked_v3(
+        &self,
+    ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+        Ok(Vec::new())
+    }
     fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
         self.coins.get(&point).cloned()
     }
-    fn palw_qf1_retained_original(&self, tip: Hash64, claim: Hash64, block: Hash64)
-        -> io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial>> {
+    fn palw_qf1_retained_original(
+        &self,
+        tip: Hash64,
+        claim: Hash64,
+        block: Hash64,
+    ) -> io::Result<Option<kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial>> {
         assert_eq!((tip, claim, block), (self.get_sink(), self.draw.original, self.draw.original_block));
-        if !self.refilled { return Ok(None); }
+        if !self.refilled {
+            return Ok(None);
+        }
         Ok(kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&self.blocks[0], block).unwrap())
     }
     fn palw_qf1_original_block(&self, tip: Hash64, original: Hash64) -> io::Result<Option<Hash64>> {
@@ -78,7 +91,10 @@ impl ConsensusApi for Selected {
         Ok(Some(self.draw.original_block))
     }
     fn palw_qf1_pending_material_page(
-        &self, tip: Hash64, actor: Hash64, after: Option<Hash64>,
+        &self,
+        tip: Hash64,
+        actor: Hash64,
+        after: Option<Hash64>,
     ) -> io::Result<(Vec<Hash64>, Option<Hash64>)> {
         assert_eq!(tip, self.get_sink());
         assert!(self.draw.selected.contains(&actor));
@@ -99,7 +115,13 @@ impl ConsensusApi for Selected {
         assert!(self.draw.selected.contains(&actor));
         Ok(self.case.clone())
     }
-    fn palw_qf1_material_duties(&self, tip: Hash64, actor: Hash64, after: Option<Hash64>, _: usize) -> io::Result<PanelMaterialDuties> {
+    fn palw_qf1_material_duties(
+        &self,
+        tip: Hash64,
+        actor: Hash64,
+        after: Option<Hash64>,
+        _: usize,
+    ) -> io::Result<PanelMaterialDuties> {
         assert_eq!(tip, self.get_sink());
         assert!(self.draw.selected.contains(&actor));
         Ok(PanelMaterialDuties { draws: if after.is_none() { vec![self.draw.clone()] } else { vec![] }, next_after: None })
@@ -203,8 +225,14 @@ fn retry_reopens_on_split_selected_change_and_stops_after_one_spend() {
     let mut unrelated = before.clone();
     let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([12; 32]);
     let other = kaspa_pq_validator_core::palw_carrier::fund_holder_carrier(
-        &config, &payer, fund[0], &initial, reference_tx.payload.clone(), 2_000_000,
-    ).unwrap();
+        &config,
+        &payer,
+        fund[0],
+        &initial,
+        reference_tx.payload.clone(),
+        2_000_000,
+    )
+    .unwrap();
     unrelated.include(other);
     assert!(prepare(&mut fees, &unrelated).is_none());
     let mut split = before.clone();
@@ -408,15 +436,14 @@ fn source_only_answers_a_pending_seat_with_its_retained_record() {
 fn configured_openings_can_request_a_second_batch_while_the_first_is_pending() {
     use kaspa_consensus_core::palw_qf1::TreeKind;
     let batch = PALW_CARRIAGE_MAX_OPENINGS_PER_CALL;
-    let mut openings: Vec<_> = (0..batch + 2).map(|n| PublicOpening {
-        tree: TreeKind::Trace, index: n as u64, tile: None,
-    }).collect();
+    let mut openings: Vec<_> = (0..batch + 2).map(|n| PublicOpening { tree: TreeKind::Trace, index: n as u64, tile: None }).collect();
     assert!(valid_opening_sequence(&openings));
     let mut sizes = Vec::new();
     let next = next_opening_batch(&openings, |items| {
         sizes.push(items.len());
         Ok((items[0].index == batch as u64).then_some(items[0].index))
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(next, Some(batch as u64));
     assert_eq!(sizes, [batch, 2]);
     // A reorg can make the first batch eligible again. No local cursor skips it.
@@ -428,23 +455,35 @@ fn configured_openings_can_request_a_second_batch_while_the_first_is_pending() {
 
 #[test]
 fn unavailable_original_does_not_hide_other_opening_requests_on_the_same_tip() {
-    struct Reader { tip: Hash64, virtual_daa: u64, quotes: Mutex<Vec<Hash64>> }
+    struct Reader {
+        tip: Hash64,
+        virtual_daa: u64,
+        quotes: Mutex<Vec<Hash64>>,
+    }
     impl ConsensusApi for Reader {
-        fn get_sink(&self) -> Hash64 { self.tip }
-        fn get_virtual_daa_score(&self) -> u64 { self.virtual_daa }
+        fn get_sink(&self) -> Hash64 {
+            self.tip
+        }
+        fn get_virtual_daa_score(&self) -> u64 {
+            self.virtual_daa
+        }
         fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {
             Some(UtxoEntry::new(5_000_000, Default::default(), 0, false))
         }
-        fn palw_qf1_live_original_page(&self, _: Hash64, after: Option<Hash64>)
-            -> io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
+        fn palw_qf1_live_original_page(
+            &self,
+            _: Hash64,
+            after: Option<Hash64>,
+        ) -> io::Result<(Vec<(Hash64, Hash64)>, Option<Hash64>)> {
             assert!(after.is_none());
             Ok(([(1, 3), (2, 4)].map(|(a, b)| (Hash64::from_u64_word(a), Hash64::from_u64_word(b))).to_vec(), None))
         }
-        fn palw_qf1_public_opening_request(&self, _: Hash64, claim: Hash64, _: &[PublicOpening])
-            -> io::Result<Option<[Vec<u8>; 2]>> {
+        fn palw_qf1_public_opening_request(&self, _: Hash64, claim: Hash64, _: &[PublicOpening]) -> io::Result<Option<[Vec<u8>; 2]>> {
             let mut quotes = self.quotes.lock().unwrap();
             quotes.push(claim);
-            if quotes.len() == 1 { return Err(io::ErrorKind::WouldBlock.into()); }
+            if quotes.len() == 1 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             Ok(None)
         }
     }
@@ -460,9 +499,13 @@ fn unavailable_original_does_not_hide_other_opening_requests_on_the_same_tip() {
     fs::write(dir.path().join("ready-fees.json"), serde_json::to_vec(&spec).unwrap()).unwrap();
     let mut fees = ReadyFees::open(dir.path()).unwrap().unwrap();
     let config = Config::new(Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)));
-    for _ in 0..3 { assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none()); }
+    for _ in 0..3 {
+        assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none());
+    }
     assert_eq!(*reader.quotes.lock().unwrap(), [id(1), id(2), id(1), id(2)]);
     reader.virtual_daa += 1;
-    for _ in 0..2 { assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none()); }
+    for _ in 0..2 {
+        assert!(fees.material_pair(&reader, &config, reader.tip).unwrap().is_none());
+    }
     assert_eq!(*reader.quotes.lock().unwrap(), [id(1), id(2), id(1), id(2), id(1), id(2)]);
 }

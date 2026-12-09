@@ -54,6 +54,7 @@ pub(super) fn acquire(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
     work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
     directory: Option<&Path>, query: PublicOpening) -> io::Result<Option<AuthenticatedOpening>> {
     use kaspa_consensus_core::palw_tb1::panel_material::{authenticate_direct_opening, material_reply_max_bytes, MAX_TRACE_PATH_DEPTH};
+    if let Some(dir)=directory { super::opening_journal::payload_retirement::require_available(dir,claim)?; }
     if let Some(selected) = native.palw_qf1_public_opening(tip, claim, query)? { return Ok(Some(selected)); }
     let Some(directory) = directory else { return Ok(None) };
     let name = match query.tile {
@@ -101,6 +102,7 @@ pub fn audit_live_original(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64
 
 pub fn audit_live_original_for(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, directory: Option<&Path>, cache: &mut Option<Replay>, payer: Option<Hash64>)
     -> io::Result<Option<[Vec<u8>; 2]>> {
+    if let Some(dir)=directory { super::opening_journal::payload_retirement::require_available(dir,claim)?; }
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let result = next_pair(native, tip, epoch, claim, model, directory, cache, payer)?;
     super::check_audit_view(native, tip, epoch)?;
@@ -110,6 +112,7 @@ pub fn audit_live_original_for(native: &dyn ConsensusApi, tip: Hash64, claim: Ha
 /// Resolve the selected seat's terminal-material handoff on the holder's own chain.
 pub fn audit_terminal_handoff(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, original: Hash64,
     directory: &Path, payer: Hash64) -> io::Result<Option<[Vec<u8>; 2]>> {
+    super::opening_journal::payload_retirement::require_available(directory,claim)?;
     let epoch = crate::tb1_exposure::stable_import_epoch(native)?;
     let Some(work) = native.palw_qf1_history_work(tip, claim)? else { return Ok(None) };
     if work.original_block != original { return Ok(None); }

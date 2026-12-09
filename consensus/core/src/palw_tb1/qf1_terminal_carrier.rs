@@ -287,7 +287,8 @@ impl HistoryWork {
         let until = if state.qf1_split_open(claim) {state.qf1_hard_end(claim)} else {state.qf1_filing_end(claim)};
         use NativeDecodeErrorV1::Decode;
         let deadline = until.ok_or(Decode("missing QF1 original contract window"))?;
-        if state.last_point().ok_or(Decode("missing selected Court point"))?.daa_score >= deadline { return Ok(None); }
+        let daa=state.last_point().ok_or(Decode("missing selected Court point"))?.daa_score;
+        if !state.qf1_case_window_open_at(claim,deadline,daa) || (!state.qf1_split_open(claim)&&!state.qf1_filing_open_at(claim,daa)) { return Ok(None); }
         Self::from_authenticated_original(chain, state, claim, block, close)
     }
 
@@ -458,11 +459,10 @@ impl<'a> Qf1TerminalCarrier<'a> {
                 let (origin, _) = state.qf1_original_receipt(claim).ok_or("missing Original receipt")?;
                 let deadline = state.qf1_hard_end(claim).ok_or("missing Court adjudication window")?;
                 let delay = work.service_policy.map_or(1, |p| p.daa_per_service_unit);
-                let duration = steps.checked_mul(delay).ok_or("history service duration overflow")?;
+                steps.checked_mul(delay).ok_or("history service duration overflow")?;
                 let current = candidate_daa;
                 if !state.qf1_parameter_window_open(claim, current) || !state.qf1_parameter_count_fits(claim, missing_pieces)
-                    || origin != block.hash() || current.checked_add(duration)
-                    .is_none_or(|last| last >= deadline) || !state.qf1_has_fragment_room(claim, reference.reservation, bytes) {
+                    || origin != block.hash() || !state.qf1_data_steps_fit_at(claim,current,steps,delay,deadline) || !state.qf1_has_fragment_room(claim, reference.reservation, bytes) {
                     return Ok(None);
                 }
                 let selected = crate::palw_qf1::hex64_history::SelectedParts { state, claim, close,
@@ -503,7 +503,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
             if &evidence[TAG.len()+1..header] != block.hash().as_byte_slice() { return Err("different public Original".into()); }
             &evidence[header..]
         } else { evidence };
-        if state.qf1_filing_end(claim).is_some_and(|end| candidate_daa >= end) {
+        if !state.qf1_filing_open_at(claim,candidate_daa) {
             return match payer.filter(|_| state.qf1_split_open(claim)) {
                 Some(owner) => super::split_filing::next_native_v1(chain,state,claim,block,close,raw,owner,candidate_daa).map_err(replay::ReplayFailure::from),
                 None => Ok(None),
@@ -594,8 +594,7 @@ impl<'a> Qf1TerminalCarrier<'a> {
             let hard = state.qf1_hard_end(claim).ok_or("missing Court deadline")?;
             if (packet.starts_with(super::panel_material::PUBLIC_END_REQUEST_TAG) && !state.qf1_service_tail_fits(claim, now, 0))
                 || !state.qf1_has_fragment_room(claim, reference.reservation, u64::try_from(peak.max(stock)).map_err(|_| "shared filing charge overflow")?)
-                || needed.checked_add(1).and_then(|steps| steps.checked_mul(policy.daa_per_service_unit))
-                    .and_then(|duration| now.checked_add(duration)).is_none_or(|end| end >= hard) { return Ok(None); }
+                || needed.checked_add(1).is_none_or(|steps| !state.qf1_data_steps_fit_at(claim,now,steps,policy.daa_per_service_unit,hard)) { return Ok(None); }
             return Ok(Some([packet, reference.encode().to_vec()]));
         }
         Self::next_history_step_impl_v1(chain, state, claim, block, close, params, &filing, network_params, candidate_daa)
@@ -621,8 +620,8 @@ impl<'a> Qf1TerminalCarrier<'a> {
     ) -> Result<Option<[Vec<u8>; 2]>, replay::ReplayFailure> {
         let point = state.last_point().ok_or("missing selected Court point")?;
         let (origin, _) = state.qf1_original_receipt(claim).ok_or("missing Original receipt")?;
-        let deadline = state.qf1_filing_end(claim).ok_or("missing QF1 filing window")?;
-        if origin != block.hash() || candidate_daa < point.daa_score || candidate_daa >= deadline { return Ok(None); }
+        state.qf1_filing_end(claim).ok_or("missing QF1 filing window")?;
+        if origin != block.hash() || candidate_daa < point.daa_score || !state.qf1_filing_open_at(claim,candidate_daa) { return Ok(None); }
         let source = Moe2AwardSource::from_transactions(block.transactions.iter()).map_err(|e| e.reason())?;
         let reference = source.reference;
         if reference.claim != claim || reference.close != close.hash() { return Err("incorrect Original reference".into()); }
@@ -872,7 +871,10 @@ impl Qf1TerminalRuling {
             None => (registration.deadline_exclusive_daa, registration.deadline_exclusive_daa),
         };
         let window = registration.open_daa..filing_end;
-        if carrier.original_block != original_block || !window.contains(&candidate.header.daa_score) {
+        let in_window=match certified {Some((state,_,_)) if state.fast_final_contract_exists(reference.claim).map_err(|_|"invalid ms Court contract")?=>
+            candidate.header.daa_score>=registration.open_daa && state.qf1_filing_open_at(reference.claim,candidate.header.daa_score),
+            _=>window.contains(&candidate.header.daa_score)};
+        if carrier.original_block != original_block || !in_window {
             return Err("QF1 terminal case differs from its committed Original or window".into());
         }
         let (counts, roots) = original.counts_and_roots();

@@ -54,6 +54,7 @@ impl ProviderArchiveV1 {
         claim: Hash64,
         work: &HistoryWork,
     ) -> io::Result<Self> {
+        super::payload_retirement::require_available(directory,claim)?;
         let mut manifest = Self {
             genesis,
             close,
@@ -153,6 +154,7 @@ impl ProviderArchiveV1 {
     /// Original and EXEC bodies, and additionally binds genesis, close and slot.
     /// The files must be in a private, completed and immutable provider directory.
     pub fn validate(&self, directory: &Path, chain: Hash64, work: &HistoryWork) -> io::Result<()> {
+        super::payload_retirement::require_available(directory,self.claim)?;
         self.check_sizes(work)?;
         let (max_journal, max_tiles) = Self::bounds(work)?;
         let positions = work.counts[3] - 1;

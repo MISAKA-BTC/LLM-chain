@@ -299,6 +299,7 @@ fn retained_job(dir: Option<&Path>, work: &HistoryWork) -> io::Result<Option<Vec
 /// job commitment before using any off-chain input in a local replay.
 fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &HistoryWork, directory: &Path)
     -> io::Result<Option<Vec<u32>>> {
+    super::super::opening_journal::payload_retirement::require_available(directory,claim)?;
     if work.local_cache_until.is_none() { return Ok(None); }
     if let Ok(tokens) = super::super::opening_journal::signed_job(directory, claim, work) { return Ok(Some(tokens)); }
     let first = work.job_input_offset()?;
@@ -326,6 +327,7 @@ fn direct_job(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, work: &Hist
 
 pub(super) fn discover(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64, model: &Path, work: &HistoryWork,
     directory: Option<&Path>, cache: &mut Option<Replay>) -> io::Result<Finding> {
+    if let Some(dir)=directory { super::super::opening_journal::payload_retirement::require_available(dir,claim)?; }
     if cache.as_ref().is_none_or(|r| (r.claim, r.original_block) != (claim, work.original_block)) {
         // Local job material is an optional acquisition shortcut. Only a matching
         // commitment may replace the selected Input openings, including after restart.

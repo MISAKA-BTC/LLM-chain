@@ -51,7 +51,7 @@ impl DeferredAwardTerms {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeferredAwardPolicy {
     pub from_daa: u64,
@@ -116,7 +116,7 @@ impl DeferredAwardPolicy {
 }
 
 /// Network-adopted bounds for new paid registrations. Existing work retains its signed terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PostFinalPolicy {
     pub from_daa: u64,
@@ -200,6 +200,7 @@ pub struct ExecRegistration<'a> {
     pub(super) context_bytes: usize,
     pub profile: ExecRegistrationProfile,
     pub gc2_terms: Option<crate::palw_gc2::registration::RegistrationTerms>,
+    pub fast_final: Option<crate::palw_fast_final600::CycleTermsV1>,
     pub ticket_qualified_panel: bool,
     pub post_final: Option<PostFinalTerms>,
     pub deferred_award: Option<DeferredAwardTerms>,
@@ -296,6 +297,13 @@ impl<'a> ExecRegistration<'a> {
     pub(super) fn decode(mut bytes: &'a [u8], key: [u8; 64]) -> Result<Self, ExecRegistrationError> {
         use ExecRegistrationError::{Encoding, Terms};
         let context_bytes = bytes.len();
+        if let Some((base, terms)) = crate::palw_fast_final600::registration::split_wrapper(bytes).map_err(|_| Encoding)? {
+            let mut row = Self::decode(base, key)?;
+            crate::palw_fast_final600::registration::check_inner(&row, terms).map_err(|_| Terms)?;
+            row.fast_final = Some(terms);
+            row.context_bytes = context_bytes;
+            return Ok(row);
+        }
         if let Some((base, terms)) = crate::palw_gc2::registration::split_wrapper(bytes).map_err(|_| Encoding)? {
             let mut row = Self::decode(base, key)?;
             if !matches!(row.profile, ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } if descriptor == terms.model_descriptor) {
@@ -452,6 +460,7 @@ impl<'a> ExecRegistration<'a> {
             context_bytes,
             profile,
             gc2_terms: None,
+            fast_final: None,
             ticket_qualified_panel,
             post_final,
             deferred_award,
@@ -489,7 +498,13 @@ impl<'a> ExecRegistration<'a> {
     pub fn verify(bytes: &'a [u8], signature: &MLDSA87Signature) -> Result<(Self, [u8; 64]), ExecRegistrationError> {
         let key = registration_key(bytes);
         let row = Self::decode(bytes, key)?;
-        let domain = if row.gc2_terms.is_some() { crate::palw_gc2::registration::SIGNATURE_DOMAIN } else { REGISTRATION_DOMAIN };
+        let domain = if row.fast_final.is_some() {
+            crate::palw_fast_final600::registration::SIGNATURE_DOMAIN
+        } else if row.gc2_terms.is_some() {
+            crate::palw_gc2::registration::SIGNATURE_DOMAIN
+        } else {
+            REGISTRATION_DOMAIN
+        };
         ml_dsa_87::portable::verify(&MLDSA87VerificationKey::new(*row.owner), &key, domain, signature)
             .map_err(|_| ExecRegistrationError::OwnerSignature)?;
         Ok((row, key))
@@ -535,12 +550,14 @@ pub(crate) fn original_producer(
 ) -> Result<Option<crate::palw_state_v2::PalwBondKeyV2>, &'static str> {
     use borsh::BorshDeserialize;
     use crate::palw_state_v2::PalwBondKeyV2;
-    let mut carriers = txs.iter().filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE)
-        .filter_map(|tx| tx.payload.strip_prefix(PRODUCER_TAG));
-    let Some(mut wire) = carriers.next() else { return Ok(None) };
-    if carriers.next().is_some() {
-        return Err("duplicate FOW1 producer consent");
+    let mut found=None;
+    for tx in txs.iter().filter(|tx| tx.subnetwork_id == crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE) {
+        let payload=super::fast_court_consent::legacy_payload(&tx.payload)?;
+        if let Some(wire)=payload.strip_prefix(PRODUCER_TAG) {
+            if found.replace(wire).is_some() {return Err("duplicate FOW1 producer consent");}
+        }
     }
+    let Some(mut wire)=found else {return Ok(None)};
     let key = PalwBondKeyV2::deserialize(&mut wire).map_err(|_| "invalid FOW1 producer outpoint")?;
     let signature = MLDSA87Signature::new(wire.try_into().map_err(|_| "invalid FOW1 producer signature length")?);
     let bond = parent.bond(&key).ok_or("unknown FOW1 producer bond")?;

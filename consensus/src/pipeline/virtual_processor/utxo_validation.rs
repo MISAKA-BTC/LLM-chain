@@ -82,6 +82,7 @@ use smallvec::{SmallVec, smallvec};
 use std::iter::once;
 
 mod gc2_stage;
+mod fast_job;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
 
 pub(super) struct CandidateCoinbaseInputsV3 {
@@ -154,6 +155,8 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// pending source but never hands a synthetic acceptance to the PALW fold.
     pub gc2_stage_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
     pub gc2_stage_debits: Vec<Gc2StageDebit>,
+    pub fast_job_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
+    pub fast_job_debits: Vec<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalDebit>,
     pub gc2_observed_frames: Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
     pub gc2_declared_principal: std::collections::HashSet<TransactionOutpoint>,
     pub positive_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
@@ -584,6 +587,8 @@ impl<'a> UtxoProcessingContext<'a> {
             evm_staged: None,
             gc2_stage_accepting_point: None,
             gc2_stage_debits: Vec::new(),
+            fast_job_accepting_point: None,
+            fast_job_debits: Vec::new(),
             gc2_observed_frames: Vec::new(),
             gc2_declared_principal: Default::default(),
             positive_accepting_point: None,
@@ -756,6 +761,7 @@ pub(crate) struct BondSpendFilter<'a> {
         &'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_positive_assignment_funds_v2::AssignmentSpendPlanV2>,
     >,
     gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
+    fast_job: Option<&'a kaspa_consensus_core::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
 }
@@ -770,7 +776,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -1478,6 +1484,10 @@ impl VirtualStateProcessor {
                         merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
                 } else { None }
             } else {None};
+            let fast_job = if let Some(state)=case_source_state {
+                self.fast_job_admission(state,selected_parent,ctx.fast_job_accepting_point,
+                    merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
+            }else{None};
             let escrow_locked = !ctx.palw_escrow_locks.is_empty();
             let bond_filter = (bond_gate_view.is_some()
                 || !ctx.palw_v2_locked_bonds.is_empty()
@@ -1489,7 +1499,8 @@ impl VirtualStateProcessor {
                     palw_locked: &ctx.palw_v2_locked_bonds,
                     palw_burns: &ctx.palw_v2_bond_burns,
                     worker_spends: Some(&worker_spends),
-                    gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer), case_spends: Some(&case_spends),
+                    gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
+                    fast_job: fast_job.as_ref().map(fast_job::Admission::transfer), case_spends: Some(&case_spends),
                     escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
                 });
             let (mut validated_transactions, mut inner_multiset) =
@@ -1741,7 +1752,7 @@ impl VirtualStateProcessor {
                             palw_locked: &ctx.palw_v2_locked_bonds,
                             palw_burns: &ctx.palw_v2_bond_burns,
                             worker_spends: Some(&worker_spends),
-                            gc2_stage: None, case_spends: Some(&case_spends),
+                            gc2_stage: None, fast_job: None, case_spends: Some(&case_spends),
                             escrow: locked.then_some(&ctx.palw_escrow_locks),
                         });
                     ctx.positive_native_carriers.capture(
@@ -1803,6 +1814,13 @@ impl VirtualStateProcessor {
                     && admission.transfer().matches(validated_tx.tx,&validated_tx.entries) {
                     new_provisional_escrows.extend(admission.transfer().change());
                     if let gc2_stage::Admission::Actual(debit) = admission { ctx.gc2_stage_debits.push(debit.clone()); }
+                }
+                if let Some(admission)=&fast_job
+                    && admission.transfer().transaction_id()==validated_tx.tx.id()
+                    && admission.transfer().matches(validated_tx.tx,&validated_tx.entries)
+                    && let fast_job::Admission::Actual(debit)=admission
+                {
+                    ctx.fast_job_debits.push(debit.clone());
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
                     if let Some(continued) = spend.continuation_v2() {
@@ -4288,12 +4306,16 @@ impl VirtualStateProcessor {
         // Inert when `bond_filter` is `None` (every path except fence-active mergeset acceptance).
         let gc2 = bond_filter.and_then(|filter|filter.gc2_stage)
             .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
+        let fast = bond_filter.and_then(|filter|filter.fast_job)
+            .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
         if let Some(filter) = bond_filter
             && let Some(input) = transaction.inputs.iter().find(|input| {
                 let point = &input.previous_outpoint;
                 // Rooted PALW principal and every fresh declaration are rejected
                 // by the stage verifier. DNS retains its own independent gate.
-                filter.locks(point) && (filter.dns_locks(point) || !gc2.is_some_and(|proof|proof.permits_input(*point)))
+                filter.locks(point) && (filter.dns_locks(point)
+                    || !(gc2.is_some_and(|proof|proof.permits_input(*point))
+                        || fast.is_some_and(|proof|proof.permits_input(*point))))
             })
         {
             return Err(TxRuleError::SpendsNonReleasableBond(input.previous_outpoint));
@@ -4323,7 +4345,7 @@ impl VirtualStateProcessor {
         // byte-identical to the base maturity rule at ANY knob value; the settlement is enforced
         // at mempool admission (see `validate_mempool_transaction_impl`), where policy divergence
         // cannot split acceptance.
-        let flags = if gc2.is_some() { TxValidationFlags::Full } else { flags };
+        let flags = if gc2.is_some() || fast.is_some() { TxValidationFlags::Full } else { flags };
         let res =
             self.transaction_validator.validate_with_native_registry(&populated_tx, pov_daa_score, flags, None, None, registry);
         match res {
@@ -5903,7 +5925,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
 
@@ -5935,7 +5957,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -5950,7 +5972,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -5963,7 +5985,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -5991,7 +6013,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
 
@@ -6024,7 +6046,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -6062,7 +6084,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -6127,7 +6149,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -6143,7 +6165,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6164,7 +6186,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6177,7 +6199,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -6255,7 +6277,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -6318,7 +6340,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, case_spends: None,
+                gc2_stage: None, fast_job: None, case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);

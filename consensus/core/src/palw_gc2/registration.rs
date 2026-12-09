@@ -281,7 +281,8 @@ pub fn wrap(base: &[u8], terms: RegistrationTerms) -> Result<Vec<u8>, Registrati
 /// Ordinary template cost readers inspect the same signed inner contract;
 /// framing does not hide its Court scheduling requirements.
 pub fn base_context(bytes: &[u8]) -> Result<&[u8], RegistrationError> {
-    Ok(split_wrapper(bytes)?.map_or(bytes, |(base, _)| base))
+    let inner = crate::palw_fast_final600::registration::split_wrapper(bytes)?.map_or(bytes, |(inner, _)| inner);
+    Ok(split_wrapper(inner)?.map_or(inner, |(base, _)| base))
 }
 
 crate::palw_native_resource_v1::native_struct!(AcceptedForfeitureTerms; protocol_profile, rules_id, from_daa);

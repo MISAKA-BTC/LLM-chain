@@ -750,6 +750,18 @@ impl PalwChainStateV2 {
         decode_carrier_cursor(bytes).ok().map(|(slot, _)| slot)
     }
 
+    /// The selected post-state's authenticated elapsed carrier clock. This is
+    /// milliseconds since the adopted SCHEDULE origin, never a local wall clock.
+    /// Legacy cursors and a cursor from a different selected point provide no
+    /// time evidence; malformed retained rows are errors rather than absence.
+    pub fn selected_rate_clock_ms(&self) -> std::io::Result<Option<u64>> {
+        let Some(point) = self.last_point() else { return Ok(None) };
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let Some(bytes) = route.aux.get(&(TABLE, CURSOR.to_vec())) else { return Ok(None) };
+        let (_, clock) = decode_carrier_cursor(bytes)?;
+        Ok(clock.filter(|clock| clock.block == point.block).map(|clock| clock.clock_ms))
+    }
+
     /// Only the certified block's exact post-state can expose its control
     /// clock. The canonical branch, certificate and plan are checked by the
     /// publication reader.
@@ -795,7 +807,7 @@ impl PalwChainStateV2 {
         Some(if route.aux.contains_key(&(TABLE, key(USED, work))) { Stage::Consumed }
             else if route.aux.contains_key(&(TABLE, key(VOID, work))) || self.bmr1_retirement(award.model).is_some()
                 || self.qf1_court_outcome_at(claim, daa) == Some(Qf1CourtOutcome::Refuted) { Stage::Invalidated }
-            else if daa > expiry { Stage::Expired }
+            else if daa > expiry || !self.fast_final_new_effects_allowed(claim) { Stage::Expired }
             else if self.exec_credit_hold(work).is_some() { Stage::Reserved }
             else { Stage::Active })
     }
@@ -805,7 +817,7 @@ impl PalwChainStateV2 {
             || route.aux.contains_key(&(TABLE, key(VOID, work))))
     }
 
-    fn active_work(&self, work: Hash64, daa: u64, cut: Option<u64>) -> Result<moe3_award::AwardReceipt, PalwStateV2Error> {
+    pub(super) fn active_work(&self, work: Hash64, daa: u64, cut: Option<u64>) -> Result<moe3_award::AwardReceipt, PalwStateV2Error> {
         let bad = PalwStateV2Error::DeltaMismatch;
         let (award, claim, expiry) = self.winner_exec_credit(work).ok_or(bad("unissued EXEC credit"))?;
         // Eligibility is rechecked at reservation and consumption; a producer can
@@ -813,7 +825,9 @@ impl PalwChainStateV2 {
         if !self.bond(&award.miner).is_some_and(|bond| matches!(bond.status, PalwBondStatusV2::Active)) {
             return Err(bad("EXEC credit producer bond is not active"));
         }
-        if self.exec_credit_terminal(work) || daa > expiry
+        let fast_eligible = self.fast_final_new_effects_checked(claim)
+            .map_err(|_| bad("invalid FastFinal600 credit source"))?;
+        if self.exec_credit_terminal(work) || daa > expiry || !fast_eligible
             || !self.model_mining_authorized_at_cut(award.model, daa, cut)
             || !self.qf1_award_court_ready(claim, daa)
         {

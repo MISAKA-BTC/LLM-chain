@@ -1,0 +1,702 @@
+//! Native common freeze, short-finality and share publication for both new
+//! execution purposes. Caller-owned consumer verification precedes freeze.
+use super::*;
+use crate::palw_tb1::fast_cycle_release as wire;
+const FREEZE: &[u8] = b"FastVss/v1/freeze/";
+const CLOSE: &[u8] = b"FastVss/v1/close/";
+const SHORT: &[u8] = b"FastVss/v1/short/";
+const SHARE: &[u8] = b"FastVss/v1/share/";
+const CERT: &[u8] = b"FastVss/v1/certificate/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct FastRoundFreezeReceiptV1 {
+    pub cycle: Hash64,
+    pub purpose: u8,
+    pub round: Hash64,
+    pub close: PhaseCutV1,
+    pub selected_parent: Hash64,
+    pub preparation: Hash64,
+    pub qual_root: Hash64,
+    pub freeze: Hash64,
+    pub consumer_root: Hash64,
+    pub policy_root: Hash64,
+}
+impl FastRoundFreezeReceiptV1 {
+    fn commitment(&self) -> Hash64 {
+        freeze_commitment(
+            self.cycle,
+            self.purpose,
+            self.round,
+            self.selected_parent,
+            self.preparation,
+            self.qual_root,
+            self.consumer_root,
+            self.policy_root,
+        )
+    }
+}
+pub fn freeze_commitment(
+    cycle: Hash64,
+    purpose: u8,
+    round: Hash64,
+    selected_parent: Hash64,
+    preparation: Hash64,
+    qual_root: Hash64,
+    consumer_root: Hash64,
+    policy_root: Hash64,
+) -> Hash64 {
+    digest(
+        b"MISAKA/PALW/FastFinal600/native-freeze/v1",
+        &borsh::to_vec(&(cycle, purpose, round, selected_parent, preparation, qual_root, consumer_root, policy_root))
+            .expect("fixed cycle freeze"),
+    )
+}
+#[derive(Clone)]
+pub struct VerifiedFastFreezeV1 {
+    row: FastRoundFreezeReceiptV1,
+}
+impl VerifiedFastFreezeV1 {
+    pub fn receipt(&self) -> FastRoundFreezeReceiptV1 {
+        self.row
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct FastPublicationPacketV1 {
+    pub cycle: Hash64,
+    pub round: Hash64,
+    pub accepted: PhaseCutV1,
+    pub payload: Vec<u8>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct FastCertificateReceiptV1 {
+    pub cycle: Hash64,
+    pub purpose: u8,
+    pub round: Hash64,
+    pub close: Hash64,
+    pub freeze: Hash64,
+    pub accepted: PhaseCutV1,
+    pub parent: Hash64,
+    pub release_root: Hash64,
+    pub seed: [u8; 32],
+}
+#[derive(Clone)]
+enum PublicationMutationV1 {
+    Short(FastPublicationPacketV1),
+    Share(FastPublicationPacketV1, u8),
+    Certificate(FastCertificateReceiptV1),
+}
+#[derive(Clone)]
+pub struct VerifiedPublicationV1 {
+    parent: Hash64,
+    mutation: PublicationMutationV1,
+}
+impl VerifiedPublicationV1 {
+    pub fn round(&self) -> Hash64 {
+        match &self.mutation {
+            PublicationMutationV1::Short(r) | PublicationMutationV1::Share(r, _) => r.round,
+            PublicationMutationV1::Certificate(r) => r.round,
+        }
+    }
+}
+
+fn read<T: BorshDeserialize>(state: &PalwChainStateV2, k: Vec<u8>) -> io::Result<Option<T>> {
+    state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k))).map(|v| borsh::from_slice(v)).transpose()
+}
+impl PalwChainStateV2 {
+    pub fn fast_vss_freeze(&self, round: Hash64) -> io::Result<Option<FastRoundFreezeReceiptV1>> {
+        let Some(row) = read::<FastRoundFreezeReceiptV1>(self, key(FREEZE, round))? else { return Ok(None) };
+        if row.round != round || row.freeze != row.commitment() || row.purpose > 1 {
+            return Err(invalid("native cycle freeze changes its canonical identity"));
+        }
+        Ok(Some(row))
+    }
+    pub fn fast_vss_freeze_by_close(&self, close: Hash64) -> io::Result<Option<FastRoundFreezeReceiptV1>> {
+        let Some(round) = read::<Hash64>(self, key(CLOSE, close))? else { return Ok(None) };
+        let row = self.fast_vss_freeze(round)?.ok_or_else(|| invalid("native cycle close index lost freeze"))?;
+        if row.close.block != close {
+            return Err(invalid("cycle close pointer changed native point"));
+        }
+        Ok(Some(row))
+    }
+    pub fn fast_vss_short_freeze(&self, round: Hash64) -> io::Result<Option<FastPublicationPacketV1>> {
+        read(self, key(SHORT, round))
+    }
+    pub fn fast_vss_releases(&self, round: Hash64) -> io::Result<Vec<FastPublicationPacketV1>> {
+        let mut rows = Vec::new();
+        for holder in 0..4u8 {
+            if let Some(row) = read(self, [SHARE, round.as_byte_slice(), &[holder]].concat())? {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+    pub fn fast_vss_certificate(&self, round: Hash64) -> io::Result<Option<FastCertificateReceiptV1>> {
+        read(self, key(CERT, round))
+    }
+}
+
+/// Scope-only native freeze validation shared by EXEC registration and PANEL
+/// consumer owners. Their checked update seals this result only after checking
+/// the actual full registered job or selected Original set.
+pub fn verify_freeze_scope(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    round: Hash64,
+    consumer_root: Hash64,
+    policy_root: Hash64,
+) -> io::Result<VerifiedFastFreezeV1> {
+    let parent = state.last_point().ok_or_else(|| invalid("cycle freeze lacks selected parent"))?;
+    let (cycle, purpose) = find_round(state, round)?.ok_or_else(|| invalid("freeze names an unknown native cycle round"))?;
+    let ready = cycle.ready().ok_or_else(|| invalid("freeze lacks complete accepted joint Ready"))?;
+    let clock = super::super::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
+    let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("freeze lost signed lease"))?;
+    let start = cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)?;
+    let cutoff = if purpose == 0 {
+        start
+    } else {
+        start.checked_add(crate::palw_fast_final600::PANEL_READY_END_MS).ok_or_else(|| invalid("PANEL freeze calendar overflow"))?
+    };
+    if params.palw_fast_final600_at(point.daa_score) != Some(cycle.profile)
+        || cycle.reclaimed_at.is_some()
+        || lease.closed()
+        || state.fast_vss_freeze(round)?.is_some()
+        || consumer_root == Hash64::default()
+        || policy_root == Hash64::default()
+        || point.blue_score <= parent.blue_score
+        || point.daa_score < parent.daa_score
+        || point.blue_score <= ready.accepted.blue_score
+        || ready.accepted.clock_ms > clock.0
+        || clock.0 >= cutoff
+        || point.daa_score >= lease.lease.original_service_until_exclusive_daa
+        || (purpose == 1
+            && clock.0
+                < start
+                    .checked_add(crate::palw_fast_final600::ORIGINAL_WINDOW_MS[0])
+                    .ok_or_else(|| invalid("PANEL intake calendar overflow"))?)
+    {
+        return Err(invalid("cycle freeze lacks exact prior Ready, finite clock or unused round"));
+    }
+    let mut row = FastRoundFreezeReceiptV1 {
+        cycle: cycle.id(),
+        purpose,
+        round,
+        close: PhaseCutV1::at(point, clock),
+        selected_parent: parent.block,
+        preparation: ready.accepted.block,
+        qual_root: ready.rounds[purpose as usize].qual_root,
+        freeze: Hash64::default(),
+        consumer_root,
+        policy_root,
+    };
+    row.freeze = row.commitment();
+    Ok(VerifiedFastFreezeV1 { row })
+}
+
+pub(in crate::palw_state_v2) fn bind_round_freeze(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    proof: &VerifiedFastFreezeV1,
+) -> Result<(), PalwStateV2Error> {
+    let row = proof.row;
+    let cycle = builder.state.fast_vss_cycle(row.cycle).map_err(|_| INVALID)?.ok_or(INVALID)?;
+    if row.close.block != point.block
+        || row.close.blue_score != point.blue_score
+        || row.close.daa_score != point.daa_score
+        || builder.state.last_point().map(|p| p.block) != Some(row.selected_parent)
+        || builder.state.fast_vss_freeze(row.round).map_err(|_| INVALID)?.is_some()
+        || builder.state.fast_vss_freeze_by_close(point.block).map_err(|_| INVALID)?.is_some()
+        || row.freeze != row.commitment()
+    {
+        return Err(INVALID);
+    }
+    transition::write(builder, cycle.plan.lease, key(FREEZE, row.round), Some(&row))?;
+    transition::write(builder, cycle.plan.lease, key(CLOSE, point.block), Some(&row.round))
+}
+fn scope(state: &PalwChainStateV2, round: Hash64) -> io::Result<(CycleVssStateV1, FastRoundFreezeReceiptV1, QualifiedRoundV1)> {
+    let freeze = state.fast_vss_freeze(round)?.ok_or_else(|| invalid("cycle publication lacks accepted freeze"))?;
+    let row = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("publication lost cycle"))?;
+    let ready = row.ready().ok_or_else(|| invalid("publication lost complete Ready"))?;
+    let qualified = ready.rounds[freeze.purpose as usize];
+    if qualified.round != round || qualified.qual_root != freeze.qual_root || row.reclaimed_at.is_some() {
+        return Err(invalid("publication differs from original native qualification"));
+    }
+    Ok((row, freeze, qualified))
+}
+fn release_window(row: &CycleVssStateV1, purpose: u8) -> io::Result<(u64, u64)> {
+    let start = row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?;
+    if purpose == 0 {
+        Ok((start, start.checked_add(crate::palw_fast_final600::EXEC_RELEASE_END_MS).ok_or_else(|| invalid("EXEC clock overflow"))?))
+    } else {
+        Ok((
+            start.checked_add(crate::palw_fast_final600::ORIGINAL_WINDOW_MS[1]).ok_or_else(|| invalid("PANEL clock overflow"))?,
+            start.checked_add(crate::palw_fast_final600::PANEL_READY_END_MS).ok_or_else(|| invalid("PANEL clock overflow"))?,
+        ))
+    }
+}
+pub fn verify_publication(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    point: PalwBlockContextV2,
+    payload: &[u8],
+    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<u64>,
+) -> io::Result<VerifiedPublicationV1> {
+    let round = if payload.starts_with(wire::SHORT_TAG) {
+        wire::short_header(payload)?.0
+    } else if payload.starts_with(wire::RELEASE_TAG) {
+        wire::decode_release(payload)?.round
+    } else {
+        wire::certificate_header(payload)?.0
+    };
+    let (cycle, freeze, qualified) = scope(state, round)?;
+    let parent = state.last_point().ok_or_else(|| invalid("cycle publication lacks exact parent"))?;
+    let clock = super::super::fast_jobs::inclusion_clock(params, native, state, &cycle.profile)?;
+    let lease = state.fast_cycle_lease(cycle.plan.lease)?.ok_or_else(|| invalid("cycle publication lost funded lease"))?;
+    let (from, through) = release_window(&cycle, freeze.purpose)?;
+    if params.palw_fast_final600_at(point.daa_score) != Some(cycle.profile)
+        || clock.0 > through
+        || point.blue_score <= parent.blue_score
+        || point.blue_score <= freeze.close.blue_score
+        || point.daa_score < parent.daa_score
+        || point.daa_score >= lease.lease.original_service_until_exclusive_daa
+        || state.fast_vss_certificate(round)?.is_some()
+    {
+        return Err(invalid("cycle publication exceeds accepted branch, finite window or completed round"));
+    }
+    let keys = role_keys(state, cycle.plan.lease)?;
+    let accepted = PhaseCutV1::at(point, clock);
+    let packet = || FastPublicationPacketV1 { cycle: cycle.id(), round, accepted, payload: payload.to_vec() };
+    let mutation = if payload.starts_with(wire::SHORT_TAG) {
+        if state.fast_vss_short_freeze(round)?.is_some() || wire::short_header(payload)? != (round, freeze.close.block, freeze.freeze)
+        {
+            return Err(invalid("duplicate or substituted cycle short-freeze"));
+        }
+        let mask = wire::verify_short(&keys, payload)?;
+        for seat in (0..4).filter(|s| mask & (1 << s) != 0) {
+            if !state.fast_cycle_service_backed(cycle.plan.lease, seat, clock, &mut unspent)? {
+                return Err(invalid("short-freeze vote lacks its real native held collateral"));
+            }
+        }
+        PublicationMutationV1::Short(packet())
+    } else {
+        let stable = state.fast_vss_short_freeze(round)?.ok_or_else(|| invalid("cycle shares lack prior accepted short-freeze"))?;
+        if point.blue_score <= stable.accepted.blue_score || clock.0 < from {
+            return Err(invalid("cycle publication precedes stable freeze or signed release start"));
+        }
+        if payload.starts_with(wire::RELEASE_TAG) {
+            let release = wire::verify_release(&keys, &qualified, freeze.freeze, payload)?;
+            let k = [SHARE, round.as_byte_slice(), &[release.holder]].concat();
+            if state.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, k)))
+                || !state.fast_cycle_service_backed(cycle.plan.lease, release.holder as usize, clock, &mut unspent)?
+            {
+                return Err(invalid("cycle holder reused its release slot or lacks real funding"));
+            }
+            PublicationMutationV1::Share(packet(), release.holder)
+        } else {
+            let header = wire::certificate_header(payload)?;
+            let releases = state.fast_vss_releases(round)?;
+            if releases.iter().any(|r| r.accepted.blue_score >= point.blue_score) {
+                return Err(invalid("certificate precedes accepted shares"));
+            }
+            let records: Vec<_> = releases.iter().map(|r| r.payload.as_slice()).collect();
+            let result = wire::reconstruct(&qualified, freeze.freeze, &records)?;
+            if header != (round, freeze.close.block, freeze.freeze, result) {
+                return Err(invalid("cycle certificate differs from actual reconstructed releases"));
+            }
+            PublicationMutationV1::Certificate(FastCertificateReceiptV1 {
+                cycle: cycle.id(),
+                purpose: freeze.purpose,
+                round,
+                close: freeze.close.block,
+                freeze: freeze.freeze,
+                accepted,
+                parent: parent.block,
+                release_root: result.release_root,
+                seed: result.seed,
+            })
+        }
+    };
+    Ok(VerifiedPublicationV1 { parent: parent.block, mutation })
+}
+pub(in crate::palw_state_v2) fn bind_publication(
+    builder: &mut TransitionBuilder<'_>,
+    point: &PalwBlockContextV2,
+    proof: &VerifiedPublicationV1,
+) -> Result<(), PalwStateV2Error> {
+    if builder.state.last_point().map(|p| p.block) != Some(proof.parent) {
+        return Err(INVALID);
+    }
+    let round = proof.round();
+    let (cycle, freeze, _) = scope(&builder.state, round).map_err(|_| INVALID)?;
+    let (k, accepted) = match &proof.mutation {
+        PublicationMutationV1::Short(r) => (key(SHORT, round), r.accepted),
+        PublicationMutationV1::Share(r, seat) => ([SHARE, round.as_byte_slice(), &[*seat]].concat(), r.accepted),
+        PublicationMutationV1::Certificate(r) => (key(CERT, round), r.accepted),
+    };
+    if accepted.block != point.block
+        || accepted.blue_score != point.blue_score
+        || accepted.daa_score != point.daa_score
+        || builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, k.clone()))
+        || builder.state.fast_vss_certificate(round).map_err(|_| INVALID)?.is_some()
+    {
+        return Err(INVALID);
+    }
+    match &proof.mutation {
+        PublicationMutationV1::Short(row) | PublicationMutationV1::Share(row, _) => {
+            transition::write(builder, cycle.plan.lease, k, Some(row))
+        }
+        PublicationMutationV1::Certificate(row) => {
+            if row.close != freeze.close.block || row.freeze != freeze.freeze {
+                return Err(INVALID);
+            }
+            transition::write(builder, cycle.plan.lease, k, Some(row))
+        }
+    }
+}
+pub(super) fn owns(k: &[u8]) -> bool {
+    [FREEZE, CLOSE, SHORT, SHARE, CERT].iter().any(|p| k.starts_with(p))
+}
+pub(super) fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<Hash64> {
+    let round = if let Some(v) = k.strip_prefix(FREEZE).or_else(|| k.strip_prefix(SHORT)).or_else(|| k.strip_prefix(CERT)) {
+        Hash64::from_bytes(v.try_into().map_err(|_| invalid("bad cycle publication index"))?)
+    } else if k.starts_with(CLOSE) {
+        borsh::from_slice(raw)?
+    } else if let Some(v) = k.strip_prefix(SHARE) {
+        if v.len() != 65 || v[64] >= 4 {
+            return Err(invalid("bad cycle share index"));
+        }
+        Hash64::from_bytes(v[..64].try_into().expect("checked share key"))
+    } else {
+        return Err(invalid("unknown cycle publication row"));
+    };
+    let freeze = state.fast_vss_freeze(round)?.ok_or_else(|| invalid("publication row lost native freeze"))?;
+    let cycle = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("publication row lost native cycle"))?;
+    if k.starts_with(CLOSE) && k != key(CLOSE, freeze.close.block) {
+        return Err(invalid("cycle close index substitutes its actual native block"));
+    }
+    Ok(cycle.plan.lease)
+}
+pub(super) fn scan<R: io::Read>(k: &[u8], r: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    if k.strip_prefix(FREEZE).is_some_and(|s| s.len() == 64) {
+        return FastRoundFreezeReceiptV1::scan_native_wire_v1(r);
+    }
+    if k.strip_prefix(CLOSE).is_some_and(|s| s.len() == 64) {
+        return Hash64::scan_native_wire_v1(r);
+    }
+    if k.strip_prefix(CERT).is_some_and(|s| s.len() == 64) {
+        return FastCertificateReceiptV1::scan_native_wire_v1(r);
+    }
+    if k.strip_prefix(SHORT).is_some_and(|s| s.len() == 64) || k.strip_prefix(SHARE).is_some_and(|s| s.len() == 65) {
+        return FastPublicationPacketV1::scan_native_wire_v1(r);
+    }
+    Err(invalid("unknown native cycle publication key"))
+}
+crate::palw_native_resource_v1::native_struct!(FastRoundFreezeReceiptV1;cycle,purpose,round,close,selected_parent,preparation,qual_root,freeze,consumer_root,policy_root);
+crate::palw_native_resource_v1::native_struct!(VerifiedFastFreezeV1;row);
+crate::palw_native_resource_v1::native_struct!(FastPublicationPacketV1;cycle,round,accepted,payload);
+crate::palw_native_resource_v1::native_struct!(FastCertificateReceiptV1;cycle,purpose,round,close,freeze,accepted,parent,release_root,seed);
+crate::palw_native_resource_v1::native_struct!(VerifiedPublicationV1;parent,mutation);
+impl crate::palw_native_resource_v1::NativeHeapV1 for PublicationMutationV1 {
+    fn native_heap_v1(&self, c: &str) -> crate::palw_native_resource_v1::NativeCoverageV1 {
+        use crate::palw_native_resource_v1::NativeHeapV1;
+        match self {
+            Self::Short(r) | Self::Share(r, _) => r.native_heap_v1(c),
+            Self::Certificate(r) => r.native_heap_v1(c),
+        }
+    }
+}
+crate::palw_native_resource_v1::wire::wire_struct!(FastRoundFreezeReceiptV1;Hash64,u8,Hash64,PhaseCutV1,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64);
+crate::palw_native_resource_v1::wire::wire_struct!(FastPublicationPacketV1;Hash64,Hash64,PhaseCutV1,Vec<u8>);
+crate::palw_native_resource_v1::wire::wire_struct!(FastCertificateReceiptV1;Hash64,u8,Hash64,Hash64,Hash64,PhaseCutV1,Hash64,Hash64,[u8;32]);
+
+pub(super) fn validate(state: &PalwChainStateV2, signatures: bool) -> io::Result<()> {
+    let Some(route) = &state.kernel_route else { return Ok(()) };
+    let Some(point) = state.last_point() else {
+        if route.aux.keys().any(|(t, k)| *t == TABLE && owns(k)) {
+            return Err(invalid("publication snapshot has no native point"));
+        }
+        return Ok(());
+    };
+    for ((table, k), raw) in route.aux.range((TABLE, FREEZE.to_vec())..) {
+        if *table != TABLE || !k.starts_with(FREEZE) {
+            break;
+        }
+        let round = Hash64::from_bytes(k[FREEZE.len()..].try_into().map_err(|_| invalid("bad freeze key"))?);
+        let freeze = state.fast_vss_freeze(round)?.ok_or_else(|| invalid("missing freeze"))?;
+        if raw != &borsh::to_vec(&freeze)? {
+            return Err(invalid("noncanonical freeze row"));
+        }
+        let cycle = state.fast_vss_cycle(freeze.cycle)?.ok_or_else(|| invalid("freeze has no original cycle"))?;
+        let ready = cycle.ready().ok_or_else(|| invalid("freeze has no original Ready"))?;
+        let q = ready.rounds[freeze.purpose as usize];
+        let now = cycle
+            .profile
+            .origin_ms
+            .checked_add(state.selected_rate_clock_ms()?.ok_or_else(|| invalid("publication clock missing"))?)
+            .ok_or_else(|| invalid("publication clock overflow"))?;
+        let start = cycle.profile.cycle_start(cycle.plan.cycle_sequence).map_err(invalid)?;
+        let (_, through) = release_window(&cycle, freeze.purpose)?;
+        if q.round != round
+            || q.qual_root != freeze.qual_root
+            || ready.accepted.block != freeze.preparation
+            || freeze.close.block == Hash64::default()
+            || freeze.selected_parent == Hash64::default()
+            || freeze.close.blue_score <= ready.accepted.blue_score
+            || freeze.close.blue_score > point.blue_score
+            || freeze.close.daa_score > point.daa_score
+            || freeze.close.clock_ms > now
+            || freeze.close.clock_ms >= if freeze.purpose == 0 { start } else { through }
+            || (freeze.purpose == 1
+                && freeze.close.clock_ms
+                    < start
+                        .checked_add(crate::palw_fast_final600::ORIGINAL_WINDOW_MS[0])
+                        .ok_or_else(|| invalid("PANEL intake overflow"))?)
+            || freeze.consumer_root == Hash64::default()
+            || freeze.policy_root == Hash64::default()
+            || read::<Hash64>(state, key(CLOSE, freeze.close.block))? != Some(round)
+        {
+            return Err(invalid("freeze differs from actual independent Ready scope"));
+        }
+        let keys = role_keys(state, cycle.plan.lease)?;
+        let stable = state.fast_vss_short_freeze(round)?;
+        if let Some(stable) = &stable {
+            packet_scope(&cycle, &freeze, stable, *point, now)?;
+            if stable.accepted.blue_score <= freeze.close.blue_score || stable.accepted.clock_ms > through {
+                return Err(invalid("short-freeze outside original publication window"));
+            }
+            if stable.payload.is_empty() {
+                if cycle.reclaimed_at.is_none() {
+                    return Err(invalid("short-freeze proof removed before payload reclamation"));
+                }
+            } else {
+                if wire::short_header(&stable.payload)? != (round, freeze.close.block, freeze.freeze) {
+                    return Err(invalid("retained short-freeze changes accepted close"));
+                }
+                if signatures {
+                    wire::verify_short(&keys, &stable.payload)?;
+                }
+            }
+        }
+        let releases = state.fast_vss_releases(round)?;
+        let (from, _) = release_window(&cycle, freeze.purpose)?;
+        for (holder, packet) in (0..4u8)
+            .filter_map(|holder| {
+                read::<FastPublicationPacketV1>(state, [SHARE, round.as_byte_slice(), &[holder]].concat())
+                    .transpose()
+                    .map(|r| r.map(|p| (holder, p)))
+            })
+            .collect::<io::Result<Vec<_>>>()?
+        {
+            packet_scope(&cycle, &freeze, &packet, *point, now)?;
+            let stable = stable.as_ref().ok_or_else(|| invalid("shares lost prior short-freeze"))?;
+            if packet.accepted.blue_score <= stable.accepted.blue_score || !(from..=through).contains(&packet.accepted.clock_ms) {
+                return Err(invalid("shares precede stable freeze or differ from signed release interval"));
+            }
+            if packet.payload.is_empty() {
+                if cycle.reclaimed_at.is_none() {
+                    return Err(invalid("share proof removed before payload reclamation"));
+                }
+            } else {
+                let share = if signatures {
+                    wire::verify_release(&keys, &q, freeze.freeze, &packet.payload)?
+                } else {
+                    wire::decode_release(&packet.payload)?
+                };
+                if share.holder != holder
+                    || share.round != round
+                    || share.qualification != q.qual_root
+                    || share.freeze != freeze.freeze
+                {
+                    return Err(invalid("retained share changed native holder or qualification"));
+                }
+            }
+        }
+        if let Some(cert) = state.fast_vss_certificate(round)? {
+            let stable = stable.as_ref().ok_or_else(|| invalid("certificate lost short-freeze"))?;
+            if cert.cycle != cycle.id()
+                || cert.round != round
+                || cert.purpose != freeze.purpose
+                || cert.close != freeze.close.block
+                || cert.freeze != freeze.freeze
+                || cert.parent == Hash64::default()
+                || cert.accepted.block == Hash64::default()
+                || cert.accepted.blue_score <= stable.accepted.blue_score
+                || cert.accepted.blue_score > point.blue_score
+                || cert.accepted.daa_score > point.daa_score
+                || !(from..=through).contains(&cert.accepted.clock_ms)
+                || cert.accepted.clock_ms > now
+                || releases.len() < 3
+                || releases.iter().any(|r| r.accepted.blue_score >= cert.accepted.blue_score)
+            {
+                return Err(invalid("certificate differs from actually preceding native releases"));
+            }
+            if signatures && cycle.reclaimed_at.is_none() {
+                let payloads: Vec<_> = releases.iter().map(|r| r.payload.as_slice()).collect();
+                let recovered = wire::reconstruct(&q, freeze.freeze, &payloads)?;
+                if recovered.seed != cert.seed || recovered.release_root != cert.release_root {
+                    return Err(invalid("certificate seed is not the native share reconstruction"));
+                }
+            }
+        }
+    }
+    for ((table, k), raw) in route.aux.range((TABLE, PREFIX.to_vec())..) {
+        if *table != TABLE || !k.starts_with(PREFIX) {
+            break;
+        }
+        if owns(k) {
+            owner(state, k, raw)?;
+        }
+    }
+    Ok(())
+}
+fn packet_scope(
+    cycle: &CycleVssStateV1,
+    freeze: &FastRoundFreezeReceiptV1,
+    packet: &FastPublicationPacketV1,
+    point: PalwBlockContextV2,
+    now: u64,
+) -> io::Result<()> {
+    if packet.cycle != cycle.id()
+        || packet.round != freeze.round
+        || packet.accepted.block == Hash64::default()
+        || packet.accepted.blue_score > point.blue_score
+        || packet.accepted.daa_score > point.daa_score
+        || packet.accepted.clock_ms > now
+    {
+        return Err(invalid("publication packet changed accepted scope"));
+    }
+    Ok(())
+}
+pub(super) fn check_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    for e in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = e else { continue };
+        if !owns(k) {
+            continue;
+        }
+        if k.starts_with(SHORT) || k.starts_with(SHARE) {
+            let next: FastPublicationPacketV1 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            if let Some(old) = old {
+                let mut prior: FastPublicationPacketV1 = borsh::from_slice(old).map_err(|_| INVALID)?;
+                if prior.payload.is_empty() || !next.payload.is_empty() {
+                    return Err(INVALID);
+                }
+                prior.payload.clear();
+                if prior != next {
+                    return Err(INVALID);
+                }
+            } else if next.payload.is_empty()
+                || next.accepted.block != delta.point.block
+                || next.accepted.blue_score != delta.point.blue_score
+                || next.accepted.daa_score != delta.point.daa_score
+            {
+                return Err(INVALID);
+            }
+        } else {
+            if old.is_some() || new.is_none() {
+                return Err(INVALID);
+            }
+            if k.starts_with(FREEZE) {
+                let row: FastRoundFreezeReceiptV1 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+                if row.close.block != delta.point.block
+                    || row.close.blue_score != delta.point.blue_score
+                    || row.close.daa_score != delta.point.daa_score
+                {
+                    return Err(INVALID);
+                }
+                let parent = delta
+                    .entries
+                    .iter()
+                    .find_map(|e| match e {
+                        PalwDeltaEntryV2::LastPoint { old: Some(p), .. } => Some(*p),
+                        _ => None,
+                    })
+                    .ok_or(INVALID)?;
+                if row.selected_parent != parent.block {
+                    return Err(INVALID);
+                }
+            } else if k.starts_with(CERT) {
+                let row: FastCertificateReceiptV1 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+                if row.accepted.block != delta.point.block
+                    || row.accepted.blue_score != delta.point.blue_score
+                    || row.accepted.daa_score != delta.point.daa_score
+                {
+                    return Err(INVALID);
+                }
+            }
+        }
+    }
+    let _ = state;
+    Ok(())
+}
+/// Reauthenticate only new publication entries, after the exact destination
+/// snapshot and its independently checked native clock have been materialized.
+pub(super) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    if state.last_point() != Some(&delta.point) {
+        return Ok(());
+    }
+    if !delta.entries.iter().any(|e| {
+        matches!(e,PalwDeltaEntryV2::KernelRouteRow{
+        table:TABLE,key:k,old:None,new:Some(_)} if owns(k))
+    }) {
+        return Ok(());
+    }
+    let (parent, _, new_elapsed) = super::validation::delta_clock(delta)?;
+    for e in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old: None, new: Some(raw) } = e else { continue };
+        if !owns(k) {
+            continue;
+        }
+        let lease = owner(state, k, raw).map_err(|_| INVALID)?;
+        let original = state.fast_cycle_lease(lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        let expected_clock = original.profile.origin_ms.checked_add(new_elapsed).ok_or(INVALID)?;
+        if k.starts_with(FREEZE) {
+            let row: FastRoundFreezeReceiptV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            if row.selected_parent != parent.block || row.close != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
+                return Err(INVALID);
+            }
+        } else if k.starts_with(SHORT) || k.starts_with(SHARE) {
+            let packet: FastPublicationPacketV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            if packet.accepted != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
+                return Err(INVALID);
+            }
+            let (_, freeze, qualified) = scope(state, packet.round).map_err(|_| INVALID)?;
+            let keys = role_keys(state, lease).map_err(|_| INVALID)?;
+            if k.starts_with(SHORT) {
+                wire::verify_short(&keys, &packet.payload).map_err(|_| INVALID)?;
+            } else {
+                wire::verify_release(&keys, &qualified, freeze.freeze, &packet.payload).map_err(|_| INVALID)?;
+            }
+        } else if k.starts_with(CERT) {
+            let row: FastCertificateReceiptV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            if row.parent != parent.block || row.accepted != PhaseCutV1::at(delta.point, ConsensusTimeMs(expected_clock)) {
+                return Err(INVALID);
+            }
+            let (_, freeze, qualified) = scope(state, row.round).map_err(|_| INVALID)?;
+            let releases = state.fast_vss_releases(row.round).map_err(|_| INVALID)?;
+            let packets: Vec<_> = releases.iter().map(|r| r.payload.as_slice()).collect();
+            let reconstructed = wire::reconstruct(&qualified, freeze.freeze, &packets).map_err(|_| INVALID)?;
+            if reconstructed.seed != row.seed || reconstructed.release_root != row.release_root {
+                return Err(INVALID);
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn reclaim(builder: &mut TransitionBuilder<'_>, cycle: &CycleVssStateV1) -> Result<(), PalwStateV2Error> {
+    for round in cycle.round_refs(&builder.state).map_err(|_| INVALID)? {
+        let mut keys = vec![key(SHORT, round.id())];
+        keys.extend((0..4u8).map(|seat| [SHARE, round.id().as_byte_slice(), &[seat]].concat()));
+        for k in keys {
+            if let Some(mut row) = read::<FastPublicationPacketV1>(&builder.state, k.clone()).map_err(|_| INVALID)? {
+                if row.payload.is_empty() {
+                    continue;
+                }
+                row.payload.clear();
+                transition::write(builder, cycle.plan.lease, k, Some(&row))?;
+            }
+        }
+    }
+    Ok(())
+}

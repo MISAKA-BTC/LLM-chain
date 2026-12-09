@@ -277,12 +277,16 @@ pub enum PalwBudgetOriginV1 {
         close: Hash64,
         slot: u64,
     } = 17,
+    /// New signed pre-VSS job. Its exact reward and liability are reserved
+    /// before the draw, then handed to one real EXEC slot without reopening.
+    FastJobOffer { expires_at: u64, offer: Hash64, source_anchor: Hash64 } = 18,
 }
 
 impl PalwBudgetOriginV1 {
     pub(crate) fn moe2_exec_expiry(self) -> Option<u64> {
         match self {
-            Self::Moe2Exec { expires_at } | Self::Moe2ExecBound { expires_at, .. } => Some(expires_at),
+            Self::Moe2Exec { expires_at } | Self::Moe2ExecBound { expires_at, .. }
+                | Self::FastJobOffer { expires_at, .. } => Some(expires_at),
             _ => None,
         }
     }
@@ -1464,7 +1468,8 @@ pub struct PalwBudgetClaimRowV1 {
 
 impl PalwBudgetClaimRowV1 {
     pub(crate) fn after_exec_slot_reward(mut self, reward: u64) -> Result<Self, PalwBudgetRefusalV1> {
-        if (self.origin != PalwBudgetOriginV1::Attempt && self.origin.moe2_exec_expiry().is_none()) || !self.open || !self.live {
+        if !matches!(self.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Moe2Exec { .. }
+            | PalwBudgetOriginV1::Moe2ExecBound { .. }) || !self.open || !self.live {
             return Err(PalwBudgetRefusalV1::NotOpen);
         }
         if self.consumed != PalwBudgetVectorV1::ZERO || self.reserved.claims != 1 {
@@ -3425,7 +3430,8 @@ impl PalwBondBudgetStateV1 {
         &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
     ) -> Result<u64, PalwBudgetRefusalV1> {
         let Some(mut claim) = self.claims.get(key).copied() else { return Ok(0) };
-        if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. }) || claim.consumed != PalwBudgetVectorV1::ZERO {
+        if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. })
+            || claim.consumed != PalwBudgetVectorV1::ZERO {
             return Err(PalwBudgetRefusalV1::BadShrink);
         }
         let released = claim.reserved.reward_sompi;
@@ -6302,3 +6308,5 @@ mod collected_verifier_fee_tests {
         b.check_consistency().unwrap();
     }
 }
+
+mod fast_job;

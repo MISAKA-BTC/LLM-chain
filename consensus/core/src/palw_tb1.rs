@@ -12,6 +12,7 @@ pub mod common_rebootstrap;
 pub mod winner_capacity;
 pub mod winner_clock;
 pub mod material_supplier;
+pub mod fast_court_consent;
 pub mod split_filing;
 pub mod exec_close_carrier;
 pub mod exec_registration;
@@ -288,3 +289,7 @@ mod tests {
         assert_eq!(check_dealer_polynomial(&roster, 2, &poly, &points), Err(Tb1PolynomialError::Support));
     }
 }
+
+pub mod fast_cycle_vss;
+
+pub mod fast_cycle_release;
