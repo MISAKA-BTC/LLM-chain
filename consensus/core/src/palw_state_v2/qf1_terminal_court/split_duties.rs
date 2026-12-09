@@ -1040,7 +1040,7 @@ mod tests {
             match component {
                 0 => put(route, key(assignment, 0), &fixture.intent),
                 1 => put(route, schedule_key(assignment), &fixture.proposal),
-                2 => put(route, row_key(authorization::AUTHORITY, assignment), &h(900)),
+                2 => put(route, row_key(crate::palw_tb1::common_role::handover::authorization::AUTHORITY, assignment), &h(900)),
                 3 => put(route, row_key(COHORT_CERTIFICATE, assignment), &vec![1u8]),
                 4 => {
                     // A retained booking, even before any owner key, is a
