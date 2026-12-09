@@ -468,7 +468,7 @@ pub(in crate::palw_state_v2) fn validate_snapshot(route: &PalwKernelRouteStateV1
                 return Err(invalid("signed GC2 version differs from restored selected-position ownership"));
             }
             if !uses_selected_funding(authorization.version)
-                && crate::palw_gc2::shared_court_schedule::is_shared_id(pending.policy.id()?)
+                && crate::palw_gc2::shared_court_schedule::is_shared_id_for_route(route, pending.policy.id()?)?
                 && !route.aux.contains_key(&(TABLE, key(super::shared_units::PREFIX, reservation))) {
                 return Err(invalid("missing original shared dealer calendar"));
             }

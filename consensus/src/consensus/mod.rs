@@ -1763,7 +1763,7 @@ impl ConsensusApi for Consensus {
             let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
             use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SCHEDULE_TAG, SPLIT_TAG}, split_contract};
             if (payload.starts_with(SPLIT_TAG) || payload.starts_with(EVENT_TAG) || payload.starts_with(SCHEDULE_TAG))
-                && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) {
+                && (!split_contract::active(params, daa) || !split_contract::on_held_history(params, self, tip)?) {
                 return Err(Error::new(ErrorKind::InvalidInput, "TB1 split window outside its adopted history"));
             }
             let verified = self.virtual_processor.tb1_verify_key_binding_at(payload, state, network, daa)?;
@@ -1790,7 +1790,7 @@ impl ConsensusApi for Consensus {
             if self.get_sink() != tip {
                 return Err(Error::new(ErrorKind::WouldBlock, "successor proposal review requires the current selected tip"));
             }
-            if !split_contract::on_held_history(self, tip)? {
+            if !split_contract::on_held_history(params, self, tip)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "successor proposal is outside its adopted isolated history"));
             }
             let parent = self.get_selected_parent_hash(tip).map_err(Error::other)?;
@@ -2111,7 +2111,7 @@ impl ConsensusApi for Consensus {
             }
             use kaspa_consensus_core::palw_tb1::{common_keys::{EVENT_TAG, SCHEDULE_TAG, SPLIT_TAG}, split_contract};
             if (packet.starts_with(SPLIT_TAG) || packet.starts_with(EVENT_TAG) || packet.starts_with(SCHEDULE_TAG))
-                && (!split_contract::active(params, daa) || !split_contract::on_held_history(self, tip)?) { return Ok(false); }
+                && (!split_contract::active(params, daa) || !split_contract::on_held_history(params, self, tip)?) { return Ok(false); }
             let keys = self.virtual_processor.tb1_verify_key_binding_at(packet, state, network, daa)?;
             Ok(keys.binding().assignment == assignment && keys.binding().seat == seat)
         })

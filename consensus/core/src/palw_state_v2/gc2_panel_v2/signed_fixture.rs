@@ -77,7 +77,7 @@ pub(in crate::palw_state_v2) fn selected<T>(
     visit:impl FnOnce(&PalwChainStateV2,&PalwChainStateV2,&PalwStateDeltaV2,Gc2Profile,&GateCAssignment<'_>,&[Vec<u8>;2])->T,
 )->T{
     let h=Hash64::from_u64_word;
-    let profile=Gc2Profile::from_retained_original(parent.gc2_protocol_manifest().unwrap().unwrap(),&src.work).unwrap();
+    let profile=Gc2Profile::from_retained_original(parent.gc2_protocol_manifest().unwrap().unwrap(),&src.work,parent.gc2_public_activation().unwrap()).unwrap();
     let mut extras=PalwTransitionExtrasV1::default(); extras.gc2_protocol_profile=Some(profile);extras.private_common_admission=true;
     let keys=[47,48,49,50].map(|seed|ml_dsa_87::generate_key_pair([seed;32]));
     let epoch=params.epoch_length();

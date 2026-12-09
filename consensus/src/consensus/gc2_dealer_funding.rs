@@ -78,7 +78,7 @@ impl Consensus {
     {
         self.with_gc2_funding_at_v1(tip, slot, |state, context, origin| {
             let Some(origin) = origin else { return Ok(None) };
-            if !kaspa_consensus_core::palw_gc2::shared_court_schedule::is_shared_id(context.terms().capacity_policy) {
+            if !kaspa_consensus_core::palw_gc2::shared_court_schedule::is_shared_id_for_params(&self.config.params, context.terms().capacity_policy) {
                 return context.stage_funding(&self.config.params, self, state, &origin, payload, input);
             }
             // The signed carrier will be placed in the candidate source block.

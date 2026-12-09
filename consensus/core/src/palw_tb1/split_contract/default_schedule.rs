@@ -40,6 +40,17 @@ pub fn rules_id() -> Hash64 {
     });
     *ID
 }
+pub(crate) fn rules_id_for_scope(public: Option<PublicActivationV1>) -> io::Result<Hash64> {
+    let Some(activation) = public else { return Ok(rules_id()) };
+    let id = activation.id().map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("{why:?}")))?;
+    Ok(Hash64::from_bytes(Sha3_512::new()
+        .chain_update(b"MISAKA/testnet-12/TB1/default-schedule-rules/v1")
+        .chain_update(id.as_byte_slice()).chain_update(rules_id().as_byte_slice()).finalize().into()))
+}
+fn activation_daa(params: &Params) -> u64 {
+    params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
+        .map_or(ACTIVATION_DAA, |activation| activation.manifest.activation_daa)
+}
 fn first_assignment() -> Hash64 {
     static ID: LazyLock<Hash64> = LazyLock::new(|| FIRST_ASSIGNMENT.parse().expect("adopted unsigned assignment"));
     *ID
@@ -58,6 +69,16 @@ pub fn required_for_assignment(
     let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing default lineage predecessor"))?;
     let Some(selected) = state.tb1_common_role_assignment(round)? else { return Ok(false) };
     if selected.freeze != assignment || selected.round != round { return Ok(false); }
+    if let Some(activation) = params.isolated_gc2_profile().and_then(Gc2Profile::public_activation) {
+        if state.gc2_public_activation()? != Some(activation) {
+            return Err(invalid("selected public activation row differs from configured capability"));
+        }
+        if parent.epoch_number == activation.rules.predecessor_generation {
+            return Ok(parent.assignment == activation.rules.predecessor_assignment && assignment == activation.rules.first_assignment);
+        }
+        if parent.epoch_number < activation.rules.predecessor_generation { return Ok(false); }
+        return Ok(state.tb1_successor_proposal(parent.assignment)?.is_some());
+    }
     if assignment == first_assignment() { return Ok(true); }
     Ok(state.tb1_successor_proposal(parent.assignment)?.is_some())
 }
@@ -171,7 +192,7 @@ impl Refusal {
 fn gc2_minima_fit(params: &Params) -> io::Result<bool> {
     use crate::palw_native_carriage_v22::{NativeCarrierEnvelopeV22, NativeCarriageMassParamsV22};
     let native = NativeCarriageMassParamsV22::from_consensus_params(params);
-    let supply = shared_court_schedule::SHARED_SUPPLY;
+    let supply = shared_court_schedule::supply_for_params(params);
     let mut remaining = [0; 6];
     for (axis, value) in remaining.iter_mut().enumerate() {
         let Some(left) = supply.total[axis].checked_sub(supply.ordinary[axis]) else { return Ok(false) };
@@ -218,8 +239,8 @@ fn review_candidate(params: &Params, state: &PalwChainStateV2, assignment: Hash6
 }
 
 pub fn derive(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<DefaultScheduleProposal> {
-    if daa < ACTIVATION_DAA || !required_for_assignment(params, state, assignment, daa)? {
-        return Err(invalid("default schedule is outside its adopted isolated lineage or activation"));
+    if daa < activation_daa(params) || !required_for_assignment(params, state, assignment, daa)? {
+        return Err(invalid("default schedule is outside its adopted lineage or activation"));
     }
     unsigned(params, state, assignment, daa)?;
     if let Some(proposal) = state.tb1_successor_proposal(assignment)? {
@@ -235,7 +256,9 @@ pub fn derive(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa
     let original = parent.opening.next().ok_or_else(|| invalid("exhausted successor opening"))?;
     let freeze = state.tb1_common_role_freeze(source)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
     let selected = state.tb1_common_role_assignment(source)?.ok_or_else(|| invalid("missing selected ROLE result"))?;
-    if parent.epoch_number < 4 { return Err(invalid("default schedule must follow held generation four")); }
+    if params.isolated_gc2_profile().and_then(Gc2Profile::public_activation).is_none() && parent.epoch_number < 4 {
+        return Err(invalid("default schedule must follow held generation four"));
+    }
     if !params.palw_tb1_stage_capacity_policy()
         .is_some_and(|policy| policy.reserves_schedule_consents(freeze.terms.max_candidates)) {
         return Err(invalid("original ROLE reserve cannot retain the complete default proposal"));
@@ -270,8 +293,8 @@ pub fn verify_source(params: &Params, source: &PalwChainStateV2, assignment: Has
 pub(crate) fn recheck_capacity(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64,
     proposal: &DefaultScheduleProposal,
 ) -> io::Result<()> {
-    if daa < ACTIVATION_DAA || !required_for_assignment(params, state, assignment, daa)? {
-        return Err(invalid("default proposal is outside its adopted isolated lineage or activation"));
+    if daa < activation_daa(params) || !required_for_assignment(params, state, assignment, daa)? {
+        return Err(invalid("default proposal is outside its adopted lineage or activation"));
     }
     let source = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
     let parent = state.tb1_common_handover(source)?.ok_or_else(|| invalid("missing predecessor opening"))?;
@@ -283,14 +306,15 @@ pub(crate) fn recheck_capacity(params: &Params, state: &PalwChainStateV2, assign
         .map_err(|why| io::Error::new(io::ErrorKind::WouldBlock, why.reason()))
 }
 
-pub(crate) fn rules_details() -> serde_json::Value {
-    serde_json::json!({"version":RULES_VERSION,"id":rules_id(),"maxBlueShift":MAX_BLUE_SHIFT,
+pub(crate) fn rules_details(public: Option<PublicActivationV1>) -> io::Result<serde_json::Value> {
+    Ok(serde_json::json!({"version":RULES_VERSION,"id":rules_id_for_scope(public)?,
+        "scope":if public.is_some() { "public testnet-12" } else { "isolated adopted lineage" },"maxBlueShift":MAX_BLUE_SHIFT,
         "sourceLeadBlue":SOURCE_LEAD_BLUE,"panelAdvanceBlue":PANEL_ADVANCE_BLUE,
         "execAfterPanelReadyBlue":EXEC_AFTER_PANEL_READY_BLUE,"execReadyToCloseBlue":EXEC_READY_TO_CLOSE_BLUE,
         "panelAfterExecCloseBlue":PANEL_AFTER_EXEC_CLOSE_BLUE,"roleDelayBlue":ROLE_DELAY_BLUE,
-        "releaseBeforeEndDaa":RELEASE_BEFORE_END_DAA,"activationDaa":ACTIVATION_DAA,"firstAssignment":FIRST_ASSIGNMENT,"canonicalBlueRenewal":"preserve packing without repeating initial migration offsets","gc2StageUnits":GC2_UNITS,"gc2ObservationBlue":GC2_OBSERVATION_BLUE,
+        "releaseBeforeEndDaa":RELEASE_BEFORE_END_DAA,"activationDaa":public.map_or(ACTIVATION_DAA, |a| a.manifest.activation_daa),"firstAssignment":public.map_or_else(first_assignment, |a| a.rules.first_assignment),"canonicalBlueRenewal":"preserve packing without repeating initial migration offsets","gc2StageUnits":GC2_UNITS,"gc2ObservationBlue":GC2_OBSERVATION_BLUE,
         "candidateOrder":"ascending uniform blue shift within min(original blue stride, maxBlueShift)",
-        "guarantee":"necessary capacity and order only; actual accepted predecessors, DAA, slot, funding and shared room remain required"})
+        "guarantee":"necessary capacity and order only; actual accepted predecessors, DAA, slot, funding and shared room remain required"}))
 }
 
 #[cfg(test)]

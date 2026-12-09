@@ -198,7 +198,7 @@ pub(crate) fn check_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     // Missing issuance rows are valid for awards predating the profile. Every
     // present issuance must have its own work pointer and paid award.
     for (work, _) in rows(route, b"MOE3e") {
-        route.issued_exec_credit(id(work)?).ok_or_else(invalid)?;
+        route.check_issued_exec_credit_maturity(id(work)?).map_err(|_| invalid())?;
     }
 
     let mut cursor = None;

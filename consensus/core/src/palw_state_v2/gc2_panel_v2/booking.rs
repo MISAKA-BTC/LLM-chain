@@ -415,7 +415,7 @@ impl PalwChainStateV2 {
             return Ok(None);
         };
         let manifest = self.gc2_protocol_manifest()?.ok_or_else(|| invalid("GC2 Original lacks a retained profile"))?;
-        let profile = Gc2Profile::from_retained_original(manifest, &source.work).map_err(|_| invalid("Original profile mismatch"))?;
+        let profile = Gc2Profile::from_retained_original(manifest, &source.work, self.gc2_public_activation()?).map_err(|_| invalid("Original profile mismatch"))?;
         if manifest.version != 2 {
             return Ok(None);
         }

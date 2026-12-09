@@ -121,11 +121,13 @@ fn checked_charge(
             .map_err(|_|"invalid GC2 forfeiture authority or consumption preflight")?;
         custody_bytes=custody_bytes.checked_add(consumption_bytes).and_then(|n|n.checked_add(authority_bytes)).ok_or("GC2 forfeiture authority read charge overflows")?;
         if authority_bytes>0 {
-            // Six fixed-width authentication rows. Their dynamic heap is zero;
-            // reserve concrete retained authority plus bounded serialized captures.
+            // Fixed authentication rows have no dynamic heap. A public
+            // contract additionally retains its exact bounded activation row.
+            let authority_bound=super::super::gc2_original_receipt::authorization_read_bound(route)
+                .map_err(|_|"invalid public GC2 authority read bound")?;
             let fixed=std::mem::size_of::<super::super::gc2_original_receipt::Gc2ForfeitureAuthorization>()
                 +std::mem::size_of::<super::super::gc2_original_receipt::OriginalSource>()
-                +consumption_bytes+2*super::super::gc2_original_receipt::MAX_AUTHORIZATION_READ_BYTES;
+                +consumption_bytes+2*authority_bound;
             decoded_heap=decoded_heap.checked_add(fixed).ok_or("GC2 forfeiture native preflight overflows")?;
         }
         if let Some(raw)=route.aux.get(&(TABLE,MaturitySearch::key(claim))) {
@@ -406,6 +408,7 @@ pub(in crate::palw_state_v2) fn advance_deferred_maturity_with_gc2(
     let final_opening=custody_opening(builder.state.kernel_route.as_ref().ok_or(bad("missing mature candidate ledger"))?,
         claim,&locked,&updated,&funding).map_err(bad)?;
     if final_opening.current!=current {return Err(bad("maturity planned remainder differs from receipts"))}
+    super::exec_credit::issue_on_first_maturity(builder,parent,claim,&updated,&final_opening)?;
     if debits.is_empty(){return Ok(None)}
     let remainder=current.map(|(outpoint,amount)|(outpoint,UtxoEntry::new(amount,entry.script_public_key.clone(),entry.block_daa_score,entry.is_coinbase)));
     Ok(Some(DeferredSourceDebit{input,entry,remainder}))

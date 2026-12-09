@@ -18,7 +18,7 @@ use std::{collections::BTreeSet,fs,io::{self,Read,Write},path::{Path,PathBuf},sy
 fn invalid(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::InvalidData,why.to_string())}
 fn unavailable(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::WouldBlock,why.to_string())}
 #[derive(Debug,Clone)]
-pub struct VerifiedBootstrapV1 {profile:Hash64, commitments:BootstrapCommitments}
+pub struct VerifiedBootstrapV1 {profile:Hash64, public_activation:Option<Hash64>, commitments:BootstrapCommitments}
 impl VerifiedBootstrapV1 {
     pub fn profile_id(&self)->Hash64{self.profile}
     pub fn commitments(&self)->&BootstrapCommitments{&self.commitments}
@@ -54,7 +54,7 @@ impl Inventory<'_> {
 }
 
 pub(crate) fn installed(profile:Gc2Profile)->io::Result<VerifiedBootstrapV1>{
-    VERIFIED.get().filter(|proof|proof.profile_id()==profile.id() && proof.commitments()==&profile.manifest().bootstrap)
+    VERIFIED.get().filter(|proof|proof.profile_id()==profile.id() && proof.public_activation==profile.public_activation_id() && proof.commitments()==&profile.manifest().bootstrap)
         .cloned().ok_or_else(||unavailable("four native predecessor DBs and original journals have not been audited for this profile"))
 }
 #[derive(Clone,Debug,serde::Deserialize)]
@@ -402,6 +402,9 @@ fn audit_one(
         || header.daa_score>=profile.manifest().activation_daa || store.state_root_of(point).map_err(unavailable)?!=state.state_root() {
         return Err(invalid("bootstrap header, type, retained native root and original state differ"));
     }
+    if let Some(activation) = profile.public_activation() {
+        activation.check_bootstrap_state(&state)?;
+    }
     inventory.event("nativeSource",Some(point),"verified",serde_json::json!({"consensusDb":source.consensus_db,"daa":header.daa_score,"blue":header.blue_score}),
         serde_json::json!({"nativeInnerStateRoot":state.state_root(),"headerUtxoRoot":header.utxo_commitment,"headerEvmRoot":header.evm_commitment_root,
             "headerAcceptedIdRoot":header.accepted_id_merkle_root}))?;
@@ -537,9 +540,25 @@ pub fn audit_four_with_inventory(
     capture_reader:&mut impl CaptureReader,
     mut emit:impl FnMut(InventoryEvent)->io::Result<()>,
 )->io::Result<Vec<AuditReport>> {
-    if !legacy.is_paid_devnet() || legacy.isolated_gc2_profile().is_some() || profile.manifest().version!=2{
-        return Err(invalid("four-DB predecessor audit requires original paid parameters and a fresh profile 2"));
-    }
+    // Public callers pass the installed prospective configuration. Its exact
+    // validated historical preimage is retained by the normal override parser;
+    // clearing selected fields here would invent a different predecessor.
+    let legacy = if let Some(activation) = profile.public_activation() {
+        activation.validate_current(legacy).map_err(|why| invalid(format!("{why:?}")))?;
+        if legacy.isolated_gc2_profile() != Some(profile) {
+            return Err(invalid("public bootstrap profile differs from the installed capability"));
+        }
+        let predecessor = legacy.public_gc2_predecessor().ok_or_else(|| invalid("missing exact public predecessor configuration"))?;
+        if activation.adopt(predecessor).map_err(|why| invalid(format!("{why:?}")))? != profile {
+            return Err(invalid("public bootstrap capability differs from its exact predecessor"));
+        }
+        predecessor
+    } else {
+        if !legacy.is_paid_devnet() || legacy.isolated_gc2_profile().is_some() || profile.manifest().version!=2 {
+            return Err(invalid("four-DB predecessor audit requires original paid parameters or a validated public activation"));
+        }
+        legacy
+    };
     let point=profile.manifest().bootstrap.block;
     let mut physical=BTreeSet::new();
     let mut journals=BTreeSet::new();
@@ -586,14 +605,19 @@ pub fn audit_four_with_inventory(
         failures=failures.checked_add(log.failures).ok_or_else(||invalid("inventory failure count overflow"))?;
     }
     let pinned=common==Some(profile.manifest().bootstrap);
-    let complete=complete_inventory(failures,reports.len(),activate,pinned);
+    // A public descriptor already commits exact roots. Even its audit-only
+    // command must fail on a different checkpoint; isolated inventory discovery
+    // keeps its existing read-only, unpinned report behavior.
+    let require_pinned=activate || profile.public_activation_id().is_some();
+    let complete=complete_inventory(failures,reports.len(),require_pinned,pinned);
     emit(InventoryEvent{version:1,database:0,class:"inventoryComplete",subject:Some(point),status:if complete{"complete"}else{"incomplete"},
-        source:serde_json::json!({"profile":profile.id(),"requestedActivation":activate}),observed:serde_json::json!({"failures":failures,
+        source:serde_json::json!({"profile":profile.id(),"requestedActivation":activate,"pinnedBootstrapRequired":require_pinned}),observed:serde_json::json!({"failures":failures,
             "completeMatchingDatabases":reports.len(),"matchesPinnedBootstrap":pinned})})?;
     if !complete_inventory(failures,reports.len(),false,pinned){return Err(unavailable(format!("four-database inventory incomplete: {failures} failed checks; {} complete matching databases",reports.len())));}
+    if require_pinned && !pinned{return Err(invalid("four complete audits disagree with the operator-pinned bootstrap"));}
     if activate{
         if !complete{return Err(invalid("four complete audits disagree with the operator-pinned bootstrap"));}
-        let proof=VerifiedBootstrapV1{profile:profile.id(),commitments:profile.manifest().bootstrap};
+        let proof=VerifiedBootstrapV1{profile:profile.id(),public_activation:profile.public_activation_id(),commitments:profile.manifest().bootstrap};
         if VERIFIED.set(proof).is_err(){installed(profile)?;}
     }
     Ok(reports)

@@ -28,11 +28,20 @@ fn accepted_link(profile:Gc2Profile,parent:Hash64,parent_root:Hash64,daa:u64)->G
 fn point(block:Hash64,daa:u64)->PalwBlockContextV2{PalwBlockContextV2{block,daa_score:daa,blue_score:daa,subsidy:0}}
 #[test]
 fn gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original_parent() {
+    release_and_undo(None);
+}
+
+#[test]
+fn first_gc2_maturity_issues_one_active_schedule_credit_and_undo_removes_it() {
+    release_and_undo(Some(super::exec_credit::tests::policy(201)));
+}
+
+fn release_and_undo(schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>) {
     use crate::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2;
     let (mut state,claim,_,award,funding,entry,genesis)=restorable_gc2_maturity_version(true);
     let source=state.gc2_original_source(claim).unwrap().unwrap();
     let manifest=state.gc2_protocol_manifest().unwrap().unwrap();
-    let profile=Gc2Profile::from_retained_original(manifest,&source.work).unwrap();
+    let profile=Gc2Profile::from_retained_original(manifest,&source.work,state.gc2_public_activation().unwrap()).unwrap();
     let mut params=palw_t12_shipped_params();params.isolated_gc2=Some(profile);
     let fold_params=PalwStateParamsV2::new(100,10,10,20,500,1000,h(1),4,1000,100,1000,0).unwrap().with_fp_quanta(8,64).unwrap();
     install_selected_gate_c_fixture(&mut state,claim);
@@ -40,6 +49,21 @@ fn gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original
     let policy=Policy{from_daa:20,notice:5,hard:10,material:60,liability:70,data:1,reexecution:1,filing:1,adjudication:1,inclusion:1,
         daa_per_service_unit:1,replay_units_per_daa:1,network_stock_bytes:100000,evidence_bytes:1000,source_body_bytes:1000,max_position_tiles:10};
     let close=source.work.execution_anchor;
+    if schedule.is_some() {
+        // Give the existing native-maturity fixture a live producer/model and
+        // its original TB1 close; no certificate or positive-work gate is bypassed.
+        state.classes.insert(award.model, PalwClassStateV2 {
+            artifact_root:h(970),slash_value_per_pwu:1,pwu_rule:PalwPwuRuleV2::MaxPerAttempt(1),
+            status:PalwClassStatusV2::Active,registered_daa:0,registrant_bond:None,fused_attention:false,
+        });
+        state.bonds.insert(award.miner, PalwBondStateV2 {
+            pubkey:vec![1;2592],operator_id:h(971),collateral:100,slashed:0,status:PalwBondStatusV2::Active,
+            registered_daa:0,payout_payload:h(972),capable_classes:[award.model].into_iter().collect(),
+        });
+        let route=state.kernel_route.as_mut().unwrap();
+        route.aux.insert((TABLE,key(b'z',award.model.as_byte_slice())),borsh::to_vec(&h(970)).unwrap());
+        route.aux.insert((TABLE,[b"TB1WCLS1".as_slice(),close.as_byte_slice()].concat()),borsh::to_vec(&h(973)).unwrap());
+    }
     let cert=ExecCertificateReceipt{certificate:h(901),parent:h(902),close,freeze_id:h(903).as_bytes(),seed:[4;32]};
     let route=state.kernel_route.as_mut().unwrap();
     for (prefix,id,bytes) in [
@@ -61,7 +85,7 @@ fn gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original
     let two=install_scoped_source(state.kernel_route.as_mut().unwrap(),&manifest,b.block(),4,h(125),h(126),h(127),86,true,(b_root,b.effective_order()));
     install_selected_gate_c_fixture(&mut state,two);
     state.set_last_point_for_tests(Some(point(tip.block(),90)));
-    let extras=PalwTransitionExtrasV1::default();
+    let extras=PalwTransitionExtrasV1 { testnet_winner_contracts:schedule.is_some(),exec_schedule_policy:schedule,..Default::default() };
     let mut builder=TransitionBuilder::new(&state,&fold_params,false,false,false,false,&extras);
     let next=point(h(950),201);
     builder.entries.push(PalwDeltaEntryV2::LastPoint{old:state.last_point().copied(),new:Some(next)});
@@ -83,6 +107,22 @@ fn gc2_selected_descendants_release_the_actual_coinbase_and_undo_at_the_original
             Ok(witness.finish(request))
         }).unwrap().expect("positive selected work released the original custody");
     assert_eq!(visited,2);
+    assert_eq!(builder.state.winner_exec_credit(award.work).map(|(_,owner,expiry)|(owner,expiry)),
+        schedule.map(|policy|(claim,next.daa_score+policy.credit_lifetime_daa)));
+    if schedule.is_some() {
+        let route=builder.state.kernel_route.as_ref().unwrap();
+        crate::palw_state_v2::exec_carrier::restore::check_snapshot(route).unwrap();
+        let mut missing=route.clone();
+        missing.aux.remove(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim)));
+        assert!(crate::palw_state_v2::exec_carrier::restore::check_snapshot(&missing).is_err());
+        let mut substituted=route.clone();
+        let raw=substituted.aux.get_mut(&(TABLE,maturity_receipt::claim_key(maturity_receipt::MATURE,claim))).unwrap();
+        // The native GC2 record ends in the two selected WorkKey witnesses.
+        // Replacing the second by the first cannot preserve a right on restore.
+        let end=raw.len();let first=raw[end-128..end-64].to_vec();
+        raw[end-64..].copy_from_slice(&first);
+        assert!(crate::palw_state_v2::exec_carrier::restore::check_snapshot(&substituted).is_err());
+    }
     let custody = builder.state.moe3_deferred_custody_view(claim).unwrap().unwrap();
     let expected = match custody.phase {
         DeferredCustodyPhase::Matured => "matured",

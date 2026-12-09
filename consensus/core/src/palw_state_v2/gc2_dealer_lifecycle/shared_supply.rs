@@ -12,7 +12,7 @@ use super::{TABLE, conditional, invalid, key, plan2, shared_units};
 use crate::{
     Hash64,
     config::params::Params,
-    palw_gc2::shared_court_schedule::{PERIOD, SHARED_SUPPLY, UNIT_LIMIT, UNIT_WIDTH, is_shared_id},
+    palw_gc2::shared_court_schedule::{PERIOD, UNIT_WIDTH, is_shared_id_for_state, supply_for_params, supply_for_state},
     palw_tb1::{stage_capacity::SelectedRangeReader, winner_capacity::gc2_budget::conditional::ConditionalStage},
 };
 use std::io;
@@ -35,7 +35,8 @@ pub(in crate::palw_state_v2) struct DealerCalendar {
 
 impl DealerCalendar {
     pub(in crate::palw_state_v2) fn load(state: &PalwChainStateV2, exclude: Option<Hash64>) -> io::Result<Self> {
-        let mut c = Self { held: Vec::new(), retained: 0, stock_cap: SHARED_SUPPLY.retained_bytes, remaining: 65_536 };
+        let supply = supply_for_state(state)?;
+        let mut c = Self { held: Vec::new(), retained: 0, stock_cap: supply.retained_bytes, remaining: 65_536 };
         let Some(route) = state.kernel_route() else { return Ok(c) };
         c.retained = plan2::unfunded_authorization_stock(route, exclude)?;
         let mut push = |first: u64, last: u64, load: PhaseLoad, legacy: bool, edges: Option<Vec<u64>>| -> io::Result<()> {
@@ -71,7 +72,7 @@ impl DealerCalendar {
             }
             let row = conditional::read(route, id)?.ok_or_else(|| invalid("missing conditional dealer booking"))?;
             if !route.aux.contains_key(&(TABLE, key(FUNDING_KEY, id))) {
-                if !is_shared_id(row.policy_id()) {
+                if !is_shared_id_for_state(state, row.policy_id())? {
                     let pending = plan2::read_pending(route, id)?.ok_or_else(|| invalid("missing original dealer funding policy"))?;
                     c.stock_cap = c.stock_cap.min(pending.policy.shared.retained_bytes);
                 }
@@ -185,19 +186,20 @@ impl DealerCalendar {
         last: u64,
         stock: u64,
     ) -> io::Result<(u64, [u64; 2])> {
-        if self.stock_cap < SHARED_SUPPLY.retained_bytes {
+        let supply = supply_for_state(state)?;
+        if self.stock_cap < supply.retained_bytes {
             return Err(invalid("an unconverted predecessor PLAN3 requires its original exclusive Court calendar"));
         }
         let mut tb1 = SelectedRangeReader::new(state)?;
         let upper = tb1.upper(first, last)?;
         check_stock(state, first, self.retained, stock, tb1.upper(first, u64::MAX)?[5], self.stock_cap)?;
-        let verifier = add(add(self.verifier_peak(first, last)?, SHARED_SUPPLY.ordinary[5])?, upper[2])?;
-        let mass = [add(upper[0], SHARED_SUPPLY.ordinary[2])?, add(upper[1], SHARED_SUPPLY.ordinary[3])?];
+        let verifier = add(add(self.verifier_peak(first, last)?, supply.ordinary[5])?, upper[2])?;
+        let mass = [add(upper[0], supply.ordinary[2])?, add(upper[1], supply.ordinary[3])?];
         Ok((
-            SHARED_SUPPLY.total[5].checked_sub(verifier).ok_or_else(|| invalid("shared verifier supply exhausted"))?,
+            supply.total[5].checked_sub(verifier).ok_or_else(|| invalid("shared verifier supply exhausted"))?,
             [
-                SHARED_SUPPLY.total[2].checked_sub(mass[0]).ok_or_else(|| invalid("shared compute Mass exhausted"))?,
-                SHARED_SUPPLY.total[3].checked_sub(mass[1]).ok_or_else(|| invalid("shared transient Mass exhausted"))?,
+                supply.total[2].checked_sub(mass[0]).ok_or_else(|| invalid("shared compute Mass exhausted"))?,
+                supply.total[3].checked_sub(mass[1]).ok_or_else(|| invalid("shared transient Mass exhausted"))?,
             ],
         ))
     }
@@ -216,6 +218,7 @@ impl PalwChainStateV2 {
         if !shared {
             return self.gc2_marker_overlaps(now, last);
         }
+        let supply = supply_for_state(self)?;
         let dealers = DealerCalendar::load(self, None)?;
         let mut court = CourtPhaseCalendar::from_state(self)?;
         let mut tb1 = SelectedRangeReader::new(self)?;
@@ -231,12 +234,12 @@ impl PalwChainStateV2 {
             return Ok(true);
         }
         let current = court.load_in_range(now, now)?.load.resources[5];
-        if add(add(current, peak[2])?, SHARED_SUPPLY.ordinary[5])? > SHARED_SUPPLY.total[5] {
+        if add(add(current, peak[2])?, supply.ordinary[5])? > supply.total[5] {
             return Ok(true);
         }
         let total =
-            PhaseLoad { resources: SHARED_SUPPLY.total, io: SHARED_SUPPLY.io_available, transport: SHARED_SUPPLY.transport_available };
-        let ordinary = PhaseLoad { resources: SHARED_SUPPLY.ordinary, ..PhaseLoad::default() };
+            PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+        let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
         for w in &dealers.held {
             if w.last < now {
                 continue;
@@ -313,7 +316,8 @@ pub(super) fn plan_with_court(
     exclude: Option<Hash64>,
     projected: Option<(u64, u64, (u8, u8, u64), crate::palw_tb1::winner_capacity::ServiceVector, u64)>,
 ) -> io::Result<Vec<UnitWindow>> {
-    if policy.shared != SHARED_SUPPLY || !is_shared_id(policy.id()?) {
+    let supply = supply_for_state(state)?;
+    if policy.shared != supply || !is_shared_id_for_state(state, policy.id()?)? {
         return Err(invalid("invalid shared dealer funding policy"));
     }
     let mut court = CourtPhaseCalendar::from_state(state)?;
@@ -345,10 +349,10 @@ pub(super) fn plan_with_court(
     let point = state.last_point().ok_or_else(|| invalid("missing actual shared dealer parent"))?;
     let specs = funded_vss_source_stages(accepted, point.blue_score, exchange_until_blue, UNIT_WIDTH, &specs)?;
     let total =
-        PhaseLoad { resources: SHARED_SUPPLY.total, io: SHARED_SUPPLY.io_available, transport: SHARED_SUPPLY.transport_available };
-    let ordinary = PhaseLoad { resources: SHARED_SUPPLY.ordinary, ..PhaseLoad::default() };
+        PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+    let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
     let (_, windows) =
-        plan_units_in_protected_phases(accepted, UNIT_WIDTH, UNIT_LIMIT, &specs, PERIOD, eligible, |low, high, own| {
+        plan_units_in_protected_phases(accepted, UNIT_WIDTH, supply.positions, &specs, PERIOD, eligible, |low, high, own| {
             let old = court.load_in_range(low, high)?;
             if let Some(end) = old.blocked_through {
                 return Ok(Some(end));
@@ -375,7 +379,8 @@ pub(super) fn agreed_windows(
     exclude: Option<Hash64>,
     prior: &shared_units::BookedUnits,
 ) -> io::Result<()> {
-    if !is_shared_id(policy.id()?) || policy.shared != SHARED_SUPPLY {
+    let supply = supply_for_state(state)?;
+    if !is_shared_id_for_state(state, policy.id()?)? || policy.shared != supply {
         return Err(invalid("original shared dealer terms missing"));
     }
     let mut court = CourtPhaseCalendar::from_state(state)?;
@@ -383,8 +388,8 @@ pub(super) fn agreed_windows(
     let mut tb1 = SelectedRangeReader::new(state)?;
     check_stock(state, accepted, other.retained, retained, tb1.upper(accepted, u64::MAX)?[5], other.stock_cap)?;
     let total =
-        PhaseLoad { resources: SHARED_SUPPLY.total, io: SHARED_SUPPLY.io_available, transport: SHARED_SUPPLY.transport_available };
-    let ordinary = PhaseLoad { resources: SHARED_SUPPLY.ordinary, ..PhaseLoad::default() };
+        PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+    let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
     let mut windows = prior.windows();
     for stage in stages {
         for _ in 0..stage.units {
@@ -408,8 +413,9 @@ pub(super) fn agreed_windows(
     Ok(())
 }
 pub(super) fn native_width(params: &Params) -> io::Result<()> {
+    let supply = supply_for_params(params);
     if params.mergeset_size_limit_history().upper_bound() != UNIT_WIDTH
-        || SHARED_SUPPLY.total[2..=4].iter().any(|&x| x > params.max_block_mass)
+        || supply.total[2..=4].iter().any(|&x| x > params.max_block_mass)
     {
         return Err(invalid("shared funding ceiling differs from native marker or Mass bounds"));
     }
@@ -637,6 +643,7 @@ fn selected_stages(
     use sha3::{Digest, Sha3_512};
     let point = state.last_point().ok_or_else(|| invalid("selected calendar parent is missing"))?;
     let policy_id = policy.id()?;
+    let supply = supply_for_state(state)?;
     let prospective_claim = match version {
         selected_calendar::VERSION => false,
         selected_calendar::CLAIM_VERSION => true,
@@ -644,7 +651,7 @@ fn selected_stages(
     };
     if origin.block == Hash64::default() || (parent_edge == 0) != (origin.block == point.block)
         || parent_edge > u64::from(max_edges) || u64::from(max_edges) > selected_calendar::MAX_SELECTED_EDGES
-        || !matches!(edge_step, None | Some(1)) || !is_shared_id(policy_id) || policy.shared != SHARED_SUPPLY
+        || !matches!(edge_step, None | Some(1)) || !is_shared_id_for_state(state, policy_id)? || policy.shared != supply
     {
         return Err(invalid("selected dealer calendar scope, origin or native edge bound differs"));
     }
@@ -713,8 +720,8 @@ fn selected_stages(
         let tb1_stock = SelectedRangeReader::new(state)?.upper(accepted_daa, u64::MAX)?[5];
         check_stock(state, accepted_daa, other.retained, retained, tb1_stock, other.stock_cap)?;
         let total =
-            PhaseLoad { resources: SHARED_SUPPLY.total, io: SHARED_SUPPLY.io_available, transport: SHARED_SUPPLY.transport_available };
-        let ordinary = PhaseLoad { resources: SHARED_SUPPLY.ordinary, ..PhaseLoad::default() };
+            PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+        let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
         for stage in stages {
             if !fits(total, ordinary, PhaseLoad::default(), stage_load(stage))? {
                 return Err(selected_calendar::no_capacity("individual signed stage cannot fit beside ordinary processing"));
@@ -763,8 +770,8 @@ fn selected_stages(
     let mut court = CourtPhaseCalendar::from_state(state)?;
     let mut other = DealerCalendar::load(state, exclude)?;
     let mut tb1 = SelectedRangeReader::new(state)?;
-    let total = PhaseLoad { resources: SHARED_SUPPLY.total, io: SHARED_SUPPLY.io_available, transport: SHARED_SUPPLY.transport_available };
-    let ordinary = PhaseLoad { resources: SHARED_SUPPLY.ordinary, ..PhaseLoad::default() };
+    let total = PhaseLoad { resources: supply.total, io: supply.io_available, transport: supply.transport_available };
+    let ordinary = PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() };
     let (role_booking, role_positions) = role_projection::reserve(state, &epoch, &successor, point, parent_edge, single, max_edges, stages[6].deadline,
         |carrier, edge, at| {
             other.charge()?;
@@ -863,6 +870,7 @@ type ActualRoom = ([u64; 6], u64, u64);
 /// Residual service on this actual next selected header. Conditional
 /// obligations have no interval claims on future free markers.
 fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Option<ActualRoom>> {
+    let supply = supply_for_state(state)?;
     let parent = state.last_point().ok_or_else(|| invalid("missing selected parent for conditional service"))?;
     if blue <= parent.blue_score || daa < parent.daa_score {
         return Ok(None);
@@ -898,14 +906,14 @@ fn actual_room(state: &PalwChainStateV2, blue: u64, daa: u64) -> io::Result<Opti
         return Ok(None);
     }
     let tb1 = PhaseLoad { resources: [0, 0, t[0], t[1], 0, t[2]], io: t[3], transport: t[4] };
-    let used = protected.load.checked_add(tb1)?.checked_add(PhaseLoad { resources: SHARED_SUPPLY.ordinary, ..PhaseLoad::default() })?;
+    let used = protected.load.checked_add(tb1)?.checked_add(PhaseLoad { resources: supply.ordinary, ..PhaseLoad::default() })?;
     let mut left = [0; 6];
     for (axis, room) in left.iter_mut().enumerate() {
-        let Some(value) = SHARED_SUPPLY.total[axis].checked_sub(used.resources[axis]) else { return Ok(None) };
+        let Some(value) = supply.total[axis].checked_sub(used.resources[axis]) else { return Ok(None) };
         *room = value;
     }
-    let Some(io) = SHARED_SUPPLY.io_available.checked_sub(used.io) else { return Ok(None) };
-    let Some(transport) = SHARED_SUPPLY.transport_available.checked_sub(used.transport) else { return Ok(None) };
+    let Some(io) = supply.io_available.checked_sub(used.io) else { return Ok(None) };
+    let Some(transport) = supply.transport_available.checked_sub(used.transport) else { return Ok(None) };
     Ok((left[0] > 0).then_some((left, io, transport)))
 }
 

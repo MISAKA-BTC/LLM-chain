@@ -1,5 +1,5 @@
 //! Canonical identifiers and exact work weighting for the isolated GC2 contract.
-//! Public activation is absent; legacy credit has no implicit promotion path.
+//! Public activation requires an explicit pinned descriptor; legacy credit is never promoted implicitly.
 pub mod anchor;
 pub mod attestation;
 pub mod certificate;
@@ -14,6 +14,7 @@ pub mod original;
 pub mod panel;
 pub mod panel_v2;
 pub mod profile;
+pub mod public_activation;
 pub mod registration;
 pub mod relay;
 pub mod runtime;

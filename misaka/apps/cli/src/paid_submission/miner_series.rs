@@ -1,8 +1,8 @@
 //! One miner's finite authorizations. Other participants follow selected state independently.
-use super::{assignment::Assignment, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment};
+use super::{assignment::Assignment, follow_on::{self, JobGuard, RoleInputs, Target}, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment};
 use crate::{CliResult, node::Ctx};
 use kaspa_consensus_core::Hash64;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
@@ -14,12 +14,38 @@ use std::{
 struct Series {
     genesis: Hash64,
     assignments: Vec<Job>,
+    follow_on: Option<follow_on::Goal>,
+}
+
+// The bound is an operator input/memory limit, never a protocol Work target.
+const MAX_SERIES_JOBS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SeriesAssignment {
+    Selected(Assignment),
+    Prior { successor_of_job: usize },
+}
+
+impl SeriesAssignment {
+    fn directory_name(self) -> String {
+        match self { Self::Selected(a)=>a.directory_name(), Self::Prior{successor_of_job}=>format!("successor-of-job-{successor_of_job}") }
+    }
+    fn resolve(self, index:usize, prior:&[Option<Hash64>]) -> Result<Assignment,crate::CliError> {
+        match self {
+            Self::Selected(a)=>Ok(a),
+            Self::Prior{successor_of_job} if successor_of_job<index => prior.get(successor_of_job).copied().flatten()
+                .map(|successor_of|Assignment::Successor{successor_of})
+                .ok_or_else(||error(format!("job {index} requires job {successor_of_job}'s actual retained selected assignment; no future cohort is inferred"))),
+            Self::Prior{..}=>Err(error("successor_of_job must name a strictly earlier job")),
+        }
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Job {
-    assignment: Assignment,
+    assignment: SeriesAssignment,
     request: PathBuf,
     mine_request: PathBuf,
     panel_signers: Option<PathBuf>,
@@ -27,15 +53,23 @@ struct Job {
     shared_exec: bool,
     producer_rpc: Option<String>,
     panel_archive_provider: Option<std::net::SocketAddr>,
+    role_inputs: Option<RoleInputs>,
 }
 
 impl Series {
     fn validate(&self, isolated_devnet: bool) -> CliResult {
-        if self.assignments.is_empty() {
-            return Err(error("miner series requires at least one assignment"));
+        if self.assignments.is_empty() || self.assignments.len()>MAX_SERIES_JOBS {
+            return Err(error("miner series requires one to 64 explicit job authorizations"));
         }
         let mut seen = HashSet::new();
-        for job in &self.assignments {
+        for (index,job) in self.assignments.iter().enumerate() {
+            if let SeriesAssignment::Prior{successor_of_job}=job.assignment {
+                if self.follow_on.is_none() || successor_of_job>=index {return Err(error("relative successor requires a bounded follow-on goal and a strictly earlier job"));}
+            }
+            if self.follow_on.is_some() {
+                if job.shared_exec {return Err(error("follow-on uses independently authorized Individual jobs"));}
+                job.role_inputs.as_ref().ok_or_else(||error("follow-on job omits its normal owner/Panel/PLAN6 funding prerequisites"))?.validate()?;
+            }
             if let Some(endpoint) = &job.producer_rpc {
                 if !job.shared_exec || endpoint.trim().is_empty() {
                     return Err(error("a producer RPC requires shared EXEC and a nonempty endpoint"));
@@ -61,23 +95,33 @@ impl Series {
 mod award_receipts;
 
 pub(crate) async fn run(
-    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool,
+    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
     let bytes = misaka_cli::paid_hex64::read(manifest, 64 << 10).map_err(error)?;
     let series: Series = serde_json::from_slice(&bytes).map_err(error)?;
     series.validate(ctx.paid_devnet.is_some())?;
+    if quote_only && (inspect_authority || inspect_rewards) {return Err(error("unsigned quote is separate from key-authority and reward inspection"));}
     let base = manifest.parent().unwrap_or(Path::new("."));
     if inspect_rewards {
         let checkpoint = checkpoint.ok_or_else(|| error("reward review requires an authorized checkpoint"))?;
         return award_receipts::inspect(ctx, &series, outbox, checkpoint).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
+    let target=series.follow_on.as_ref().map(|goal|Target::load(base,&root,series.genesis,goal)).transpose()?;
+    let binding=serde_json::json!({"manifestSha256":follow_on::sha(&bytes),"genesis":series.genesis,
+        "target":target.as_ref().map(|t|t.identity()),"workingDirectory":std::env::current_dir().map_err(error)?});
+    if !quote_only && !inspect_authority && target.is_some() {
+        super::signing_journal::retain(&root.join(".follow-on-series.json"),&binding,16<<10)?;
+    }
     let mut pending = Vec::new();
-    for job in series.assignments {
-        let miner = base.join(job.mine_request);
-        let signers = job.panel_signers.map(|path| base.join(path));
-        let mut inputs = MinerInputs::load(&base.join(job.request), &miner, signers.as_deref())?;
+    let mut unique_inputs=HashSet::new();
+    let mut role_funding_files=Vec::new();
+    for (index,job) in series.assignments.into_iter().enumerate() {
+        let miner = base.join(&job.mine_request);
+        let request=base.join(&job.request);
+        let signers = job.panel_signers.as_ref().map(|path| base.join(path));
+        let mut inputs = MinerInputs::load(&request, &miner, signers.as_deref())?;
         if job.shared_exec && signers.is_some() {
             return Err(error("PANEL payee directions for a shared EXEC belong to the producer"));
         }
@@ -86,17 +130,76 @@ pub(crate) async fn run(
             None if job.shared_exec => super::ExecDraftRoute::ConnectedNode,
             None => super::ExecDraftRoute::Individual,
         };
-        pending.push((job.assignment, miner, inputs, job.panel_archive_provider));
+        if target.is_some() && let Some(role)=&job.role_inputs {
+            role_funding_files.extend(role.funding_files(base).into_iter().map(|path|(index,path)));
+        }
+        let guard=match (&target,job.role_inputs) {
+            (Some(target),Some(role))=>Some(JobGuard::new(target.clone(),index,base,&root.join(job.assignment.directory_name()),
+                role,&request,&miner,signers.as_deref(),&inputs)?),
+            _=>None,
+        };
+        if target.is_some() {
+            let fees=follow_on::public_fees(&inputs)?;
+            follow_on::check_unique_fees(fees.iter().map(|(_,fee)|fee),&mut unique_inputs)?;
+            for point in follow_on::supplier_response_inputs(&inputs)? {
+                if !unique_inputs.insert(point) {return Err(error("finite series repeats a supplier response or fee input"));}
+            }
+        }
+        pending.push((job.assignment, miner, inputs, job.panel_archive_provider,guard));
+    }
+    let series_funding=target.as_ref().map(|_|follow_on::SeriesFunding::new(unique_inputs,role_funding_files));
+    if let Some(funding)=&series_funding {
+        // During normal execution, restore signed duties before checking future
+        // jobs' mutable public prerequisites. The fresh guard checks the same inventory.
+        if quote_only || inspect_authority {funding.check()?;}
+        for (_,_,_,_,guard) in &mut pending {
+            if let Some(guard)=guard {guard.bind_series_funding(funding.clone());}
+        }
+    }
+    if quote_only {
+        let node=crate::wallet::connect(ctx).await?;
+        super::check_paid_profile(&node).await?;
+        if node.params.genesis.hash!=series.genesis {return Err(error("series quote genesis differs"));}
+        let anchor=match checkpoint {Some(pin)=>Some(pin.open(&node).await?),None=>None};
+        let tip=super::worker_sink(&node).await?;
+        let (view,head)=super::selected_carriage(&node,tip).await?;
+        let mut jobs=Vec::new();let mut prior=Vec::new();
+        for (index,(selector,_,inputs,_,guard)) in pending.iter().enumerate() {
+            let directory=root.join(selector.directory_name());
+            let retained=JobGuard::recorded_assignment(&directory,series.genesis)?;
+            let resolved=match selector.resolve(index,&prior) {
+                Ok(Assignment::Exact(id))=>Some(id),
+                Ok(Assignment::Successor{successor_of})=>view.state.tb1_cohort_successor(successor_of).map_err(error)?.map(|r|r[0]),
+                Err(_)=>None,
+            };
+            let prerequisites=match guard {Some(g)=>g.prerequisites(&node,&view,&head,resolved,false).await?.1,None=>serde_json::Value::Null};
+            let registration_quote=if directory.join("registration.json").try_exists().map_err(error)? {
+                serde_json::json!({"status":"retained-registration-requires-normal-resume","freshSignatureAllowed":false})
+            } else {follow_on::registration_quote(&node,&view,&head,resolved,inputs).await?};
+            jobs.push(serde_json::json!({"job":index,"assignment":selector,"selectedAssignment":resolved,
+                "retainedAssignment":retained,"prerequisites":prerequisites,"slot":inputs.intent.slot(),
+                "funding":follow_on::public_fees(inputs)?.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>(),
+                "registrationQuote":registration_quote}));
+            prior.push(retained);
+        }
+        let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
+        if let Some(anchor)=anchor {anchor.check(&node).await?;}
+        if let Some(funding)=&series_funding {funding.check()?;}
+        if super::worker_sink(&node).await?!=tip {return Err(error("selected tip changed during finite-series quote"));}
+        println!("{}",serde_json::json!({"outcome":"finite_series_unsigned_preflight","genesis":series.genesis,
+            "sink":tip,"stateParent":view.parent,"stateParentDaa":view.parent_daa,"manifest":binding,
+            "target":target,"jobs":jobs,"privateKeyReads":0,"signatures":0,"submitted":false}));
+        return Ok(());
     }
     if inspect_authority {
         let mut jobs = Vec::new();
-        for (assignment, _, inputs, _) in &pending {
-            let mut spent = HashSet::new();
+        let mut spent = HashSet::new();
+        for (assignment, _, inputs, _, _) in &pending {
             let owner = inputs.intent.inspect_funding(&mut spent).map_err(error)?;
             for signer in inputs.signers.iter().flatten() { signer.inspect_funding(&mut spent)?; }
             let opening = super::checked_miner_job(&inputs.intent, &inputs.miner)?;
             let producer = inputs.miner.inspect_funding(owner, &mut spent).map_err(error)?;
-            let mut points: Vec<_> = spent.into_iter().collect();
+            let mut points: Vec<_> = spent.iter().copied().collect();
             points.sort_by_key(|p| (p.transaction_id, p.index));
             #[cfg(feature = "paid-devnet")]
             let eligible_replay_actors = ctx.paid_devnet.as_ref().map(|params| -> Result<Vec<Hash64>, crate::CliError> {
@@ -115,11 +218,22 @@ pub(crate) async fn run(
         return Ok(());
     }
     let mut resolved = HashSet::new();
-    for (assignment, miner, inputs, provider) in pending {
-        let dir = root.join(assignment.directory_name());
+    let mut prior=Vec::new();
+    for (index,(selector, miner, inputs, provider,guard)) in pending.into_iter().enumerate() {
+        let dir = root.join(selector.directory_name());
         fs::create_dir_all(&dir).map_err(error)?;
         fs::File::open(&root).and_then(|parent| parent.sync_all()).map_err(error)?;
         let output = dir.join("original.json");
+        let assignment=match selector.resolve(index,&prior) {
+            Ok(assignment)=>assignment,
+            Err(e) if target.is_some() && !dir.join("registration.json").try_exists().map_err(error)?
+                && !output.try_exists().map_err(error)? => {
+                println!("{}",serde_json::json!({"outcome":"follow_on_prerequisite_unavailable","job":index,
+                    "reason":e.to_string(),"assignment":selector,"newSignatures":0}));
+                prior.push(None);continue;
+            }
+            Err(e)=>return Err(e),
+        };
         let result = mine_authorized_assignment(
             ctx,
             assignment,
@@ -128,16 +242,21 @@ pub(crate) async fn run(
             &output,
             inputs,
             Some((series.genesis, &mut resolved, checkpoint)),
+            guard.as_ref(),
         )
         .await;
         if let Err(e) = result {
-            if e.code == crate::exit::PAID_WINDOW_EXPIRED { continue; }
+            if e.code == crate::exit::PAID_WINDOW_EXPIRED {
+                prior.push(JobGuard::recorded_assignment(&dir,series.genesis)?);continue;
+            }
             return Err(e);
         }
-        if let Some(provider) = provider {
+        prior.push(JobGuard::recorded_assignment(&dir,series.genesis)?);
+        if let Some(provider) = provider && output.try_exists().map_err(error)? {
             super::panel_archive::upload(ctx, provider, &miner, &output, checkpoint).await?;
         }
     }
+    if let Some(target)=target {target.finish(ctx,checkpoint).await?;}
     Ok(())
 }
 
@@ -182,5 +301,26 @@ mod tests {
         assert!(parse(vec![]).validate(false).is_err());
         assert!(parse(vec![job(id, "a"), job(id, "b")]).validate(false).is_err());
         assert!(parse(vec![job(id, "a"), job(Hash64::from_u64_word(1), "b")]).validate(false).is_ok());
+    }
+
+    #[test]
+    fn future_jobs_require_a_recorded_prior_assignment_and_cannot_cycle() {
+        let h=Hash64::from_u64_word;
+        let next=SeriesAssignment::Prior{successor_of_job:0};
+        assert!(next.resolve(0,&[]).is_err());
+        assert!(next.resolve(1,&[None]).is_err());
+        assert_eq!(next.resolve(1,&[Some(h(7))]).unwrap(),Assignment::Successor{successor_of:h(7)});
+        assert!(SeriesAssignment::Prior{successor_of_job:2}.resolve(1,&[Some(h(7))]).is_err());
+        assert_eq!(next.directory_name(),"successor-of-job-0");
+        let raw=serde_json::json!({"successor_of_job":0,"successor_of":h(9)});
+        assert!(serde_json::from_value::<SeriesAssignment>(raw).is_err());
+    }
+
+    #[test]
+    fn job_budget_is_finite_without_redefining_confirmation_work() {
+        let jobs=(0..=MAX_SERIES_JOBS).map(|i|serde_json::json!({"assignment":Hash64::from_u64_word(i as u64+1),
+            "request":"public-request.json","mine_request":"public-miner.json"})).collect::<Vec<_>>();
+        let series:Series=serde_json::from_value(serde_json::json!({"genesis":Hash64::from_u64_word(1),"assignments":jobs})).unwrap();
+        assert!(series.validate(false).is_err());
     }
 }

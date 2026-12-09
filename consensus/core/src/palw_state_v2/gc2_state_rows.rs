@@ -25,6 +25,12 @@ wire_struct!(fold::IsolatedDealerDescriptor; u64, u64, u16, u32, Hash64);
 wire_struct!(IsolatedGc2Manifest; u16, Hash64, Hash64, u16, u64, BootstrapCommitments, HistoryLimits,
     CertificationRules, fold::IsolatedDealerDescriptor, [u8; 64], u32, Option<MaturityRules>, Option<ForfeitureRules>);
 wire_struct!(super::gc2_protocol_profile::ProtocolProfileRow; u16, IsolatedGc2Manifest);
+use crate::palw_gc2::public_activation::{PublicActivationV1, PublicServiceRulesV1};
+wire_struct!(crate::palw_tb1::winner_clock::Policy; u64, u64, u64, u64, u64, u64, u64, u64,
+    u64, u64, u64, u64, u64, u64, u64, u32);
+wire_struct!(PublicServiceRulesV1; u16, Hash64, Hash64, u64, u64,
+    crate::palw_tb1::winner_clock::Policy, calendar::SharedSupply);
+wire_struct!(PublicActivationV1; u16, IsolatedGc2Manifest, PublicServiceRulesV1);
 
 wire_struct!(gc2_certification::DatedReceipt; u16, Hash64, Hash64, Hash64, Hash64, u64);
 wire_struct!(SelectedCertificationReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, [u8; 64]);
@@ -79,6 +85,7 @@ pub(super) fn scan<R: Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io
         return super::gc2_fault_receipt::Gc2FaultReceipt::scan_native_wire_v1(frame);
     }
     if key == super::gc2_protocol_profile::PROFILE_KEY { return super::gc2_protocol_profile::ProtocolProfileRow::scan_native_wire_v1(frame); }
+    if key == super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY { return PublicActivationV1::scan_native_wire_v1(frame); }
     if key == dealer::PROFILE_KEY { return dealer::DealerProfile::scan_native_wire_v1(frame); }
     if key == fold::TRIALS_KEY || key == lifecycle::PLAN_COUNT { return u32::scan_native_wire_v1(frame); }
     if has_suffix(dealer::ACTIVE_SLOT_PREFIX, 64) { return dealer::DealerGrant::scan_native_wire_v1(frame); }
@@ -132,4 +139,19 @@ mod tests {
         let legacy = [b"gc2/".as_slice(), &[0; 61]].concat();
         assert!(accepts(&legacy, h.as_byte_slice()));
     }
+
+    #[test]
+    fn public_activation_row_has_one_exact_bounded_native_shape() {
+        let (_, activation) = crate::palw_gc2::public_activation::fixture();
+        let key = super::super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY;
+        let raw = borsh::to_vec(&activation).unwrap();
+        assert!(raw.len() <= crate::palw_gc2::public_activation::MAX_BYTES);
+        assert!(accepts(key, &raw));
+        assert!(!accepts(key, &raw[..raw.len() - 1]));
+        let mut trailing = raw.clone();
+        trailing.push(0);
+        assert!(!accepts(key, &trailing));
+        assert!(!accepts(b"gc2/public-activation/v2", &raw));
+    }
+
 }

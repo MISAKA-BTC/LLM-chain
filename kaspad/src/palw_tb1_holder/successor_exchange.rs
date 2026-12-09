@@ -195,7 +195,8 @@ impl Exchange {
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
             gc2: gc2::Worker::new(params),
             fees: funding::Fees::open(root, params.genesis.hash,
-                params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA))?,
+                params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
+                    || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA))?,
             root: root.into(),
             listener,
             current_assignment: None,

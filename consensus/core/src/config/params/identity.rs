@@ -28,6 +28,13 @@ impl Params {
     /// The same shape applies to `TokenParams`: its fences cannot be armed without also freezing
     /// the emission constants that are `TBD` while it is inert, and those are not fences either.
     pub(super) fn normalize_values_a_scheduled_fence_drags_with_it(&mut self) {
+        // The immutable public capability carries its schedule with it. Drop it
+        // only from this identity-only clone; a future deployment must still peer
+        // with its predecessor before activation. Full params/schedule retain it.
+        if self.palw_public_gc2.is_some_and(|profile| profile.manifest().activation_daa != 0) {
+            self.palw_public_gc2 = None;
+            self.palw_public_gc2_predecessor = None;
+        }
         if self.palw_t12_model_governance.is_some_and(|p| p.activation_daa == u64::MAX) {
             self.palw_t12_model_governance = None;
         }
@@ -1452,6 +1459,10 @@ impl Params {
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
             isolated_gc2: _,
+            // Public capability is hashed separately in full; predecessor is audit-only
+            // configuration whose exact consensus pins are already in that capability.
+            palw_public_gc2: _,
+            palw_public_gc2_predecessor: _,
         } = self;
         vec![
             ("palw_bootstrap_activation", *palw_bootstrap_activation),
@@ -1778,6 +1789,11 @@ impl Params {
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
+            ("palw_public_gc2", self.palw_public_gc2.map(|profile| ForkActivation::new(profile.manifest().activation_daa))),
+            ("palw_public_gc2_maturity", self.palw_public_gc2.and_then(|profile|
+                profile.manifest().maturity.map(|rules| ForkActivation::new(rules.from_daa)))),
+            ("palw_public_gc2_forfeiture", self.palw_public_gc2.and_then(|profile|
+                profile.manifest().forfeiture.map(|rules| ForkActivation::new(rules.from_daa)))),
             ("palw_ticket_qualified_panel_v1", palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_moe3_market_burn_v2", palw_moe3_market_burn_v2.filter(|f| *f != ForkActivation::never())),
             ("palw_court_clock_v2", *palw_court_clock_v2),
@@ -3176,6 +3192,12 @@ impl Params {
             h.write(b"palw_tb1_all_eligible_bonds_role_duties_v2");
             h.write(cut.to_le_bytes());
         }
+        // Unset contributes no bytes: historical T12 and isolated identities remain exact.
+        // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
+            h.write(b"palw_public_gc2_activation_v1");
+            h.write(id.as_byte_slice());
+        }
         h.finalize()
     }
 
@@ -3555,8 +3577,23 @@ impl Params {
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
             isolated_gc2: _,
+            // Public capability is hashed separately in full; predecessor is audit-only
+            // configuration whose exact consensus pins are already in that capability.
+            palw_public_gc2,
+            palw_public_gc2_predecessor: _,
         } = self;
 
+        // Report the independently validated capability's fence to schedule and
+        // readiness visitors. Do not rewrite its signed descriptor; identity-only
+        // normalization removes the whole prospective capability above.
+        if let Some(profile) = *palw_public_gc2 {
+            let manifest = profile.manifest();
+            for mut coordinate in [Some(manifest.activation_daa),
+                manifest.maturity.map(|rules| rules.from_daa),
+                manifest.forfeiture.map(|rules| rules.from_daa)].into_iter().flatten() {
+                visit(&mut coordinate);
+            }
+        }
         fork(crescendo_activation, visit);
         fork(pow_blake2b_sha3_activation, visit);
         fork(pow_palw_activation, visit);
@@ -5286,6 +5323,10 @@ impl Params {
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
             isolated_gc2: _,
+            // Public capability is hashed separately in full; predecessor is audit-only
+            // configuration whose exact consensus pins are already in that capability.
+            palw_public_gc2: _,
+            palw_public_gc2_predecessor: _,
         } = self;
 
         let mut h = ConsensusParamsId::new();
@@ -6988,6 +7029,12 @@ impl Params {
             h.write(manifest.as_byte_slice());
         }
 
+        // Unset contributes no bytes: historical T12 and isolated identities remain exact.
+        // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
+            h.write(b"palw_public_gc2_activation_v1");
+            h.write(id.as_byte_slice());
+        }
         h.finalize()
     }
 }

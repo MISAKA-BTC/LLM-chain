@@ -307,3 +307,26 @@ fn gc2_retained_original_requires_the_exact_o2_prompt_opening() {
     carrier.gc2.as_mut().unwrap().job_tokens = Some(JobTokenOpening::from_tokens(&[7]).unwrap());
     assert!(source.check_carrier(&carrier).is_err());
 }
+
+
+#[test]
+fn public_authority_preflight_adds_only_the_actual_bounded_public_row() {
+    let (mut route, claim) = fixture(30);
+    let legacy = forfeiture_authorization_preflight(&route, claim).unwrap();
+    assert_eq!(legacy, 3820);
+    assert_eq!(authorization_read_bound(&route).unwrap(), MAX_AUTHORIZATION_READ_BYTES);
+    let (_, public) = crate::palw_gc2::public_activation::fixture();
+    let raw = borsh::to_vec(&public).unwrap();
+    assert!(raw.len() <= crate::palw_gc2::public_activation::MAX_BYTES);
+    let bytes = raw.len();
+    let key = (TABLE, gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec());
+    route.aux.insert(key.clone(), raw);
+    // Resource measurement does not grant public authority to this isolated
+    // source; the native profile reader still rejects its unrelated manifest.
+    assert!(gc2_protocol_profile::read_public_activation(&route).is_err());
+    assert_eq!(authorization_read_bound(&route).unwrap(), MAX_AUTHORIZATION_READ_BYTES + bytes);
+    assert_eq!(forfeiture_authorization_preflight(&route, claim).unwrap(), legacy + bytes);
+    route.aux.insert(key, vec![0; crate::palw_gc2::public_activation::MAX_BYTES + 1]);
+    assert!(authorization_read_bound(&route).is_err());
+    assert!(forfeiture_authorization_preflight(&route, claim).is_err());
+}

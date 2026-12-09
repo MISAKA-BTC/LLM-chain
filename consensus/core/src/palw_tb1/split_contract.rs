@@ -8,7 +8,7 @@ use crate::{
     Hash64,
     api::ConsensusApi,
     config::params::Params,
-    palw_gc2::{profile::Gc2Profile, shared_court_schedule},
+    palw_gc2::{profile::Gc2Profile, public_activation::PublicActivationV1, shared_court_schedule},
     palw_state_v2::PalwChainStateV2,
 };
 use sha3::{Digest, Sha3_512};
@@ -26,16 +26,18 @@ fn invalid(s: &'static str) -> io::Error {
 }
 
 pub(crate) fn active_profile(profile: Gc2Profile, daa: u64) -> bool {
-    daa >= FROM_DAA && shared_court_schedule::active(profile, daa)
+    profile.public_activation().is_some_and(|activation| daa >= activation.manifest.activation_daa)
+        || (daa >= FROM_DAA && shared_court_schedule::active(profile, daa))
 }
 pub fn active(params: &Params, daa: u64) -> bool {
     params.isolated_court_schedule_active_at(daa) && params.isolated_gc2_profile_at(daa).is_some_and(|p| active_profile(p, daa))
 }
-pub fn history_anchor() -> Hash64 {
-    *ANCHOR
+pub fn history_anchor(params: &Params) -> Hash64 {
+    params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
+        .map_or(*ANCHOR, |activation| activation.manifest.bootstrap.block)
 }
-pub fn on_held_history(native: &dyn ConsensusApi, parent: Hash64) -> io::Result<bool> {
-    native.palw_gc2_checked_ancestor_v1(*ANCHOR, parent)
+pub fn on_held_history(params: &Params, native: &dyn ConsensusApi, parent: Hash64) -> io::Result<bool> {
+    native.palw_gc2_checked_ancestor_v1(history_anchor(params), parent)
 }
 
 pub(crate) fn family() -> Hash64 {
@@ -55,6 +57,35 @@ pub(crate) fn family() -> Hash64 {
     *FAMILY
 }
 
+fn public_family(activation_id: Hash64) -> Hash64 {
+    Hash64::from_bytes(Sha3_512::new()
+        .chain_update(b"MISAKA/testnet-12/TB1/signed-service-windows/v1")
+        .chain_update(activation_id.as_byte_slice())
+        .chain_update(family().as_byte_slice()).finalize().into())
+}
+pub(crate) fn family_for_profile(profile: Gc2Profile) -> Hash64 {
+    profile.public_activation_id().map_or_else(family, public_family)
+}
+fn family_for_scope(public: Option<PublicActivationV1>) -> io::Result<Hash64> {
+    public.map_or_else(|| Ok(family()), |activation| activation.id().map(public_family)
+        .map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("{why:?}"))))
+}
+
+/// A retained public row cannot reinterpret an older signed cohort. Its first
+/// new cohort has one exact predecessor; each later caller must prove the
+/// retained predecessor proposal before using this scope.
+fn scope_for_history(public: Option<PublicActivationV1>, parent: &Handover, assignment: Hash64)
+    -> io::Result<Option<PublicActivationV1>> {
+    let Some(activation) = public else { return Ok(None) };
+    if parent.epoch_number < activation.rules.predecessor_generation { return Ok(None); }
+    if parent.epoch_number == activation.rules.predecessor_generation
+        && (parent.assignment != activation.rules.predecessor_assignment || assignment != activation.rules.first_assignment)
+    {
+        return Err(invalid("public successor differs from its adopted first selection"));
+    }
+    Ok(Some(activation))
+}
+
 pub(crate) struct Terms {
     pub(crate) digest: Hash64,
     pub(crate) windows: SplitWindows,
@@ -62,6 +93,7 @@ pub(crate) struct Terms {
     predecessor: Hash64,
     opening: Hash64,
     pub(crate) amendment: Option<Hash64>,
+    public: Option<PublicActivationV1>,
 }
 
 pub(crate) fn terms_from_history(
@@ -71,9 +103,11 @@ pub(crate) fn terms_from_history(
     selected: &CommonRoleAssignment,
     assignment: Hash64,
     proposed: Option<&DefaultScheduleProposal>,
+    public: Option<PublicActivationV1>,
 ) -> io::Result<Terms> {
+    let public = scope_for_history(public, parent, assignment)?;
     let opening = parent.opening.next().ok_or_else(|| invalid("exhausted successor opening"))?;
-    if parent.epoch_number < 3
+    if (public.is_none() && parent.epoch_number < 3)
         || parent.round() != freeze.round
         || freeze.id() != assignment
         || selected.round != freeze.round
@@ -88,7 +122,7 @@ pub(crate) fn terms_from_history(
     let original = opening;
     let opening = original.commitment();
     let body = borsh::to_vec(&(
-        family(),
+        family_for_scope(public)?,
         authority,
         parent.assignment,
         generation,
@@ -101,7 +135,7 @@ pub(crate) fn terms_from_history(
     let digest = Hash64::from_bytes(
         Sha3_512::new().chain_update(b"MISAKA/TB1/new-cohort/split-service-consent/v1").chain_update(body).finalize().into(),
     );
-    let mut terms = Terms { digest, windows, generation, predecessor: authority, opening, amendment: None };
+    let mut terms = Terms { digest, windows, generation, predecessor: authority, opening, amendment: None, public };
     if let Some(proposal) = proposed {
         let proposed = &proposal.opening;
         default_schedule::validate_shape(&original, proposal)?;
@@ -112,7 +146,7 @@ pub(crate) fn terms_from_history(
             .chain_update(terms.digest.as_byte_slice())
             .chain_update(borsh::to_vec(&original)?)
             .chain_update(borsh::to_vec(proposed)?)
-            .chain_update(default_schedule::rules_id().as_byte_slice())
+            .chain_update(default_schedule::rules_id_for_scope(public)?.as_byte_slice())
             .chain_update(proposal.source_parent.as_byte_slice())
             .chain_update(proposal.rules_version.to_le_bytes())
             .finalize().into());
@@ -159,7 +193,13 @@ pub(crate) fn selected_terms_with_proposal(
     let auth = state.tb1_cohort_authority(parent.assignment)?.ok_or_else(|| invalid("missing predecessor authority"))?;
     let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
     let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| invalid("successor seats have not been selected"))?;
-    terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed)
+    let public = state.gc2_public_activation()?;
+    if public.is_some_and(|a| parent.epoch_number > a.rules.predecessor_generation)
+        && state.tb1_successor_proposal(parent.assignment)?.is_none()
+    {
+        return Err(invalid("public successor is missing its retained KEY06 predecessor"));
+    }
+    terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed, public)
 }
 
 fn unsigned(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<Terms> {
@@ -169,7 +209,7 @@ fn unsigned(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: 
         || state.tb1_cohort_certificate(assignment)?.is_some()
         || state.tb1_stage_reservation(assignment)?.is_some()
     {
-        return Err(invalid("split consent requires a new, uncertified successor on the active isolated profile"));
+        return Err(invalid("split consent requires a new, uncertified successor on the active adopted profile"));
     }
     let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
     let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
@@ -198,9 +238,10 @@ pub fn signing_terms_details(
         return Err(invalid("selected successor schedule requires TB1KEY06 consent"));
     }
     Ok(serde_json::json!({
-        "termsId":terms.digest, "family":family(), "generation":terms.generation, "assignment":assignment,
-        "predecessorAuthority":terms.predecessor, "originalOpening":terms.opening, "fromDaa":FROM_DAA,
-        "r12Anchor":R12_ANCHOR, "windows":terms.windows,
+        "termsId":terms.digest, "family":family_for_scope(terms.public)?, "generation":terms.generation, "assignment":assignment,
+        "predecessorAuthority":terms.predecessor, "originalOpening":terms.opening,
+        "fromDaa":terms.public.map_or(FROM_DAA, |a| a.manifest.activation_daa),
+        "historyAnchor":history_anchor(params), "windows":terms.windows,
         "serviceOrder":["shortFreeze","release","certificate","nextCohortAuthorizationForRoleOnly"],
         "consent":"The original service windows apply unless all four new seats consent to these exact subwindows; unanimous consent binds the subwindows.",
         "clock":"DAA half-open; selected ancestry, funding and the original blue closes also apply"
@@ -211,9 +252,11 @@ pub fn signing_terms_details(
 /// quorum can sign the event-mode plan commitment. Original schedule bytes
 /// and all predecessor duties remain in the signed statement.
 pub(crate) fn event_digest(terms: &Terms) -> io::Result<Hash64> {
-    if terms.generation < 5 { return Err(invalid("event successor must follow held generation four")); }
+    if terms.public.is_none() && terms.generation < 5 { return Err(invalid("event successor must follow held generation four")); }
     Ok(Hash64::from_bytes(Sha3_512::new()
-        .chain_update(if terms.amendment.is_some() {
+        .chain_update(if terms.public.is_some() {
+            b"MISAKA/testnet-12/TB1/selected-schedule-service-consent/v6".as_slice()
+        } else if terms.amendment.is_some() {
             b"MISAKA/TB1/isolated/selected-schedule-service-consent/v6".as_slice()
         } else {
             b"MISAKA/TB1/isolated/conditional-service-consent/v5".as_slice()
@@ -308,7 +351,7 @@ pub fn proposal_signing_terms_details(
         "termsId":event_digest(&terms)?, "generation":terms.generation, "assignment":assignment,
         "predecessorAuthority":terms.predecessor, "binding":"TB1KEY06", "gc2PlanVersion":6,
         "sourceParent":proposal.source_parent, "rulesVersion":proposal.rules_version,
-        "defaultRules":default_schedule::rules_details(),
+        "defaultRules":default_schedule::rules_details(terms.public)?,
         "proposalBytes":default_schedule::PROPOSAL_BYTES,
         "proposalHex":faster_hex::hex_string(&borsh::to_vec(proposal)?),
         "originalOpening":opening_details(&original), "proposedOpening":opening_details(&proposal.opening),
@@ -345,7 +388,7 @@ mod event_tests {
     fn future_generation_terms_change_the_predecessor_vote_and_cannot_reuse_a_held_digest() {
         let h=Hash64::from_u64_word;
         let mut terms=Terms{digest:h(15),windows:SplitWindows::from_outer([(10,50),(60,100),(110,150)]).unwrap(),
-            generation:4,predecessor:h(12),opening:h(13),amendment:None};
+            generation:4,predecessor:h(12),opening:h(13),amendment:None,public:None};
         assert!(event_digest(&terms).is_err());
         terms.generation=5;
         let first=event_digest(&terms).unwrap();

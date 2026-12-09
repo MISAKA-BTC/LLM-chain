@@ -62,7 +62,13 @@ pub(super) fn check_version(
     params: &Params, native: &dyn ConsensusApi, state: &PalwChainStateV2, source: Hash64,
     signed: Hash64, accepting_daa: u64, version: Option<u16>,
 ) -> io::Result<()> {
-    if event_selected(params, state, accepting_daa)? {
+    let event = event_selected(params, state, accepting_daa)?;
+    if params.isolated_gc2_profile_at(accepting_daa).is_some_and(|p| p.public_activation_id().is_some())
+        && (!event || version != Some(super::plan2::EVENT_VERSION))
+    {
+        return Err(invalid("public GC2 requires PLAN6 and the accepted KEY06 successor"));
+    }
+    if event {
         let source_parent = native.get_selected_parent_hash(source)
             .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e.to_string()))?;
         let mut original = None;
@@ -75,8 +81,8 @@ pub(super) fn check_version(
         })?;
         if original.ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "signed GC2 source unavailable"))? {
             if version != Some(super::plan2::EVENT_VERSION) || signed != source_parent
-                || !crate::palw_tb1::split_contract::on_held_history(native, signed)? {
-                return Err(invalid("GC2 event cohort requires its signed PLAN6 on the isolated history"));
+                || !crate::palw_tb1::split_contract::on_held_history(params, native, signed)? {
+                return Err(invalid("GC2 event cohort requires its signed PLAN6 on the adopted history"));
             }
             return Ok(());
         }
@@ -351,12 +357,12 @@ pub fn quote(
         params.isolated_gc2_profile_at(tip.daa_score).ok_or_else(|| invalid("selected calendar requires an isolated GC2 profile"))?;
     if accepted_daa < tip.daa_score
         || !crate::palw_tb1::split_contract::active(params, tip.daa_score)
-        || !crate::palw_tb1::split_contract::on_held_history(native, anchor)?
+        || !crate::palw_tb1::split_contract::on_held_history(params, native, anchor)?
         || grant.round.profile != profile.dealer_id()
         || grant.round.genesis != profile.manifest().genesis
         || grant.round.network != profile.manifest().network
         || grant.round.slot == Hash64::default()
-        || !crate::palw_gc2::shared_court_schedule::is_shared_id(policy.id()?)
+        || !crate::palw_gc2::shared_court_schedule::is_shared_id_for_profile(profile, policy.id()?)
         || tip.blue_score >= grant.exchange_from_blue
         || accepted_daa >= grant.round.release_from_daa
     {

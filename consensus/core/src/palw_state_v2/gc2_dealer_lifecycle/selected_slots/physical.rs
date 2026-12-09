@@ -98,8 +98,8 @@ impl Group {
     fn bandwidth(&self) -> Option<[u64; 2]> {
         Some([self.utxo_bytes.checked_add(self.bytes)?, self.bytes])
     }
-    fn fits_ordinary(&self) -> bool {
-        let r = crate::palw_gc2::shared_court_schedule::SHARED_SUPPLY.ordinary;
+    fn fits_ordinary(&self, params: &Params) -> bool {
+        let r = crate::palw_gc2::shared_court_schedule::supply_for_params(params).ordinary;
         self.bytes <= r[1]
             && self.compute <= r[2]
             && self.transient <= r[3]
@@ -190,7 +190,7 @@ impl PalwChainStateV2 {
                 return None;
             }
             ordinary.charge(tx, &calc, &mut lookup).ok()?;
-            if !ordinary.fits_ordinary() {
+            if !ordinary.fits_ordinary(params) {
                 return None;
             }
         }
@@ -229,7 +229,7 @@ impl PalwChainStateV2 {
                 return Ok(false);
             }
         }
-        Ok(ordinary.fits_ordinary() && fits_group(&group, &ordinary, 0, rate, room))
+        Ok(ordinary.fits_ordinary(params) && fits_group(&group, &ordinary, 0, rate, room))
     }
     pub(crate) fn gc2_original_template_fits(
         &self,
@@ -259,7 +259,7 @@ impl PalwChainStateV2 {
                 return Ok(false);
             }
         }
-        Ok(ordinary.fits_ordinary() && fits_group(&group, &ordinary, archive, rate, room))
+        Ok(ordinary.fits_ordinary(params) && fits_group(&group, &ordinary, archive, rate, room))
     }
     fn gc2_registered_claim_rate(
         &self,
@@ -342,7 +342,7 @@ impl PalwChainStateV2 {
             }
         }
         let minimum = if g14 { 2 } else { 4 };
-        if count < minimum || !ordinary.fits_ordinary() || !fits_group(&group, &ordinary, archive, rate, room) {
+        if count < minimum || !ordinary.fits_ordinary(params) || !fits_group(&group, &ordinary, archive, rate, room) {
             return Err(invalid("conditional Original/G14 group exceeds actual capacity or its signed winner rate"));
         }
         Ok(Some(ClaimQuotaProof { id, claim, block: candidate.hash(), g14 }))

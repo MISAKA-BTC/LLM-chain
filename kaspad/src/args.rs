@@ -939,6 +939,11 @@ pub struct Args {
     pub retention_period_days: Option<f64>,
 
     pub override_params_file: Option<String>,
+    /// Exact local four-source inventory for the configured public GC2 activation.
+    pub palw_gc2_bootstrap_inputs: Option<String>,
+    pub palw_gc2_bootstrap_inputs_sha256: Option<String>,
+    /// Audit and report all original obligations, then exit without installing proof.
+    pub palw_gc2_bootstrap_audit_only: bool,
     /// Pinned isolated native calibration34; command line only.
     #[serde(skip)]
     pub palw_native_calibration_snapshot: Option<String>,
@@ -1228,6 +1233,9 @@ impl Default for Args {
             palw_host_pinner: false,
             retention_period_days: None,
             override_params_file: None,
+            palw_gc2_bootstrap_inputs: None,
+            palw_gc2_bootstrap_inputs_sha256: None,
+            palw_gc2_bootstrap_audit_only: false,
             palw_native_calibration_snapshot: None,
             palw_native_calibration_root: None,
             palw_native_calibration39_snapshot: None,
@@ -4040,6 +4048,23 @@ a large RAM (~64GB) can set this value to ~3.0-4.0 and gain superior performance
                 .help("Path to a JSON file containing override parameters.")
         )
         .arg(
+            Arg::new("palw-gc2-bootstrap-inputs").long("palw-gc2-bootstrap-inputs")
+                .require_equals(true).value_parser(clap::value_parser!(String))
+                .requires("palw-gc2-bootstrap-inputs-sha256")
+                .help("Pinned four-native-DB, original journal and material inventory for an explicitly configured public testnet-12 GC2 activation."),
+        )
+        .arg(
+            Arg::new("palw-gc2-bootstrap-inputs-sha256").long("palw-gc2-bootstrap-inputs-sha256")
+                .require_equals(true).value_parser(clap::value_parser!(String))
+                .requires("palw-gc2-bootstrap-inputs")
+                .help("SHA256 of the exact public GC2 bootstrap input file; the actual four independent sources are reverified in this process."),
+        )
+        .arg(
+            Arg::new("palw-gc2-bootstrap-audit-only").long("palw-gc2-bootstrap-audit-only")
+                .action(clap::ArgAction::SetTrue).requires("palw-gc2-bootstrap-inputs")
+                .help("Read and compare the complete four-source public bootstrap inventory, report actual roots, then exit without installing activation proof."),
+        )
+        .arg(
             Arg::new("node-profile")
                 .long("node-profile")
                 .env("KASPAD_NODE_PROFILE")
@@ -4566,6 +4591,9 @@ impl Args {
             #[cfg(feature = "devnet-prealloc")]
             prealloc_amount: arg_match_unwrap_or::<u64>(&m, "prealloc-amount", defaults.prealloc_amount),
             override_params_file: m.get_one::<String>("override-params-file").cloned(),
+            palw_gc2_bootstrap_inputs: m.get_one::<String>("palw-gc2-bootstrap-inputs").cloned().or(defaults.palw_gc2_bootstrap_inputs),
+            palw_gc2_bootstrap_inputs_sha256: m.get_one::<String>("palw-gc2-bootstrap-inputs-sha256").cloned().or(defaults.palw_gc2_bootstrap_inputs_sha256),
+            palw_gc2_bootstrap_audit_only: arg_match_unwrap_or::<bool>(&m, "palw-gc2-bootstrap-audit-only", defaults.palw_gc2_bootstrap_audit_only),
             palw_native_calibration_snapshot: m.get_one::<String>("palw-native-calibration-snapshot").cloned(),
             palw_native_calibration_root: m.get_one::<String>("palw-native-calibration-root").cloned(),
             palw_native_calibration39_snapshot: m.get_one::<String>("palw-native-calibration39-snapshot").cloned(),
@@ -5484,5 +5512,21 @@ mod public_claim_target_tests {
         assert!(parse_palw_public_claims_v1(&["0".repeat(127)]).is_err());
         assert!(parse_palw_public_claims_v1(&["z".repeat(128)]).is_err());
         assert!(parse_palw_public_claims_v1(&[]).unwrap().is_empty());
+    }
+}
+
+
+#[cfg(test)]
+mod public_gc2_bootstrap_args_tests {
+    use super::Args;
+    #[test]
+    fn public_bootstrap_inputs_are_an_explicit_pair() {
+        assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs=/tmp/input.json"]).is_err());
+        assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs-sha256=aa"]).is_err());
+        assert!(Args::parse(["kaspad", "--palw-gc2-bootstrap-audit-only"]).is_err());
+        let parsed = Args::parse(["kaspad", "--palw-gc2-bootstrap-inputs=/tmp/input.json",
+            "--palw-gc2-bootstrap-inputs-sha256=aa", "--palw-gc2-bootstrap-audit-only"]).unwrap();
+        assert_eq!(parsed.palw_gc2_bootstrap_inputs.as_deref(), Some("/tmp/input.json"));
+        assert!(parsed.palw_gc2_bootstrap_audit_only);
     }
 }

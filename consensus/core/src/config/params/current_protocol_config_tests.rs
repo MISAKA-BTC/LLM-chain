@@ -53,12 +53,12 @@ fn funded_post_final_configuration_survives_operator_json_and_checks_both_bonds(
         let mut overrides = super::OverrideParams::from(shipped.clone());
         overrides.palw_common_duty = Some(settings);
         let json = serde_json::to_vec(&overrides).unwrap();
-        shipped.clone().override_params(serde_json::from_slice(&json).unwrap())
+        shipped.clone().override_params(serde_json::from_slice(&json).unwrap()).unwrap()
     };
     let mut native_change = super::OverrideParams::from(shipped.clone());
     native_change.palw_common_duty = Some(duty);
     native_change.max_block_mass = Some(shipped.max_block_mass - 1);
-    assert!(shipped.clone().override_params(native_change).validate_palw_v2().is_err());
+    assert!(shipped.clone().override_params(native_change).unwrap().validate_palw_v2().is_err());
     let candidate = configure(duty);
     candidate.validate_palw_v2().unwrap();
     assert_eq!(candidate.palw_post_final_policy_at(cut - 1), None);
@@ -282,7 +282,7 @@ fn zero_schedule_lead_preserves_separate_signed_slots() {
     params.palw_exec_schedule = Some(policy);
     assert_eq!(params.palw_winner_schedule_policy(), Some(policy));
     let encoded = serde_json::to_vec(&super::OverrideParams::from(params.clone())).unwrap();
-    let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap());
+    let restored = palw_t12_shipped_params().override_params(serde_json::from_slice(&encoded).unwrap()).unwrap();
     assert_eq!(restored.palw_winner_service_capacity, Some(service_capacity()));
     assert_eq!(restored.palw_winner_schedule_policy(), Some(policy));
     assert_eq!(restored.palw_tb1_common_roles_cut(), Some(cut));

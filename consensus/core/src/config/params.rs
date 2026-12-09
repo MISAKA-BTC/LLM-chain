@@ -319,7 +319,14 @@ pub struct OverrideParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
-    /// Optional complete private-network SCHEDULE profile. Its fields enter network identity.
+    /// Explicit public T12 GC2/TB1 activation. Unset preserves all shipped identity bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_gc2: Option<crate::palw_gc2::public_activation::PublicActivationV1>,
+    /// Exact historical overlay for public bootstrap verification. At most one level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_gc2_predecessor: Option<Box<OverrideParams>>,
+
+    /// Optional complete SCHEDULE profile. Its fields enter network identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
 
@@ -393,6 +400,8 @@ impl From<Params> for OverrideParams {
         Self {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
+            palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
+            palw_public_gc2_predecessor: p.public_gc2_predecessor().cloned().map(|prior| Box::new(Self::from(prior))),
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
             pre_crescendo_target_time_per_block: Some(p.pre_crescendo_target_time_per_block),
             difficulty_window_size: Some(p.difficulty_window_size),
@@ -2574,6 +2583,10 @@ pub struct Params {
     /// Never populated by a shipped preset or an unpinned environment variable.
     #[cfg(feature = "private-integration-config")]
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Validated public T12 capability, supplied only through explicit adoption.
+    pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Exact pre-overlay configuration. One level only; its pins are committed by the profile.
+    pub palw_public_gc2_predecessor: Option<Box<Params>>,
     /// Decoded and validated against the mainnet genesis payload before consensus startup.
     pub palw_mainnet_paid_tb1: Option<(crate::Hash64, std::sync::Arc<crate::palw_tb1::paid_profile::PaidTb1Profile>)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
@@ -5633,8 +5646,44 @@ impl Params {
         Ok(None)
     }
 
-    /// This value has already been checked against the legacy network/rule pins.
+    /// Exact historical configuration retained when a public activation is installed.
+    /// It is never reconstructed by deleting prospective fences from current Params.
+    pub fn public_gc2_predecessor(&self) -> Option<&Params> {
+        self.palw_public_gc2_predecessor.as_deref()
+    }
+
+    pub fn install_public_gc2_profile(
+        &mut self,
+        activation: crate::palw_gc2::public_activation::PublicActivationV1,
+        predecessor: Params,
+    ) -> Result<(), String> {
+        if predecessor.palw_public_gc2.is_some() || predecessor.palw_public_gc2_predecessor.is_some()
+            || predecessor.is_paid_devnet() || self.is_paid_devnet() {
+            return Err("public GC2 requires one exact public predecessor without nested activation".into());
+        }
+        #[cfg(feature = "private-integration-config")]
+        if self.isolated_gc2.is_some() || predecessor.isolated_gc2.is_some() {
+            return Err("public and isolated GC2 profiles cannot coexist".into());
+        }
+        predecessor.validate_palw_v2().map_err(|e| format!("invalid GC2 predecessor: {e}"))?;
+        let profile = activation.adopt(&predecessor)
+            .map_err(|e| format!("public GC2 profile differs from the historical predecessor: {e:?}"))?;
+        if self.palw_public_gc2.is_some_and(|existing| existing != profile) {
+            return Err("an installed public GC2 activation cannot be replaced".into());
+        }
+        let mut configured = self.clone();
+        configured.palw_public_gc2 = Some(profile);
+        configured.palw_public_gc2_predecessor = Some(Box::new(predecessor));
+        activation.validate_current(&configured)
+            .map_err(|e| format!("public GC2 profile differs from the prospective configuration: {e:?}"))?;
+        *self = configured;
+        Ok(())
+    }
+
+    /// Installed capability already checked against its exact network and predecessor pins.
+    /// The historical name is kept for common GC2 consumers on both permitted profiles.
     pub fn isolated_gc2_profile(&self) -> Option<crate::palw_gc2::profile::Gc2Profile> {
+        if let Some(profile) = self.palw_public_gc2 { return Some(profile); }
         #[cfg(feature = "private-integration-config")]
         { self.isolated_gc2 }
         #[cfg(not(feature = "private-integration-config"))]
@@ -5647,9 +5696,11 @@ impl Params {
 
     /// A separately fenced Court schedule on one operator-pinned isolated P2 profile.
     pub fn isolated_court_schedule_active_at(&self, daa: u64) -> bool {
-        self.net == NetworkId::with_suffix(NetworkType::Devnet, 1)
-            && self.isolated_gc2_profile_at(daa).is_some_and(|profile|
-                profile.manifest().genesis == self.genesis.hash && crate::palw_gc2::court_schedule::active(profile, daa))
+        self.isolated_gc2_profile_at(daa).is_some_and(|profile|
+            profile.manifest().genesis == self.genesis.hash
+                && (profile.public_activation_id().is_some()
+                    || self.net == NetworkId::with_suffix(NetworkType::Devnet, 1))
+                && crate::palw_gc2::court_schedule::active(profile, daa))
     }
 
     pub fn isolated_maturity_rules_at(&self, daa: u64) -> Option<crate::palw_gc2::profile::MaturityRules> {
@@ -5670,6 +5721,7 @@ impl Params {
     }
 
     pub fn isolated_gc2_dealer_descriptor(&self) -> Option<&crate::palw_state_v2::gc2_dealer_fold::IsolatedDealerDescriptor> {
+        if let Some(profile) = &self.palw_public_gc2 { return Some(&profile.manifest().dealer); }
         #[cfg(feature = "private-integration-config")]
         {
             self.paid_devnet_manifest().and_then(|manifest| {
@@ -5772,7 +5824,7 @@ impl Params {
     fn winner_stock_limit(&self, daa: u64) -> Option<u64> {
         if let Some(clock) = self.palw_winner_court_clock.filter(|clock| daa >= clock.from_daa) {
             let clock = if self.isolated_court_schedule_active_at(daa) {
-                crate::palw_gc2::court_schedule::revised(clock).ok()?
+                crate::palw_gc2::court_schedule::revised_for_profile(self.isolated_gc2_profile_at(daa)?, clock).ok()?
             } else {
                 clock
             };
@@ -6882,12 +6934,36 @@ impl Params {
         self.net.default_rpc_port()
     }
 
-    pub fn override_params(self, overrides: OverrideParams) -> Self {
-        // A paid-duty overlay on the unchanged public genesis must retain the
-        // historical fences. Native parameter experiments keep their existing override rules.
-        let keep_public_fences = overrides.palw_common_duty.is_some()
+    pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        let public_activation = overrides.palw_public_gc2
+            .or_else(|| self.palw_public_gc2.and_then(|profile| profile.public_activation()));
+        if self.palw_public_gc2.is_some_and(|installed| installed.public_activation() != public_activation) {
+            return Err("an installed public GC2 activation cannot be replaced".into());
+        }
+        let public_predecessor = if public_activation.is_some() {
+            let base = self.public_gc2_predecessor().cloned().unwrap_or_else(|| self.clone());
+            Some(if let Some(prior) = &overrides.palw_public_gc2_predecessor {
+                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() {
+                    return Err("public GC2 predecessor overlay cannot contain a nested activation".into());
+                }
+                base.override_params(prior.as_ref().clone())?
+            } else { base })
+        } else {
+            if overrides.palw_public_gc2_predecessor.is_some() {
+                return Err("a predecessor overlay requires an explicit public GC2 activation".into());
+            }
+            None
+        };
+        if overrides.palw_public_gc2_predecessor.is_some() {
+            // Current settings overlay the explicitly reconstructed historical settings.
+            // They never silently replace the predecessor used for the bootstrap audit.
+            self = public_predecessor.as_ref().ok_or("missing public predecessor")?.clone();
+        }
+        // A paid-duty/public-GC2 overlay on the unchanged public genesis retains
+        // historical fences. Native parameter experiments keep their existing rules.
+        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some())
             && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
-        Self {
+        let mut configured = Self {
             dns_seeders: self.dns_seeders,
             net: self.net,
             genesis: self.genesis.clone(),
@@ -7070,6 +7146,8 @@ impl Params {
             palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
+            palw_public_gc2: self.palw_public_gc2,
+            palw_public_gc2_predecessor: self.palw_public_gc2_predecessor.clone(),
             #[cfg(feature = "private-integration-config")]
             paid_devnet: self.paid_devnet.clone(),
             #[cfg(feature = "private-integration-config")]
@@ -7283,7 +7361,11 @@ impl Params {
             // §12 Phase-7: consensus-fixed (the receipts-root encoding is consensus), never overridable.
             evm_typed_receipt_root_activation_daa_score: self.evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch: self.evm_pq_launch,
+        };
+        if let (Some(activation), Some(predecessor)) = (public_activation, public_predecessor) {
+            configured.install_public_gc2_profile(activation, predecessor)?;
         }
+        Ok(configured)
     }
 }
 
@@ -8314,6 +8396,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -8727,6 +8811,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -9122,6 +9208,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -14944,6 +15032,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_public_gc2: None,
+    palw_public_gc2_predecessor: None,
     palw_winner_material_stock_bytes: None,
     palw_ticket_qualified_panel_v1: None,
     palw_moe3_market_burn_v2: None,
@@ -15170,6 +15260,8 @@ mod model_panel_one_retention_config_tests;
 
 #[cfg(test)]
 pub(crate) mod current_protocol_config_tests;
+#[cfg(test)]
+mod public_gc2_config_tests;
 
 #[cfg(test)]
 mod fingerprint_probe {

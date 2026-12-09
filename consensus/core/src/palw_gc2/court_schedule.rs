@@ -39,7 +39,8 @@ pub(super) fn matches(genesis: Hash64, profile: Hash64, daa: u64) -> bool {
 }
 
 pub fn active(profile: Gc2Profile, daa: u64) -> bool {
-    cfg!(feature = "private-integration-config") && matches(profile.manifest().genesis, profile.id(), daa)
+    profile.public_activation().is_some_and(|activation| daa >= activation.manifest.activation_daa)
+        || (cfg!(feature = "private-integration-config") && matches(profile.manifest().genesis, profile.id(), daa))
 }
 
 /// This separate schedule commitment changes at the boundary even on empty blocks.
@@ -52,6 +53,22 @@ pub(crate) fn id() -> Hash64 {
             .chain_update(NETWORK_STOCK_BYTES.to_le_bytes()).chain_update(ORIGINAL_WINDOW_DAA.to_le_bytes()).finalize().into()
     ));
     *ID
+}
+
+pub(crate) fn id_for_profile(profile: Gc2Profile) -> Hash64 {
+    profile.public_activation_id().map_or_else(id, |activation_id| Hash64::from_bytes(
+        Sha3_512::new().chain_update(b"MISAKA/testnet-12/GC2/prospective-Court-schedule/v1")
+            .chain_update(activation_id.as_byte_slice()).finalize().into()))
+}
+
+/// The public installer validates every changed clock against its exact
+/// predecessor. Runtime uses that explicit, committed policy without choosing
+/// a capacity or activation height.
+pub(crate) fn revised_for_profile(profile: Gc2Profile, base: Policy) -> Result<Policy, &'static str> {
+    match profile.public_activation() {
+        Some(activation) => Ok(activation.rules.court),
+        None => revised(base),
+    }
 }
 
 pub(crate) fn revised(base: Policy) -> Result<Policy, &'static str> {

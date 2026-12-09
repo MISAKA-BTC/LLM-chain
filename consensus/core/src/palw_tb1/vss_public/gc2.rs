@@ -190,8 +190,11 @@ impl Gc2VssHistory {
         } else if events.is_none() && at.daa <= funding.stages[3].deadline_daa {
             return Err(pending("GC2 Ready acceptance window is still open"));
         }
-        let indexed = cfg!(feature = "private-integration-config")
-            && crate::palw_gc2::shared_court_schedule::is_shared_id(funding.capacity_policy);
+        // PLAN6 always obtains its exact funding cursor from the native owner.
+        // Event records request that checked path; they do not authorize a
+        // cursor, which the native visitor verifies against selected state.
+        let indexed = events.is_some() || (cfg!(feature = "private-integration-config")
+            && crate::palw_gc2::shared_court_schedule::is_shared_id(funding.capacity_policy));
         if events.is_some() && !indexed { return Err(invalid("event VSS requires the authenticated payment index")); }
         let lease = workspace(limits, indexed)?;
         let keys = grant.holder_verification_keys();

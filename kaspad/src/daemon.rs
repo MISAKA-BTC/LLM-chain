@@ -404,6 +404,10 @@ pub fn create_core(args: Args, fd_total_budget: i32) -> (Arc<Core>, Arc<RpcCoreS
     // ADR-0152 §8.2 (P2-12): a drill's argument rules, its keyring export (which exits) and its
     // app-directory guard run BEFORE the logger opens a file under the app directory — a drill
     // pointed at a public node's directory is refused before it writes a line there.
+    if let Err(error) = crate::gc2_bootstrap::validate_startup_args(&args) {
+        eprintln!("Public GC2 bootstrap refused: {error}");
+        exit(1);
+    }
     crate::palw_drill::palw_drill_preflight_v1(&args);
     let rt = Runtime::from_args(&args);
     create_core_with_runtime(&rt, &args, fd_total_budget)
@@ -612,7 +616,10 @@ pub(crate) fn create_core_with_runtime_inner(
                     println!("Failed to parse override params file '{}': {}", path, err);
                     exit(1);
                 });
-                params.override_params(override_params)
+                params.override_params(override_params).unwrap_or_else(|err| {
+                    println!("Invalid consensus override configuration: {err}");
+                    exit(1);
+                })
             }
             None => params,
         }
@@ -694,6 +701,20 @@ pub(crate) fn create_core_with_runtime_inner(
             .apply_args(|config| args.apply_to_config(config))
             .build(),
     });
+
+    // Complete the original four-state/journal/material audit in this actual
+    // process before any local holder or writable consensus DB is opened.
+    match crate::gc2_bootstrap::audit_startup(&config.params,
+        args.palw_gc2_bootstrap_inputs.as_deref(),
+        args.palw_gc2_bootstrap_inputs_sha256.as_deref(),
+        args.palw_gc2_bootstrap_audit_only) {
+        Ok(true) => exit(0),
+        Ok(false) => {},
+        Err(error) => {
+            eprintln!("Public GC2 bootstrap refused: {error}");
+            exit(1);
+        }
+    }
 
     let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))

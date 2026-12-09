@@ -32,10 +32,12 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub struct CourtCapacityRefusal {
     reason: &'static str,
+    details: Option<serde_json::Value>,
 }
 
 impl CourtCapacityRefusal {
     pub fn reason(&self) -> &'static str { self.reason }
+    pub fn details(&self) -> Option<&serde_json::Value> { self.details.as_ref() }
 }
 
 impl std::fmt::Display for CourtCapacityRefusal {
@@ -55,7 +57,7 @@ fn court_capacity_error(reason: &'static str) -> Box<dyn std::error::Error> {
         | "native Court marker is reserved by another winner slot"
         | "legacy winner still has an exclusive Court marker"
         | "no distinct Court phases meet all slot deadlines"
-        | "insufficient winner material stock" => Box::new(CourtCapacityRefusal { reason }),
+        | "insufficient winner material stock" => Box::new(CourtCapacityRefusal { reason, details: None }),
         _ => reason.into(),
     }
 }
@@ -212,6 +214,26 @@ impl RegistrationIntent {
     pub fn deadline(&self) -> u64 { self.0.deadline_exclusive }
     pub fn opening_path(&self) -> Option<&std::path::Path> { self.0.p2_opening.as_deref() }
     pub fn close_fee(&self) -> &Funding { &self.0.close_funding }
+
+    /// Public named fee inputs. Selection and current UTXO checks belong to the
+    /// normal caller; this never chooses another coin or opens a payer key.
+    pub fn fee_authorizations(&self) -> Vec<&Funding> {
+        let mut fees = vec![&self.0.close_funding, &self.0.program_funding];
+        if let Some(opening) = &self.0.hex64 {
+            fees.extend(opening.panel_directions.iter().map(|row| &row.funding));
+        }
+        fees
+    }
+
+    /// Run the same admission and exact carrier-mass checks as signing, on the
+    /// actual close candidate. The already signed P2 opening supplies only its
+    /// public owner key; no owner, funder or fee-payer key is opened here.
+    pub fn quote(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: &SignedOpening,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("unsigned registration quote requires the actual EXEC close candidate".into()); }
+        prepare_at_clock(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::Inspect(opening))
+    }
 
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
@@ -428,7 +450,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         Some(preview)
     } else { None };
     let funder = match phase {
-        Phase::Review(_) => None,
+        Phase::Review(_) | Phase::Inspect(_) => None,
         Phase::AtClose(_) => Some(ml_dsa_87::generate_key_pair(seed(
             request.funder_seed.as_deref().ok_or("paid close requires funder authorization")?,
         )?)),
@@ -556,7 +578,19 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         (Qf1Use::PrivatePaid { prompt: &prompt, accepted: request.accepted }, prompt.job_tokens(), qf1::VOCAB, qf1::CONTEXT, quote.policy.as_bytes(), program)
         }
     };
-    let owner = ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?);
+    let owner = match phase {
+        Phase::Inspect(_) => None,
+        _ => Some(ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?)),
+    };
+    let owner_public = match phase {
+        Phase::Inspect(opening) => {
+            let (context, _, _) = opening.parts()?;
+            let row = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::inspect_context(&context)
+                .map_err(|_| "invalid retained P2 owner context")?;
+            ml_dsa_87::MLDSA87VerificationKey::new(row.owner)
+        }
+        _ => owner.as_ref().ok_or("missing registration owner")?.verification_key.clone(),
+    };
     let terms = ExecInputTerms {
         qf1: Some(mode),
         registration_anchor: phase.registration_anchor(preparation),
@@ -580,9 +614,9 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         deadline_exclusive_daa: request.deadline_exclusive,
     };
     let context = if let Some(profile) = gc2_profile {
-        terms.gc2_registration_preimage(profile, preparation, rounds, &owner.verification_key, max_positions as usize,
+        terms.gc2_registration_preimage(profile, preparation, rounds, &owner_public, max_positions as usize,
             &artifact.class()?, gc2_base.as_deref().ok_or("missing GC2 registered base")?)?
-    } else { terms.registration_preimage(preparation, rounds, &owner.verification_key, max_positions as usize)? };
+    } else { terms.registration_preimage(preparation, rounds, &owner_public, max_positions as usize)? };
     let winner_stage_masses = if let Some((bytes, direct)) = winner_material {
         use kaspa_consensus_core::palw_tb1::winner_capacity;
         let signed = kaspa_consensus_core::palw_gc2::registration::split_wrapper(&context)
@@ -670,8 +704,18 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         // A pre-fence Original keeps its signed stock limit even if it closes after the fence.
         let stock = params.palw_winner_material_stock_at(close_daa)
             .map(|total| court_policy.map_or(total, |signed| total.min(signed.network_stock_bytes)));
-        state.check_winner_material_stock(close_daa, std::iter::once(bytes), stock)
-            .map_err(court_capacity_error)?;
+        state.check_winner_material_stock(close_daa, std::iter::once(bytes), stock).map_err(|reason| {
+            let mut refusal = court_capacity_error(reason);
+            if let Some(capacity) = refusal.downcast_mut::<CourtCapacityRefusal>() {
+                let totals = state.winner_work_material_totals(close_daa);
+                capacity.details = Some(serde_json::json!({"stateAt":point.block,"stateDaa":point.daa_score,
+                    "evaluatedAtDaa":close_daa,"requestedBytes":bytes,"limitBytes":stock,
+                    "unassignedBytes":totals.as_ref().ok().map(|(n,_)|n.to_string()),
+                    "assignedBytes":totals.as_ref().ok().map(|(_,n)|n.to_string()),
+                    "retryCondition":"a new authenticated selected state must admit the unchanged original terms"}));
+            }
+            refusal
+        })?;
         Some(stages)
     } else { None };
     let key = registration_key(&context);
@@ -692,17 +736,65 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
             "rewardSompi":ask.reward_sompi, "minimumLiabilitySompi":ask.liability_sompi.to_string(), "bondCollateralSompi":capital}))
     } else { None };
     let owner_domain = if gc2_profile.is_some() { kaspa_consensus_core::palw_gc2::registration::SIGNATURE_DOMAIN } else { REGISTRATION_DOMAIN };
+    if let Phase::Review(source) = phase {
+        let disclosure = program.get(8 + 64..).ok_or("missing enrolled model disclosure")?;
+        let unsigned = p2_opening::Review::new(source, &context, disclosure)?;
+        return Ok(serde_json::to_value(unsigned)?);
+    }
+    let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
+    let mut closure = Tb1MiningClosure {
+        round: *rounds.exec(), qual_root: rounds.exec_qual(), consumer_set_root: [0; 64], policy_root: terms.policy,
+    };
+    // The consensus encoder supplies the exact dimensions. These deliberately
+    // invalid placeholders are used only by the unsigned native mass quote and
+    // are never exposed as a packet or admitted as a signature.
+    let placeholder = ml_dsa_87::MLDSA87Signature::new([0; 4627]);
+    let public_signature = match phase {
+        Phase::AtClose(Some(opening)) | Phase::Inspect(opening) => Some(opening.verified_signature(&context, &program)?),
+        _ => None,
+    };
+    let unsigned_row = SignedExecRegistration { context:&context, owner_signature:public_signature.as_ref().unwrap_or(&placeholder),
+        slot:request.slot, funding_ref, quote_consent:Some(&placeholder) };
+    let unsigned_close = ExecCloseCarrier::encode_signed_batch(&mut closure, preparation, Hash64::from_bytes(rounds.commitment()),
+        &[unsigned_row], 1, params.max_block_mass as usize).map_err(|e| format!("invalid unsigned paid close dimensions: {e:?}"))?;
+    let config = Config::new(params.clone());
+    let mut checked_fees=vec![request.close_funding.clone(),request.program_funding.clone()];
+    checked_fees.extend(panel_directions.iter().map(|(_,fee)|fee.clone()));
+    crate::paid_hex64::check_fee_inputs(state,&checked_fees)?;
+    let mut fee_quotes = vec![quote_fee(&config, "exec-close", &request.close_funding, &unsigned_close)?,
+        quote_fee(&config, "program", &request.program_funding, &program)?];
+    for (payload, funding) in &panel_directions {
+        fee_quotes.push(quote_fee(&config, "retained-panel-direction", funding, payload)?);
+    }
+    let mut report = serde_json::json!({"point":point.block,"freezeParent":parent,"freeze":Hash64::from_bytes(closure.commitment(parent)),
+        "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,
+        "class":class,"descriptor":descriptor,"candidateBlue":close_blue,"candidateDaa":close_daa,
+        "feeQuotes":fee_quotes,"signatures":0,"privateKeyReads":if matches!(phase,Phase::Inspect(_)){Some(0u8)}else{None},
+        "fundsCommitted":false,"difficultySnapshot":difficulty,"targetHex":faster_hex::hex_string(&target),
+        "executorActor":kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner_public),
+        "requiresPanelPayees":requires_panel_payees,"ticketQualifiedPanel":ticket_qualified_panel});
+    if let Some(preview) = funding_preview { report["fundingAtParent"] = preview; }
+    if let Some(room) = court_room { report["courtBucketAtParent"] = room; }
+    if let Some((bytes, _)) = winner_material {
+        let (unassigned, assigned) = state.winner_work_material_totals(close_daa)?;
+        report["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().into_iter().map(|(stage, compute, transient)| {
+            serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient,
+                "nativeEstimatedBytes":transient / kaspa_consensus_core::constants::TRANSIENT_BYTE_TO_MASS_FACTOR})
+        }).collect::<Vec<_>>());
+        report["maximumWorkMaterialBytes"] = serde_json::json!(bytes);
+        report["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,"evaluatedAtDaa":close_daa,
+            "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
+    }
+    if let Phase::Inspect(opening) = phase {
+        report["p2OpeningDigest"] = serde_json::json!(blake2b_simd::blake2b(&serde_json::to_vec(opening)?).to_hex().to_string());
+        return Ok(report);
+    }
     let signature = match phase {
-        Phase::Review(source) => {
-            let disclosure = program.get(8 + 64..).ok_or("missing enrolled model disclosure")?;
-            let unsigned = p2_opening::Review::new(source, &context, disclosure)?;
-            return Ok(serde_json::to_value(unsigned)?);
-        }
+        Phase::Review(_) | Phase::Inspect(_) => unreachable!("unsigned phases returned before signing"),
         Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,
-        Phase::AtClose(None) => ml_dsa_87::sign(&owner.signing_key, &key, owner_domain, randomness()?)
+        Phase::AtClose(None) => ml_dsa_87::sign(&owner.as_ref().ok_or("missing registration owner")?.signing_key, &key, owner_domain, randomness()?)
             .map_err(|_| "owner signature")?,
     };
-    let funding_ref = Moe2ExecSlot::consent_ref(key, request.slot);
     let funder = funder.ok_or("paid close requires funder authorization")?;
     let consent = ml_dsa_87::sign(&funder.signing_key, &funding_ref, Moe2ExecSlot::CONSENT_DOMAIN, randomness()?)
         .map_err(|_| "funding signature")?;
@@ -713,12 +805,6 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         funding_ref,
         quote_consent: Some(&consent),
     };
-    let mut closure = Tb1MiningClosure {
-        round: *rounds.exec(),
-        qual_root: rounds.exec_qual(),
-        consumer_set_root: [0; 64],
-        policy_root: terms.policy,
-    };
     let close = ExecCloseCarrier::encode_signed_batch(
         &mut closure,
         preparation,
@@ -728,7 +814,6 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         params.max_block_mass as usize,
     )
     .map_err(|e| format!("invalid signed paid close: {e:?}, context bytes {}, block mass limit {}", context.len(), params.max_block_mass))?;
-    let config = Config::new(params.clone());
     // HEX64 binds request.parent to the reviewed close parent above. Older offline
     // requests retain their explicitly supplied freeze parent.
     let freeze = closure.commitment(parent);
@@ -739,29 +824,38 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     for (payload, funding) in panel_directions {
         transactions.push(fund(&config, funding, payload)?);
     }
-    let mut result = serde_json::json!({"transactions":transactions,"freezeParent":parent,"freeze":Hash64::from_bytes(freeze),
-        "panelPayees":payees.iter().map(|(actor, bond, payout)| serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>(),
-        "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,"class":class,"descriptor":descriptor});
-    result["difficultySnapshot"] = serde_json::json!(difficulty);
-    result["targetHex"] = serde_json::json!(faster_hex::hex_string(&target));
-    result["executorActor"] = serde_json::json!(kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner.verification_key));
-    result["candidateDaa"] = serde_json::json!(close_daa);
-    result["requiresPanelPayees"] = serde_json::json!(requires_panel_payees);
-    result["ticketQualifiedPanel"] = serde_json::json!(ticket_qualified_panel);
-    if let Some(preview) = funding_preview { result["fundingAtParent"] = preview; }
-    if let Some(room) = court_room { result["courtBucketAtParent"] = room; }
-    if let Some((bytes, _)) = winner_material {
-        let (unassigned, assigned) = state.winner_work_material_totals(close_daa)?;
-        result["nonContextualMassByStage"] = serde_json::json!(winner_stage_masses.unwrap().into_iter().map(|(stage, compute, transient)| {
-            serde_json::json!({"stage":stage,"computeMass":compute,"transientMass":transient,
-                "nativeEstimatedBytes":transient / kaspa_consensus_core::constants::TRANSIENT_BYTE_TO_MASS_FACTOR})
-        }).collect::<Vec<_>>());
-        result["maximumWorkMaterialBytes"] = serde_json::json!(bytes);
-        result["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,"evaluatedAtDaa":close_daa,
-            "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
+    check_funded_quotes(&transactions, &fee_quotes)?;
+    report["transactions"] = serde_json::json!(transactions);
+    report["panelPayees"] = serde_json::json!(payees.iter().map(|(actor, bond, payout)|
+        serde_json::json!({"actor":actor,"bond":bond.0,"payout":payout})).collect::<Vec<_>>());
+    report.as_object_mut().expect("registration report object").remove("privateKeyReads");
+    report.as_object_mut().expect("registration report object").remove("signatures");
+    report["fundsCommitted"] = serde_json::json!(false);
+    Ok(report)
+}
+
+fn quote_fee(config:&Config, purpose:&str, funding:&Funding, payload:&[u8]) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let entry=kaspa_consensus_core::tx::UtxoEntry::new(funding.output.value, funding.output.script_public_key.clone(), funding.accepting_daa, false);
+    let quote=kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(config, funding.point, &entry, payload, funding.approved_fee_cap(), 0)?;
+    Ok(serde_json::json!({"purpose":purpose,"fundingOutpoint":funding.point,"inputSompi":funding.output.value,
+        "acceptingDaa":funding.accepting_daa,"scriptPublicKey":funding.output.script_public_key,"payloadBytes":payload.len(),
+        "feeSompi":quote.fee_sompi,"feeCapSompi":funding.approved_fee_cap(),"changeSompi":quote.change_sompi,
+        "computeMass":quote.compute_mass,"transientMass":quote.transient_mass,"storageMass":quote.storage_mass}))
+}
+
+fn check_funded_quotes(transactions:&[kaspa_rpc_core::RpcTransaction], quotes:&[serde_json::Value]) -> Result<(), Box<dyn std::error::Error>> {
+    if transactions.len()!=quotes.len() { return Err("funded registration differs from unsigned fee quote count".into()); }
+    for (tx,quote) in transactions.iter().zip(quotes) {
+        let expected:TransactionOutpoint=serde_json::from_value(quote["fundingOutpoint"].clone())?;
+        let [input]=tx.inputs.as_slice() else { return Err("funded registration changes quoted input count".into()); };
+        let [output]=tx.outputs.as_slice() else { return Err("funded registration changes quoted output count".into()); };
+        if TransactionOutpoint::from(input.previous_outpoint)!=expected || Some(output.value)!=quote["changeSompi"].as_u64()
+            || Some(tx.payload.len() as u64)!=quote["payloadBytes"].as_u64()
+            || serde_json::to_value(&output.script_public_key)?!=quote["scriptPublicKey"] {
+            return Err("funded registration differs from exact unsigned carrier fee quote".into());
+        }
     }
-    result["point"] = serde_json::json!(point.block);
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -795,6 +889,183 @@ mod assignment_intent_tests {
         input["parent"] = serde_json::json!(id);
         assert_eq!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().parent, id);
         assert_eq!(serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input).unwrap().parent, Some(id));
+    }
+
+    #[test]
+    fn registration_fee_quote_uses_native_dimensions_without_opening_a_payer_key() {
+        let dir=tempfile::tempdir().unwrap();
+        let script=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&[3;64]);
+        let authority=|cap|serde_json::from_value::<Funding>(serde_json::json!({
+            "point":TransactionOutpoint::new(Hash64::from_u64_word(71),3),
+            "output":{"value":10_000_000,"scriptPublicKey":script},"accepting_daa":9,
+            "payer_seed":dir.path().join("must-not-be-opened"),"fee_cap":cap})).unwrap();
+        let config=Config::new(kaspa_consensus_core::config::params::palw_t12_shipped_params());
+        let small=quote_fee(&config,"program",&authority(1_000_000),&vec![0;2000]).unwrap();
+        let large=quote_fee(&config,"program",&authority(1_000_000),&vec![0;3000]).unwrap();
+        assert!(large["feeSompi"].as_u64().unwrap()>small["feeSompi"].as_u64().unwrap());
+        let fee=small["feeSompi"].as_u64().unwrap();
+        assert!(quote_fee(&config,"program",&authority(fee-1),&vec![0;2000]).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),0);
+        assert_eq!(small["inputSompi"].as_u64().unwrap()-small["changeSompi"].as_u64().unwrap(),fee);
+    }
+}
+
+
+#[cfg(test)]
+mod post_final_quote_bounds_tests {
+    use super::post_final_quote_bounds;
+    use kaspa_consensus_core::{
+        Hash64,
+        palw_tb1::{
+            exec_registration::{DeferredAwardPolicy, DeferredAwardTerms, PostFinalPolicy, PostFinalTerms},
+            winner_clock::Policy,
+        },
+    };
+
+    const OPEN: u64 = 2781;
+    const END: u64 = 171624;
+    const FUNDED: u64 = 171745;
+
+    // Public policy values retained by the actual blue-5564/DAA-2781 refusal.
+    // No key, signature, transaction, node state or successful Claim is fabricated.
+    fn clock() -> Policy {
+        Policy {
+            from_daa: 1972, notice: 320, hard: 168778, material: 168900, liability: 168900,
+            data: 140926, reexecution: 3520, filing: 23502, adjudication: 214, inclusion: 40,
+            daa_per_service_unit: 41, replay_units_per_daa: 4994136943, network_stock_bytes: 671088640,
+            evidence_bytes: 9939228, source_body_bytes: 500000, max_position_tiles: 20800,
+        }
+    }
+
+    fn policy() -> PostFinalPolicy {
+        PostFinalPolicy {
+            from_daa: 40, notice_width_daa: 256, miner_liability_sompi: 1778248056000,
+            panel_liability_sompi: 1778248056000, max_reward_sompi: 444562014000,
+            deferred_award: Some(DeferredAwardPolicy { from_daa: 40, economic_depth: 30, court_marker_period: 4 }),
+        }
+    }
+
+    fn post() -> PostFinalTerms {
+        policy().terms(OPEN, clock(), policy().max_reward_sompi).unwrap()
+    }
+
+    fn award(post: PostFinalTerms) -> DeferredAwardTerms {
+        // This unit fixture exercises the cap binding, not a real policy commitment.
+        DeferredAwardTerms::from_policy(Hash64::from_u64_word(7), post, FUNDED, 30).unwrap()
+    }
+
+    #[test]
+    fn actual_5564_bounds_keep_material_liability_and_separate_final_award() {
+        let terms = post();
+        let checked = post_final_quote_bounds(clock(), terms, Some(award(terms)), OPEN, OPEN, END, FUNDED).unwrap();
+        assert_eq!((checked.latest_original_daa, checked.last_final_daa), (2845, 2845));
+        assert_eq!((checked.last_final_notice_until_daa, checked.last_award_daa), (3101, Some(3101)));
+        assert_eq!(checked.latest_original_hard_until_daa, 171623);
+        assert_eq!(checked.latest_post_final_adjudication_daa, 171559);
+        assert_eq!((checked.material_until_daa, checked.liability_until_daa), (171745, 171745));
+        assert_eq!((END, FUNDED), (171624, 171745));
+    }
+
+    #[test]
+    fn every_permitted_original_retains_both_native_horizons() {
+        let p = clock();
+        let checked = post_final_quote_bounds(p, post(), None, OPEN, OPEN, END, FUNDED).unwrap();
+        let base = Policy { from_daa: 40, hard: 165898, reexecution: 640,
+            replay_units_per_daa: 27467753185, network_stock_bytes: 134217728, ..p };
+        let old_end = OPEN + 64 + base.hard + 1;
+        for accepted in OPEN..=checked.latest_original_daa {
+            let prior = base.deadlines(accepted, old_end, FUNDED).unwrap();
+            let current = p.deadlines(accepted, END, FUNDED).unwrap();
+            assert_eq!((current.notice_until, current.material_until, current.liability_until),
+                (prior.notice_until, prior.material_until, prior.liability_until));
+            assert!(current.material_until <= checked.material_until_daa);
+            assert!(current.liability_until <= checked.liability_until_daa);
+        }
+        assert!(p.deadlines(checked.latest_original_daa + 1, END, FUNDED).is_none());
+    }
+
+    #[test]
+    fn post_final_v4_without_deferred_award_keeps_its_valid_route() {
+        let checked = post_final_quote_bounds(clock(), post(), None, OPEN, OPEN, END, FUNDED).unwrap();
+        assert_eq!(checked.last_award_daa, None);
+        assert_eq!(checked.liability_until_daa, FUNDED);
+    }
+
+    #[test]
+    fn insufficient_funding_weak_notice_and_invalid_final_terms_are_refused() {
+        let terms = post();
+        assert!(post_final_quote_bounds(clock(), terms, None, OPEN, OPEN, END, OPEN + 168899).is_err());
+        for invalid in [
+            PostFinalTerms { miner_liability_sompi: 0, ..terms },
+            PostFinalTerms { panel_liability_sompi: 0, ..terms },
+            PostFinalTerms { notice_width_daa: 0, ..terms },
+            PostFinalTerms { notice_width_daa: 257, ..terms },
+            PostFinalTerms { last_final_daa: OPEN - 1, ..terms },
+            PostFinalTerms { last_final_daa: OPEN + 65, ..terms },
+        ] {
+            assert!(post_final_quote_bounds(clock(), invalid, None, OPEN, OPEN, END, FUNDED).is_err());
+        }
+        assert!(post_final_quote_bounds(clock(), terms, None, OPEN, terms.last_final_daa + 1, END, FUNDED).is_err());
+        assert!(post_final_quote_bounds(clock(), terms, None, OPEN + 1, OPEN, END, FUNDED).is_err());
+    }
+
+    #[test]
+    fn deferred_award_cap_digest_and_positive_depth_remain_bound() {
+        let terms = post();
+        let cap = award(terms);
+        for invalid in [
+            DeferredAwardTerms { last_award_daa: cap.last_award_daa + 1, ..cap },
+            DeferredAwardTerms { last_award_daa: cap.last_award_daa - 1, ..cap },
+            DeferredAwardTerms { economic_depth: 0, ..cap },
+            DeferredAwardTerms { policy_digest: Hash64::default(), ..cap },
+        ] {
+            assert!(post_final_quote_bounds(clock(), terms, Some(invalid), OPEN, OPEN, END, FUNDED).is_err());
+        }
+    }
+
+    #[test]
+    fn exclusive_quote_and_arithmetic_overflow_guards_remain_strict() {
+        assert!(post_final_quote_bounds(clock(), post(), None, OPEN, OPEN, END, u64::MAX).is_err());
+        assert!(post_final_quote_bounds(clock(), post(), None, OPEN, OPEN, FUNDED + 1, FUNDED).is_err());
+        let open = u64::MAX - 80;
+        let terms = policy().terms(open, clock(), policy().max_reward_sompi).unwrap();
+        assert!(post_final_quote_bounds(clock(), terms, None, open, open, u64::MAX - 1, u64::MAX - 1).is_err());
+    }
+
+    #[test]
+    fn legacy_floor_still_uses_the_original_expiry_and_reward_hold() {
+        use kaspa_consensus_core::{config::params::palw_t12_shipped_params,
+            palw_mode_v2::PalwConsensusMode, palw_security_certification_v1::Fow1CertifiedPaymentV1};
+        let params = palw_t12_shipped_params();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!() };
+        let state = bundle.state.clone().with_reward_liability_horizon_from_daa(Some(100));
+        for (accepted, expected) in [(99, END + state.window_court()), (100, END + state.window_court() + 1)] {
+            assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&state, accepted, END), Some(expected));
+            assert!(expected > FUNDED);
+        }
+        assert_eq!(Fow1CertifiedPaymentV1::public_market_clock_floor(&state, 100, u64::MAX), None);
+    }
+
+
+    #[test]
+    fn v4_native_reservation_range_and_permissible_intake_remain_distinct() {
+        let p = Policy { from_daa: 40, hard: 165898, reexecution: 640,
+            replay_units_per_daa: 27467753185, network_stock_bytes: 134217728, ..clock() };
+        let adopted = PostFinalPolicy { deferred_award: None, ..policy() };
+        let terms = adopted.terms(OPEN, p, adopted.max_reward_sompi).unwrap();
+        let (end, funded) = (172000, 172100);
+        let reserved = p.hard_deadline_window(OPEN, end, funded).unwrap();
+        let raw_latest = reserved.1 - p.hard;
+        let checked = post_final_quote_bounds(p, terms, None, OPEN, OPEN, end, funded).unwrap();
+        // The unchanged native close and both CLI capacity checks reserve the raw range.
+        assert_eq!(reserved, (168679, 169098));
+        assert_eq!(raw_latest, 3200);
+        // The separate authenticated Final contract limits actual Original intake.
+        assert_eq!(checked.latest_original_daa, 2845);
+        assert_eq!(checked.latest_original_hard_until_daa, 168743);
+        // The signed Original expiry and its liability floor are never shortened.
+        assert_eq!((checked.material_until_daa, checked.liability_until_daa), (172000, 171999));
+        assert!(checked.latest_original_hard_until_daa < reserved.1);
     }
 }
 

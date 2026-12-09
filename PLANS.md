@@ -1,5 +1,31 @@
 # 実装計画と進捗
 
+## 12月9日 最新：bc45の第5世代PREPAREDまで実行、通常CLIの市場期限検査で署名前停止
+
+現稼働候補は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`。Remote Desktopから既存の隔離4台を操作し、第5世代のKEY06・通常4 Bond・用途別資金・VSSを進めた。**新規Claim、Final、受賞、決済は未成立。** 現在はblue **5,564**／DAA **2,781**の同一状態で保持している。
+
+| 工程 | 今回の実測 |
+|---|---|
+| Rust回帰 | 全9対象 **1,239合格・失敗0・9 ignored**。型検査とPython595件も合格。 |
+| 候補導入 | bc45の固定node/CLIを隔離4台へ導入し、同一状態復元と実稼働digestを照合。 |
+| Gen5 KEY06・引継ぎ | 4 KEY06、HCR、CHOを実受理。KEY06手数料は承認済み合計2,631,848 sompi。 |
+| 通常4 Bond | 全件active、担保計14,225,984,448,000 sompi、登録料計1,679,748 sompi。新規lock/exposure/slashは0。 |
+| Claim用資金 | 9件配置・2件分割を実選択。現在31 UTXO／44,999,000,000 sompiが未使用で4台一致。 |
+| VSS／PREPARED | 実PREPAREDはblue5,563／DAA2,781。その通常子5,564でPREPAREDのstateをheader認証。 |
+| Owner契約 | native事前検査が下記の期限矛盾を拒否。署名opening／owner署名journal／Claimは未生成。元nonce・未署名grantを保持。 |
+| IBM/Linux bc45 | 通常native build、正規T12履歴再生、cold再起動、旧DAA24,338保存点への復旧の完了証跡をrootでも照合。Gen5の新規決済実証とは別。 |
+| 公開testnet-12／Fence | 保留を継続。 |
+
+実際の拒否は `paid quote deadline 171745 must cover the MOE3 market clock floor 174624`。採用済みCourtが許すOriginal expiryは171,624〜171,681、quoteは171,745固定。一方、現CLIがPostFinalにも適用する従来market floorは最低174,624で、2,879 DAA不足する。許される全58期限に解がなく、待機、nonce再作成、署名期限の変更では解消しない。通常CLIのprospective quote検査を、native PostFinalの保管・責任・受賞条件と一致させる2ファイル修正を完成し、独立レビュー後に既存worktreeへ適用した。新規Rust回帰はCLI8件＋core1件を準備済みで、**修正版のコンパイル・Rust試験・実運転は未実施**。稼働node/CLIの実SHAは元build receiptと一致することを再照合した。一方、`source-bc45dc21e16b` のworking treeでは元manifestとの差55件を検出した（欠落0、検査時11,524一致）。この保存パスを正本として再ビルドしない。Git内のbc45 tree `4d95e7ace3f0ab95dd4d74771aaa63a278150910` から [元ソースarchive](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/bc45-exact-git-tree.tar) を作成し、[全11,579入力が元manifestと完全一致することを検証](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/bc45-exact-git-tree-verified.json)した。archive SHA256は `883bd7410a02452f16e14a53c238607657f8c0abffd62ed3731d8e3a96a5e511`。元のworking treeへ戻す操作は行わず、今回依存するnative処理・規範のレビューも元Git blobへ基準を置き直した。次候補は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa` に対する [v3差分](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/proposed.patch)（SHA256 `bb110036950b4ba2946cc8f510a484aee26a2ef73b4777742a1243609756fa2c`）だけを対象とする。11,579入力の [次候補manifest](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/expected-inputs-bc45-plus-v3.json) は2ファイル置換のみ。並行作業中の公開profile等のmain差分を候補へ混入させない。
+
+`AGENTS.md` の「testnet-12 有償Claim・G14・Final Goalの実行規則（2026-12-02）」に従い、この新規差分のnativeビルド明示許可を待つ。bc45の既許可ビルドを再承認対象にはしない。対象は新差分のsource固定、Macの必要な型検査・既存9対象回帰＋新規9ケース、同じfixed sourceの隔離node/CLIビルド。完了後はsource/embedded full commit/CLI・node SHA/運用pinを照合し、保持中PREPAREDと同じunsigned grant・nonceから通常経路を再開する。新source commit作成・公開操作・新しい追加Bondはまだ行っていない。
+
+20:17:55 JSTの追加read-only照合でも、4台は同じblue5,564／DAA2,781、mempool 0、miner／pacer／通常Claimサービスなし、確認前後の先端不変だった。[最新4台保持照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/short-fleet-handoff-20261209T111755Z.json)。元ソースarchive作成後20:25 JSTの空きは26,783,973,376 bytes。保持先端は `ed0012c64a40425f27a3204509bbfeceb33d5bffc5b5f22dd260bba90fe0fbc9bf06612e022755f29d64c0f625e29bd4e289941e4c7e7256e82e71eabeeaca7b`。[保持状態の全4台照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/held-state-20261209T105544Z.json) ／ [4 Bond最終認証](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/ordinary-bonds/treasury-final.json) ／ [GC2専用資金](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/ordinary-gc2/run/dedicated-funds.json)
+
+今回の差分と再開準備の正本: [設計と根本原因](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/DESIGN.ja.md) ／ [build・回帰・再開手順](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/BUILD_AND_RESTART_PLAN.ja.md) ／ [mainへの保全適用](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/postfinal-quote-preflight-bc45-proposal-v3-20261209/root-application-20261209T111632Z/applied.json) ／ [元Git blobによる期限・受付の独立再検証](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/proposal-canonical-20261209T112543Z-review.ja.md) ／ [規範・支払い・容量予約の独立再レビュー](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/owner-opening-attempts/market-clock-incompatibility/independent-postfinal-canonical-addendum-20261209T112805Z.json)。正本への再帰属後も追加修正指摘0。新規Rust9件は未実行。通常Final・受賞は後続のGC2完了を待つ一律条件にはせず、実workerを並行させて各receiptを判定する。経済決済には別にGC2と正規の後続確認Workが必要で、今回の静的合格を決済成功とは扱わない。
+
+以下の古い時点の記録は履歴として保全する。
+
 ## 12月9日　隔離R12の4台発効・通常TB1予約の実測
 
 新規CourtとGate Cが共有するマーカーの位相・旧予約・元の期限を相互照合するR12を隔離4台に配備した。発効境界DAA 1,974の前後を正規ブロックで追跡し、blue 3,951／DAA 1,975で4台の同期・選択ブロック・PALW・UTXOが一致した。確認仕事量6・深度2、1ブロック1マーカー、旧契約とBondを維持。冷間バックアップと旧署名ジャーナル1,234件を照合した。[検証記録](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-operations/R12_ISOLATED_VALIDATION.ja.md) ／ [正規境界・会計](../t12-candidate-88501446/rdc-p2-live-blue3710/r12-operations/prospective-boundary.json)
@@ -3228,3 +3254,56 @@ RFC-0001を全EVM PQ認可・共通suite/owner台帳・専用BFT暗号更新・�
 静的所見は共通PQ部品とEVM受付が既存、公開EVM PQとUTXO V2は未発効、T13 preset未導入、MAD2通常票の両署名/汎用suite切替不足、ML停止後の有償復旧carrierの接続不整合、PQ smart account内の旧EC session残存。対話roundのdispatchは残っており、未使用との一括断定はしない。
 
 今回の変更は文書のみ。Rust/Solidity実装変更・物理削除、コンパイル、実台帳・4台実動、暗号投票、鍵操作、公開配備は未実施。文書構造・参照検査と添付前後の比較結果を納品のvalidation.jsonへ記録する。元資料に存在する欠落リンクを成功で覆い隠さない。
+
+- 認証済み4 Bond後の同じtreasury changeから、Original用5件×5,000,000,000=25,000,000,000 sompiを通常walletで配置。署名前にnative unsigned quoteとwallet selectionを検査し、各実手数料250,000（計1,250,000）。owner/worker各12出力への通常分割2件も完了（各500,000）。供給者2口・provider1口を含む既存目的と上限を維持。
+- 続く同一treasury change chainからGC2のserviceBudget/planFee/dealFee/ordinaryC1へ各5,000,000,000（計20,000,000,000）を独立配置。4件の通常手数料合計1,000,000。全9配置と2分割の選択を4台で確認。GC2 serviceの実支払いはこの時点0、101 unit×5,000,000の505,000,000は予約予定容量で、支払い完了数ではない。
+- 最終資金head: blue5329/DAA2664、block `3f1c7989174cbc3e89673834f8dbfe6ade1103a6b6d9777a43960db8de7fa64c49075fa2c82bcdfd5cb6310ee7175e44c3c264d364487f60b3434ed56f4362a5`。`ordinary-gc2/run/dedicated-funds.json` SHA256 `b4d752a3a94c9aaf2531fd30f4aca68011dfd0363d2df183b9ed172f9a57cf3e`。`generation5-studio-staged.json` SHA256 `a17ee350ffd02341aacbcd5f726bed3e6e087727fb62156e0dcd3dbb907dc9dc`。
+- worker stagingのpublic-key導出はOS既定LibreSSLがML-DSA-87非対応で一度停止。既存OpenSSL3をPATH先頭に指定して、保持済み設定との一致を確認し再開・完了。鍵や署名の置換は行っていない。以後の通常Python操作も同じOpenSSL3を使用。
+- Gen5 VSS reviewでEXEC/PANEL/ROLE全4holder各16custody、61 fee entriesと実node起動後読込み、native日程を確認。最初の実PREPAREDで停止する通常 ready-prepared を開始。EXEC close5584を越えない。
+- native source照合により運転順序を明確化: 通常5workerは並行動作し、PostFinalのFinalはG14後、deferred awardは実Final後に作成可能で、GC2 7段完了待ちは不要。観測順は **G14→Final→award→GC2→settlement** とする。owner openingの実DAA DからlastFinal=D+64、awardはmin(D+320,実Final+256)であり、Original保管期限/quote期限と混同しない。既存expiry/quoteを延長せず、Final/awardは短い有限edge予算と実candidate DAAで確認する。
+- この時点でowner opening/Claim/Final/award/settlementは未成立。公開配備/Fenceは保留。
+
+
+## 2026-12-09 20:27 JST — T12 残実装（公開 KEY06/PLAN6・有限後続Work・I17）
+
+最新の依頼は T12 の3件の残実装であり、T13 と未採択の600秒/6時間・Autonomous Mining Network提案は対象外。公開配備・有効化は保留。隔離4台の時計・署名・資金・ノード制御は、ユーザー指定により切替を開始した既存担当へ統一し、本セッションはソース実装・独立検証を行う。
+
+編集前の11579入力は `default-schedule-execution/t12-remaining-implementation/baseline-inputs.json`（SHA256 a11cbc603bbd31732c81a63f5507bae2339bf308f0e04a8a84cf17af9d0c0d3c）に保全。元のHEAD/indexを変更せず、既存差分を保全する。`source-bc45dc21e16b` の作業コピーにfreeze後の変更を検出したため、比較の根拠は保存済み入力manifestと各ファイルの編集前bytesとする。既存bc45成果物の試験結果を今回の未ビルド差分の成功証拠にしない。
+
+| 受入対象 | 通常入口・保存/復元 | 担当・試験準備 |
+| --- | --- | --- |
+| 公開 KEY06/PLAN6 | 明示的なPublicActivationV1、通常override parser、正確なpredecessor、通常Node内4-source bootstrap audit、認証されたpublic-rules row、GC2 profile RPC/CLI照合 | linux_readinessがcore/復元/startup、rootがParams/identity/validation/RPC/CLI。基点で実在する共通ROLEの未署名後継を要求し、初回共通ROLEと公開KEY06発効を段階化する。数値既定値は追加しない。 |
+| 有限後続確認Work | 既存mine-paid-series、有限manifestと先行jobのassignment、対象Original/Claimのnative受賞・成熟、署名前gate、署名済み義務のresume、通常のP2/PLAN6/DEAL2 funding quote | isolated_readiness。未許可の鍵・支払元・fee・参加者を作らず、容量不足はnative診断で停止。 |
+| I17 | 既存SCHEDULE/RateClock/rank-pairを維持、GC2の初回native成熟から一度だけExecCreditを発行、元receipt/ownerのrestore検証、delta undo | schedule_review。既定None、期限・報酬・Court条件は変更せず、既成熟workへのbackfillなし。 |
+| 通常資金照会 | wallet quote-send（公開入力だけ）、wallet send --quote（選択枝・入力・capの再照合）、native massと共通選択器、pagerの進行/重複検査 | root、schedule_reviewが独立レビュー。native署名済みbuilderとの一致・overflow・stale/capの試験を追加。 |
+
+現行P2のtargetはweight2、必要work6/depth2なので、3本以上の相異なる後続認証Workと2つ以上の後続EXECアンカーが必要。新規逐次openingの対象と後続3poolの最小保持量722311588 bytesは固定671088640 bytesを超える。これは実装で上限を迂回する根拠にならない。旧契約・資産・責任・署名journalと元期限を保全し、profile容量/資本/公開日程は別の明示決定を要する。根拠は独立material addendumとpeer-review。
+
+現在はソース実装・静的レビュー・試験準備。全差分を統合して具体的な対象を提示するまで、今回のCargo/check/test/rustc/候補buildは開始しない。AGENTSの本Goalの明示ビルド許可規則に従う。公開・隔離の実運転権限は追加しない。
+
+
+## 2026-12-09 — T12残実装の統合・静的確認完了
+
+[今回の実装記録](T12_REMAINING_IMPLEMENTATION.ja.md) に、通常公開設定のprepare／inspect、Node内4-source監査、有限後続Workと資金quote、I17、保存・復旧、ビルド後の試験入口をまとめた。T13と未採択の600秒Final・6時間Court・7日無人運転は含めない。公開配備・Fence有効化は保留し、実運転の主担当は利用者が指定した既存側のままである。
+
+- 公開経路は通常featureから到達するPublicActivationV1、正確な前任Params、同一プロセスのnative bootstrap監査、KEY06／PLAN6、可逆public row、retained Originalのscopeを接続した。設定の型・構成・親・rule・費用の変更を検査し、発効前のidentityを保つ。オフラインCLIのbounded読込と完全override保存、起動前のdrill/keyring混在拒否も統合した。
+- 後続Workは実際のtarget Original／Claim／Awardと実assignmentを固定し、native first maturity・実決済・POSITION保存則を確認する。saved registrationを先に復旧し、Waitでも元期限を確認する。型付きcustodyで終端を判定し、元Awardのgross・LP・Miner配分と実reserve debitを報告する。
+- 全jobの元fee・supplier inputと、後から準備されるPLAN／DEAL／C1／service入力を公開情報だけで照合し、跨る重複を新規署名前に拒否する。欠けた将来の公開ファイルは前提条件として返し、署名済み義務のresumeを遮らない。
+- I17のGC2 first maturityからの一回発行、restore・rollback、public rowの実読取り費用を統合した。既定Noneと旧read boundは維持し、backfill・expiry更新を行わない。
+- normal walletのunsigned quoteと再照合は、既存のnative ML-DSA-87脚本長・fee/mass・UTXO選択・拘束を使う。署名前のcap、overflow、繰返しpagerと重複outpointも検査する。
+
+### 検証状態と保存証跡
+
+統合Rust差分 **73ファイルのRustfmt parse-onlyが全件成功、処理前後のbytes一致**。記録は `t12-remaining-implementation/consolidated-parse-only.json`、SHA256 `9ec9d3df15e268df71905e1056b51986f877dd6668e4c361c6c01b0f314c9d89`。これは型検査でもRust回帰の実行でもない。
+
+独立した静的レビューは、公開API／normal startup／通常CLI、mutable predecessorの推測拒否、24個のfallible override呼出し、retained Original5箇所、held-history9箇所、Params／Args／cfgを照合した。全入力の整合と具体的な型・引数・featureの未接続は見つからなかったが、コンパイラによる検証は未実施である。
+
+- 公開37-file handoff: `linux-public/handoff-20261209T115815Z/handoff.json`、SHA256 `37f519c0e363988ea072080b891258aacbb38f1e0bd3996e72e75a63aafc3d40`。
+- 後続Workの最終peer review: `follow-on-cross-review-20261209T115748Z/review.json`、SHA256 `686acd1466b7813ca2903e19cd2b569fa77ddbef403c42c7b5bef635c7f09bff`。
+- 外部からのpaid_registration PostFinal boundsとCourt testは独立に保存・レビューして保持。open2781の全58 expiry、funded171745の厳密一致、raw Court予約を保つ。legacy market-floor経路の維持もソースで確認し、外部変更を自担当作成や実行済み試験として数えない。
+- 基準は保存した11579-input manifestとimmutable `git show bc45dc21e16b:PATH`。基準時点で既に異なるPLANSは元HEAD＋保存済みbaseline patchから復元する。元HEADに未登録のPUBLIC_RELEASE_REMAININGは今回の追加節だけを除いたbytesが基準SHAと一致することを確認して別保存した。全before SHAを照合する。freeze後に変更されたreference作業コピーをbeforeimageにしない。
+- レビュー用の全入力manifest・今回patch・before／after copies・diff whitespace checkは [review-candidate/review.json](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/t12-remaining-implementation/review-candidate/review.json) に集約する。ソース固定commitと配布用成果物は未作成。
+
+今回のCargo/check/test/rustc/候補build、新差分でのLinux replayと4台実動は **未実施**。bc45の過去の回帰とLinux G09/G10成功は比較基準として保全し、今回の合格値に読み替えない。公開profile／DAAの採択、実際の4 DB監査、現行640 MiBでの新規順次target＋3確認pool不足の解決、実決済・restart・reorg・IBDはそれぞれ残る判定である。
+
+全実装と試験準備を上記の具体的な差分へ統合した。次はAGENTSの明示許可条件に従い、当該ソースを固定して、通常featureの型検査、対象回帰、隔離互換、必要なMac／native Linux Node・CLI候補と正規T12履歴の更新・復旧を主担当管理で一括検証する。公開・隔離の署名、送金、時計、運転担当の権限はこの検証許可へ含めない。

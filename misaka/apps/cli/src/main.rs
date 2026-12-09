@@ -63,6 +63,7 @@ mod palw_material_session;
 mod palw_model;
 mod palw_position;
 mod palw_model_ops;
+mod public_gc2;
 mod palw_panel;
 mod palw_panel_da;
 /// RFC-0010: `palw panel-v3` — the permissionless Panel's observation of a claim (op 220).
@@ -996,6 +997,9 @@ enum MiningCmd {
         /// Review this outbox's selected reward receipts without signing or submitting.
         #[arg(long, conflicts_with = "inspect_authority", requires = "checkpoint")]
         inspect_rewards: bool,
+        /// Inspect public prerequisites and the actual native close quote without keys or signatures.
+        #[arg(long, conflicts_with_all = ["inspect_authority", "inspect_rewards"])]
+        quote: bool,
         /// Require an operator-pinned DAA:block (or block hash) and its committed state on the selected branch.
         #[arg(long)]
         checkpoint: Option<paid_submission::PaidCheckpointPin>,
@@ -1830,6 +1834,24 @@ enum WalletCmd {
     /// UTXO-set operations (list / consolidate).
     #[command(subcommand)]
     Utxo(UtxoCmd),
+    /// Quote a native send from public inputs, without opening a key or signing.
+    QuoteSend {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        /// Amount in BILI (decimal).
+        #[arg(long)]
+        amount: String,
+        /// Previously reviewed fee limit; the quote does not authorize a spend.
+        #[arg(long)]
+        maximum_fee_sompi: u64,
+        #[arg(long)]
+        coinbase_only: bool,
+        /// New immutable quote file; existing files are never overwritten.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Send BILI to a recipient (dry-run unless --yes).
     Send {
         /// Recipient address (must match --network).
@@ -1841,6 +1863,9 @@ enum WalletCmd {
         /// Actually broadcast (otherwise a dry-run preview).
         #[arg(long)]
         yes: bool,
+        /// Bind the send to a fresh unsigned quote, including exact inputs and fee limit.
+        #[arg(long)]
+        quote: Option<std::path::PathBuf>,
         /// Select ONLY settled coinbase UTXOs — never a carrier change or fee float. For a
         /// producer/panel wallet whose reservations another node holds (the RPC this CLI asks
         /// only knows its OWN node's reserved outpoints), largest-first selection reaches for a
@@ -1996,6 +2021,9 @@ enum PalwPanelReadinessCmd {
 
 #[derive(Subcommand, Debug)]
 enum PalwCmd {
+    /// Prepare or inspect an explicit public GC2 activation offline.
+    #[command(subcommand)]
+    Gc2Activation(public_gc2::PublicGc2Cmd),
     /// RFC-0051 unsigned Open quote and accepted Open/Part/Finish status.
     #[command(subcommand)]
     TokenizerRegistration(palw_tokenizer_registration::TokenizerRegistrationCmd),
@@ -4123,7 +4151,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
                 | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
                     | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. } | BondCmd::Status { .. })
-                | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. })
+                | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_)
@@ -4420,8 +4448,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {
@@ -4943,6 +4971,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Evm(EvmCmd::Tx(EvmTxCmd::Wait { hash, timeout, poll })) => {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
+        Command::Palw(PalwCmd::Gc2Activation(cmd)) => Box::pin(async move { public_gc2::run(ctx, cmd) }),
         Command::Palw(PalwCmd::RoundLane { bond }) => Box::pin(async move { palw_round_lane(ctx, bond.as_deref()).await }),
         Command::Palw(PalwCmd::Settlement { daa, min_depth }) => {
             Box::pin(async move { palw_settlement::run(ctx, daa, min_depth).await })
@@ -5405,9 +5434,13 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::Consolidate { max_inputs, max_txs_per_run, sleep_ms, yes, key })) => {
             Box::pin(async move { wallet::consolidate(ctx, &key.source(), max_inputs, !yes, yes, max_txs_per_run, sleep_ms).await })
         }
-        Command::Wallet(WalletCmd::Send { to, amount, yes, coinbase_only, key }) => Box::pin(async move {
+        Command::Wallet(WalletCmd::QuoteSend { from, to, amount, maximum_fee_sompi, coinbase_only, out }) => Box::pin(async move {
+            let sompi = parse_msk_to_sompi(&amount)?;
+            wallet::quote_send(ctx, &from, &to, sompi, maximum_fee_sompi, coinbase_only, &out).await
+        }),
+        Command::Wallet(WalletCmd::Send { to, amount, yes, coinbase_only, quote, key }) => Box::pin(async move {
             match parse_msk_to_sompi(&amount) {
-                Ok(sompi) => wallet::send(ctx, &key.source(), &to, sompi, !yes, yes, coinbase_only).await,
+                Ok(sompi) => wallet::send(ctx, &key.source(), &to, sompi, !yes, yes, coinbase_only, quote.as_deref()).await,
                 Err(e) => Err(e),
             }
         }),

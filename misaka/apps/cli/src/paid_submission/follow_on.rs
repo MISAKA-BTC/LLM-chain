@@ -1,0 +1,774 @@
+//! Admission guard for a finite ordinary miner series. Native workers keep
+//! owning ROLE/PANEL/GC2 publication; this module never signs, funds or mines.
+use super::{error, signing_journal, SignedStage, MinerInputs};
+use crate::{CliError, CliResult, wallet};
+use kaspa_consensus_core::{
+    Hash64, palw_model_market_v1::moe2::{award_reference::Moe2AwardReference, settlement::Moe2ExecSlot},
+    palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    palw_state_v2::{PalwChainStateV2, gc2_dealer_funding::FundingPolicy, moe3_award::DeferredCustodyPhase,
+        gc2_dealer_lifecycle::{plan2::EVENT_VERSION, selected_history::conditional_status}},
+    palw_tb1::exec_registration::ExecRegistration,
+    tx::{Transaction, TransactionOutpoint},
+};
+use misaka_cli::paid_hex64::{Funding, read};
+use kaspa_rpc_core::api::rpc::RpcApi;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, path::{Path, PathBuf}, sync::Arc};
+
+const MAX_RECORD: usize = 2 << 20;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Goal {
+    /// The exact retained ordinary Original, never an independently supplied Work ID.
+    pub original: PathBuf,
+    pub claim: Hash64,
+    /// Local observation/admission limit; it does not change any signed deadline.
+    pub until_daa: u64,
+    /// Optional local completion requirement. It never grants or backfills credit.
+    #[serde(default)]
+    pub require_exec_credit: bool,
+}
+
+/// Public authorizations and normal command inputs. Private key paths inside
+/// these records are references only and are never traversed by this reader.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RoleInputs {
+    pub owner_grant: PathBuf,
+    pub panel_specs: Vec<PathBuf>,
+    pub plan_draft: PathBuf,
+    pub policy: PathBuf,
+    pub service_funding: Vec<PathBuf>,
+    pub plan_funding: PathBuf,
+    pub deal_funding: PathBuf,
+    pub plan_packet: PathBuf,
+    pub deal_packet: PathBuf,
+    pub ordinary_c1_funding: PathBuf,
+    pub dealer_bonds: [TransactionOutpoint; 4],
+}
+
+impl RoleInputs {
+    pub(super) fn validate(&self) -> CliResult {
+        if self.panel_specs.is_empty() || self.panel_specs.len() > 64
+            || self.service_funding.is_empty() || self.service_funding.len() > 64
+            || self.dealer_bonds.iter().collect::<HashSet<_>>().len() != 4 {
+            return Err(error("follow-on needs bounded Panel/service inputs and four distinct dealer Bonds"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn funding_files(&self, base: &Path) -> Vec<PathBuf> {
+        let mut files = vec![base.join(&self.plan_funding), base.join(&self.deal_funding),
+            base.join(&self.ordinary_c1_funding)];
+        files.extend(self.service_funding.iter().map(|path| base.join(path)));
+        files
+    }
+
+    fn records(&self, base: &Path) -> Vec<(String, PathBuf)> {
+        let mut files = vec![("ownerGrant".into(),base.join(&self.owner_grant)),
+            ("planDraft".into(),base.join(&self.plan_draft)), ("fundingPolicy".into(),base.join(&self.policy)),
+            ("planFunding".into(),base.join(&self.plan_funding)), ("dealFunding".into(),base.join(&self.deal_funding)),
+            ("planPacket".into(),base.join(&self.plan_packet)), ("dealPacket".into(),base.join(&self.deal_packet)),
+            ("ordinaryC1Funding".into(),base.join(&self.ordinary_c1_funding))];
+        files.extend(self.panel_specs.iter().enumerate().map(|(i,p)|(format!("panelSpec{i}"),base.join(p))));
+        files.extend(self.service_funding.iter().enumerate().map(|(i,p)|(format!("serviceFunding{i}"),base.join(p))));
+        files
+    }
+}
+
+pub(super) fn sha(bytes: &[u8]) -> String { faster_hex::hex_string(&Sha256::digest(bytes)) }
+
+fn optional_record(path: &Path) -> Result<Option<Vec<u8>>,CliError> {
+    match path.try_exists().map_err(error)? {
+        false => Ok(None),
+        true => read(path,MAX_RECORD).map(Some).map_err(error),
+    }
+}
+
+fn public_fee(path: &Path) -> Result<Option<Funding>,CliError> {
+    optional_record(path)?.map(|raw| serde_json::from_slice(&raw).map_err(error)).transpose()
+}
+
+pub(super) fn fee_description(purpose: &str, fee: &Funding) -> Value {
+    json!({"purpose":purpose,"outpoint":fee.point,"inputSompi":fee.output.value,
+        "scriptPublicKey":fee.output.script_public_key,"acceptingDaa":fee.accepting_daa,
+        "maximumFeeSompi":fee.approved_fee_cap(),"coinSelection":"exact-authorized-input"})
+}
+
+/// Parse only already validated public request fields. This deliberately does
+/// not recurse through paths: a payer/owner/signer seed must never be read.
+pub(super) fn public_fees(inputs: &MinerInputs) -> Result<Vec<(String,Funding)>,CliError> {
+    let mut fees:Vec<_> = inputs.intent.fee_authorizations().into_iter().enumerate()
+        .map(|(i,f)|(format!("registration-{i}"),f.clone())).collect();
+    let mine:Value=serde_json::from_slice(&inputs.miner_bytes).map_err(error)?;
+    let operation=mine.get("operation").ok_or_else(||error("miner authorization lacks its operation"))?;
+    let operation=operation.get("mine").unwrap_or(operation);
+    let rows=operation.get("fees").and_then(Value::as_array)
+        .ok_or_else(||error("miner authorization omits its named fee inputs"))?;
+    for (i,row) in rows.iter().enumerate() {
+        fees.push((format!("miner-{i}"),serde_json::from_value(row.clone()).map_err(error)?));
+    }
+    if let Some(supplier)=operation.get("supplier").filter(|v|!v.is_null()) {
+        let fee=supplier.get("publication_fee").ok_or_else(||error("supplier publication fee is absent"))?;
+        fees.push(("supplier-publication".into(),serde_json::from_value(fee.clone()).map_err(error)?));
+    }
+    if let Some(bytes)=&inputs.signer_bytes {
+        let signers:Vec<Value>=serde_json::from_slice(bytes).map_err(error)?;
+        for (i,signer) in signers.iter().enumerate() {
+            let path:PathBuf=serde_json::from_value(signer["funding"].clone()).map_err(error)?;
+            let fee=public_fee(&path)?.ok_or_else(||error(format!("missing Panel fee authorization {}",path.display())))?;
+            fees.push((format!("panel-direction-{i}"),fee));
+        }
+    }
+    Ok(fees)
+}
+
+pub(super) fn supplier_response_inputs(inputs:&MinerInputs)->Result<Vec<TransactionOutpoint>,CliError> {
+    let mine:Value=serde_json::from_slice(&inputs.miner_bytes).map_err(error)?;
+    let Some(supplier)=mine["operation"].get("supplier").filter(|v|!v.is_null()) else{return Ok(Vec::new())};
+    let pair:[TransactionOutpoint;2]=serde_json::from_value(supplier["response_inputs"].clone()).map_err(error)?;
+    Ok(pair.into())
+}
+
+pub(super) fn check_unique_fees<'a>(fees: impl IntoIterator<Item=&'a Funding>, spent: &mut HashSet<TransactionOutpoint>) -> CliResult {
+    for fee in fees {
+        if fee.approved_fee_cap()==0 || fee.output.value==0 || !spent.insert(fee.point) {
+            return Err(error("finite series repeats a fee input or has an empty/unfunded fee authorization"));
+        }
+    }
+    Ok(())
+}
+
+/// Re-read only named public fee records. Future records may be absent, but
+/// every input that is present belongs to exactly one job and one purpose.
+pub(super) struct SeriesFunding {
+    fixed: HashSet<TransactionOutpoint>,
+    role_files: Vec<(usize, PathBuf)>,
+}
+
+impl SeriesFunding {
+    pub(super) fn new(fixed: HashSet<TransactionOutpoint>, role_files: Vec<(usize, PathBuf)>) -> Arc<Self> {
+        Arc::new(Self { fixed, role_files })
+    }
+
+    pub(super) fn check(&self) -> CliResult {
+        let mut spent = self.fixed.clone();
+        for (job, path) in &self.role_files {
+            let Some(fee) = public_fee(path)? else { continue };
+            if !spent.insert(fee.point) {
+                return Err(error(format!(
+                    "finite series job {job} reuses input {}:{} from another job or purpose in public funding record {}",
+                    fee.point.transaction_id, fee.point.index, path.display(),
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignmentPin { genesis:Hash64, assignment:Hash64, authority:Hash64 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetPin { claim:Hash64, original:Hash64, award:Hash64, source:Hash64,
+    reservation:Hash64, award_work:Hash64, work:Hash64, profile:Hash64 }
+
+pub(super) struct Target {
+    goal:Goal,
+    genesis:Hash64,
+    group:Vec<Transaction>,
+    reference:Moe2AwardReference,
+    original_sha256:String,
+    root:PathBuf,
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(super) enum Decision { Admit, Wait, Stop }
+
+pub(super) struct Observation { pub decision:Decision, pub complete:bool, pub terminal:bool, pub report:Value }
+
+impl Target {
+    pub(super) fn load(base:&Path,root:&Path,genesis:Hash64,goal:&Goal)->Result<Arc<Self>,CliError> {
+        let raw=read(&base.join(&goal.original),64<<20).map_err(error)?;
+        let stage:SignedStage=serde_json::from_slice(&raw).map_err(error)?;
+        let group=stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>().map_err(error)?;
+        let reference=Moe2AwardReference::from_transactions(&group).map_err(|e|error(e.reason()))?;
+        if stage.genesis!=genesis || reference.claim!=goal.claim || goal.until_daa==0
+            || group.iter().filter(|tx|tx.payload.starts_with(kaspa_consensus_core::palw_tb1::qf1_original_carrier::TAG)).count()!=1 {
+            return Err(error("follow-on target differs from its one retained Original or bounded genesis/Claim"));
+        }
+        Ok(Arc::new(Self{goal:goal.clone(),genesis,group,reference,original_sha256:sha(&raw),root:root.into()}))
+    }
+
+    pub(super) fn identity(&self)->Value {
+        json!({"genesis":self.genesis,"claim":self.goal.claim,"originalSha256":self.original_sha256,
+            "untilDaa":self.goal.until_daa,"requireExecCredit":self.goal.require_exec_credit})
+    }
+
+    pub(super) async fn observe(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,persist:bool)->Result<Observation,CliError> {
+        let state=&view.state;
+        if node.params.genesis.hash!=self.genesis {return Err(error("follow-on selected genesis differs"));}
+        let mut report=json!({"claim":self.goal.claim,"stateParent":view.parent,"stateParentDaa":view.parent_daa,
+            "innerStateRoot":view.state_root,"untilDaa":self.goal.until_daa,"nativeMaturityCommitted":false,
+            "nativeCreditIssued":false,"complete":false,"signatures":0});
+        let mut pending=|status:&str| { report["status"]=json!(status);
+            Observation{decision:if view.parent_daa>=self.goal.until_daa {Decision::Stop}else{Decision::Wait},
+                complete:false,terminal:false,report:report.clone()} };
+        let job=&self.reference;
+        let Some((original,_))=state.qf1_original_receipt(job.claim) else {return Ok(pending("target-original-not-selected"))};
+        let body=super::qf1_source_body(node,state,original).await?;
+        if !super::contains_signed_group(&body.transactions,&self.group) {return Err(error("follow-on selected Original differs from retained target bytes"));}
+        let close=super::qf1_source_body(node,state,job.close).await?;
+        use kaspa_consensus_core::{palw_tb1::qf1_original_carrier::authenticate_certified_original,
+            palw_model_market_v1::moe2::award_reference::Moe2AwardSource};
+        let source=Moe2AwardSource::from_transactions(body.transactions.iter()).map_err(|e|error(e.reason()))?;
+        let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(node.params.net.to_string().as_bytes(),Some(self.genesis));
+        let (carrier,registration,_,_)=authenticate_certified_original(&chain.as_bytes(),state,source,&close,&body).map_err(error)?;
+        let annex=carrier.gc2.as_ref().ok_or_else(||error("finite confirmation target requires its native GC2 Original"))?;
+        let terms=registration.gc2_terms.ok_or_else(||error("target registration omits its GC2 contract"))?;
+        let Some(marker)=state.qf1_final_attempt_owner_for(*job).map_err(error)? else {return Ok(pending("awaiting-target-final"))};
+        let finalized=state.fow1_public_final_receipt(&marker.as_bytes()).filter(|r|r.claim==job.claim)
+            .ok_or_else(||error("target Final does not belong to the original Claim"))?;
+        let Some(award)=state.moe3_award_receipt(job.claim) else {return Ok(pending("awaiting-target-award"))};
+        super::selected_award::verify_receipt(state,job,&finalized,&award)?;
+        let pin=TargetPin{claim:job.claim,original,award:award.block,source:award.source,reservation:award.reservation,
+            award_work:award.work,work:annex.binding.work_key,profile:terms.protocol_profile};
+        let pin_path=self.root.join(".follow-on-target.json");
+        if let Some(saved)=signing_journal::read::<TargetPin>(&pin_path,4096)? {
+            if saved!=pin {return Err(error("follow-on target Award/source/Work changed after its immutable binding; no fresh jobs authorized"));}
+        } else if persist { signing_journal::retain(&pin_path,&pin,4096)?; }
+        let own=state.gc2_selected_certification_receipt(pin.work).map_err(error)?;
+        if own.as_ref().is_some_and(|c|c.original!=job.claim) {return Err(error("target certification belongs to another Original"));}
+        let custody=state.moe3_deferred_custody_view(job.claim).map_err(error)?
+            .ok_or_else(||error("GC2 target award has no native deferred custody"))?;
+        if (custody.award,custody.source)!=(pin.award,pin.source) {return Err(error("target custody changed original Award/source"));}
+        let maturity=custody.maturity;
+        let credit=state.exec_credit_state(award.work,view.parent_daa);
+        let phase=custody.phase;
+        let terminal=matches!(phase,DeferredCustodyPhase::MarketExpiredV2|DeferredCustodyPhase::MarketRetainedV1|DeferredCustodyPhase::WorkerForfeited);
+        let complete=phase==DeferredCustodyPhase::MarketFilled && maturity.is_some() && (!self.goal.require_exec_credit || credit.is_some());
+        let decision=admission_decision(own.is_some(),maturity.is_some(),terminal,view.parent_daa>=self.goal.until_daa);
+        let native=state.moe3_deferred_award_status(job.claim).map_err(error)?;
+        report["status"]=json!(phase.as_str()); report["target"]=serde_json::to_value(pin).map_err(error)?;
+        report["ownCertificate"]=json!(own.map(|c|c.certificate)); report["nativeMaturityCommitted"]=json!(maturity.is_some());
+        report["maturityBlock"]=json!(maturity.map(|p|p.block)); report["maturityDaa"]=json!(maturity.map(|p|p.daa));
+        report["nativeCreditIssued"]=json!(credit.is_some()); report["execCreditState"]=json!(credit.as_ref().map(|s|format!("{s:?}")));
+        let schedule=maturity.map(|at|node.params.palw_exec_schedule.as_ref().is_some_and(|p|at.daa>=p.activation_daa && p.credit_lifetime_daa>0));
+        report["requireExecCredit"]=json!(self.goal.require_exec_credit);report["scheduleActiveAtFirstMaturity"]=json!(schedule);
+        report["creditObservation"]=json!(if credit.is_some(){"native-issued-receipt"}
+            else if schedule==Some(false){"original-schedule-inactive-no-backfill"}
+            else{"no-native-receipt; historical first-maturity eligibility is not inferred from current state"});
+        report["confirmation"]=json!(native); report["complete"]=json!(complete); report["terminal"]=json!(terminal);
+        report["marketTerminalBlock"]=json!(custody.market_terminal.map(|p|p.block));
+        report["marketTerminalDaa"]=json!(custody.market_terminal.map(|p|p.daa));
+        report["awardAllocation"]=json!({"grossAtoms":award.gross_atoms.to_string(),
+            "lpAtoms":award.lp_atoms.to_string(),"minerAtoms":award.miner_atoms.to_string()});
+        report["marketReserveDebit"]=json!(custody.market_reserve.map(|debit|json!({
+            "block":debit.point.block,"daa":debit.point.daa,"input":debit.input,
+            "inputSompi":debit.input_amount,"inputUtxoDaa":debit.input_utxo_daa,
+            "debitSompi":debit.debit,"remainder":debit.remainder})));
+        if phase==DeferredCustodyPhase::MarketFilled {
+            let position=state.moe3_position_view(award.model,finalized.payout,finalized.payout,Some(award.miner)).map_err(error)?;
+            if position.root!=view.state_root || award.market_terminal!=custody.market_terminal.map(|p|p.block) {
+                return Err(error("target POSITION or market terminal differs from the native settlement"));
+            }
+            report["position"]=json!({"ownerAtoms":position.balance.to_string(),"issuedAtoms":position.market.issued.to_string(),
+                "inventoryAtoms":position.market.inventory.to_string(),"holderAtoms":position.market.holders.to_string(),
+                "retiredAtoms":position.market.retired.to_string(),"reserveSompi":position.market.real_cash.to_string(),
+                "effectiveReserveSompi":position.market.effective_reserve().map_err(|e|error(format!("{e:?}")))?.to_string()});
+        }
+        Ok(Observation{decision,complete,terminal,report})
+    }
+
+    pub(super) async fn finish(&self,ctx:&crate::node::Ctx,checkpoint:Option<super::PaidCheckpointPin>)->CliResult {
+        let node=wallet::connect(ctx).await?;
+        super::check_paid_profile(&node).await?;
+        let anchor=match checkpoint {Some(pin)=>Some(pin.open(&node).await?),None=>None};
+        let mut prior=None;
+        loop {
+            let tip=super::worker_sink(&node).await?;
+            if prior==Some(tip) {tokio::time::sleep(std::time::Duration::from_millis(500)).await;continue;}
+            let (view,_)=super::selected_carriage(&node,tip).await?;
+            let observed=self.observe(&node,&view,true).await?;
+            if let Some(anchor)=anchor {anchor.check(&node).await?;}
+            if super::worker_sink(&node).await?!=tip {continue;}
+            prior=Some(tip);println!("{}",json!({"outcome":"follow_on_observation","target":observed.report,
+                "freshJobsRemaining":0,"nextAction":"ordinary-role-services"}));
+            if observed.complete {return Ok(());}
+            if observed.terminal || view.parent_daa>=self.goal.until_daa {
+                return Err(error("finite authorizations ended without the exact target's requested native maturity/credit and filled settlement; retained duties remain resumable"));
+            }
+        }
+    }
+}
+
+fn admission_decision(certified:bool,matured:bool,terminal:bool,limit:bool)->Decision {
+    if matured || terminal || limit {Decision::Stop} else if certified {Decision::Admit} else {Decision::Wait}
+}
+
+pub(super) struct JobGuard {
+    target:Arc<Target>,
+    index:usize,
+    base:PathBuf,
+    directory:PathBuf,
+    role:RoleInputs,
+    initial:Value,
+    request:PathBuf,
+    mine_request:PathBuf,
+    panel_signers:Option<PathBuf>,
+    series_funding:Option<Arc<SeriesFunding>>,
+}
+
+impl JobGuard {
+    pub(super) fn new(target:Arc<Target>,index:usize,base:&Path,directory:&Path,role:RoleInputs,
+        request:&Path,mine_request:&Path,panel_signers:Option<&Path>,inputs:&MinerInputs)->Result<Self,CliError> {
+        role.validate()?;
+        let initial=input_binding(inputs)?;
+        Ok(Self{target,index,base:base.into(),directory:directory.into(),role,initial,
+            request:request.into(),mine_request:mine_request.into(),panel_signers:panel_signers.map(Path::to_owned),series_funding:None})
+    }
+
+    pub(super) fn bind_series_funding(&mut self, funding: Arc<SeriesFunding>) {
+        self.series_funding=Some(funding);
+    }
+
+    fn check_series_funding(&self)->CliResult {
+        self.series_funding.as_ref().ok_or_else(||error("finite job lacks its whole-manifest funding inventory"))?.check()
+    }
+
+    pub(super) fn record_assignment(&self,state:&PalwChainStateV2,assignment:Hash64)->CliResult {
+        let Some(authority)=state.tb1_cohort_authority(assignment).map_err(error)? else{return Ok(())};
+        signing_journal::retain(&self.directory.join(".follow-on-assignment.json"),
+            &AssignmentPin{genesis:self.target.genesis,assignment,authority},2048)
+    }
+
+    pub(super) fn recorded_assignment(directory:&Path,genesis:Hash64)->Result<Option<Hash64>,CliError> {
+        let row=signing_journal::read::<AssignmentPin>(&directory.join(".follow-on-assignment.json"),2048)?;
+        if row.as_ref().is_some_and(|r|r.genesis!=genesis || r.authority==Hash64::default()) {
+            return Err(error("prior series job has an invalid retained assignment authority"));
+        }
+        Ok(row.map(|r|r.assignment))
+    }
+
+    pub(super) async fn at_parent(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,head:&kaspa_rpc_core::RpcHeader,
+        assignment:Option<Hash64>,persist:bool)->Result<Decision,CliError> {
+        let target=self.target.observe(node,view,persist).await?;
+        if target.decision!=Decision::Admit {
+            println!("{}",json!({"outcome":"follow_on_target_gate","job":self.index,"target":target.report,
+                "newSignatureAllowed":false,"alreadySignedDuties":"normal-resume"}));
+            return Ok(target.decision);
+        }
+        self.check_series_funding()?;
+        // A committing header exposes its parent's state. If the current
+        // native tip has already matured/terminated this target, wait for its
+        // next committed witness instead of signing one unnecessary new job.
+        let current=node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest{
+            view:"moe3-award".into(),key:self.target.goal.claim.to_string()}).await.map_err(error)?;
+        if !current.available || !current.found || current.view_json.len()>64<<10 {return Ok(Decision::Wait);}
+        let current:Value=serde_json::from_str(&current.view_json).map_err(error)?;
+        if current["kind"]!="palwMoe3Award" || current["claim"]!=json!(self.target.goal.claim)
+            || current["selectedBlock"]!=json!(head.hash) || super::worker_sink(node).await?!=head.hash {
+            return Ok(Decision::Wait);
+        }
+        if current["receipt"]["block"]!=target.report["target"]["award"]
+            || current["receipt"]["source"]!=target.report["target"]["source"]
+            || current["deferredAward"]["custody"]!="locked"
+            || current["deferredAward"]["maturityCommitted"]!=false {
+            println!("{}",json!({"outcome":"follow_on_wait_for_committed_target","job":self.index,
+                "selectedTip":head.hash,"target":target.report,"nativeTipMaturity":current["deferredAward"],"newSignatures":0}));
+            return Ok(Decision::Wait);
+        }
+        let (ready,prerequisites)=self.prerequisites(node,view,head,assignment,false).await?;
+        println!("{}",json!({"outcome":"follow_on_preflight","job":self.index,"target":target.report,
+            "prerequisites":prerequisites,"newSignatureAllowed":target.decision==Decision::Admit && ready,
+            "capacityAuthority":"actual-native-registration-quote","signatureCount":0,"privateKeyReads":0}));
+        Ok(if target.decision!=Decision::Admit {target.decision}else if ready {Decision::Admit}else{Decision::Wait})
+    }
+
+    /// Call again immediately before the first registration signature. It never
+    /// runs on an already signed journal's ordinary resume path.
+    pub(super) async fn before_sign(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,
+        head:&kaspa_rpc_core::RpcHeader,assignment:Hash64,quote:&Value)->Result<Decision,CliError> {
+        let inputs=MinerInputs::load(&self.request,&self.mine_request,self.panel_signers.as_deref())?;
+        if input_binding(&inputs)?!=self.initial {return Err(error("finite job authorization files or public job opening changed"));}
+        if quote["privateKeyReads"]!=0 || quote["signatures"]!=0 || quote["candidateDaa"].as_u64().is_none_or(|d|d>=self.target.goal.until_daa) {
+            return Err(error("follow-on requires an unsigned native quote within its original local DAA limit"));
+        }
+        let decision=self.at_parent(node,view,head,Some(assignment),true).await?;
+        if decision!=Decision::Admit {return Ok(decision);}
+        let opening_path=inputs.intent.opening_path().ok_or_else(||error("missing P2 opening path"))?;
+        let opening:misaka_cli::paid_registration::p2_opening::SignedOpening=serde_json::from_slice(
+            &read(opening_path,misaka_cli::paid_registration::p2_opening::MAX_OPENING_BYTES).map_err(error)?).map_err(error)?;
+        if quote["p2OpeningDigest"]!=json!(opening_digest(&opening)?) {
+            return Err(error("P2 opening changed after its native unsigned registration quote"));
+        }
+        let fees=public_fees(&inputs)?;
+        misaka_cli::paid_hex64::check_fee_inputs(&view.state,&fees.iter().map(|(_,f)|f.clone()).collect::<Vec<_>>()).map_err(error)?;
+        for (_,fee) in fees {super::check_spendable_fee_input(node,&fee).await?;}
+        let extra=panel_fee_quotes(node,view,&inputs)?;
+        check_quote_group_mass(&node.params,quote,&extra)?;
+        let (ready,_)=self.prerequisites(node,view,head,Some(assignment),true).await?;
+        if !ready {return Ok(Decision::Wait);}
+        self.check_series_funding()?;
+        signing_journal::retain(&self.directory.join(".follow-on-inputs.json"),&self.initial,64<<10)?;
+        if super::worker_sink(node).await?!=head.hash {return Ok(Decision::Wait);}
+        Ok(Decision::Admit)
+    }
+
+    pub(super) async fn prerequisites(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,
+        head:&kaspa_rpc_core::RpcHeader,assignment:Option<Hash64>,persist:bool)->Result<(bool,Value),CliError> {
+        let inputs=MinerInputs::load(&self.request,&self.mine_request,self.panel_signers.as_deref())?;
+        if input_binding(&inputs)?!=self.initial {return Err(error("follow-on public request inputs changed"));}
+        let mut files=Vec::new(); let mut complete=true;
+        for (purpose,path) in self.role.records(&self.base) {
+            let bytes=optional_record(&path)?;
+            complete &= bytes.is_some();
+            let binding=json!({"purpose":purpose,"path":path,"sha256":bytes.as_ref().map(|b|sha(b))});
+            if persist && bytes.is_some() {
+                signing_journal::retain(&self.directory.join(format!(".follow-on-{}.json",purpose)),&binding,8192)?;
+            }
+            files.push(binding);
+        }
+        let mut fees=public_fees(&inputs)?;
+        for (name,path) in [("plan",&self.role.plan_funding),("deal",&self.role.deal_funding),("ordinary-c1",&self.role.ordinary_c1_funding)] {
+            if let Some(fee)=public_fee(&self.base.join(path))? {fees.push((name.into(),fee));}
+        }
+        let service=self.role.service_funding.iter().map(|p|public_fee(&self.base.join(p))).collect::<Result<Vec<_>,_>>()?;
+        let mut spent=HashSet::new(); check_unique_fees(fees.iter().map(|(_,f)|f),&mut spent)?;
+        for fee in service.iter().flatten() {
+            if !spent.insert(fee.point) {return Err(error("GC2 service principal overlaps a job or another service fee input"));}
+        }
+        let responses=supplier_response_inputs(&inputs)?;
+        for point in &responses {
+            if !spent.insert(*point) {return Err(error("supplier response input overlaps another follow-on fee authority"));}
+        }
+        if self.role.dealer_bonds.iter().any(|b|spent.contains(b)) {return Err(error("dealer collateral cannot be a follow-on fee input"));}
+        let policy=optional_record(&self.base.join(&self.role.policy))?
+            .map(|raw|borsh::from_slice::<FundingPolicy>(&raw).map_err(error)).transpose()?;
+        let service_required=policy.as_ref().map(FundingPolicy::original_service_quote).transpose().map_err(error)?;
+        let service_total=service.iter().flatten().try_fold(0u64,|s,f|s.checked_add(f.output.value).ok_or_else(||error("service funding overflows")))?;
+        let opening_path=inputs.intent.opening_path().ok_or_else(||error("follow-on job requires an explicit normal P2 opening output path"))?;
+        let opening=optional_record(opening_path)?.map(|raw|serde_json::from_slice::<misaka_cli::paid_registration::p2_opening::SignedOpening>(&raw).map_err(error)).transpose()?;
+        complete &= opening.is_some();
+        let mut native=Value::Null; let mut preparation=None; let mut slot=None;
+        if let Some(opening)=opening {
+            opening.check_source(&node.client,&node.params).await.map_err(error)?;
+            let (context,_,_)=opening.parts().map_err(error)?;
+            let row=ExecRegistration::inspect_context(&context).map_err(|e|error(format!("invalid retained P2 context: {e:?}")))?;
+            if opening.review.source.slot!=inputs.intent.slot() {return Err(error("P2 opening changes authorized job slot"));}
+            let selected=view.state.tb1_common_preparation_assignment(row.preparation);
+            if selected!=assignment || selected.is_none() {complete=false;}
+            preparation=Some(row.preparation);
+            let key=Hash64::from_bytes(Moe2ExecSlot::consent_ref(row.key,inputs.intent.slot()));slot=Some(key);
+            if optional_record(&self.base.join(&self.role.plan_draft))?.is_some() {
+                let (plan,profile,selected)=super::gc2_plan::conditional_draft(&self.base.join(&self.role.plan_draft))?;
+                let selected=selected.filter(|s|s.version==EVENT_VERSION).ok_or_else(||error("finite follow-on requires ordinary event-based PLAN6"))?;
+                if plan.funding.grant.round.slot!=key || profile!=opening.review.source.profile
+                    || plan.terms.bonds.map(|b|b.0)!=self.role.dealer_bonds
+                    || policy.as_ref().is_none_or(|p|p!=&plan.funding.policy)
+                    || service.iter().flatten().map(|f|f.point).collect::<Vec<_>>()!=plan.funding.fee_inputs
+                    || service_required.is_none_or(|(amount,_)|service_total<amount) {
+                    return Err(error("PLAN6 differs from the exact owner slot, policy, dealer collateral or service input authority"));
+                }
+                native=conditional_status(&view.state,view.parent,plan.terms.reservation,head.blue_score,head.daa_score).map_err(error)?.unwrap_or(Value::Null);
+                if native.is_null() {complete=false;} else {
+                    if native["slot"]!=json!(key) || native["profile"]!=json!(profile)
+                        || native["signedOrigin"]!=json!(plan.terms.parent) || native["commitment"]!=json!(selected.commitment) {
+                        return Err(error("selected PLAN6 contract differs from the finite job's signed original plan"));
+                    }
+                    let funded=view.state.gc2_dealer_freeze_authorization(plan.terms.reservation).map_err(error)?;
+                    if let Some(funded)=funded {
+                        if (funded.protocol_profile,funded.reservation,funded.grant)!=(profile,plan.terms.reservation,plan.terms.grant) {
+                            return Err(error("selected DEAL2 changes the authorized PLAN6 contract"));
+                        }
+                    }
+                    complete &= funded.is_some() && native["failedAt"].is_null() && native["funded"]==true;
+                    if native["claimUse"]["claim"]!=json!(Hash64::default()) {
+                        complete=false;
+                    }
+                    if let (Some(plan_fee),Some(deal_fee),Some(funded))=(
+                        public_fee(&self.base.join(&self.role.plan_funding))?,
+                        public_fee(&self.base.join(&self.role.deal_funding))?,funded) {
+                        let plan_tx:Hash64=serde_json::from_value(native["acceptedPlan"].clone()).map_err(error)?;
+                        let paid_plan=accepted_payment(node,view,head,&self.base.join(&self.role.plan_packet),&plan_fee,
+                            plan_tx,b"GC2PLAN6",plan.funding.policy.minimum_admission_fee).await?;
+                        let paid_deal=accepted_payment(node,view,head,&self.base.join(&self.role.deal_packet),&deal_fee,
+                            funded.transaction,b"GC2DEAL2",plan.funding.policy.minimum_admission_fee).await?;
+                        complete &= paid_plan.is_some() && paid_deal.is_some();
+                        native["planCarrier"]=json!(paid_plan);native["dealCarrier"]=json!(paid_deal);
+                    } else {complete=false;}
+                }
+            } else {complete=false;}
+        }
+        let (unassigned,assigned)=view.state.winner_work_material_totals(view.parent_daa).map_err(error)?;
+        if persist && complete {
+            for point in &spent {
+                let owner=json!({"genesis":self.target.genesis,"job":self.index,"authorization":self.initial,"point":point});
+                signing_journal::retain(&self.target.root.join(format!(".follow-on-fee-{}-{}.json",point.transaction_id,point.index)),&owner,64<<10)?;
+            }
+        }
+        Ok((complete,json!({"files":files,"openingOutput":opening_path,"preparation":preparation,"registrationSlot":slot,
+            "fees":fees.iter().map(|(p,f)|fee_description(p,f)).collect::<Vec<_>>(),
+            "serviceInputs":service.iter().flatten().map(|f|fee_description("gc2-service-budget",f)).collect::<Vec<_>>(),
+            "serviceBudgetRequiredSompi":service_required.map(|q|q.0),"serviceInputsSompi":service_total,
+            "retainedDealerBytes":service_required.map(|q|q.1),"dealerBonds":self.role.dealer_bonds,
+            "principalPerDealerSompi":policy.as_ref().map(|p|p.dealer_principal),"nativePlan":native,
+            "supplierResponseInputs":responses,
+            "courtMaterial":{"stateParent":view.parent,"stateParentDaa":view.parent_daa,
+                "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string(),
+                "limitBytes":node.params.palw_winner_material_stock_at(view.parent_daa)},
+            "ordinaryCommands":{
+                "owner":{"command":"palw gc2-panel prepare-original","grant":self.base.join(&self.role.owner_grant),"preparation":preparation,"out":opening_path,"requires":"original owner key and existing journal"},
+                "panel":{"command":"palw gc2-panel inspect/sign/fund","specs":self.role.panel_specs.iter().map(|p|self.base.join(p)).collect::<Vec<_>>(),"requires":"independent owner/worker approvals and their exact fee grants"},
+                "plan":{"command":"palw gc2-plan inspect/sign; palw gc2-deal fund-plan","draft":self.base.join(&self.role.plan_draft),"funding":self.base.join(&self.role.plan_funding),"out":self.base.join(&self.role.plan_packet),"requires":"four selected dealers and sponsor approvals"},
+                "deal":{"command":"palw gc2-deal quote/sign/fund","draft":self.base.join(&self.role.plan_draft),"funding":self.base.join(&self.role.deal_funding),"out":self.base.join(&self.role.deal_packet),"requires":"four dealers and four Bond owners, accepted PLAN6"},
+                "services":{"owner":"existing native holder Follow and independent enrolled Panel workers","ordinaryC1Funding":self.base.join(&self.role.ordinary_c1_funding),"requires":"selected paid grants, retained service journals and real replay material"}},
+            "readyForCloseQuote":complete,"signatures":0,"privateKeyReads":0,"policyChanged":false})))
+    }
+}
+
+fn opening_digest(opening:&misaka_cli::paid_registration::p2_opening::SignedOpening)->Result<String,CliError> {
+    Ok(blake2b_simd::blake2b(&serde_json::to_vec(opening).map_err(error)?).to_hex().to_string())
+}
+
+/// Reauthenticate a normal retained fee payment. The bounded selected path
+/// supplies its accepting group; the source body is checked separately against
+/// its header. A native funded reservation alone cannot satisfy this check.
+async fn accepted_payment(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,head:&kaspa_rpc_core::RpcHeader,path:&Path,
+    fee:&Funding,expected:Hash64,tag:&[u8],minimum:u64)->Result<Option<Value>,CliError> {
+    let Some(raw)=optional_record(path)? else{return Ok(None)};
+    let stage:SignedStage=serde_json::from_slice(&raw).map_err(error)?;
+    let [wire]=stage.transactions.as_slice() else{return Err(error("normal PLAN/DEAL stage must contain one carrier"))};
+    let tx=Transaction::try_from(wire.clone()).map_err(error)?;
+    let [input]=tx.inputs.as_slice() else{return Err(error("normal PLAN/DEAL carrier changes its one authorized fee input"))};
+    let [change]=tx.outputs.as_slice() else{return Err(error("normal PLAN/DEAL carrier changes its one authorized change output"))};
+    let paid=fee.output.value.checked_sub(change.value).ok_or_else(||error("normal PLAN/DEAL fee value overflows"))?;
+    if stage.genesis!=node.params.genesis.hash || tx.id()!=expected || input.previous_outpoint!=fee.point
+        || change.script_public_key!=fee.output.script_public_key || paid>fee.approved_fee_cap() || paid<minimum
+        || !tx.payload.starts_with(tag) || tx.subnetwork_id!=kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE {
+        return Err(error("accepted PLAN/DEAL differs from its retained exact fee authority"));
+    }
+    // The accepted transaction's ordinary script also authenticates the named
+    // input's value and locking script. Neither a saved JSON amount nor its
+    // transaction ID alone can establish the actual fee.
+    let entry=kaspa_consensus_core::tx::UtxoEntry::new(fee.output.value,fee.output.script_public_key.clone(),fee.accepting_daa,false);
+    let populated=kaspa_consensus_core::tx::PopulatedTransaction::new(&tx,vec![entry.clone()]);
+    if kaspa_txscript::get_sig_op_count(&populated,0).map_err(error)?!=input.sig_op_count {
+        return Err(error("retained PLAN/DEAL input does not verify against its named public funding value and script"));
+    }
+    let quote=kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
+        &kaspa_consensus_core::config::Config::new(node.params.clone()),fee.point,&entry,&tx.payload,fee.approved_fee_cap(),minimum).map_err(error)?;
+    if quote.fee_sompi!=paid || quote.storage_mass!=tx.mass() {
+        return Err(error("retained PLAN/DEAL fee or native contextual Mass differs from its exact public-input quote"));
+    }
+    let source_parent=view.state.gc2_admission_source_parent(&tx.payload).map_err(error)?
+        .ok_or_else(||error("PLAN6/DEAL2 lacks its native original source binding"))?;
+    let profile=node.params.isolated_gc2_profile_at(view.parent_daa).ok_or_else(||error("missing original GC2 history bound"))?;
+    let limits=&profile.manifest().history;
+    let bound=u64::from(limits.max_parent_edges);
+    let source_tip=node.client.get_block(stage.pinned_block,false).await.map_err(error)?;
+    let checked=kaspa_consensus_core::header::Header::try_from(&source_tip.header).map_err(error)?;
+    if kaspa_consensus_core::hashing::header::hash(&checked)!=stage.pinned_block
+        || source_tip.header.hash!=stage.pinned_block || source_tip.header.palw_state_root==Hash64::default() {
+        return Err(error("retained PLAN/DEAL source tip header is invalid"));
+    }
+    let Some(verbose)=source_tip.verbose_data else{return Err(error("source tip omits its selected parent"))};
+    if !verbose.is_chain_block {return Ok(None);}
+    if verbose.selected_parent_hash!=stage.source_parent {return Err(error("retained payment changed its reviewed carriage parent"));}
+    // This RPC's last argument is minimum confirmations, NOT a search limit.
+    // Bound the selected interval by its authenticated BLUE difference before
+    // requesting IDs, and refuse a moving head on both sides of the read.
+    if head.blue_score.checked_sub(source_tip.header.blue_score).is_none_or(|edges|edges>bound)
+        || super::worker_sink(node).await?!=head.hash {return Ok(None);}
+    let chain=node.client.get_virtual_chain_from_block(stage.pinned_block,true,None).await.map_err(error)?;
+    if super::worker_sink(node).await?!=head.hash {return Ok(None);}
+    if !chain.removed_chain_block_hashes.is_empty() {return Ok(None);}
+    if chain.added_chain_block_hashes.len()>bound as usize || chain.accepted_transaction_ids.len()>bound as usize
+        || chain.accepted_transaction_ids.iter().any(|g|g.accepted_transaction_ids.len()>limits.max_accepted_transactions as usize) {
+        return Err(error("PLAN/DEAL acceptance view exceeds the original native history bound"));
+    }
+    let mut groups=chain.accepted_transaction_ids.into_iter().filter(|g|g.accepted_transaction_ids.contains(&expected));
+    let Some(group)=groups.next() else{return Ok(None)};
+    if groups.next().is_some() || !chain.added_chain_block_hashes.contains(&group.accepting_block_hash) {
+        return Err(error("PLAN/DEAL transaction has conflicting selected accepting groups"));
+    }
+    let accepting=node.client.get_block(group.accepting_block_hash,false).await.map_err(error)?;
+    let header=kaspa_consensus_core::header::Header::try_from(&accepting.header).map_err(error)?;
+    if accepting.header.hash!=group.accepting_block_hash || kaspa_consensus_core::hashing::header::hash(&header)!=group.accepting_block_hash {
+        return Err(error("invalid PLAN/DEAL accepting header hash"));
+    }
+    let verbose=accepting.verbose_data.ok_or_else(||error("accepting header omits selected context"))?;
+    if !verbose.is_chain_block || verbose.hash!=group.accepting_block_hash {return Ok(None);}
+    let mut sources=verbose.merge_set_blues_hashes;
+    sources.extend(verbose.merge_set_reds_hashes);sources.push(verbose.selected_parent_hash);
+    sources.sort();sources.dedup();
+    if sources.len()>limits.max_merge_groups.min(limits.max_parent_reads) as usize {return Err(error("PLAN/DEAL source set exceeds native merge/read bound"));}
+    let mut found=None;
+    for source in sources {
+        let body=super::qf1_source_body(node,&view.state,source).await?;
+        if body.transactions.iter().any(|seen|seen.id()==expected) {
+            if !super::contains_signed_group(&body.transactions,std::slice::from_ref(&tx)) {
+                return Err(error("selected source carries different signed PLAN/DEAL bytes"));
+            }
+            let actual=body.transactions.iter().find(|seen|seen.id()==expected).expect("matched transaction");
+            if borsh::to_vec(actual).map_err(error)?!=borsh::to_vec(&tx).map_err(error)? || found.replace(source).is_some() {
+                return Err(error("selected PLAN/DEAL body or source differs from the retained transaction"));
+            }
+        }
+    }
+    let Some(source)=found else{return Ok(None)};
+    let proof=kaspa_consensus_core::palw_native_spend_v35::prove_native_accepted_spend_v35(
+        group.accepting_block_hash,verbose.selected_parent_hash,group.accepted_transaction_ids,tx).map_err(error)?;
+    Ok(Some(json!({"retainedStage":path,"retainedSha256":sha(&raw),"sourceBlock":source,
+        "acceptingBlock":group.accepting_block_hash,"nativeOriginalSourceParent":source_parent,
+        "transactionId":expected,"fundingOutpoint":fee.point,"feeSompi":paid,"maximumFeeSompi":fee.approved_fee_cap(),
+        "nativeAcceptedSpend":proof,"inputValueAndScriptVerified":true,"historyBound":bound})))
+}
+
+fn panel_fee_quotes(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,inputs:&MinerInputs)->Result<Vec<Value>,CliError> {
+    use kaspa_consensus_core::{config::Config,palw_state_v2::PalwBondKeyV2,palw_tb1::panel_payee,tx::UtxoEntry};
+    use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature,MLDSA87VerificationKey};
+    let Some(raw)=&inputs.signer_bytes else{return Ok(Vec::new())};
+    // The normal Signer parser already validated this public record. Dummy
+    // fixed-width signatures are used only by native unsigned Mass quoting.
+    let rows:Vec<Value>=serde_json::from_slice(raw).map_err(error)?;
+    let key=MLDSA87VerificationKey::new([0;2592]);let signature=MLDSA87Signature::new([0;4627]);
+    let config=Config::new(node.params.clone());
+    let mut quotes=Vec::new();
+    for row in rows {
+        let bond=PalwBondKeyV2(serde_json::from_value(row["bond"].clone()).map_err(error)?);
+        let payout=view.state.bond(&bond).ok_or_else(||error("Panel direction Bond is absent"))?.payout_payload;
+        let path:PathBuf=serde_json::from_value(row["funding"].clone()).map_err(error)?;
+        let fee=public_fee(&path)?.ok_or_else(||error("Panel direction funding is absent"))?;
+        let payload=panel_payee::payload(&key,bond,payout,&signature,&signature);
+        let entry=UtxoEntry::new(fee.output.value,fee.output.script_public_key.clone(),fee.accepting_daa,false);
+        let q=kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(&config,fee.point,&entry,&payload,fee.approved_fee_cap(),0).map_err(error)?;
+        quotes.push(json!({"purpose":"panel-direction","fundingOutpoint":fee.point,"feeSompi":q.fee_sompi,
+            "feeCapSompi":fee.approved_fee_cap(),"changeSompi":q.change_sompi,"payloadBytes":payload.len(),
+            "computeMass":q.compute_mass,"transientMass":q.transient_mass,"storageMass":q.storage_mass}));
+    }
+    Ok(quotes)
+}
+
+fn check_quote_group_mass(params:&kaspa_consensus_core::config::params::Params,quote:&Value,extra:&[Value])->CliResult {
+    let fees=quote["feeQuotes"].as_array().ok_or_else(||error("native registration quote has no fee rows"))?;
+    for axis in ["computeMass","transientMass","storageMass"] {
+        let sum=fees.iter().chain(extra).try_fold(0u64,|sum,row|sum.checked_add(row[axis].as_u64()?))
+            .ok_or_else(||error("native paid group Mass is missing or overflows"))?;
+        if sum>params.max_block_mass {return Err(error(format!("unsigned paid group {axis} {sum} exceeds native block limit {}",params.max_block_mass)));}
+    }
+    Ok(())
+}
+
+/// Quote only the actual next native close candidate, never a projected DAA.
+pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,
+    head:&kaspa_rpc_core::RpcHeader,assignment:Option<Hash64>,inputs:&MinerInputs)->Result<Value,CliError> {
+    let Some(assignment)=assignment else{return Ok(json!({"status":"awaiting-selected-assignment"}))};
+    let Some(ready)=view.state.tb1_common_joint_ready(assignment).map_err(error)? else{return Ok(json!({"status":"awaiting-selected-PREPARED"}))};
+    if view.state.tb1_common_preparation_assignment(ready.block)!=Some(assignment) {return Err(error("PREPARED assignment differs"));}
+    let rounds=view.state.tb1_prepared_mining_pair(ready.block,view.parent).map_err(error)?
+        .ok_or_else(||error("missing native qualified mining pair"))?;
+    let (blue,daa)=misaka_cli::paid_hex64::candidate_clock(&node.client,&node.params,head,inputs.intent.close_fee()).await.map_err(error)?;
+    if !rounds.exec().accepts_exec_close_at(blue,daa) {
+        return Ok(json!({"status":"awaiting-actual-close-candidate","candidateBlue":blue,"candidateDaa":daa,
+            "closeBlue":rounds.exec().close_blue_score,"releaseDaa":rounds.exec().release_from_daa,"projectedDaa":null}));
+    }
+    let Some(path)=inputs.intent.opening_path() else{return Ok(json!({"status":"missing-owner-opening-output-path"}))};
+    if !path.try_exists().map_err(error)? {return Ok(json!({"status":"awaiting-original-owner-opening","path":path}));}
+    let opening=misaka_cli::paid_registration::p2_opening::selected(&node.client,&node.params,&rounds,Some(path)).await.map_err(error)?
+        .ok_or_else(||error("missing selected P2 opening"))?;
+    let (snapshot,prep)=super::selected_carriage(node,ready.block).await?;
+    if snapshot.parent!=ready.parent {return Err(error("PREPARED parent differs from its native receipt"));}
+    let intent=misaka_cli::paid_registration::RegistrationIntent::from_bytes(&inputs.registration_bytes).map_err(error)?;
+    match intent.quote(&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),&opening) {
+        Ok(mut quote)=>{
+            let extra=panel_fee_quotes(node,view,inputs)?;check_quote_group_mass(&node.params,&quote,&extra)?;
+            quote["panelDirectionFeeQuotes"]=json!(extra);quote["status"]=json!("native-unsigned-admission-quote");Ok(quote)
+        }
+        Err(e)=>match e.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() {
+            Some(capacity)=>Ok(json!({"status":"court-capacity-refused","reason":capacity.reason(),"nativeCapacity":capacity.details(),
+                "stateParent":view.parent,"candidateBlue":blue,"candidateDaa":daa,"signatures":0,"privateKeyReads":0,
+                "nextAction":"retain the original authorizations; wait for native capacity release or obtain a separately authorized feasible job"})),
+            None=>Err(error(e)),
+        }
+    }
+}
+
+fn input_binding(inputs:&MinerInputs)->Result<Value,CliError> {
+    Ok(json!({"registrationSha256":sha(&inputs.registration_bytes),"minerSha256":sha(&inputs.miner_bytes),
+        "panelSignersSha256":inputs.signer_bytes.as_ref().map(|b|sha(b)),
+        "job":super::checked_miner_job(&inputs.intent,&inputs.miner)?,
+        "fees":public_fees(inputs)?.iter().map(|(p,f)|fee_description(p,f)).collect::<Vec<_>>()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn certificate_and_job_count_cannot_manufacture_maturity() {
+        assert_eq!(admission_decision(false,false,false,false),Decision::Wait);
+        assert_eq!(admission_decision(true,false,false,false),Decision::Admit);
+        assert_eq!(admission_decision(true,true,false,false),Decision::Stop);
+        assert_eq!(admission_decision(true,false,true,false),Decision::Stop);
+        assert_eq!(admission_decision(true,false,false,true),Decision::Stop);
+    }
+    #[test]
+    fn public_fee_authority_never_opens_the_named_seed_and_rejects_cross_job_reuse() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("public-fee.json");
+        let point=TransactionOutpoint::new(Hash64::from_u64_word(1),2);
+        std::fs::write(&path,serde_json::to_vec(&json!({"point":point,"output":{"value":1000,"scriptPublicKey":"000051"},
+            "accepting_daa":3,"payer_seed":dir.path().join("DO-NOT-OPEN"),"fee_cap":100})).unwrap()).unwrap();
+        let fee=public_fee(&path).unwrap().unwrap();
+        let mut seen=HashSet::new();
+        check_unique_fees([&fee],&mut seen).unwrap();
+        assert!(check_unique_fees([&fee],&mut seen).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),1);
+    }
+
+    #[test]
+    fn whole_series_rechecks_late_role_funding_without_reading_private_keys() {
+        let dir=tempfile::tempdir().unwrap();
+        let plan=dir.path().join("job0-plan.json");
+        let service=dir.path().join("job1-service.json");
+        let fixed=TransactionOutpoint::new(Hash64::from_u64_word(21),0);
+        let role=TransactionOutpoint::new(Hash64::from_u64_word(22),0);
+        let other=TransactionOutpoint::new(Hash64::from_u64_word(23),0);
+        let inventory=SeriesFunding::new(HashSet::from([fixed]),vec![(0,plan.clone()),(1,service.clone())]);
+        let write=|path:&Path,point:TransactionOutpoint| {
+            std::fs::write(path,serde_json::to_vec(&json!({"point":point,
+                "output":{"value":1000,"scriptPublicKey":"000051"},"accepting_daa":3,
+                "payer_seed":dir.path().join("DO-NOT-OPEN"),"fee_cap":100})).unwrap()).unwrap();
+        };
+        // A quote may name future outputs without manufacturing their inputs.
+        inventory.check().unwrap();
+        write(&plan,role);
+        inventory.check().unwrap();
+        // A file appearing later cannot reuse another job's role budget.
+        write(&service,role);
+        assert!(inventory.check().is_err());
+        // Nor can it consume an earlier fixed registration/miner/supplier input.
+        write(&service,fixed);
+        assert!(inventory.check().is_err());
+        write(&service,other);
+        inventory.check().unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),2);
+    }
+
+    #[test]
+    fn immutable_target_refuses_changed_branch_award_and_assignment() {
+        let dir=tempfile::tempdir().unwrap();let h=Hash64::from_u64_word;
+        let mut target=TargetPin{claim:h(1),original:h(2),award:h(3),source:h(4),reservation:h(5),award_work:h(6),work:h(7),profile:h(8)};
+        let path=dir.path().join("target"); signing_journal::retain(&path,&target,4096).unwrap();
+        target.award=h(99); assert!(signing_journal::retain(&path,&target,4096).is_err());
+        let path=dir.path().join(".follow-on-assignment.json");
+        signing_journal::retain(&path,&AssignmentPin{genesis:h(1),assignment:h(2),authority:h(3)},2048).unwrap();
+        assert_eq!(JobGuard::recorded_assignment(dir.path(),h(1)).unwrap(),Some(h(2)));
+        assert!(JobGuard::recorded_assignment(dir.path(),h(4)).is_err());
+    }
+}

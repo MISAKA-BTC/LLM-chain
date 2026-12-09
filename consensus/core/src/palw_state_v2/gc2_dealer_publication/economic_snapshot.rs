@@ -82,7 +82,7 @@ impl crate::palw_state_v2::PalwChainStateV2 {
             .ok_or_else(|| super::pending("selected VSS funding unavailable"))?;
         let opening = context.plan_authorization().ok_or_else(|| invalid("VSS payment index lacks signed PLAN3"))?;
         if context.terms() != terms
-            || !crate::palw_gc2::shared_court_schedule::is_shared_id(terms.capacity_policy)
+            || !crate::palw_gc2::shared_court_schedule::is_shared_id_for_profile(context.profile(), terms.capacity_policy)
             || !super::super::gc2_dealer_lifecycle::plan2::uses_conditional_funding(opening.version)
             || !crate::palw_gc2::shared_court_schedule::selected(params, opening.accepted_daa)
         {

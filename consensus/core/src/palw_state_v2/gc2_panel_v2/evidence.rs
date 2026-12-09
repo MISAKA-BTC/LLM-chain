@@ -90,7 +90,7 @@ fn read_vote(raw: &[u8], max: u16) -> io::Result<RetainedVote> {
 }
 fn check_vote(route: &PalwKernelRouteStateV1, src: &OriginalSource, r: &RetainedVote) -> io::Result<()> {
     let cfg = super::super::gc2_protocol_profile::read(route)?.ok_or_else(|| invalid("P2 proof lacks profile"))?;
-    let profile = Gc2Profile::from_retained_original(cfg.manifest, &src.work).map_err(|_| invalid("P2 proof full profile differs"))?;
+    let profile = Gc2Profile::from_retained_original(cfg.manifest, &src.work, super::super::gc2_protocol_profile::read_public_activation(route)?).map_err(|_| invalid("P2 proof full profile differs"))?;
     let cert =
         super::super::gc2_certification::checked_work(route, src.subject.work_key)?.ok_or_else(|| invalid("missing selected C1"))?;
     let s = &r.context.frozen;

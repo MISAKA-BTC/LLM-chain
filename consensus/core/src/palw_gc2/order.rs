@@ -88,13 +88,13 @@ impl EffectiveAcceptanceOrder {
         // The pinned successor applies only to this isolated population. Empty
         // blocks also commit the new schedule; pre-fence bytes remain identical.
         if super::court_schedule::active(profile, candidate_daa) {
-            hasher.update(super::court_schedule::id().as_byte_slice());
+            hasher.update(super::court_schedule::id_for_profile(profile).as_byte_slice());
         }
         if super::shared_court_schedule::active(profile, candidate_daa) {
-            hasher.update(super::shared_court_schedule::id().as_byte_slice());
+            hasher.update(super::shared_court_schedule::id_for_profile(profile).as_byte_slice());
         }
         if crate::palw_tb1::split_contract::active_profile(profile, candidate_daa) {
-            hasher.update(crate::palw_tb1::split_contract::family().as_byte_slice());
+            hasher.update(crate::palw_tb1::split_contract::family_for_profile(profile).as_byte_slice());
         }
         use crate::palw_state_v2::gc2_dealer_lifecycle::{plan2, selected_history};
         // The event-based successor is committed by its authenticated TB1 epoch.

@@ -21,7 +21,20 @@ fn budget(rules: MaturityRules) -> Result<DeferredMaturityBudget, PalwStateV2Err
     })
 }
 
-fn check_charge(rules: MaturityRules, charge: DeferredMaturityCharge) -> Result<(), PalwStateV2Error> {
+fn public_authority_read_bytes(extras: &PalwTransitionExtrasV1) -> Result<u64, PalwStateV2Error> {
+    let bad = PalwStateV2Error::DeltaMismatch;
+    let bytes = extras.gc2_protocol_profile.and_then(|profile| profile.public_activation())
+        .map(|activation| borsh::object_length(&activation)).transpose()
+        .map_err(|_| bad("invalid public maturity authority size"))?.unwrap_or(0);
+    if bytes > kaspa_consensus_core::palw_gc2::public_activation::MAX_BYTES {
+        return Err(bad("public maturity authority exceeds its configured bound"));
+    }
+    u64::try_from(bytes).map_err(|_| bad("public maturity authority size overflows"))
+}
+
+fn check_charge(
+    rules: MaturityRules, charge: DeferredMaturityCharge, public_authority_bytes: u64,
+) -> Result<(), PalwStateV2Error> {
     let bad = PalwStateV2Error::DeltaMismatch;
     let visits = rules.max_original_depth.checked_mul(2).and_then(|n| n.checked_add(1))
         .ok_or(bad("maturity visit limit overflows"))?;
@@ -29,8 +42,10 @@ fn check_charge(rules: MaturityRules, charge: DeferredMaturityCharge) -> Result<
     // a canonical 16-byte u128. GC2 adds one 128-byte (Claim, work) owner.
     // Since every admitted C >= 5,921, 11*C + 16 + 128 <= 12*C. Thus both
     // views and the six bounded authority rows fit the original ceiling.
+    // Only an explicitly configured public contract adds its actual row bytes.
     let custody = rules.max_custody_bytes.checked_mul(24)
-        .and_then(|n| n.checked_add(MAX_DEFERRED_AUTHORITY_READ_BYTES.checked_mul(2)?))
+        .and_then(|n| n.checked_add(MAX_DEFERRED_AUTHORITY_READ_BYTES
+            .checked_add(public_authority_bytes)?.checked_mul(2)?))
         .ok_or(bad("maturity read limit overflows"))?;
     let progress = rules.max_progress_bytes.checked_mul(2).ok_or(bad("maturity progress read limit overflows"))?;
     if u64::try_from(charge.anchor_visits).ok().is_none_or(|n| n > visits)
@@ -79,6 +94,7 @@ impl VirtualStateProcessor {
         }
         let state_params = self.palw_state_params_v2.as_ref()
             .ok_or(PalwStateV2Error::DeltaMismatch("maturity requires authenticated PALW state params"))?;
+        let public_authority_bytes = public_authority_read_bytes(extras)?;
         let mut charged = None;
         let mut unavailable_ancestry = false;
         let result = apply_moe3_maturity_retained_v1(
@@ -93,7 +109,7 @@ impl VirtualStateProcessor {
                 if charged.is_some() {
                     return Err(PalwStateV2Error::DeltaMismatch("more than one maturity Claim selected in one block"));
                 }
-                check_charge(rules, charge)?;
+                check_charge(rules, charge, public_authority_bytes)?;
                 charged = Some(charge);
                 Ok(())
             },

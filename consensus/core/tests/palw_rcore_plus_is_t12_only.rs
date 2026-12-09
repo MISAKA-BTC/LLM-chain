@@ -352,7 +352,7 @@ fn the_fence_off_twin_validates_and_the_fence_moves_only_testnet12() {
     assert_eq!(no_c7.consensus_schedule_id(), t12.consensus_schedule_id(), "and not in the schedule, which names heights");
 
     let overrides: OverrideParams = serde_json::from_str("{}").expect("an empty override");
-    let overridden = t12.clone().override_params(overrides);
+    let overridden = t12.clone().override_params(overrides).unwrap();
     assert_eq!(overridden.palw_rcore_plus, t12.palw_rcore_plus, "the override carries the fence");
     assert_eq!(overridden.palw_rcore_conservative_classes, t12.palw_rcore_conservative_classes, "and C7");
     assert!(overridden.validate_palw_v2().is_err(), "and then refuses the prerequisites it dropped, never disarming silently");

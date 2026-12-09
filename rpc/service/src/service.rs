@@ -4172,25 +4172,32 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
-        if request.view == "isolated-gc2-profile-v1" {
+        if matches!(request.view.as_str(), "gc2-profile-v1" | "isolated-gc2-profile-v1") {
             if !request.key.is_empty() {
-                return Err(RpcError::General("isolated GC2 profile view has no subject key".into()));
+                return Err(RpcError::General("GC2 profile view has no subject key".into()));
             }
-            let profile = self.config.params.isolated_gc2_profile();
+            let profile = self.config.params.isolated_gc2_profile().filter(|profile|
+                request.view == "gc2-profile-v1" || profile.public_activation_id().is_none());
+            let public_activation = profile.and_then(|profile| profile.public_activation())
+                .map(|activation| activation.view()).transpose()
+                .map_err(|e| RpcError::General(format!("invalid installed public GC2 activation: {e}")))?;
             let now_daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
             let maturity_id = profile.map(|p| p.manifest().maturity_rules_id()).transpose()
                 .map_err(|e| RpcError::General(format!("invalid installed maturity rules: {e:?}")))?.flatten();
+            let mut view = serde_json::json!({
+                "version": 1,
+                "genesis": self.config.params.genesis.hash.to_string(),
+                "profileId": profile.map(|p| p.id().to_string()),
+                "activationDaa": profile.map(|p| p.manifest().activation_daa),
+                "bootstrap": profile.map(|p| p.manifest().bootstrap.block.to_string()),
+                "maturityRulesId": maturity_id.map(|id| id.to_string()),
+                "maturityFromDaa": profile.and_then(|p| p.manifest().maturity.map(|m| m.from_daa)),
+            });
+            if request.view == "gc2-profile-v1" {
+                view["publicActivation"] = serde_json::json!(public_activation);
+            }
             return Ok(GetPalwFenceScheduleResponse {
-                available: true, found: profile.is_some(), now_daa,
-                view_json: serde_json::json!({
-                    "version": 1,
-                    "genesis": self.config.params.genesis.hash.to_string(),
-                    "profileId": profile.map(|p| p.id().to_string()),
-                    "activationDaa": profile.map(|p| p.manifest().activation_daa),
-                    "bootstrap": profile.map(|p| p.manifest().bootstrap.block.to_string()),
-                    "maturityRulesId": maturity_id.map(|id| id.to_string()),
-                    "maturityFromDaa": profile.and_then(|p| p.manifest().maturity.map(|m| m.from_daa)),
-                }).to_string(),
+                available: true, found: profile.is_some(), now_daa, view_json: view.to_string(),
             });
         }
         // Lane panelda-ux (ADR-0206): a versioned view kind on op 227 (no new op).

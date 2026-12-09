@@ -421,6 +421,12 @@ pub(super) fn selected_profile<'a>(
         && crate::palw_gc2::shared_court_schedule::is_shared_id(id)) {
         return Err(invalid("unadopted GC2 capacity policy opening"));
     }
+    if let Some(activation) = params.isolated_gc2_profile_at(daa).and_then(|p| p.public_activation()) {
+        if descriptor.capacity_policy != id || policy.shared != activation.rules.shared {
+            return Err(invalid("public funding policy differs from the adopted descriptor or shared supply"));
+        }
+        policy.original_service_quote()?;
+    }
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err(invalid("GC2 requires native ConsensusV2 funding"));
     };

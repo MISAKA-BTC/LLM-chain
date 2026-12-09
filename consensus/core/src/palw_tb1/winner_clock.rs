@@ -117,7 +117,8 @@ pub fn registration_terms_for_opening(
     if opening_daa > close_daa { return Err("winner Court opening follows EXEC close"); }
     let base = params.palw_winner_court_clock.ok_or("missing winner Court policy")?;
     let policy = if is_p2 && params.isolated_court_schedule_active_at(opening_daa) {
-        let updated = crate::palw_gc2::court_schedule::revised(base)?;
+        let profile = params.isolated_gc2_profile_at(opening_daa).ok_or("missing active GC2 Court profile")?;
+        let updated = crate::palw_gc2::court_schedule::revised_for_profile(profile, base)?;
         crate::palw_gc2::court_schedule::check_horizons(base, updated, opening_daa, signed_end_exclusive, funded_until)?;
         updated
     } else {

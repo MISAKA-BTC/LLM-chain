@@ -10,6 +10,7 @@ mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
 pub(crate) mod miner_series;
+mod follow_on;
 pub(crate) mod panel_archive;
 #[cfg(unix)]
 pub(crate) mod trace_cache;
@@ -166,6 +167,20 @@ pub(crate) async fn check_paid_profile(node: &wallet::NodeView) -> CliResult {
         || status.consensus_params_id != node.params.consensus_params_id().to_string()
         || status.consensus_schedule_id != node.params.consensus_schedule_id().to_string() {
         return Err(error("running node and paid operation use different consensus profiles; check --override-params-file"));
+    }
+    if let Some(profile) = node.params.palw_public_gc2 {
+        let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
+            view: "gc2-profile-v1".into(), key: String::new(),
+        })).await.map_err(error)?;
+        let view: serde_json::Value = serde_json::from_str(&response.view_json).map_err(error)?;
+        let expected = profile.public_activation().ok_or_else(|| error("missing installed public GC2 activation"))?
+            .view().map_err(error)?;
+        if !response.available || !response.found || view["version"] != 1
+            || view["genesis"] != node.params.genesis.hash.to_string()
+            || view["profileId"] != profile.id().to_string()
+            || view["publicActivation"] != expected {
+            return Err(error("running node and paid operation use different public GC2 activations; check --override-params-file"));
+        }
     }
     if node.params.is_paid_devnet() {
         let response = read_with_transport_retry(|| node.client.get_palw_fence_schedule(kaspa_rpc_core::GetPalwFenceScheduleRequest {
@@ -1032,7 +1047,7 @@ pub async fn fund_schedule_plan(ctx:&Ctx,pinned:Hash64,path:&Path,proofs:&[std::
 }
 
 async fn check_split_binding_origin(node: &wallet::NodeView, pinned: Hash64) -> CliResult {
-    let anchor = kaspa_consensus_core::palw_tb1::split_contract::history_anchor();
+    let anchor = kaspa_consensus_core::palw_tb1::split_contract::history_anchor(&node.params);
     let block = node.client.get_block(anchor, false).await.map_err(error)?;
     if block.header.hash != anchor || !block.verbose_data.is_some_and(|v| v.is_chain_block && v.hash == anchor)
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
@@ -1439,7 +1454,7 @@ pub async fn mine_assignment(
     ctx: &Ctx, assignment: assignment::Assignment, request: &Path, mine_request: &Path, registration_output: &Path, original_output: &Path, panel_signers: Option<&Path>,
 ) -> CliResult {
     let inputs = MinerInputs::load(request, mine_request, panel_signers)?;
-    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None).await
+    mine_authorized_assignment(ctx, assignment, mine_request, registration_output, original_output, inputs, None, None).await
 }
 
 enum ExecDraftRoute {
@@ -1563,6 +1578,7 @@ impl PaidCheckpoint {
 
 async fn mine_authorized_assignment(
     ctx: &Ctx, selector: assignment::Assignment, mine_request: &Path, registration_output: &Path, original_output: &Path, inputs: MinerInputs, series: Option<(Hash64, &mut std::collections::HashSet<Hash64>, Option<PaidCheckpointPin>)>,
+    guard: Option<&follow_on::JobGuard>,
 ) -> CliResult {
     use misaka_cli::paid_hex64::candidate_clock;
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
@@ -1602,6 +1618,11 @@ async fn mine_authorized_assignment(
                     return registration_resume::drive(ctx, &node, stage, selector, saved, registration_output, miner, original_output, checkpoint, &route).await;
                 }
             }
+            if let Some(guard) = guard {
+                if guard.at_parent(&node, &view, &head, None, true).await? == follow_on::Decision::Stop {
+                    return Ok(());
+                }
+            }
             if head.daa_score >= intent.deadline() {
                 if worker_sink(&node).await? != tip { continue; }
                 if registration_output.try_exists().map_err(error)? || original_output.try_exists().map_err(error)? {
@@ -1624,6 +1645,13 @@ async fn mine_authorized_assignment(
         if let Some(stage) = registration_resume::restore(journal, registration_output)? {
             return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
         }
+        let fresh_admission = if let Some(guard) = guard {
+            guard.record_assignment(&view.state, assignment)?;
+            guard.at_parent(&node, &view, &head, Some(assignment), true).await?
+        } else {
+            follow_on::Decision::Admit
+        };
+        if fresh_admission == follow_on::Decision::Stop { return Ok(()); }
         if first_attempt {
             check_new_miner_output(original_output)?;
             checked_miner_job(&intent, &miner)?;
@@ -1643,6 +1671,7 @@ async fn mine_authorized_assignment(
             return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
                 Some(rounds.exec().close_blue_score), Some(rounds.exec().release_from_daa)));
         }
+        if fresh_admission == follow_on::Decision::Wait { continue; }
         if prepared.as_ref().map(|(block, _)| *block) != Some(ready.block) {
             let (snapshot, header) = selected_carriage(&node, ready.block).await?;
             if snapshot.parent != ready.parent { return Err(error("joint Ready parent differs from PREPARED ledger")); }
@@ -1663,6 +1692,35 @@ async fn mine_authorized_assignment(
         let opening = misaka_cli::paid_registration::p2_opening::selected(
             &node.client, &node.params, &rounds, request.opening_path(),
         ).await.map_err(error)?;
+        if let Some(guard) = guard {
+            let opening = opening.as_ref().ok_or_else(|| error("follow-on requires its retained original P2 opening"))?;
+            let unsigned = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes)
+                .map_err(error)?
+                .quote(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), opening);
+            let unsigned = match unsigned {
+                Ok(quote) => quote,
+                Err(refusal) => {
+                    if let Some(capacity) = refusal.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() {
+                        println!("{}", serde_json::json!({
+                            "outcome":"court_capacity_refused", "stage":"unsigned_exec_registration",
+                            "assignment":assignment, "slot":intent.slot(), "sink":tip,
+                            "stateAt":view.parent, "candidateBlue":blue, "candidateDaa":daa,
+                            "reason":capacity.reason(), "nativeCapacity":capacity.details(),
+                            "privateKeyReads":0, "signatures":0,
+                            "nextAction":"wait for native capacity with unchanged signed policy and fee grants"
+                        }));
+                        continue;
+                    }
+                    return Err(error(refusal));
+                }
+            };
+            match guard.before_sign(&node, &view, &head, assignment, &unsigned).await? {
+                follow_on::Decision::Stop => return Ok(()),
+                follow_on::Decision::Wait => continue,
+                follow_on::Decision::Admit => {}
+            }
+            if worker_sink(&node).await? != tip { continue; }
+        }
         let mut packet = match request.sign(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot, opening.as_ref()) {
             Ok(packet) => packet,
             Err(refusal) => {

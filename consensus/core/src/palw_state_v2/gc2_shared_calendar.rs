@@ -170,8 +170,8 @@ impl PalwChainStateV2 {
         if policy.positions == 0 || policy.positions > 16_384 || maximum_daa_step == 0 || policy.total[0] != 1 {
             return Err(invalid("invalid GC2 adopted shared calendar bounds"));
         }
-        if crate::palw_gc2::shared_court_schedule::is_shared_id(prepared.policy.id()?) {
-            if !crate::palw_gc2::shared_court_schedule::selected(params, point.daa_score) || policy != crate::palw_gc2::shared_court_schedule::SHARED_SUPPLY {
+        if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(self, prepared.policy.id()?)? {
+            if !crate::palw_gc2::shared_court_schedule::selected(params, point.daa_score) || policy != crate::palw_gc2::shared_court_schedule::supply_for_state(self)? {
                 return Err(invalid("shared dealer policy outside isolated calendar"));
             }
             // This authorized conditional PLAN3 books exact marker windows, with no speculative future ordinals.

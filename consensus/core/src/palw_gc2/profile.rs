@@ -267,19 +267,31 @@ pub struct Gc2Profile {
     manifest: IsolatedGc2Manifest,
     id: Hash64,
     dealer_id: Hash64,
+    public_rules: Option<super::public_activation::PublicServiceRulesV1>,
+    public_activation_id: Option<Hash64>,
 }
 impl Gc2Profile {
     /// Reopen only an already accepted immutable Original under its retained
     /// native manifest. This is not a Config adoption or activation entry point
     /// and is deliberately unavailable to RPC/worker callers.
-    pub(crate) fn from_retained_original(manifest: IsolatedGc2Manifest, work: &super::WorkContext) -> Result<Self, ProfileError> {
+    pub(crate) fn from_retained_original(
+        manifest: IsolatedGc2Manifest, work: &super::WorkContext,
+        public: Option<super::public_activation::PublicActivationV1>,
+    ) -> Result<Self, ProfileError> {
         manifest.validate()?;
         let id = manifest.contract_id()?;
         let dealer_id = manifest.dealer_profile_id()?;
         if work.protocol_profile != id || work.network_id != manifest.network || work.genesis_hash != manifest.genesis {
             return Err(ProfileError::LegacyRules);
         }
-        Ok(Self { manifest, id, dealer_id })
+        if let Some(activation) = public {
+            if activation.manifest != manifest { return Err(ProfileError::LegacyRules); }
+            return Self::from_public_activation(activation);
+        }
+        if manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash {
+            return Err(ProfileError::LegacyRules);
+        }
+        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None })
     }
 
     pub fn adopt(params: &Params, manifest: IsolatedGc2Manifest) -> Result<Self, ProfileError> {
@@ -308,7 +320,29 @@ impl Gc2Profile {
         // Dealer grants keep their existing, narrower scope and bytes.
         let dealer_id =
             commitment(b"MISAKA/PALW/GC2/TB1/isolated-dealer-profile/v1", &(manifest.genesis, manifest.network, manifest.dealer))?;
-        Ok(Self { manifest, id, dealer_id })
+        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None })
+    }
+
+    /// Only a fully checked normal T12 configuration can create this capability.
+    pub(crate) fn from_public_activation(
+        activation: super::public_activation::PublicActivationV1,
+    ) -> Result<Self, ProfileError> {
+        activation.validate()?;
+        let manifest = activation.manifest;
+        Ok(Self { manifest, id: manifest.contract_id()?, dealer_id: manifest.dealer_profile_id()?,
+            public_rules: Some(activation.rules), public_activation_id: Some(activation.id()?) })
+    }
+
+    /// Computed only by successful public adoption; old profiles have no
+    /// additional identity bytes.
+    pub fn public_activation_id(self) -> Option<Hash64> {
+        self.public_activation_id
+    }
+
+    pub fn public_activation(self) -> Option<super::public_activation::PublicActivationV1> {
+        self.public_rules.map(|rules| super::public_activation::PublicActivationV1 {
+            version: super::public_activation::VERSION, manifest: self.manifest, rules,
+        })
     }
 
     pub fn id(self) -> Hash64 {
@@ -332,7 +366,7 @@ impl Gc2Profile {
     }
 }
 
-crate::palw_native_resource_v1::native_struct!(Gc2Profile; manifest, id, dealer_id);
+crate::palw_native_resource_v1::native_struct!(Gc2Profile; manifest, id, dealer_id, public_rules, public_activation_id);
 crate::palw_native_resource_v1::native_struct!(ForfeitureRules; version, from_daa);
 crate::palw_native_resource_v1::native_struct!(MaturityRules; from_daa, max_original_depth, max_custody_bytes, max_progress_bytes);
 crate::palw_native_resource_v1::native_struct!(BootstrapCommitments; block, daa_score, blue_score, palw_state, utxo_state, evm_state,
@@ -395,7 +429,7 @@ pub(crate) fn fixture_profile(bootstrap: Hash64) -> Gc2Profile {
     let id = manifest.contract_id().unwrap();
     let dealer_id =
         commitment(b"MISAKA/PALW/GC2/TB1/isolated-dealer-profile/v1", &(manifest.genesis, manifest.network, manifest.dealer)).unwrap();
-    Gc2Profile { manifest, id, dealer_id }
+    Gc2Profile { manifest, id, dealer_id, public_rules: None, public_activation_id: None }
 }
 
 #[cfg(test)]
@@ -421,7 +455,8 @@ mod tests {
             palw_tb1::winner_clock::{Policy, registration_terms_for_opening},
         };
         let manifest = IsolatedGc2Manifest::from_bytes(include_bytes!("fixtures/blue3710-isolated-p2.borsh")).unwrap();
-        let profile = Gc2Profile { id: manifest.contract_id().unwrap(), dealer_id: manifest.dealer_profile_id().unwrap(), manifest };
+        let profile = Gc2Profile { id: manifest.contract_id().unwrap(), dealer_id: manifest.dealer_profile_id().unwrap(), manifest,
+            public_rules: None, public_activation_id: None };
         let fence = court_schedule::FROM_DAA;
         assert!(!court_schedule::active(profile, fence-1));
         assert!(court_schedule::active(profile, fence));

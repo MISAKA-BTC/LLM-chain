@@ -3136,7 +3136,7 @@ fn fp_capture_view(
 /// and each rebuild spends a fee. Long enough that a retry means the object really was dropped.
 const CLASS_REGISTRATION_RETRY_DAA: u64 = 200;
 
-#[cfg(feature = "private-integration-config")]
+/// Physical predecessor capture verification used by normal and isolated bootstrap audits.
 pub mod gc2_predecessor_capture;
 mod canonical_capture;
 mod signed_registration;

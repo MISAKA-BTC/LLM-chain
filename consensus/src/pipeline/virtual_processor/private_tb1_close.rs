@@ -1227,7 +1227,7 @@ impl VirtualStateProcessor {
                     || tx.payload.starts_with(common_keys::SCHEDULE_TAG) {
                     use kaspa_consensus_core::palw_tb1::split_contract;
                     if !split_contract::active(&self.native_redemption_params_v33, candidate.header.daa_score)
-                        || !split_contract::on_held_history(&CloseHistory(self, Some(state)), parent)
+                        || !split_contract::on_held_history(&self.native_redemption_params_v33, &CloseHistory(self, Some(state)), parent)
                             .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))? { return Ok(None); }
                 }
                 let binding = match self.tb1_verify_key_binding_at(&tx.payload, state, self.palw_network_domain_v2(), candidate.header.daa_score) {

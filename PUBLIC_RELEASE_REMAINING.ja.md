@@ -2,6 +2,39 @@
 
 2026年12月9日 JST。対象は次期公開testnet-12版。公開済みPre-releaseの実績は、次期候補の合格判定とは区別する。判定基準は [GOALS.md](GOALS.md) のG01〜G13、進捗と候補差分は [PLANS.md](PLANS.md)、更新手順は [リリース手順](docs/operations/releases/release-process.md)。
 
+
+
+## 12月9日 — T12残実装の候補差分
+
+**依頼された公開KEY06／PLAN6、有限の後続確認Work、I17の通常経路をソースへ統合した。今回の追加差分は未ビルド・未実行であり、公開配備・Fence有効化は引き続き保留する。** 操作入口、入力schema、元契約の保全条件、対象回帰と次の一括検証は [T12残実装記録](T12_REMAINING_IMPLEMENTATION.ja.md) にまとめた。
+
+| 対象 | ソースで接続した内容 | 次の判定 |
+| --- | --- | --- |
+| 公開KEY06／PLAN6 | 通常CLIの公開設定prepare／inspect、実前任Params、通常Node内の4 DB・journal・material監査、公開scopeを結ぶ署名・受付・native保存／復元、RPC一致確認 | 通常featureの型検査・境界回帰・実4状態監査。公開profileとDAAの実値は未採択 |
+| 後続確認Work | 既存有限series、実assignmentの後継、対象Claimのnative受賞・認証・成熟、通常P2／PLAN6／DEAL2と原資の署名前照会、署名済み義務の再開、実決済・POSITION確認 | 元の容量・期限・資金内で成立する実経路。現在の新規順次4 poolはmaterial下限で不足する |
+| I17 | 明示的なSCHEDULE／RateClockと、GC2 first maturity時のExecCredit一回発行・通常delta／復元 | None互換、発効前後、二重発行・期限延長・reorg・復元の対象回帰と実経路 |
+| 通常資金照会 | 公開入力だけの `wallet quote-send` と `wallet send --quote` の入力・上限・選択点照合 | native fee／各Mass／stale quote／重複入力の回帰 |
+| 最終Linux候補 | 下段のbc45成果物と正規T12履歴を比較基準として保存 | 新ソース固定後のnative buildと、同じ最終digestによる履歴・更新・復旧の再確認 |
+
+現行P2は1 Workの重み2、必要仕事量6・深度2。元targetと後続3 poolの固定material下限722,311,588 Bは640 MiB（671,088,640 B）を超える。今回の実装はこの拒否を明示し、上限・保持期限・Bondやfeeを変更して回避しない。現行profileに一律6時間の資料解放はなく、下段の過去の検討値は現行の解放規則を意味しない。
+
+T13、未採択の600秒Final・6時間Court・7日無人運転は今回の実装に含めない。隔離4台の時計・署名・送金・ノード操作は、利用者が指定した既存運転担当へ統一したままとする。今回のビルドはAGENTSの「全実装統合後に対象を提示し、そのビルドへの明示許可を得る」規則に従う。以下のbc45合格値は追加差分の合格値へ読み替えない。
+
+## 12月9日19:34 JST — 固定候補bc45の最新判定
+
+**公開testnet-12への配備・Fence有効化は保留。固定候補の既定日程・ROLE引継ぎと、native Linuxでの既存T12履歴の更新・復旧は合格した。新しい同一Claimの全経路は継続検証中である。** 下段の時刻付き記録は、各時点の結果を保存した履歴である。
+
+| 項目 | 最新の実測 |
+| --- | --- |
+| 固定ソース・回帰 | `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`。型検査合格、Rust 1,239合格・0失敗・9既存ignored、Python595合格・skip0。 |
+| 既定日程・ROLE引継ぎ | 同じ選択親・予約から4台の472 B proposalが一致。KEY06四件、HCR、CHOを正規受理。独立した歴史state proofとaccepted transaction groupで、同じ後継authorityとEXEC/PANEL/ROLE日程を照合。[KEY06](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/independent-review/four-key06-historical-20261209T100233.525032Z/result.json) ／ [HCR・CHO](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/independent-review/gen5-handover-historical-20261209T102449.262187Z/result.json) |
+| 第5世代のordinary Bond | 4本を通常登録し、全台の担保合計14,225,984,448,000 sompi、実手数料合計1,679,748 sompiと署名本文を独立照合。native storage massの0→計算値1だけを厳密に扱う観測器修正を確認。KEY06の別枠手数料は承認済み2,631,848 sompi。[4本の独立照合](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/independent-review/four-ordinary-bonds-20261209T103025.205892Z/summary.json) |
+| G09・G10／現在の固定候補 | 19:24 JST完了。通常native Linux x86_64 muslの同一バイナリで、正規T12の577本体再生、cold restart後578本体・564受理群、6認証carriageと7時点の型付き資産台帳が一致。953ファイル・6,548,965,088 Bの旧backupを照合し、元DAA24338へ復旧。更新後はDAA24620で一致。[完了index](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/linux-final-preparation/final-native-bc45dc21e16b-complete.json) ／ [独立監査](../t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/linux-final-preparation/historical-bc45dc21e16b/independent-history-audit.json) |
+| 残る新規経路 | 同一Gen5 ClaimのOriginal・G14・GC2全段・Final・受賞・経済成熟・MOE3・POSITION、およびその未決責任を持つrestart・reorg・IBD・保持期限の実証。後続確認Workを元の容量・期限内で通せるかも照合中。 |
+
+Linuxの埋め込みfull commitは上記bc45と一致。Node SHA256は `13ed13c6de18d23501cc4cdc2225aff2bd9e14cc614870dbed920150e5b15620`、CLIは `4d2d33bd51de1ca4b3530db0472ca4003a79c3935f212c26a4edcf3a7b556d86`。同じDB保存点でPALW・UTXO・EVM・consensus identityを比較し、26 Bond、83 Claim、194 Panel責任（予約321,846,396,012,170 sompi）、15 Panel役務、84段階別Court、既存POSITION 2行・10,198 unitsを保全した。開いたCourt sessionは0件、履歴のMOE3 market/positionは空集合であり、新規GC2の決済成功を示す結果ではない。新しい公開profile・KEY06/PLAN6入口・Fenceを採択する候補が変わる場合は、その固定commit/digestとの対応を別途判定する。
+
+
 ## RFC改訂後に増えた残作業（隔離R13の引き継ぎ）
 
 **公開までの作業に、共有マーカー予約の実装3件と、その実証2件が加わった。** RFC改訂は完了。改訂した規則でGC2の全段階が収まるかは未確認。第4世代の署名済み日程と元のEXEC受付機会は保全する。1ブロック1マーカー、既存Court予約、通常処理枠、Mass上限は従来の条件を使う。[RFC-0006](docs/rfc/0006-tb1-randomness-and-release.md) ／ [RFC-0011](docs/rfc/0011-gate-c-and-consensus-credit.md) ／ [RFC-0014](docs/rfc/0014-exec-schedule-and-capacity.md)

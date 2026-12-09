@@ -93,9 +93,14 @@ pub(in crate::palw_state_v2) fn prepare_gc2_confirmation_v1<'a>(
 ) -> io::Result<Gc2ConfirmationOpeningV1<'a>> {
     // Fixed-width original/profile/certificate/R reads. This lease is local
     // allocation ownership, NOT a claim of protocol service/retained payment.
-    let fixed = 2usize.checked_mul(
-        crate::palw_state_v2::gc2_original_receipt::MAX_AUTHORIZATION_READ_BYTES
-    ).and_then(|n| n.checked_add(2 * std::mem::size_of::<AwardReceipt>()))
+    let authority_bound = |state: &PalwChainStateV2| -> io::Result<usize> {
+        state.kernel_route.as_ref().map_or(
+            Ok(crate::palw_state_v2::gc2_original_receipt::MAX_AUTHORIZATION_READ_BYTES),
+            crate::palw_state_v2::gc2_original_receipt::authorization_read_bound,
+        )
+    };
+    let fixed = authority_bound(parent)?.checked_add(authority_bound(current)?)
+        .and_then(|n| n.checked_add(2 * std::mem::size_of::<AwardReceipt>()))
         .and_then(|n| n.checked_add(2 * std::mem::size_of::<SelectedCertificationReceipt>()))
         .and_then(|n| n.checked_add(32 * 160))
         .and_then(|n|n.checked_add(max_progress.checked_mul(4)?))

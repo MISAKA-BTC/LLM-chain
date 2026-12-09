@@ -183,6 +183,35 @@ impl Params {
         cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
         kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
     ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        match (self.palw_public_gc2, self.public_gc2_predecessor()) {
+            (None, None) => {}
+            (Some(profile), Some(predecessor)) => {
+                if predecessor.palw_public_gc2.is_some() || predecessor.palw_public_gc2_predecessor.is_some()
+                    || predecessor.is_paid_devnet() || self.is_paid_devnet() {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                        "public GC2 has a nested or isolated predecessor",
+                    ));
+                }
+                #[cfg(feature = "private-integration-config")]
+                if self.isolated_gc2.is_some() || predecessor.isolated_gc2.is_some() {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                        "public and isolated GC2 profiles cannot coexist",
+                    ));
+                }
+                predecessor.validate_palw_v2()?;
+                let activation = profile.public_activation().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                    "public GC2 capability lacks its explicit activation",
+                ))?;
+                if activation.adopt(predecessor) != Ok(profile) || activation.validate_current(self).is_err() {
+                    return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                        "public GC2 no longer matches its exact predecessor or prospective rules",
+                    ));
+                }
+            }
+            _ => return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "public GC2 requires both the installed profile and exact predecessor",
+            )),
+        }
         #[cfg(feature = "private-integration-config")]
         if let Some(profile) = self.isolated_gc2 {
             if crate::palw_gc2::profile::Gc2Profile::adopt(self, *profile.manifest()) != Ok(profile) {

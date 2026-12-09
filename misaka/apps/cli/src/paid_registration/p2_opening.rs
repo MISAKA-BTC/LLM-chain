@@ -76,12 +76,15 @@ impl OpenGrant {
 pub(super) enum Phase<'a> {
     Review(Source),
     AtClose(Option<&'a SignedOpening>),
+    /// Inspect the actual candidate using the retained public owner opening.
+    /// This phase cannot read a signing key or return a funded transaction.
+    Inspect(&'a SignedOpening),
 }
 impl Phase<'_> {
     pub(super) fn registration_anchor(self, preparation: Hash64) -> Hash64 {
         match self {
             Self::Review(source) => source.header,
-            Self::AtClose(Some(opening)) => opening.review.source.header,
+            Self::AtClose(Some(opening)) | Self::Inspect(opening) => opening.review.source.header,
             Self::AtClose(None) => preparation,
         }
     }
@@ -90,7 +93,7 @@ impl Phase<'_> {
         let source = match self {
             Self::AtClose(None) if p2.is_none() => return Ok(now),
             Self::AtClose(None) => return Err("P2 close requires the retained original from pre-EXEC enrollment".into()),
-            Self::AtClose(Some(opening)) => opening.review.source,
+            Self::AtClose(Some(opening)) | Self::Inspect(opening) => opening.review.source,
             Self::Review(source) => source,
         };
         if p2.map(|p| p.id()) != Some(source.profile) || preparation != source.preparation

@@ -56,6 +56,27 @@ fn consent_mode(ids: [Option<Hash64>; 4], terms: &Terms) -> io::Result<(bool, bo
     Ok((unanimous(ids, event)?, true))
 }
 impl PalwChainStateV2 {
+    /// An adoption may designate only an actually selected successor with no
+    /// existing owner consent, key, authority, certificate or resource booking.
+    pub(crate) fn tb1_successor_is_unsigned(&self, assignment: Hash64) -> io::Result<bool> {
+        let Some(route) = self.kernel_route() else { return Ok(false) };
+        if consents(route, assignment)?.iter().any(Option::is_some)
+            || self.tb1_successor_proposal(assignment)?.is_some()
+            || self.tb1_cohort_authority(assignment)?.is_some()
+            || self.tb1_cohort_certificate(assignment)?.is_some()
+            || self.tb1_stage_reservation(assignment)?.is_some()
+        {
+            return Ok(false);
+        }
+        for seat in 0..4 {
+            if self.tb1_common_duty_keys(assignment, seat)?.is_some()
+                || route.aux.contains_key(&(TABLE, common_key_point_row(assignment, seat))) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The original derivation parent and rule are retained with the exact
     /// opening first accepted from a selected KEY06 owner and worker.
     /// Activation still requires all four seats and the predecessor quorum.
@@ -271,7 +292,13 @@ fn restored_terms(route: &PalwKernelRouteStateV1, assignment: Hash64) -> io::Res
     }
     let proposed: Option<DefaultScheduleProposal> = route.aux.get(&(TABLE, schedule_key(assignment)))
         .map(|raw| decode_proposal(raw)).transpose()?;
-    split_contract::terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed.as_ref())
+    let public = crate::palw_state_v2::gc2_protocol_profile::read_public_activation(route)?;
+    if public.is_some_and(|a| parent.epoch_number > a.rules.predecessor_generation)
+        && !route.aux.contains_key(&(TABLE, schedule_key(parent.assignment)))
+    {
+        return Err(invalid());
+    }
+    split_contract::terms_from_history(&parent, auth, &freeze, &selected, assignment, proposed.as_ref(), public)
 }
 
 /// Cross-check the native quorum record and its selected predecessor edge.
@@ -533,7 +560,7 @@ mod tests {
         proposed.rounds[2].vss_and_freeze_blue = [5750, 5798, 5822, 5846, 5870, 5908];
         let proposal = DefaultScheduleProposal { source_parent: h(606), rules_version: RULES_VERSION, opening: proposed.clone() };
         let terms = split_contract::terms_from_history(
-            &parent, h(40), &freeze, &selected, selected.freeze, Some(&proposal),
+            &parent, h(40), &freeze, &selected, selected.freeze, Some(&proposal), None,
         ).unwrap();
         let intent = split_contract::event_digest(&terms).unwrap();
         let bindings = std::array::from_fn(|index| crate::palw_tb1::common_keys::CommonDutyKeyBinding {
@@ -688,7 +715,7 @@ mod tests {
         let mut fixture = schedule_fixture();
         enroll(&mut fixture, 4);
         let original_terms = split_contract::terms_from_history(
-            &fixture.parent, h(40), &fixture.freeze, &fixture.selected, fixture.selected.freeze, None,
+            &fixture.parent, h(40), &fixture.freeze, &fixture.selected, fixture.selected.freeze, None, None,
         ).unwrap();
         let mut mixed = fixture.state.kernel_route().unwrap().clone();
         put(&mut mixed, key(fixture.selected.freeze, 2), &split_contract::event_digest(&original_terms).unwrap());
@@ -805,4 +832,70 @@ mod tests {
         missing_vote.aux.remove(&(TABLE, key(handover.assignment, 3)));
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing_vote).unwrap()).is_err());
     }
+
+    #[test]
+    fn public_key06_restore_binds_first_generation_and_authenticated_rules() {
+        use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, PalwDeltaEntryV2, PalwStateDeltaV2};
+        let mut fixture = schedule_fixture();
+        let isolated_intent = fixture.intent;
+        // Public adoption chooses its actual first selected cohort. It need not
+        // be isolated generation five; an earlier historical cohort is retained.
+        fixture.parent.epoch_number = 2;
+        put(fixture.state.kernel_route.as_mut().unwrap(),
+            row_key(handover::RECORD, fixture.parent.round()), &fixture.parent);
+        let (prior, mut activation) = crate::palw_gc2::public_activation::fixture();
+        activation.rules.predecessor_generation = fixture.parent.epoch_number;
+        activation.rules.predecessor_assignment = fixture.parent.assignment;
+        activation.rules.first_assignment = fixture.selected.freeze;
+        let profile = activation.adopt(&prior).unwrap();
+        let bootstrap = activation.manifest.bootstrap;
+        fixture.state.last_point = Some(PalwBlockContextV2 {
+            block: bootstrap.block, daa_score: bootstrap.daa_score, blue_score: bootstrap.blue_score, subsidy: 0,
+        });
+        assert!(fixture.state.tb1_successor_is_unsigned(fixture.selected.freeze).unwrap());
+        activation.check_bootstrap_state(&fixture.state).unwrap();
+
+        let point = PalwBlockContextV2 { block: h(950), daa_score: activation.manifest.activation_daa,
+            blue_score: bootstrap.blue_score + 1, subsidy: 0 };
+        let params = state_params();
+        let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
+        let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
+        gc2_protocol_profile::fold(&mut builder, &point, profile).unwrap();
+        builder.entries.push(PalwDeltaEntryV2::LastPoint { old: fixture.state.last_point, new: Some(point) });
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        fixture.state = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
+        fixture.state.check_gc2_protocol_profile(Some(profile)).unwrap();
+        let terms = split_contract::terms_from_history(
+            &fixture.parent, h(40), &fixture.freeze, &fixture.selected, fixture.selected.freeze,
+            Some(&fixture.proposal), Some(activation),
+        ).unwrap();
+        fixture.intent = split_contract::event_digest(&terms).unwrap();
+        assert_ne!(fixture.intent, isolated_intent);
+        enroll(&mut fixture, 4);
+        assert!(!fixture.state.tb1_successor_is_unsigned(fixture.selected.freeze).unwrap());
+        let restored = roundtrip(&fixture.state);
+        assert_eq!(restored.tb1_unanimous_event_intent(fixture.selected.freeze).unwrap(), Some(fixture.intent));
+        assert!(fixture.proposed.selected_plan(
+            &restored, fixture.selected.freeze, &fixture.freeze.terms, &fixture.selected.seats,
+        ).unwrap().is_some());
+
+        let route = restored.kernel_route().unwrap();
+        let mut missing = route.clone();
+        missing.aux.remove(&(TABLE, gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec()));
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing).unwrap()).is_err());
+        let mut wrong_first = route.clone();
+        let mut changed = activation;
+        changed.rules.first_assignment = h(999);
+        put(&mut wrong_first, gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec(), &changed);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&wrong_first).unwrap()).is_err());
+        let mut old_consent = route.clone();
+        put(&mut old_consent, key(fixture.selected.freeze, 0), &isolated_intent);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&old_consent).unwrap()).is_err());
+        let mut missing_parent = route.clone();
+        changed = activation;
+        changed.rules.predecessor_generation = 1;
+        put(&mut missing_parent, gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec(), &changed);
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing_parent).unwrap()).is_err());
+    }
+
 }

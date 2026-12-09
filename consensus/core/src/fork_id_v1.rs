@@ -681,6 +681,37 @@ mod tests {
             carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
                 });
             }
+            "palw_public_gc2" | "palw_public_gc2_maturity" | "palw_public_gc2_forfeiture" => {
+                use crate::palw_gc2::profile::{ForfeitureRules, MaturityRules};
+                let (prior, fixture) = crate::palw_gc2::public_activation::fixture();
+                let mut activation = params.palw_public_gc2
+                    .and_then(|profile| profile.public_activation()).unwrap_or(fixture);
+                match name {
+                    "palw_public_gc2" => {
+                        let width = activation.manifest.dealer.enroll_until_daa
+                            .checked_sub(activation.manifest.dealer.from_daa).unwrap();
+                        activation.manifest.activation_daa = at.daa_score();
+                        activation.manifest.dealer.from_daa = at.daa_score();
+                        activation.manifest.dealer.enroll_until_daa = at.daa_score().checked_add(width).unwrap();
+                        activation.rules.court.from_daa = at.daa_score();
+                    }
+                    "palw_public_gc2_maturity" => activation.manifest.maturity = Some(MaturityRules {
+                        from_daa: at.daa_score(), max_original_depth: 30,
+                        max_custody_bytes: 6986, max_progress_bytes: 6630,
+                    }),
+                    "palw_public_gc2_forfeiture" => activation.manifest.forfeiture = Some(ForfeitureRules {
+                        version: 1, from_daa: at.daa_score(),
+                    }),
+                    _ => unreachable!(),
+                }
+                // Only this fingerprint probe carries a validated T12 capability
+                // on a synthetic T11 host. Normal Params validation rejects that
+                // network mismatch; the separate public-config tests use T12.
+                // Re-adopt the complete descriptor and preserve other public cuts
+                // already assigned by the all-fences iteration above.
+                params.palw_public_gc2 = Some(activation.adopt(&prior).unwrap());
+                params.palw_public_gc2_predecessor = Some(Box::new(prior));
+            }
             "palw_ticket_qualified_panel_v1" => params.palw_ticket_qualified_panel_v1 = Some(at),
             "palw_moe3_market_burn_v2" => params.palw_moe3_market_burn_v2 = Some(at),
             "palw_bootstrap_activation" => params.palw_bootstrap_activation = Some(at),

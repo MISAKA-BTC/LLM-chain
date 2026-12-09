@@ -13,6 +13,7 @@ use crate::tx::ScriptPublicKey;
 #[cfg(test)]
 mod debit_tests;
 mod winner_permit;
+mod exec_credit;
 pub mod gc2_confirmation;
 mod gc2_discovery;
 mod gc2_settlement;
@@ -797,19 +798,6 @@ impl PalwChainStateV2 {
     }
 }
 
-impl crate::palw_kernel_route_v1::PalwKernelRouteStateV1 {
-    pub(super) fn issued_exec_credit(&self, work: Hash64) -> Option<(AwardReceipt, Hash64, u64)> {
-        let expiry: u64 = self.aux_row(TABLE, &row(b'e', work.as_byte_slice()))?;
-        let claim: Hash64 = self.aux_row(TABLE, &row(b'w', work.as_byte_slice()))?;
-        let award: AwardReceipt = self.aux_row(TABLE, &row(b'r', claim.as_byte_slice()))?;
-        let source_claim: Hash64 = self.aux_row(TABLE, &row(b's', award.source.as_byte_slice()))?;
-        if expiry == 0 || award.work != work || source_claim != claim {
-            return None;
-        }
-        award.check_conservation().ok()?;
-        Some((award, claim, expiry))
-    }
-}
 
 /// The count precedes the seat vector in the canonical Borsh frame. Bound it
 /// before allocation just as the roster verifier does on the funding path.

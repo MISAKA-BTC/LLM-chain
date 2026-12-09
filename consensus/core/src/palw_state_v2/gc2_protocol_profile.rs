@@ -16,6 +16,21 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
 pub const PROFILE_KEY: &[u8] = b"gc2/protocol-profile/v1";
+pub const PUBLIC_ACTIVATION_KEY: &[u8] = b"gc2/public-activation/v1";
+use crate::palw_gc2::public_activation::PublicActivationV1;
+
+/// The public activation is separate from the historical profile row so old
+/// manifests, Originals and carriage bytes retain their original framing.
+pub(crate) fn read_public_activation(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> io::Result<Option<PublicActivationV1>> {
+    let Some(raw) = route.aux.get(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) else { return Ok(None) };
+    if raw.len() > crate::palw_gc2::public_activation::MAX_BYTES { return Err(invalid()) }
+    let activation: PublicActivationV1 = borsh::from_slice(raw)?;
+    activation.validate().map_err(|_| invalid())?;
+    if read(route)?.map(|row| row.manifest) != Some(activation.manifest) { return Err(invalid()) }
+    Ok(Some(activation))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub(super) struct ProtocolProfileRow {
@@ -75,7 +90,14 @@ pub(super) fn read(
 pub(super) fn validate_snapshot(
     route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
 ) -> io::Result<()> {
-    read(route).map(|_| ())
+    let profile = read(route)?;
+    let public = read_public_activation(route)?;
+    if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
+        && public.is_none()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 impl PalwChainStateV2 {
@@ -83,16 +105,22 @@ impl PalwChainStateV2 {
     /// A raw manifest row is not authority to enable an unconfigured profile.
     pub fn check_gc2_protocol_profile(&self, expected: Option<Gc2Profile>) -> io::Result<()> {
         let retained = self.gc2_protocol_manifest()?;
+        let public = self.gc2_public_activation()?;
         match expected {
-            None if retained.is_none() => Ok(()),
+            None if retained.is_none() && public.is_none() => Ok(()),
             None => Err(invalid()),
             Some(profile) => {
                 let active = self.last_point().is_some_and(|point| profile.active_at(point.daa_score));
-                if (active && retained == Some(*profile.manifest())) || (!active && retained.is_none()) {
+                if (active && retained == Some(*profile.manifest()) && public == profile.public_activation())
+                    || (!active && retained.is_none() && public.is_none()) {
                     Ok(())
                 } else { Err(invalid()) }
             }
         }
+    }
+
+    pub fn gc2_public_activation(&self) -> io::Result<Option<PublicActivationV1>> {
+        self.kernel_route.as_ref().map_or(Ok(None), read_public_activation)
     }
 
     pub fn gc2_protocol_manifest(&self) -> io::Result<Option<IsolatedGc2Manifest>> {
@@ -120,13 +148,15 @@ pub(super) fn fold(
         manifest: *profile.manifest(),
     };
     let route = builder.state.kernel_route.as_ref().ok_or_else(mismatch)?;
-    if let Some(old) = read(route).map_err(|_| mismatch())? {
-        return if old == expected {
-            Ok(())
-        } else {
-            Err(mismatch())
-        };
+    let retained = read(route).map_err(|_| mismatch())?;
+    let public = read_public_activation(route).map_err(|_| mismatch())?;
+    if retained.is_some_and(|old| old != expected)
+        || public.is_some_and(|old| Some(old) != profile.public_activation())
+        || retained.is_some() && public != profile.public_activation()
+    {
+        return Err(mismatch());
     }
+    if retained.is_some() { return Ok(()) }
     if let Some(raw) = route.aux.get(&(TABLE, DEALER_PROFILE_KEY.to_vec())) {
         let old: DealerProfile = borsh::from_slice(raw).map_err(|_| mismatch())?;
         if (
@@ -145,7 +175,11 @@ pub(super) fn fold(
             return Err(mismatch());
         }
     }
-    builder.write_kernel_row_encoded_v1(TABLE, PROFILE_KEY, Some(&expected))
+    builder.write_kernel_row_encoded_v1(TABLE, PROFILE_KEY, Some(&expected))?;
+    if let Some(public) = profile.public_activation() {
+        builder.write_kernel_row_encoded_v1(TABLE, PUBLIC_ACTIVATION_KEY, Some(&public))?;
+    }
+    Ok(())
 }
 
 crate::palw_native_resource_v1::native_struct!(ProtocolProfileRow; version, manifest);
@@ -283,4 +317,54 @@ mod tests {
         assert!(state.check_gc2_protocol_profile(Some(profile)).is_err());
     }
 
+
+    #[test]
+    fn public_profile_rows_require_exact_capability_across_restart_and_rollback() {
+        let (params, activation) = crate::palw_gc2::public_activation::fixture();
+        let profile = activation.adopt(&params).unwrap();
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { panic!("expected v2") };
+        let h = Hash64::from_u64_word;
+        let extras = PalwTransitionExtrasV1::default();
+        let mut parent = PalwChainStateV2::genesis();
+        parent.kernel_route = Some(PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(activation.manifest.network, activation.manifest.genesis), None, Default::default()));
+        let mut builder = TransitionBuilder::new(&parent, &bundle.state, false, false, false, false, &extras);
+        let point = PalwBlockContextV2 { block: h(950), daa_score: activation.manifest.activation_daa, blue_score: 3_000, subsidy: 0 };
+        assert!(fold(&mut builder, &PalwBlockContextV2 { daa_score: point.daa_score - 1, ..point }, profile).is_err());
+        assert!(builder.entries.is_empty());
+        fold(&mut builder, &point, profile).unwrap();
+        fold(&mut builder, &point, profile).unwrap();
+        assert_eq!(builder.entries.len(), 2);
+        builder.entries.push(super::super::PalwDeltaEntryV2::LastPoint { old: parent.last_point, new: Some(point) });
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        let child = apply_delta_v2(&parent, &delta, &bundle.state).unwrap();
+        child.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(child.gc2_public_activation().unwrap(), Some(activation));
+
+        let route = child.kernel_route.as_ref().unwrap();
+        let restored: PalwKernelRouteStateV1 = borsh::from_slice(&borsh::to_vec(route).unwrap()).unwrap();
+        let mut cold = child.clone();
+        cold.kernel_route = Some(restored);
+        cold.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(cold.state_root(), child.state_root());
+        assert!(cold.check_gc2_protocol_profile(None).is_err());
+
+        cold.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec()));
+        assert!(cold.check_gc2_protocol_profile(Some(profile)).is_err());
+        assert!(validate_snapshot(cold.kernel_route.as_ref().unwrap()).is_err());
+        let mut substituted = activation;
+        substituted.rules.first_assignment = h(999);
+        cold.kernel_route.as_mut().unwrap().aux.insert(
+            (TABLE, PUBLIC_ACTIVATION_KEY.to_vec()), borsh::to_vec(&substituted).unwrap());
+        assert!(cold.check_gc2_protocol_profile(Some(profile)).is_err());
+        let mut orphan = route.clone();
+        orphan.aux.remove(&(TABLE, PROFILE_KEY.to_vec()));
+        assert!(validate_snapshot(&orphan).is_err());
+
+        let reverted = revert_delta_v2(&child, &delta, &bundle.state).unwrap();
+        reverted.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(reverted.kernel_route, parent.kernel_route);
+        assert_eq!(reverted.gc2_protocol_manifest().unwrap(), None);
+        assert_eq!(reverted.gc2_public_activation().unwrap(), None);
+    }
 }

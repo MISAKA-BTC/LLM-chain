@@ -27,9 +27,20 @@ use std::io::{self, ErrorKind};
 
 pub(crate) const SOURCE_PREFIX: &[u8] = b"gc2/original-source/v1/";
 pub(crate) const MAX_SOURCE_BYTES: usize = 4096;
-/// Six fixed-width rows, including the optional narrower dealer descriptor.
-/// Includes the conservative 1024-byte protocol row cap. Decode heap is zero.
+/// The historical six-row ceiling remains unchanged for every old profile.
+/// A public contract separately charges its actual bounded activation row.
 pub(crate) const MAX_AUTHORIZATION_READ_BYTES: usize = 5658;
+
+/// This bound is used before any public activation is decoded. Retain the
+/// historical allowance when absent; never enlarge all legacy admissions.
+pub(crate) fn authorization_read_bound(route: &PalwKernelRouteStateV1) -> io::Result<usize> {
+    let public_bytes = route.aux.get(&(TABLE, gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec()))
+        .map_or(0, Vec::len);
+    if public_bytes > crate::palw_gc2::public_activation::MAX_BYTES {
+        return Err(invalid());
+    }
+    MAX_AUTHORIZATION_READ_BYTES.checked_add(public_bytes).ok_or_else(invalid)
+}
 const SOURCE_CLOSE: &[u8] = b"G14CLSE1";
 
 fn invalid() -> io::Error {
@@ -290,7 +301,10 @@ fn authorization_extent(route: &PalwKernelRouteStateV1, claim: Hash64, source: &
             sum = sum.checked_add(raw.len()).ok_or_else(invalid)?;
         }
     }
-    if sum > MAX_AUTHORIZATION_READ_BYTES {
+    let maximum = authorization_read_bound(route)?;
+    let public_bytes = maximum.checked_sub(MAX_AUTHORIZATION_READ_BYTES).ok_or_else(invalid)?;
+    sum = sum.checked_add(public_bytes).ok_or_else(invalid)?;
+    if sum > maximum {
         return Err(invalid());
     }
     Ok(sum)
@@ -378,7 +392,7 @@ impl PalwChainStateV2 {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(source) = read_source(route, claim)? else { return Ok(None) };
         let row = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
-        crate::palw_gc2::profile::Gc2Profile::from_retained_original(row.manifest, &source.work)
+        crate::palw_gc2::profile::Gc2Profile::from_retained_original(row.manifest, &source.work, gc2_protocol_profile::read_public_activation(route)?)
             .map(Some).map_err(|_| invalid())
     }
 

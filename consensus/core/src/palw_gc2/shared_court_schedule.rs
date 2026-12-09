@@ -7,6 +7,7 @@ use crate::{
     palw_gc2::{court_schedule, profile::Gc2Profile},
     palw_state_v2::{
         gc2_dealer_funding::FundingPolicy,
+        PalwChainStateV2,
         gc2_dealer_lifecycle::plan2::{uses_conditional_funding, PlanAuthorizationV2},
     },
 };
@@ -47,13 +48,44 @@ const SHARED: [u8; 64] = [
 ];
 
 pub fn active(profile: Gc2Profile, daa: u64) -> bool {
-    FROM_DAA != u64::MAX && daa >= FROM_DAA && court_schedule::active(profile, daa)
+    profile.public_activation().is_some_and(|activation| daa >= activation.manifest.activation_daa)
+        || (FROM_DAA != u64::MAX && daa >= FROM_DAA && court_schedule::active(profile, daa))
 }
 pub fn selected(params: &Params, daa: u64) -> bool {
     params.isolated_court_schedule_active_at(daa) && params.isolated_gc2_profile_at(daa).is_some_and(|p| active(p, daa))
 }
 pub fn is_shared_id(id: Hash64) -> bool {
     id.as_bytes() == SHARED
+}
+/// Public policy identity is the explicitly adopted descriptor, never the
+/// historical isolated predecessor-to-shared substitution.
+pub fn is_shared_id_for_profile(profile: Gc2Profile, id: Hash64) -> bool {
+    profile.public_activation().map_or_else(|| is_shared_id(id),
+        |activation| id == activation.manifest.dealer.capacity_policy)
+}
+pub fn is_shared_id_for_params(params: &Params, id: Hash64) -> bool {
+    params.isolated_gc2_profile().is_some_and(|profile| is_shared_id_for_profile(profile, id))
+}
+pub(crate) fn is_shared_id_for_state(state: &PalwChainStateV2, id: Hash64) -> io::Result<bool> {
+    Ok(state.gc2_public_activation()?.map_or_else(|| is_shared_id(id),
+        |activation| id == activation.manifest.dealer.capacity_policy))
+}
+pub(crate) fn is_shared_id_for_route(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1, id: Hash64) -> io::Result<bool> {
+    Ok(crate::palw_state_v2::gc2_protocol_profile::read_public_activation(route)?.map_or_else(|| is_shared_id(id),
+        |activation| id == activation.manifest.dealer.capacity_policy))
+}
+pub(crate) fn supply_for_params(params: &Params) -> crate::palw_state_v2::gc2_shared_calendar::SharedSupply {
+    params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
+        .map_or(SHARED_SUPPLY, |activation| activation.rules.shared)
+}
+pub(crate) fn supply_for_state(state: &PalwChainStateV2)
+    -> io::Result<crate::palw_state_v2::gc2_shared_calendar::SharedSupply> {
+    Ok(state.gc2_public_activation()?.map_or(SHARED_SUPPLY, |activation| activation.rules.shared))
+}
+pub(crate) fn id_for_profile(profile: Gc2Profile) -> Hash64 {
+    profile.public_activation_id().map_or_else(id, |activation_id| Hash64::from_bytes(
+        Sha3_512::new().chain_update(b"MISAKA/testnet-12/GC2/shared-calendar/v1")
+            .chain_update(activation_id.as_byte_slice()).finalize().into()))
 }
 pub fn predecessor_id() -> Hash64 {
     Hash64::from_bytes(PREDECESSOR)
@@ -103,6 +135,13 @@ pub fn funding_policy_for_plan(params: &Params, open: u64, original: &FundingPol
     let Some(profile) = params.isolated_gc2_profile_at(open) else {
         return Ok(original.clone());
     };
+    if let Some(activation) = profile.public_activation() {
+        if !selected(params, open) || original.shared != activation.rules.shared {
+            return Err(invalid("public dealer funding differs from the adopted shared supply"));
+        }
+        original.original_service_quote()?;
+        return Ok(original.clone());
+    }
     if !selected(params, open) || funding_policy_id_for_manifest(profile.manifest(), open)? != policy_id() {
         return Ok(original.clone());
     }
@@ -132,13 +171,21 @@ pub(crate) fn check_plan_source(
     if !selected(params, anchor.daa_score) {
         return if id == desc.capacity_policy { Ok(()) } else { Err(invalid("early signed original cannot change dealer policy")) };
     }
-    if desc.capacity_policy != predecessor_id() || id != policy_id() || !on_held_history(native, signed_parent)? {
+    if let Some(activation) = params.isolated_gc2_profile().and_then(Gc2Profile::public_activation) {
+        if id != activation.manifest.dealer.capacity_policy || !on_held_history(params, native, signed_parent)? {
+            return Err(invalid("public PLAN6 differs from its adopted policy or bootstrap history"));
+        }
+        return Ok(());
+    }
+    if desc.capacity_policy != predecessor_id() || id != policy_id() || !on_held_history(params, native, signed_parent)? {
         return Err(invalid("new PLAN3 must name the shared policy on its bound R11 history"));
     }
     Ok(())
 }
-pub(crate) fn on_held_history(native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<bool> {
-    native.palw_gc2_checked_ancestor_v1(Hash64::from_bytes(R11_ANCHOR), anchor)
+pub(crate) fn on_held_history(params: &Params, native: &dyn ConsensusApi, anchor: Hash64) -> io::Result<bool> {
+    let history = params.isolated_gc2_profile().and_then(Gc2Profile::public_activation)
+        .map_or_else(|| Hash64::from_bytes(R11_ANCHOR), |activation| activation.manifest.bootstrap.block);
+    native.palw_gc2_checked_ancestor_v1(history, anchor)
 }
 pub(crate) fn retained_policy_matches(params: &Params, base: Hash64, id: Hash64, opening: Option<PlanAuthorizationV2>) -> bool {
     if id == base {

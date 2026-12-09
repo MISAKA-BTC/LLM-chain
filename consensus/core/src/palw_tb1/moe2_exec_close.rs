@@ -371,7 +371,7 @@ pub fn verify_exec_close_with_rules(
                 row.open_daa
             };
             if is_p2 && crate::palw_gc2::shared_court_schedule::selected(config, opening_daa) {
-                if !crate::palw_gc2::shared_court_schedule::on_held_history(native,row.registration_anchor)? {
+                if !crate::palw_gc2::shared_court_schedule::on_held_history(params,native,row.registration_anchor)? {
                     return Err(invalid("shared Court signed Original is outside adopted R11 history"));
                 }
                 shared_court_slots.insert(slot);

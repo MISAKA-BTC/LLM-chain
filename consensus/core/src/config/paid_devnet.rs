@@ -326,7 +326,7 @@ impl GenesisManifest {
         }
         let mut local = OverrideParams::from(params.clone());
         local.palw_common_duty = Some(duty);
-        params = params.override_params(local);
+        params = params.override_params(local)?;
         // Dedicated legacy holder recovery is not an entry point on this genesis.
         params.palw_t12_initial_recovery_v1 = None;
         params.validate_palw_v1().map_err(|e| e.to_string())?;

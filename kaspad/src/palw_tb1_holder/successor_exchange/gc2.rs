@@ -41,8 +41,10 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn new(params: &Params) -> Self {
+        let profile = params.isolated_gc2_profile();
+        let enabled = profile.is_some_and(|p| params.is_paid_devnet() || p.public_activation_id().is_some());
         Self {
-            network: (params.is_paid_devnet() && params.isolated_gc2_profile().is_some()).then(|| {
+            network: enabled.then(|| {
                 let genesis = params.genesis.hash;
                 let domain = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
                     params.net.to_string().as_bytes(),
@@ -50,10 +52,10 @@ impl Worker {
                 );
                 (genesis, domain)
             }),
-            profile: params.isolated_gc2_profile(),
+            profile,
             view: None,
             retry_funding: false,
-            c1_params: (params.is_paid_devnet() && params.isolated_gc2_profile().is_some_and(|p| p.manifest().version==2)).then(||params.clone()),
+            c1_params: (enabled && profile.is_some_and(|p| p.manifest().version==2)).then(||params.clone()),
             c1_after: None,
             c1_cycle: 0,
             grants: Vec::new(),
@@ -90,6 +92,7 @@ impl Worker {
         handover_votes::current(native, view.0, view.1)?;
         let mut selected = None;
         native.palw_tb1_read_schedule_state(view.0, view.0, &mut |state| {
+            state.check_gc2_protocol_profile(Some(profile))?;
             selected = Some(state.selected_gc2_worker_grants(genesis, network, view.0)?);
             Ok(())
         })?;
