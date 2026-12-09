@@ -3382,3 +3382,14 @@ package・feature・toolchain・target・既存cache・対象回帰と候補bina
 ### 上記固定版の主担当確認
 
 2026-12-10 02:08 JSTのcode固定。差分192ファイル、Rust173ファイルを重複なしでparse-only確認し173/173成功・前後SHA256不変。`git diff --check` 終了0。非MarkdownのGit可視10,979入力を収めた `source_manifest.json` のSHA256は `3e8cf21dc7e58943083a7c90f1cd25a447bf5b4b357c51dc33a1670c92a5bad9`。codeの検査後は実装記録・検証範囲の文書だけを更新した。型検査／試験実行／candidate buildは未実施のまま。詳細と全ファイル一覧は `PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md` の固定記録へリンクした。
+
+
+## 2026-12-10 — 同一Claim実決済までの実行依頼
+
+利用者の今回の指示「remotedesctopを使用して同一Claimで実決済まで完了して」により、既存P2の所有者不一致修正の統合、必要な固定候補の型検査・回帰・Mac node/CLIビルド、既存隔離4台の後続世代・適格Panel・共有容量の照合から同一ClaimのFinal・受賞・経済成熟・MOE3・POSITION配分までを実施対象とする。旧契約の署名済み期限・責任・既存DB・鍵・journalを保全する。公開配備・Fence発効は別工程とする。
+
+合格条件は、同じ実ClaimのID・元Original・Ticket・Award・GC2認証・成熟根拠・実決済・POSITION増分を4ノードの同一選択点と実UTXOへ結び付け、二重発行・二重支払いがないことを通常経路で確認すること。未採択の容量候補は全共有需要の実native quoteを通してから隔離用に固定する。
+
+Start integration HEAD: 50862a107bfd5fa7a923e1f4d6dfffb1dc58f3c0 (clean). Applied the reviewed owner-rejection patch and native fixture tests sequentially. Six source files affected. Original main checkout, fixed 4a artifacts, and four running nodes preserved. Evidence: ../rdc-same-claim-settlement-20261210/. New minimal GC2 profile remains disabled for this existing-P2 run.
+
+Build scope: integrate owner rejection (six source files) and allow the existing Bond Capability handler through the paid-devnet command gate (main.rs only). Preserve devnet/network/loopback/pinned profile validation. Validate full integrated source; use existing Rust 1.93.0, debug cache, EVM, private-integration-clock, paid-devnet, -j2, debug=0, incremental=0, RUST_MIN_STACK=67108864. Main controls all compilation and isolated operations. Source/build evidence and results distinguish P2 from disabled minimal-GC2 profiles.

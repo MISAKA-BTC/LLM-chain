@@ -2620,6 +2620,27 @@ async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -
                 || worker_sink(&node).await?!=parent {return Err(error("GC2 signed admission parent changed before submission"));}
         }
     }
+    // Active P2 carriers must retain their reviewed sink. Earlier opaque
+    // payload semantics and all existing native admission checks are preserved.
+    for tx in &native {
+        use kaspa_consensus_core::palw_gc2::panel_v2::{ENROLLMENT_TAG_V2, PanelEnrollmentV2};
+        if tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            && node.params.isolated_gc2_profile_at(head.daa_score)
+                .is_some_and(|profile| profile.manifest().version == 2)
+            && tx.payload.starts_with(ENROLLMENT_TAG_V2)
+        {
+            let packet = PanelEnrollmentV2::decode(&tx.payload).map_err(error)?;
+            let bond = packet.terms.bond.0;
+            if native.iter().flat_map(|other| &other.inputs)
+                .any(|input| input.previous_outpoint == bond)
+            {
+                return Err(error("P2 carrier group spends its responsibility Bond"));
+            }
+            gc2_panel::check_native_backing_at_sink(
+                &node, &view.state, stage.pinned_block, head.daa_score, bond,
+            ).await?;
+        }
+    }
     if require_pinned_tip && tip != stage.pinned_block {
         return Err(error("worker submission requires its reviewed selected tip"));
     }

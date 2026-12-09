@@ -4202,7 +4202,8 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
                 | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
-                    | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. } | BondCmd::Status { .. })
+                    | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
+                    | BondCmd::Status { .. } | BondCmd::Capability { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }

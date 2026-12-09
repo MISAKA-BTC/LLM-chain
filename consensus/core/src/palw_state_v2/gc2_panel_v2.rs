@@ -16,6 +16,10 @@ use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
 use std::{io, sync::Arc};
 
 mod booking;
+#[cfg(test)]
+mod native_funding_owner_rejection_tests;
+#[cfg(all(test, feature = "private-integration-config"))]
+mod public_owner_admission_fixture_tests;
 mod evidence;
 #[cfg(test)]
 pub(in crate::palw_state_v2) use evidence::signed_fixture;
@@ -54,6 +58,40 @@ fn state_error(error: PalwStateV2Error) -> io::Error {
         other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
     }
 }
+/// A deterministic refusal of this carrier's native funding-owner binding.
+/// This is not a missing-history/resource error and grants no enrollment rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelFundingOwnerRejectionV2;
+
+impl std::fmt::Display for PanelFundingOwnerRejectionV2 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("P2 actual native funding source differs")
+    }
+}
+impl std::error::Error for PanelFundingOwnerRejectionV2 {}
+
+/// Only the explicit owner-binding refusal can be ignored by the P2 carrier fold.
+/// Error text or a generic InvalidData kind is not an admission classification.
+pub fn is_panel_funding_owner_rejection_v2(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::InvalidData
+        && error.get_ref().is_some_and(|cause| cause.is::<PanelFundingOwnerRejectionV2>())
+}
+
+/// Check the actual responsibility UTXO against the registered Bond owner's key.
+/// Native acceptance and client preflight share this predicate. Genesis treasury
+/// custody is not owner consent and receives no exception here.
+pub fn verify_panel_funding_owner_v2(owner_public_key: &[u8], held: &UtxoEntry) -> io::Result<()> {
+    if owner_public_key.len() != crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN {
+        return Err(invalid("P2 bond owner key malformed"));
+    }
+    if crate::mldsa87_primitives::p2pkh_mldsa87_payload(&held.script_public_key)
+        != Some(kaspa_hashes::blake2b_512_address_payload(owner_public_key))
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, PanelFundingOwnerRejectionV2));
+    }
+    Ok(())
+}
+
 fn refusal() -> PalwStateV2Error {
     PalwStateV2Error::DeltaMismatch("P2 common Panel state differs from its signed native owner")
 }
@@ -288,8 +326,6 @@ pub fn verify_panel_enrollment_v2(
     let owner = owner_key(bond)?;
     if carrier.inputs().iter().any(|input| input.previous_outpoint == packet.terms.bond.0)
         || bond.collateral.checked_add(bond.slashed).is_none_or(|amount| held.amount < amount)
-        || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&held.script_public_key)
-            != Some(kaspa_hashes::blake2b_512_address_payload(owner.as_slice()))
         || (held.is_coinbase && held.block_daa_score.checked_add(params.coinbase_maturity()).is_none_or(|m| m > point.daa_score))
     {
         return Err(invalid("P2 actual native funding source differs"));
@@ -324,6 +360,9 @@ pub fn verify_panel_enrollment_v2(
             .ok_or_else(|| invalid("P2 native maturity overflow"))?,
     };
     let packet = Arc::new(NativeRetainedV1::try_from_clone_v1(&carrier.tx.payload).map_err(pending)?);
+    // Classify only after every other state, fee and resource check succeeded.
+    // An owner mismatch must not hide unavailable history or a malformed state.
+    verify_panel_funding_owner_v2(owner.as_slice(), &held)?;
     Ok(AcceptedPanelEnrollmentV2 { profile, origin, scope, panel: id, packet })
 }
 

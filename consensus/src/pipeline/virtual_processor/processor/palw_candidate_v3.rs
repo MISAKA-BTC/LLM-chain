@@ -745,6 +745,12 @@ impl VirtualStateProcessor {
                             gc2_panel_enrollments.try_reserve(1).map_err(|_| missing())?;
                             gc2_panel_enrollments.push(opening);
                         }
+                        Err(why) if gc2_panel_v2::is_panel_funding_owner_rejection_v2(&why) => {
+                            // Ordinary acceptance, fee and UTXO effects remain in ctx.
+                            // This carrier contributes no P2 enrollment, booking or lot.
+                            info!("[gc2-panel-admission] carrier {} in {} rejected: {why}", tx.id(), group.block_hash);
+                            continue;
+                        }
                         Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => return Err(missing()),
                         Err(why) => return Ok(PalwCandidateResultV3::Refused { stage: "GC2 Panel enrollment", why: why.to_string() }),
                     }

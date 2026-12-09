@@ -4,6 +4,7 @@ use crate::{CliError,CliResult,node::Ctx,wallet};
 use clap::{Subcommand, ValueEnum};
 use kaspa_consensus_core::{Hash64,config::Config,palw_gc2::{panel, panel_v2::{self,PanelEnrollmentTermsV2,PanelEnrollmentV2}},
     palw_state_v2::PalwBondKeyV2,palw_tb1::exec_registration::ExecRegistration,tx::TransactionOutpoint};
+use kaspa_rpc_core::api::rpc::RpcApi;
 use libcrux_ml_dsa::ml_dsa_87::{self,MLDSA87Signature,MLDSA87VerificationKey};
 use misaka_cli::paid_hex64::{fund,read};
 use serde::{Deserialize,Serialize};
@@ -49,6 +50,69 @@ fn check(approval:&Approval,party:Party,id:Hash64,message:Hash64,expected:&[u8;2
 fn read_approval(path:&Path)->Result<Approval,CliError>{
     serde_json::from_slice(&read(path,16<<10).map_err(error)?).map_err(error)
 }
+
+/// Read the real Bond output before consent, funding or submission. This is a
+/// conservative preflight; native candidate admission remains authoritative.
+pub(super) async fn check_native_backing_at_sink(
+    node: &wallet::NodeView,
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    sink: Hash64,
+    selected_daa: u64,
+    point: TransactionOutpoint,
+) -> CliResult {
+    use kaspa_consensus_core::{
+        palw_state_v2::gc2_panel_v2::verify_panel_funding_owner_v2,
+        tx::{ScriptPublicKey, ScriptVec, UtxoEntry},
+    };
+    let bond = state.bond(&PalwBondKeyV2(point))
+        .ok_or_else(|| error("selected P2 funding Bond is absent"))?;
+    if bond.pubkey.len() != 2592 {
+        return Err(error("invalid selected P2 Bond owner key"));
+    }
+    let before = node.client.get_block_dag_info().await.map_err(error)?;
+    if before.sink != sink || before.virtual_daa_score < selected_daa {
+        return Err(error("P2 backing preflight requires its current selected sink"));
+    }
+    let requested = format!("{}:{}", point.transaction_id, point.index);
+    let read = node.client.get_palw_acceptance_reads(kaspa_rpc_core::GetPalwAcceptanceReadsRequest {
+        reserve_blocks: Vec::new(), outpoints: vec![requested.clone()],
+    }).await.map_err(error)?;
+    if !read.available || read.sink != sink.to_string()
+        || read.virtual_daa != before.virtual_daa_score
+        || !read.reserve_balances.is_empty() || read.outpoints.len() != 1
+    {
+        return Err(error("P2 native backing view is unavailable or changed"));
+    }
+    let entry = &read.outpoints[0];
+    if entry.outpoint != requested || !entry.present {
+        return Err(error("P2 responsibility outpoint is absent or spent"));
+    }
+    let mut script = [0u8; 69];
+    if entry.script_hex.len() != 2 * script.len() {
+        return Err(error("P2 responsibility output has no canonical owner script"));
+    }
+    faster_hex::hex_decode(entry.script_hex.as_bytes(), &mut script).map_err(error)?;
+    let held = UtxoEntry::new(entry.amount,
+        ScriptPublicKey::new(entry.script_version, ScriptVec::from_slice(&script)),
+        entry.block_daa_score, entry.is_coinbase);
+    verify_panel_funding_owner_v2(&bond.pubkey, &held).map_err(error)?;
+    if bond.collateral.checked_add(bond.slashed).is_none_or(|amount| held.amount < amount) {
+        return Err(error("P2 native backing amount does not cover its Bond"));
+    }
+    // A child's DAA need not be head + 1. Already mature at the selected
+    // head is a sufficient condition and never borrows maturity from a guess.
+    if held.is_coinbase && held.block_daa_score.checked_add(node.params.coinbase_maturity())
+        .is_none_or(|maturity| maturity > selected_daa)
+    {
+        return Err(error("P2 native backing is not mature at the selected head"));
+    }
+    let after = node.client.get_block_dag_info().await.map_err(error)?;
+    if after.sink != before.sink || after.virtual_daa_score != before.virtual_daa_score {
+        return Err(error("P2 selected context changed during native backing preflight"));
+    }
+    Ok(())
+}
+
 async fn prepare_original(ctx: &Ctx, grant: &Path, preparation: Hash64, journal: &Path, out: &Path) -> CliResult {
     use misaka_cli::paid_registration::p2_opening::{MAX_OPENING_BYTES, OpenGrant, SignedOpening, Source};
     let grant_bytes = read(grant, 64 << 10).map_err(error)?;
@@ -134,6 +198,7 @@ pub(crate) async fn run(ctx:&Ctx,cmd:Cmd)->CliResult{
     if rounds.commitment() != original.qualified_rounds.as_bytes() || !rounds.exec().registration_open_at(head.blue_score,head.daa_score) {
         return Err(error("P2 enrollment requires the signed PREPARED pair and open EXEC window"));
     }
+    check_native_backing_at_sink(&node, &view.state, head.hash, head.daa_score, spec.bond).await?;
     match cmd {
         Cmd::PrepareOriginal{..}=>unreachable!(),
         Cmd::Inspect{..}=>{
