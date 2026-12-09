@@ -49,6 +49,7 @@ pub fn private_holder_service(
 pub mod g14_drill_factory;
 mod protected_claim_factory_v3;
 pub use protected_claim_factory_v3::{PrivateProtectedClaimProfileV3, export_private_protected_bootstrap_v3};
+pub(crate) mod native_startup_v1;
 #[cfg(feature = "private-integration-clock")]
 mod historical_clock;
 #[cfg(feature = "private-integration-clock")]
@@ -707,7 +708,11 @@ fn validate_private_process_options(args: &Args, config: &Config) -> Result<(), 
 
 /// Refuse to reuse arbitrary existing data or another private policy. A cold
 /// restart is allowed only with the exact previously pinned private identity.
+mod probe_marker;
+
 fn pin_owned_probe_directory(args: &Args, config: &Config) -> Result<(), String> {
+    if probe_marker::preflight_minimal_transition_v1(args, config)? { return Ok(()); }
+
     let directory = Path::new(args.appdir.as_ref().ok_or("missing private app directory")?);
     fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     let marker = directory.join(PRIVATE_PROBE_MARKER_V1);

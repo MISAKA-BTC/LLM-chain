@@ -37,8 +37,6 @@ pub const RELEASE_END_MS: u64 = 21_000_000;
 pub const PHYSICAL_GC_END_MS: u64 = 21_570_000;
 pub const PAYLOAD_EXPIRE_MS: u64 = 21_600_000;
 pub const PREPARED_CYCLES_AHEAD: u64 = 2;
-/// Current bounded queue capacity, not a guarantee of Ticket eligibility.
-pub const MAX_REGISTERED_JOBS_PER_CYCLE: u64 = 1;
 /// The implemented native path supports these explicit policy versions only.
 /// This checks configuration completeness, not the authority of any Job, TB1
 /// certificate, supplied opening or source proof; their native issuers still

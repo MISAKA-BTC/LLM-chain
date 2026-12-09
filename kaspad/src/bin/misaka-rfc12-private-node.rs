@@ -31,6 +31,11 @@ use kaspad_lib::{
 };
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
+Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
+  --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
+  --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
+  Every policy value and the exact prior identity/schedule/params and selected adoption parent are mandatory.
+  Existing native schedules, profiles, P2 manifests, keys and signed contracts are never replaced.
 --private-probe-profile=native-v1|tb1-v1|tb1-native-v1|tb1-short-v1|fow1-public-final-v1|fow1-paid-qf1-v1|fow1-paid-qf1-fast-v1|population-v1|complete-v1|paid-v3|paid-v4|g14-v1|protected-v3|source-v1|source-paid-v1 --private-probe-salt=HEX --testnet --netsuffix=12
 protected-v3 requires --private-probe-protected-policy=ABSOLUTE_JSON: version 3, complete planning and manifest declarations,
   and tokenizer_policy_path naming an absolute Borsh TokenizerRegistrationPolicyV1. Parsed once; no capacity/price defaults.
@@ -229,9 +234,17 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut options = options.to_vec();
         let mut isolated = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
+        let mut minimal_input: Option<(std::path::PathBuf, String)> = None;
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--minimal-gc2-activation" {
+                if minimal_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --minimal-gc2-activation ABSOLUTE_JSON SHA256".into());
+                }
+                minimal_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3); continue;
+            }
             if options[index] == "--gc2-capacity" {
                 if capacity_input.is_some() || options.len() < index + 3 { return Err("expected one --gc2-capacity FILE SHA256".into()); }
                 capacity_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
@@ -253,6 +266,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         }
         if audit_sources.is_some() && isolated.is_none(){return Err("four-DB source inventory requires a pinned GC2 profile".into())}
         if capacity_input.is_some() && isolated.is_none() { return Err("prospective capacity requires its pinned base P2 profile".into()); }
+        if minimal_input.is_some() && isolated.is_none() { return Err("MinimalGC2 activation requires its pinned base P2 profile".into()); }
         if let Some(manifest) = isolated {
             if manifest.version==2 && mode=="--paid-devnet-node" && audit_sources.is_none(){
                 return Err("new isolated GC2 node requires --gc2-bootstrap-sources FILE SHA256".into());
@@ -278,6 +292,14 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 "maturityFromDaa": profile.manifest().maturity.map(|rules| rules.from_daa),
                 "maturityRulesId": profile.manifest().maturity_rules_id().map_err(|e| format!("{e:?}"))?.map(|id| id.to_string()),
             });
+        }
+        if let Some((path, pin)) = minimal_input {
+            let value = kaspa_consensus_core::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1::load_pinned(&path, &pin)?;
+            params.install_isolated_minimal_activation(value)?;
+            let mut view = value.view().map_err(|e| e.to_string())?;
+            view["inputPath"] = path.display().to_string().into();
+            view["inputSha256"] = pin.into();
+            summary["minimalGc2Activation"] = view;
         }
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;
@@ -307,6 +329,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
             if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }
+            if params.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()).is_some()
+                && (!args.archival || !options.iter().any(|option| option == "--archival"))
+            {
+                return Err("MinimalGC2 private activation requires explicit --archival: pruned import/restore cannot reauthenticate its adopted native history".into());
+            }
             args.paid_devnet_manifest_selected = true;
             let mut config = Config::new(params);
             config.perf.adjust_to_consensus_params(&config.params);

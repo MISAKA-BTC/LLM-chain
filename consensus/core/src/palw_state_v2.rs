@@ -24566,6 +24566,7 @@ pub(crate) fn apply_delta_prefix_v2(
     params: &PalwStateParamsV2,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;
     let mut state = parent.clone();
     for (index, entry) in entries.iter().enumerate() {
         private_moe2_settlement::check_exec_settlement_debit_v1(entry, delta.point, &entries[..index])?;
@@ -24600,6 +24601,7 @@ pub(crate) fn replay_delta_owned_v1(
     params: &PalwStateParamsV2,
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, revert)?;
     court6h::check_delta(&state, delta, revert)?;
     fast_cycle::check_delta(&state, delta, revert)?;
     fast_jobs::check_delta(&state, delta, revert)?;
@@ -24801,6 +24803,7 @@ pub(crate) fn replay_delta_owned_v1(
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, !revert)?;
     Ok(state)
 }
 
@@ -24816,6 +24819,7 @@ fn apply_kernel_route_row_v1(
     new: &Option<Vec<u8>>,
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
+    gc2_protocol_profile::check_minimal_activation_journal(table, key, old, new)?;
     let (expected, install) = if revert { (new, old) } else { (old, new) };
     if table == crate::palw_positive_contract_v2::PUBLIC_TFP1_LINK_TABLE_V1 && !matches!((old, new), (None, Some(_))) {
         return Err(PalwStateV2Error::DeltaMismatch("TFP1 link journal only permits an immutable insertion"));

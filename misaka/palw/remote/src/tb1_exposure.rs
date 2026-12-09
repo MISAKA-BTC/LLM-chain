@@ -21,6 +21,7 @@ use std::{
 };
 
 pub mod common_keys;
+pub mod resident_authority;
 pub mod delivery;
 pub mod exec_input;
 pub mod gc2_release;

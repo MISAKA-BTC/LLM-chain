@@ -1,7 +1,7 @@
 //! The full GC2 protocol scope is independent of the narrower TB1 dealer
 //! scope. A native checkpoint pins raw terms, never a locally reinterpreted ID.
 use super::{
-    PalwBlockContextV2, PalwChainStateV2, PalwStateV2Error, TransitionBuilder,
+    PalwBlockContextV2, PalwChainStateV2, PalwDeltaEntryV2, PalwStateDeltaV2, PalwStateV2Error, TransitionBuilder,
     gc2_dealer_reader::{DealerProfile, PROFILE_KEY as DEALER_PROFILE_KEY},
     qf1_terminal_court::TABLE,
 };
@@ -18,6 +18,8 @@ use std::io;
 pub const PROFILE_KEY: &[u8] = b"gc2/protocol-profile/v1";
 pub const PUBLIC_ACTIVATION_KEY: &[u8] = b"gc2/public-activation/v1";
 pub const CAPACITY_KEY: &[u8] = b"gc2/isolated-capacity/v1";
+pub const MINIMAL_ACTIVATION_KEY: &[u8] = b"gc2/isolated-minimal-activation/v1";
+use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
 use crate::palw_gc2::capacity_v1::IsolatedCapacityV1;
 use crate::palw_gc2::public_activation::PublicActivationV1;
 
@@ -46,6 +48,86 @@ pub(crate) fn read_capacity(
     capacity.validate_for_profile(&manifest)?;
     if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) { return Err(invalid()) }
     Ok(Some(capacity))
+}
+
+pub(crate) fn read_minimal_activation(
+    route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+) -> io::Result<Option<IsolatedMinimalActivationV1>> {
+    let Some(raw) = route.aux.get(&(TABLE, MINIMAL_ACTIVATION_KEY.to_vec())) else { return Ok(None) };
+    if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(invalid()) }
+    let value: IsolatedMinimalActivationV1 = borsh::from_slice(raw)?;
+    let manifest = read(route)?.ok_or_else(invalid)?.manifest;
+    value.validate_for_profile(&manifest)?;
+    if route.aux.contains_key(&(TABLE, PUBLIC_ACTIVATION_KEY.to_vec())) { return Err(invalid()) }
+    Ok(Some(value))
+}
+
+/// Both replay directions consume the original forward journal. A reorg may
+/// undo its insertion; it cannot replace or delete an adopted descriptor.
+pub(super) fn check_minimal_activation_journal(
+    table: u8, key: &[u8], old: &Option<Vec<u8>>, new: &Option<Vec<u8>>,
+) -> Result<(), PalwStateV2Error> {
+    if table == TABLE && key == MINIMAL_ACTIVATION_KEY {
+        if old.is_some() || new.is_none() {
+            return Err(PalwStateV2Error::DeltaMismatch("MinimalGC2 activation journal must be an immutable insertion"));
+        }
+        let raw = new.as_ref().unwrap();
+        let value: IsolatedMinimalActivationV1 = borsh::from_slice(raw)
+            .map_err(|_| PalwStateV2Error::DeltaMismatch("malformed MinimalGC2 activation journal"))?;
+        value.validate().map_err(|_| PalwStateV2Error::DeltaMismatch("invalid MinimalGC2 activation journal"))?;
+    }
+    Ok(())
+}
+
+/// Replaying a decoded journal cannot promote its embedded adoption anchor
+/// into authority. Check the whole real parent before forward replay and after
+/// undo, and the whole child point/descriptor at the other boundary. Prefix
+/// replay uses the parent check before applying any recorded entries.
+/// No historical row or old delta acquires a new requirement without this key.
+pub(super) fn check_minimal_activation_replay_boundary(
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    expect_child: bool,
+) -> Result<(), PalwStateV2Error> {
+    let bad = || PalwStateV2Error::DeltaMismatch("MinimalGC2 replay does not bind its actual adoption parent and child");
+    let mut adopted = None;
+    for entry in &delta.entries {
+        if let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
+            && *table == TABLE && key.as_slice() == MINIMAL_ACTIVATION_KEY
+        {
+            check_minimal_activation_journal(*table, key, old, new)?;
+            if adopted.is_some() { return Err(bad()); }
+            let raw = new.as_deref().ok_or_else(bad)?;
+            if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(bad()); }
+            adopted = Some(borsh::from_slice::<IsolatedMinimalActivationV1>(raw).map_err(|_| bad())?);
+        }
+    }
+    let Some(value) = adopted else { return Ok(()) };
+    if delta.point.daa_score < value.activation_daa
+        || delta.point.blue_score <= value.adoption_anchor.blue_score
+        || delta.point.block == value.adoption_anchor.block
+    { return Err(bad()); }
+    let mut saw_point = false;
+    for entry in &delta.entries {
+        if let PalwDeltaEntryV2::LastPoint { old, new } = entry {
+            let old = old.as_ref().ok_or_else(bad)?;
+            if saw_point || *new != Some(delta.point)
+                || (old.block, old.daa_score, old.blue_score)
+                    != (value.adoption_anchor.block, value.adoption_anchor.daa_score, value.adoption_anchor.blue_score)
+            { return Err(bad()); }
+            saw_point = true;
+        }
+    }
+    if !saw_point { return Err(bad()); }
+    if expect_child {
+        if state.last_point() != Some(&delta.point)
+            || state.gc2_minimal_activation().map_err(|_| bad())? != Some(value)
+        { return Err(bad()); }
+    } else {
+        if state.gc2_minimal_activation().map_err(|_| bad())?.is_some() { return Err(bad()); }
+        value.check_adoption_parent(state).map_err(|_| bad())?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
@@ -109,6 +191,7 @@ pub(super) fn validate_snapshot(
     let profile = read(route)?;
     let public = read_public_activation(route)?;
     read_capacity(route)?;
+    read_minimal_activation(route)?;
     if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
         && public.is_none()
     {
@@ -124,19 +207,25 @@ impl PalwChainStateV2 {
         let retained = self.gc2_protocol_manifest()?;
         let public = self.gc2_public_activation()?;
         let capacity = self.gc2_capacity()?;
+        let minimal = self.gc2_minimal_activation()?;
         match expected {
-            None if retained.is_none() && public.is_none() && capacity.is_none() => Ok(()),
+            None if retained.is_none() && public.is_none() && capacity.is_none() && minimal.is_none() => Ok(()),
             None => Err(invalid()),
             Some(profile) => {
                 let active = self.last_point().is_some_and(|point| profile.active_at(point.daa_score));
                 let exact_capacity = self.last_point().and_then(|point| profile.capacity_at(point.daa_score));
+                let exact_minimal = self.last_point().and_then(|point| profile.minimal_activation_at(point.daa_score));
                 if (active && retained == Some(*profile.manifest()) && public == profile.public_activation()
-                    && capacity == exact_capacity)
-                    || (!active && retained.is_none() && public.is_none() && capacity.is_none()) {
+                    && capacity == exact_capacity && minimal == exact_minimal)
+                    || (!active && retained.is_none() && public.is_none() && capacity.is_none() && minimal.is_none()) {
                     Ok(())
                 } else { Err(invalid()) }
             }
         }
+    }
+
+    pub fn gc2_minimal_activation(&self) -> io::Result<Option<IsolatedMinimalActivationV1>> {
+        self.kernel_route.as_ref().map_or(Ok(None), read_minimal_activation)
     }
 
     pub fn gc2_capacity(&self) -> io::Result<Option<IsolatedCapacityV1>> {
@@ -176,6 +265,16 @@ pub(super) fn fold_capacity(
         (old, expected) if old == expected => (),
         _ => return Err(mismatch()),
     }
+    let retained = builder.state.gc2_minimal_activation().map_err(|_| mismatch())?;
+    let expected = profile.and_then(|profile| profile.minimal_activation_at(point.daa_score));
+    match (retained, expected) {
+        (None, Some(value)) => {
+            value.check_adoption_parent(parent).map_err(|_| mismatch())?;
+            builder.write_kernel_row_encoded_v1(TABLE, MINIMAL_ACTIVATION_KEY, Some(&value))?;
+        }
+        (old, expected) if old == expected => (),
+        _ => return Err(mismatch()),
+    }
     Ok(())
 }
 
@@ -208,6 +307,9 @@ pub(super) fn fold(
     let retained_capacity = read_capacity(route).map_err(|_| mismatch())?;
     let expected_capacity = profile.capacity_at(point.daa_score);
     if retained_capacity != expected_capacity { return Err(mismatch()); }
+    if read_minimal_activation(route).map_err(|_| mismatch())? != profile.minimal_activation_at(point.daa_score) {
+        return Err(mismatch());
+    }
     if retained.is_some() { return Ok(()) }
     if let Some(raw) = route.aux.get(&(TABLE, DEALER_PROFILE_KEY.to_vec())) {
         let old: DealerProfile = borsh::from_slice(raw).map_err(|_| mismatch())?;
@@ -487,3 +589,6 @@ mod tests {
     }
 
 }
+
+#[cfg(test)]
+mod minimal_activation_tests;

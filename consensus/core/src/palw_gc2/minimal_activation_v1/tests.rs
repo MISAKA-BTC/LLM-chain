@@ -1,0 +1,131 @@
+use super::*;
+use crate::palw_gc2::profile::Gc2Profile;
+
+#[test]
+fn explicit_activation_json_rejects_empty_trailing_unknown_and_incomplete_policies() {
+    let (base, value) = fixture();
+    value.validate_for_profile(base.manifest()).unwrap();
+    let raw = serde_json::to_vec(&value).unwrap();
+    assert_eq!(IsolatedMinimalActivationV1::from_json(&raw).unwrap(), value);
+    assert!(IsolatedMinimalActivationV1::from_json(b"").is_err());
+    assert!(IsolatedMinimalActivationV1::from_json(&vec![b' '; MAX_BYTES + 1]).is_err());
+    let mut trailing = raw.clone(); trailing.extend_from_slice(b" {}");
+    assert!(IsolatedMinimalActivationV1::from_json(&trailing).is_err());
+    let mut unknown: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    unknown["ignoredAuthority"] = true.into();
+    assert!(IsolatedMinimalActivationV1::from_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    let mut unknown: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    unknown["schedule"]["flow_cap"]["ignoredBudget"] = 1.into();
+    assert!(IsolatedMinimalActivationV1::from_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    let mut unknown: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    unknown["schedule"]["carrier_meter"]["block"]["ignoredBudget"] = 1.into();
+    assert!(IsolatedMinimalActivationV1::from_json(&serde_json::to_vec(&unknown).unwrap()).is_err());
+    let mut incomplete = value; incomplete.profile.review = None;
+    assert!(IsolatedMinimalActivationV1::from_json(&serde_json::to_vec(&incomplete).unwrap()).is_err());
+    let mut backward = value; backward.adoption_anchor.daa_score = backward.activation_daa;
+    assert!(backward.validate().is_err());
+    let mut clock = value; clock.schedule.rate_clock = NativeRateClockPolicy::SelectedParentTimestampV1 { origin_ms: value.profile.origin_ms };
+    assert!(clock.validate().is_err());
+}
+
+#[test]
+fn native_descriptor_codec_is_complete_and_legacy_profile_and_capacity_bytes_are_unchanged() {
+    let (base, value) = fixture();
+    let before = base.manifest().to_bytes().unwrap();
+    let configured = base.with_minimal_activation(value).unwrap();
+    assert_eq!(configured.id(), base.id());
+    assert_eq!(configured.dealer_id(), base.dealer_id());
+    assert_eq!(configured.manifest().to_bytes().unwrap(), before);
+    assert_eq!(configured.minimal_activation_at(value.activation_daa - 1), None);
+    assert_eq!(configured.minimal_activation_at(value.activation_daa), Some(value));
+    assert_eq!(configured.without_minimal_activation(), base);
+    let raw = borsh::to_vec(&value).unwrap();
+    assert_eq!(borsh::from_slice::<IsolatedMinimalActivationV1>(&raw).unwrap(), value);
+    assert!(borsh::from_slice::<IsolatedMinimalActivationV1>(&raw[..raw.len()-1]).is_err());
+    let mut trailing = raw.clone(); trailing.push(0);
+    assert!(borsh::from_slice::<IsolatedMinimalActivationV1>(&trailing).is_err());
+    use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
+    let mut reader = NativeWireReaderV1::new(raw.as_slice(), raw.len() as u64);
+    IsolatedMinimalActivationV1::scan_native_wire_v1(&mut reader).unwrap();
+    assert_eq!(reader.remaining(), 0);
+    let (_, mut capacity) = crate::palw_gc2::capacity_v1::fixture();
+    capacity.base_profile_id = base.id();
+    let prior = base.with_capacity(capacity).unwrap();
+    let configured = prior.with_minimal_activation(value).unwrap();
+    assert_eq!(configured.capacity().unwrap().to_bytes().unwrap(), capacity.to_bytes().unwrap());
+    assert_eq!(configured.without_minimal_activation(), prior);
+    let mut replacement = value; replacement.profile.max_jobs_per_cycle += 1;
+    assert!(configured.with_minimal_activation(replacement).is_err());
+    let mut wrong = value; wrong.genesis = Hash64::from_u64_word(999);
+    assert!(base.with_minimal_activation(wrong).is_err());
+}
+
+#[test]
+fn reopening_historical_original_never_restores_new_activation_authority() {
+    let (base, value) = fixture();
+    let configured = base.with_minimal_activation(value).unwrap();
+    let h = Hash64::from_u64_word;
+    let work = crate::palw_gc2::WorkContext {
+        network_id: base.manifest().network, genesis_hash: base.manifest().genesis, protocol_profile: base.id(),
+        original_contract:h(1),registration_id:h(2),registration_slot_key:h(3),execution_anchor:h(4),
+        execution_anchor_state:h(5),execution_anchor_order:h(6),model_artifact:h(7),model_descriptor:h(8),
+        rule:h(9),decoder:h(10),runtime_semantics:h(11),input_generator:h(12),prompt:h(13),exec_round:h(14),
+        exec_slot:1,exec_entropy_commitment:h(15),ticket_target:[1;33],resource_envelope:h(16),expiry_policy:h(17),
+    };
+    let signed_scope = borsh::to_vec(&work).unwrap();
+    let reopened = Gc2Profile::from_retained_original(*configured.manifest(), &work, None).unwrap();
+    assert_eq!(reopened, base);
+    assert!(reopened.minimal_activation().is_none());
+    assert_eq!(borsh::to_vec(&work).unwrap(), signed_scope);
+}
+
+#[cfg(feature = "private-integration-config")]
+#[test]
+fn first_addition_preserves_legacy_identity_and_rejects_old_pins_or_existing_schedule() {
+    // Pure fingerprint fixture; native installation still requires the actual
+    // paid-genesis loader and full Params validation, not this synthetic base.
+    let (base, mut value) = fixture();
+    let mut prior = crate::config::params::DEVNET_PARAMS;
+    prior.isolated_gc2 = Some(base);
+    prior.genesis.hash = value.genesis;
+    value.prior_params_id = prior.consensus_params_id();
+    value.prior_schedule_id = prior.consensus_schedule_id();
+    value.prior_identity_id = prior.consensus_identity_id();
+    value.check_predecessor_fingerprints(&prior).unwrap();
+    for field in 0..3 {
+        let mut wrong = value;
+        match field {
+            0 => wrong.prior_params_id = kaspa_hashes::Hash::from_bytes([91;32]),
+            1 => wrong.prior_schedule_id = kaspa_hashes::Hash::from_bytes([92;32]),
+            _ => wrong.prior_identity_id = kaspa_hashes::Hash::from_bytes([93;32]),
+        }
+        assert!(wrong.check_predecessor_fingerprints(&prior).is_err());
+    }
+    let mut existing = prior.clone(); existing.palw_exec_schedule = Some(value.schedule);
+    assert!(value.check_predecessor_fingerprints(&existing).is_err());
+    let mut changed = prior.clone(); changed.max_block_mass += 1;
+    assert!(value.check_predecessor_fingerprints(&changed).is_err());
+    let mut current = prior.clone();
+    current.isolated_gc2 = Some(base.with_minimal_activation(value).unwrap());
+    current.palw_fast_final600 = Some(value.profile);
+    current.palw_exec_schedule = Some(value.schedule);
+    assert_eq!(current.consensus_identity_id(), prior.consensus_identity_id());
+    assert_ne!(current.consensus_params_id(), prior.consensus_params_id());
+    assert_ne!(current.consensus_schedule_id(), prior.consensus_schedule_id());
+    // Matching local pins do not turn this synthetic fingerprint fixture into
+    // a fully validated paid P2 predecessor for durable DB-marker migration.
+    assert!(current.validated_isolated_minimal_predecessor_v1().is_err());
+    let restored = current.without_isolated_minimal_activation();
+    assert_eq!(restored.consensus_params_id(), prior.consensus_params_id());
+    assert_eq!(restored.consensus_schedule_id(), prior.consensus_schedule_id());
+    assert_eq!(restored.isolated_gc2, prior.isolated_gc2);
+    assert_eq!(crate::fork_id_v1::fork_id_v1(&current, value.activation_daa - 1).fired,
+        crate::fork_id_v1::fork_id_v1(&prior, value.activation_daa - 1).fired);
+    assert_ne!(crate::fork_id_v1::fork_id_v1(&current, value.activation_daa).fired,
+        crate::fork_id_v1::fork_id_v1(&prior, value.activation_daa).fired);
+}
+
+#[test]
+fn no_minimal_descriptor_does_not_offer_a_marker_predecessor() {
+    assert!(crate::config::params::DEVNET_PARAMS.validated_isolated_minimal_predecessor_v1().unwrap().is_none());
+}

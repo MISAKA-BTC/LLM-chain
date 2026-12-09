@@ -25,6 +25,19 @@ fn finish(mut b: TransitionBuilder<'_>, p: PalwBlockContextV2, elapsed: u64) -> 
 /// Start at the already authenticated native admission boundary. This fixture
 /// tests real ledger effects; it does not replace the eight-signature reader.
 pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
+    fixture_with_profile(|_| {})
+}
+pub(crate) fn fixture_with_profile(update: impl FnOnce(&mut FastFinalProfileV1)) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
+    fixture_with_profile_and_stock(update, None)
+}
+
+/// Set the test lease capacity before sealing and validating its admission.
+/// Production VerifiedLeaseAdmission remains immutable outside its issuer.
+pub(crate) fn fixture_with_retained_stock(capacity: Option<u64>) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
+    fixture_with_profile_and_stock(|_| {}, capacity)
+}
+
+fn fixture_with_profile_and_stock(update: impl FnOnce(&mut FastFinalProfileV1), capacity: Option<u64>) -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAdmission, PalwTransitionExtrasV1) {
     let p = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, ..Default::default() };
     let mut state = PalwChainStateV2::genesis();
@@ -57,7 +70,7 @@ pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAd
     super::super::bmr1::common_tb1::bind(&mut b, &point(120, 120), h(50), &seats, 200, 300, 100).unwrap();
     state = b.state;
     state.kernel_route.as_mut().unwrap().aux.insert((TABLE, super::super::exec_carrier::CURSOR.to_vec()), clock_bytes(h(120), 0));
-    let profile = FastFinalProfileV1 {
+    let mut profile = FastFinalProfileV1 {
         network: h(1),
         activation_daa: 10,
         origin_ms: 1_700_000_000_000,
@@ -68,6 +81,7 @@ pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAd
         court: crate::palw_tb1::winner_capacity::fast_court::test_policy(),
         ..crate::palw_fast_final600::test_native_profile()
     };
+    update(&mut profile);
     let mut lease = CycleLeaseV1 {
         version: 1,
         network: profile.network,
@@ -87,6 +101,7 @@ pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAd
         original_evidence_until_exclusive_daa: 300,
         coverage_until_ms: profile.cycle_start(2).unwrap() + PAYLOAD_EXPIRE_MS,
     };
+    if let Some(capacity) = capacity { lease.resources.0[5] = capacity; }
     lease.seal_intents();
     let receipt = FastCycleLeaseReceipt {
         lease,
@@ -99,7 +114,7 @@ pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAd
         released_seats: 0,
     };
     receipt.validate().unwrap();
-    (p, state, VerifiedLeaseAdmission { receipt, available: Resources([1_000_000; 6]), max_live: 3 }, extras)
+    (p, state, VerifiedLeaseAdmission { expected_parent: h(120), receipt, available: Resources([1_000_000; 6]), max_live: 3 }, extras)
 }
 
 #[test]
@@ -215,4 +230,81 @@ fn cycle_intents_bind_exposure_and_resources_without_hash_self_reference() {
     assert_ne!(resources.funding_intent, original.funding_intent);
     assert_ne!(resources.capacity_reservation, original.capacity_reservation);
     assert_eq!(borsh::to_vec(&resources).unwrap().len(), CycleLeaseV1::WIRE_BYTES);
+}
+
+#[test]
+fn source_bound_lease_fold_requires_the_revalidated_current_parent() {
+    let (p, parent, mut verified, extras) = fixture();
+    // This fixture starts AFTER authenticated historical consent admission.
+    // Only the signed source is older; the sealed proof names the current parent.
+    verified.receipt.lease.source_anchor = h(119);
+    verified.receipt.lease.seal_intents();
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    bind(&mut b, &point(121, 121), &verified).unwrap();
+    let id = verified.receipt.id();
+    assert_eq!(b.state.fast_cycle_lease(id).unwrap().unwrap().lease.source_anchor, h(119));
+    let mut stale = verified.clone();
+    stale.expected_parent = h(119);
+    let mut rejected = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    assert!(bind(&mut rejected, &point(121, 121), &stale).is_err());
+    assert!(rejected.entries.is_empty());
+    assert_eq!(rejected.state.state_root(), parent.state_root());
+}
+
+
+#[test]
+fn unsigned_preflight_counts_the_same_held_court_charge_as_the_fold() {
+    use crate::palw_state_v2::{PalwClaimPhaseV2, PalwClaimSourceV2, PalwClaimStateV2, PalwCourtSessionStateV2, palw_bond_headroom_v1};
+    use crate::config::params::ForkActivation;
+    use crate::palw_bisect::{PalwBisectLadderV1, PalwBisectSpaceV1};
+    use crate::palw_mode_v2::PalwConsensusMode;
+    let (p, mut state, verified, _) = fixture();
+    let p = p.with_rcore_plus_mirrors(Some(0), 1000, vec![]);
+    let mut params = crate::config::params::palw_t12_release_v2_params();
+    params.palw_audit_2026_09_23 = Some(ForkActivation::new(0));
+    params.palw_offence_attribution = Some(ForkActivation::new(0));
+    params.palw_held_context = Some(ForkActivation::new(0));
+    let PalwConsensusMode::ConsensusV2(bundle) = &mut params.palw_consensus_mode else { unreachable!() };
+    bundle.state = p.clone();
+    let ladder_cap = crate::palw_court_v2::palw_refutation_leaf_cap_v2(&bundle.court, false);
+    let challenger = verified.receipt.seats[0].1;
+    let producer = verified.receipt.seats[1].1;
+    let (class, claim, session) = (h(910), h(911), h(912));
+    let before = unsigned_current_work_headroom(&params, &state, &challenger, 121).unwrap();
+    // A rooted ledger fixture for the work-room predicate, not a substitute
+    // for native claim admission or a proof that the challenge is correct.
+    state.class_step_ladders.insert(class, 2);
+    state.claims.insert(claim, PalwClaimStateV2 {
+        source: PalwClaimSourceV2::Attempt, class_id: class, bond: producer, pwu: 1,
+        accepted_daa: 100, rebound_daa: None, accepted_blue_score: 100, accepted_block: h(100),
+        trace_root: h(913), output_root: h(914), execution_root: h(915), trace_chunk_count: 1,
+        trace_retention_daa: 1000, reserved: 10, immature_contribution: 0, escrowed_reward: 200,
+        work_leaves: 0, work_id: None, phase: PalwClaimPhaseV2::Provisional,
+        rights_reserved: 0, job_identity: h(916), rcore: Default::default(),
+    });
+    state.court_sessions.insert(session, PalwCourtSessionStateV2 {
+        claim, challenger_bond: challenger, opened_daa: 120, deadline_daa: 500,
+        ladder: PalwBisectLadderV1::open(&h(913), &h(914), &h(915), &h(916),
+            PalwBisectSpaceV1::StepLeaves, 2, 120, 130).unwrap(),
+        dissection: None,
+    });
+    state.courts_by_challenger.insert((challenger, session));
+    let extras = PalwTransitionExtrasV1 {
+        audit_2026_09_23_active: true, settled_anchor_depth: params.palw_settled_anchor_depth,
+        offence_attribution_active: true, held_context_ladder: Some(ladder_cap), ..Default::default()
+    };
+    let b = TransitionBuilder::new(&state, &p, false, false, false, false, &extras);
+    let actual = unsigned_current_work_headroom(&params, &state, &challenger, 121).unwrap();
+    assert_eq!(actual, b.gate_room(&challenger, 121, PalwRcoreGateV1::Work).unwrap());
+    let public = palw_bond_headroom_v1(&state, &p, &challenger, 121, params.palw_settled_anchor_depth);
+    assert_eq!(public - actual, 90, "the held charge is 100, but the court index alone counts 10");
+    assert_eq!(before - actual, 100);
+    // With the charge fence dormant the public count is the fold's answer.
+    params.palw_offence_attribution = None;
+    assert_eq!(unsigned_current_work_headroom(&params, &state, &challenger, 121).unwrap(), public);
+    params.palw_offence_attribution = Some(ForkActivation::new(0));
+    // Rewinding this court releases exactly its charge on the same selected state.
+    state.courts_by_challenger.remove(&(challenger, session));
+    state.court_sessions.remove(&session);
+    assert_eq!(unsigned_current_work_headroom(&params, &state, &challenger, 121).unwrap(), before);
 }

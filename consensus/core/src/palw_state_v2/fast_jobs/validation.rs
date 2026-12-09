@@ -244,13 +244,45 @@ pub(in crate::palw_state_v2) fn check_delta(
             }
             touched_queue = true;
         } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) {
-            if old.is_some() || new.is_none() {
+            if old.is_some() {
                 return Err(INVALID);
             }
+            let id: Hash64 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            let offer_key = key(OFFER, id);
+            let raw = delta
+                .entries
+                .iter()
+                .find_map(|entry| match entry {
+                    PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: actual, old: None, new: Some(raw) }
+                        if *actual == offer_key =>
+                    {
+                        Some(raw)
+                    }
+                    _ => None,
+                })
+                .ok_or(INVALID)?;
+            let row: AcceptedJobOfferV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+            let expected = if k.starts_with(GLOBAL) {
+                collection::global_offer_key(row.offer.profile, row.offer.cycle_sequence, id)
+            } else if k.starts_with(COLLECT) {
+                collection::collect_key(row.offer.lease, row.offer.cycle_sequence, id)
+            } else {
+                key(FUNDING, row.reward_reservation)
+            };
+            if row.id() != id || row.accepted != delta.point || *k != expected {
+                return Err(INVALID);
+            }
+            touched.insert(id);
         } else if k.starts_with(FEE_LOCK) || k.starts_with(ACTIVE) {
             if old.is_some() == new.is_some() {
                 return Err(INVALID);
             }
+            let id = if let Some(suffix) = k.strip_prefix(ACTIVE) {
+                Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
+            } else {
+                borsh::from_slice(new.as_ref().or(old.as_ref()).ok_or(INVALID)?).map_err(|_| INVALID)?
+            };
+            touched.insert(id);
         } else if !funding::owns_key(k) && !execution::owns_key(k) {
             return Err(INVALID);
         }
@@ -272,9 +304,13 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
     }
     let mut touched = BTreeSet::new();
     for entry in &delta.entries {
-        if let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = entry {
+        if let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry {
             if let Some(suffix) = k.strip_prefix(OFFER) {
                 touched.insert(Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?));
+            } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
+                touched.insert(Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?));
+            } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
+                touched.insert(borsh::from_slice(new.as_ref().or(old.as_ref()).ok_or(INVALID)?).map_err(|_| INVALID)?);
             } else if k.starts_with(QUEUE)
                 && let Some(raw) = state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, k.clone())))
             {

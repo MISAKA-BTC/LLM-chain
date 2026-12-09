@@ -12,7 +12,8 @@ pub const SCHEDULE_RULES_VERSION: u64 = 2;
 pub const MAX_BYTES: usize = 2_048;
 const DOMAIN: &[u8] = b"MISAKA/isolated/GC2/prospective-capacity/v1";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapacityAnchorV1 {
     pub block: Hash64,
     pub daa_score: u64,

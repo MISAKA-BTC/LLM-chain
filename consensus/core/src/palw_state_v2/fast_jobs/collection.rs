@@ -50,6 +50,29 @@ impl PalwChainStateV2 {
 fn commitment<T: BorshSerialize>(domain: &[u8], body: &T) -> io::Result<Hash64> {
     Ok(Hash64::from_bytes(Sha3_512::new().chain_update(domain).chain_update(borsh::to_vec(body)?).finalize().into()))
 }
+
+fn canonical_ids(rows: impl IntoIterator<Item = (Hash64, Hash64)>) -> io::Result<Vec<Hash64>> {
+    let mut ids = Vec::new();
+    let mut jobs = BTreeSet::new();
+    for (offer, job) in rows {
+        if offer == Hash64::default()
+            || job == Hash64::default()
+            || ids.last().is_some_and(|prior| *prior >= offer)
+            || !jobs.insert(job)
+        {
+            return Err(invalid("noncanonical or duplicate accepted job collection"));
+        }
+        ids.push(offer);
+    }
+    if ids.is_empty() {
+        return Err(invalid("empty offer set cannot create a VSS round"));
+    }
+    Ok(ids)
+}
+fn all_before_cut(clocks: impl IntoIterator<Item = u64>, cut: u64) -> bool {
+    clocks.into_iter().all(|clock| clock < cut)
+}
+
 fn assemble(
     rows: &[AcceptedJobOfferV1],
     source_anchor: Hash64,
@@ -57,13 +80,9 @@ fn assemble(
     clock_ms: u64,
 ) -> io::Result<FrozenCycleQueueV1> {
     let first = rows.first().ok_or_else(|| invalid("empty offer set cannot create a VSS round"))?;
-    let ids: Vec<_> = rows.iter().map(AcceptedJobOfferV1::id).collect();
-    if ids.windows(2).any(|p| p[0] >= p[1]) || source_anchor == Hash64::default() || accepted.block == source_anchor {
-        return Err(invalid("noncanonical frozen job set"));
-    }
-    let mut job_ids = BTreeSet::new();
-    if rows.iter().any(|r| !job_ids.insert(r.offer.job.id())) {
-        return Err(invalid("frozen set repeats the same fixed job"));
+    let ids = canonical_ids(rows.iter().map(|r| (r.id(), r.offer.job.id())))?;
+    if source_anchor == Hash64::default() || accepted.block == Hash64::default() || accepted.block == source_anchor {
+        return Err(invalid("frozen set changes its actual native source/acceptance point"));
     }
     let scope = (first.offer.lease, first.offer.profile, first.offer.cycle_sequence);
     if rows.iter().any(|r| {
@@ -99,7 +118,7 @@ pub(super) fn validate_queue(state: &PalwChainStateV2, queue: &FrozenCycleQueueV
     if rows.is_empty()
         || rows.len() as u64 > lease.profile.max_jobs_per_cycle
         || queue.accepted_clock_ms < cut
-        || rows.iter().any(|row| row.accepted_clock_ms >= cut)
+        || !all_before_cut(rows.iter().map(|row| row.accepted_clock_ms), cut)
     {
         return Err(invalid("frozen job collection violates its signed preparation cut"));
     }
@@ -143,7 +162,7 @@ pub(in crate::palw_state_v2) fn freeze_due(
         if rows.is_empty() {
             continue;
         }
-        if rows.len() as u64 > lease.profile.max_jobs_per_cycle || rows.iter().any(|r| r.accepted_clock_ms >= cut) {
+        if rows.len() as u64 > lease.profile.max_jobs_per_cycle || !all_before_cut(rows.iter().map(|r| r.accepted_clock_ms), cut) {
             return Err(INVALID);
         }
         let parent = builder.state.last_point().ok_or(INVALID)?.block;
@@ -151,4 +170,27 @@ pub(in crate::palw_state_v2) fn freeze_due(
         write(builder, lease_id, queue_key(lease_id, sequence), Some(&frozen))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canonical_multiple_offers_reject_duplicate_jobs_and_reordering() {
+        let h = Hash64::from_u64_word;
+        let mut ids = [h(1), h(2)];
+        ids.sort();
+        assert_eq!(canonical_ids([(ids[0], h(11)), (ids[1], h(12))]).unwrap(), ids);
+        assert!(canonical_ids([(ids[1], h(12)), (ids[0], h(11))]).is_err());
+        assert!(canonical_ids([(ids[0], h(11)), (ids[1], h(11))]).is_err());
+        assert!(canonical_ids([(ids[0], h(11)), (ids[0], h(12))]).is_err());
+        assert!(canonical_ids([]).is_err());
+    }
+    #[test]
+    fn preparation_cut_excludes_equal_and_late_new_offers() {
+        assert!(all_before_cut([999, 998], 1000));
+        assert!(!all_before_cut([999, 1000], 1000));
+        assert!(!all_before_cut([1001], 1000));
+        assert!(!all_before_cut([0], 0));
+    }
 }

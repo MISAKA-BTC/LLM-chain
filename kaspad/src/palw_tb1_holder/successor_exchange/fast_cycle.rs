@@ -2,6 +2,10 @@
 //! leases, queues and cuts drive progress; no per-cycle process is launched.
 mod authority;
 mod dispatch;
+mod jobs;
+mod leases;
+pub(super) const LEASE_TAG: &[u8;4] = leases::TAG;
+pub(super) use jobs::ready as job_packet_ready;
 mod progress;
 mod publication;
 use super::{Settings, TimedStream, funding::bounded_packet, read_configuration, read_key, retain_once};
@@ -27,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use misaka_palw_remote::tb1_exposure::resident_authority::successor_generation;
 pub(super) const TAG: &[u8; 4] = b"FCP1";
 fn bad(why: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
@@ -62,6 +67,8 @@ struct ActiveWorker {
     params: Params,
     root: PathBuf,
     authority: authority::Authority,
+    jobs: Option<jobs::JobSource>,
+    leases: Option<leases::LeaseSource>,
     key: MLDSA87KeyPair,
     storage: zeroize::Zeroizing<[u8; 32]>,
     next_lease: usize,
@@ -81,11 +88,15 @@ impl ActiveWorker {
         let key = ml_dsa_87::generate_key_pair(read_key(&root.join("common-87-keys/common-signing-87.seed"))?);
         let authority =
             authority::Authority::open(root, params, &key.verification_key)?.ok_or_else(|| bad("missing cycle worker policy"))?;
+        let jobs = jobs::JobSource::open(root, params, &authority)?;
+        let leases = leases::LeaseSource::open(root, params, &key.verification_key)?;
         let storage = zeroize::Zeroizing::new(read_key(&root.join("common-87-keys/storage.key"))?);
         let mut worker = Self {
             params: params.clone(),
             root: root.into(),
             authority,
+            jobs,
+            leases,
             key,
             storage,
             next_lease: 0,
@@ -366,15 +377,25 @@ pub(super) struct Worker {
     params: Params,
     root: PathBuf,
     active: Option<ActiveWorker>,
+    protected_sources: Vec<kaspa_consensus_core::tx::TransactionOutpoint>,
     last_progress: Option<Hash64>,
     new_payload_allowed: bool,
 }
 impl Worker {
+    pub(super) fn protects_job_source(&self, point: kaspa_consensus_core::tx::TransactionOutpoint) -> bool {
+        self.protected_sources.contains(&point)
+            || self.active.as_ref().and_then(|a| a.jobs.as_ref()).is_some_and(|source| source.protects_source(point))
+    }
+    pub(super) fn protected_job_sources(&self) -> Vec<kaspa_consensus_core::tx::TransactionOutpoint> {
+        let mut out=self.protected_sources.clone();
+        if let Some(source)=self.active.as_ref().and_then(|a|a.jobs.as_ref()){out.extend(source.protected_sources());}
+        out.sort_by_key(|p| (p.transaction_id, p.index));out.dedup();out
+    }
     pub fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         if params.palw_fast_final600.is_none() {
             return Ok(None);
         }
-        Ok(Some(Self { params: params.clone(), root: root.into(), active: None, last_progress: None, new_payload_allowed: false }))
+        Ok(Some(Self { params: params.clone(), root: root.into(), active: None, protected_sources: jobs::planned_sources(root)?, last_progress: None, new_payload_allowed: false }))
     }
     pub fn set_new_payload_admission(&mut self, allowed: bool) {
         self.new_payload_allowed = allowed;
@@ -401,7 +422,51 @@ impl Worker {
         if !self.ready(tip, epoch)? {
             return Ok(());
         }
-        self.active.as_mut().ok_or_else(|| bad("resident activation lost its authority"))?.poll(native, tip, epoch, settings)
+        let active = self.active.as_mut().ok_or_else(|| bad("resident activation lost its authority"))?;
+        // A temporary source/funding failure cannot suppress already accepted
+        // randomness and release obligations. Each branch uses its own bounds.
+        let leases = match &mut active.leases {
+            Some(source) => source.poll(native, &active.params, tip, epoch, settings, &active.key, self.new_payload_allowed),
+            None => Ok(()),
+        };
+        let jobs = if self.new_payload_allowed {
+            match &mut active.jobs {
+                Some(source) => source.supply(&active.root, &active.params, &mut active.authority, native, tip, epoch),
+                None => Ok(()),
+            }
+        } else { Ok(()) };
+        let obligations = active.poll(native, tip, epoch, settings);
+        obligations.and(leases).and(jobs)
+    }
+    pub(super) fn fundable_lease(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+    ) -> io::Result<Option<leases::LeasePacket>> {
+        view::current(native,tip,epoch)?;
+        if !self.ready(tip,epoch)? {return Ok(None);}
+        let active=self.active.as_mut().ok_or_else(||bad("lease dispatcher lost holder authority"))?;
+        let Some(source)=&mut active.leases else{return Ok(None)};
+        source.fundable(native,&active.params,tip,epoch)
+    }
+    pub(super) fn receive_lease(
+        &mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,stream:&mut TimedStream,
+    )->io::Result<()> {
+        view::current(native,tip,epoch)?;
+        if !self.ready(tip,epoch)? {return Err(io::ErrorKind::WouldBlock.into());}
+        let active=self.active.as_mut().ok_or_else(||bad("lease receiver lost holder authority"))?;
+        let source=active.leases.as_mut().ok_or_else(||bad("lease receiver lacks its explicit owner policy"))?;
+        source.receive(native,&active.params,tip,epoch,&active.key,self.new_payload_allowed,stream)
+    }
+    pub(super) fn fundable_job(
+        &mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64,
+    ) -> io::Result<Option<(Hash64, jobs::JobPacket)>> {
+        view::current(native, tip, epoch)?;
+        if !self.ready(tip, epoch)? { return Ok(None); }
+        let active = self.active.as_mut().ok_or_else(|| bad("job dispatcher lost worker authority"))?;
+        active.authority.check_dispatch(native.get_virtual_daa_score())?;
+        let Some(source) = &mut active.jobs else { return Ok(None); };
+        source.complete_pending(&active.root,&active.authority,native,tip,epoch)?;
+        // Drain already signed offers while new-payload admission is paused.
+        Ok(source.fundable(&active.root, native, &active.params, tip, epoch)?.map(|packet| (active.authority.id(), packet)))
     }
     pub fn receive(
         &mut self,
@@ -432,6 +497,7 @@ mod tests {
             params: kaspa_consensus_core::config::params::palw_t12_shipped_params(),
             root: root.path().into(),
             active: None,
+            protected_sources: Vec::new(),
             last_progress: None,
             new_payload_allowed: true,
         };

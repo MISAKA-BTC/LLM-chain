@@ -13,7 +13,7 @@ fn body(key:[u8;2592])->MinimalOperatorRegistrationV1 {
 fn both_native_authorities_sign_the_exact_full_body_in_separate_domains() {
     let operator=dsa::generate_key_pair([151;32]);
     let bond=dsa::generate_key_pair([152;32]);
-    let b=body(operator.verification_key.as_ref().try_into().unwrap());
+    let b=body(*operator.verification_key.as_ref());
     let message=b.message().unwrap();
     let a=dsa::sign(&operator.signing_key,&message,OPERATOR_DOMAIN,[153;32]).unwrap();
     let z=dsa::sign(&bond.signing_key,&message,BOND_DOMAIN,[154;32]).unwrap();
@@ -50,7 +50,7 @@ fn bounded_wire_rejects_duplicate_models_role_omission_and_generation_ambiguity(
 #[test]
 fn domains_do_not_allow_bond_owner_to_impersonate_the_operator() {
     let operator=dsa::generate_key_pair([155;32]);let bond=dsa::generate_key_pair([156;32]);
-    let b=body(operator.verification_key.as_ref().try_into().unwrap());let message=b.message().unwrap();
+    let b=body(*operator.verification_key.as_ref());let message=b.message().unwrap();
     let wrong=dsa::sign(&bond.signing_key,&message,OPERATOR_DOMAIN,[157;32]).unwrap();
     let right=dsa::sign(&bond.signing_key,&message,BOND_DOMAIN,[158;32]).unwrap();
     let payload=b.encode(wrong.as_ref().try_into().unwrap(),right.as_ref().try_into().unwrap()).unwrap();

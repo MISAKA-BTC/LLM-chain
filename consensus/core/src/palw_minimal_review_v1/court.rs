@@ -171,12 +171,14 @@ fn approval_fault_scope(a:&MinimalProvisionalApprovalV1,fault:&VerifiedWorkFacts
 /// Authenticate a single signed full-replay obligation. The native dual
 /// approval pins the assignment ID; its preimages pin the candidate and key.
 pub fn attribute_replay_fault(
+    state:&PalwChainStateV2,
     native:&VerifiedMinimalApprovalV1,
     set:&MinimalCandidateSetV1,
     allocation:&MinimalAllocationV1,
     signed:&[u8],
     fault:&VerifiedWorkFactsFaultV1,
 )->io::Result<VerifiedIndividualWorkFaultV1> {
+    native.check_selected_state(state)?;
     attribute_replay_receipt(native.receipt(),set,allocation,signed,fault)
 }
 fn attribute_replay_receipt(
@@ -214,6 +216,7 @@ pub fn attribute_miner_fault(
     state:&PalwChainStateV2,native:&VerifiedMinimalApprovalV1,
     registration_context:&[u8],signed:&[u8],fault:&VerifiedWorkFactsFaultV1,
 )->io::Result<VerifiedIndividualWorkFaultV1> {
+    native.check_selected_state(state)?;
     let accepted=native.receipt();
     approval_fault_scope(accepted,fault)?;
     let registration=crate::palw_tb1::exec_registration::ExecRegistration::inspect_context(registration_context)

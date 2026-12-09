@@ -21,62 +21,10 @@ const MAX_ACTIONS: usize = 131072;
 const MAX_POLICY_BYTES: usize = 1 << 20;
 const MAX_RESERVATION_BYTES: usize = 16 << 10;
 
-#[derive(Clone, Debug, Deserialize, Serialize, BorshDeserialize, BorshSerialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::palw_tb1_holder) struct AutonomousOperationPolicyV1 {
-    pub version: u16,
-    pub network: Hash64,
-    pub genesis: Hash64,
-    pub consensus_params: Hash,
-    pub consensus_schedule: Hash,
-    pub gc2_profile: Option<Hash64>,
-    /// Pin an adopted future FastFinal profile before its activation boundary.
-    pub fast_final_profile: Option<Hash64>,
-    pub payer: Hash64,
-    pub change_recipient: Hash64,
-    /// Digest of the complete ordered, finite common-fees plan.
-    pub fee_plan: Hash64,
-    pub not_before_daa: u64,
-    pub expires_daa: u64,
-    pub drain_until_daa: u64,
-    pub maximum_actions: u32,
-    pub maximum_fee_per_action_sompi: u64,
-    pub maximum_total_fees_sompi: u64,
-    /// Conservative lifetime bound; a local observer cannot release it.
-    pub maximum_reserved_input_sompi: u64,
-    pub maximum_signed_bytes: u64,
-    pub maximum_retry_bytes: u64,
-    pub authorized_sources: Vec<TransactionOutpoint>,
-    /// Separate, opt-in authority for actual new native service payouts.
-    #[serde(default)]
-    pub service_income: Option<ServiceIncomeAuthorityV1>,
-    #[serde(default)]
-    pub confirmed_change: Option<ConfirmedChangeAuthorityV1>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, BorshDeserialize, BorshSerialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::palw_tb1_holder) struct ServiceIncomeAuthorityV1 {
-    pub from_block: Hash64,
-    pub maximum_outputs: u32,
-    pub maximum_sompi: u64,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, BorshDeserialize, BorshSerialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::palw_tb1_holder) struct ConfirmedChangeAuthorityV1 {
-    pub maximum_depth: u32,
-    pub maximum_outputs: u32,
-    pub maximum_total_sompi: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignedPolicy {
-    terms: AutonomousOperationPolicyV1,
-    verification_key_hex: String,
-    signature_hex: String,
-}
+pub(in crate::palw_tb1_holder) use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{
+    AutonomousOperationPolicyV1, ServiceIncomeAuthorityV1, ConfirmedChangeAuthorityV1,
+    SignedAutonomousOperationPolicyV1 as SignedPolicy,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
 pub(in crate::palw_tb1_holder) enum SourceClass {
@@ -125,67 +73,6 @@ fn decode_hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {
         bytes[index] = nibble(pair[0]) * 16 + nibble(pair[1]);
     }
     Ok(bytes)
-}
-
-impl AutonomousOperationPolicyV1 {
-    fn validate(&self) -> io::Result<()> {
-        if self.version != 1
-            || self.payer != self.change_recipient
-            || self.not_before_daa >= self.expires_daa
-            || self.expires_daa > self.drain_until_daa
-            || self.drain_until_daa == u64::MAX
-            || self.maximum_actions == 0
-            || self.maximum_actions as usize > MAX_ACTIONS
-            || self.maximum_fee_per_action_sompi == 0
-            || self.maximum_fee_per_action_sompi > self.maximum_total_fees_sompi
-            || self.maximum_total_fees_sompi > self.maximum_reserved_input_sompi
-            || self.maximum_signed_bytes == 0
-            || self.maximum_signed_bytes.checked_mul(5).is_none_or(|bytes| bytes > self.maximum_retry_bytes)
-            || (self.authorized_sources.is_empty() && self.service_income.is_none())
-            || self.authorized_sources.len() > MAX_ACTIONS
-            || self.service_income.is_some_and(|income| {
-                income.from_block == Hash64::default()
-                    || income.maximum_outputs == 0
-                    || income.maximum_outputs as usize > MAX_ACTIONS
-                    || income.maximum_sompi == 0
-                    || self.gc2_profile.is_none()
-            })
-            || self.confirmed_change.is_some_and(|change| {
-                change.maximum_depth == 0
-                    || change.maximum_depth as usize > MAX_ACTIONS
-                    || change.maximum_outputs == 0
-                    || change.maximum_outputs as usize > MAX_ACTIONS
-                    || change.maximum_total_sompi == 0
-            })
-        {
-            return Err(invalid("autonomous operation policy has invalid finite limits"));
-        }
-        let mut sources = HashSet::new();
-        if self.authorized_sources.iter().any(|point| !sources.insert(*point)) {
-            return Err(invalid("autonomous operation policy repeats a source"));
-        }
-        Ok(())
-    }
-
-    fn check_params(&self, params: &kaspa_consensus_core::config::params::Params) -> io::Result<()> {
-        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-            params.net.to_string().as_bytes(),
-            Some(params.genesis.hash),
-        );
-        if (self.network, self.genesis, self.consensus_params, self.consensus_schedule, self.gc2_profile, self.fast_final_profile)
-            != (
-                network,
-                params.genesis.hash,
-                params.consensus_params_id(),
-                params.consensus_schedule_id(),
-                params.isolated_gc2_profile().map(|profile| profile.id()),
-                params.palw_fast_final600.map(|profile| profile.id()),
-            )
-        {
-            return Err(invalid("UnknownProfile: autonomous authority differs from the configured native contracts"));
-        }
-        Ok(())
-    }
 }
 
 pub(in crate::palw_tb1_holder) struct Policy {
@@ -345,7 +232,7 @@ impl Policy {
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };
             if kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
-                != Some(self.terms.payer.as_bytes())
+                != Some(self.terms.payer)
                 || native.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(point)).is_some()
                 || entry.is_coinbase
                     && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
@@ -646,7 +533,7 @@ mod tests {
             fn is_consensus_in_transitional_ibd_state(&self) -> bool {
                 false
             }
-            fn pruning_import_status(&self) -> io::Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool)> {
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
                 Ok((Default::default(), true))
             }
             fn get_virtual_utxo_entry(&self, _: TransactionOutpoint) -> Option<UtxoEntry> {

@@ -7,6 +7,7 @@ mod gc2;
 mod fast_cycle;
 mod minimal_review;
 mod resident_mining;
+mod successor_scope;
 mod schedule;
 mod release_packets;
 mod handover_votes;
@@ -510,6 +511,10 @@ impl Exchange {
                         return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
                             .receive(native,tip,status.epoch,&header,&mut stream);
                     }
+                    if &header == fast_cycle::LEASE_TAG {
+                        return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
+                            .receive_lease(native,tip,status.epoch,&mut stream);
+                    }
                     if &header == fast_cycle::TAG {
                         return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
                             .receive(native,tip,status.epoch,&self.settings,&mut stream);
@@ -663,6 +668,10 @@ impl Exchange {
             if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
                 return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
                     .receive(native,tip,status.epoch,&header,&mut stream);
+            }
+            if &header == fast_cycle::LEASE_TAG {
+                return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
+                    .receive_lease(native,tip,status.epoch,&mut stream);
             }
             if &header == fast_cycle::TAG {
                 return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?

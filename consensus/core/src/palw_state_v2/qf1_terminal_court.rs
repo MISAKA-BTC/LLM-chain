@@ -4544,7 +4544,7 @@ pub(super) fn fold_terminal_court(
                     }
                     let bodies = original.source_bodies.as_ref().ok_or(mismatch("missing funded Court sources"))?;
                     if bodies[0].0 != point.block || bodies[1].0 != reference.close { return Err(mismatch("incorrect retained Court sources")); }
-                    for (hash, bytes) in bodies {
+                    for (hash, bytes) in bodies.iter() {
                         if bytes.len() as u64 > clock.source_body_bytes { return Err(mismatch("Court source exceeds reservation")); }
                         retain_source_body(builder, *hash, bytes)?;
                     }
@@ -5235,3 +5235,6 @@ mod service_window_restore_tests {
         assert!(check_winner_stock_snapshot(&route).is_err());
     }
 }
+
+#[cfg(test)]
+mod expiry_tests;

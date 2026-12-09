@@ -8,32 +8,33 @@ use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{io,path::{Path,PathBuf}};
 mod execution;
+pub mod template;
 use execution::Numerical;
-const DOMAIN:&[u8]=b"MISAKA/autonomous-minimal-original-production/v2";
-#[derive(Clone,serde::Deserialize,borsh::BorshSerialize)]
+pub const DOMAIN:&[u8]=b"MISAKA/autonomous-minimal-original-production/v2";
+#[derive(Clone,serde::Serialize,serde::Deserialize,borsh::BorshSerialize,borsh::BorshDeserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Supplier{
-    bond:TransactionOutpoint,lot:u64,principal:u64,maximum_total_fee:u64,max_until_exclusive:u64,
-    response_inputs:[TransactionOutpoint;2],response_fees:[u64;2],reuse_response_change:bool,
+pub struct Supplier{
+    pub bond:TransactionOutpoint,pub lot:u64,pub principal:u64,pub maximum_total_fee:u64,pub max_until_exclusive:u64,
+    pub response_inputs:[TransactionOutpoint;2],pub response_fees:[u64;2],pub reuse_response_change:bool,
 }
-#[derive(Clone,serde::Deserialize,borsh::BorshSerialize)]
+#[derive(Clone,serde::Serialize,serde::Deserialize,borsh::BorshSerialize,borsh::BorshDeserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Job{offer:Hash64,prompt:Vec<u32>,supplier:Supplier}
-#[derive(serde::Deserialize)]
+pub struct Job{pub offer:Hash64,pub prompt:Vec<u32>,pub supplier:Supplier}
+#[derive(serde::Serialize,serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Settings{version:u16,genesis:Hash64,profile:Hash64,model:PathBuf,
-    owner_seed:PathBuf,producer_seed:PathBuf,supplier_seed:PathBuf,jobs:Vec<Job>}
-#[derive(serde::Deserialize,borsh::BorshSerialize)]
+pub struct Settings{pub version:u16,pub genesis:Hash64,pub profile:Hash64,pub model:PathBuf,
+    pub owner_seed:PathBuf,pub producer_seed:PathBuf,pub supplier_seed:PathBuf,pub jobs:Vec<Job>}
+#[derive(serde::Serialize,serde::Deserialize,borsh::BorshSerialize,borsh::BorshDeserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Terms{
-    version:u16,genesis:Hash64,profile:Hash64,params:kaspa_hashes::Hash,schedule:kaspa_hashes::Hash,configuration:Hash64,
-    owner:Hash64,producer:Hash64,supplier:Hash64,
-    not_before_daa:u64,expires_exclusive_daa:u64,maximum_jobs:u32,
-    maximum_signed_bytes:u64,maximum_retained_bytes:u64,
+pub struct Terms{
+    pub version:u16,pub genesis:Hash64,pub profile:Hash64,pub params:kaspa_hashes::Hash,pub schedule:kaspa_hashes::Hash,pub configuration:Hash64,
+    pub owner:Hash64,pub producer:Hash64,pub supplier:Hash64,
+    pub not_before_daa:u64,pub expires_exclusive_daa:u64,pub maximum_jobs:u32,
+    pub maximum_signed_bytes:u64,pub maximum_retained_bytes:u64,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize,serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Authority{terms:Terms,owner_signature:String,producer_signature:String,supplier_signature:String}
+pub struct Authority{pub terms:Terms,pub owner_signature:String,pub producer_signature:String,pub supplier_signature:String}
 #[derive(Clone,borsh::BorshSerialize,borsh::BorshDeserialize)]
 struct Duty{offer:Hash64,binding:Hash64,signed_bytes:u64,retained_bytes:u64}
 #[derive(Clone,borsh::BorshSerialize,borsh::BorshDeserialize)]
@@ -149,10 +150,14 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,ro
     ->io::Result<Option<PreparedOriginalV2>>{
     let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
     let cfg:Settings=serde_json::from_slice(&raw)?;
-    let Some(job)=cfg.jobs.iter().find(|j|j.offer==offer) else{return Ok(None)};
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
     let daa=native.get_virtual_daa_score().max(native.get_header(tip).map_err(io::Error::other)?.daa_score);
     let(auth,keys,authority)=verify_policy(root,params,&cfg,&raw,daa)?;
+    let dynamic;
+    let job=if let Some(job)=cfg.jobs.iter().find(|j|j.offer==offer){job}else{
+        dynamic=template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?;
+        let Some(job)=dynamic.as_ref() else{return Ok(None)};job
+    };
     let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
     if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
         return Err(invalid("production keys differ from original Job and producer Bond"))

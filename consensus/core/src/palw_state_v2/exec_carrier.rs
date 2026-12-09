@@ -205,6 +205,14 @@ pub(super) fn decode_carrier_cursor(bytes: &[u8]) -> std::io::Result<(u64, Optio
     Ok((row.slot, Some(row)))
 }
 
+/// Decode only the real native cursor's exact accepting block. This is a
+/// consistency reader; header validation and committed checkpoint roots remain
+/// the authority for producing and importing the row.
+pub(super) fn cursor_clock_for_block(bytes: &[u8], block: Hash64) -> std::io::Result<Option<u64>> {
+    let (_, row) = decode_carrier_cursor(bytes)?;
+    Ok(row.filter(|row| row.block == block).map(|row| row.clock_ms))
+}
+
 impl InclusionWindow {
     pub fn permits_signing_slot(self, slot: u64, lifetime: u64) -> bool {
         let current_slot = self.rate_clock_ms / UAI1_CARRIER_SLOT_MS_V1;
@@ -1175,4 +1183,10 @@ mod schedule_binding_tests {
         other.hold.freeze.credit_set = id(99);
         assert!(!other.matches_receipt(&receipt));
     }
+}
+
+/// Read the authenticated cursor coordinates without exposing its private codec.
+pub(super) fn retained_cursor_clock(bytes: &[u8]) -> std::io::Result<Option<(Hash64, u64)>> {
+    let (_, row) = decode_carrier_cursor(bytes)?;
+    Ok(row.map(|r| (r.block, r.clock_ms)))
 }

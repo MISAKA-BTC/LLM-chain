@@ -3,17 +3,7 @@ use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once}
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,tx::Transaction};
 use misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::{self,Cursor,Probe};
 use std::{collections::{VecDeque,BTreeMap},io::{self,Write},path::{Path,PathBuf},fs::OpenOptions,os::unix::fs::OpenOptionsExt};
-#[derive(Clone,Copy,PartialEq,Eq,serde::Deserialize,borsh::BorshSerialize)]
-#[serde(rename_all="snake_case")]
-enum Purpose{Exec,Final,Supply,Original,WorkFault}
-impl Purpose{fn for_kind(kind:u8)->Option<Self>{match kind{0=>Some(Self::Exec),1=>Some(Self::Final),2=>Some(Self::Supply),3=>Some(Self::Original),4=>Some(Self::WorkFault),_=>None}}}
-#[derive(serde::Deserialize,borsh::BorshSerialize)]
-#[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Settings{
-    version:u16,genesis:Hash64,profile:Hash64,packet_name:String,leases:Vec<Hash64>,
-    maximum_groups:u32,maximum_retained_bytes:u64,maximum_group_fee_sompi:u64,
-    purposes:Vec<Purpose>,maximum_tracked_claims:u32,
-}
+use misaka_palw_remote::tb1_exposure::resident_authority::{ResidentMiningPurposeV2 as Purpose,ResidentMiningSettingsV2 as Settings};
 #[derive(Clone,borsh::BorshDeserialize,borsh::BorshSerialize)]
 struct Saved{group:Hash64,kind:u8,subject:Hash64,lease:Hash64,payloads:Vec<Vec<u8>>,transactions:Vec<Transaction>}
 pub(super) struct Plan{
@@ -22,7 +12,7 @@ pub(super) struct Plan{
     pub original:Option<misaka_palw_remote::tb1_exposure::minimal_producer::PreparedOriginalV2>,
 }
 pub(super) struct Worker{
-    root:PathBuf,settings:Settings,id:Hash64,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
+    root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
     claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:usize,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
 }
@@ -51,8 +41,20 @@ impl Worker{
                 pair.get("directory").and_then(serde_json::Value::as_str).is_some_and(|dir|root.join(dir).canonicalize().ok().as_ref()==Some(&current))));
             if !covered{return Err(invalid("producer evidence directory is outside the explicit managed archive roots"))}
         }
-        let id=digest(&borsh::to_vec(&(b"MISAKA/resident-mining-publication/v2".as_slice(),params.consensus_params_id(),params.consensus_schedule_id(),&cfg))?);
-        let mut me=Self{root:root.into(),settings:cfg,id,groups:Vec::new(),retained:0,claims:VecDeque::new(),claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        cfg.validate()?;
+        let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
+        let successors=bounded_packet(&root.join("resident-mining-successors-v3.json"),32768)?
+            .map(|raw|serde_json::from_slice::<super::successor_scope::SignedPublication>(&raw)).transpose()?;
+        if let Some(s)=&successors {
+            s.terms.scope.validate()?;
+            if s.terms.version!=3||s.terms.genesis!=cfg.genesis||s.terms.profile!=cfg.profile||s.terms.base_configuration!=id {
+                return Err(invalid("resident successor scope changes its exact original publication configuration"));
+            }
+        }
+        // The extension consumes the original journal and group/byte limits.
+        // Its payer signature is checked at the funding boundary; no new ID
+        // resets already spent local or monetary authority.
+        let mut me=Self{root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
@@ -68,20 +70,30 @@ impl Worker{
         Ok(Some(me))
     }
     pub(super) fn id(&self)->Hash64{self.id}
+    pub(super) fn check_successor_payer(&self,payer:&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey)->io::Result<()> {
+        if let Some(scope)=&self.successors {
+            scope.verify(payer)?;
+            retain_once(&self.root,&format!("resident-mining-successor-authority-{}",self.id),&borsh::to_vec(&scope.terms)?)?;
+        }Ok(())
+    }
+    fn permits_lease(&self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64,lease:Hash64)->io::Result<bool>{
+        if self.settings.leases.contains(&lease){return Ok(true);}
+        self.successors.as_ref().map(|s|s.terms.scope.permits(native,tip,epoch,self.settings.profile,lease)).transpose().map(|v|v.unwrap_or(false))
+    }
     fn allows(&self,kind:u8)->bool{Purpose::for_kind(kind).is_some_and(|p|self.settings.purposes.contains(&p))}
     pub(super) fn set_new_payload_admission(&mut self,allowed:bool){self.new_payload_admission=allowed;}
     fn group_id(&self,kind:u8,subject:Hash64,lease:Hash64,payloads:&[Vec<u8>])->Hash64{
         digest(&borsh::to_vec(&(b"MISAKA/resident-mining-group/v2".as_slice(),self.id,kind,subject,lease,payloads)).expect("bounded resident group"))
     }
     fn check_saved(&self,row:&Saved)->io::Result<()>{
-        if !self.allows(row.kind)||row.group!=self.group_id(row.kind,row.subject,row.lease,&row.payloads)||!self.settings.leases.contains(&row.lease)
+        if !self.allows(row.kind)||row.group!=self.group_id(row.kind,row.subject,row.lease,&row.payloads)||row.lease==Hash64::default()||(!self.settings.leases.contains(&row.lease)&&self.successors.is_none())
             ||row.payloads.len()!=row.transactions.len()||row.payloads.is_empty()||self.groups.iter().any(|g|g.group==row.group)
             ||row.transactions.iter().zip(&row.payloads).any(|(tx,payload)|tx.payload!=*payload||!tx.id_is_current()){
             return Err(invalid("resident group changes its original exact carrier set"));
         }Ok(())
     }
     fn plan(&self,kind:u8,subject:Hash64,lease:Hash64,parent:Hash64,deadline:u64,payloads:Vec<Vec<u8>>,stage:serde_json::Value)->io::Result<Option<Plan>>{
-        if !self.allows(kind)||!self.settings.leases.contains(&lease){return Ok(None)}
+        if !self.allows(kind){return Ok(None)}
         if payloads.is_empty()||deadline==0||deadline==u64::MAX{return Err(invalid("resident plan lacks finite original scope"));}
         Ok(Some(Plan{id:self.group_id(kind,subject,lease,&payloads),kind,subject,lease,parent,deadline,payloads,stage,group_cap:self.settings.maximum_group_fee_sompi,original:None}))
     }
@@ -144,7 +156,9 @@ impl Worker{
             },
             _=>return Err(invalid("unknown resident publication purpose")),
         };
-        handover_votes::current(native,tip,epoch)?;let _=params;Ok(plan)
+        handover_votes::current(native,tip,epoch)?;
+        if let Some(p)=&plan && !self.permits_lease(native,tip,epoch,p.lease)?{return Ok(None);}
+        let _=params;Ok(plan)
     }
     fn active_group(&self)->io::Result<Option<Hash64>>{
         let Some(raw)=bounded_packet(&self.root.join(&self.settings.packet_name),64<<20)? else{return Ok(None)};
@@ -172,7 +186,7 @@ impl Worker{
             }
             let Some(claim)=self.fault_page.pop_front() else{return Ok(None)};
             let Some(work)=native.palw_minimal_facts_work_v1(tip,claim)? else{self.fault_checks.remove(&claim);return Ok(None)};
-            if !self.settings.leases.contains(&work.lease){return Ok(None)}
+            if !self.permits_lease(native,tip,epoch,work.lease)?{return Ok(None)}
             if !self.fault_checks.contains_key(&claim)&&self.fault_checks.len()>=self.settings.maximum_tracked_claims as usize{
                 if let Some(done)=self.fault_checks.iter().find_map(|(id,c)|c.complete().then_some(*id)){self.fault_checks.remove(&done);}
                 else{return Err(io::Error::new(io::ErrorKind::WouldBlock,"local objective probe capacity is full"))}
@@ -200,7 +214,8 @@ impl Worker{
             if !self.allows(3){return Ok(None)}
             let mut jobs=None;native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{jobs=Some(state.fast_cycle_pending_jobs()?);Ok(())})?;
             let jobs=jobs.ok_or(io::ErrorKind::WouldBlock)?;if jobs.is_empty(){return Ok(None)}
-            self.job_cursor%=jobs.len();let offer=jobs[self.job_cursor].id();self.job_cursor=(self.job_cursor+1)%jobs.len();
+            self.job_cursor%=jobs.len();let job=&jobs[self.job_cursor];let offer=job.id();self.job_cursor=(self.job_cursor+1)%jobs.len();
+            if !self.permits_lease(native,tip,epoch,job.offer.lease)?{return Ok(None);}
             if !self.new_payload_admission&&!misaka_palw_remote::tb1_exposure::minimal_producer::has_started_original(params,offer,&self.root)?{return Ok(None)}
             if misaka_palw_remote::tb1_exposure::minimal_producer::poll_local_original(native,params,tip,offer,&self.root)?.is_none(){return Ok(None)}
             return self.preview(native,params,tip,epoch,3,offer)

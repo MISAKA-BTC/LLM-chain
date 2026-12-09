@@ -7,15 +7,15 @@ use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
     palw_minimal_review_v1::{self as review, MinimalCandidateV1, MinimalAllocationV1,
         SelectedMinimalWorkV1, MinimalReplayApprovalV1, ReviewRoleV1, ReplayVerdictV1}};
 use libcrux_ml_dsa::ml_dsa_87;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_512};
 use std::{fs::{File, OpenOptions}, io::{self, Read},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt}, path::{Path, PathBuf}};
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Settings {
-    version: u16, genesis: Hash64, profile: Hash64, operator: Hash64,
-    worker_seed: PathBuf, model: PathBuf,
+pub struct MinimalReviewSettingsV2 {
+    pub version: u16, pub genesis: Hash64, pub profile: Hash64, pub operator: Hash64,
+    pub worker_seed: PathBuf, pub model: PathBuf,
 }
 #[derive(Clone, Debug)]
 pub struct SignedMinimalApprovalV1 {
@@ -49,7 +49,7 @@ pub(super) fn lock(directory:&Path,name:&str)->io::Result<File>{
     if unsafe{libc::flock(f.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err(io::Error::last_os_error());}
     Ok(f)
 }
-fn read_scope(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,claim:Hash64,role:ReviewRoleV1,cfg:&Settings)->io::Result<Option<Scope>>{
+fn read_scope(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,claim:Hash64,role:ReviewRoleV1,cfg:&MinimalReviewSettingsV2)->io::Result<Option<Scope>>{
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
     let mut called=false;let mut result=None;
     native.palw_tb1_read_schedule_state(tip,tip,&mut |state|{
@@ -132,7 +132,7 @@ pub fn poll_local_approval(
 )->io::Result<Option<SignedMinimalApprovalV1>>{
     let Some(profile)=params.palw_fast_final600 else{return Ok(None)};
     let Some(raw)=optional_file(&root.join("minimal-review-worker.json"),8192)? else{return Ok(None)};
-    let cfg:Settings=serde_json::from_slice(&raw)?;
+    let cfg:MinimalReviewSettingsV2=serde_json::from_slice(&raw)?;
     if cfg.version!=3||cfg.genesis!=params.genesis.hash||cfg.profile!=profile.id()||cfg.operator==Hash64::default(){
         return Err(invalid("minimal worker settings differ from adopted profile or operator"));
     }

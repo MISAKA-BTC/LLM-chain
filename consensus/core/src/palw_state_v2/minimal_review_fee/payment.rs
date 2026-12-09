@@ -91,7 +91,7 @@ pub fn verify_transfer(params:&Params,native:&dyn ConsensusApi,state:&PalwChainS
         source:PalwBlockContextV2 {block:source,daa_score:block.header.daa_score,blue_score:block.header.blue_score,subsidy:0},source_index:index,
         transaction:carrier.tx().id(),transaction_hash:hash(carrier.tx()),
         entry_hash:digest(b"MISAKA/PALW/MinimalGC2/fee-input-entry/v2",entry),input:quote.input,input_amount:quote.input_amount,
-        payer:mldsa87_key_id(&quote.payer_key),recipient:quote.recipient,service_sompi:quote.service_sompi,
+        payer:kaspa_hashes::blake2b_512_address_payload(&quote.payer_key),recipient:quote.recipient,service_sompi:quote.service_sompi,
         transaction_fee_sompi:txfee,change:TransactionOutpoint::new(carrier.tx().id(),1),change_amount:quote.change_sompi};
     Ok(Some(VerifiedReviewFeeTransferV1 {opening}))
 }

@@ -640,3 +640,8 @@ pub mod miner;
 pub mod court;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) fn test_candidate_fixture(keys: [[u8; 2592]; 2])
+    -> (MinimalCandidateSetV1, [MinimalAllocationV1; 2], VerifiedCanonicalJobWorkV1) {
+    tests::fixture(keys)
+}

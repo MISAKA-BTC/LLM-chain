@@ -113,7 +113,7 @@ pub(super) fn select(
     let payer = pay_to_address_script(from);
     let mut available: Vec<_> = available.into_iter()
         .filter(|u| u.selectable() && (!coinbase_only || u.entry.is_coinbase)).collect();
-    available.sort_by(|a, b| b.amount.cmp(&a.amount).then_with(|| a.outpoint.cmp(&b.outpoint)));
+    available.sort_by(|a, b| b.amount.cmp(&a.amount).then_with(|| (a.outpoint.transaction_id, a.outpoint.index).cmp(&(b.outpoint.transaction_id, b.outpoint.index))));
     let mut funding = Vec::new();
     let mut seen = HashSet::new();
     let mut sum = 0u64;

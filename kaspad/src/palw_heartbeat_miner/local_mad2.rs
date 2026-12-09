@@ -63,6 +63,8 @@ struct PaidPacket {
     source_parent: Hash64,
     g14_approval: Option<kaspa_consensus_core::palw_tb1::panel_reply_carrier::G14PacketTerms>,
     public_final: Option<kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms>,
+    #[serde(default)]
+    model_admission: Option<kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1>,
     transactions: Vec<kaspa_rpc_core::RpcTransaction>,
 }
 
@@ -91,7 +93,19 @@ impl PaidPacket {
         }
         use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
         if self.public_final.is_some() && self.g14_approval.is_some() { return Err(io::Error::other("conflicting mining stages")); }
-        let (commitment, deadline) = if transactions[0].payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG) {
+        let has_canonical = transactions.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
+        if has_canonical != self.model_admission.is_some() {
+            return Err(io::Error::other("canonical model mining packet requires its typed reviewed admission terms"));
+        }
+        let (commitment, deadline) = if let Some(terms) = self.model_admission {
+            if self.public_final.is_some() || self.g14_approval.is_some() {
+                return Err(io::Error::other("canonical model mining packet conflicts with another stage"));
+            }
+            let proposal = terms.check_group(params, &transactions, daa)?;
+            // The checked native template must reproduce this exact BFT opening
+            // marker, authenticate the decoder and derive the model CCU itself.
+            (terms.commitment, proposal.deadline_exclusive)
+        } else if transactions[0].payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG) {
             use kaspa_consensus_core::{
                 palw_attempt_v2::palw_network_domain_v2_for,
                 palw_tb1::mad2_authority,
@@ -446,8 +460,12 @@ impl super::PalwHeartbeatMinerService {
             return Ok(None);
         }
         if packet.reviewed_parent != packet.parent {
-            let data = session.async_get_ghostdag_data(packet.parent).await.map_err(|e| e.to_string())?;
-            if data.selected_parent != packet.reviewed_parent {
+            // The reviewed carriage commits the semantic SecurityParent under
+            // GC2, which can differ from the raw GHOSTDAG selected parent.
+            let parent = packet.parent;
+            let selected = session.clone().spawn_blocking(move |native| native.get_selected_parent_hash(parent))
+                .await.map_err(|e| e.to_string())?;
+            if selected != packet.reviewed_parent {
                 return Err("template parent does not select the reviewed carriage parent".into());
             }
         }
@@ -571,7 +589,7 @@ mod tests {
                 transactions.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
             PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent,
-                source_parent: Hash64::from_u64_word(1), g14_approval: None, public_final: None, transactions }
+                source_parent: Hash64::from_u64_word(1), g14_approval: None, public_final: None, model_admission: None, transactions }
         };
         // Envelope framing only. The native validator verifies every member consent.
         let mut body = mad2_authority::BOND_CONSENT_TAG.to_vec();
@@ -633,7 +651,7 @@ mod tests {
                 txs.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
             PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None, public_final: None,
-                source_parent: Hash64::from_u64_word(1), transactions: txs }
+                source_parent: Hash64::from_u64_word(1), model_admission: None, transactions: txs }
         };
         let local = packet(1).into_local(&palw_t12_shipped_params(), 8).unwrap();
         assert!(local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions));

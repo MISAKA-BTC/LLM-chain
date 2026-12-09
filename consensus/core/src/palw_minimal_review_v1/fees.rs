@@ -2,7 +2,7 @@
 //! UTXO transaction, accepted under a native locked-source permission, earns a
 //! debit receipt. The original offer fixes every amount and maximum in advance.
 use super::{ReviewRoleV1, invalid};
-use crate::{Hash64, config::params::Params, mldsa87_primitives::{mldsa87_key_id,p2pkh_mldsa87_payload},
+use crate::{Hash64, config::params::Params, mldsa87_primitives::p2pkh_mldsa87_payload,
     palw_native_carriage_v22::{NativeCarrierEnvelopeV22,NativeCarriageMassParamsV22},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,tx::{TransactionOutpoint,VerifiableTransaction}};
 use borsh::{BorshDeserialize,BorshSerialize};
@@ -55,7 +55,7 @@ impl MinimalReviewFeeQuoteV1 {
     pub fn payload(&self)->io::Result<Vec<u8>> {self.instruction.encode()}
     pub fn verify_transaction(&self,params:&Params,carrier:&impl VerifiableTransaction)->io::Result<()> {
         let tx=carrier.tx();
-        let payer=mldsa87_key_id(&self.payer_key);
+        let payer=kaspa_hashes::blake2b_512_address_payload(&self.payer_key);
         if !tx.id_is_current() || tx.subnetwork_id!=SUBNETWORK_ID_PALW_LIFECYCLE || tx.inputs.len()!=1 || tx.outputs.len()!=2
             || tx.inputs[0].previous_outpoint!=self.input || tx.payload!=self.payload()?
             || p2pkh_mldsa87_payload(&tx.outputs[0].script_public_key)!=Some(self.recipient)
@@ -79,3 +79,47 @@ crate::palw_native_resource_v1::native_struct!(MinimalReviewFeeQuoteV1;parent,in
     service_sompi,transaction_fee_sompi,change_sompi,envelope);
 crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewFeeQuoteV1;Hash64,MinimalReviewFeeInstructionV1,
     TransactionOutpoint,u64,[u8;2592],Hash64,u64,u64,u64,NativeCarrierEnvelopeV22);
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::params::TESTNET_PARAMS, mldsa87_primitives::{mldsa87_key_id, p2pkh_mldsa87_spk},
+        tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutput, UtxoEntry}};
+
+    #[test]
+    fn ordinary_fee_source_and_change_use_the_address_payload_not_the_operator_key_id() {
+        let h = Hash64::from_u64_word;
+        let payer_key = [7; 2592];
+        let payer = kaspa_hashes::blake2b_512_address_payload(&payer_key);
+        let identity = mldsa87_key_id(&payer_key);
+        assert_ne!(payer, identity);
+        let quote = MinimalReviewFeeQuoteV1 { parent: h(1),
+            instruction: MinimalReviewFeeInstructionV1 { version: 2, offer: h(2), claim: h(3),
+                allocation: h(4), role: ReviewRoleV1::G14, position: 0, sequence: 0 },
+            input: TransactionOutpoint::new(h(5), 0), input_amount: 100_000_000, payer_key,
+            recipient: h(6), service_sompi: 10_000_000, transaction_fee_sompi: 1_000_000,
+            change_sompi: 89_000_000,
+            envelope: NativeCarrierEnvelopeV22 { max_payload_bytes: PAYLOAD_BYTES as u64,
+                max_inputs: 1, max_outputs: 2, max_signature_script_bytes: 8192,
+                max_output_script_bytes: 69, max_sig_ops: 1, max_storage_mass: 100_000 },
+        };
+        // This verifies the normal quote's source/output and Mass predicates.
+        // Actual payer signature acceptance remains the ordinary script engine.
+        let carrier = |source: Hash64, change: Hash64| {
+            let tx = Transaction::new(0,
+                vec![TransactionInput::new(quote.input, vec![0; 8192], 0, 1)],
+                vec![TransactionOutput::new(quote.service_sompi, p2pkh_mldsa87_spk(&quote.recipient.as_bytes())),
+                    TransactionOutput::new(quote.change_sompi, p2pkh_mldsa87_spk(&change.as_bytes()))],
+                0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, quote.payload().unwrap());
+            let entry = UtxoEntry::new(quote.input_amount, p2pkh_mldsa87_spk(&source.as_bytes()), 1, false);
+            (tx, vec![entry])
+        };
+        let (tx, entries) = carrier(payer, payer);
+        quote.verify_transaction(&TESTNET_PARAMS, &PopulatedTransaction::new(&tx, entries)).unwrap();
+        for (source, change) in [(identity, payer), (payer, identity), (identity, identity)] {
+            let (tx, entries) = carrier(source, change);
+            assert!(quote.verify_transaction(&TESTNET_PARAMS, &PopulatedTransaction::new(&tx, entries)).is_err());
+        }
+    }
+}

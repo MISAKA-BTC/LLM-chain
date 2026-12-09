@@ -3,7 +3,7 @@
 //! it. Liability Bonds, Original postage and reward reserves remain separate.
 use super::{PalwBlockContextV2,PalwBondKeyV2,PalwChainStateV2,PalwDeltaEntryV2,PalwStateDeltaV2,PalwStateV2Error,TransitionBuilder};
 use crate::{Hash64,api::ConsensusApi,config::params::Params,hashing::tx::hash,
-    mldsa87_primitives::{mldsa87_key_id,p2pkh_mldsa87_payload},
+    mldsa87_primitives::p2pkh_mldsa87_payload,
     palw_fast_final600::offer::JobOfferV1,
     palw_minimal_review_v1::{digest,invalid,ReviewRoleV1,ReplayVerdictV1,verify_approval,
         fees::{MinimalReviewFeeInstructionV1,MinimalReviewFeeQuoteV1}},
@@ -84,7 +84,7 @@ pub(super) fn prepare_reserve(params:&Params,state:&PalwChainStateV2,offer:&JobO
     let Some(terms)=offer.review.as_ref() else{return Ok(None)};
     let input=terms.fee_input;
     let entry=unspent(&input).ok_or_else(||invalid("review fee source is not actually unspent"))?;
-    let payer=mldsa87_key_id(&offer.original_fee.payer_key);
+    let payer=kaspa_hashes::blake2b_512_address_payload(&offer.original_fee.payer_key);
     if input==offer.original_fee.input || input==offer.job.quote.funding_bond.0 || candidate_spends(&input) || locked(&input)
         || state.bond(&PalwBondKeyV2(input)).is_some() || read::<Hash64>(state,lock_key(input))?.is_some()
         || entry.amount<=terms.fee_maximum_sompi || p2pkh_mldsa87_payload(&entry.script_public_key)!=Some(payer)
@@ -124,7 +124,7 @@ fn check_account(state:&PalwChainStateV2,a:&FeeAccount)->io::Result<()> {
     let lease=state.fast_cycle_lease(a.lease)?.ok_or_else(||invalid("review fee account lost profile lease"))?;
     t.check_policy(&lease.profile.review.ok_or_else(||invalid("review fee profile missing"))?)?;
     a.paid.validate()?;
-    if a.lease!=row.offer.lease || a.accepted!=row.accepted || a.payer!=mldsa87_key_id(&row.offer.original_fee.payer_key)
+    if a.lease!=row.offer.lease || a.accepted!=row.accepted || a.payer!=kaspa_hashes::blake2b_512_address_payload(&row.offer.original_fee.payer_key)
         || a.original_input!=t.fee_input || a.initial_amount<=t.fee_maximum_sompi || a.remaining==0
         || a.service_paid.checked_add(a.transaction_fees).and_then(|n|n.checked_add(a.remaining))!=Some(a.initial_amount)
         || a.service_paid.checked_add(a.transaction_fees).is_none_or(|n|n>t.fee_maximum_sompi)

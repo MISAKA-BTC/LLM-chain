@@ -1,0 +1,266 @@
+//! First isolated MinimalGC2 activation over one unchanged native P2 capability.
+//! The operator supplies every policy value. No preset, historical signature,
+//! Original, GC2 confirmation threshold or pre-existing schedule is rewritten.
+//! This private runtime requires explicit archival retention. Pruned import or
+//! restore cannot synthesize a missing adopted native root/accepted-link owner.
+use super::{capacity_v1::CapacityAnchorV1, profile::IsolatedGc2Manifest};
+use crate::{
+    Hash64, config::params::Params, palw_fast_final600::FastFinalProfileV1,
+    palw_state_v2::PalwChainStateV2,
+    palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePolicy},
+    palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1},
+};
+use borsh::{BorshDeserialize, BorshSerialize};
+use serde::{Deserialize, Serialize};
+use std::{io, path::Path};
+
+pub const VERSION: u16 = 1;
+pub const MAX_BYTES: usize = 65_536;
+const DOMAIN: &[u8] = b"MISAKA/isolated/GC2/minimal-activation/v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IsolatedMinimalActivationV1 {
+    pub version: u16,
+    pub network: Hash64,
+    pub genesis: Hash64,
+    pub base_profile_id: Hash64,
+    pub activation_daa: u64,
+    pub adoption_anchor: CapacityAnchorV1,
+    pub prior_params_id: kaspa_hashes::Hash,
+    pub prior_schedule_id: kaspa_hashes::Hash,
+    pub prior_identity_id: kaspa_hashes::Hash,
+    pub profile: FastFinalProfileV1,
+    pub schedule: SchedulePolicy,
+}
+
+fn invalid(why: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("invalid isolated MinimalGC2 activation: {why}"))
+}
+
+// Existing shared DTOs retain their original Serde behavior. This new input
+// rejects unknown fields at every nesting level, including shared flow vectors.
+fn known_json_fields(raw: &serde_json::Value, canonical: &serde_json::Value) -> io::Result<()> {
+    match (raw, canonical) {
+        (serde_json::Value::Object(input), serde_json::Value::Object(expected)) => {
+            for (key, value) in input {
+                let target = expected.get(key).ok_or_else(|| invalid(format!("unknown JSON field {key}")))?;
+                known_json_fields(value, target)?;
+            }
+        }
+        (serde_json::Value::Array(input), serde_json::Value::Array(expected)) => {
+            if input.len() != expected.len() { return Err(invalid("JSON array extent differs")); }
+            for (value, target) in input.iter().zip(expected) { known_json_fields(value, target)?; }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+impl IsolatedMinimalActivationV1 {
+    pub fn validate(&self) -> io::Result<()> {
+        self.profile.validate_native_activation().map_err(invalid)?;
+        if self.version != VERSION
+            || [self.network, self.genesis, self.base_profile_id, self.adoption_anchor.block,
+                self.adoption_anchor.palw_state].contains(&Hash64::default())
+            || [self.prior_params_id, self.prior_schedule_id, self.prior_identity_id].contains(&kaspa_hashes::Hash::default())
+            || self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
+            || self.activation_daa == u64::MAX || self.adoption_anchor.daa_score >= self.activation_daa
+            || self.adoption_anchor.blue_score == u64::MAX
+            || self.profile.activation_daa != self.activation_daa || self.profile.network != self.network
+            || self.schedule.activation_daa != self.activation_daa
+            || self.profile.carrier_policy != Params::fast_final600_schedule_id(&self.schedule)
+            || !matches!(self.schedule.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms }
+                if origin_ms == self.profile.origin_ms)
+        {
+            return Err(invalid("version, network, predecessor, activation or native clock binding"));
+        }
+        Ok(())
+    }
+
+    pub fn validate_for_profile(&self, manifest: &IsolatedGc2Manifest) -> io::Result<()> {
+        self.validate()?;
+        manifest.validate().map_err(|e| invalid(format!("{e:?}")))?;
+        if manifest.version != 2 || manifest.genesis != self.genesis || manifest.network != self.network
+            || manifest.contract_id().map_err(|e| invalid(format!("{e:?}")))? != self.base_profile_id
+            || self.adoption_anchor.daa_score < manifest.activation_daa
+            || self.activation_daa >= manifest.dealer.enroll_until_daa
+        {
+            return Err(invalid("independent base P2 capability or original dealer lifetime"));
+        }
+        crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(
+            manifest, self.activation_daa,
+        )?;
+        Ok(())
+    }
+
+    fn check_predecessor_fingerprints(&self, prior: &Params) -> Result<(), String> {
+        if prior.palw_fast_final600.is_some() || prior.palw_exec_schedule.is_some()
+            || prior.genesis.hash != self.genesis || prior.consensus_params_id() != self.prior_params_id
+            || prior.consensus_schedule_id() != self.prior_schedule_id
+            || prior.consensus_identity_id() != self.prior_identity_id
+        {
+            return Err("MinimalGC2 requires its exact predecessor with no prior native cycle or schedule".into());
+        }
+        Ok(())
+    }
+
+    pub fn validate_against_params(&self, prior: &Params) -> Result<(), String> {
+        let base = prior.isolated_gc2_profile().ok_or("MinimalGC2 requires the installed isolated P2 capability")?;
+        self.validate_for_profile(base.manifest()).map_err(|e| e.to_string())?;
+        self.check_predecessor_fingerprints(prior)?;
+        if !prior.is_paid_devnet() || base.public_activation().is_some() || base.minimal_activation().is_some()
+            || self.activation_daa - self.adoption_anchor.daa_score > prior.mergeset_size_limit_history().upper_bound()
+            || !prior.palw_schedule_candidate_valid(&self.schedule)
+        {
+            return Err("MinimalGC2 differs from its exact predecessor or attempts to replace a native schedule".into());
+        }
+        Ok(())
+    }
+
+    /// Native acceptance checks the actual selected parent, never an RPC
+    /// summary, supplied root, wall clock, or a later unaudited checkpoint.
+    pub fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        self.validate()?;
+        let at = state.last_point().ok_or_else(|| invalid("missing selected adoption parent"))?;
+        if (at.block, at.daa_score, at.blue_score, state.state_root()) !=
+            (self.adoption_anchor.block, self.adoption_anchor.daa_score,
+                self.adoption_anchor.blue_score, self.adoption_anchor.palw_state)
+        {
+            return Err(invalid("selected activation parent does not match its exact native state"));
+        }
+        let manifest = state.gc2_protocol_manifest()?.ok_or_else(|| invalid("adoption parent lacks native P2 manifest"))?;
+        self.validate_for_profile(&manifest)
+    }
+
+    pub fn id(&self) -> io::Result<Hash64> {
+        self.validate()?;
+        super::commitment(DOMAIN, self).map_err(|e| invalid(format!("{e:?}")))
+    }
+
+    pub fn from_json(bytes: &[u8]) -> io::Result<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_BYTES { return Err(invalid("empty or excessive JSON descriptor")); }
+        let value: Self = serde_json::from_slice(bytes).map_err(invalid)?;
+        let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
+        // Parsing serialized text, instead of to_value, preserves acceptance
+        // of the existing u128 policy range. Only object keys are compared.
+        let serialized = serde_json::to_vec(&value).map_err(invalid)?;
+        let canonical = serde_json::from_slice(&serialized).map_err(invalid)?;
+        known_json_fields(&raw, &canonical)?;
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub fn load_pinned(path: &Path, sha256: &str) -> Result<Self, String> {
+        let bytes = crate::config::gc2_input::read_pinned_bytes(path, sha256, MAX_BYTES)?;
+        Self::from_json(&bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn view(&self) -> io::Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "version": self.version, "activationId": self.id()?, "network": self.network,
+            "genesis": self.genesis, "baseProfileId": self.base_profile_id,
+            "activationDaa": self.activation_daa, "adoptionAnchor": self.adoption_anchor,
+            "priorParamsId": self.prior_params_id, "priorScheduleId": self.prior_schedule_id,
+            "priorIdentityId": self.prior_identity_id, "minimalProfileId": self.profile.id(),
+            "carrierPolicyId": Params::fast_final600_schedule_id(&self.schedule),
+            "canonicalBytes": borsh::object_length(self)?, "publicDeployment": false,
+            "archivalRequired": true, "prunedImportSupported": false,
+        }))
+    }
+}
+
+impl Params {
+    /// Only this first-addition descriptor can have installed the two fields.
+    /// Removing these exact additions preserves every existing P2/capacity byte;
+    /// the complete prior fingerprints are checked again before startup.
+    pub(crate) fn without_isolated_minimal_activation(&self) -> Self {
+        let mut prior = self.clone();
+        #[cfg(feature = "private-integration-config")]
+        if let Some(profile) = prior.isolated_gc2.filter(|p| p.minimal_activation().is_some()) {
+            prior.isolated_gc2 = Some(profile.without_minimal_activation());
+            prior.palw_fast_final600 = None;
+            prior.palw_exec_schedule = None;
+        }
+        prior
+    }
+
+    pub(crate) fn validate_isolated_minimal_activation(&self) -> Result<(), String> {
+        let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else { return Ok(()) };
+        if self.palw_fast_final600 != Some(value.profile) || self.palw_exec_schedule != Some(value.schedule) {
+            return Err("native MinimalGC2 policies differ from their immutable activation descriptor".into());
+        }
+        value.validate_against_params(&self.without_isolated_minimal_activation())
+    }
+
+    /// Recover only the exact fully validated predecessor of this installed
+    /// first-addition descriptor. Startup metadata migration uses this narrow
+    /// projection; it cannot remove arbitrary active policy or waive old pins.
+    pub fn validated_isolated_minimal_predecessor_v1(&self) -> Result<Option<Self>, String> {
+        let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else { return Ok(None) };
+        self.validate_palw_v2().map_err(|e| format!("invalid native MinimalGC2 configuration: {e}"))?;
+        let prior = self.without_isolated_minimal_activation();
+        value.validate_against_params(&prior)?;
+        prior.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
+        Ok(Some(prior))
+    }
+
+    pub fn install_isolated_minimal_activation(&mut self, value: IsolatedMinimalActivationV1) -> Result<(), String> {
+        #[cfg(not(feature = "private-integration-config"))]
+        { let _ = value; Err("isolated MinimalGC2 activation requires the private integration capability".into()) }
+        #[cfg(feature = "private-integration-config")]
+        {
+            let base = self.isolated_gc2.ok_or("MinimalGC2 requires an installed isolated P2 capability")?;
+            if let Some(existing) = base.minimal_activation() {
+                if existing != value { return Err("an installed MinimalGC2 activation cannot be replaced".into()); }
+                return self.validate_palw_v2().map_err(|e| e.to_string());
+            }
+            self.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
+            value.validate_against_params(self)?;
+            let mut configured = self.clone();
+            configured.isolated_gc2 = Some(base.with_minimal_activation(value).map_err(|e| e.to_string())?);
+            configured.palw_fast_final600 = Some(value.profile);
+            configured.palw_exec_schedule = Some(value.schedule);
+            configured.validate_palw_v2().map_err(|e| format!("invalid native MinimalGC2 configuration: {e}"))?;
+            *self = configured;
+            Ok(())
+        }
+    }
+}
+
+crate::palw_native_resource_v1::native_struct!(IsolatedMinimalActivationV1; version, network, genesis,
+    base_profile_id, activation_daa, adoption_anchor, prior_params_id, prior_schedule_id, prior_identity_id, profile, schedule);
+
+#[cfg(test)]
+pub(crate) fn fixture() -> (super::profile::Gc2Profile, IsolatedMinimalActivationV1) {
+    use crate::palw_tb1::stage_capacity::Resources;
+    let h = Hash64::from_u64_word;
+    let base = super::profile::fixture_minimal_profile(h(41));
+    let mut profile = crate::palw_fast_final600::test_native_profile();
+    profile.network = base.manifest().network;
+    profile.activation_daa = 101;
+    let schedule = SchedulePolicy {
+        carrier_meter: crate::palw_unified_carrier_and_eligibility_v1::schedule::meter::CarrierMeter::fixture(),
+        rate_clock: NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms: profile.origin_ms },
+        history_blocks: 2, history_bytes_per_block: 8192, activation_daa: profile.activation_daa, generation: 1,
+        purpose_domain: h(990), allocation_policy: crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+        plan_anchor: h(991), max_plan_entries: 8, schedule_partition: Resources([1, 1, 1, 1, 1, 1_048_576]),
+        credit_lifetime_daa: 10, permit_lifetime_slots: 2, publication_lead_slots: 0,
+        exec_slot_mask: 0x5555_5555_5555_5555, max_schedule_slots: 3, max_reservation_changes: 1,
+        carrier_network: [1;32], flow_cap: crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1::from_array([100_000;10]),
+    };
+    profile.carrier_policy = Params::fast_final600_schedule_id(&schedule);
+    profile.review.as_mut().unwrap().clock_policy = profile.carrier_policy;
+    profile.retarget.as_mut().unwrap().clock_policy = profile.carrier_policy;
+    let value = IsolatedMinimalActivationV1 {
+        version: VERSION, network: base.manifest().network, genesis: base.manifest().genesis,
+        base_profile_id: base.id(), activation_daa: profile.activation_daa,
+        adoption_anchor: CapacityAnchorV1 { block: h(50), daa_score: 100, blue_score: 100, palw_state: h(51) },
+        prior_params_id: kaspa_hashes::Hash::from_bytes([1;32]), prior_schedule_id: kaspa_hashes::Hash::from_bytes([2;32]),
+        prior_identity_id: kaspa_hashes::Hash::from_bytes([3;32]), profile, schedule,
+    };
+    (base, value)
+}
+
+#[cfg(test)]
+mod tests;

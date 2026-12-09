@@ -322,7 +322,7 @@ impl Cad1TicketInputV1 {
 }
 
 /// 10-dimensional per-epoch flow resource vector (`RFC-0055 §5.2`, `RFC-0056 §9.1`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct Cad1FlowVectorV1 {
     pub deterministic_work: u64,
     pub signature_checks: u64,

@@ -189,6 +189,9 @@ pub fn quote(
     {
         return Err(invalid("Original Ticket differs from its real HEX64 roots"));
     }
+    if !registration.ticket_qualifies(original.ticket()).map_err(invalid)? {
+        return Err(invalid("Original fee quote requires the frozen trial's natural winning Ticket"));
+    }
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
     ml_dsa_87::portable::verify(
         &MLDSA87VerificationKey::new(*registration.owner),

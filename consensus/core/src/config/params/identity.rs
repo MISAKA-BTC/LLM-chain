@@ -1853,6 +1853,10 @@ impl Params {
     }
 
     fn hash_winner_terms(&self, h: &mut ConsensusParamsId) {
+        if let Some(value) = self.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()) {
+            h.write(b"palw_isolated_minimal_gc2_activation_v1");
+            h.write(value.id().expect("installed MinimalGC2 activation is validated").as_byte_slice());
+        }
         if let Some(policy) = self.palw_post_final_policy {
             h.write(b"palw_post_final_policy_v1");
             for value in [policy.from_daa, policy.notice_width_daa, policy.miner_liability_sompi, policy.panel_liability_sompi, policy.max_reward_sompi] {

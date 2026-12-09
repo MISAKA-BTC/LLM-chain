@@ -19,32 +19,7 @@ const MINER_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-owner-worker-policy/v2";
 const MAX_DUTIES: usize = 4096;
 const WIRE_BYTES: u64 = (4 + 2 * 64 + SignedPanelVoteV2::BYTES) as u64;
 
-#[derive(Clone, serde::Deserialize, serde::Serialize, BorshDeserialize, BorshSerialize)]
-#[serde(deny_unknown_fields)]
-struct Terms {
-    version: u16,
-    network: Hash64,
-    genesis: Hash64,
-    consensus_params: Hash,
-    consensus_schedule: Hash,
-    gc2_profile: Hash64,
-    fast_final_profile: Option<Hash64>,
-    worker: Hash64,
-    worker_configuration: Hash64,
-    not_before_daa: u64,
-    expires_daa: u64,
-    drain_until_daa: u64,
-    maximum_duties: u32,
-    maximum_signed_bytes: u64,
-    maximum_retry_bytes: u64,
-}
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Signed {
-    terms: Terms,
-    verification_key_hex: String,
-    signature_hex: String,
-}
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{WorkerPolicyTermsV1 as Terms, SignedWorkerPolicyV1 as Signed};
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
 struct Duty {
@@ -80,44 +55,6 @@ fn hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {
         out[i] = n(pair[0]) * 16 + n(pair[1]);
     }
     Ok(out)
-}
-impl Terms {
-    fn wire_bytes(&self) -> u64 {
-        if self.version == 3 {
-            self.maximum_signed_bytes.checked_div(u64::from(self.maximum_duties)).unwrap_or(0)
-        } else if self.version == 2 {
-            (8 + kaspa_consensus_core::palw_minimal_review_v1::MAX_APPROVAL_BYTES) as u64
-        } else { WIRE_BYTES }
-    }
-    fn check(&self, params: &Params) -> io::Result<()> {
-        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-            params.net.to_string().as_bytes(),
-            Some(params.genesis.hash),
-        );
-        if !matches!(self.version, 1 | 2 | 3)
-            || self.version >= 2 && self.fast_final_profile.is_none()
-            || self.version == 3 && params.palw_fast_final600.and_then(|p|p.meter).is_none_or(|m|
-                self.wire_bytes() < u64::from(m.max_facts_bytes) + kaspa_consensus_core::palw_minimal_review_v1::MAX_APPROVAL_BYTES as u64 + 20)
-            || self.network != network
-            || self.genesis != params.genesis.hash
-            || self.consensus_params != params.consensus_params_id()
-            || self.consensus_schedule != params.consensus_schedule_id()
-            || Some(self.gc2_profile) != params.isolated_gc2_profile().map(|p| p.id())
-            || self.fast_final_profile != params.palw_fast_final600.map(|p| p.id())
-            || self.worker == Hash64::default()
-            || self.worker_configuration == Hash64::default()
-            || self.not_before_daa >= self.expires_daa
-            || self.expires_daa > self.drain_until_daa
-            || self.drain_until_daa == u64::MAX
-            || self.maximum_duties == 0
-            || self.maximum_duties as usize > MAX_DUTIES
-            || self.maximum_signed_bytes < self.wire_bytes()
-            || self.maximum_signed_bytes.checked_mul(20).is_none_or(|n| n > self.maximum_retry_bytes)
-        {
-            return Err(invalid("worker authority has a different profile, principal, finite clock or byte budget"));
-        }
-        Ok(())
-    }
 }
 impl Authority {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Self> {

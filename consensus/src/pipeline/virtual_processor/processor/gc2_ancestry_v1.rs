@@ -9,6 +9,17 @@ use kaspa_math::Uint512;
 use std::io;
 fn unavailable(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::WouldBlock,why.to_string())}
 fn invalid(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::InvalidData,why.to_string())}
+/// A completed bounded route slice, distinct from missing history or local
+/// capacity. Restore callers may drive only this typed, advancing continuation.
+#[derive(Debug)]
+pub(super) struct Gc2RouteContinuationV1 { pub(super) progress: u64 }
+impl std::fmt::Display for Gc2RouteContinuationV1 {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("GC2 authenticated history continues in the next bounded slice")
+    }
+}
+impl std::error::Error for Gc2RouteContinuationV1 {}
+
 type Key=(BlockHash,BlockHash,bool);
 #[derive(Clone,Copy)]
 struct Cycle{mark:BlockHash,stride:u64,offset:u64}
@@ -74,8 +85,23 @@ impl VirtualStateProcessor {
         let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
         unavailable("GC2 authenticated history continues in the next bounded slice")
     }
+    fn gc2_route_retry_v1(&self, progress: u64) -> io::Error {
+        let _ = self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
+        io::Error::new(io::ErrorKind::WouldBlock, Gc2RouteContinuationV1 { progress })
+    }
     pub(super) fn gc2_route_v1(&self,profile:Gc2Profile,low:BlockHash,high:BlockHash,declared:bool)->io::Result<Relation>{
         let view=self.palw_historical_view_checked_v1()?;
+        self.gc2_route_captured_v1(profile,low,high,declared,view)
+    }
+
+    /// Same accepted-link truth, reservation and resumable walk as ordinary
+    /// history. A storage-only import validator supplies its exact native
+    /// session capture; a different active session or pruning point resets it.
+    /// This does not publish a stable historical owner or accept partial work.
+    pub(super) fn gc2_route_captured_v1(
+        &self,profile:Gc2Profile,low:BlockHash,high:BlockHash,declared:bool,view:PalwHistoricalViewV1,
+    )->io::Result<Relation>{
+        self.check_palw_historical_capture_v1(&view)?;
         let mut guard=self.gc2_ancestry.lock();guard.start(profile,view);
         let key=(low,high,declared);
         guard.ticks=guard.ticks.saturating_add(1);let tick=guard.ticks;
@@ -120,9 +146,9 @@ impl VirtualStateProcessor {
             walk.cycle.advance(next)?;walk.at=next;
             walk.length=walk.length.checked_add(1).ok_or_else(||invalid("GC2 route length overflow"))?;
         }
-        self.check_palw_historical_view_v1(&view)?;
+        self.check_palw_historical_capture_v1(&view)?;
         guard.routes.get_mut(&key).expect("route is locked").walk=walk;
-        walk.out.ok_or_else(||self.gc2_walk_retry_v1())
+        walk.out.ok_or_else(||self.gc2_route_retry_v1(walk.length))
     }
 
     pub(crate) fn gc2_checked_child_on_path_v1(&self,anchor:BlockHash,tip:BlockHash)->io::Result<Option<Gc2AcceptedAncestryV1>>{

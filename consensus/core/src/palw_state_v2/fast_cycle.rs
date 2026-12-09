@@ -12,7 +12,7 @@ use crate::{
     config::params::Params,
     palw_fast_final600::{
         ConsensusTimeMs, FastFinalProfileV1,
-        cycle::{CycleLeaseV1, verify_consent},
+        cycle::{CycleLeaseV1, verify_consent, check_source_unsigned, check_selected_duty, LEASE_TAG},
     },
     palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1, NativeWireShapeV1},
     palw_tb1::stage_capacity::Resources,
@@ -103,6 +103,7 @@ impl FastCycleLeaseReceipt {
 /// all underlying UTXOs, and checked the common capacity partition.
 #[derive(Clone)]
 pub struct VerifiedLeaseAdmission {
+    expected_parent: Hash64,
     receipt: FastCycleLeaseReceipt,
     available: Resources,
     max_live: u16,
@@ -294,6 +295,37 @@ pub fn verify_admission(
     accepted_block: Hash64,
     accepted_daa: u64,
     payload: &[u8],
+    unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+) -> io::Result<VerifiedLeaseAdmission> {
+    if payload.len() != CycleLeaseV1::PAYLOAD_BYTES || !payload.starts_with(LEASE_TAG) {
+        return Err(invalid("invalid repeated-cycle lease frame"));
+    }
+    let lease: CycleLeaseV1 = borsh::from_slice(&payload[LEASE_TAG.len()..CycleLeaseV1::SIGNED_BYTES])?;
+    project_admission(params, native, state, accepted_block, accepted_daa, &lease, Some(payload), unspent)
+}
+
+/// Perform the same source/current-duty/funds/capacity admission projection
+/// before signing. This cannot create a VerifiedLeaseAdmission for a fold.
+pub fn preflight_unsigned(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    lease: &CycleLeaseV1,
+    candidate_daa: u64,
+    unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
+) -> io::Result<()> {
+    let placeholder = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?.block;
+    project_admission(params, native, state, placeholder, candidate_daa, lease, None, unspent).map(|_| ())
+}
+
+fn project_admission(
+    params: &Params,
+    native: &dyn ConsensusApi,
+    state: &PalwChainStateV2,
+    accepted_block: Hash64,
+    accepted_daa: u64,
+    lease: &CycleLeaseV1,
+    payload: Option<&[u8]>,
     mut unspent: impl FnMut(&crate::tx::TransactionOutpoint) -> Option<u64>,
 ) -> io::Result<VerifiedLeaseAdmission> {
     let point = state.last_point().ok_or_else(|| invalid("cycle lease needs selected native parent"))?;
@@ -316,8 +348,36 @@ pub fn verify_admission(
         .fold_elapsed_ms(Some(previous), parent_header.timestamp)
         .ok_or_else(|| invalid("cycle clock precedes its adopted origin"))?;
     let clock = ConsensusTimeMs(profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle inclusion clock overflow"))?);
-    let consent = verify_consent(&profile, state, clock, payload)?;
-    let lease = *consent.lease();
+    let lease = *lease;
+    let mut source_checked = false;
+    let mut check_source = |source: &PalwChainStateV2| -> io::Result<()> {
+        if source_checked || source.last_point().is_none_or(|source_point|
+            source_point.block != lease.source_anchor || source_point.blue_score > point.blue_score
+                || source_point.daa_score > point.daa_score) {
+            return Err(invalid("cycle lease source differs from authenticated selected history"));
+        }
+        if let Some(payload) = payload {
+            if *verify_consent(&profile, source, clock, payload)?.lease() != lease {
+                return Err(invalid("cycle consent differs from projected body"));
+            }
+        } else {
+            check_source_unsigned(&profile, source, clock, &lease)?;
+        }
+        source_checked = true;
+        Ok(())
+    };
+    if lease.source_anchor == point.block {
+        check_source(state)?;
+    } else {
+        if !native.is_chain_ancestor_of(lease.source_anchor, point.block).map_err(io::Error::other)? {
+            return Err(invalid("cycle lease source is not in selected history"));
+        }
+        native.palw_tb1_read_schedule_state(point.block, lease.source_anchor, &mut check_source)?;
+    }
+    if !source_checked { return Err(io::ErrorKind::WouldBlock.into()); }
+    // Ownership and service eligibility are still current at inclusion; a
+    // historical signature cannot revive a replaced or expired ROLE.
+    check_selected_duty(&profile, state, clock, &lease)?;
     let duty = state
         .tb1_common_service_duty(lease.role_assignment)
         .map_err(io::Error::other)?
@@ -333,6 +393,16 @@ pub fn verify_admission(
         let (owner, bond) = duty.seats[seat];
         let backing = state.bond(&bond).ok_or_else(|| invalid("missing cycle collateral owner"))?;
         let source = state.bmr1_source(bond).ok_or_else(|| invalid("missing source for the original held duty"))?;
+        if payload.is_none() {
+            let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+                return Err(invalid("cycle lease preflight needs native v2 state parameters"));
+            };
+            if !palw_bond_may_take_work_v2(backing, bundle.state.min_collateral_sompi)
+                || unsigned_current_work_headroom(params, state, &bond, accepted_daa)?
+                    < u128::from(lease.per_seat_exposure_sompi) {
+                return Err(invalid("cycle lease preflight lacks current native work headroom"));
+            }
+        }
         lot_indices[seat] = source.sequence.checked_add(1).ok_or_else(|| invalid("cycle lot index overflow"))?;
         if backing.operator_id != owner
             || source.owner != owner
@@ -367,7 +437,46 @@ pub fn verify_admission(
         released_seats: 0,
     };
     receipt.validate()?;
-    Ok(VerifiedLeaseAdmission { receipt, available, max_live })
+    Ok(VerifiedLeaseAdmission { expected_parent: point.block, receipt, available, max_live })
+}
+
+/// Read only the configured clocks and held-court charge flags needed by the
+/// fold's work gate. These extras contain no admission or authority proofs.
+/// The signed fold still repeats its exact gate against its in-flight state.
+fn unsigned_current_work_headroom(
+    params: &Params,
+    state: &PalwChainStateV2,
+    bond: &PalwBondKeyV2,
+    daa: u64,
+) -> io::Result<u128> {
+    use super::{
+        PalwFoldReadV1, PalwTransitionExtrasV1, palw_bond_accuser_reserve_v1,
+        palw_bond_committed_checked_v2, palw_bond_off_ceiling_v1, palw_rcore_gate_room_split_of_v1,
+    };
+    let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err(invalid("cycle lease preflight needs native v2 state parameters"));
+    };
+    let backing = state.bond(bond).ok_or_else(|| invalid("cycle lease preflight collateral absent"))?;
+    let extras = PalwTransitionExtrasV1 {
+        audit_2026_09_23_active: params.palw_audit_2026_09_23_active_at(daa),
+        settled_anchor_depth: params.palw_settled_anchor_depth,
+        offence_attribution_active: params.palw_offence_attribution_active_at(daa),
+        held_context_ladder: params.palw_held_context_active_at(daa).then(|| {
+            crate::palw_court_v2::palw_refutation_leaf_cap_v2(&bundle.court, params.palw_court_ladder_active_at(daa))
+        }),
+        ..Default::default()
+    };
+    let read = PalwFoldReadV1::outside(state, &bundle.state, &extras);
+    let depth = read.second_clock_depth(daa);
+    Ok(palw_rcore_gate_room_split_of_v1(
+        backing.collateral,
+        bundle.state.fp_max_exposure_ratio_permille,
+        palw_bond_committed_checked_v2(state, bond, daa, depth, bundle.state.window_court).map_err(io::Error::other)?,
+        palw_bond_off_ceiling_v1(state, &bundle.state, bond, daa, depth),
+        palw_bond_accuser_reserve_v1(&bundle.state, daa),
+        read.accuser_ledger_v1(bond, daa),
+        PalwRcoreGateV1::Work,
+    ))
 }
 
 pub(super) fn bind(
@@ -381,7 +490,7 @@ pub(super) fn bind(
     row.validate().map_err(|_| INVALID)?;
     if point.block != row.accepted_block
         || point.daa_score != row.accepted_daa
-        || builder.state.last_point().is_none_or(|parent| parent.block != lease.source_anchor)
+        || builder.state.last_point().is_none_or(|parent| parent.block != verified.expected_parent)
         || builder.state.fast_cycle_lease(id).map_err(|_| INVALID)?.is_some()
         || !builder.state.fast_cycle_resources_fit(lease, verified.available, verified.max_live).map_err(|_| INVALID)?
     {
@@ -569,7 +678,7 @@ pub(crate) fn scan_row<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R
 
 crate::palw_native_resource_v1::native_struct!(FastCycleLeaseReceipt; lease,profile,accepted_block,
     accepted_daa,accepted_clock_ms,seats,lot_indices,released_seats);
-crate::palw_native_resource_v1::native_struct!(VerifiedLeaseAdmission; receipt,available,max_live);
+crate::palw_native_resource_v1::native_struct!(VerifiedLeaseAdmission; expected_parent,receipt,available,max_live);
 crate::palw_native_resource_v1::wire::wire_struct!(FastCycleLeaseReceipt;CycleLeaseV1,FastFinalProfileV1,
     Hash64,u64,u64,[(Hash64,PalwBondKeyV2);4],[u64;4],u8);
 

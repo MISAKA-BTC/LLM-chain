@@ -15,8 +15,18 @@ pub const VERSION: u16 = 1;
 pub(crate) fn invalid(s: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
 pub(crate) fn unsupported(s: &'static str) -> io::Error { io::Error::new(io::ErrorKind::Unsupported, s) }
 pub fn digest<T: BorshSerialize>(domain: &[u8], value: &T) -> Hash64 {
-    Hash64::from_bytes(Sha3_512::new().chain_update(domain)
-        .chain_update(borsh::to_vec(value).expect("bounded CCU canonical value")).finalize().into())
+    // Preserve the exact canonical byte stream without a second facts allocation.
+    struct Writer(Sha3_512);
+    impl io::Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut writer = Writer(Sha3_512::new().chain_update(domain));
+    BorshSerialize::serialize(value, &mut writer).expect("bounded CCU canonical value");
+    Hash64::from_bytes(writer.0.finalize().into())
 }
 /// A common arithmetic table, not a per-model price. Traffic is separate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
@@ -197,6 +207,7 @@ crate::palw_native_resource_v1::native_struct!(CanonicalJobSourceV1;network,prof
 crate::palw_native_resource_v1::wire::wire_struct!(CanonicalJobSourceV1;Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,[Hash64;4]);
 crate::palw_native_resource_v1::native_struct!(WorkAccountingBindingV1;model_version,meter,work_profile,facts,ccu,job_max);
 crate::palw_native_resource_v1::wire::wire_struct!(WorkAccountingBindingV1;Hash64,Hash64,Hash64,Hash64,u128,u128);
+crate::palw_native_resource_v1::native_struct!(VerifiedCanonicalJobWorkV1;source,binding);
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

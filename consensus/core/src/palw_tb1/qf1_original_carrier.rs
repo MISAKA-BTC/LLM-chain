@@ -21,6 +21,7 @@ use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use sha3::{Digest, Sha3_512};
 
 pub mod template_packet;
+mod owned;
 use crate::palw_gc2::original::{OriginalAnnex, VerifiedOriginalInput, VerifiedOriginalPacket};
 
 pub const TAG: &[u8; 8] = b"TB1ORG01";
@@ -103,7 +104,7 @@ pub struct Qf1OriginalAdmission {
     pub(crate) fast_court: Option<crate::palw_tb1::winner_capacity::fast_court::FastCourtPolicyV1>,
     pub(crate) fast_court_consents: Option<[super::fast_court_consent::VerifiedDutyConsentV1;2]>,
     pub(crate) gc2: Option<VerifiedOriginalInput>,
-    pub(crate) source_bodies: Option<[(Hash64, Vec<u8>); 2]>,
+    pub(crate) source_bodies: Option<owned::OwnedSourcesV1>,
     pub(crate) supplier: Option<super::material_supplier::SupplierTerms>,
     pub(crate) supplier_funding: Option<super::material_supplier::SupplierFunding>,
     pub(crate) post_final: Option<super::exec_registration::PostFinalTerms>,
@@ -122,7 +123,7 @@ pub struct Qf1OriginalAdmission {
     pub(crate) producer: Option<crate::palw_state_v2::PalwBondKeyV2>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) struct CertifiedQf1Original {
     /// Recheck the exact signed slot against the live fold before indexing its winner.
     pub winner_reservation: Option<(Moe2AwardReference, Hash64, Hash64)>,
@@ -256,7 +257,7 @@ impl Qf1OriginalAdmission {
         close: &Block,
         block: &Block,
     ) -> Result<Self, &'static str> {
-        Self::prepare_certified_inner(chain, parent, source, close, block, None)
+        Self::prepare_certified_inner(chain, parent, source, close, block, None).map_err(owned::PreparationError::compatibility)
     }
 
     pub fn prepare_certified_gc2(
@@ -264,27 +265,44 @@ impl Qf1OriginalAdmission {
         block: &Block, verified: &VerifiedOriginalInput,
     ) -> Result<Self, &'static str> {
         if verified.original_block() != block.hash() { return Err("GC2 Original input belongs to another block"); }
-        Self::prepare_certified_inner(chain, parent, source, close, block, Some(verified))
+        Self::prepare_certified_inner(chain, parent, source, close, block, Some(verified)).map_err(owned::PreparationError::compatibility)
+    }
+
+    /// Native validation keeps local capacity refusal distinct from an invalid
+    /// Original. Compatibility callers retain their historical string interface.
+    pub fn prepare_certified_native_v1(
+        chain:&[u8;64], parent:&PalwChainStateV2, source:Moe2AwardSource<'_>, close:&Block, block:&Block,
+    )->Result<Self,crate::palw_native_resource_v1::NativeDecodeErrorV1<&'static str>> {
+        Self::prepare_certified_inner(chain,parent,source,close,block,None).map_err(owned::PreparationError::native)
+    }
+    pub fn prepare_certified_gc2_native_v1(
+        chain:&[u8;64], parent:&PalwChainStateV2, source:Moe2AwardSource<'_>, close:&Block, block:&Block,
+        verified:&VerifiedOriginalInput,
+    )->Result<Self,crate::palw_native_resource_v1::NativeDecodeErrorV1<&'static str>> {
+        if verified.original_block()!=block.hash() {
+            return Err(crate::palw_native_resource_v1::NativeDecodeErrorV1::Decode("GC2 Original input belongs to another block"));
+        }
+        Self::prepare_certified_inner(chain,parent,source,close,block,Some(verified)).map_err(owned::PreparationError::native)
     }
 
     fn prepare_certified_inner(
         chain: &[u8; 64], parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &Block,
         block: &Block, verified_gc2: Option<&VerifiedOriginalInput>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Self, owned::PreparationError> {
         let reference = source.reference;
         Self::check_certified_slot_open(parent, reference.close, reference.slot, block.header.blue_score)?;
         let (original, registration, funding_ref, _) = authenticate_certified_original_inner(chain, parent, source, close, block, verified_gc2)?;
         if registration.gc2_terms.is_some() != verified_gc2.is_some() {
-            return Err("a new GC2 Original requires its sealed full-input admission");
+            return Err("a new GC2 Original requires its sealed full-input admission".into());
         }
         let mut storage_policy = registration.court_policy;
         let winner_reservation = if registration.ticket_qualified_panel {
             let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
-                return Err("winner-only Original requires a registered HEX64 decoder");
+                return Err("winner-only Original requires a registered HEX64 decoder".into());
             };
             if let Some(verified) = verified_gc2 {
                 if !parent.gc2_original_stock_matches(&registration, reference, verified.material_bytes())? {
-                    return Err("GC2 material reservation differs from its signed runtime geometry");
+                    return Err("GC2 material reservation differs from its signed runtime geometry".into());
                 }
                 storage_policy = verified.storage_policy();
             } else {
@@ -314,7 +332,7 @@ impl Qf1OriginalAdmission {
             if block.header.daa_score > terms.last_final_daa
                 || terms.notice_until(terms.last_final_daa).is_none_or(|end| end > clock.notice_until)
                 || clock.hard_until < last || clock.liability_until < last || clock.material_until < last {
-                return Err("post-Final responsibilities exceed the Original reservation");
+                return Err("post-Final responsibilities exceed the Original reservation".into());
             }
         }
         let supplier = match (registration.court_policy, clocks) {
@@ -324,28 +342,12 @@ impl Qf1OriginalAdmission {
         };
         if let Some(local) = registration.local_evidence_policy {
             let (terms, Some(funding)) = supplier.ok_or("local Court evidence requires supplier consent")?
-                else { return Err("local Court evidence requires funded supplier consent") };
+                else { return Err("local Court evidence requires funded supplier consent".into()) };
             funding.response_turns(terms, Some(local)).ok_or("supplier fees do not cover the signed local opening quota")?;
         }
         let fast_court_consents=super::fast_court_consent::original(parent,&block.transactions,registration.fast_final,
             Hash64::from_bytes(registration.key),reference.claim,producer,supplier.map(|(terms,_)|terms))?;
-        let source_bodies = if let Some(clock) = clocks {
-            let pack = |b: &Block| -> Result<_, &'static str> {
-                if super::winner_clock::source_body_size(b).is_none_or(|n| n > clock.source_body_bytes) {
-                    return Err("Court source exceeds its signed retention budget");
-                }
-                // Cached transaction IDs are derived, not an independent input to the state root.
-                let mut bytes = borsh::to_vec(b.header.as_ref()).map_err(|_| "invalid Court source header")?;
-                bytes.extend(u32::try_from(b.transactions.len()).map_err(|_| "too many source transactions")?.to_le_bytes());
-                for tx in b.transactions.iter() {
-                    let mut tx = tx.clone();
-                    tx.finalize();
-                    borsh::BorshSerialize::serialize(&tx, &mut bytes).map_err(|_| "invalid Court source transaction")?;
-                }
-                Ok((b.hash(), bytes))
-            };
-            Some([pack(block)?, pack(close)?])
-        } else { None };
+        let source_bodies = clocks.map(|clock| owned::pack_sources(block, close, clock.source_body_bytes)).transpose()?;
         Ok(Self {
             fast_final: registration.fast_final, fast_court: None, fast_court_consents, gc2: verified_gc2.cloned(), source_bodies, supplier: supplier.map(|(terms, _)| terms), supplier_funding: supplier.and_then(|(_, funding)| funding), post_final: registration.post_final, deferred_award: registration.deferred_award, split_filing_policy: registration.split_filing_policy, signed_local_registration: registration.local_evidence_policy.and(registration.court_policy).map(|p| (p, Hash64::from_bytes(registration.key))), local_evidence: registration.local_evidence_policy.map(|policy| (policy, registration.model_root)), service_policy: storage_policy, clocks, public_final: false,
             class: registration.class_id,

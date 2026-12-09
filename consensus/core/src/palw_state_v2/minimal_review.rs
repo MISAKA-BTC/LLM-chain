@@ -59,7 +59,19 @@ struct ApprovalRecord { lease: Hash64, receipt: MinimalProvisionalApprovalV1, cl
 /// native authority. Its evidence remains after bulk payload collection.
 #[derive(Clone, Debug)]
 pub struct VerifiedMinimalApprovalV1 { receipt: MinimalProvisionalApprovalV1 }
-impl VerifiedMinimalApprovalV1 { pub fn receipt(&self) -> &MinimalProvisionalApprovalV1 { &self.receipt } }
+impl VerifiedMinimalApprovalV1 {
+    pub fn receipt(&self) -> &MinimalProvisionalApprovalV1 { &self.receipt }
+    /// An issuer token retained by a caller cannot authorize a different selected
+    /// branch after reorg. Re-open the exact native evidence before attribution.
+    pub(crate) fn check_selected_state(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        let current = state.verified_minimal_approval(self.receipt.claim)?
+            .ok_or_else(|| invalid("work-fault approval is absent from the current selected state"))?;
+        if current.receipt != self.receipt {
+            return Err(invalid("work-fault approval belongs to a different native branch"));
+        }
+        Ok(())
+    }
+}
 #[derive(Clone)]
 pub struct VerifiedMinimalUpdateV1 { parent: Hash64, update: MinimalUpdate }
 #[derive(Clone)]

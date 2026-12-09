@@ -284,7 +284,7 @@ pub fn packet_disposition(
             let header = crypto::verify_public_signature(&keys, payload)?;
             if header.round != round_id
                 || header.slot.sender >= 4
-                || crate::mldsa87_primitives::mldsa87_key_id(&keys[header.slot.sender as usize]) != holder
+                || kaspa_hashes::blake2b_512_address_payload(&keys[header.slot.sender as usize]) != holder
             {
                 return Err(invalid("packet signature changes its frozen round or local authority"));
             }
@@ -306,7 +306,7 @@ pub fn packet_disposition(
             let header = crypto::inspect_ready(payload)?;
             if header.round != round_id
                 || header.holder >= 4
-                || crate::mldsa87_primitives::mldsa87_key_id(&keys[header.holder as usize]) != holder
+                || kaspa_hashes::blake2b_512_address_payload(&keys[header.holder as usize]) != holder
             {
                 return Err(invalid("Ready changes its frozen round or local authority"));
             }

@@ -591,7 +591,7 @@ impl AsyncService for HolderService {
                 tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(delay)=>()}
             }
             if let Some(task) = gc_task {
-                task.await.map_err(io::Error::other)?;
+                task.await.map_err(|error| kaspa_core::task::service::AsyncServiceError::Service(format!("managed archive task failed: {error}")))?;
             }
             Ok(())
         })

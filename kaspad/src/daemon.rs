@@ -502,6 +502,8 @@ pub(crate) fn create_core_with_runtime_inner(
     private_config: Option<kaspa_consensus_core::config::Config>,
     native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
+    #[cfg(feature = "private-integration-config")]
+    let private_native_startup = private_config.is_some();
     let network = args.network();
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
@@ -1263,6 +1265,17 @@ Do you confirm? (y/n)";
             exit(1);
         }
     };
+    // Native history is cold-validated now; no processor or resident worker
+    // has started. A private clock and an adoption marker share this one owner.
+    #[cfg(feature = "private-integration-config")]
+    if private_native_startup {
+        if let Err(why) = crate::private_integration::native_startup_v1::finish_private_native_startup_v1(
+            args, &config, &consensus_manager,
+        ) {
+            kaspa_core::error!("private native startup refused before workers: {why}");
+            exit(1);
+        }
+    }
     // Node-side IBD checkpoints, the startup self-check: a checkpoint this node's OWN selected chain
     // covers but does not pass through is a wrong entry (a merged or round block, a reorged-out block,
     // a typo) or a node on the wrong chain. Caught here, on the synced fleet at the upgrade, before

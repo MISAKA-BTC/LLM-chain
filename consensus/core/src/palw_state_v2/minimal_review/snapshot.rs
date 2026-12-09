@@ -71,11 +71,17 @@ pub(in crate::palw_state_v2) fn candidate_snapshot_row_growth(state:&PalwChainSt
     frame_bytes(&key(SNAPSHOT,row.id()),row)
 }
 pub(in crate::palw_state_v2) fn retain_candidate_snapshot(
-    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, row: &MinimalCandidateSnapshotV1,
+    builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2, row: &MinimalCandidateSnapshotV1, expected_parent: Hash64,
 ) -> Result<(), PalwStateV2Error> {
     row.validate().map_err(|_| INVALID)?;
-    if builder.state.last_point() != Some(&row.parent) || point.blue_score <= row.parent.blue_score
-        || point.daa_score < row.parent.daa_score { return Err(INVALID); }
+    // Only the sealed Job admission calls this after reopening the signed
+    // source on the selected branch. Binding still requires its exact checked tip.
+    let parent = builder.state.last_point().ok_or(INVALID)?;
+    if parent.block != expected_parent || row.parent.blue_score > parent.blue_score
+        || row.parent.daa_score > parent.daa_score
+        || row.parent.blue_score == parent.blue_score && row.parent != *parent
+        || point.blue_score <= parent.blue_score || point.daa_score < parent.daa_score { return Err(INVALID); }
+    check_retained_snapshot(&builder.state, row).map_err(|_| INVALID)?;
     if let Some(old) = builder.state.minimal_review_candidate_snapshot(row.id()).map_err(|_| INVALID)? {
         return if old == *row { Ok(()) } else { Err(INVALID) };
     }

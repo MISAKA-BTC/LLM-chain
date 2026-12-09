@@ -105,3 +105,130 @@ pub(crate) fn verify_opening(
 crate::palw_native_resource_v1::native_struct!(ModelWorkAdmissionV1;version,network_profile,base_registration,model);
 crate::palw_native_resource_v1::wire::wire_struct!(ModelWorkAdmissionV1;u16,Hash64,Hash64,ModelWorkProfileV1);
 crate::palw_native_resource_v1::native_struct!(VerifiedModelWorkOpeningV1;body,policy,registered_hex64,program_disclosure);
+
+
+/// Local signed-packet metadata. This does not supply a native BFT authority or
+/// enter any consensus row, signature preimage or Borsh wire format. The normal
+/// node must still reproduce this marker from the exact accepted parent state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelAdmissionPacketTermsV1 {
+    pub version: u16,
+    pub profile: Hash64,
+    pub commitment: Hash64,
+}
+impl ModelAdmissionPacketTermsV1 {
+    fn group_body(&self, txs: &[crate::tx::Transaction]) -> io::Result<(AdmissionProposal, ModelWorkAdmissionV1)> {
+        let tags = [mad2_admission::PROPOSAL_TAG, mad2_admission::registration::HEX64_TAG, TAG];
+        if self.version != VERSION || self.profile == Hash64::default() || self.commitment == Hash64::default()
+            || txs.len() != tags.len()
+        {
+            return Err(invalid("canonical model packet requires its exact three carriers and marker"));
+        }
+        let mut inputs = std::collections::HashSet::new();
+        for (tx, tag) in txs.iter().zip(tags) {
+            if tx.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                || !tx.payload.starts_with(tag) || tx.inputs.len() != 1
+                || tx.inputs[0].signature_script.is_empty() || !tx.id_is_current()
+                || !inputs.insert(tx.inputs[0].previous_outpoint)
+            {
+                return Err(invalid("canonical model packet changes order, funding or signed carrier bytes"));
+            }
+        }
+        let proposal = AdmissionProposal::try_from_slice(&txs[0].payload[8..])?;
+        let body = ModelWorkAdmissionV1::from_transactions(txs)?
+            .ok_or_else(|| invalid("canonical model packet has no CCU disclosure"))?;
+        if body.version != VERSION || body.network_profile != self.profile
+            || proposal.registration_ref != body.registration_ref()
+            || proposal.deadline_exclusive == u64::MAX
+        {
+            return Err(invalid("canonical model packet differs from its finite signed proposal"));
+        }
+        Ok((proposal, body))
+    }
+
+    /// Check the envelope against the adopted profile. Decoder authentication,
+    /// model generation and the BFT marker remain native common-admission checks.
+    pub fn check_group(
+        &self, params: &Params, txs: &[crate::tx::Transaction], daa: u64,
+    ) -> io::Result<AdmissionProposal> {
+        let (proposal, body) = self.group_body(txs)?;
+        let profile = params.palw_fast_final600_at(daa)
+            .filter(|profile| profile.id() == self.profile)
+            .ok_or_else(|| invalid("canonical model packet differs from the active profile"))?;
+        let policy = profile.meter.ok_or_else(|| invalid("canonical model packet has no adopted meter"))?;
+        let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
+            params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        if body.model.network != network || profile.network != network || daa >= proposal.deadline_exclusive {
+            return Err(invalid("canonical model packet network or proposal deadline differs"));
+        }
+        body.check_proposal(&proposal, &policy)?;
+        Ok(proposal)
+    }
+}
+
+#[cfg(test)]
+mod packet_terms_tests {
+    use super::*;
+    use crate::tx::{Transaction, TransactionInput, TransactionOutpoint};
+
+    // Only the local envelope is exercised here. Native compatibility continues
+    // to authenticate the decoder and derive all model CCU before acceptance.
+    fn framed_group() -> (ModelAdmissionPacketTermsV1, Vec<Transaction>) {
+        let h = Hash64::from_u64_word;
+        let body = ModelWorkAdmissionV1 {
+            version: VERSION, network_profile: h(1), base_registration: h(2),
+            model: ModelWorkProfileV1 {
+                version: VERSION, network: h(3), model: h(4), artifact: h(5), tokenizer: h(6),
+                descriptor: h(7), kernel_contract: h(8), graph: h(9), meter: h(10), reference_job: h(11),
+                maximum: CanonicalJobGeometryV1 { input_tokens: 2, generated_tokens: 2 },
+                w_ref: 10, w_max: 20, work_unit: 10,
+                target_rule: crate::palw_minimal_economics_v1::target_rule_id(),
+                reward_rule: crate::palw_minimal_economics_v1::reward_rule_id(),
+            },
+        };
+        let proposal = AdmissionProposal {
+            proposal_id: h(12), model: body.model.model, artifact_root: body.model.artifact,
+            registration_ref: body.registration_ref(),
+            readout: crate::palw_qf1::ReadoutMetadata {
+                manifest: h(13), final_norm: u16::MAX, scales: [Hash64::default(); crate::palw_qf1::ROLES],
+            },
+            descriptor: body.model.descriptor, kernel_contract: body.model.kernel_contract,
+            measurement_ref: None, policy: h(14), policy_version: 1, generation: 1, deadline_exclusive: 20,
+        };
+        let payloads = [proposal.evidence_payload().unwrap(), mad2_admission::registration::HEX64_TAG.to_vec(), body.payload().unwrap()];
+        let txs = payloads.into_iter().enumerate().map(|(index, payload)| Transaction::new(
+            crate::constants::TX_VERSION,
+            vec![TransactionInput::new(TransactionOutpoint::new(h(15), index as u32), vec![1], 0, 1)],
+            vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload,
+        )).collect();
+        (ModelAdmissionPacketTermsV1 { version: VERSION, profile: h(1), commitment: h(16) }, txs)
+    }
+
+    #[test]
+    fn model_packet_requires_exact_three_carriers_and_independent_funding() {
+        let (terms, txs) = framed_group();
+        assert!(terms.group_body(&txs).is_ok());
+        assert!(terms.group_body(&txs[..2]).is_err());
+        let mut duplicate = txs.clone();
+        duplicate.push(txs[2].clone());
+        assert!(terms.group_body(&duplicate).is_err());
+        let mut reordered = txs.clone();
+        reordered.swap(1, 2);
+        assert!(terms.group_body(&reordered).is_err());
+        let mut funding = txs.clone();
+        funding[2].inputs[0].previous_outpoint = funding[1].inputs[0].previous_outpoint;
+        funding[2].finalize();
+        assert!(terms.group_body(&funding).is_err());
+        let mut changed = txs.clone();
+        changed[2].payload.push(0);
+        changed[2].finalize();
+        assert!(terms.group_body(&changed).is_err());
+        let mut wrong = terms;
+        wrong.profile = Hash64::from_u64_word(99);
+        assert!(wrong.group_body(&txs).is_err());
+        wrong = terms;
+        wrong.commitment = Hash64::default();
+        assert!(wrong.group_body(&txs).is_err());
+    }
+}

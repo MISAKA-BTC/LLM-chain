@@ -166,6 +166,16 @@ CLI・Studio・wallet・indexerは暫定受賞、Gate C待ち・認証不成立�
 
 `gc2-selected-funding-v6` はDEAL2の署名前に、支払い済みの元PLAN・元世代・予約を資金拘束予定の親で開く。Bond所有者とディーラーの署名は各4件で、実際のUTXOと未拘束額は通常の資金拘束時に検査する。`palw gc2-plan status --tip … --reservation … --candidate-blue … --candidate-daa …` の `gc2-conditional-status-v6` は、各段階の上限・期限、実受理数、各段階を閉じたブロック、資金・有効化状態、指定候補での容量を返す。応答に示す選択親・候補時計を検査する。各段階の搬送元と手数料の受理ブロックを別に記録する。`claimUse` は同じslotのClaim IDと、実際にOriginal・G14を受理した選択ブロックを返す。未有効化の精算後に共通の小型receiptだけが残った場合は、元証跡が保持している期限・実精算DAA・予算を返し、契約版は空とする。条件付きslotの終端記録を保存している場合は版6と、記録済みのClaim・両受理ブロックも返す。
 
+## 無人循環の認可・通常worker・再開
+
+AutonomousOperationPolicyはnetwork/genesis/profile、主体、model/job class、用途、期間、支払元/受取先、累積/1仕事の費用・bytes・再送上限、保存inventory、限定drain権限を事前署名する。任意資金探索、未成熟原資・Bond流用、公開Fence、BFT投票、認可延長を含めない。
+
+既存daemon/holder/producer/Panel/Courtは同じselected parent/import epochのreceiptから自分の未完了義務を導出する。旧義務・期限・資金確定・GCを先に処理し、current+2だけを補充する。NoEligibleJob、FundingAuthorityExhausted、RoleNotReadyを区別し、観測端末を成功トリガーにしない。
+
+資金付きactionはnetwork/profile、元assignment/round/duty、packet hash、owner、順序付き元UTXO、fee capを固定し、署名前Intent、送信前Signed bytesを耐久化する。鍵/役務directoryを排他leaseで守り、再開後は同じ署名bytesを再送する。Intent後にSignedを失った場合はSigningStateUncertainで停止する。
+
+再送前に選択枝、用途受理、元期限、支出可能性を再照合し、回数・bytes・総fee・backoff・deadlineで有限化する。送信前に回数を永続化し、restartで予算をリセットしない。RPC成功、mempool、本文包含、用途受理、選択枝、成熟を別状態にする。曝露・相反署名journalは巻き戻さない。
+
 ## 最小検証GC2との接続
 
 通常Node・CLI・Studioは、採掘周期、G14／Gate Cの割当・交代、暫定承認、公開窓の起点・期限、未決Court、決済保留理由、支出可能資金を区別して表示する。RPCで表示した情報は受理・支払いの代用とせず、選択枝のreceiptと対応付ける。無人運転の受入は[RFC-0020](0020-devnet-release-and-migration.md#最小検証gc2の実装公開判定)に従う。

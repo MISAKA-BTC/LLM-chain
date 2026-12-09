@@ -270,7 +270,7 @@ pub(crate) async fn run(
             Err(e) if target.is_some() && !dir.join("registration.json").try_exists().map_err(error)?
                 && !output.try_exists().map_err(error)? => {
                 println!("{}",serde_json::json!({"outcome":"follow_on_prerequisite_unavailable","job":index,
-                    "reason":e.to_string(),"assignment":selector,"newSignatures":0}));
+                    "reason":e.msg,"assignment":selector,"newSignatures":0}));
                 prior.push(None);continue;
             }
             Err(e)=>return Err(e),

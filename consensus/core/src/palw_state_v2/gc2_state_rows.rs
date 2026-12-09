@@ -33,6 +33,23 @@ use crate::palw_gc2::capacity_v1::{CapacityAnchorV1, IsolatedCapacityV1};
 wire_struct!(CapacityAnchorV1; Hash64, u64, u64, Hash64);
 wire_struct!(IsolatedCapacityV1; u16, Hash64, Hash64, Hash64, u64, CapacityAnchorV1,
     kaspa_hashes::Hash, kaspa_hashes::Hash, PublicServiceRulesV1, u8, u64, Hash64);
+use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
+use crate::palw_unified_carrier_and_eligibility_v1::schedule::{SchedulePolicy, NativeRateClockPolicy, meter::CarrierMeter};
+use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
+wire_struct!(Cad1FlowVectorV1; u64,u64,u64,u64,u64,u64,u64,u64,u64,u64);
+wire_struct!(CarrierMeter; Cad1FlowVectorV1,Cad1FlowVectorV1,Cad1FlowVectorV1,Cad1FlowVectorV1,Cad1FlowVectorV1);
+impl NativeWireScanV1 for NativeRateClockPolicy {
+    fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+        frame.step()?;
+        if frame.byte()? > 1 { return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown native rate clock policy")); }
+        u64::scan_native_wire_v1(frame)
+    }
+}
+wire_struct!(SchedulePolicy; CarrierMeter,NativeRateClockPolicy,u32,u32,u64,u64,Hash64,Hash64,Hash64,u32,
+    [u64;6],u64,u64,u64,u64,u64,u32,[u8;32],Cad1FlowVectorV1);
+wire_struct!(IsolatedMinimalActivationV1; u16,Hash64,Hash64,Hash64,u64,CapacityAnchorV1,
+    kaspa_hashes::Hash,kaspa_hashes::Hash,kaspa_hashes::Hash,crate::palw_fast_final600::FastFinalProfileV1,SchedulePolicy);
+
 
 wire_struct!(gc2_certification::DatedReceipt; u16, Hash64, Hash64, Hash64, Hash64, u64);
 wire_struct!(SelectedCertificationReceipt; Hash64, Hash64, Hash64, Hash64, Hash64, [u8; 64]);
@@ -89,6 +106,7 @@ pub(super) fn scan<R: Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io
     if key == super::gc2_protocol_profile::PROFILE_KEY { return super::gc2_protocol_profile::ProtocolProfileRow::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY { return PublicActivationV1::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::CAPACITY_KEY { return IsolatedCapacityV1::scan_native_wire_v1(frame); }
+    if key == super::gc2_protocol_profile::MINIMAL_ACTIVATION_KEY { return IsolatedMinimalActivationV1::scan_native_wire_v1(frame); }
     if key == dealer::PROFILE_KEY { return dealer::DealerProfile::scan_native_wire_v1(frame); }
     if key == fold::TRIALS_KEY || key == lifecycle::PLAN_COUNT { return u32::scan_native_wire_v1(frame); }
     if has_suffix(dealer::ACTIVE_SLOT_PREFIX, 64) { return dealer::DealerGrant::scan_native_wire_v1(frame); }

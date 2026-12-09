@@ -5479,12 +5479,12 @@ impl VirtualStateProcessor {
         let mut withheld = BlockHashMap::default();
         if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
             for block in ghostdag_data.unordered_mergeset_without_selected_parent(){
-                if mergeset_non_daa.contains(block){continue}
-                if let Some((_,nominal))=self.minimal_declared_source_v1(*block).map_err(|e|
+                if mergeset_non_daa.contains(&block){continue}
+                if let Some((_,nominal))=self.minimal_declared_source_v1(block).map_err(|e|
                     PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                         "minimal merged source",&e.to_string())))?{
                     // A non-selected source has no immediate, unique award.
-                    withheld.insert(*block,nominal);
+                    withheld.insert(block,nominal);
                 }
             }
         }
@@ -5628,15 +5628,57 @@ impl VirtualStateProcessor {
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
+        self.palw_v2_reader_state_with_activation_restore_v1(params, false)
+    }
+
+    /// Startup-only reader; never used by a regular template or worker poll.
+    pub(crate) fn palw_v2_cold_reader_state_v1(
+        &self,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+    ) -> kaspa_database::prelude::StoreResult<
+        Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
+    > {
+        self.palw_v2_reader_state_with_activation_restore_v1(params, true)
+    }
+
+    fn palw_v2_reader_state_with_activation_restore_v1(
+        &self,
+        params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+        restore_activation_history: bool,
+    ) -> kaspa_database::prelude::StoreResult<
+        Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
+    > {
+        // Only the lifecycle-specific cold reader drives authenticated slices.
+        // Ordinary reads preserve the existing one-slice pause behavior.
+        let restore_activation = |state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2|
+            -> kaspa_database::prelude::StoreResult<()> {
+            if !restore_activation_history { return Ok(()); }
+            self.restore_minimal_gc2_activation_history_v1(state).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    kaspa_database::prelude::StoreError::DataInconsistency(e.to_string())
+                } else {
+                    kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string())
+                }
+            })
+        };
         let captured = self.lkg_virtual_state.load_full();
         let sink = self.gc2_virtual_ledger_tip_v1(&captured)
             .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
-        if let Some((at, state)) = self.palw_reader_snapshot.lock().as_ref()
-            && *at == sink
-        {
+        // Release the local snapshot mutex before any native history read.
+        let cached = self.palw_reader_snapshot.lock().as_ref()
+            .filter(|(at, _)| *at == sink).map(|(_, state)| Arc::clone(state));
+        if let Some(state) = cached {
+            restore_activation(&state)?;
             state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
                 .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
-            return Ok(Some((sink, Arc::clone(state))));
+            self.check_minimal_gc2_activation_history_v1(&state).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidData {
+                    kaspa_database::prelude::StoreError::DataInconsistency(e.to_string())
+                } else {
+                    kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string())
+                }
+            })?;
+            return Ok(Some((sink, state)));
         }
         // Read the pruning boundary before taking the PALW store lock: pruning
         // writes acquire these locks in that order as well.
@@ -5644,6 +5686,7 @@ impl VirtualStateProcessor {
         let boundary_blue = self.headers_store.get_blue_score(pruning)?;
         let store = self.palw_state_v2_store.read().clone();
         let Some((tip_block, tip_state)) = store.load_tip_cached(params)? else { return Ok(None) };
+        restore_activation(&tip_state)?;
         self.validate_reader_native_checkpoint_v1(&tip_state, params, boundary_blue)?;
         if tip_block == sink {
             tip_state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
@@ -5667,6 +5710,7 @@ impl VirtualStateProcessor {
             &path.added,
         ) {
             Ok(state) => {
+                restore_activation(&state)?;
                 self.validate_reader_native_checkpoint_v1(&state, params, boundary_blue)?;
                 state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
                     .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
@@ -5713,6 +5757,7 @@ impl VirtualStateProcessor {
         let (tip_block, tip_state) = store.load_tip_cached(params).ok().flatten()?;
         if tip_block == at {
             tip_state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
+            self.check_minimal_gc2_activation_history_v1(&tip_state).ok()?;
             return Some((tip_block, tip_state));
         }
         let path = self.ledger_chain_path_v1(tip_block, at).ok()?;
@@ -5732,6 +5777,7 @@ impl VirtualStateProcessor {
                     added.len()
                 );
                 state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
+                self.check_minimal_gc2_activation_history_v1(&state).ok()?;
                 Some((at, Arc::new(state)))
             }
             Err(e) => match store.load_pruning_snapshot_retained_v1(params) {
@@ -5751,6 +5797,7 @@ impl VirtualStateProcessor {
                                 "PALW V2 state tip stands at {tip_block}, template selected parent is {at}, and the path between them cannot be walked ({e}); rebuilt the parent state from the pruning snapshot at {snap_block}"
                             );
                             state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
+                            self.check_minimal_gc2_activation_history_v1(&state).ok()?;
                             Some((at, Arc::new(state)))
                         }
                         Err(snap_err) => {

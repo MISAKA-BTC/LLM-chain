@@ -7,9 +7,7 @@ use std::{io::{self,Read},path::{Path,PathBuf}};
 pub(super) enum Disposition{Waiting,Ready,Complete,Obsolete}
 pub(super) const TAG:&[u8;4]=b"MNR3";
 pub(super) const MINER_TAG:&[u8;4]=b"MNM3";
-#[derive(serde::Deserialize,borsh::BorshSerialize)]
-#[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Settings{version:u16,genesis:Hash64,profile:Hash64,maximum_packets:u32,maximum_bytes:u64}
+use misaka_palw_remote::tb1_exposure::resident_authority::MinimalCollectorSettingsV2 as Settings;
 #[derive(Clone,borsh::BorshDeserialize,borsh::BorshSerialize)]
 pub(super) struct Pending{pub action:Hash64,pub payload:Vec<u8>}
 impl Pending{pub(super) fn is_miner(&self)->bool{self.payload.starts_with(review::miner::MINER_ADMISSION_TAG)}}
@@ -25,7 +23,8 @@ impl Worker{
             return Err(invalid("minimal collector needs an adopted profile and finite storage limits"));
         }
         // The payer must name this exact new purpose/configuration ID in its signed fee plan.
-        let id=hash(&borsh::to_vec(&(b"MISAKA/minimal-review-collector/v2".as_slice(),params.consensus_params_id(),params.consensus_schedule_id(),&cfg))?);
+        cfg.validate()?;
+        let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let max_facts=params.palw_fast_final600.and_then(|p|p.meter).ok_or_else(||invalid("minimal collector canonical meter unavailable"))?.max_facts_bytes;
         let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:0,credit_cursor:0};
         for kind in ["approval","credit"]{

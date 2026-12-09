@@ -11,22 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pair {
-    directory: PathBuf,
-    backup: PathBuf,
-}
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Plan {
-    version: u16,
-    genesis: Hash64,
-    maximum_total_claims: u32,
-    maximum_live_claims: u32,
-    maximum_payload_bytes_per_claim: u64,
-    pairs: Vec<Pair>,
-}
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{ManagedArchivePairV1 as Pair, ManagedArchivePlanV1 as Plan};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManagedClaim {

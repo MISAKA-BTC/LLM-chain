@@ -4,6 +4,7 @@ use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
+mod canonical_work;
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
@@ -1807,7 +1808,9 @@ pub fn prepare_proposal_at(
     params: &Params, state: &PalwChainStateV2, intake_daa: u64, candidate_path: &Path, request_path: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     use kaspa_consensus_core::{
+        palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1,
         palw_qf1::ReadoutMetadata,
+        palw_state_v2::Qf1TerminalUpdate,
         palw_tb1::mad2_admission::{AdmissionProposal, registration},
         palw_tir_container_v1::palw_tir_bound_container_v1,
         tx::Transaction,
@@ -1830,13 +1833,16 @@ pub fn prepare_proposal_at(
         deadline_exclusive: u64,
         measurement_ref: Option<Hash64>,
         fees: [Funding; 2],
+        #[serde(default)]
+        canonical_work: Option<canonical_work::Request>,
     }
 
     let point = state.last_point().ok_or("missing selected parent")?;
     let candidate: Candidate = serde_json::from_slice(&read(candidate_path, 1 << 20)?)?;
     let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
-    check_fee_inputs(state, &request.fees)?;
-    let [opening_fee, disclosure_fee] = request.fees;
+    let mut fees = Vec::from(request.fees);
+    if let Some(work) = &request.canonical_work { fees.push(work.disclosure_fee.clone()); }
+    check_fee_inputs(state, &fees)?;
     if candidate.network != params.net.to_string() || request.deadline_exclusive <= intake_daa {
         return Err("expected a candidate for the selected network and a future deadline".into());
     }
@@ -1848,7 +1854,7 @@ pub fn prepare_proposal_at(
     let mut wire = vec![0; candidate.program_disclosure_hex.len() / 2];
     if !candidate.program_disclosure_hex.len().is_multiple_of(2) { return Err("odd HEX64 disclosure length".into()); }
     faster_hex::hex_decode(candidate.program_disclosure_hex.as_bytes(), &mut wire)?;
-    let proposal = AdmissionProposal {
+    let mut proposal = AdmissionProposal {
         proposal_id: request.proposal_id,
         model: candidate.class_id,
         artifact_root: candidate.inventory_root,
@@ -1862,26 +1868,46 @@ pub fn prepare_proposal_at(
         generation: state.next_admission_generation(candidate.class_id, intake_daa).ok_or("model cannot open a new generation")?,
         deadline_exclusive: request.deadline_exclusive,
     };
+    // Authenticate the original descriptor before replacing its registration hash
+    // with the exact canonical-work wrapper in this new BFT generation.
+    check_candidate_disclosure(&proposal, state, &wire, params, intake_daa, candidate.tokenizer_id)?;
+    let canonical = request.canonical_work.as_ref().map(|work|
+        canonical_work::derive(params, state, intake_daa, &proposal, &wire, work)).transpose()?;
+    if let Some(work) = &canonical { proposal.registration_ref = work.body.registration_ref(); }
     if state.effective_admission_at_cut(proposal.model, intake_daa, params.palw_current_protocol_cut()).is_some_and(|decision| {
         decision.yes && decision.proposal.descriptor == proposal.descriptor
             && decision.proposal.registration_ref == proposal.registration_ref && decision.proposal.kernel_contract == proposal.kernel_contract
     }) {
-        return Err("selected state already has an effective YES for this HEX64 definition".into());
+        return Err("selected state already has an effective YES for this exact model definition".into());
     }
-    check_candidate_disclosure(&proposal, state, &wire, params, intake_daa, candidate.tokenizer_id)?;
     let config = Config::new(params.clone());
     let mut disclosure = registration::HEX64_TAG.to_vec();
     disclosure.extend_from_slice(&wire);
-    let transactions = [fund(&config, opening_fee, proposal.evidence_payload()?)?, fund(&config, disclosure_fee, disclosure)?];
+    let mut payloads = vec![proposal.evidence_payload()?, disclosure];
+    if let Some(work) = &canonical { payloads.push(work.body.payload()?); }
+    let fee_quote = if canonical.is_some() { Some(canonical_work::quote_group(&config, &fees, &payloads)?) } else { None };
+    let transactions = fees.into_iter().zip(payloads).map(|(fee, payload)| fund(&config, fee, payload)).collect::<Result<Vec<_>, _>>()?;
     let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>()?;
     let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-    // Registered HEX64 is checked against the historical class. This command never proposes a new class registration.
-    let (marker, _) = state.common_admission_update(&native, network.as_bytes(), intake_daa, params, |_, _| false)
+    // The registered class and the complete optional CCU disclosure are checked
+    // by the same native opening issuer used during ordinary block acceptance.
+    let (marker, update) = state.common_admission_update(&native, network.as_bytes(), intake_daa, params, |_, _| false)
         .ok_or("proposal or disclosure rejected at the selected parent")?;
     if marker != proposal.commitment(authority) { return Err("unexpected proposal commitment".into()); }
-    Ok(serde_json::json!({"point":point.block,"selectedParent":point.block,"reviewDaa":intake_daa,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
-        "transactionIds":[native[0].id(),native[1].id()],"generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
-        "transactions":transactions}))
+    if canonical.is_some() && !matches!(update, Qf1TerminalUpdate::CommonOpening(_, registration::RegistrationOpening::CanonicalWork(_))) {
+        return Err("canonical disclosure did not produce the native model-work opening".into());
+    }
+    let mut report = serde_json::json!({"point":point.block,"selectedParent":point.block,"reviewDaa":intake_daa,"proposalId":proposal.proposal_id,"descriptor":proposal.descriptor,
+        "transactionIds":native.iter().map(Transaction::id).collect::<Vec<_>>(),"generation":proposal.generation,"deadlineExclusive":proposal.deadline_exclusive,"commitment":Hash64::from_bytes(marker),
+        "transactions":transactions});
+    if let Some(work) = canonical {
+        let terms = ModelAdmissionPacketTermsV1 { version: 1, profile: work.body.network_profile, commitment: Hash64::from_bytes(marker) };
+        terms.check_group(params, &native, intake_daa)?;
+        report["modelAdmission"] = serde_json::to_value(terms)?;
+        report["canonicalWork"] = work.report;
+        report["feeQuote"] = fee_quote.ok_or("missing canonical model fee preflight")?;
+    }
+    Ok(report)
 }
 
 #[derive(Clone, Deserialize)]

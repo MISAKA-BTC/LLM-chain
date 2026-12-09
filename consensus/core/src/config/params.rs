@@ -4722,7 +4722,7 @@ impl Params {
     /// between those heights. Closing that needs a shared height in the handshake, which this
     /// message does not carry.
     pub fn consensus_identity_id(&self) -> Hash {
-        let mut normalized = self.clone();
+        let mut normalized = self.without_isolated_minimal_activation();
         // Active at genesis stays distinguishable; anything else is "not yet".
         normalized.for_each_fence(&mut |score| *score = if *score == 0 { 0 } else { u64::MAX });
         normalized.normalize_values_a_scheduled_fence_drags_with_it();
@@ -5706,6 +5706,10 @@ impl Params {
                 return Err("isolated prospective capacity cannot overlay a public activation".into());
             }
             let original = self.isolated_gc2.ok_or("capacity requires an installed isolated P2 base")?;
+            if original.minimal_activation().is_some() {
+                return if original.capacity() == Some(capacity) { Ok(()) }
+                    else { Err("capacity cannot alter the exact predecessor of an installed MinimalGC2 activation".into()) };
+            }
             if original.capacity().is_some_and(|old| old != capacity) {
                 return Err("an installed prospective capacity cannot be replaced".into());
             }
@@ -5725,8 +5729,8 @@ impl Params {
         #[cfg(feature = "private-integration-config")]
         if let Some(profile) = self.isolated_gc2 {
             if let Some(capacity) = profile.capacity() {
-                let mut prior = self.clone();
-                prior.isolated_gc2 = Some(profile.without_capacity());
+                let mut prior = self.without_isolated_minimal_activation();
+                prior.isolated_gc2 = Some(profile.without_minimal_activation().without_capacity());
                 capacity.validate_against_params(&prior)?;
             }
         }

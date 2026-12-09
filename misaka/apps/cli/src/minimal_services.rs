@@ -8,6 +8,8 @@ use serde_json::Value;
 use std::{path::{Path,PathBuf},io::Write};
 mod operator;
 mod job;
+mod authority;
+pub(crate) use authority::{AuthorityArgs,run as resident_authority};
 pub(crate) use operator::{OperatorArgs,run as register_operator};
 pub(crate) use job::{JobArgs,run as sign_job};
 
@@ -68,7 +70,7 @@ async fn submit(nv:&NodeView,tx:&Transaction,enabled:bool)->Result<(),CliError>{
     Ok(())
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct QuoteArgs {
     #[arg(long)] pub pinned_block:Hash64,
     #[arg(long)] pub offer:Hash64,
@@ -105,7 +107,7 @@ pub(crate) async fn quote(ctx:&Ctx,a:QuoteArgs)->CliResult{
         }else{format!("No pending earned fee for offer {} and allocation {} at {}.\n",a.offer,a.allocation,a.pinned_block)});
     Ok(())
 }
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct PendingArgs {
     #[arg(long)] pub pinned_block:Hash64,
     #[arg(long)] pub after:Option<Hash64>,

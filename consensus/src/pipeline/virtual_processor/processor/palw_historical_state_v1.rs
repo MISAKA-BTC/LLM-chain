@@ -28,6 +28,21 @@ pub(super) struct PalwHistoricalViewV1 {
     pruning_point: BlockHash,
 }
 
+impl PalwHistoricalViewV1 {
+    /// An incomplete capture grants storage-only activation validation solely
+    /// for its exact importing point. It never admits a cached old sink or a
+    /// historical request from another active import session.
+    pub(super) fn check_minimal_activation_import_point_v1(&self, point: BlockHash) -> io::Result<()> {
+        if (!self.stable || self.active.is_some()) && self.pruning_point != point {
+            return Err(pending("MinimalGC2 incomplete import capture names a different native point"));
+        }
+        if self.active.is_some_and(|active| active.point != point || active.epoch != self.epoch) {
+            return Err(pending("MinimalGC2 active import session differs from its exact native point/epoch"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HistoricalStateKeyV1 {
     view: PalwHistoricalViewV1,
@@ -82,7 +97,11 @@ pub(super) fn walk_error(error: PalwStateWalkError) -> Error {
 }
 
 impl VirtualStateProcessor {
-    pub(super) fn palw_historical_view_checked_v1(&self) -> io::Result<PalwHistoricalViewV1> {
+    /// Capture the existing import/pruning generation without interpreting an
+    /// active import as completed history. Only storage-only validators running
+    /// under their caller's native point/session guards may use this capture.
+    /// Ordinary historical readers below still require a stable completed view.
+    pub(super) fn palw_historical_view_capture_v1(&self) -> io::Result<PalwHistoricalViewV1> {
         let meta = self.pruning_meta_stores.try_read().ok_or_else(|| pending("historical import metadata is changing"))?;
         let import = meta.import_session().map_err(reader_store_io_error)?;
         let stable = meta.try_pruning_utxoset_stable_flag().map_err(reader_store_io_error)?;
@@ -90,8 +109,20 @@ impl VirtualStateProcessor {
         let pruning_point = self.pruning_point_store.try_read()
             .ok_or_else(|| pending("historical pruning point is changing"))?
             .pruning_point().map_err(reader_store_io_error)?;
-        if !stable || import.active.is_some() { return Err(pending("historical import view is incomplete")); }
         Ok(PalwHistoricalViewV1 { epoch: import.epoch, active: import.active, stable, pruning_point })
+    }
+
+    pub(super) fn check_palw_historical_capture_v1(&self, view: &PalwHistoricalViewV1) -> io::Result<()> {
+        if self.palw_historical_view_capture_v1()? != *view {
+            return Err(pending("historical import/pruning generation changed"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn palw_historical_view_checked_v1(&self) -> io::Result<PalwHistoricalViewV1> {
+        let view = self.palw_historical_view_capture_v1()?;
+        if !view.stable || view.active.is_some() { return Err(pending("historical import view is incomplete")); }
+        Ok(view)
     }
 
     pub(super) fn check_palw_historical_view_v1(&self, view: &PalwHistoricalViewV1) -> io::Result<()> {
@@ -178,6 +209,7 @@ impl VirtualStateProcessor {
         }
         state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
             .map_err(invalid)?;
+        self.check_minimal_gc2_activation_history_v1(&state)?;
         if state.state_root() != expected_root {
             return Err(invalid("historical restored native root differs from retained target root"));
         }

@@ -1180,6 +1180,20 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// Recheck an unsigned finite lease against its authenticated source and
+    /// the current candidate clocks, real collateral and reserved capacity.
+    fn palw_fast_cycle_lease_preflight_v1(&self, _tip: BlockHash,
+        _lease: &crate::palw_fast_final600::cycle::CycleLeaseV1) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Recheck the exact signed Job at the current candidate clocks and UTXOs.
+    /// The original selected source and snapshot remain immutable on retries.
+    fn palw_fast_job_preflight_v1(&self, _tip: BlockHash,
+        _offer: &crate::palw_fast_final600::offer::JobOfferV1) -> std::io::Result<bool> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn palw_fast_exec_close_v2(&self, _tip: BlockHash, _cycle: Hash64)
         -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::execution::PreparedExecCloseV2>> {
         Err(std::io::ErrorKind::Unsupported.into())

@@ -212,14 +212,18 @@ impl Params {
                 "public GC2 requires both the installed profile and exact predecessor",
             )),
         }
+        self.validate_isolated_minimal_activation().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
+            "isolated MinimalGC2 differs from its exact predecessor or explicitly adopted native policies",
+        ))?;
         self.validate_gc2_capacity().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
             "isolated capacity differs from its exact predecessor or protected resource rules",
         ))?;
         #[cfg(feature = "private-integration-config")]
         if let Some(profile) = self.isolated_gc2 {
-            let mut predecessor = self.clone();
-            predecessor.isolated_gc2 = Some(profile.without_capacity());
-            if crate::palw_gc2::profile::Gc2Profile::adopt(&predecessor, *profile.manifest()) != Ok(profile.without_capacity()) {
+            let base = profile.without_minimal_activation().without_capacity();
+            let mut predecessor = self.without_isolated_minimal_activation();
+            predecessor.isolated_gc2 = Some(base);
+            if crate::palw_gc2::profile::Gc2Profile::adopt(&predecessor, *profile.manifest()) != Ok(base) {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                     "isolated GC2 profile no longer matches the paid genesis and legacy rule pins",
                 ));

@@ -3157,12 +3157,22 @@ impl VirtualStateProcessor {
                 if registration.as_ref().is_ok_and(|(_, row, _)| row.gc2_terms.is_some()) {
                     use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
                     match self.gc2_original_admission_input_v1(state, selected_parent, &close, economic_reference, &candidate) {
-                        Ok(input) => Qf1OriginalAdmission::prepare_certified_gc2(&chain, state, source, &close, &candidate, &input),
+                        Ok(input) => match Qf1OriginalAdmission::prepare_certified_gc2_native_v1(&chain, state, source, &close, &candidate, &input) {
+                            Ok(receipt) => Ok(receipt),
+                            Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why)) => Err(why),
+                            Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why)) =>
+                                return Err(PalwLocalTransitionFaultV1::Resource(why)),
+                        },
                         Err(Gc2OriginalInputFaultV1::Invalid(_)) => Err("invalid full-width GC2 Original input"),
                         Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable)),
                     }
                 } else {
-                    Qf1OriginalAdmission::prepare_certified(&chain, state, source, &close, &candidate)
+                    match Qf1OriginalAdmission::prepare_certified_native_v1(&chain, state, source, &close, &candidate) {
+                        Ok(receipt) => Ok(receipt),
+                        Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(why)) => Err(why),
+                        Err(kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why)) =>
+                            return Err(PalwLocalTransitionFaultV1::Resource(why)),
+                    }
                 }
             } else {
                 Qf1OriginalAdmission::prepare(&chain, state, source, close_daa, &candidate)
@@ -3433,7 +3443,7 @@ impl VirtualStateProcessor {
             if let Some(receipt)=state.fast_exec_close(reference.close).map_err(Self::minimal_reward_error_v1)?{
                 let close=self.qf1_source_block_at(state,reference.close).map_err(|_|unavailable.clone())?;
                 let (context,registration,_)=state.execution_registration(&close,reference.slot).map_err(Self::minimal_reward_error_v1)?;
-                if source.context.is_some_and(|given|given!=context){
+                if source.registration_context().is_some_and(|given|given!=context){
                     return Err(PrivateMoe2AwardMalformed("minimal source changes accepted EXEC context"))
                 }
                 let slot=Moe2ExecSlot{registration:registration.key,slot:reference.slot,close:reference.close,

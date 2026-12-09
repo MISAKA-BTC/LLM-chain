@@ -206,8 +206,10 @@ impl FrozenJobEconomicsV1 {
         Ok(())
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct JobRewardUseV1 { pub reserved: u64, pub reward: u64, pub unconsumed: u64 }
+crate::palw_native_resource_v1::native_struct!(JobRewardUseV1;reserved,reward,unconsumed);
+crate::palw_native_resource_v1::wire::wire_struct!(JobRewardUseV1;u64,u64,u64);
 
 crate::palw_native_resource_v1::native_struct!(MinimalEconomicsPolicyV1;version,meter,reference_job,target_rule,reward_rule,reward_budget_policy,base_reward_sompi,work_unit,target_cap);
 crate::palw_native_resource_v1::wire::wire_struct!(MinimalEconomicsPolicyV1;u16,Hash64,Hash64,Hash64,Hash64,Hash64,u64,u128,[u8;32]);

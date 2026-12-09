@@ -2,9 +2,7 @@
 use super::*;
 use kaspa_consensus_core::{Hash64, palw_minimal_review_v1::ReviewRoleV1};
 use std::{io::Write, net::{SocketAddr, TcpStream}, path::PathBuf};
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Settings { version:u16, genesis:Hash64, profile:Hash64, collectors:Vec<SocketAddr> }
+use misaka_palw_remote::tb1_exposure::resident_authority::MinimalGatewaySettingsV1 as Settings;
 pub(super) struct Gateway {
     root:PathBuf, collectors:Vec<SocketAddr>, authority:super::worker_authority::Authority,
     cursor:Option<Hash64>, polled:Option<Instant>, warned:Option<Instant>,
@@ -13,6 +11,7 @@ impl Gateway {
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>> {
         let Some(raw)=super::successor_exchange::funding::bounded_packet(&root.join("minimal-review-gateway.json"),4096)? else{return Ok(None)};
         let cfg:Settings=serde_json::from_slice(&raw)?;
+        cfg.validate(3)?;
         if cfg.version!=3 || cfg.genesis!=params.genesis.hash || params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
             || cfg.collectors.is_empty() || cfg.collectors.len()>4
             || cfg.collectors.iter().enumerate().any(|(i,a)|!a.ip().is_loopback()||a.port()==0||cfg.collectors[..i].contains(a)) {

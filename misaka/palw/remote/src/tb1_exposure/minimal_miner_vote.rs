@@ -7,9 +7,10 @@ use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
     palw_minimal_review_v1::{self as review,miner::{self,MinimalMinerAdmissionV1,MinimalMinerWorkV1}}};
 use libcrux_ml_dsa::ml_dsa_87;
 use std::{io,path::{Path,PathBuf}};
-#[derive(serde::Deserialize)]
+pub mod successors;
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-struct Settings{version:u16,genesis:Hash64,profile:Hash64,owner:Hash64,leases:Vec<Hash64>,owner_seed:PathBuf,model:PathBuf}
+pub struct MinimalMinerSettingsV2{pub version:u16,pub genesis:Hash64,pub profile:Hash64,pub owner:Hash64,pub leases:Vec<Hash64>,pub owner_seed:PathBuf,pub model:PathBuf}
 #[derive(Clone,Debug)]
 pub struct SignedMinerAdmissionV1{pub claim:Hash64,pub offer:Hash64,pub payload:Vec<u8>}
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
@@ -18,7 +19,7 @@ fn selected(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,claim:Hash64)->io::Res
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
     let mut called=false;let mut value=None;
     native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
-        if called{return Err(invalid("owner source callback repeated"));}called=true;
+        if called||state.last_point().is_none_or(|point|point.block!=tip){return Err(invalid("owner source callback repeated or changed selected state"));}called=true;
         if state.minimal_review_miner_statement(claim)?.is_none(){value=owner_scope(state,claim)?;}Ok(())
     })?;
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
@@ -66,24 +67,37 @@ pub fn poll_local_miner_admission(native:&dyn ConsensusApi,params:&Params,tip:Ha
 )->io::Result<Option<SignedMinerAdmissionV1>>{
     let Some(profile)=params.palw_fast_final600 else{return Ok(None)};
     let Some(raw)=optional_file(&root.join("minimal-miner-worker.json"),8192)? else{return Ok(None)};
-    let cfg:Settings=serde_json::from_slice(&raw)?;
+    let cfg:MinimalMinerSettingsV2=serde_json::from_slice(&raw)?;
     if cfg.version!=2||cfg.genesis!=params.genesis.hash||cfg.profile!=profile.id()||cfg.leases.is_empty()||cfg.leases.len()>64
         ||cfg.leases.iter().enumerate().any(|(i,id)|*id==Hash64::default()||cfg.leases[..i].contains(id)){
         return Err(invalid("owner accounting worker requires exact finite original leases"));
     }
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
     let Some(scope)=selected(native,tip,epoch,claim)? else{return Ok(None)};
-    if scope.profile!=cfg.profile||!cfg.leases.contains(&scope.lease)||kaspa_hashes::blake2b_512_address_payload(&scope.owner)!=cfg.owner{return Ok(None)}
+    if scope.profile!=cfg.profile||kaspa_hashes::blake2b_512_address_payload(&scope.owner)!=cfg.owner{return Ok(None)}
+    let admitted_daa=native.get_header(tip).map_err(io::Error::other)?.daa_score.max(native.get_virtual_daa_score());
+    // The sidecar expands only an exact lease lineage. Keep the old raw config
+    // identity so every signature still consumes its original resident budget.
+    let successor_permission=if cfg.leases.contains(&scope.lease){None}else{
+        let Some(permission)=successors::read(root,params,&cfg,&raw,&scope,admitted_daa)? else{return Ok(None)};
+        if !permission.permits(native,tip,epoch,&scope)?{return Ok(None)}Some(permission)
+    };
     let seed_path=root.join(&cfg.owner_seed);let directory=seed_path.parent().ok_or_else(||invalid("owner seed lacks original journal directory"))?;
     let duty=hash(&borsh::to_vec(&(b"MISAKA/minimal-owner-duty/v2".as_slice(),cfg.genesis,cfg.profile,scope.registration_id,scope.owner))?);
     let name=format!("minimal-owner-{duty}");let _lock=lock(directory,&name)?;
     let maximum=profile.meter.ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,"owner canonical meter unavailable"))?.max_facts_bytes as usize
         +review::MAX_APPROVAL_BYTES+12;
     let authority=MinimalWorkerScopeV1{worker_configuration:worker_configuration_id(&raw),duty,binding:hash(&borsh::to_vec(&scope)?),
-        worker_key:scope.owner,admitted_daa:native.get_header(tip).map_err(io::Error::other)?.daa_score.max(native.get_virtual_daa_score()),
+        worker_key:scope.owner,admitted_daa,
         tip,import_epoch:epoch,signed_bytes:maximum as u64};
     authorize(&authority)?;
-    let recheck=||->io::Result<()>{if selected(native,tip,epoch,claim)?.as_ref()!=Some(&scope){return Err(io::ErrorKind::WouldBlock.into())}Ok(())};
+    if let Some(permission)=&successor_permission{permission.pin(directory)?;}
+    let recheck=||->io::Result<()>{
+        if selected(native,tip,epoch,claim)?.as_ref()!=Some(&scope){return Err(io::ErrorKind::WouldBlock.into())}
+        if let Some(permission)=&successor_permission{
+            if !permission.permits(native,tip,epoch,&scope)?{return Err(io::ErrorKind::WouldBlock.into())}
+        }Ok(())
+    };
     if let Some(payload)=optional_file(&directory.join(format!("{name}.admission")),maximum)?{
         let row=MinimalMinerAdmissionV1::decode(&payload,profile.meter.unwrap().max_facts_bytes)?;
         let expected=statement(native,tip,epoch,&scope,&row.facts)?;

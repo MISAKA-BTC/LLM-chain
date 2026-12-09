@@ -93,6 +93,7 @@ mod wallet;
 mod wallet_auth;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use kaspa_hashes::Hash64;
 
 /// Stable process exit codes (shared with the wider `misaka` CLI design).
 pub mod exit {
@@ -255,6 +256,12 @@ struct Cli {
     #[arg(long, global = true, num_args = 2, value_names = ["FILE", "SHA256"],
         requires = "gc2_isolated_profile")]
     gc2_capacity: Vec<String>,
+
+    /// First addition of a pinned minimal-GC2 lane to the same isolated P2 profile.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, num_args = 2, value_names = ["FILE", "SHA256"],
+        requires = "gc2_isolated_profile")]
+    minimal_gc2_activation: Vec<String>,
 
     #[command(subcommand)]
     command: Command,
@@ -2188,6 +2195,8 @@ enum PalwCmd {
     },
     /// Sign an explicit native common Panel enrollment and save its ordinary carrier. Submit only with --submit.
     MinimalOperator(minimal_services::OperatorArgs),
+    /// Prepare, sign and inspect finite resident worker and payer authority.
+    ResidentAuthority(minimal_services::AuthorityArgs),
     /// Sign the prepared v2 Job with owner, native reward owner and payer consents; save its ordinary carrier.
     SignReviewJob(minimal_services::JobArgs),
     /// Inspect one earned fixed service-payment instruction at a pinned parent. Read-only.
@@ -4208,6 +4217,9 @@ async fn run_cli() -> std::process::ExitCode {
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }
                     | PalwCmd::Gc2Panel(_) | PalwCmd::Gc2Deal(_) | PalwCmd::Gc2Plan(_) | PalwCmd::Gc2Capacity(_)
+                    | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
+                    | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
+                    | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
                     | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
@@ -4227,6 +4239,14 @@ async fn run_cli() -> std::process::ExitCode {
                     params.validate_palw_v2().map_err(|e| e.to_string())?;
                 } else if !cli.gc2_capacity.is_empty() {
                     return Err("expected --gc2-capacity FILE SHA256".into());
+                }
+                if let [path, digest] = cli.minimal_gc2_activation.as_slice() {
+                    let descriptor = kaspa_consensus_core::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1::load_pinned(
+                        path.as_ref(), digest)?;
+                    params.install_isolated_minimal_activation(descriptor)?;
+                    params.validate_palw_v2().map_err(|e| e.to_string())?;
+                } else if !cli.minimal_gc2_activation.is_empty() {
+                    return Err("expected --minimal-gc2-activation FILE SHA256".into());
                 }
                 Ok(params)
             }) {
@@ -5058,6 +5078,7 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
             Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
         Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
+        Command::Palw(PalwCmd::ResidentAuthority(args)) => Box::pin(minimal_services::resident_authority(ctx,args)),
         Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
         Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx,args)),
         Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx,args)),

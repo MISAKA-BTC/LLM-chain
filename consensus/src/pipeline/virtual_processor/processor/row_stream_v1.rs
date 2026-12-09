@@ -70,6 +70,7 @@ impl VirtualStateProcessor {
                             &why.to_string(),
                         ))
                     })?;
+                    self.validate_minimal_gc2_activation_restore_v1(state)?;
                     self.validate_native_checkpoint_headers_v1(state, boundary_blue)?;
                     match inventory.matches_state(state) {
                         Ok(true) => Ok(()),

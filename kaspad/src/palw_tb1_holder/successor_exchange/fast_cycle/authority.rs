@@ -9,23 +9,17 @@ use kaspa_consensus_core::{
 };
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
 use serde::{Deserialize, Serialize};
+use misaka_palw_remote::tb1_exposure::resident_authority::{CycleWorkerPolicyTermsV1 as Terms,SignedCycleWorkerPolicyV1 as Signed, SignedReviewRandomnessV2 as ReviewPermitV2};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
 };
+#[cfg(test)]
+use misaka_palw_remote::tb1_exposure::resident_authority::ReviewRandomnessTermsV2 as ReviewPermitTermsV2;
 const DOMAIN: &[u8] = b"MISAKA/PALW/FastFinal600/resident-worker-policy/v1";
 const MAX_ACTIONS: usize = 131072;
 const REVIEW_DOMAIN:&[u8]=b"MISAKA/PALW/MinimalGC2/randomness-worker-policy/v2";
-#[derive(Serialize,Deserialize,BorshSerialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewPermitTermsV2{
-    version:u16,genesis:Hash64,consensus_params:kaspa_hashes::Hash,consensus_schedule:kaspa_hashes::Hash,
-    profile:Hash64,holder:Hash64,base_authority:Hash64,purposes:Vec<u8>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReviewPermitV2{terms:ReviewPermitTermsV2,signature_hex:String}
 fn read_review_permit(root:&Path,base:&Terms,id:Hash64,key:&MLDSA87VerificationKey)->io::Result<Vec<u8>>{
     let Some(raw)=bounded_packet(&root.join("fast-review-randomness-policy-v2.json"),16384)? else{return Ok(Vec::new())};
     let permit:ReviewPermitV2=serde_json::from_slice(&raw)?;let t=&permit.terms;
@@ -38,35 +32,6 @@ fn read_review_permit(root:&Path,base:&Terms,id:Hash64,key:&MLDSA87VerificationK
     ml_dsa_87::portable::verify(key,&body,REVIEW_DOMAIN,&signature).map_err(|_|bad("invalid independent randomness purpose signature"))?;
     retain_once(root,&format!("fast-review-randomness-authority-v2-{id}"),&[body.as_slice(),signature.as_slice()].concat())?;
     Ok(permit.terms.purposes)
-}
-#[derive(Clone, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Terms {
-    pub version: u16,
-    pub genesis: Hash64,
-    pub consensus_params: kaspa_hashes::Hash,
-    pub consensus_schedule: kaspa_hashes::Hash,
-    pub profile: Hash64,
-    pub holder: Hash64,
-    pub not_before_daa: u64,
-    pub expires_daa: u64,
-    pub drain_until_daa: u64,
-    pub first_sequence: u64,
-    pub end_sequence_exclusive: u64,
-    pub maximum_leases: u32,
-    pub maximum_rounds: u32,
-    pub maximum_actions: u32,
-    pub maximum_signed_bytes: u64,
-    pub maximum_private_bytes: u64,
-    pub maximum_private_attempts_per_route: u8,
-    pub maximum_pending_packets: u32,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Signed {
-    terms: Terms,
-    verification_key_hex: String,
-    signature_hex: String,
 }
 #[derive(Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 struct Round {
@@ -115,14 +80,16 @@ pub(super) fn hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {
     }
     Ok(out)
 }
-impl Terms {
+trait LocalWorkerTerms { fn validate(&self,params:&Params,key:&MLDSA87VerificationKey)->io::Result<()>; }
+impl LocalWorkerTerms for Terms {
     fn validate(&self, params: &Params, key: &MLDSA87VerificationKey) -> io::Result<()> {
+        self.check_finite()?;
         if self.version != 1
             || self.genesis != params.genesis.hash
             || self.consensus_params != params.consensus_params_id()
             || self.consensus_schedule != params.consensus_schedule_id()
             || params.palw_fast_final600.map(|p| p.id()) != Some(self.profile)
-            || self.holder != Hash64::from_bytes(kaspa_hashes::blake2b_512_address_payload(key.as_ref()))
+            || self.holder != kaspa_hashes::blake2b_512_address_payload(key.as_ref())
             || self.not_before_daa >= self.expires_daa
             || self.expires_daa > self.drain_until_daa
             || self.drain_until_daa == u64::MAX
@@ -300,6 +267,32 @@ impl Authority {
         retain_once(root, &format!("fast-cycle-action-{}-{}", self.id, self.actions.len()), &borsh::to_vec(&row)?)?;
         self.add(row)
     }
+    pub(super) fn check_job_reservation(&self,template:Hash64,ordinal:u64,sequence:u64,message:&[u8])->io::Result<()> {
+        if !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&sequence) {
+            return Err(bad("retained Job leaves original sequence authority"));
+        }
+        let id=digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(),template,ordinal))?);
+        let signed_bytes=(message.len() as u64).checked_add(3*4627).ok_or_else(||bad("Job signing bytes overflow"))?;
+        let expected=Action{id,binding:digest(message),signed_bytes,private_bytes:0};
+        if self.actions.get(&id)!=Some(&expected){return Err(bad("SigningStateUncertain: retained Job lacks its exact original action reservation"));}
+        Ok(())
+    }
+    pub(super) fn job(
+        &mut self,
+        root: &Path,
+        daa: u64,
+        template: Hash64,
+        ordinal: u64,
+        sequence: u64,
+        message: &[u8],
+    ) -> io::Result<()> {
+        if !(self.terms.first_sequence..self.terms.end_sequence_exclusive).contains(&sequence) {
+            return Err(bad("job signature leaves finite resident sequence authority"));
+        }
+        let id = digest(&borsh::to_vec(&(b"cycle-job-offer".as_slice(), template, ordinal))?);
+        let signed_bytes = (message.len() as u64).checked_add(3 * 4627).ok_or_else(|| bad("job signature byte overflow"))?;
+        self.reserve(root, daa, Action { id, binding: digest(message), signed_bytes, private_bytes: 0 })
+    }
     pub fn packet(&mut self, root: &Path, daa: u64, round: Hash64, name: &str, message: &[u8]) -> io::Result<()> {
         if !self.rounds.iter().any(|r| r.round == round) && !self.review_rounds.iter().any(|r| r.duty.round == round) {
             return Err(bad("cycle signature has no finite duty reservation"));
@@ -321,6 +314,29 @@ impl Authority {
 #[cfg(test)]
 mod purpose_tests{
     use super::*;
+    #[test]
+    fn restarting_the_exact_job_intent_keeps_three_signatures_and_original_action_debit() {
+        let root=tempfile::tempdir().unwrap();let h=Hash64::from_u64_word;
+        let terms=Terms{version:1,genesis:h(1),consensus_params:Default::default(),consensus_schedule:Default::default(),
+            profile:h(2),holder:h(3),not_before_daa:1,expires_daa:10,drain_until_daa:20,first_sequence:1,end_sequence_exclusive:4,
+            maximum_leases:2,maximum_rounds:4,maximum_actions:10,maximum_signed_bytes:100000,maximum_private_bytes:100000,
+            maximum_private_attempts_per_route:1,maximum_pending_packets:4};
+        let mut a=Authority{terms,id:h(9),rounds:Vec::new(),review_rounds:Vec::new(),review_purposes:Vec::new(),
+            actions:BTreeMap::new(),signed_bytes:0,private_bytes:0};
+        let template=h(40);let message=b"exact frozen source, nonce, economics and candidate snapshot";
+        a.job(root.path(),5,template,0,1,message).unwrap();
+        let row_name=root.path().join(format!("fast-cycle-action-{}-0",a.id));let raw=std::fs::read(&row_name).unwrap();
+        let keys:[ml_dsa_87::MLDSA87KeyPair;3]=std::array::from_fn(|i|ml_dsa_87::generate_key_pair([30+i as u8;32]));
+        let domains:[&[u8];3]=[b"test-reserved-owner",b"test-reserved-reward",b"test-reserved-payer"];
+        let first=super::super::jobs::signatures_for_reserved(&a,template,0,1,message,domains,&keys).unwrap();
+        let row:Action=borsh::from_slice(&raw).unwrap();a.actions.clear();a.signed_bytes=0;a.add(row).unwrap();
+        let before=a.signed_bytes;a.job(root.path(),15,template,0,1,message).unwrap();
+        let resumed=super::super::jobs::signatures_for_reserved(&a,template,0,1,message,domains,&keys).unwrap();
+        for i in 0..3{assert_eq!(first[i].as_slice(),resumed[i].as_slice());}
+        assert_eq!(a.signed_bytes,before);assert_eq!(a.actions.len(),1);assert_eq!(std::fs::read(&row_name).unwrap(),raw);
+        assert!(super::super::jobs::signatures_for_reserved(&a,template,0,1,b"changed native source",domains,&keys).is_err());
+        assert!(super::super::jobs::signatures_for_reserved(&a,template,1,1,message,domains,&keys).is_err());
+    }
     #[test]
     fn legacy_worker_authority_alone_never_authorizes_independent_review(){
         let root=tempfile::tempdir().unwrap();let h=Hash64::from_u64_word;

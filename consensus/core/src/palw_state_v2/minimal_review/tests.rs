@@ -14,11 +14,14 @@ fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval(
         profile:h(11),original_admission:h(12),claim:h(13),original_block:h(14),work_key:h(15),execution_contract:h(16),
         four_roots:[h(17);4],result_commitment:h(13),operators:[h(18),h(19),h(20)],allocations:[h(21),h(22)],
         approval_ids:[h(23),h(24)],accepted}};
+    let token=VerifiedMinimalApprovalV1{receipt:row.receipt};
+    assert!(token.check_selected_state(&state).is_err(), "a retained token cannot authorize an absent selected receipt");
     let bytes=borsh::to_vec(&row).unwrap();let k=key(APPROVED,row.receipt.claim);
     let mut reader=NativeWireReaderV1::new(bytes.as_slice(),bytes.len() as u64);
     scan_row(&k,&mut reader).unwrap();assert_eq!(reader.remaining(),0);
     route.aux.insert((TABLE,k),bytes);state.kernel_route=Some(route);state.last_point=Some(accepted);
     assert!(state.verified_minimal_approval(row.receipt.claim).is_err());
+    assert!(token.check_selected_state(&state).is_err(), "matching advertised bytes are not native evidence");
     assert!(validate_restored_state(&state).is_err());
 }
 #[test]
@@ -28,4 +31,72 @@ fn unknown_and_legacy_receipt_rows_cannot_be_imported_as_native_state(){
         route.aux.insert((TABLE,k),vec![0]);state.kernel_route=Some(route);
         assert!(validate_restored_state(&state).is_err());
     }
+}
+
+
+/// Routing and persistence regression for multiple winners. These retained-row
+/// fixtures do not issue native approval: full source/lot validation is separate.
+#[test]
+fn concurrent_winners_share_a_lease_without_sharing_role_ownership() {
+    let (base, template, _) = crate::palw_minimal_review_v1::test_candidate_fixture([[1; 2592], [2; 2592]]);
+    let facts = CanonicalExecutionFactsV1 { version: crate::palw_canonical_ccu_v1::VERSION,
+        input_tokens: 2, generated_tokens: 2, stop: crate::palw_canonical_ccu_v1::CanonicalStopV1::Limit,
+        last_token: 1, reused_prefix: None, routes: Vec::new() };
+    assert_eq!(facts.id(), base.source.work.facts);
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = empty_route();
+    let lease = h(600);
+    let mut expected = Vec::new();
+    for i in 0..2u64 {
+        let mut set = base.clone();
+        set.source.claim = h(610 + i);
+        set.source.original_admission = h(620 + i);
+        set.source.registration_id = h(630 + i);
+        set.source.work_key = h(640 + i);
+        set.source.result_commitment = set.source.claim;
+        // The same period, model, candidates and freeze point can produce
+        // several accepted jobs. Work identity remains per natural Original.
+        set.validate().unwrap();
+        let claim = set.source.claim;
+        let work = ReviewRecord { lease, offer: h(650 + i), snapshot: h(660 + i),
+            frozen_clock_ms: 100, set: set.clone(), facts: facts.clone(), miner_signed: Vec::new() };
+        route.aux.insert((TABLE, key(WORK, claim)), borsh::to_vec(&work).unwrap());
+        route.aux.insert((TABLE, key(ACTIVE, claim)), borsh::to_vec(&lease).unwrap());
+        for (j, prototype) in template.iter().enumerate() {
+            let mut allocation = prototype.clone();
+            allocation.claim = claim;
+            allocation.original_admission = set.source.original_admission;
+            allocation.candidate_set = set.id();
+            allocation.randomness.candidate_set = set.id();
+            allocation.liability_lot = i * 2 + j as u64;
+            let id = allocation.id();
+            let row = AllocationRecord { lease, allocated_ms: 200, previous: None, allocation: allocation.clone() };
+            route.aux.insert((TABLE, key(ALLOCATION, id)), borsh::to_vec(&row).unwrap());
+            route.aux.insert((TABLE, role_key(CURRENT, claim, allocation.role)), borsh::to_vec(&id).unwrap());
+            let replay = ReplayRecord { lease, claim, role: allocation.role, allocation: id,
+                signed: vec![i as u8 + 1, j as u8], accepted: allocation.accepted, accepted_ms: 300 };
+            route.aux.insert((TABLE, role_key(REPLAY, claim, allocation.role)), borsh::to_vec(&replay).unwrap());
+            expected.push((claim, allocation.role, id, replay.signed));
+        }
+    }
+    state.kernel_route = Some(route);
+    let all = state.minimal_pending_reviews_after(None, 10).unwrap();
+    assert_eq!(all.len(), 2, "the worker must discover both jobs from the same service lease");
+    let first = state.minimal_pending_reviews_after(None, 1).unwrap();
+    let second = state.minimal_pending_reviews_after(Some(first[0].source.claim), 1).unwrap();
+    assert_eq!(second.len(), 1);
+    assert_ne!(first[0].source.claim, second[0].source.claim);
+    let ids: std::collections::BTreeSet<_> = expected.iter().map(|(_, _, id, _)| *id).collect();
+    assert_eq!(ids.len(), 4, "neither role nor another winning job can reuse an allocation identity");
+    for (claim, role, id, signed) in &expected {
+        assert_eq!(state.minimal_review_allocation(*claim, *role).unwrap().unwrap().id(), *id);
+        assert_eq!(state.minimal_review_signed_approval(*claim, *role).unwrap(), Some(signed.clone()));
+        assert!(state.verified_minimal_approval(*claim).unwrap().is_none());
+    }
+    // A corrupted current pointer must not silently alias the other winner.
+    let (claim, role, _, _) = expected[0];
+    let other_id = expected[2].2;
+    state.kernel_route.as_mut().unwrap().aux.insert((TABLE, role_key(CURRENT, claim, role)), borsh::to_vec(&other_id).unwrap());
+    assert!(state.minimal_review_allocation(claim, role).is_err());
+    assert_eq!(state.minimal_review_allocation(expected[2].0, expected[2].1).unwrap().unwrap().id(), other_id);
 }

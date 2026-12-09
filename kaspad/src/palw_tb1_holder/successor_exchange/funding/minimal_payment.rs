@@ -1,6 +1,7 @@
 //! Separate payer-signed authority for earned minimal-review service payments.
 //! Old one-output fee authority cannot authorize these two-output transfers.
 use super::{bounded_packet,invalid};
+use misaka_palw_remote::tb1_exposure::resident_authority::SignedPaymentSuccessorsV3 as SignedSuccessors;
 use kaspa_consensus_core::{Hash64,config::params::Params,tx::TransactionOutpoint,
     palw_minimal_review_v1::fees::MinimalReviewFeeQuoteV1};
 use libcrux_ml_dsa::ml_dsa_87;
@@ -8,51 +9,20 @@ use borsh::{BorshDeserialize,BorshSerialize};
 use std::{collections::BTreeMap,io,path::Path};
 const DOMAIN:&[u8]=b"MISAKA/autonomous-minimal-review-payment-policy/v2";
 const MAX_ACTIONS:usize=4096;
-#[derive(serde::Deserialize,serde::Serialize,BorshDeserialize,BorshSerialize)]
-#[serde(deny_unknown_fields)]
-struct Terms{
-    version:u16,genesis:Hash64,network:Hash64,consensus_params:kaspa_hashes::Hash,consensus_schedule:kaspa_hashes::Hash,
-    profile:Hash64,payer:Hash64,fee_plan:Hash64,leases:Vec<Hash64>,not_before_daa:u64,expires_daa:u64,drain_until_daa:u64,
-    maximum_actions:u32,maximum_fee_per_action_sompi:u64,maximum_total_fees_sompi:u64,maximum_service_sompi:u64,
-    maximum_reserved_input_sompi:u64,maximum_signed_bytes:u64,maximum_retry_bytes:u64,
-}
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Signed{terms:Terms,verification_key_hex:String,signature_hex:String}
+const SUCCESSOR_DOMAIN:&[u8]=b"MISAKA/autonomous-minimal-review-payment-successors/v3";
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{MinimalPaymentTermsV2 as Terms, SignedMinimalPaymentPolicyV2 as Signed};
 #[derive(Clone,Debug,PartialEq,Eq,BorshDeserialize,BorshSerialize)]
 struct Record{
     action:Hash64,binding:Hash64,offer:Hash64,lease:Hash64,allocation:Hash64,input:TransactionOutpoint,
     input_sompi:u64,service_sompi:u64,fee_sompi:u64,signed_bytes:u64,admitted_daa:u64,
 }
-pub(super) struct Policy{terms:Terms,id:Hash64,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64,pub cursor:Option<Hash64>}
+pub(super) struct Policy{terms:Terms,id:Hash64,successors:Option<super::super::successor_scope::Scope>,rows:BTreeMap<Hash64,Record>,fees:u64,service:u64,inputs:u64,bytes:u64,pub cursor:Option<Hash64>}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
 fn hex<const N:usize>(s:&str)->io::Result<[u8;N]>{
     if s.len()!=2*N||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(invalid("invalid minimal payment authority key/signature"));}
     let mut out=[0;N];for(i,p)in s.as_bytes().chunks_exact(2).enumerate(){
         let n=|b:u8|if b<=b'9'{b-b'0'}else{b.to_ascii_lowercase()-b'a'+10};out[i]=16*n(p[0])+n(p[1]);
     }Ok(out)
-}
-impl Terms{
-    fn check(&self)->io::Result<()>{
-        if self.version!=2||self.genesis==Hash64::default()||self.network==Hash64::default()||self.profile==Hash64::default()
-            ||self.payer==Hash64::default()||self.fee_plan==Hash64::default()||self.leases.is_empty()||self.leases.len()>512
-            ||self.leases.iter().enumerate().any(|(i,id)|*id==Hash64::default()||self.leases[..i].contains(id))
-            ||self.not_before_daa>=self.expires_daa||self.expires_daa>self.drain_until_daa||self.drain_until_daa==u64::MAX
-            ||self.maximum_actions==0||self.maximum_actions as usize>MAX_ACTIONS||self.maximum_fee_per_action_sompi==0
-            ||self.maximum_fee_per_action_sompi>self.maximum_total_fees_sompi||self.maximum_service_sompi==0
-            ||self.maximum_service_sompi.checked_add(self.maximum_total_fees_sompi).is_none_or(|n|n>=self.maximum_reserved_input_sompi)
-            ||self.maximum_signed_bytes==0||self.maximum_signed_bytes.checked_mul(5).is_none_or(|n|n>self.maximum_retry_bytes){
-            return Err(invalid("minimal payment authority lacks exact finite leases, money, clock or byte limits"));
-        }Ok(())
-    }
-    fn params(&self,p:&Params)->io::Result<()>{
-        self.check()?;
-        let network=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(p.net.to_string().as_bytes(),Some(p.genesis.hash));
-        if self.genesis!=p.genesis.hash||self.network!=network||self.consensus_params!=p.consensus_params_id()
-            ||self.consensus_schedule!=p.consensus_schedule_id()||p.palw_fast_final600.is_none_or(|f|f.id()!=self.profile){
-            return Err(invalid("minimal payment authority changes adopted native profile"));
-        }Ok(())
-    }
 }
 impl Policy{
     pub(super) fn open(root:&Path,genesis:Hash64,fee_plan:Hash64,payer:&ml_dsa_87::MLDSA87VerificationKey)->io::Result<Option<Self>>{
@@ -66,7 +36,21 @@ impl Policy{
         ml_dsa_87::portable::verify(&key,&body,DOMAIN,&signature).map_err(|_|invalid("invalid minimal payment policy signature"))?;
         let id=hash(&[DOMAIN,&body].concat());
         super::super::retain_once(root,&format!("minimal-payment-policy-{id}"),&[body.as_slice(),signature.as_slice()].concat())?;
-        let mut me=Self{terms:signed.terms,id,rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0,cursor:None};
+        let successors=bounded_packet(&root.join("autonomous-minimal-review-payment-successors-v3.json"),32768)?
+            .map(|raw|serde_json::from_slice::<SignedSuccessors>(&raw)).transpose()?;
+        if let Some(s)=&successors {
+            s.terms.scope.validate()?;
+            if s.terms.version!=3||s.terms.genesis!=signed.terms.genesis||s.terms.profile!=signed.terms.profile||s.terms.base_policy!=id {
+                return Err(invalid("payment successor scope changes its original finite payer policy"));
+            }
+            let body=borsh::to_vec(&s.terms)?;
+            let signature=ml_dsa_87::MLDSA87Signature::new(hex::<4627>(&s.signature_hex)?);
+            ml_dsa_87::portable::verify(&key,&body,SUCCESSOR_DOMAIN,&signature).map_err(|_|invalid("invalid payment successor scope signature"))?;
+            super::super::retain_once(root,&format!("minimal-payment-successor-authority-{id}"),&body)?;
+        }
+        // Keep the original ID and every prior debit; the extension cannot
+        // replenish a consumed action, service, input, fee or byte allowance.
+        let mut me=Self{terms:signed.terms,id,successors:successors.map(|s|s.terms.scope),rows:BTreeMap::new(),fees:0,service:0,inputs:0,bytes:0,cursor:None};
         let mut missing=false;
         for i in 0..me.terms.maximum_actions{
             match bounded_packet(&root.join(format!("minimal-payment-reservation-{id}-{i}")),2048)?{
@@ -78,7 +62,10 @@ impl Policy{
     }
     pub(super) fn cap(&self)->u64{self.terms.maximum_fee_per_action_sompi}
     pub(super) fn check_params(&self,params:&Params)->io::Result<()>{self.terms.params(params)}
-    pub(super) fn permits(&self,lease:Hash64)->bool{self.terms.leases.contains(&lease)}
+    pub(super) fn permits(&self,native:&dyn kaspa_consensus_core::api::ConsensusApi,tip:Hash64,epoch:u64,lease:Hash64)->io::Result<bool>{
+        if self.terms.leases.contains(&lease){return Ok(true);}
+        self.successors.as_ref().map(|s|s.permits(native,tip,epoch,self.terms.profile,lease)).transpose().map(|v|v.unwrap_or(false))
+    }
     pub(super) fn source_busy(&self,action:Hash64,input:TransactionOutpoint)->bool{
         self.rows.values().any(|r|r.action!=action&&r.input==input)
     }
@@ -87,7 +74,7 @@ impl Policy{
     }
     fn check_new(&self,r:&Record)->io::Result<()>{
         if r.action==Hash64::default()||r.binding==Hash64::default()||r.offer==Hash64::default()||r.allocation==Hash64::default()
-            ||!self.permits(r.lease)||self.rows.contains_key(&r.action)||self.source_busy(r.action,r.input)
+            ||r.lease==Hash64::default()||(!self.terms.leases.contains(&r.lease)&&self.successors.is_none())||self.rows.contains_key(&r.action)||self.source_busy(r.action,r.input)
             ||!(self.terms.not_before_daa..self.terms.expires_daa).contains(&r.admitted_daa)
             ||self.rows.len()>=self.terms.maximum_actions as usize||r.fee_sompi==0||r.fee_sompi>self.cap()
             ||r.service_sompi==0||r.fee_sompi.checked_add(r.service_sompi).is_none_or(|n|n>=r.input_sompi)||r.signed_bytes==0
@@ -100,8 +87,10 @@ impl Policy{
     }
     fn add(&mut self,r:Record){self.fees+=r.fee_sompi;self.service+=r.service_sompi;self.inputs+=r.input_sompi;self.bytes+=r.signed_bytes;self.rows.insert(r.action,r);}
     pub(super) fn reserve(&mut self,root:&Path,params:&Params,lease:Hash64,quote:&MinimalReviewFeeQuoteV1,
-        binding:&[u8],prepared:&kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier,daa:u64)->io::Result<Hash64>{
+        binding:&[u8],prepared:&kaspa_pq_validator_core::palw_carrier::PreparedFeeCarrier,daa:u64,
+        native:&dyn kaspa_consensus_core::api::ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Hash64>{
         self.terms.params(params)?;
+        if !self.permits(native,tip,epoch,lease)?{return Err(invalid("payment lease is outside its original or explicitly extended native scope"));}
         if daa>self.terms.drain_until_daa||kaspa_hashes::blake2b_512_address_payload(&quote.payer_key)!=self.terms.payer{
             return Err(invalid("minimal payment payer or drain interval changed"));
         }

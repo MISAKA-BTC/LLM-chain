@@ -7,7 +7,7 @@ use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1};
 use crate::{
     api::ConsensusApi,
     config::params::Params,
-    mldsa87_primitives::{mldsa87_key_id, p2pkh_mldsa87_payload},
+    mldsa87_primitives::p2pkh_mldsa87_payload,
     palw_bond_budget_v1::{PalwBudgetAskV1, PalwBudgetOriginV1},
     palw_fast_final600::{
         ConsensusTimeMs, EXEC_RELEASE_END_MS, FastFinalProfileV1, ORIGINAL_WINDOW_MS, PREPARED_CYCLES_AHEAD,
@@ -41,6 +41,7 @@ fn key(p: &[u8], id: Hash64) -> Vec<u8> {
 fn queue_key(lease: Hash64, sequence: u64) -> Vec<u8> {
     [QUEUE, lease.as_byte_slice(), &sequence.to_be_bytes()].concat()
 }
+fn fee_payer(key: &[u8]) -> Hash64 { kaspa_hashes::blake2b_512_address_payload(key) }
 fn fee_key(input: TransactionOutpoint) -> Vec<u8> {
     [FEE_LOCK, &borsh::to_vec(&input).expect("fixed outpoint")].concat()
 }
@@ -96,7 +97,7 @@ impl AcceptedJobOfferV1 {
         if self.reward_reservation != self.offer.reward_reservation()
             || self.reserved_reward_sompi != self.offer.job.quote.limits.max_reward
             || self.fee_source_amount < self.offer.original_fee.maximum_fee
-            || self.fee_payer != mldsa87_key_id(&self.offer.original_fee.payer_key)
+            || self.fee_payer != fee_payer(&self.offer.original_fee.payer_key)
             || self.original_fee_paid == Some(Hash64::default())
             || self.original_fee_paid.is_some() && self.original_fee_released
         {
@@ -107,6 +108,7 @@ impl AcceptedJobOfferV1 {
 }
 #[derive(Clone)]
 pub struct VerifiedJobAdmission {
+    expected_parent: Hash64,
     receipt: AcceptedJobOfferV1,
     capital: u64,
     ask: PalwBudgetAskV1,
@@ -259,7 +261,7 @@ pub fn verify_admission(
     let (receipt,capital,ask,review_snapshot,review_fee)=project_offer(
         params,native,state,point,body,candidate_spends,unspent,locked)?;
     receipt.validate()?;
-    let proof=VerifiedJobAdmission{receipt,capital,ask,review_snapshot,review_fee};
+    let proof=VerifiedJobAdmission{expected_parent: state.last_point().ok_or_else(||invalid("missing Job parent"))?.block,receipt,capital,ask,review_snapshot,review_fee};
     check_initial_stock(state,&proof)?;
     Ok(proof)
 }
@@ -292,15 +294,45 @@ fn project_offer(
     let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
     let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
     body.validate(&profile)?;
-    // Signed admission and unsigned sizing share the native model, target,
-    // original budget and live UTXO checks. This projection creates no admission
-    // token or ledger writes; only verify_admission can authenticate signatures.
-    if profile.economics.is_some() {
-        state.verify_fast_job_economics(params, &body.job, body.source_anchor, point.daa_score)?;
+    // Revalidate the exact signed source through authenticated selected history.
+    // A later tip cannot reprice the offer or replace its candidate snapshot;
+    // current eligibility, UTXOs and reservations are checked separately below.
+    let mut review_snapshot = None;
+    let mut source_seen = false;
+    let mut check_source = |source: &PalwChainStateV2| -> io::Result<()> {
+        if source_seen { return Err(invalid("Job source reader repeated its authenticated state")); }
+        let at = source.last_point().ok_or(io::ErrorKind::WouldBlock)?;
+        if at.block != body.source_anchor || at.blue_score > parent.blue_score || at.daa_score > parent.daa_score {
+            return Err(invalid("Job source differs from its signed selected ancestor"));
+        }
+        if profile.economics.is_some() {
+            // Quote validity is evaluated at actual inclusion, just as in
+            // the ordinary native quote API. The economic state stays at the
+            // immutable source; a parent before valid_from is still valid.
+            source.verify_fast_job_economics(params, &body.job, body.source_anchor, point.daa_score)?;
+        }
+        if body.review.is_some() {
+            review_snapshot = Some(super::minimal_review::verify_candidate_snapshot(params, source, &body)?);
+        }
+        source_seen = true;
+        Ok(())
+    };
+    if body.source_anchor == parent.block { check_source(state)?; }
+    else {
+        if !native.is_chain_ancestor_of(body.source_anchor, parent.block).map_err(io::Error::other)? {
+            return Err(invalid("Job source anchor is outside selected history"));
+        }
+        native.palw_tb1_read_schedule_state(parent.block, body.source_anchor, &mut check_source)?;
     }
-    let review_snapshot = if body.review.is_some() {
-        Some(super::minimal_review::verify_candidate_snapshot(params, state, &body)?)
-    } else { None };
+    if !source_seen { return Err(io::ErrorKind::WouldBlock.into()); }
+    if let Some(given) = body.job.economics {
+        let current = state.verified_model_work(params, body.job.class_id, body.job.accepted_model, point.daa_score)?
+            .ok_or_else(||invalid("offered model is no longer eligible for new intake"))?;
+        if given.profile != profile.id() || current.model().id() != given.model_work_profile {
+            return Err(invalid("new Job crosses its original model or target generation"));
+        }
+        state.check_current_fast_job_target(&profile, given.target_snapshot)?;
+    }
     let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
     let clock = inclusion_clock(params, native, state, &profile)?;
     let start = profile.cycle_start(body.cycle_sequence).map_err(invalid)?;
@@ -311,11 +343,11 @@ fn project_offer(
     let fee = unspent(&input).ok_or_else(|| invalid("job Original fee source is not actually unspent"))?;
     let funding = state.bond(&body.job.quote.funding_bond).ok_or_else(|| invalid("job reward bond is absent"))?;
     let funding_coin = unspent(&body.job.quote.funding_bond.0).ok_or_else(|| invalid("job reward collateral is spent"))?;
-    let payer = mldsa87_key_id(&body.original_fee.payer_key);
+    let payer = fee_payer(&body.original_fee.payer_key);
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("job queue lacks native reservation table"))?;
     let global = collection::global_ids(state, &profile, body.cycle_sequence)?;
-    if body.source_anchor != parent.block
-        || point.daa_score < parent.daa_score
+    if point.daa_score < parent.daa_score
+        || point.blue_score <= parent.blue_score
         || lease.closed()
         || lease.lease.profile != profile.id()
         || !lease.lease.admits_sequence(body.cycle_sequence)
@@ -432,7 +464,7 @@ pub(super) fn bind(
     let first_in_cycle = collected.is_empty();
     let global = collection::global_ids(&builder.state, &lease.profile, offer.cycle_sequence).map_err(|_| INVALID)?;
     if point != &row.accepted
-        || builder.state.last_point().is_none_or(|p| p.block != offer.source_anchor)
+        || builder.state.last_point().is_none_or(|p| p.block != proof.expected_parent)
         || builder.state.fast_cycle_offer(id).map_err(|_| INVALID)?.is_some()
         || builder.state.fast_cycle_queue(offer.lease, offer.cycle_sequence).map_err(|_| INVALID)?.is_some()
         || global.len() as u64 >= lease.profile.max_jobs_per_cycle
@@ -451,7 +483,7 @@ pub(super) fn bind(
             if terms.candidate_snapshot == snapshot.id() && terms.snapshot_parent == snapshot.parent.block
                 && snapshot.lease == offer.lease && snapshot.job_scope == offer.job.id() =>
         {
-            super::minimal_review::retain_candidate_snapshot(builder, point, snapshot)?;
+            super::minimal_review::retain_candidate_snapshot(builder, point, snapshot, proof.expected_parent)?;
         }
         _ => return Err(INVALID),
     }
@@ -636,7 +668,7 @@ impl NativeWireScanV1 for JobPhaseV1 {
 }
 crate::palw_native_resource_v1::native_struct!(AcceptedJobOfferV1;offer,accepted,accepted_clock_ms,reward_reservation,reserved_reward_sompi,fee_source_amount,fee_payer,phase,original_fee_paid,original_fee_released);
 crate::palw_native_resource_v1::wire::wire_struct!(AcceptedJobOfferV1;JobOfferV1,PalwBlockContextV2,u64,Hash64,u64,u64,Hash64,JobPhaseV1,Option<Hash64>,bool);
-crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;receipt,capital,ask,review_snapshot,review_fee);
+crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;expected_parent,receipt,capital,ask,review_snapshot,review_fee);
 
 crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,reward_sompi,final_weight,liability_sompi);
 
@@ -648,3 +680,16 @@ pub(super) use validation::{check_delta, finish_delta, validate_state};
 
 pub mod funding;
 pub mod execution;
+
+#[cfg(test)]
+mod payer_tests {
+    use super::*;
+    #[test]
+    fn original_fee_uses_the_native_address_domain_not_the_raw_key_identifier() {
+        let public_key = [17u8; 2592];
+        let payer = fee_payer(&public_key);
+        assert_ne!(payer, crate::mldsa87_primitives::mldsa87_key_id(&public_key));
+        let script = crate::mldsa87_primitives::p2pkh_mldsa87_spk(&payer.as_bytes());
+        assert_eq!(p2pkh_mldsa87_payload(&script), Some(payer));
+    }
+}

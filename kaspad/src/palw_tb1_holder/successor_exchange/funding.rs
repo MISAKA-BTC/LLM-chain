@@ -25,26 +25,14 @@ use std::{
     path::Path,
 };
 
-#[derive(serde::Deserialize, borsh::BorshSerialize)]
-#[serde(deny_unknown_fields)]
-struct Plan {
-    genesis: Hash64,
-    maximum_fee_sompi: u64,
-    entries: Vec<Entry>,
-}
-
-#[derive(PartialEq, Eq, serde::Deserialize, borsh::BorshSerialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    assignment: Hash64,
-    packet: String,
-    outpoint: String,
-}
+use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{CommonFeePlanV1 as Plan, CommonFeeEntryV1 as Entry};
 
 pub(super) struct Fees {
     rows: Vec<(Hash64, String, Option<TransactionOutpoint>)>,
     income_rows: HashSet<usize>,
     resident_policies: HashSet<Hash64>,
+    resident_job_policies: HashSet<Hash64>,
+    resident_lease_policies: HashSet<Hash64>,
     minimal_randomness_policies: HashSet<Hash64>,
     minimal_review_policies: HashSet<Hash64>,
     minimal_miner_policies: HashSet<Hash64>,
@@ -92,6 +80,8 @@ impl Fees {
         let mut rows = Vec::new();
         let mut income_rows = HashSet::new();
         let mut resident_policies = HashSet::new();
+        let mut resident_job_policies = HashSet::new();
+        let mut resident_lease_policies = HashSet::new();
         let mut minimal_randomness_policies = HashSet::new();
         let mut minimal_review_policies = HashSet::new();
         let mut minimal_miner_policies = HashSet::new();
@@ -100,6 +90,8 @@ impl Fees {
             if e.outpoint == "ordinary-policy" {
                 let policies = match e.packet.as_str() {
                     "fast-cycle-resident.packet" => &mut resident_policies,
+                    "resident-job-v2.packet" => &mut resident_job_policies,
+                    "resident-cycle-lease-v1.packet" => &mut resident_lease_policies,
                     "minimal-randomness-resident-v2.packet" => &mut minimal_randomness_policies,
                     "minimal-review-resident-v2.packet" => &mut minimal_review_policies,
                     "minimal-miner-resident-v2.packet" => &mut minimal_miner_policies,
@@ -142,7 +134,7 @@ impl Fees {
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
         let minimal_payments = minimal_payment::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
-        if (!resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty()) && policy.is_none() {
+        if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty()) && policy.is_none() {
             return Err(invalid("resident fee plan requires signed finite operation authority"));
         }
         if !income_rows.is_empty() && policy.as_ref().is_none_or(|policy| !policy.permits_income()) {
@@ -153,6 +145,8 @@ impl Fees {
             rows,
             income_rows,
             resident_policies,
+            resident_job_policies,
+            resident_lease_policies,
             minimal_randomness_policies,
             minimal_review_policies,
             minimal_miner_policies,
@@ -224,11 +218,7 @@ fn retain_funded_transaction(root: &Path, point: TransactionOutpoint, tx: &Trans
 }
 
 fn is_gc2_packet(name: &str) -> bool {
-    matches!(
-        name,
-        "gc2-preparation.packet" | "gc2-close.packet" | "gc2-consent.packet" | "gc2-batch.packet" | "gc2-certificate.packet"
-    ) || name.starts_with("gc2-vss-")
-        || name.starts_with("gc2-ready-")
+    misaka_palw_remote::tb1_exposure::resident_authority::legacy::is_gc2_fee_packet(name)
 }
 fn gc2_packet(root: &Path, native: &dyn ConsensusApi, tip: Hash64, slot: Hash64, name: &str) -> io::Result<Option<Vec<u8>>> {
     use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2PublicationAction;
@@ -412,9 +402,11 @@ impl Exchange {
     fn funded_resident_group(&mut self,native:&dyn ConsensusApi,config:&Config,tip:Hash64,epoch:u64,
         spent:&impl Fn(TransactionOutpoint)->bool)->io::Result<bool>{
         use autonomy_policy::SourceClass;
+        let protected = self.fast_cycle.as_ref().map(|w|w.protected_job_sources()).unwrap_or_default();
         let Some(worker)=&mut self.resident_mining else{return Ok(false)};
         let Some(fees)=&mut self.fees else{return Ok(false)};
         if !fees.resident_mining_policies.contains(&worker.id()){return Ok(false)}
+        worker.check_successor_payer(&fees.payer.verification_key)?;
         let Some(plan)=worker.next_plan(native,&config.params,tip,epoch)? else{return Ok(false)};
         if plan.original.as_ref().is_some_and(|p|p.original_fee_payer!=*fees.payer.verification_key.as_ref()){return Ok(false)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("resident mining group lacks signed finite monetary authority"))?;
@@ -431,7 +423,7 @@ impl Exchange {
                 (point,entry,SourceClass::NativeOriginalReservation,prepared)
             }else{
                 let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,
-                    &|point|spent(point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
+                    &|point|spent(point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                     config,&fees.payer.verification_key,point,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 (point,entry,class,prepared)
@@ -494,7 +486,7 @@ impl Exchange {
         let page=page.ok_or(io::ErrorKind::WouldBlock)?;
         policy.cursor=page.last().map(|(_,allocation,_)|*allocation);
         let Some((offer,allocation,lease))=page.into_iter().next() else{return Ok(None)};
-        if !policy.permits(lease){return Ok(None)}
+        if !policy.permits(native,tip,epoch,lease)?{return Ok(None)}
         let Some(estimate)=native.palw_minimal_review_fee_quote_v1(tip,offer,allocation,0)? else{return Ok(None)};
         if estimate.payer_key!=*fees.payer.verification_key.as_ref()||estimate.parent!=tip{return Ok(None)}
         let action=policy.action(offer,allocation);
@@ -512,7 +504,7 @@ impl Exchange {
             config.params.consensus_params_id(),config.params.consensus_schedule_id(),lease,quote.instruction,
             quote.input,&entry,quote.payer_key,quote.recipient,quote.service_sompi,quote.transaction_fee_sompi,quote.change_sompi,
             quote.envelope,cap,prepared.unsigned_transaction()))?;
-        let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score())?;
+        let action=policy.reserve(&self.root,&config.params,lease,&quote,&binding,&prepared,native.get_virtual_daa_score(),native,tip,epoch)?;
         let tx=action_journal::sign_once(&self.root,action,&binding,&format!("minimal-review-payment-{action}.borsh"),false,
             &prepared,&fees.payer,||{
                 handover_votes::current(native,tip,epoch)?;
@@ -532,6 +524,7 @@ impl Exchange {
         &mut self, native:&dyn ConsensusApi, config:&Config, tip:Hash64, epoch:u64,
         spent:&impl Fn(TransactionOutpoint)->bool,
     )->io::Result<Option<Transaction>> {
+        let protected = self.fast_cycle.as_ref().map(|w|w.protected_job_sources()).unwrap_or_default();
         let Some(worker)=&mut self.minimal_review else{return Ok(None)};
         let Some(packet)=worker.fundable_packet(native,tip,epoch)? else{return Ok(None)};
         let Some(fees)=&mut self.fees else{return Ok(None)};
@@ -540,7 +533,7 @@ impl Exchange {
         if !(if packet.is_miner(){&fees.minimal_miner_policies}else{&fees.minimal_review_policies}).contains(&worker_policy){return Ok(None)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("minimal collector lacks explicit monetary authority"))?;
         let action=action_id(config.params.genesis.hash,worker_policy,&format!("minimal-review-{}",packet.action))?;
-        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,spent)? else{return Ok(None)};
+        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
         let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config,&fees.payer.verification_key,point,&entry,packet.payload.clone(),fees.cap).map_err(io::Error::other)?;
         let binding=borsh::to_vec(&(b"MISAKA/minimal-review-funded/v2".as_slice(),
@@ -561,6 +554,176 @@ impl Exchange {
         policy.note_signed_change(&self.root,action,&tx)?;
         Ok(Some(tx))
     }
+    fn funded_fast_lease(
+        &mut self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: Hash64,
+        epoch: u64,
+        spent: &impl Fn(TransactionOutpoint) -> bool,
+    ) -> io::Result<Option<Transaction>> {
+        let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
+        let Some(packet) = worker.fundable_lease(native, tip, epoch)? else { return Ok(None) };
+        let worker_policy = packet.policy;
+        let Some(fees) = &mut self.fees else { return Ok(None) };
+        if !fees.resident_lease_policies.contains(&worker_policy) {
+            return Ok(None);
+        }
+        let policy = fees.policy.as_mut().ok_or_else(|| invalid("lease funding lacks explicit signed monetary authority"))?;
+        let action = action_id(config.params.genesis.hash, worker_policy, &format!("lease-{}", packet.action))?;
+        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, &|point| {
+            spent(point) || worker.protects_job_source(point)
+        })?
+        else {
+            return Ok(None);
+        };
+        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            config,
+            &fees.payer.verification_key,
+            point,
+            &entry,
+            packet.payload.clone(),
+            fees.cap,
+        )
+        .map_err(io::Error::other)?;
+        let binding = borsh::to_vec(&(
+            b"MISAKA/resident-funded-cycle-lease/v1".as_slice(),
+            config.params.genesis.hash,
+            config.params.consensus_params_id(),
+            config.params.consensus_schedule_id(),
+            worker_policy,
+            &packet,
+            point,
+            &entry,
+            fees.cap,
+            prepared.unsigned_transaction(),
+        ))?;
+        policy.reserve(
+            &self.root,
+            config,
+            autonomy_policy::reservation(
+                action,
+                &binding,
+                &[(point, entry.clone())],
+                source_class,
+                &prepared,
+                tip,
+                epoch,
+                native.get_virtual_daa_score(),
+            )?,
+        )?;
+        let tx = action_journal::sign_once(
+            &self.root,
+            action,
+            &binding,
+            &format!("resident-cycle-lease-funded-{action}.borsh"),
+            false,
+            &prepared,
+            &fees.payer,
+            || {
+                handover_votes::current(native, tip, epoch)?;
+                if spent(point)
+                    || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
+                    || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
+                    || !native.palw_fast_cycle_lease_preflight_v1(tip, &packet.lease)?
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                handover_votes::current(native, tip, epoch)
+            },
+        )?;
+        handover_votes::current(native, tip, epoch)?;
+        policy.note_signed_change(&self.root, action, &tx)?;
+        Ok(Some(tx))
+    }
+
+    fn funded_fast_job(
+        &mut self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: Hash64,
+        epoch: u64,
+        spent: &impl Fn(TransactionOutpoint) -> bool,
+    ) -> io::Result<Option<Transaction>> {
+        let Some(worker) = &mut self.fast_cycle else { return Ok(None) };
+        let Some((worker_policy, packet)) = worker.fundable_job(native, tip, epoch)? else { return Ok(None) };
+        let Some(fees) = &mut self.fees else { return Ok(None) };
+        if !(if packet.offer.version == 2 { &fees.resident_job_policies } else { &fees.resident_policies }).contains(&worker_policy) {
+            return Ok(None);
+        }
+        let policy = fees.policy.as_mut().ok_or_else(|| invalid("job funding lacks explicit signed monetary authority"))?;
+        let action = action_id(config.params.genesis.hash, worker_policy, &format!("job-{}", packet.action))?;
+        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, &|point| {
+            spent(point) || worker.protects_job_source(point)
+        })?
+        else {
+            return Ok(None);
+        };
+        // The job's future Original coin and the offer carrier fee are separate
+        // authorities; never consume the reserved Original source for the offer.
+        if point == packet.offer.original_fee.input {
+            return Err(invalid("offer carrier would spend its Original fee source"));
+        }
+        let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+            config,
+            &fees.payer.verification_key,
+            point,
+            &entry,
+            packet.payload.clone(),
+            fees.cap,
+        )
+        .map_err(io::Error::other)?;
+        let binding = borsh::to_vec(&(
+            b"MISAKA/resident-funded-job/v1".as_slice(),
+            config.params.genesis.hash,
+            config.params.consensus_params_id(),
+            config.params.consensus_schedule_id(),
+            worker_policy,
+            &packet,
+            point,
+            &entry,
+            fees.cap,
+            prepared.unsigned_transaction(),
+        ))?;
+        policy.reserve(
+            &self.root,
+            config,
+            autonomy_policy::reservation(
+                action,
+                &binding,
+                &[(point, entry.clone())],
+                source_class,
+                &prepared,
+                tip,
+                epoch,
+                native.get_virtual_daa_score(),
+            )?,
+        )?;
+        let tx = action_journal::sign_once(
+            &self.root,
+            action,
+            &binding,
+            &format!("resident-job-funded-{action}.borsh"),
+            false,
+            &prepared,
+            &fees.payer,
+            || {
+                handover_votes::current(native, tip, epoch)?;
+                if spent(point)
+                    || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
+                    || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
+                    || !super::fast_cycle::job_packet_ready(native, &config.params, tip, epoch, &packet)?
+                {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                handover_votes::current(native, tip, epoch)
+            },
+        )?;
+        handover_votes::current(native, tip, epoch)?;
+        policy.note_signed_change(&self.root, action, &tx)?;
+        Ok(Some(tx))
+    }
+
     fn funded_fast_cycle(
         &mut self,
         native: &dyn ConsensusApi,
@@ -589,7 +752,7 @@ impl Exchange {
         if !authorized.contains(&worker_policy){return Ok(None)}
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("resident funding lacks explicit signed monetary authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("resident-{}", packet.action))?;
-        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, spent)? else {
+        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, &|point| spent(point) || worker.protects_job_source(point))? else {
             return Ok(None);
         };
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
@@ -805,6 +968,9 @@ impl Exchange {
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         handover_votes::current(native, tip, status.epoch)?;
+        if let Some(tx) = self.funded_fast_lease(native, config, tip, status.epoch, &spent)? {
+            return Ok(Some((tip, status.epoch, tx)));
+        }
         self.funded_resident_group(native, config, tip, status.epoch, &spent)?;
         if let Some(tx) = self.funded_minimal_payment(native, config, tip, status.epoch, &spent)? {
             return Ok(Some((tip, status.epoch, tx)));
@@ -813,6 +979,9 @@ impl Exchange {
             return Ok(Some((tip, status.epoch, tx)));
         }
         if let Some(tx) = self.funded_fast_cycle(native, config, tip, status.epoch, &spent)? {
+            return Ok(Some((tip, status.epoch, tx)));
+        }
+        if let Some(tx) = self.funded_fast_job(native, config, tip, status.epoch, &spent)? {
             return Ok(Some((tip, status.epoch, tx)));
         }
         let fees = self.fees.as_ref().ok_or_else(|| invalid("fee authority disappeared"))?;
@@ -872,7 +1041,7 @@ impl Exchange {
                 }
                 continue;
             };
-            if spent(point) {
+            if spent(point) || self.fast_cycle.as_ref().is_some_and(|worker| worker.protects_job_source(point)) {
                 continue;
             }
             let Some(entry) = native.get_virtual_utxo_entry(point) else { continue };

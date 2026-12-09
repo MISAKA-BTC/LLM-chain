@@ -59,6 +59,27 @@ struct Contract {
     court: crate::palw_tb1::winner_capacity::fast_court::FastCourtPolicyV1,
 }
 
+/// Inspect only native Original insertions in this journal. The Court codec
+/// remains the single owner of these terms; retarget validation must not guess
+/// an Original from an auxiliary observation supplied by the same journal.
+pub(super) fn new_original_terms(delta: &PalwStateDeltaV2) -> io::Result<Vec<(Hash64, CycleTermsV1)>> {
+    let mut originals = Vec::new();
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry else { continue };
+        let Some(raw_claim) = k.strip_prefix(CONTRACT) else { continue };
+        if old.is_some() { return Err(invalid()); }
+        let claim = Hash64::from_bytes(raw_claim.try_into().map_err(|_| invalid())?);
+        let row: Contract = borsh::from_slice(new.as_ref().ok_or_else(invalid)?)?;
+        row.terms.validate().map_err(|_| invalid())?;
+        if row.version != 1 || row.claim != claim || row.original_block != delta.point.block
+            || originals.iter().any(|(seen, _)| *seen == claim) {
+            return Err(invalid());
+        }
+        originals.push((claim, row.terms));
+    }
+    Ok(originals)
+}
+
 /// A typed consensus-clock view. None means the authenticated public window
 /// has not started; it never falls back to a historical DAA deadline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]

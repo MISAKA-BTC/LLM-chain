@@ -79,6 +79,7 @@ fn actual(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> Result<u64, 
         .ok_or(INVALID)?;
     sum = sum.checked_add(super::super::fast_jobs::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::super::fast_vss::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
+    sum = sum.checked_add(super::super::natural_target::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::super::minimal_review::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::super::minimal_review_fee::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::protected::retained_bytes(state,id)?).ok_or(INVALID)?;

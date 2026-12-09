@@ -1790,7 +1790,7 @@ impl ConsensusApi for Consensus {
             if self.get_sink() != tip {
                 return Err(Error::new(ErrorKind::WouldBlock, "successor proposal review requires the current selected tip"));
             }
-            if !split_contract::on_held_history(params, self, tip)? {
+            if !split_contract::on_held_history(&self.config.params, self, tip)? {
                 return Err(Error::new(ErrorKind::InvalidInput, "successor proposal is outside its adopted isolated history"));
             }
             let parent = self.get_selected_parent_hash(tip).map_err(Error::other)?;
@@ -2372,6 +2372,40 @@ impl ConsensusApi for Consensus {
             }))
         })
     }
+    fn palw_fast_cycle_lease_preflight_v1(&self, tip: BlockHash,
+        lease: &kaspa_consensus_core::palw_fast_final600::cycle::CycleLeaseV1) -> std::io::Result<bool> {
+        self.with_gc2_candidate_clock(tip, |_, candidate_daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                if self.get_sink() != tip || state.last_point().is_none_or(|point| point.block != tip) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                kaspa_consensus_core::palw_state_v2::fast_cycle::preflight_unsigned(
+                    &self.config.params, self, state, lease, candidate_daa,
+                    |input| self.get_virtual_utxo_entry(*input).map(|entry| entry.amount))?;
+                if self.get_sink() != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                Ok(true)
+            }))
+        })
+    }
+
+    fn palw_fast_job_preflight_v1(&self, tip: BlockHash,
+        offer: &kaspa_consensus_core::palw_fast_final600::offer::JobOfferV1) -> std::io::Result<bool> {
+        self.with_gc2_candidate_clock(tip, |candidate_blue, candidate_daa| {
+            let locked = self.palw_locked_bond_outpoints_checked_v3().map_err(std::io::Error::other)?
+                .into_iter().map(|input| (input.transaction_id, input.index)).collect::<std::collections::BTreeSet<_>>();
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                if self.get_sink() != tip || state.last_point().is_none_or(|point| point.block != tip) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                kaspa_consensus_core::palw_state_v2::fast_jobs::preflight_unsigned(
+                    &self.config.params, self, state, offer, candidate_blue, candidate_daa,
+                    |input| self.get_virtual_utxo_entry(*input), |input| locked.contains(&(input.transaction_id, input.index)))?;
+                if self.get_sink() != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                Ok(true)
+            }))
+        })
+    }
+
     fn palw_fast_exec_close_v2(&self, tip: BlockHash, cycle: Hash64)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::fast_jobs::execution::PreparedExecCloseV2>> {
         self.with_gc2_candidate_clock(tip, |_,daa| {
@@ -2491,7 +2525,7 @@ impl ConsensusApi for Consensus {
         -> std::io::Result<(u64, kaspa_consensus_core::palw_minimal_review_v1::MinimalCandidateSnapshotV1)> {
         self.with_gc2_candidate_clock(tip, |candidate_blue, candidate_daa| {
             let locked=self.palw_locked_bond_outpoints_checked_v3().map_err(std::io::Error::other)?
-                .into_iter().collect::<std::collections::BTreeSet<_>>();
+                .into_iter().map(|input| (input.transaction_id, input.index)).collect::<std::collections::BTreeSet<_>>();
             self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
                 if state.last_point().is_none_or(|point| point.block != tip) {
                     return Err(std::io::ErrorKind::WouldBlock.into());
@@ -2504,7 +2538,7 @@ impl ConsensusApi for Consensus {
                 prepared.validate(&lease.profile)?;
                 kaspa_consensus_core::palw_state_v2::fast_jobs::preflight_unsigned(
                     &self.config.params,self,state,&prepared,candidate_blue,candidate_daa,
-                    |input|self.get_virtual_utxo_entry(*input),|input|locked.contains(input))?;
+                    |input|self.get_virtual_utxo_entry(*input),|input|locked.contains(&(input.transaction_id, input.index)))?;
                 Ok((candidate_daa, snapshot))
             }))
         })
@@ -2571,7 +2605,7 @@ impl ConsensusApi for Consensus {
             let Some(entry)=self.get_virtual_utxo_entry(quote.input) else{return Ok(None)};
             if quote.parent!=tip || quote.input_amount!=entry.amount
                 || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
-                    !=Some(kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&quote.payer_key))
+                    !=Some(kaspa_hashes::blake2b_512_address_payload(&quote.payer_key))
                 || self.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(quote.input)).is_some()
                 || entry.is_coinbase && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
                     entry.block_daa_score,self.get_virtual_daa_score(),self.config.params.coinbase_spend_maturity(),None)
@@ -2600,19 +2634,7 @@ impl ConsensusApi for Consensus {
     fn palw_tb1_read_schedule_state(&self, tip: BlockHash, block: BlockHash,
         read: &mut dyn FnMut(&kaspa_consensus_core::palw_state_v2::PalwChainStateV2) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        self.read_holder_state(tip, |state, _| {
-            if tip == block { return read(state); }
-            if !self.is_chain_ancestor_of(block, tip).map_err(std::io::Error::other)? {
-                return Err(std::io::Error::other("SCHEDULE freeze is outside the selected branch"));
-            }
-            let Some((at, original)) = self.virtual_processor.palw_v2_state_at(block) else {
-                return Err(std::io::Error::other("SCHEDULE original reservation state unavailable"));
-            };
-            if at != block || original.last_point().is_none_or(|point| point.block != block) {
-                return Err(std::io::Error::other("SCHEDULE reservation checkpoint differs from request"));
-            }
-            read(&original)
-        })
+        self.virtual_processor.palw_read_schedule_state_checked_v2(tip, block, read)
     }
 
     fn palw_tb1_role_source(&self, tip: BlockHash) -> std::io::Result<Option<kaspa_consensus_core::palw_tb1::common_role::RoleSource>> {

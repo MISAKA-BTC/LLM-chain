@@ -1473,6 +1473,8 @@ mod minimal_reward_source_v1;
 pub(super) use minimal_reward_source_v1::MinimalSourceBlocksV1;
 mod gc2_history_checked_v1;
 mod palw_historical_state_v1;
+mod minimal_gc2_activation_history_v1;
+mod palw_schedule_history_v2;
 pub(crate) use palw_historical_state_v1::PalwHistoricalStateV1;
 pub(super) mod gc2_original_input_v1;
 mod gc2_original_review_v1;
@@ -7825,7 +7827,8 @@ impl VirtualStateProcessor {
             }
             other => PruningImportError::ImportedPalwStateInvalid(pruning_point, expected_root, other.to_string()),
         })?;
-        self.validate_native_checkpoint_headers_v1(&state, point_blue_score).map_err(|why| match why {
+        self.validate_minimal_gc2_activation_restore_v1(&state)
+            .and_then(|()| self.validate_native_checkpoint_headers_v1(&state, point_blue_score)).map_err(|why| match why {
             kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeResource(resource) => {
                 PruningImportError::PruningImportRuleError(
                     kaspa_consensus_core::errors::block::RuleError::LocalNativeCapacityUnavailable(resource),

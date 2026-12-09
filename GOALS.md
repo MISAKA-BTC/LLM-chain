@@ -132,3 +132,34 @@ RFC/ADR-0018・0019・0020 の隔離検証入口は [4台の起動manifest](docs
 利用者の今回の指示「remotedesctopを使用して同一Claimで実決済まで完了して」により、既存P2の所有者不一致修正の統合、必要な固定候補の型検査・回帰・Mac node/CLIビルド、既存隔離4台の後続世代・適格Panel・共有容量の照合から同一ClaimのFinal・受賞・経済成熟・MOE3・POSITION配分までを実施対象とする。旧契約の署名済み期限・責任・既存DB・鍵・journalを保全する。公開配備・Fence発効は別工程とする。
 
 合格条件は、同じ実ClaimのID・元Original・Ticket・Award・GC2認証・成熟根拠・実決済・POSITION増分を4ノードの同一選択点と実UTXOへ結び付け、二重発行・二重支払いがないことを通常経路で確認すること。未採択の容量候補は全共有需要の実native quoteを通してから隔離用に固定する。
+
+
+<!-- c462db653 historical work log follows. Current adopted behavior is described by the later integration entry, not by superseded intermediate proposals. -->
+
+## 最小検証GC2・モデル別targetとCCU・無人循環（2026-12-09）
+
+基準commit bc45dc21e16bc110792a96fb3c28e9d124d7dcfa の単一worktreeで、ユーザー指定RFCの新規契約を通常workerへ実装する。最新版を優先する明示回答により、周期ごとの一件強制選出とFinal間隔600秒の上限保証を撤回した。採掘開始周期600秒、モデル別targetでの自然当選を使い、全体の平均当選間隔600秒を目標にする。元のEXEC前にsnapshotを固定し、当選0件・複数件を許容する。
+
+モデル登録時に共通meterで基準CCUと最大CCUをNodeとBFTが同じ規則から導出する。model targetは min(cap,floor(global_target*W_ref/W_unit))、Job原資は floor(R_base*W_actual/W_ref)。CCUをtargetと報酬へ重ねて加重しない。G14と独立Gate Cの別運営者2席が通常の各1 replayで結果・計数事実を認証し、Nodeが再計算したCCUとの完全一致を要する。旧契約の数量・署名・target・期限・資産と責任は保全する。
+
+公開反証は両承認と認証済み供給条件を満たした開始点から6時間、適時未決事件の報酬・Bond・必要資料は解決まで保全する。算術不一致は受付拒否であり、Slashは個別責任を立証する認証済み局所証拠を要する。新規P2多重予約poolを用いず、実2役務・有限交代・保護Court・TB1・通常取引・旧義務を事前に予算化する。
+
+24時間144、72時間432、7日1008は開始周期数であり当選数を約束しない。自然当選・Final・公開反証・成熟を別々に記録し、空振り、供給不足、遅延、停止を測定区間から除かない。実際に支出可能になった正規受取資金が後続仕事に再支出された証拠を、初期運転資金の消費と区別する。
+
+途中の対象型検査・対象回帰・候補ビルドはユーザー承認済み。具体的な公開profile値・発効境界・実資金操作・公開配備は、この実装変更だけから許可されたものと扱わない。実装、静的検査、Rust回帰、native実受理、複数ノード、長期運転の証跡を別々に記録する。
+
+## 2026-12-10 JST — c462db653の統合と後継世代の通常無人経路
+
+利用者の「remotedesctopを使用して完成まで続けて」に基づき、`ce47982d7fff2f604847af5e3d3f02a024a16575` を統合先として、`c462db6536933345487c9575643fed273b23ea16` の未完了マージをこのworktreeで継続する。元90競合のbefore-imageは `../rdc-c462-completion-evidence-20261210/initial-unmerged.tar.gz` とGitの元commitに保全した。先の5package中間検査許可と同一Claim完了依頼、および今回の継続指示に基づき、必要な統合版の型検査・関連回帰・候補build・既存隔離4台実証を主担当が直列管理する。公開網の配備・Fence発効は別工程のまま。
+
+`c462db653` のminimal_review v1草稿は、統合先にある元Job v2／最小GC2 v4の完了実装と同じschemaではない。未作成4moduleを重複して作らず、元候補snapshot、独立役務、既存Final所有権、固定料金、実供給起点6時間、確認Work、C−U発行とI17一回性を保つ。過去節のtargetなし一件選出、Final最大600秒、旧未接続草稿、旧検査結果は歴史記録であり、今回の採択規則・合格証拠として用いない。
+
+| 判定 | 統合で扱う通常経路 | 現在の証拠と残作業 |
+| --- | --- | --- |
+| 元契約とminimal_review | native Original、snapshot、役務割当、実lot、Final所有権、料金・保存復元 | source統合中。統合候補のコンパイル・実受理は未確認 |
+| 複数当選 | 同一周期のClaim×役割allocation・current・replay、bounded enumeration | 回帰source追加。実行前 |
+| 0額 | 元dueで未発行予約の解放とexpired dispositionを同一deltaへ記録 | 通常expire_deferred_awardsのreplay/revert・二重解放拒否回帰source追加。実行前 |
+| 世代移行 | 認証済みROLE後継と鍵、元8署名CycleLease、EXEC/PANEL準備、次Job | 有限policyの通常worker生成・署名交換・再送とsource/currentの照合を接続中 |
+| 同一Claim | 承認、資料実供給、6時間反証、Final、決済、後続確認Work | 同一隔離4台での自動受理をこれから観測。旧候補の成功は転用しない |
+
+600000msは開始周期であり、自然当選件数やFinal成立の毎周期保証ではない。完了は同じ隔離4台が世代をまたぎ、手動Job投入なしで後続の採掘と確認Workを実受理した証拠で判定する。署名済み期限・責任・既存DB・実鍵・署名journal・Court資料を保持する。新規公開profileや未認証authorityの値を推測して埋めない。

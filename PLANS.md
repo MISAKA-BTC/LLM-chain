@@ -3395,3 +3395,173 @@ Start integration HEAD: 50862a107bfd5fa7a923e1f4d6dfffb1dc58f3c0 (clean). Applie
 Build scope: integrate owner rejection (six source files) and allow the existing Bond Capability handler through the paid-devnet command gate (main.rs only). Preserve devnet/network/loopback/pinned profile validation. Validate full integrated source; use existing Rust 1.93.0, debug cache, EVM, private-integration-clock, paid-devnet, -j2, debug=0, incremental=0, RUST_MIN_STACK=67108864. Main controls all compilation and isolated operations. Source/build evidence and results distinguish P2 from disabled minimal-GC2 profiles.
 
 Candidate 9330efebd typecheck failed with 53 diagnostics in core (77.23s, unchanged source, disk guard not triggered). Resolved shared integration compile causes: duplicate canonical Policy resource traits, missing exhaustive native resource traits, state visibility/imports, config parameter and borrows, exact outpoint tuple map keys, non-Copy error reuse and descriptive quote error conversion. No acceptance thresholds, signed terms, or live state changed. Full failed log and per-review patches retained in evidence.
+
+
+<!-- c462db653 historical work log follows. Current adopted behavior is described by the later integration entry, not by superseded intermediate proposals. -->
+
+## 2026-12-09 FastFinal600Court6hV1・無人循環の実装
+
+基準は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`、開始時clean。branchは `codex/autonomous-fastfinal600-court6h-20261209`。既存単一worktreeで、主担当が設定・状態統合・RPC・文書、profile担当が登録/時計/反復乱数/搬送、autonomy担当が常駐処理/資金/再開、Court担当が終端/GC2 consumer/物理回収を編集する。元RFCパッケージ、過去証跡、鍵、DBを保全する。
+
+| 規範 | 通常の入口と変更 | 保存・復元 | 試験 |
+|---|---|---|---|
+| RFC-0004/0006/0014 | fast外側登録、cycle/round、native close/Original/Final、Params | 元署名、profile identity、予約とslot | F01〜F05 |
+| RFC-0009/0011/0015 | Court sweep、GC2認証/確認/EXEC credit/市場retry | compact終端、原資custody、apply/undo/replay | F06/F09 |
+| RFC-0018 | archive-release v2とmanaged heavy copy GC | selected/finalized証拠、tombstone、旧参照 | F07 |
+| RFC-0019 | holder排他lease、unsigned quote、Intent/Signed outbox、有限再送 | 元outpoint、累積予算、非巻戻しjournal | F08/F10 |
+| RFC-0020 | 同じ候補の統合、対象回帰、4台、長期試験 | manifest/digest、選択状態、実支出、実占有 | 24h/72h/7d |
+
+### 新契約に必要な接続と発見事項
+
+- 事前の登録集合/資金intentを、それを含む外側登録IDや後から導く予約IDに自己参照させない。元offer/lease/intentと、受理済みclose/source/reservationを明示的に結合する。
+- carrierのelapsed msと絶対cycle時計を混同しない。同じoriginと採択されたmonotonic V2時計、checked conversionが必要。
+- 既存CommonVssEpochの3用途だけではROLE内の反復cycleにならない。v2の同意/計画codecだけでも不十分で、資金・容量予約、VSS/Ready、秘密channel、全reader、常駐workerまで接続する。
+- 決定的permitにはprior authority、実費用、一回性、header/body、fork-choiceの接続が必要。現ROUND/heartbeatのPoW検査だけを外さない。
+- 未解決Courtの時間切れでburn/slashしない。既発行資金、既成立役務権、第三者のcommit済み確認を保全し、新規成功効果を止める。compact拘束資金をspendable cashと数えない。
+- source policyのDAA窓が新しい4時間の申立権を切り詰めないこと、releaseと復元境界が資料回収前に成立することを確認する。
+
+### ビルド許可と進捗
+
+ソース、仕様、試験準備を進めている。既存AGENTS.mdには途中のcargo check/testを含む明示ビルド規約があるため、この大きな変更の型検査を段階的に行えるよう、ユーザーへ本作業限定の許可を質問した。回答前にコンパイルを実行しない。対象はkaspa-consensus-core、kaspa-consensus、kaspad、kaspa-pq-validator-core、misaka-cli。公開配備・実資金操作を含めない。
+
+コンパイル、実ノード、実支出、6時間実回収、連続7日は未実施。新profileのnative readinessは未接続条件を理由付きで拒否する。後で各判定を実証した範囲だけ更新する。Mac Studioの空き容量はこの段階の観測で約25 GiB。重い検証前に既存キャッシュと必要空き容量を照合する。
+
+### 2026-12-09: intermediate compilation explicitly authorized
+
+The user explicitly authorized the necessary intermediate type checks, targeted regression tests, and candidate builds on Mac Studio for kaspa-consensus-core, kaspa-consensus, kaspad, kaspa-pq-validator-core, and misaka-cli. This task-specific authorization overrides the full-implementation-before-build ordering for these checks. Public deployment and real fund operations are excluded. Root serializes Cargo against the existing target cache; each pass freezes and records the dirty development overlay and expected full HEAD. Compilation is not evidence of operational acceptance.
+
+### FastFinal600 development verification pass 01
+
+- Mac Studio authorized intermediate check, baseline HEAD `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`, overlay source digest `85c0e182b92ea6e84db4717cfe43590d4bdc329ff9dd63d80c55584a1d974b5c`; metadata preflight and existing build-script Git fixtures exited 0.
+- Exact Cargo command/flags/environment and all-input manifest: parent directory `cargo-fastfinal600-check01-20261209T110741Z.json`, `snapshot-fastfinal600-01.json`. Existing cache reused, locked/offline, jobs 2, EVM and existing private/paid test features preserved.
+- `cargo check` for the five authorized packages exited 101 after 72.19 s: wrong exported wire macro path in new CycleTerms and one missing borrowed hash in Court. No source changed during the check; disk guard did not trigger. These are compile failures, not regression or operational results.
+- Next overlay fixes those errors, binds the explicit Court policy, adds native lease admission and real BMR1 holds, exact saved hold pointers, authenticated clock sweeping, replay/restore validators, global carrier slot uniqueness, runtime retirement tombstones, journaled existing fee adapters, and a typed native service-income reader.
+- Unfinished integrations remain repeated native VSS/Ready/EXEC/PANEL, deterministic native header admission, funded ms Court supplier consent, automatic fee selection from proved income, and ordinary timed all-copy GC orchestration. The activation gate remains closed. Neither a seven-day run nor any public deployment has been started.
+
+### FastFinal600 development verification passes 02–05 and funded job integration
+
+All five authorized packages were checked together, including libraries, binaries and test source, with the same locked/offline feature set and existing target cache. Each pass used an exact manifest and full-HEAD build-script preflight. These were type checks; no Rust test was executed in these passes.
+
+| Pass | Source digest | Elapsed | Exit | Finding and correction |
+|---|---|---:|---:|---|
+| 02 | e9c5bd2c35aebde708bfd95323cf647b17488b0907e4924a95ed0ab5ddafb2de | 67.17 s | 101 | Private SchedulePlan import and missing borrow of sealed lease admission corrected. |
+| 03 | f87bc2056bb45a96aa64d40d02e075d5510343c919f59e42de7786a094136ba6 | 102.13 s | 101 | ML-DSA verification-key construction corrected to the actual fixed-array constructor. |
+| 04 | c6081b5af0c5d55e29e08aced2bccb1b5bc76a4e6b9e963bcbdc82a75b68d0a1 | 107.34 s | 101 | Four ReadyFees tests used the old signature; updated to native locked-principal-aware fixtures and added the locked-input refusal case. |
+| 05 | 6e3d00c570f8427e8201a7b5193d5f592541d5c72504218c2bcaffa7d6fea790 | 172.39 s | 101 | One lease fixture omitted exposure and another unrelated fixture contained it; both corrected. Main package artifacts progressed, but overall check failed. |
+
+Source changes during these checks: zero. Disk guard: not triggered. Evidence is outside this checkout under the parent directory, in snapshot-fastfinal600-02.json through snapshot-fastfinal600-05.json and the corresponding cargo-fastfinal600-check02 through check05 JSON/log/result files. This dirty development overlay is not a distribution release and does not change the embedded base commit.
+
+The next integrated source adds a signed, finite JobOffer before randomness: separate input-owner, reward-owner and fee-payer ML-DSA consents; actual native reward reservation; an exact locked Original fee UTXO; bounded job/cycle and Court service capacity; and explicit selected-anchor and resource commitments. Real EXEC adopts the already held reward reservation atomically, preserving its original allocation epoch, acceptance DAA, liability and day/burst clocks. It does not release and re-reserve. Tests cover unchanged principal/clocks, exact apply/undo, duplicate handoff, and changed quote refusal.
+
+Original source publication and ordinary UTXO payment are distinct. A source must carry a sealed exact funded proposal. The ordinary mergeset path permits only that exact signed transaction/input through the PALW fee lock, retains independent DNS/escrow restrictions, and forces full script validation. Only actual accepted native spending creates the paid receipt; Final and new success effects require that receipt for the same offer/claim. Late unused proposals expire without pretending to have paid.
+
+Recurring v2 BGW preparation now has native queue-derived independent EXEC/PANEL round references, actual selected-clock phase cuts, bounded tagged public and Ready records, undo/restore verification, and exact serialized stock charging. Root connected its ordinary QF1 update, before-cursor advancement, delta replay and snapshot restoration. Fresh tagged EXEC close/certificate and the normal resident secret exchange/producer are subsequent integration work. Deterministic authenticated header transport remains a separate unfinished requirement. Activation stays closed.
+
+New Court booking and owner consent preserve old signed DAA liabilities while adding separately typed absolute-ms duties. Exact proposal/paid receipts, compact rights and heavy-payload release remain separate. The shared managed-archive engine is connected to the resident holder, but complete copy inventory and actual six-hour physical reclamation are not yet demonstrated. Signed protocol packets now persist intent before the first randomized signature and the exact complete funded packet before publication, including crash refusal on a bare intent.
+
+Public deployment, real-fund transactions, a new multi-node operational run, and the continuous 1,120-cycle acceptance run have not been performed.
+
+
+### 2026-12-09 最小検証GC2への方針修正とFinal間隔600秒の維持
+
+ユーザーが採択したG14 1席＋独立Gate C 1席、600秒開始周期、6時間公開反証へ変更する。追加指示「Final間隔600秒保証は維持する」に従い、正規Native Finalの初回・隣接・末尾空白を含む最大600秒を受入条件に維持する。指定元RFCが作業中に更新されたため確認し、ユーザーから「最新版の周期ごとに1件選出・target比較なしを基準に実装する」の明示回答を取得した。途中の自然当選・難易度調整案は新版に採用しない。
+
+指定元の採択節を候補の既存RFCへ反映し、関連ADR・PRINCIPLES・GOALSを同期した。20 RFC／20 ADRを維持。元checkoutのHEADと14文書のSHA256、今回の文書遷移差分はcheckout外 minimal-gc2-revision-20261209/source-manifest.json と adopted-policy-transition.patch に記録した。旧署名済み契約と過去の試験結果は変更しない。
+
+- 新規登録と選出: 固定した適格集合から1件。新版はtarget比較をせず、元Claim・登録・集合・独立乱数・選出の証拠を結ぶ。検証失敗時の同周期繰上げは行わない。
+- 再実行: G14と独立Gate Cの別運営者が各1回完全再実行する。両承認の暫定receiptと既存SuccessFinalの経済効果を分離し、未採択consumerのcredit・確認量を発生させない。
+- 公開反証: 両承認と認証済み供給条件を満たしてから6時間。適時に受理された未決事件、供給義務、証拠不足、回収を保全する。旧草稿の5時間30分強制終端・6時間強制削除を新版で用いない。
+- 回収: 新ArchiveReleaseはversion 3。実native解放証拠と選択／確定枝の一致、復元境界を確認する。RPCはpublicRefutationWindowとpayloadPinsを返し、絶対6時間TTLのretentionDeadlineMissを除去する。容量超過では新規受付を抑え、解放可能な旧資料のGCは続ける。
+- 検証: 24時間144周期、72時間432周期、7日1,008周期。Final600秒超過・空集合・役務不足・搬送遅延を失敗母数から除外しない。実支出可能な受取資金の次仕事への再支出を別に確認する。
+
+未完成の決定的header-grant草稿2ファイルはSHA256を保ってcheckout外 fastfinal-superseded-drafts-20261209へ移し、新profileの必須fieldと未接続module exportから外した。既存のPoW検査・既定presetは変更していない。Final600秒の受入条件を外す変更ではない。実搬送を含む最大間隔の証明・実測は未完了である。
+
+check05は終了101で、修正対象のtest fixtureの型不整合を検出した。check06のsource固定preflightは成功したが、別Goalの同一targetでCargoが動作していたためrunnerが開始前に拒否した。別Goalのプロセスは停止しない。現在の方針修正を統合した後に新しいsource manifestを作り、すでに許可された対象型検査・回帰・候補ビルドを直列で実施する。現段階の新版は実ノード・7日無人運転・資金循環の合格を報告するものではない。
+
+### 方針修正チェックポイント07の実装範囲
+
+追加した palw_minimal_selection_v1 はtargetを持たないOriginal署名形式、有限・正規化候補集合、集合固定後の独立乱数、空集合又は一件選出、同周期の結果改変拒否を扱う。順位は事前固定の集合・round・seed・Claimから導き、公開後に変えられるcertificate／carrier IDを順位入力にしない。palw_minimal_review_v1 はG14とGate Cの別domain署名、元選出・Original・WorkKey・4 roots・結果、固定候補順、別operator/control group、元期限を照合する。これらは構造・署名・純粋計算の実装であり、native受付の完成ではない。
+
+新しいOriginalのnative受付、CLAIM・G14・Gate Cの独立した証明書、資金付き役務lot、運営者支配の認証issuerは未接続である。minimal_selection／minimal_reviewのnative境界は、実証拠がなければNone、偽の新namespace行やdelta・snapshotは拒否する。公開供給開始も保持署名から発行しない。新profileのactivationと通常workerはこれらの不足を明示して署名・処理開始前に待機する。読み取りAPIや暫定receiptだけで新Native Final・credit・経済効果を作らない。
+
+Courtは公開窓の半開境界と未決pins、旧契約互換、実native解放を前提とするArchiveRelease v3へ修正した。現段階のPublicWindow receiptだけの保存行は、未接続の供給issuerを補えないためlive・delta・restoreで拒否する。managed GCはcapacity超過でも解放済みの別Claimの回収を継続する。ここでのadmission flagはhot inventoryの有限上限であり、物理空き全量・次job予測・全backup copyの容量証明ではない。
+
+Final600 monitorは独立観測evidenceと実native First Finalを分け、初回・隣接・末尾空白、重複、時計逆行、停止、reorgを有界に記録する。旧経路のlive tipで初めて受理されたFinalだけを認証し、古いFinalの歴史照会で現在のgapを埋めない。新版のactual Final readerと独立observer artifact接続は未完了であり、通常progressはnot_observedと原因を表示する。
+
+新規回帰は選出5件、2席承認／順位3件、偽native承認1件、Final monitor7件と通常待機1件、Court境界・pin・偽window・復元・GC等を準備した。実行結果は未取得。担当3名が編集を止め、主担当が型検査用のsource07を固定する。Rust静的parseとgit diff --checkは成功、今回の規範節から35個の文書リンク先ファイルを確認した。公開運転、7日受入、実資金再投入の合格は未取得である。
+
+
+### 2026-12-09: CCU・モデル別自然targetへの追加採択
+
+ユーザーは最新版RFC-0013 §10の実装を指示し、確認への回答で「今回の最新版RFCを優先し、自然当選・平均600秒に変更する。Final間隔600秒の上限保証は撤回する」と明示した。前節のtarget-free周期一件選出とFinal600最大間隔はこの新規版では撤回する。旧試験・過去の判断記録は書き換えない。16正本文書のSHA256と20文書の同期差分は checkout外 minimal-ccu-revision-20261209/ に保存した。
+
+さらにユーザーは次の更新規則を採択した。認証済み完了窓の時間L msと一意当選数Nについて、N>0は floor(現在target * L / (600000 * N))、N=0は事前指定の一回増加上限へ進め、共通上下限と一回の変動比で制限する。時計・履歴不足では更新せず理由を残す。空振り・供給不足の時間を除外せず、将来の新規登録だけに適用する。観測窓・初期値・上下限等の公開具体値と発効は別途決定する。
+
+型検査08〜11はいずれも終了101、Rust実行テストは未実施。全実行でsource変化0、容量guard未発動。08は21.03秒（digest965a65e8…f135）、09は72.23秒（8c3117c8…db2）、10は67.29秒（cdf3c200…e33e）、11は126.67秒（558eee04…355c）。NativeHeapへの新署名・資金proof列挙、参照/値と型導出、不要な未接続旧草稿の除去を行った。11の残りはnative fee pathのimport2件とprivate field読出し1件で、importと読み取り専用getterへ修正済み。再検査はCCU統合とsource固定後に実施する。ログ/result/snapshot-fastfinal600-08〜11は親ディレクトリに保存。
+
+現在の実装分担は、共通checked meterとMAD2登録をprofile担当、両席CCU署名と局所Court帰責をCourt担当、通常workerと有限複数slot/再開をautonomy担当、広幅target/報酬式・native snapshot・共有fold/restoreと文書を主担当とする。基準HEADと単一worktreeは維持。新profileの公開preset、実資金操作、公開配備、7日受入試験は開始していない。
+
+### 新規Native接続を完成させるための具体的判断案（未採択）
+
+RFC-0011/0009/0015が残している運営者境界、公開供給の開始根拠、暫定Workのconsumer条件には、native issuerの入力となる規則が必要である。AGENTS.mdの「未規定のプロトコル・合意経路・経済制度の追加禁止」に従い、未採択のまま役務や報酬のauthorityを発行しない。以下は実装候補であり、ユーザーの採択前に有効規則と扱わない。
+
+1. 運営者境界案: operator鍵と実Bond所有鍵が同じcontrol-group宣言へ同意し、選出前に固定する。同一operator、同一Bond所有者、同じ登録済control-groupの兼任を拒否する。別鍵による隠れた同一支配を暗号学的に否定できたとは主張せず、虚偽申告は具体的署名・所有権証拠による事後Courtの対象とする。モデルBFTへ新しい運営者選出権限を与えない。
+2. 公開供給開始案: 元Claim/四Root/モデル・入力・仕様/必要資料範囲を固定した公開Manifest、元本付き供給同意、有限の公開要求・反証保護枠、事前固定した取得検査の正規native成功を揃えてから6時間を開始する。資料そのものは通常P2Pで共有する。限定検査の成功を全byteの常時取得証明とは呼ばず、適時の未履行供給事件は報酬・lot・資料を保全する。検査の選択法・数・応答機会・bytes等は明示profile設定とする。
+3. consumer案: 新版の暫定承認Workは、公開6時間終了かつ適時の未決Court/供給義務の全解決までは後続確認・ExecCredit・合意weightへ0として扱う。その後も元の認証・成熟・一回性が成立した用途だけへ一度付与する。旧契約、既成立第三者権利、独立して成立した正規役務の支払権は保全する。運転資金はこの待機期間と未決分を別途賄う。
+
+
+### 2026-12-09: Native境界3案のユーザー採択
+
+前節の3案をユーザーがすべて明示採択した。運営者は選出前のoperator鍵・実Bond所有鍵の支配グループ共署名で判定する。公開6時間の起算には両席一致承認、固定した資料Manifest、資金付き供給同意、有限の公開要求／反証枠、事前固定した取得検査のnative成功を要求する。暫定Workは6時間と適時未決事件の全解決まで後続確認・ExecCredit・合意weightへ0とし、解放後も元の用途別条件・一回性を確認する。旧契約と独立した役務支払権を保全する。検査数・時計／期限等の公開具体値と発効は引き続き未設定である。
+
+難易度native履歴の並行レビューでは、最大Job CCUの申告値依存、欠落／重複観測、時計の自己整合のみの検査、容量不足が通常foldを失敗させる経路を修正した。最大CCUは承認済みmeterと当該Jobの実登録geometryから再算定する。実Originalのimmutable CCU/clock receiptと窓を双方向照合し、同一Claim・受理点の重複を拒否する。新snapshotは同deltaの実cursorと受理点へ結合する。保持容量不足は固定長の保留状態とし、closed ownerへの新snapshot配置を拒否する。旧観測がある時刻と同じ時刻で保留窓を閉じない。これらの型検査・回帰の実行結果は次の検証記録で確定する。
+
+既存PostFinalPolicyは正の最大報酬予約を要求するため、その条件をquote段階でも明示拒否理由とした。実Jobのfloor結果が0になる算術は維持し、実決済時の0原資は旧positive Awardを捏造せず新版の一回終端として接続する。予算枠の解放と、実UTXOの返還・支出可能性を区別する。
+
+### 2026-12-09: 5パッケージの型検査15 成功（native接続の実装継続）
+
+- `cargo check --keep-going --locked --offline -j2`、対象 `kaspa-consensus-core / kaspa-consensus / kaspad / kaspa-pq-validator-core / misaka-cli` の `--lib --bins --tests` は exit 0。機能 `kaspad/private-integration-clock,kaspad/evm,misaka-cli/paid-devnet`。
+- 記録: `../cargo-fastfinal600-check15-20261209T151108Z.result.json`。102.29秒、終了時空き 28,500,713,472 bytes、検査中 source 変更なし。事前 source manifest digest `163fc23753105aadc4fa67eea468f28c1a6f2d3bd76caeea8d9c76787feb418a`。
+- 12〜14の型エラーは各記録に保持。Hash64型、強い履歴参照、非標準Errorの変換、テストfixtureの新しい任意項目を修正した。テスト実行、native有効化、公開配備、無人運転合格を意味しない。
+- 凍結を解除し、採択済みの運営者宣言、3用途VSS/EXEC、独立2席、資金付き公開資料検査、6時間終了と未決事件保全、CCU決済のnative経路を接続する。
+
+### 2026-12-10: ユーザー指示による実装途中のローカルcommit
+
+ユーザーの「ここでcommitして」に従い、現在の差分をWIPチェックポイントとして固定する。今回のcommitは実装完了、全差分のコンパイル成功、Rustテスト合格、native有効化、資金循環・7日無人運転の合格を示さない。
+
+- 採択済みの基準は自然当選・平均600秒、モデル間は事前固定したモデル別target、同一モデル内のJob差は共通meterによるCCUと報酬原資で調整する。最大Final間隔600秒とtargetなし周期一件選出は撤回済み。
+- 型検査15はその時点のsource digest `163fc23753105aadc4fa67eea468f28c1a6f2d3bd76caeea8d9c76787feb418a` で対象5パッケージのlib/bins/testsを確認しexit 0。その後の差分は今回まだ型検査していない。Rustテスト実行・新候補ビルド・新しい実ノード試験は未実施。
+- その後、採択済みの運営者宣言、EXEC/G14/Gate Cの3用途publication、Originalの保持資源境界、署名済みreview期限、公開資料policy、正確なCCU報酬と未使用予約額解放、0原資の一回決済記録と既存MOE3決済への接続を追加した。通常入口・native issuer・復元・consumer・worker間の統合は途中であり、未接続のAPIと有効化拒否を含む。
+- 次の作業は、actual EXEC close/registration履歴、複数自然当選を含む検証集合、独立2席のnative承認、資金付きManifestと取得検査、公開反証終了・未決保全、実Finalと経済consumer・通常resident処理の接続を完了し、同じ固定候補で型検査・対象回帰を実行すること。
+- 既存の検証ログ、source manifest、旧草稿の保存分はcheckout外の親ディレクトリに保持する。秘密鍵・DB・署名journal・モデル資料・ビルド成果物はこのcommitの対象に含めない。
+- 今回の操作範囲はローカルcommit。push・公開配備・実資金移動・ノード運転は行わない。
+
+保存直前の静的確認では、`consensus/core/src/palw_state_v2/minimal_review.rs` が宣言する `admission`・`finality`・`rows`・`funding` の対応モジュール4件が未作成であることを確認した。このチェックポイントは現時点でコンパイル可能ではない。型検査15の成功を今回のcommit全体へ適用しない。ユーザー指定の時点を保存し、未作成部分の実装は後続作業として残す。
+
+## 2026-12-10 JST — c462db653の統合と後継世代の通常無人経路
+
+利用者の「remotedesctopを使用して完成まで続けて」に基づき、`ce47982d7fff2f604847af5e3d3f02a024a16575` を統合先として、`c462db6536933345487c9575643fed273b23ea16` の未完了マージをこのworktreeで継続する。元90競合のbefore-imageは `../rdc-c462-completion-evidence-20261210/initial-unmerged.tar.gz` とGitの元commitに保全した。先の5package中間検査許可と同一Claim完了依頼、および今回の継続指示に基づき、必要な統合版の型検査・関連回帰・候補build・既存隔離4台実証を主担当が直列管理する。公開網の配備・Fence発効は別工程のまま。
+
+`c462db653` のminimal_review v1草稿は、統合先にある元Job v2／最小GC2 v4の完了実装と同じschemaではない。未作成4moduleを重複して作らず、元候補snapshot、独立役務、既存Final所有権、固定料金、実供給起点6時間、確認Work、C−U発行とI17一回性を保つ。過去節のtargetなし一件選出、Final最大600秒、旧未接続草稿、旧検査結果は歴史記録であり、今回の採択規則・合格証拠として用いない。
+
+| 判定 | 統合で扱う通常経路 | 現在の証拠と残作業 |
+| --- | --- | --- |
+| 元契約とminimal_review | native Original、snapshot、役務割当、実lot、Final所有権、料金・保存復元 | source統合中。統合候補のコンパイル・実受理は未確認 |
+| 複数当選 | 同一周期のClaim×役割allocation・current・replay、bounded enumeration | 回帰source追加。実行前 |
+| 0額 | 元dueで未発行予約の解放とexpired dispositionを同一deltaへ記録 | 通常expire_deferred_awardsのreplay/revert・二重解放拒否回帰source追加。実行前 |
+| 世代移行 | 認証済みROLE後継と鍵、元8署名CycleLease、EXEC/PANEL準備、次Job | 有限policyの通常worker生成・署名交換・再送とsource/currentの照合を接続中 |
+| 同一Claim | 承認、資料実供給、6時間反証、Final、決済、後続確認Work | 同一隔離4台での自動受理をこれから観測。旧候補の成功は転用しない |
+
+600000msは開始周期であり、自然当選件数やFinal成立の毎周期保証ではない。完了は同じ隔離4台が世代をまたぎ、手動Job投入なしで後続の採掘と確認Workを実受理した証拠で判定する。署名済み期限・責任・既存DB・実鍵・署名journal・Court資料を保持する。新規公開profileや未認証authorityの値を推測して埋めない。
+
+### 統合検査05後の通常起動・モデル提案の接続（2026-12-10 JST）
+
+統合dirty overlayのcheck01/03/04/05はすべてexit 101であり、合格扱いしない。check02は共有cache lockでCargo開始前に止まり、検査結果を持たない。check05は8packageのtestsを対象に287.98秒実行し、source変更0、HEAD不変、容量guard停止なし。log SHA256は `649436de805c82554fbd1964a3ffd5b1d6a8f4f9452244f4bb91f484d3c03265`。既存sealed admissionを外から変更せず、test leaseの元容量をseal前に設定するfixtureへ修正した。workerの有限範囲・Outpoint比較・ML-DSA公開鍵の固定長・test初期値を実際の型へ合わせた。署名対象の列順や残高・期限の条件は緩めていない。
+
+今回の起動接続はprivate archival nodeだけを対象とする。既存DBの全marker factory出力を検証済み旧Paramsと照合し、cold validation後の実accepted native point/root/採用履歴を同じopaque witnessで確認してから、旧marker全bytesをimmutable intentに残して新markerへatomic replaceする。再開時もdirectory fsyncを完了し、旧設定への巻戻し・別descriptor・wrong adoption anchorを拒否する。新markerが実台帳採用の証明になるわけではなく、actual first active childの受理を別に確認する。pruned activation importの対応を主張しない。
+
+同じstartup witnessからaccepted headerとselected clock cursorを照合し、元のprivate clock bounds内でprocess clockを復元する。clock command fileは書き換えず、通常worker開始前に復元を完了する。processor未開始をtransitionalとする通常worker用readiness predicateは、このcold startup専用境界では使用しない。durable import stable/flags/epoch、既存anticone完了API、cold native historyの検査は維持する。
+
+新CCUモデルは、実登録TIR/decoderと採択meterからwork/graph/ruleを導出し、通常のMAD2 proposal・HEX64・MWACCU01の3carrierを個別funding・事前Mass見積り・実native opening markerへ結ぶ。旧BFT YESを新モデルのauthorityへ読み替えない。既存 `prepare-mad2-model-proposal --output-packet` と `MISAKA_HEARTBEAT_MAD2_PACKET` のatomic local publicationを使い、個別RPC送信は3carrierの同block受理を保証しないため拒否する。heartbeatのreviewed parentはGC2 SecurityParentを返す既存semantic APIで照合する。
+
+13fileのpending patchと8fileの型修正を統合し、21fileのparse-onlyとgit diff --checkは成功した。証跡はcheckout外 `../rdc-c462-completion-evidence-20261210/` の `pending-application01.json`、`root-check05-fixes.json`、`ccu-followup-application.json`、`root-integrated-startup-ccu-parse.json`。新snapshotで統合型検査を続ける。Rust回帰、固定candidate build、同じ4台のnative adoption/restart/世代越え/6時間Final/後続確認Workは未実施で、未設定の数値profileを推測して有効化しない。実DB・実鍵・署名journal・clock/permit・fleet processはこの実装作業では変更していない。

@@ -4,6 +4,7 @@ use super::*;
 #[path = "public_scan.rs"]
 mod public_scan;
 use kaspa_consensus_core::{
+    Hash64,
     config::Config,
     palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL,
     palw_state_v2::PalwBondKeyV2,

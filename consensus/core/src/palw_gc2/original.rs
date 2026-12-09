@@ -416,3 +416,5 @@ mod o2_tests {
         assert!(OriginalAnnex::decode(&wrong_version).is_err());
     }
 }
+
+crate::palw_native_resource_v1::native_struct!(VerifiedOriginalInput;source,material_bytes,storage_policy);

@@ -1,7 +1,7 @@
 use super::*;
 use kaspa_consensus_core::palw_fast_final600::offer::{JobOfferV1,MAX_BODY_BYTES};
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct JobArgs {
     #[arg(long)] pub pinned_block:Hash64,
     /// Prepared immutable v2 JobOfferV1 Borsh.
@@ -16,14 +16,14 @@ pub(crate) struct JobArgs {
     #[arg(long)] pub submit:bool,
     #[arg(long)] pub json:bool,
 }
-async fn prepared(ctx:&Ctx,tip:Hash64,bytes:&[u8],offer:&JobOfferV1)->Result<Value,CliError>{
+pub(super) async fn prepared(ctx:&Ctx,tip:Hash64,bytes:&[u8],offer:&JobOfferV1)->Result<Value,CliError>{
     let (found,d)=document(ctx,"minimal-review-candidate-snapshot-v1",
         format!("{tip}/{}",faster_hex::hex_string(bytes)),tip,1).await?;
     if !found||crate::minimal_review_job::checked_prepared(&d,tip,offer)?!=bytes{
         return Err(fail("prepared Job or native frozen candidates changed before consent"))
     }Ok(d)
 }
-async fn reward_owner(nv:&NodeView,offer:&JobOfferV1)->Result<[u8;2592],CliError>{
+pub(super) async fn reward_owner(nv:&NodeView,offer:&JobOfferV1)->Result<[u8;2592],CliError>{
     let bond=offer.job.quote.funding_bond.0;
     let lookup=crate::bond::bond_lookup_class(nv)?;
     let facts=nv.client.get_palw_producer_facts(lookup.clone(),bond.transaction_id.to_string(),bond.index,true)

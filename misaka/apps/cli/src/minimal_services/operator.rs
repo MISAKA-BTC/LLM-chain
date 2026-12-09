@@ -1,7 +1,7 @@
 use super::*;
 use kaspa_consensus_core::palw_minimal_review_v1::operator::{self,MinimalOperatorRegistrationV1};
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Debug)]
 pub(crate) struct OperatorArgs {
     #[arg(long)] pub pinned_block:Hash64,
     /// Canonical unsigned MinimalOperatorRegistrationV1 Borsh.

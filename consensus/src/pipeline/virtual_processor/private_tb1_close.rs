@@ -49,6 +49,11 @@ impl CloseHistory<'_> {
 }
 
 impl ConsensusApi for CloseHistory<'_> {
+    fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
+        self.0.palw_read_schedule_state_checked_v2(tip, block, visit)
+    }
+
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
         terms: &kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::FundingTerms,
         visit: &mut dyn FnMut(kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StagePayment) -> std::io::Result<()>,
@@ -197,6 +202,14 @@ struct CandidateCloseHistory<'a> {
     ghostdag: Option<&'a crate::model::stores::ghostdag::GhostdagData>,
 }
 impl ConsensusApi for CandidateCloseHistory<'_> {
+    fn palw_tb1_read_schedule_state(&self, tip: Hash64, block: Hash64,
+        visit: &mut dyn FnMut(&PalwChainStateV2) -> std::io::Result<()>) -> std::io::Result<()> {
+        if tip == self.candidate.hash() || block == self.candidate.hash() {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "prospective candidate is not an accepted scheduling anchor"));
+        }
+        self.base.palw_tb1_read_schedule_state(tip, block, visit)
+    }
+
     fn palw_gc2_visit_shared_vss_payments(&self, tip: Hash64, slot: Hash64,
         terms: &kaspa_consensus_core::palw_state_v2::gc2_dealer_funding::FundingTerms,
         visit: &mut dyn FnMut(kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::Gc2StagePayment) -> std::io::Result<()>,
@@ -632,20 +645,26 @@ impl VirtualStateProcessor {
             let reference = source.reference;
             let parent = template.selected_parent_hash;
             let state = self.tb1_template_parent_state(parent)?;
-            let unavailable = |_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable);
-            let Some(certificate) = state.execution_certificate_block(reference.close).map_err(unavailable)? else { return Ok(()) };
+            let unavailable = || RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable);
+            let Some(certificate) = state.execution_certificate_block(reference.close).map_err(|_| unavailable())? else { return Ok(()) };
             let history = CloseHistory(self, Some(&state));
-            if !history.is_chain_ancestor_of(reference.close, parent).map_err(unavailable)?
-                || !history.is_chain_ancestor_of(certificate, parent).map_err(unavailable)?
+            if !history.is_chain_ancestor_of(reference.close, parent).map_err(|_| unavailable())?
+                || !history.is_chain_ancestor_of(certificate, parent).map_err(|_| unavailable())?
             {
                 return Ok(());
             }
-            let close = history.get_block(reference.close).map_err(unavailable)?;
+            let close = history.get_block(reference.close).map_err(|_| unavailable())?;
             let Ok((_, registration, _)) = state.execution_registration(&close, reference.slot) else { return Ok(()) };
             let contract = if registration.gc2_terms.is_some() {
-                use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalCarrier, check_original_submission_gc2};
+                use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{
+                    Qf1OriginalCarrier, check_original_submission_gc2,
+                    template_packet::{OriginalTemplateRole, original_template_role},
+                };
                 use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
-                let Ok(original) = Qf1OriginalCarrier::from_block(&template.block) else { return Ok(()) };
+                let mut originals = txs.iter().filter(|tx| original_template_role(tx) == Some(OriginalTemplateRole::Original));
+                let Some(original_tx) = originals.next() else { return Ok(()) };
+                if originals.next().is_some() { return Ok(()); }
+                let Ok(original) = Qf1OriginalCarrier::decode(&original_tx.payload) else { return Ok(()) };
                 let packet = match self.gc2_original_packet_v1(&state, parent, &close, reference, &original) {
                     Ok(packet) => packet,
                     Err(Gc2OriginalInputFaultV1::Invalid(_)) => return Ok(()),

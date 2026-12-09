@@ -192,7 +192,63 @@ impl VerifiedCycleConsent {
     }
 }
 
-/// Verify a new scope against the exact already accepted parent. Existing
+/// Recheck the original duties against a selected state at the actual
+/// inclusion clock. This never proves that a signed source is an ancestor.
+pub(crate) fn check_selected_duty(
+    profile: &FastFinalProfileV1,
+    state: &PalwChainStateV2,
+    clock: ConsensusTimeMs,
+    lease: &CycleLeaseV1,
+) -> io::Result<()> {
+    let invalid = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+    lease.validate(profile).map_err(invalid)?;
+    let point = state.last_point().ok_or_else(|| invalid("cycle lease lacks selected parent"))?;
+    let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?
+        .ok_or_else(|| invalid("cycle lease lacks authorized ROLE epoch"))?;
+    let duty = state
+        .tb1_common_service_duty(lease.role_assignment)
+        .map_err(io::Error::other)?
+        .ok_or_else(|| invalid("cycle lease lacks funded ROLE duty"))?;
+    let first_phase = lease.phases.absolute(profile.cycle_start(lease.first_sequence).map_err(invalid)?).map_err(invalid)?[0];
+    if !profile.active_at(point.daa_score)
+        || epoch.assignment != lease.role_assignment
+        || epoch.epoch_number != lease.role_epoch
+        || duty.service_until_exclusive != lease.original_service_until_exclusive_daa
+        || duty.evidence_until_exclusive != lease.original_evidence_until_exclusive_daa
+        || point.daa_score >= duty.service_until_exclusive
+        || clock.0 > first_phase
+    {
+        return Err(invalid("cycle lease scope differs from selected original ROLE duties or preparation deadline"));
+    }
+    for seat in 0..4 {
+        let binding = state.tb1_common_duty_keys(lease.role_assignment, seat as u8)?
+            .ok_or_else(|| invalid("missing original ROLE operational key"))?;
+        let (operator, bond_key) = duty.seats[seat];
+        let bond = state.bond(&bond_key).ok_or_else(|| invalid("cycle lease owner bond is missing"))?;
+        if binding.operator != operator || binding.bond != bond_key || bond.operator_id != operator
+            || !matches!(bond.status, PalwBondStatusV2::Active)
+            || super::permit::owner_key_commitment(&binding.signing_key) != lease.operational_keys[seat] {
+            return Err(invalid("cycle lease owner or operational key differs from selected ROLE"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate an unsigned proposal at its authenticated source before owners
+/// authorize it. The caller must separately recheck current funds/capacity.
+pub(crate) fn check_source_unsigned(
+    profile: &FastFinalProfileV1,
+    state: &PalwChainStateV2,
+    clock: ConsensusTimeMs,
+    lease: &CycleLeaseV1,
+) -> io::Result<()> {
+    if state.last_point().is_none_or(|point| point.block != lease.source_anchor) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "cycle lease source state mismatch"));
+    }
+    check_selected_duty(profile, state, clock, lease)
+}
+
+/// Verify a new scope against its exact already accepted source. Existing
 /// KEY06 bytes are never reinterpreted as signatures over this lease.
 pub fn verify_consent(
     profile: &FastFinalProfileV1,
@@ -208,26 +264,9 @@ pub fn verify_consent(
     let (message, proofs) = payload.split_at(CycleLeaseV1::SIGNED_BYTES);
     let lease: CycleLeaseV1 =
         borsh::from_slice(&message[LEASE_TAG.len()..]).map_err(|_| invalid("invalid repeated-cycle lease encoding"))?;
-    lease.validate(profile).map_err(invalid)?;
-    let point = state.last_point().ok_or_else(|| invalid("cycle lease lacks selected parent"))?;
-    let epoch = crate::palw_tb1::vss_public::successor_ready::CommonVssEpoch::from_state(state)?
-        .ok_or_else(|| invalid("cycle lease lacks authorized ROLE epoch"))?;
-    let duty = state
-        .tb1_common_service_duty(lease.role_assignment)
-        .map_err(io::Error::other)?
+    check_source_unsigned(profile, state, clock, &lease)?;
+    let duty = state.tb1_common_service_duty(lease.role_assignment).map_err(io::Error::other)?
         .ok_or_else(|| invalid("cycle lease lacks funded ROLE duty"))?;
-    let first_phase = lease.phases.absolute(profile.cycle_start(lease.first_sequence).map_err(invalid)?).map_err(invalid)?[0];
-    if point.block != lease.source_anchor
-        || !profile.active_at(point.daa_score)
-        || epoch.assignment != lease.role_assignment
-        || epoch.epoch_number != lease.role_epoch
-        || duty.service_until_exclusive != lease.original_service_until_exclusive_daa
-        || duty.evidence_until_exclusive != lease.original_evidence_until_exclusive_daa
-        || point.daa_score >= duty.service_until_exclusive
-        || clock.0 > first_phase
-    {
-        return Err(invalid("cycle lease scope differs from selected original ROLE duties or preparation deadline"));
-    }
     let signature_bytes = crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN;
     for seat in 0..4 {
         let binding = state
