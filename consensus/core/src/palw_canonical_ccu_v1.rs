@@ -177,8 +177,8 @@ pub struct WorkAccountingBindingV1 {
 /// Sealed native-source/arithmetic result, not a proof of the LLM calculation.
 #[derive(Clone, Debug)]
 pub struct VerifiedCanonicalJobWorkV1 {
-    source: CanonicalJobSourceV1,
-    binding: WorkAccountingBindingV1,
+    pub(crate) source: CanonicalJobSourceV1,
+    pub(crate) binding: WorkAccountingBindingV1,
 }
 impl VerifiedCanonicalJobWorkV1 {
     pub fn binding(&self) -> WorkAccountingBindingV1 { self.binding }

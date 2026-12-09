@@ -42,7 +42,9 @@ fn read(state: &PalwChainStateV2, id: Hash64) -> io::Result<Stock> {
 pub fn retained_stock(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64> {
     let row = state.fast_cycle_lease(lease)?.ok_or_else(|| invalid("missing retained-stock lease"))?;
     let stock = read(state, lease)?;
-    if stock.initial == 0 || stock.used < minimum(&row).map_err(io::Error::other)? || stock.used > row.lease.resources.0[5] {
+    if stock.initial == 0 || stock.used < minimum(&row).map_err(io::Error::other)?
+        || stock.used.checked_add(super::protected::remaining(state,lease)?)
+            .is_none_or(|n|n>row.lease.resources.0[5]) {
         return Err(invalid("cycle retained stock differs from exact minimum or signed ceiling"));
     }
     Ok(stock.used)
@@ -77,6 +79,9 @@ fn actual(state: &PalwChainStateV2, row: &FastCycleLeaseReceipt) -> Result<u64, 
         .ok_or(INVALID)?;
     sum = sum.checked_add(super::super::fast_jobs::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
     sum = sum.checked_add(super::super::fast_vss::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
+    sum = sum.checked_add(super::super::minimal_review::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
+    sum = sum.checked_add(super::super::minimal_review_fee::retained_bytes(state, id).map_err(|_| INVALID)?).ok_or(INVALID)?;
+    sum = sum.checked_add(super::protected::retained_bytes(state,id)?).ok_or(INVALID)?;
     Ok(sum)
 }
 pub(super) fn total(state: &PalwChainStateV2) -> io::Result<u64> {
@@ -125,7 +130,9 @@ pub(in crate::palw_state_v2) fn charge_retained_stock(
     let previous = read(&builder.state, lease).map_err(|_| INVALID)?;
     let change = |value: u64| if delta >= 0 { value.checked_add(delta as u64) } else { value.checked_sub(delta.unsigned_abs()) };
     let used = change(previous.used).ok_or(INVALID)?;
-    if used < minimum(&row)? || used > row.lease.resources.0[5] || (row.closed() && delta > 0) {
+    let protected=super::protected::remaining(&builder.state,lease).map_err(|_|INVALID)?;
+    if used < minimum(&row)? || used.checked_add(protected).is_none_or(|n|n>row.lease.resources.0[5])
+        || (row.closed() && delta > 0) {
         return Err(INVALID);
     }
     let total = change(total(&builder.state).map_err(|_| INVALID)?).ok_or(INVALID)?;
@@ -141,6 +148,7 @@ pub(in crate::palw_state_v2) fn charge_retained_rows(
     charge_retained_stock(builder, lease, delta)
 }
 pub(super) fn validate_snapshot(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    super::protected::validate(state)?;
     let Some(route) = &state.kernel_route else { return Ok(()) };
     let mut sum = 0u64;
     for ((table, k), _) in route.aux.range((TABLE, STOCK.to_vec())..) {

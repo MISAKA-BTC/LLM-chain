@@ -269,6 +269,12 @@ pub struct OriginalPaymentV1 {
     pub accepted: PalwBlockContextV2,
     pub accepted_clock_ms: u64,
 }
+impl OriginalPaymentV1 {
+    /// Coordinates from a native paid receipt; source validity remains checked
+    /// by fast_job_original_payment_matches before granting any authority.
+    pub fn offer(&self) -> Hash64 { self.opening.offer }
+    pub fn claim(&self) -> Hash64 { self.opening.claim }
+}
 
 fn read_pending(state: &PalwChainStateV2, offer: Hash64) -> io::Result<Option<OriginalOpening>> {
     state.kernel_route.as_ref().and_then(|r| r.aux.get(&(TABLE, key(PENDING, offer)))).map(|raw| borsh::from_slice(raw)).transpose()

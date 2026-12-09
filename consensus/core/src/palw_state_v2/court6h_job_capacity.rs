@@ -94,6 +94,29 @@ pub(super) fn booked_phase(state: &PalwChainStateV2, terms: &CycleTermsV1) -> io
     let offer = state.fast_cycle_offer_for_terms(terms)?.ok_or_else(invalid)?;
     Ok(book(state, offer.id())?.ok_or_else(invalid)?.phase)
 }
+fn prospective_book(state:&PalwChainStateV2,point:&PalwBlockContextV2,offer:&JobOfferV1)->io::Result<Book> {
+    let lease=state.fast_cycle_lease(offer.lease)?.ok_or_else(invalid)?;
+    offer.validate(&lease.profile).map_err(|_|invalid())?;
+    let policy=lease.profile.court;
+    policy.check_native_terms(offer.job.court,offer.job.local,offer.job.split,policy.per_turn).map_err(|_|invalid())?;
+    Ok(Book{version:1,offer:offer.id(),lease:offer.lease,profile:offer.profile,sequence:offer.cycle_sequence,
+        accepted:point.block,start_ms:lease.profile.cycle_start(offer.cycle_sequence).map_err(|_|invalid())?,
+        phase:free_phase(state,policy)?,policy})
+}
+/// The same concrete Book and ACTIVE rows as native reservation, including
+/// kernel framing. Existing bytes are subtracted; this is no service authority.
+pub(in crate::palw_state_v2) fn job_capacity_row_growth(state:&PalwChainStateV2,point:&PalwBlockContextV2,offer:&JobOfferV1)
+    ->io::Result<u64> {
+    let record=prospective_book(state,point,offer)?;
+    let mut growth=0i128;
+    for (k,n) in [(key(BOOK,offer.id()),borsh::object_length(&record)?),(key(ACTIVE,offer.id()),borsh::object_length(&true)?)] {
+        let next=9usize.checked_add(k.len()).and_then(|v|v.checked_add(n)).ok_or_else(invalid)?;
+        let old=state.kernel_route.as_ref().and_then(|r|r.aux.get(&(TABLE,k.clone())))
+            .map(|raw|9usize.checked_add(k.len()).and_then(|v|v.checked_add(raw.len())).ok_or_else(invalid)).transpose()?.unwrap_or(0);
+        growth=growth.checked_add(next as i128-old as i128).ok_or_else(invalid)?;
+    }
+    u64::try_from(growth.max(0)).map_err(|_|invalid())
+}
 pub(in crate::palw_state_v2) fn reserve_job_capacity(
     b: &mut TransitionBuilder<'_>,
     point: &PalwBlockContextV2,
@@ -119,19 +142,7 @@ pub(in crate::palw_state_v2) fn reserve_job_capacity(
     {
         return Err(bad("prior Court capacity cannot preserve native legacy marker and resource promises"));
     }
-    let start_ms = lease.profile.cycle_start(offer.cycle_sequence).map_err(bad)?;
-    let phase = free_phase(&b.state, policy).map_err(bad)?;
-    let record = Book {
-        version: 1,
-        offer: offer.id(),
-        lease: offer.lease,
-        profile: offer.profile,
-        sequence: offer.cycle_sequence,
-        accepted: point.block,
-        start_ms,
-        phase,
-        policy,
-    };
+    let record=prospective_book(&b.state,point,offer).map_err(bad)?;
     let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
     if read::<Book>(route, BOOK, offer.id()).map_err(bad)?.is_some() {
         return Err(bad("duplicate prior Court allocation"));
@@ -203,6 +214,30 @@ pub(in crate::palw_state_v2) fn release_job_capacity(
     super::super::fast_cycle::charge_retained_rows(b, booked.lease, stock_start)
 }
 impl PalwChainStateV2 {
+    /// Validate the original Job booking before Original, or its immutable
+    /// transfer to this exact Claim afterwards. The returned bool distinguishes
+    /// an actual Claim owner from an unconsumed prior Job booking.
+    pub fn check_fast_job_court_owner(&self,offer:Hash64,reservation:Hash64,claim:Hash64)->io::Result<bool> {
+        let booked=book(self,offer)?.ok_or_else(invalid)?;
+        let accepted=self.fast_cycle_offer(offer)?.ok_or_else(invalid)?;
+        let JobPhaseV1::ExecBound{close,reservation:held,..}=accepted.phase else{return Err(invalid())};
+        if held!=reservation || claim==Hash64::default(){return Err(invalid())}
+        let route=self.kernel_route.as_ref().ok_or_else(invalid)?;
+        match read::<End>(route,END,offer)? {
+            None if read::<bool>(route,ACTIVE,offer)?==Some(true)
+                && !accepted.original_fee_released && accepted.original_fee_paid.is_none()=>Ok(false),
+            Some(End::Rebound{claim:owner,block}) if owner==claim=>{
+                let c=checked_contract(route,claim)?.ok_or_else(invalid)?;
+                if read::<bool>(route,ACTIVE,offer)?.is_some() || c.accepted_reservation!=reservation
+                    || c.accepted_anchor!=close || c.terms.funding_reservation!=accepted.reward_reservation
+                    || c.terms.profile!=booked.profile || c.service_phase!=booked.phase
+                    || block==Hash64::default() {return Err(invalid())}
+                Ok(true)
+            }
+            _=>Err(invalid()),
+        }
+    }
+
     pub(crate) fn fast_court_reserved_stock(&self) -> io::Result<(u128, u128)> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok((0, 0)) };
         let mut pending = 0u128;

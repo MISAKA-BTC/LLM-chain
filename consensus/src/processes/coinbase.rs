@@ -16,6 +16,9 @@ use crate::{constants, model::stores::ghostdag::GhostdagData};
 #[cfg(test)]
 #[path = "coinbase_build_resource_v2.rs"]
 mod build_resource_tests;
+#[cfg(test)]
+#[path = "coinbase_minimal_sources_v1.rs"]
+mod minimal_source_tests;
 #[path = "coinbase_stream_v2.rs"]
 mod stream;
 use kaspa_consensus_core::palw_native_resource_v1::{NativeDecodeErrorV1, reserve_native_requests_v1};
@@ -203,6 +206,25 @@ impl<'a> PayloadParser<'a> {
 }
 
 impl CoinbaseManager {
+    /// Withhold before narrowing. A not-yet-authorized source declaration can
+    /// be as large as the money bound; adding it to fees before removing the
+    /// entire declaration must not overflow or poison a merging block.
+    fn uncarved_reward_after_withholding(subsidy:u64,fees:u64,withheld:u64)->CoinbaseResult<u64>{
+        let value=(u128::from(subsidy)+u128::from(fees)).saturating_sub(u128::from(withheld));
+        u64::try_from(value).map_err(|_|CoinbaseError::RewardValueOverflow)
+    }
+
+    /// The native MNRISS02 declaration prices its whole nominal subsidy.
+    /// Only its ordinary/finality transaction fees retain the previous split.
+    fn minimal_source_worker_reward(subsidy:u64,fees:u64,finality:u64,carve:Option<&FeeSplitParams>,withheld:u64)->CoinbaseResult<u64>{
+        let worker_fees=if let Some(fs)=carve{
+            let finality=finality.min(fees);
+            split_normal_tx_fees(fees-finality,fs).worker_sompi
+                .checked_add(split_finality_fees(finality,fs).worker_sompi).ok_or(CoinbaseError::RewardValueOverflow)?
+        }else{fees};
+        Self::uncarved_reward_after_withholding(subsidy,worker_fees,withheld)
+    }
+
     pub fn new(
         coinbase_payload_script_public_key_max_len: u8,
         max_coinbase_payload_len: usize,
@@ -245,11 +267,27 @@ impl CoinbaseManager {
         self.ttpb_history
     }
 
+    /// Legacy callers use the unchanged carve for every source. Authenticated
+    /// minimal issuance sources are an explicit transient input to the new API.
+    #[allow(clippy::too_many_arguments)]
+    pub fn expected_coinbase_transaction<'a,T:AsRef<[u8]>>(
+        &self, _daa_score:u64, own_subsidy:u64, miner_data:MinerData<T>,
+        ghostdag_data:&GhostdagData, mergeset_rewards:&BlockHashMap<BlockRewardData>, mergeset_non_daa:&BlockHashSet,
+        validator_reward_outputs:impl IntoIterator<Item=&'a TransactionOutput>, carve:Option<&FeeSplitParams>, inclusion:(u128,u128),
+        palw_escrow_withheld:u64, palw_unentitled_blues:&BlockHashSet, palw_pay_entitled_reds_to_their_miner:bool,
+        palw_merged_escrow_withheld:&BlockHashMap<u64>,palw_round_blocks:&BlockHashSet,
+        palw_receipt_v4_payouts:&BlockHashMap<kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+    )->CoinbaseResult<CoinbaseTransactionTemplate>{
+        self.expected_coinbase_transaction_with_minimal_sources_v1(_daa_score,own_subsidy,miner_data,ghostdag_data,mergeset_rewards,mergeset_non_daa,
+            validator_reward_outputs,carve,inclusion,palw_escrow_withheld,palw_unentitled_blues,palw_pay_entitled_reds_to_their_miner,
+            palw_merged_escrow_withheld,palw_round_blocks,palw_receipt_v4_payouts,&BlockHashSet::default())
+    }
+
     // Eleven arguments against a ceiling of ten. Every one is a distinct consensus input and
     // bundling them into a struct would move the coupling rather than remove it -- the call
     // sites would still have to get all eleven right, with one more indirection to read through.
     #[allow(clippy::too_many_arguments)]
-    pub fn expected_coinbase_transaction<'a, T: AsRef<[u8]>>(
+    pub fn expected_coinbase_transaction_with_minimal_sources_v1<'a, T: AsRef<[u8]>>(
         &self,
         _daa_score: u64,
         // **The subsidy this block's own payload declares** (ADR-0060 Decision 1.4). Almost
@@ -355,6 +393,7 @@ impl CoinbaseManager {
         // outputs, in that order. The two sum to exactly what the one output would have been, so no issuance, panel leg, reserve or maturity
         // moves. Empty where the fence is dormant, which leaves this function byte-identical.
         palw_receipt_v4_payouts: &BlockHashMap<kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+        minimal_sources: &BlockHashSet,
     ) -> CoinbaseResult<CoinbaseTransactionTemplate> {
         match self.render_coinbase_v2(
             None,
@@ -373,16 +412,31 @@ impl CoinbaseManager {
             palw_merged_escrow_withheld,
             palw_round_blocks,
             palw_receipt_v4_payouts,
+            minimal_sources,
         )? {
             CoinbaseRenderedV2::Built(template) => Ok(template),
             CoinbaseRenderedV2::Compared(_) => unreachable!("builder requested owning outputs"),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn compare_coinbase_transaction_v2<'a,T:AsRef<[u8]>>(
+        &self, actual:&Transaction, _daa_score:u64, own_subsidy:u64, miner_data:MinerData<T>,
+        ghostdag_data:&GhostdagData, mergeset_rewards:&BlockHashMap<BlockRewardData>, mergeset_non_daa:&BlockHashSet,
+        validator_reward_outputs:impl IntoIterator<Item=&'a TransactionOutput>, carve:Option<&FeeSplitParams>, inclusion:(u128,u128),
+        palw_escrow_withheld:u64, palw_unentitled_blues:&BlockHashSet, palw_pay_entitled_reds_to_their_miner:bool,
+        palw_merged_escrow_withheld:&BlockHashMap<u64>,palw_round_blocks:&BlockHashSet,
+        palw_receipt_v4_payouts:&BlockHashMap<kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+    )->Result<CoinbaseComparisonV2,NativeDecodeErrorV1<CoinbaseError>>{
+        self.compare_coinbase_transaction_with_minimal_sources_v1(actual,_daa_score,own_subsidy,miner_data,ghostdag_data,mergeset_rewards,mergeset_non_daa,
+            validator_reward_outputs,carve,inclusion,palw_escrow_withheld,palw_unentitled_blues,palw_pay_entitled_reds_to_their_miner,
+            palw_merged_escrow_withheld,palw_round_blocks,palw_receipt_v4_payouts,&BlockHashSet::default())
+    }
+
     /// Compare the same reward stream against an existing transaction. No
     /// payout output or script is cloned into a comparison-only transaction.
     #[allow(clippy::too_many_arguments)] // Keep the exact builder inputs in the comparison path.
-    pub fn compare_coinbase_transaction_v2<'a, T: AsRef<[u8]>>(
+    pub fn compare_coinbase_transaction_with_minimal_sources_v1<'a, T: AsRef<[u8]>>(
         &self,
         actual: &Transaction,
         _daa_score: u64,
@@ -400,6 +454,7 @@ impl CoinbaseManager {
         palw_merged_escrow_withheld: &BlockHashMap<u64>,
         palw_round_blocks: &BlockHashSet,
         palw_receipt_v4_payouts: &BlockHashMap<kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+        minimal_sources: &BlockHashSet,
     ) -> Result<CoinbaseComparisonV2, NativeDecodeErrorV1<CoinbaseError>> {
         let classified = stream::CoinbaseMergesetV2::new(ghostdag_data, palw_round_blocks);
         let requests = classified.round_requests().map_err(NativeDecodeErrorV1::Resource)?;
@@ -423,6 +478,7 @@ impl CoinbaseManager {
                 palw_merged_escrow_withheld,
                 palw_round_blocks,
                 palw_receipt_v4_payouts,
+                minimal_sources,
             )
             .map_err(|why| match why {
                 CoinbaseError::LocalNativeCapacityUnavailable(why) => NativeDecodeErrorV1::Resource(why),
@@ -452,6 +508,7 @@ impl CoinbaseManager {
         palw_merged_escrow_withheld: &BlockHashMap<u64>,
         palw_round_blocks: &BlockHashSet,
         palw_receipt_v4_payouts: &BlockHashMap<kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+        minimal_sources: &BlockHashSet,
     ) -> CoinbaseResult<CoinbaseRenderedV2> {
         // §D base inclusion bounty: the worker-inclusion sub-pool summed over the SAME
         // mergeset blue(∩DAA)+red iteration the Worker carve uses (paid to the includer below).
@@ -496,13 +553,17 @@ impl CoinbaseManager {
                 continue;
             }
             let reward_data = mergeset_rewards.get(blue).unwrap();
+            let withheld=if *blue==ghostdag_data.selected_parent{palw_escrow_withheld}
+                else{palw_merged_escrow_withheld.get(blue).copied().unwrap_or(0)};
             // §F carve: pay the Worker share EXCLUDING the §D worker-inclusion sub-pool
             // (carved into `worker_inclusion_pool`, paid to the includer below); else full.
             // Fees split per class: normal-tx fees at the 90/10 normal ratios, the
             // finality-class subset (bridge txs, ADR-0018 §F wiring) at the validator-primary
             // finality ratios — mirroring `split_block_reward` exactly so the Worker carve and
             // the §E validator pool never drift.
-            let value = match carve {
+            let minimal=minimal_sources.contains(blue);
+            let value = if minimal {Self::minimal_source_worker_reward(reward_data.subsidy,reward_data.total_fees,reward_data.finality_fees,carve,withheld)?}
+            else {match carve {
                 Some(fs) => {
                     let s = split_block_subsidy(reward_data.subsidy, fs);
                     worker_inclusion_pool = worker_inclusion_pool.saturating_add(s.worker_inclusion_sompi);
@@ -511,8 +572,8 @@ impl CoinbaseManager {
                         .saturating_add(split_normal_tx_fees(reward_data.total_fees - finality, fs).worker_sompi)
                         .saturating_add(split_finality_fees(finality, fs).worker_sompi)
                 }
-                None => reward_data.subsidy + reward_data.total_fees,
-            };
+                None => Self::uncarved_reward_after_withholding(reward_data.subsidy,reward_data.total_fees,withheld)?,
+            }};
             // ADR-0042 Decision 10: an attempt-lane chain block's worker reward is ESCROWED, not
             // paid — it becomes spendable when its claim reaches `Final`, and is burned by
             // don't-mint if the claim voids. Withheld here, from the one block of the mergeset
@@ -522,16 +583,10 @@ impl CoinbaseManager {
             // share at bundle construction (`Params::validate_palw_v2`), so this cannot bite on a
             // network a node will start on — and if a future split made it bite, under-paying the
             // miner is the direction that does not mint.
-            let value = if *blue == ghostdag_data.selected_parent {
-                value.saturating_sub(palw_escrow_withheld)
-            } else {
-                // B-1: a NON-selected-parent merged blue's carve is withheld here and escrowed into
-                // its own claim past the deep fence — the same treatment the selected parent gets one
-                // line up, for the mergeset member whose claim THIS block's transition creates. Empty
-                // map below the fence → paid in full (ADR-0058 Decision 5), byte-identical.
-                value.saturating_sub(palw_merged_escrow_withheld.get(blue).copied().unwrap_or(0))
-            };
-            Self::push_worker_output(&mut outputs, value, reward_data, carve, palw_receipt_v4_payouts.get(blue))?;
+            // The uncarved branch already removed withholding in wide arithmetic.
+            // The old carved branch keeps its original worker-only subtraction.
+            let value = if !minimal&&carve.is_some(){value.saturating_sub(withheld)}else{value};
+            Self::push_worker_output(&mut outputs, value, reward_data, carve, palw_receipt_v4_payouts.get(blue),minimal)?;
         }
 
         // Collect all rewards from mergeset reds ∩ DAA window and create a
@@ -577,7 +632,10 @@ impl CoinbaseManager {
             // own script, through the same carve arithmetic as the lump below, so moving a block
             // between the two pay paths never changes the amount, only the payee.
             if palw_pay_entitled_reds_to_their_miner && !mergeset_non_daa.contains(red) {
-                let value = match carve {
+                let minimal=minimal_sources.contains(red);
+                let value = if minimal {Self::minimal_source_worker_reward(eff_subsidy,eff_fees,reward_data.finality_fees,carve,
+                    palw_merged_escrow_withheld.get(red).copied().unwrap_or(0))?}
+                else {match carve {
                     Some(fs) => {
                         let s = split_block_subsidy(eff_subsidy, fs);
                         worker_inclusion_pool = worker_inclusion_pool.saturating_add(s.worker_inclusion_sompi);
@@ -586,19 +644,22 @@ impl CoinbaseManager {
                             .saturating_add(split_normal_tx_fees(eff_fees - finality, fs).worker_sompi)
                             .saturating_add(split_finality_fees(finality, fs).worker_sompi)
                     }
-                    None => eff_subsidy + eff_fees,
-                };
+                    None => Self::uncarved_reward_after_withholding(eff_subsidy,eff_fees,
+                        palw_merged_escrow_withheld.get(red).copied().unwrap_or(0))?,
+                }};
                 // B-1: withhold this entitled red's carve past the deep fence — its claim, created by
                 // this block's transition, now escrows it (empty map below the fence → paid in full).
                 // The carve is `worker_carve(subsidy) ≤ worker_base_sompi ≤ value`, so this never
                 // underflows into fees; if it consumes the whole worker share the output is dropped.
-                let value = value.saturating_sub(palw_merged_escrow_withheld.get(red).copied().unwrap_or(0));
-                Self::push_worker_output(&mut outputs, value, reward_data, carve, palw_receipt_v4_payouts.get(red))?;
+                let value = if !minimal&&carve.is_some(){value.saturating_sub(palw_merged_escrow_withheld.get(red).copied().unwrap_or(0))}else{value};
+                Self::push_worker_output(&mut outputs, value, reward_data, carve, palw_receipt_v4_payouts.get(red),minimal)?;
                 continue;
             }
             // §F carve: accumulate the Worker share EXCLUDING the §D inclusion sub-pool; else full.
             // Per-class fee split mirrors the blues loop above (and `split_block_reward`).
-            red_reward += match carve {
+            let value = if minimal_sources.contains(red){Self::minimal_source_worker_reward(eff_subsidy,eff_fees,reward_data.finality_fees,carve,
+                if mergeset_non_daa.contains(red){0}else{palw_merged_escrow_withheld.get(red).copied().unwrap_or(0)})?}
+            else {match carve {
                 Some(fs) => {
                     let s = split_block_subsidy(eff_subsidy, fs);
                     worker_inclusion_pool = worker_inclusion_pool.saturating_add(s.worker_inclusion_sompi);
@@ -607,8 +668,10 @@ impl CoinbaseManager {
                         .saturating_add(split_normal_tx_fees(eff_fees - finality, fs).worker_sompi)
                         .saturating_add(split_finality_fees(finality, fs).worker_sompi)
                 }
-                None => eff_subsidy + eff_fees,
-            };
+                None => Self::uncarved_reward_after_withholding(eff_subsidy,eff_fees,
+                    if mergeset_non_daa.contains(red){0}else{palw_merged_escrow_withheld.get(red).copied().unwrap_or(0)})?,
+            }};
+            red_reward=red_reward.checked_add(value).ok_or(CoinbaseError::RewardValueOverflow)?;
         }
 
         if red_reward > 0 {
@@ -709,6 +772,7 @@ impl CoinbaseManager {
         reward_data: &BlockRewardData,
         carve: Option<&FeeSplitParams>,
         v4: Option<&kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+        minimal_source: bool,
     ) -> CoinbaseResult<()> {
         let Some(v4) = v4 else {
             if value > 0 {
@@ -717,11 +781,10 @@ impl CoinbaseManager {
             return Ok(());
         };
         // The subsidy-derived worker share of this block, by the same arithmetic the value above used; never more than `value`.
-        let subsidy_part = match carve {
+        let subsidy_part = if minimal_source {reward_data.subsidy}else{match carve {
             Some(fs) => split_block_subsidy(reward_data.subsidy, fs).worker_base_sompi,
             None => reward_data.subsidy,
-        }
-        .min(value);
+        }}.min(value);
         let (miner_leg, _builder_fee) = kaspa_consensus_core::palw_receipt_v4::palw_receipt_v4_split_v1(subsidy_part, v4.fee_bps);
         if miner_leg > 0 {
             outputs.push(miner_leg, &v4.miner_script)?;
@@ -750,6 +813,13 @@ impl CoinbaseManager {
     /// unentitled block's subsidy was still minted into the attester pool the coinbase had just
     /// declined to fund. The pool is a payout SCALE, not a burn ceiling, so that value was paid.
     pub fn coinbase_validator_pool(
+        &self,ghostdag_data:&GhostdagData,mergeset_rewards:&BlockHashMap<BlockRewardData>,mergeset_non_daa:&BlockHashSet,
+        fee_split:&FeeSplitParams,palw_unentitled:&BlockHashSet,palw_round_blocks:&BlockHashSet,
+    )->u64{
+        self.coinbase_validator_pool_with_minimal_sources_v1(ghostdag_data,mergeset_rewards,mergeset_non_daa,fee_split,
+            palw_unentitled,palw_round_blocks,&BlockHashSet::default())
+    }
+    pub fn coinbase_validator_pool_with_minimal_sources_v1(
         &self,
         ghostdag_data: &GhostdagData,
         mergeset_rewards: &BlockHashMap<BlockRewardData>,
@@ -758,6 +828,7 @@ impl CoinbaseManager {
         palw_unentitled: &BlockHashSet,
         // ADR-0125: round blocks' fees are paid whole to their payouts, so none of them funds the pool.
         palw_round_blocks: &BlockHashSet,
+        minimal_sources: &BlockHashSet,
     ) -> u64 {
         let classified = stream::CoinbaseMergesetV2::new(ghostdag_data, palw_round_blocks);
         let mut pool = 0u64;
@@ -767,7 +838,7 @@ impl CoinbaseManager {
             }
             let reward_data = mergeset_rewards.get(blue).unwrap();
             pool = pool.saturating_add(
-                split_block_reward(reward_data.subsidy, reward_data.total_fees, reward_data.finality_fees, fee_split).validator_sompi,
+                split_block_reward(if minimal_sources.contains(blue){0}else{reward_data.subsidy}, reward_data.total_fees, reward_data.finality_fees, fee_split).validator_sompi,
             );
         }
         for red in classified.genuine_reds() {
@@ -781,7 +852,7 @@ impl CoinbaseManager {
                 (reward_data.subsidy, reward_data.total_fees)
             };
             pool =
-                pool.saturating_add(split_block_reward(eff_subsidy, eff_fees, reward_data.finality_fees, fee_split).validator_sompi);
+                pool.saturating_add(split_block_reward(if minimal_sources.contains(red){0}else{eff_subsidy}, eff_fees, reward_data.finality_fees, fee_split).validator_sompi);
         }
         pool
     }
@@ -1352,6 +1423,41 @@ mod tests {
             cbm.coinbase_validator_pool(&ghostdag, &only_chain, &non_daa, &split, &Default::default(), &Default::default())
         };
         assert_eq!(with_rounds, without_round_rows, "a round block's fees fund no validator pool");
+    }
+
+    #[test]
+    fn minimal_sources_withhold_before_merged_reward_arithmetic() {
+        use kaspa_consensus_core::{BlockHash,constants::MAX_SOMPI};
+        let cbm=create_manager(&MAINNET_PARAMS);
+        let h=BlockHash::from_u64_word;
+        let script=|n|ScriptPublicKey::new(0,scriptvec![0xAA,n]);
+        let reds=(3..=13).map(h).collect::<Vec<_>>();
+        let ghostdag=GhostdagData::new(10,0.into(),h(1),
+            kaspa_consensus_core::blockhash::BlockHashes::new(vec![h(1),h(2)]),
+            kaspa_consensus_core::blockhash::BlockHashes::new(reds),Default::default());
+        let mut rewards=BlockHashMap::default();
+        rewards.insert(h(1),BlockRewardData::new(1_000,11,0,script(1)));
+        rewards.insert(h(2),BlockRewardData::new(MAX_SOMPI,5,0,script(2)));
+        let mut withheld=BlockHashMap::default();
+        withheld.insert(h(2),MAX_SOMPI);
+        for id in 3..=13 {
+            rewards.insert(h(id),BlockRewardData::new(MAX_SOMPI,if id==13{3}else{7},0,script(id as u8)));
+            withheld.insert(h(id),MAX_SOMPI);
+        }
+        let non_daa:BlockHashSet=[h(13)].into_iter().collect();
+        for own_red in [false,true] {
+            // U only for a matured actual award; all C for an unused source.
+            for selected_withheld in [20,1_000] {
+                let built=cbm.expected_coinbase_transaction(10,0,MinerData::new(script(99),vec![]),
+                    &ghostdag,&rewards,&non_daa,&[],None,(0,0),selected_withheld,&Default::default(),
+                    own_red,&withheld,&Default::default(),&Default::default()).unwrap();
+                assert_eq!(built.tx.outputs.iter().map(|o|o.value).sum::<u64>(),1_000-selected_withheld+89);
+                assert_eq!(built.tx.outputs[0].value,1_000-selected_withheld+11);
+                assert_eq!(built.tx.outputs[1].value,5);
+            }
+        }
+        assert_eq!(CoinbaseManager::uncarved_reward_after_withholding(u64::MAX,7,u64::MAX).unwrap(),7);
+        assert!(matches!(CoinbaseManager::uncarved_reward_after_withholding(u64::MAX,7,0),Err(CoinbaseError::RewardValueOverflow)));
     }
 
     #[test]

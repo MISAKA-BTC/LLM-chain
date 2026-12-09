@@ -218,7 +218,7 @@ impl VirtualStateProcessor {
                 .miner_data;
             let coinbase = self
                 .coinbase_manager
-                .expected_coinbase_transaction(
+                .expected_coinbase_transaction_with_minimal_sources_v1(
                     daa,
                     reward.own_subsidy,
                     miner,
@@ -234,6 +234,7 @@ impl VirtualStateProcessor {
                     &ctx.palw_v2_merged_escrow_withheld,
                     &self.palw_round_blocks_of(&ctx.ghostdag_data),
                     &ctx.palw_v2_receipt_v4_payouts,
+                    &reward.minimal_sources,
                 )
                 .map_err(|why| match why {
                     kaspa_consensus_core::errors::coinbase::CoinbaseError::LocalNativeCapacityUnavailable(why) => {

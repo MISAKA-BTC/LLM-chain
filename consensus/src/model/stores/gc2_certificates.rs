@@ -1,7 +1,7 @@
 //! Durable complete certificate archive. Only verified observations may enter;
 //! reads remain raw data and every credit reconstruction must reauthenticate them.
 use kaspa_consensus_core::{BlockHash, Hash64, palw_gc2::{
-    certificate::{CertificateEnvelope, VerifiedObservedEnvelope},
+    certificate::{check_envelope_shape, VerifiedObservedEnvelope},
     profile::Gc2Profile,
     relay::{CertificateFrameV1, CertificateInventoryV1, CertificateLocatorV1, INVENTORY_LIMIT},
 }, palw_native_resource_v1::reserve_native_pending_requests_v1};
@@ -47,7 +47,7 @@ fn read_row<'a>(profile: Gc2Profile, id: Hash64, raw: &'a [u8]) -> StoreResult<(
         return Err(bad("invalid GC2 archive locator or frame extent"));
     }
     let frame = &raw[ROW_HEADER..];
-    CertificateEnvelope::read(profile, frame).map_err(|_| bad("malformed archived GC2 envelope"))?;
+    check_envelope_shape(profile, frame).map_err(|_| bad("malformed archived GC2 envelope"))?;
     Ok((original, frame))
 }
 fn encode_row(profile: Gc2Profile, id: Hash64, original: BlockHash, frame: &[u8]) -> StoreResult<Vec<u8>> {

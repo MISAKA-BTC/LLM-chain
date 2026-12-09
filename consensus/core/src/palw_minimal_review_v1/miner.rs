@@ -61,3 +61,41 @@ crate::palw_native_resource_v1::native_struct!(MinimalMinerWorkV1;version,networ
     work_key,execution_contract,model,four_roots,result_commitment,miner_operator,work);
 crate::palw_native_resource_v1::wire::wire_struct!(MinimalMinerWorkV1;u16,Hash64,Hash64,Hash64,Hash64,
     Hash64,Hash64,Hash64,[Hash64;4],Hash64,Hash64,WorkAccountingBindingV1);
+
+
+/// Ordinary follow-up carrier for the accepted naturally winning Original.
+/// The statement is signed by the exact native producer Bond worker key;
+/// facts are authenticated by the signed WorkAccountingBinding facts digest.
+pub const MINER_ADMISSION_TAG: &[u8;8] = b"MNRJOB02";
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct MinimalMinerAdmissionV1 {
+    pub facts: crate::palw_canonical_ccu_v1::CanonicalExecutionFactsV1,
+    pub signed_statement: Vec<u8>,
+}
+impl MinimalMinerAdmissionV1 {
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        Ok([MINER_ADMISSION_TAG.as_slice(),&borsh::to_vec(self)?].concat())
+    }
+    pub fn decode(payload:&[u8], max_facts_bytes:u32) -> io::Result<Self> {
+        use crate::palw_native_resource_v1::{NativeWireReaderV1,NativeWireScanV1};
+        let body=payload.strip_prefix(MINER_ADMISSION_TAG).ok_or_else(||invalid("wrong native Miner admission tag"))?;
+        let maximum=(max_facts_bytes as usize).checked_add(MAX_APPROVAL_BYTES+4).ok_or_else(||invalid("Miner admission bound overflows"))?;
+        if body.len()>maximum { return Err(invalid("Miner admission exceeds signed profile facts bound")); }
+        let mut reader=NativeWireReaderV1::new(body,body.len() as u64);
+        Self::scan_native_wire_v1(&mut reader)?;
+        if reader.remaining()!=0 {return Err(invalid("trailing Miner facts carrier"));}
+        let row:Self=borsh::from_slice(body)?;
+        if row.signed_statement.len()>MAX_APPROVAL_BYTES || borsh::to_vec(&row.facts)?.len()>max_facts_bytes as usize {
+            return Err(invalid("Miner facts or signature exceeds its own bound"));
+        }
+        Ok(row)
+    }
+    /// Lookup hint only. Native admission verifies the signature and all facts.
+    pub fn unverified_statement(&self)->io::Result<MinimalMinerWorkV1> {
+        let body=self.signed_statement.strip_prefix(MINER_WORK_TAG).ok_or_else(||invalid("missing Miner statement domain"))?;
+        let n=body.len().checked_sub(APPROVAL_SIGNATURE_BYTES).ok_or_else(||invalid("short Miner statement"))?;
+        borsh::from_slice(&body[..n])
+    }
+}
+crate::palw_native_resource_v1::native_struct!(MinimalMinerAdmissionV1;facts,signed_statement);
+crate::palw_native_resource_v1::wire::wire_struct!(MinimalMinerAdmissionV1;crate::palw_canonical_ccu_v1::CanonicalExecutionFactsV1,Vec<u8>);

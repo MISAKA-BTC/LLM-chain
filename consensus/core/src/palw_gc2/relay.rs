@@ -1,5 +1,5 @@
 //! Bounded carrier-independent transport data. These are not verified authority.
-use super::{certificate::CertificateEnvelope, profile::Gc2Profile};
+use super::{certificate::check_envelope_shape, profile::Gc2Profile};
 use crate::{BlockHash, Hash64, palw_native_resource_v1::{
     NativeDemandLeaseV1, reserve_native_pending_requests_v1,
 }};
@@ -37,7 +37,7 @@ impl CertificateFrameV1 {
         if original_block == Hash64::default() {
             return Err(Error::new(ErrorKind::InvalidData, "missing GC2 Original locator"));
         }
-        CertificateEnvelope::read(profile, bytes)
+        check_envelope_shape(profile, bytes)
             .map_err(|_| Error::new(ErrorKind::InvalidData, "invalid GC2 certificate frame"))?;
         let memory = (bytes.len() as u64).checked_add(std::mem::size_of::<Self>() as u64)
             .ok_or_else(|| Error::new(ErrorKind::WouldBlock, "GC2 frame capacity overflow"))?;

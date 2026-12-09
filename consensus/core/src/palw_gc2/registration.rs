@@ -18,6 +18,8 @@ pub const FAULT_STOCK_BYTES: u64 = 1 + 4 + (19 + 64) + 4 + 1103;
 /// Registration v3 opens its own retention policy under an existing, pinned P2
 /// profile. Its compact certificate receipt holds the first accepted block and DAA.
 pub const TRACE_RETENTION_VERSION: u16 = 3;
+/// Prospective native dual-review contract. Legacy P2 receives no upgrade.
+pub const MINIMAL_REVIEW_VERSION: u16 = 4;
 pub const DATED_CERTIFICATE_BYTES: usize = 2 + 4 * 64 + 8;
 
 pub const fn funds_court_fault(version: u16) -> bool {
@@ -74,7 +76,7 @@ pub fn trace_retention_policy(profile: Hash64, open: u64) -> Option<TraceRetenti
 
 pub fn with_fault_stock(base: u64, terms: Option<RegistrationTerms>) -> Result<u64, &'static str> {
     let extra = match terms.map(|terms| terms.version) {
-        None | Some(1) => 0,
+        None | Some(1 | MINIMAL_REVIEW_VERSION) => 0,
         Some(FAULT_STOCK_VERSION | TRACE_RETENTION_VERSION) => FAULT_STOCK_BYTES,
         Some(_) => return Err("unknown GC2 registration accounting version"),
     };
@@ -165,7 +167,7 @@ impl RegistrationTerms {
         )
     }
     pub fn validate(&self) -> Result<(), RegistrationError> {
-        if !matches!(self.version, 1 | FAULT_STOCK_VERSION | TRACE_RETENTION_VERSION)
+        if !matches!(self.version, 1 | FAULT_STOCK_VERSION | TRACE_RETENTION_VERSION | MINIMAL_REVIEW_VERSION)
             || [
                 self.protocol_profile,
                 self.original_contract,
@@ -190,7 +192,7 @@ impl RegistrationTerms {
         -> Result<(), RegistrationError> {
         self.check_profile(profile, row)?;
         if trace_retention_policy(profile.id(), row.open_daa).is_some_and(|rule| accepted_daa >= rule.from_daa)
-            && self.version != TRACE_RETENTION_VERSION {
+            && !matches!(self.version, TRACE_RETENTION_VERSION | MINIMAL_REVIEW_VERSION) {
             return Err(RegistrationError::Boundary);
         }
         Ok(())
@@ -201,7 +203,9 @@ impl RegistrationTerms {
         if registration.gc2_terms != Some(*self) {
             return Err(RegistrationError::BaseContract);
         }
-        let version_allowed = if self.version == TRACE_RETENTION_VERSION {
+        let version_allowed = if self.version == MINIMAL_REVIEW_VERSION {
+            registration.fast_final.is_some() && profile.manifest().version == FAULT_STOCK_VERSION
+        } else if self.version == TRACE_RETENTION_VERSION {
             profile.manifest().version == FAULT_STOCK_VERSION
                 && trace_retention_policy(profile.id(), registration.open_daa)
                     .is_some_and(|policy| policy.until_exclusive(registration.deadline_exclusive_daa).is_some())

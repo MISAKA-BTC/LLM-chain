@@ -66,8 +66,7 @@ pub(crate) fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, VerifiedLeaseAd
         job_class: h(4),
         max_payload_bytes: 1_000_000,
         court: crate::palw_tb1::winner_capacity::fast_court::test_policy(),
-        selection: None,
-        review: None,
+        ..crate::palw_fast_final600::test_native_profile()
     };
     let mut lease = CycleLeaseV1 {
         version: 1,

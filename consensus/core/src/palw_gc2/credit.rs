@@ -88,6 +88,30 @@ impl CertifiedCreditIndex {
             certificate_id: certified.certificate_id(),
             weight: work_weight(&original.ticket_target, &subject.ticket)?,
         };
+        self.apply_record(record)
+    }
+
+    /// Only a native Court-confirmed token can enter the new two-role path.
+    pub fn apply_minimal(
+        &mut self,
+        confirmed: &crate::palw_state_v2::gc2_certification::VerifiedMinimalCreditV1,
+    ) -> Result<Option<CreditUndo>, CreditError> {
+        let receipt = confirmed.receipt();
+        let source = confirmed.work();
+        let subject = confirmed.subject();
+        let weight = work_weight(&source.ticket_target, &subject.ticket)?;
+        if receipt.original != subject.original_id || receipt.attempt != subject.attempt
+            || receipt.execution_anchor != source.execution_anchor || receipt.weight_le != weight.to_le_bytes()
+            || receipt.certificate != subject.certificate_id(receipt.selection)? {
+            return Err(CreditError::OriginalMismatch);
+        }
+        self.apply_record(CreditRecord {
+            work_key: subject.work_key, attempt: subject.attempt, anchor: source.execution_anchor,
+            certificate_id: confirmed.certificate_id(), weight,
+        })
+    }
+
+    fn apply_record(&mut self, record: CreditRecord) -> Result<Option<CreditUndo>, CreditError> {
         if let Some(existing) = self.work.get(&record.work_key) {
             return if *existing == record { Ok(None) } else { Err(CreditError::WorkAlreadyCredited) };
         }

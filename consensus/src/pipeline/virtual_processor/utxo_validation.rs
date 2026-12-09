@@ -83,6 +83,7 @@ use std::iter::once;
 
 mod gc2_stage;
 mod fast_job;
+mod review_fee;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
 
 pub(super) struct CandidateCoinbaseInputsV3 {
@@ -90,6 +91,7 @@ pub(super) struct CandidateCoinbaseInputsV3 {
     pub(super) carve: Option<FeeSplitParams>,
     pub(super) inclusion: (u128, u128),
     pub(super) own_subsidy: u64,
+    pub(super) minimal_sources: super::processor::MinimalSourceBlocksV1,
 }
 
 pub(super) struct AcceptedTfp1HistorySeedV1 {
@@ -157,6 +159,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     pub gc2_stage_debits: Vec<Gc2StageDebit>,
     pub fast_job_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
     pub fast_job_debits: Vec<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalDebit>,
+    pub review_fee_debits: Vec<kaspa_consensus_core::palw_state_v2::minimal_review_fee::MinimalReviewFeeDebitV1>,
     pub gc2_observed_frames: Vec<crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame>,
     pub gc2_declared_principal: std::collections::HashSet<TransactionOutpoint>,
     pub positive_accepting_point: Option<kaspa_consensus_core::palw_state_v2::PalwBlockContextV2>,
@@ -589,6 +592,7 @@ impl<'a> UtxoProcessingContext<'a> {
             gc2_stage_debits: Vec::new(),
             fast_job_accepting_point: None,
             fast_job_debits: Vec::new(),
+            review_fee_debits: Vec::new(),
             gc2_observed_frames: Vec::new(),
             gc2_declared_principal: Default::default(),
             positive_accepting_point: None,
@@ -762,6 +766,7 @@ pub(crate) struct BondSpendFilter<'a> {
     >,
     gc2_stage: Option<&'a VerifiedGc2StageTransfer>,
     fast_job: Option<&'a kaspa_consensus_core::palw_state_v2::fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
+    review_fees: &'a [review_fee::Admission],
     case_spends: Option<&'a std::collections::HashMap<TransactionId, kaspa_consensus_core::palw_state_v2::QualifiedCaseSourceSpendV2>>,
     escrow: Option<&'a PalwEscrowSpendLocksV1>,
 }
@@ -776,7 +781,7 @@ impl<'a> BondSpendFilter<'a> {
         palw_locked: &'a std::collections::HashSet<TransactionOutpoint>,
         palw_burns: &'a std::collections::HashMap<TransactionOutpoint, u64>,
     ) -> Self {
-        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, case_spends: None, escrow: None }
+        Self { bond_view: None, daa_score, palw_locked, palw_burns, worker_spends: None, gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None, escrow: None }
     }
 
     /// **G14 lane escrow-rfc08: the first input of `tx` that spends a locked funded-escrow outpoint without qualification**, or
@@ -1488,6 +1493,10 @@ impl VirtualStateProcessor {
                 self.fast_job_admission(state,selected_parent,ctx.fast_job_accepting_point,
                     merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
             }else{None};
+            let review_fees=if let Some(state)=case_source_state {
+                self.review_fee_admissions(state,selected_parent,ctx.fast_job_accepting_point,
+                    merged_block,txs,&composed_view,&ctx.gc2_declared_principal)?
+            }else{Vec::new()};
             let escrow_locked = !ctx.palw_escrow_locks.is_empty();
             let bond_filter = (bond_gate_view.is_some()
                 || !ctx.palw_v2_locked_bonds.is_empty()
@@ -1500,7 +1509,8 @@ impl VirtualStateProcessor {
                     palw_burns: &ctx.palw_v2_bond_burns,
                     worker_spends: Some(&worker_spends),
                     gc2_stage: gc2_stage.as_ref().map(gc2_stage::Admission::transfer),
-                    fast_job: fast_job.as_ref().map(fast_job::Admission::transfer), case_spends: Some(&case_spends),
+                    fast_job: fast_job.as_ref().map(fast_job::Admission::transfer),
+                    review_fees: &review_fees, case_spends: Some(&case_spends),
                     escrow: escrow_locked.then_some(&ctx.palw_escrow_locks),
                 });
             let (mut validated_transactions, mut inner_multiset) =
@@ -1752,7 +1762,7 @@ impl VirtualStateProcessor {
                             palw_locked: &ctx.palw_v2_locked_bonds,
                             palw_burns: &ctx.palw_v2_bond_burns,
                             worker_spends: Some(&worker_spends),
-                            gc2_stage: None, fast_job: None, case_spends: Some(&case_spends),
+                            gc2_stage: None, fast_job: None, review_fees: &[], case_spends: Some(&case_spends),
                             escrow: locked.then_some(&ctx.palw_escrow_locks),
                         });
                     ctx.positive_native_carriers.capture(
@@ -1821,6 +1831,11 @@ impl VirtualStateProcessor {
                     && let fast_job::Admission::Actual(debit)=admission
                 {
                     ctx.fast_job_debits.push(debit.clone());
+                }
+                if let Some(admission)=review_fees.iter().find(|a|a.transfer().transaction_id()==validated_tx.tx.id()
+                    && a.transfer().matches(validated_tx.tx,&validated_tx.entries)) {
+                    new_provisional_escrows.extend(admission.transfer().change());
+                    if let review_fee::Admission::Actual(debit)=admission {ctx.review_fee_debits.push(debit.clone());}
                 }
                 if let Some(spend) = case_spends.get(&validated_tx.tx.id()) {
                     if let Some(continued) = spend.continuation_v2() {
@@ -2758,12 +2773,12 @@ impl VirtualStateProcessor {
         // RFC-0008 v2: the stored set is the DAG's own; the EXEC blocks this block's anchor covered join it (they are outside the DAA).
         // The validation walk still holds the selected parent until this candidate commits.
         // Reuse it for inclusion pricing even when the block carries no Manifest request.
-        let CandidateCoinbaseInputsV3 { validator_reward_outputs, carve, inclusion, own_subsidy } =
+        let CandidateCoinbaseInputsV3 { validator_reward_outputs, carve, inclusion, own_subsidy, minimal_sources } =
             self.coinbase_inputs_for_candidate_v3(ctx, selected_parent_bond_view, header, &txs, &mergeset_non_daa, parent_state)?;
         if let Some(state) = parent_state {
-            ctx.palw_v2_escrow_withheld = self.paid_devnet_moe3_award_withheld(
+            ctx.palw_v2_escrow_withheld = self.moe3_award_withheld_checked_v1(
                 state, ctx.selected_parent(), header.daa_score, &txs, ctx.palw_v2_escrow_withheld,
-            );
+            ).map_err(Self::minimal_reward_error_v1)?;
         }
         self.verify_coinbase_transaction(
             &txs[0],
@@ -2780,6 +2795,7 @@ impl VirtualStateProcessor {
             &ctx.palw_v2_merged_escrow_withheld,
             &self.palw_round_blocks_of(&ctx.ghostdag_data),
             &ctx.palw_v2_receipt_v4_payouts,
+            &minimal_sources,
         )?;
 
         // Verify the header pruning point
@@ -2842,12 +2858,22 @@ impl VirtualStateProcessor {
         {
             return Err(PrivateMoe2AwardMalformed("MOE3 source has no ordinary subsidy payable to this job"));
         }
-        let subsidy = self.fee_split_at(header.daa_score).map_or(worker.subsidy, |split|
-            kaspa_consensus_core::dns_finality::split_block_subsidy(worker.subsidy, &split).worker_base_sompi);
-        let c = subsidy.checked_sub(ctx.palw_v2_escrow_withheld).filter(|v| *v > 0)
-            .ok_or(PrivateMoe2AwardMalformed("MOE3 source subsidy already allocated"))?;
+        let minimal=self.minimal_source_quote_v1(parent,reference,header.daa_score).map_err(Self::minimal_reward_error_v1)?;
+        let subsidy = if minimal.is_some(){worker.subsidy}else{self.fee_split_at(header.daa_score).map_or(worker.subsidy, |split|
+            kaspa_consensus_core::dns_finality::split_block_subsidy(worker.subsidy, &split).worker_base_sompi)};
+        let c=if let Some(quote)=minimal.as_ref(){
+            let declared=self.minimal_declared_source_v1(parent_hash).map_err(Self::minimal_reward_error_v1)?
+                .ok_or(PrivateMoe2AwardMalformed("minimal award requires its native source marker"))?;
+            if declared!=(reference.claim,quote.nominal_sompi)||subsidy!=quote.nominal_sompi
+                ||ctx.palw_v2_escrow_withheld!=quote.unissued_sompi{
+                return Err(PrivateMoe2AwardMalformed("minimal award changes CCU declaration or unissued remainder"))
+            }
+            quote.nominal_sompi
+        }else{subsidy.checked_sub(ctx.palw_v2_escrow_withheld).filter(|v|*v>0)
+            .ok_or(PrivateMoe2AwardMalformed("MOE3 source subsidy already allocated"))?};
+        let actual=minimal.as_ref().map_or(c,|q|q.issued_sompi);
         let coinbase = txs.first().filter(|tx| tx.is_coinbase()).ok_or(PrivateMoe2AwardMalformed("MOE3 award coinbase absent"))?;
-        let mut deposits = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.script_public_key == script && out.value >= c);
+        let mut deposits = coinbase.outputs.iter().enumerate().filter(|(_, out)| out.script_public_key == script && out.value >= actual);
         let (index, output) = deposits.next().ok_or(PrivateMoe2AwardMalformed("MOE3 source output missing"))?;
         let index = u32::try_from(index).map_err(|_| PrivateMoe2AwardMalformed("MOE3 funding output index overflow"))?;
         let funding = TransactionOutpoint::new(coinbase.id(), index);
@@ -2862,7 +2888,7 @@ impl VirtualStateProcessor {
         let mut work = qf1_work_carrier::resolve_moe3_award_work(
             &self.palw_network_domain_v2().as_bytes(), parent, source, &close, &original, wire,
         ).map_err(Self::qf1_award_work_error)?;
-        if c / 20 > 0 {
+        if minimal.is_none() && c / 20 > 0 {
             work.bind_panel_payees(parent, &close).map_err(|e| match e {
                 NativeDecodeErrorV1::Resource(e) => LocalNativeCapacityUnavailable(e),
                 NativeDecodeErrorV1::Decode(PayeeError::History) => LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable),
@@ -2870,7 +2896,14 @@ impl VirtualStateProcessor {
             })?;
         }
         let anchor = self.restore_private_moe2_price_state(parent, price)?;
-        Award::from_work(parent, &anchor, slot, c, funding, output.value, expiry_burn, &work, self.native_redemption_params_v33.palw_current_protocol_cut()).map(Some).map_err(PrivateMoe2AwardMalformed)
+        let minimal_proof=if minimal.is_some(){
+            Some(self.minimal_reward_source_proof_v1(parent,&reference,header.daa_score)
+                .map_err(Self::minimal_reward_error_v1)?
+                .ok_or(PrivateMoe2AwardMalformed("minimal award lacks authenticated confirmation proof"))?)
+        }else{None};
+        Award::from_work(parent, &anchor, slot, c, funding, output.value, expiry_burn, &work,
+            self.native_redemption_params_v33.palw_current_protocol_cut(),minimal_proof.as_ref())
+            .map(Some).map_err(PrivateMoe2AwardMalformed)
     }
 
     /// The private Court uses the existing case carrier and funded award
@@ -2917,6 +2950,11 @@ impl VirtualStateProcessor {
             return Ok(None);
         }
         let missing = |_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable);
+        if self.native_redemption_params_v33.palw_fast_final600_at(header.daa_score).is_some()
+            && candidate.transactions.iter().any(|tx|
+                kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx).is_some()) {
+            return self.resolve_initial_tb1_recovery(&candidate, selected_parent, state, |point| funding_view.get(point));
+        }
         // A common joint Ready is also PREPARED. Its coinbase commits to both
         // authenticated cuts, so dispatch the tagged carrier before marker-only paths.
         if self.native_redemption_params_v33.palw_tb1_common_roles_active_at(header.daa_score)
@@ -3081,7 +3119,8 @@ impl VirtualStateProcessor {
         if case.is_err() && !admitting_original {
             return Ok(None);
         }
-        let recorded_close = state.tb1_exec_close_receipt(source.reference.close).is_some();
+        let recorded_close = state.execution_close_known(source.reference.close)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?;
         if !recorded_close && source.reference.check_parent_reservation(state, header.daa_score).is_err() {
             return Ok(None);
         }
@@ -3093,19 +3132,28 @@ impl VirtualStateProcessor {
             let close = self.headers_store.get_header(source.reference.close).map_err(missing)?;
             let close_daa = close.daa_score;
             let economic_reference = source.reference;
+            let mut budget_acceptance = false;
             let admission = if recorded_close {
-                let Some(certificate) = state.tb1_exec_certificate(source.reference.close) else {
+                let Some(certificate) = state.execution_certificate_block(source.reference.close)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable))? else {
                     return Ok(None);
                 };
-                if !self.gc2_is_chain_ancestor_of_v1(certificate.certificate(), selected_parent).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
+                if !self.gc2_is_chain_ancestor_of_v1(certificate, selected_parent).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))? {
                     return Ok(None);
                 }
                 let body = self.qf1_source_transactions(source.reference.close).map_err(missing)?;
                 let close = Block::from_arcs(close, body);
-                let receipt = state.tb1_exec_close_receipt(close.hash()).expect("recorded close checked above");
-                let registration = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::read_accepted_registration(
-                    &close, &receipt, economic_reference.slot,
-                );
+                let registration = state.execution_registration(&close, economic_reference.slot);
+                if let Ok((_, row, _)) = &registration {
+                    if let (Some(quote), Some(funding)) = (row.quote,
+                        state.bond_budget().and_then(|book| book.claim_row(&economic_reference.reservation))) {
+                        let bound = kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot {
+                            registration: row.key, slot: economic_reference.slot, close: close.hash(), close_daa, quote,
+                        };
+                        budget_acceptance = bound.matches_budget_origin(funding.origin).unwrap_or(false)
+                            && bound.matches_budget_acceptance(funding).unwrap_or(false);
+                    }
+                }
                 if registration.as_ref().is_ok_and(|(_, row, _)| row.gc2_terms.is_some()) {
                     use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
                     match self.gc2_original_admission_input_v1(state, selected_parent, &close, economic_reference, &candidate) {
@@ -3122,8 +3170,7 @@ impl VirtualStateProcessor {
             let policy = self.native_redemption_params_v33.palw_bmr1_policy;
             let economic = policy.is_some_and(|p| close_daa >= p.from_daa);
             if economic && (!recorded_close || economic_reference.check_parent_reservation(state, header.daa_score).is_err()
-                || state.bond_budget().and_then(|book| book.claim_row(&economic_reference.reservation))
-                    .is_none_or(|funding| funding.accepted_daa != close_daa)) {
+                || !budget_acceptance) {
                 return Ok(None);
             }
             return Ok(admission.ok()
@@ -3205,7 +3252,8 @@ impl VirtualStateProcessor {
         ).map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?;
         if !state.last_point().is_some_and(|p| p.block == parent && p.daa_score <= daa)
             || (daa < deadline && !post_final) || source.reference.check_parent_reservation(state, daa).is_err()
-            || state.tb1_exec_certificate(source.reference.close).is_none()
+            || state.execution_certificate_block(source.reference.close)
+                .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::StoreUnreadable))?.is_none()
         {
             return Ok(None);
         }
@@ -3378,6 +3426,32 @@ impl VirtualStateProcessor {
         use PalwSourceBootstrapContextFaultV1::{HistoryUnavailable, StoreUnreadable};
         let reference = &source.reference;
         let unavailable = LocalNativeStateContextUnavailable(HistoryUnavailable);
+        let parent_header=self.headers_store.get_header(parent).map_err(|_|unavailable.clone())?;
+        if self.native_redemption_params_v33.palw_fast_final600_at(parent_header.daa_score).is_some(){
+            let owner=self.palw_historical_state_checked_v1(parent).map_err(Self::minimal_reward_error_v1)?;
+            let state=owner.state();
+            if let Some(receipt)=state.fast_exec_close(reference.close).map_err(Self::minimal_reward_error_v1)?{
+                let close=self.qf1_source_block_at(state,reference.close).map_err(|_|unavailable.clone())?;
+                let (context,registration,_)=state.execution_registration(&close,reference.slot).map_err(Self::minimal_reward_error_v1)?;
+                if source.context.is_some_and(|given|given!=context){
+                    return Err(PrivateMoe2AwardMalformed("minimal source changes accepted EXEC context"))
+                }
+                let slot=Moe2ExecSlot{registration:registration.key,slot:reference.slot,close:reference.close,
+                    close_daa:receipt.accepted.daa_score,quote:registration.quote.ok_or(PrivateMoe2AwardMalformed("minimal EXEC lost quote"))?};
+                if self.gc2_checked_child_on_path_v1(reference.close,parent).map_err(Self::minimal_reward_error_v1)?.is_none(){
+                    return Err(unavailable)
+                }
+                let path=self.gc2_checked_child_on_path_v1(slot.quote.quote_anchor,parent)
+                    .map_err(Self::minimal_reward_error_v1)?.ok_or(unavailable.clone())?;
+                let anchor=self.palw_historical_parent_checked_v1(&path.child()).map_err(Self::minimal_reward_error_v1)?;
+                let price=Moe2QuoteAnchorV1::resolve_minimal(&self.native_redemption_params_v33,state,anchor.state(),
+                    &path,reference,&slot).map_err(Self::minimal_reward_error_v1)?;
+                self.check_palw_historical_state_v1(&anchor).map_err(Self::minimal_reward_error_v1)?;
+                self.check_palw_historical_state_v1(&owner).map_err(Self::minimal_reward_error_v1)?;
+                return Ok((slot,price));
+            }
+            self.check_palw_historical_state_v1(&owner).map_err(Self::minimal_reward_error_v1)?;
+        }
         if !self.reachability_service.try_is_chain_ancestor_of(reference.close, parent).map_err(|_| unavailable.clone())? {
             return Err(PrivateMoe2AwardMalformed("private MOE2 EXEC close is outside the selected-parent history"));
         }
@@ -3421,6 +3495,13 @@ impl VirtualStateProcessor {
         let invalid = || LocalNativeStateContextUnavailable(StoreUnreadable);
         let selected_parent = parent.last_point().ok_or_else(missing)?.block;
         let anchor = price.state_block_for(selected_parent).ok_or_else(invalid)?;
+        if price.is_minimal(){
+            let owner=self.palw_historical_state_checked_v1(anchor).map_err(Self::minimal_reward_error_v1)?;
+            let state=NativeChainStateV1::try_from_clone_v1(owner.state()).map_err(LocalNativeCapacityUnavailable)?;
+            let restored=price.retain_price_state(state).map_err(|e|Self::minimal_reward_error_v1(std::io::Error::other(e)))?;
+            self.check_palw_historical_state_v1(&owner).map_err(Self::minimal_reward_error_v1)?;
+            return Ok(restored);
+        }
         let state = self.restore_private_moe2_state_at(parent, anchor)?;
         price.retain_price_state(state).map_err(|error| match error {
             PalwStateV2Error::NativeResource(why) => LocalNativeCapacityUnavailable(why),
@@ -3481,14 +3562,16 @@ impl VirtualStateProcessor {
         // (Stage 3) selected by DAA, identically to the construction path — and past ADR-0126's
         // fence the full split lowered, through the one reader both paths call.
         let carve = self.fee_split_at(header.daa_score);
+        let minimal_sources=self.minimal_source_blocks_v1(&ctx.ghostdag_data).map_err(Self::minimal_reward_error_v1)?;
         let validator_pool = carve.as_ref().map_or(0, |fs| {
-            self.coinbase_manager.coinbase_validator_pool(
+            self.coinbase_manager.coinbase_validator_pool_with_minimal_sources_v1(
                 &ctx.ghostdag_data,
                 &ctx.mergeset_rewards,
                 &mergeset_non_daa,
                 fs,
                 &ctx.palw_v2_unentitled_blues,
                 &self.palw_round_blocks_of(&ctx.ghostdag_data),
+                &minimal_sources,
             )
         });
         let (validator_reward_outputs, rewarded_keys, newly_included_stake, expected_stake) = self.validator_reward_outputs_for_block(
@@ -3559,7 +3642,10 @@ impl VirtualStateProcessor {
         // Verify coinbase transaction (incl. the §F carve + §E fan-out + §D bounty).
         // ADR-0060 Decision 1.4: a heartbeat block's own payload declares ZERO subsidy — the
         // expected coinbase must expect the same bytes the body rule already enforced.
-        let own_subsidy = if header.pow_algo_id == kaspa_consensus_core::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
+        let minimal_source=parent_state.map(|state|self.minimal_source_from_body_v1(state,header.daa_score,txs))
+            .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
+        let own_subsidy = if let Some(source)=minimal_source {source.nominal_sompi}
+        else if header.pow_algo_id == kaspa_consensus_core::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
             && self.palw_heartbeat_lane.is_some_and(|fence| fence.is_active(header.daa_score))
         {
             0
@@ -3571,6 +3657,7 @@ impl VirtualStateProcessor {
             carve,
             inclusion: (newly_included_stake, expected_stake),
             own_subsidy,
+            minimal_sources,
         })
     }
 
@@ -3624,6 +3711,7 @@ impl VirtualStateProcessor {
         // RFC-0009: the merged V4 receipt blocks' split payouts, threaded to `expected_coinbase_transaction`. Empty where the fence is
         // dormant.
         palw_receipt_v4_payouts: &BlockHashMap<kaspa_consensus_core::palw_receipt_v4::PalwReceiptV4Payout>,
+        minimal_sources: &BlockHashSet,
     ) -> BlockProcessResult<()> {
         // Admission precedes the one input-script copy and lives through the
         // comparison. Malformed payloads and local capacity keep distinct causes.
@@ -3645,7 +3733,7 @@ impl VirtualStateProcessor {
         let validator_reward_outputs = validator_reward_outputs.into_iter().inspect(|_| validator_output_count += 1);
         let comparison = self
             .coinbase_manager
-            .compare_coinbase_transaction_v2(
+            .compare_coinbase_transaction_with_minimal_sources_v1(
                 coinbase,
                 daa_score,
                 own_subsidy,
@@ -3662,6 +3750,7 @@ impl VirtualStateProcessor {
                 palw_merged_escrow_withheld,
                 palw_round_blocks,
                 palw_receipt_v4_payouts,
+                minimal_sources,
             )
             .map_err(|error| match error {
                 kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(why) => {
@@ -4308,6 +4397,8 @@ impl VirtualStateProcessor {
             .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
         let fast = bond_filter.and_then(|filter|filter.fast_job)
             .filter(|proof|proof.transaction_id() == transaction.id() && proof.matches(transaction,&entries));
+        let review=bond_filter.and_then(|filter|filter.review_fees.iter().map(review_fee::Admission::transfer)
+            .find(|proof|proof.transaction_id()==transaction.id() && proof.matches(transaction,&entries)));
         if let Some(filter) = bond_filter
             && let Some(input) = transaction.inputs.iter().find(|input| {
                 let point = &input.previous_outpoint;
@@ -4315,7 +4406,8 @@ impl VirtualStateProcessor {
                 // by the stage verifier. DNS retains its own independent gate.
                 filter.locks(point) && (filter.dns_locks(point)
                     || !(gc2.is_some_and(|proof|proof.permits_input(*point))
-                        || fast.is_some_and(|proof|proof.permits_input(*point))))
+                        || fast.is_some_and(|proof|proof.permits_input(*point))
+                        || review.is_some_and(|proof|proof.permits_input(*point))))
             })
         {
             return Err(TxRuleError::SpendsNonReleasableBond(input.previous_outpoint));
@@ -4345,7 +4437,7 @@ impl VirtualStateProcessor {
         // byte-identical to the base maturity rule at ANY knob value; the settlement is enforced
         // at mempool admission (see `validate_mempool_transaction_impl`), where policy divergence
         // cannot split acceptance.
-        let flags = if gc2.is_some() || fast.is_some() { TxValidationFlags::Full } else { flags };
+        let flags = if gc2.is_some() || fast.is_some() || review.is_some() { TxValidationFlags::Full } else { flags };
         let res =
             self.transaction_validator.validate_with_native_registry(&populated_tx, pov_daa_score, flags, None, None, registry);
         match res {
@@ -5925,7 +6017,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -5957,7 +6049,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(both.locks(&dns_op));
@@ -5972,7 +6064,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(dns_only.locks(&dns_op));
@@ -5985,7 +6077,7 @@ mod tests {
                 palw_locked: &palw,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert!(palw_only.locks(&palw_op));
@@ -6013,7 +6105,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
 
@@ -6046,7 +6138,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &two,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(filter.burn_owed(&spend(vec![bond_op, other])), 1_000);
@@ -6084,7 +6176,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: Some(&malformed),
             };
             assert_eq!(filter.escrow_refusal(&transaction, &entries), Some(op));
@@ -6149,7 +6241,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(
@@ -6165,7 +6257,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: Some(&rooted),
             };
             assert_eq!(early.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6186,7 +6278,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: Some(&provisional),
             };
             assert_eq!(filter.escrow_refusal(&payer_return, &entries), Some(escrow_op));
@@ -6199,7 +6291,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: None,
             };
             assert_eq!(none.escrow_refusal(&payer_return, &entries), None);
@@ -6277,7 +6369,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let two_entries = vec![UtxoEntry::new(1_000, payer.clone(), 100, false), UtxoEntry::new(1_000, payer.clone(), 100, false)];
@@ -6340,7 +6432,7 @@ mod tests {
                 palw_locked: &empty,
                 palw_burns: &no_burns,
                 worker_spends: None,
-                gc2_stage: None, fast_job: None, case_spends: None,
+                gc2_stage: None, fast_job: None, review_fees: &[], case_spends: None,
                 escrow: Some(&locks),
             };
             let relay_op = outpoint(22);

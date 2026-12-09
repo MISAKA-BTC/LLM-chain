@@ -256,21 +256,11 @@ pub fn verify_exec_close_with_rules(
         })
         .map_err(evidence_error)?;
 
-    let fast_rows = rows.values().filter(|row| row.fast_final.is_some()).count();
-    if fast_rows != 0 {
-        if fast_rows != 1 || rows.len() != 1 {
-            return Err(invalid("FastFinal600 admits exactly one global registered job per cycle"));
-        }
-        crate::palw_fast_final600::native_activation_ready().map_err(invalid)?;
-        let profile = config.palw_fast_final600_at(point.daa_score)
-            .ok_or_else(|| invalid("FastFinal600 registration has no adopted active profile"))?;
-        let terms = rows.values().next().and_then(|row| row.fast_final)
-            .ok_or_else(|| invalid("missing signed FastFinal600 cycle"))?;
-        terms.check_profile(&profile, point.daa_score).map_err(invalid)?;
-        // The tagged v2 close must bind these independent round references to
-        // its accepted native close/qualification. A v1 round hash is not a
-        // RoundRefV2 and the earlier capability gate remains closed until that
-        // mapping and recurring lifecycle are available.
+    // Legacy EXEC has no authority to adopt a pre-funded native Job or bind
+    // its independent V2 randomness. Its previously closed fast branch must
+    // remain closed when the new native implementation becomes available.
+    if rows.values().any(|row| row.fast_final.is_some()) {
+        return Err(invalid("minimal Job requires the native FFEXE002 close"));
     }
 
     if rows.values().any(|row| row.ticket_qualified_panel) {
@@ -366,6 +356,25 @@ pub fn verify_exec_close_with_rules(
             }
         }
         let Some(quote) = row.quote else { continue };
+        let frozen_offer = if let Some(cycle) = row.fast_final {
+            let offer = parent.fast_cycle_offer_for_terms(&cycle)?
+                .ok_or_else(|| invalid("paid EXEC lacks its accepted frozen Job offer"))?;
+            let before = preparation_state.fast_cycle_offer(offer.id())?
+                .ok_or_else(|| invalid("paid EXEC Job was not accepted before preparation"))?;
+            if before != offer || !matches!(offer.phase, crate::palw_state_v2::fast_jobs::JobPhaseV1::Queued) {
+                return Err(invalid("paid EXEC changes its prior reserved Job offer"));
+            }
+            let lease = parent.fast_cycle_lease(offer.offer.lease)?
+                .ok_or_else(|| invalid("paid EXEC frozen Job has no original lease"))?;
+            offer.offer.validate(&lease.profile)?;
+            offer.offer.job.check_registration(&row, config, point.daa_score)?;
+            let economics = if offer.offer.job.economics.is_some() {
+                Some(*parent.verify_retained_fast_job_economics(
+                    &offer.offer.job, offer.offer.source_anchor, offer.accepted, &lease.profile,
+                )?.terms())
+            } else { None };
+            Some((offer, economics))
+        } else { None };
         if let Some(terms) = row.post_final {
             let (_, ask) = quote.budget_ask_at(config, parent, point.daa_score).map_err(|_| invalid("post-Final funding unavailable"))?;
             if point.daa_score > terms.last_final_daa || rounds.panel().release_from_daa > terms.last_final_daa
@@ -422,7 +431,11 @@ pub fn verify_exec_close_with_rules(
         if !(quote.valid_from..=quote.deadline).contains(&point.daa_score) {
             return Err(invalid("MOE2 quote outside original window at EXEC close"));
         }
-        check_quote_window(&quote, preparation_parent, preparation.daa_score)?;
+        // A resident Job reserves its quote before fresh VSS preparation.
+        // Its authenticated frozen offer remains the quote's source; legacy
+        // registrations continue to bind directly to the preparation parent.
+        let quote_source = frozen_offer.as_ref().map_or(preparation_parent, |(offer, _)| offer.offer.source_anchor);
+        check_quote_window(&quote, quote_source, preparation.daa_score)?;
         let class = preparation_state.class(&quote.model).ok_or_else(|| invalid("missing MOE2 registered class"))?;
         check_registered_quote(&quote, class.artifact_root, class.registered_daa)?;
         if let ExecRegistrationProfile::Qf1BallotIntent { accepted, descriptor, .. } = row.profile
@@ -463,8 +476,16 @@ pub fn verify_exec_close_with_rules(
                 {
                     return Err(invalid("legacy EXEC registration differs from its fixed instance"));
                 }
-                let (snapshot, target) = config.palw_paid_registration_target(point.daa_score)
-                    .ok_or_else(|| invalid("no adopted target for paid EXEC registration"))?;
+                let frozen_economics = frozen_offer.as_ref().and_then(|(_, economics)| *economics);
+                let (snapshot, target) = if let Some(economics) = frozen_economics {
+                    // This trial retains its pre-EXEC target across retargets.
+                    // A caller-supplied accounting hash cannot replace the
+                    // native frozen offer, original BFT decision or snapshot.
+                    (economics.target_snapshot, economics.target33())
+                } else {
+                    config.palw_paid_registration_target(point.daa_score)
+                        .ok_or_else(|| invalid("no adopted target for paid EXEC registration"))?
+                };
                 if row.max_leaves > bundle.court.max_step_leaf_count() || row.target != target
                     || (row.ticket_qualified_panel && row.difficulty != snapshot)
                     || quote.plan != crate::palw_model_market_v1::moe2::Moe2WorkerPlan::Moe3Atoms

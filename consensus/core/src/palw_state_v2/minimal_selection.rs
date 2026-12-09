@@ -1,25 +1,17 @@
-//! Native authority boundary for the target-free Claim profile.
-//!
-//! The canonical calculation lives in palw_minimal_selection_v1. An output of
-//! that calculation is not an accepted Original, a paid registration or an
-//! independently published CLAIM-purpose TB1 certificate. The new Original and
-//! CLAIM-purpose native issuers must be connected before this reader can expose
-//! a selection to the two replay roles. In particular legacy Ticket/EXEC rows
-//! are never projected into the new namespace.
+//! Native natural-winner projection for the versioned minimal review profile.
+//! The selected work comes only from the admitted Original and retained signed
+//! Job/candidate snapshot. The obsolete target-free namespace stays rejected.
 use super::*;
 use crate::palw_minimal_review_v1::SelectedMinimalWorkV1;
 use std::io;
 
 pub const PREFIX: &[u8] = b"MinimalSelection/v1/";
 impl PalwChainStateV2 {
-    pub fn minimal_selected_work(&self, _claim: Hash64) -> io::Result<Option<SelectedMinimalWorkV1>> {
+    pub fn minimal_selected_work(&self, claim: Hash64) -> io::Result<Option<SelectedMinimalWorkV1>> {
         if self.kernel_route.as_ref().is_some_and(|route| route.aux.keys().any(|(_, key)| key.starts_with(PREFIX))) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "target-free native Original and independent CLAIM certificate issuers are not connected",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData,"obsolete target-free authority row"));
         }
-        Ok(None)
+        Ok(self.minimal_review_candidate_set(claim)?.map(|set|set.source))
     }
 }
 

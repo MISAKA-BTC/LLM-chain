@@ -108,15 +108,13 @@ impl ExecutionAnchorOpening {
         if merkle != close.header.hash_merkle_root {
             return Err(AnchorMismatch::Registration);
         }
-        let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or(AnchorMismatch::Registration)?;
-        let (_, registration, _) =
-            ExecCloseCarrier::read_accepted_registration(close, &receipt, terms.slot).map_err(|_| AnchorMismatch::Registration)?;
+        let (context, registration, _) = state.execution_registration(close,terms.slot)
+            .map_err(|_|AnchorMismatch::Registration)?;
         if registration.key != terms.registration.as_bytes() || registration.target != work.ticket_target {
             return Err(AnchorMismatch::Registration);
         }
-        let carrier = carrier_transaction(&close.transactions).map_err(|_| AnchorMismatch::Reservation)?;
-        let (_, bound) = ExecCloseCarrier::read_reserved_slot(&close.header, &carrier.payload, terms.slot, terms.reservation)
-            .map_err(|_| AnchorMismatch::Reservation)?;
+        let (_, bound) = ExecCloseCarrier::open_reserved_context(close.hash(),close.header.daa_score,terms.slot,terms.reservation,context)
+            .map_err(|_|AnchorMismatch::Reservation)?;
         let row = state.bond_budget().and_then(|budget| budget.claim_row(&terms.reservation)).ok_or(AnchorMismatch::Reservation)?;
         if state.moe3_consumed_slot(terms.reservation).map_err(|_| AnchorMismatch::Reservation)?.is_some() {
             return Err(AnchorMismatch::Reservation);
@@ -170,18 +168,16 @@ impl AnchoredWorkContext {
         if merkle != close.header.hash_merkle_root {
             return Err(AnchorMismatch::Registration);
         }
-        let receipt = state_after_close.tb1_exec_close_receipt(close.hash()).ok_or(AnchorMismatch::Registration)?;
-        let (_, registration, funding) =
-            ExecCloseCarrier::read_accepted_registration(close, &receipt, slot).map_err(|_| AnchorMismatch::Registration)?;
+        let (context, registration, funding) = state_after_close.execution_registration(close,slot)
+            .map_err(|_|AnchorMismatch::Registration)?;
         let terms = registration.gc2_terms.ok_or(AnchorMismatch::Registration)?;
         terms.check_profile(profile, &registration).map_err(|_| AnchorMismatch::Registration)?;
         let slot_key = Moe2ExecSlot::consent_ref(registration.key, slot);
         if funding != slot_key {
             return Err(AnchorMismatch::Reservation);
         }
-        let carrier = carrier_transaction(&close.transactions).map_err(|_| AnchorMismatch::Reservation)?;
-        let (_, bound) = ExecCloseCarrier::read_reserved_slot(&close.header, &carrier.payload, slot, reservation)
-            .map_err(|_| AnchorMismatch::Reservation)?;
+        let (_, bound) = ExecCloseCarrier::open_reserved_context(close.hash(),close.header.daa_score,slot,reservation,context)
+            .map_err(|_|AnchorMismatch::Reservation)?;
         let row =
             state_after_close.bond_budget().and_then(|budget| budget.claim_row(&reservation)).ok_or(AnchorMismatch::Reservation)?;
         if state_after_close.moe3_consumed_slot(reservation).map_err(|_| AnchorMismatch::Reservation)?.is_some() {
@@ -312,10 +308,10 @@ fn check_reserved_claim(
     daa: u64,
 ) -> Result<(), AnchorMismatch> {
     if bound.reservation_key() != reservation
-        || row.origin != bound.budget_origin().map_err(|_| AnchorMismatch::Reservation)?
+        || !bound.matches_budget_origin(row.origin).map_err(|_| AnchorMismatch::Reservation)?
         || row.bond != bound.quote.funding_bond
         || row.model.map(|m| m.0) != Some(bound.quote.model)
-        || row.accepted_daa != bound.close_daa
+        || !bound.matches_budget_acceptance(row).map_err(|_|AnchorMismatch::Reservation)?
         || !(row.accepted_daa..=bound.quote.deadline).contains(&daa)
         || !row.live
         || !row.open

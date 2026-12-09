@@ -139,13 +139,102 @@ impl PaidPacket {
             let deadline = close.closure.round.release_from_daa;
             (commitment, deadline)
         };
-        Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, transactions })
+        Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, native_marker:false, transactions })
+    }
+}
+
+/// Versioned resident groups are selected through the existing explicitly
+/// configured local packet path. Every candidate still passes native template validation.
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct ResidentPacketV2{
+    version:u16,genesis:Hash64,profile:Hash64,payer_policy:Hash64,group_id:Hash64,selected_parent:Hash64,
+    deadline_exclusive:u64,stage:ResidentStageV2,transactions:Vec<kaspa_rpc_core::RpcTransaction>,
+}
+#[derive(Deserialize)]
+#[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
+enum ResidentStageV2{
+    Exec{cycle:Hash64},
+    Final{terms:kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms},
+    Supply{claim:Hash64},
+    Original{offer:Hash64},
+    WorkFault{claim:Hash64},
+    MaterialRequest{claim:Hash64},
+}
+impl ResidentPacketV2{
+    fn into_local(self,params:&Params,daa:u64)->io::Result<LocalMad2>{
+        let profile=params.palw_fast_final600_at(daa).filter(|p|p.id()==self.profile)
+            .ok_or_else(||io::Error::other("resident mining group differs from adopted profile"))?;
+        if self.version!=2||self.genesis!=params.genesis.hash||self.payer_policy==Hash64::default()||self.group_id==Hash64::default()
+            ||self.selected_parent==Hash64::default()||self.deadline_exclusive<=daa||self.deadline_exclusive==u64::MAX
+            ||self.transactions.is_empty()||self.transactions.len()as u64>profile.max_jobs_per_cycle.saturating_add(3){
+            return Err(io::Error::other("resident group has invalid finite native scope"));
+        }
+        let transactions=self.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>,_>>()
+            .map_err(|e|io::Error::other(e.to_string()))?;
+        let mut inputs=std::collections::HashSet::new();
+        if transactions.iter().any(|tx|tx.subnetwork_id!=SUBNETWORK_ID_PALW_LIFECYCLE||tx.inputs.len()!=1
+            ||!inputs.insert(tx.inputs[0].previous_outpoint)||!tx.id_is_current()){
+            return Err(io::Error::other("resident group changes exact funded lifecycle members"));
+        }
+        let (commitment,native_marker)=match self.stage{
+            ResidentStageV2::Exec{cycle}=>{
+                use kaspa_consensus_core::palw_state_v2::fast_jobs::execution::ExecCloseV2;
+                let close=ExecCloseV2::decode(&transactions[0].payload,profile.max_jobs_per_cycle,profile.max_payload_bytes)?;
+                if close.cycle!=cycle||close.parent!=self.selected_parent||transactions.len()<2
+                    ||transactions[1..].iter().any(|tx|!tx.payload.starts_with(kaspa_consensus_core::palw_tb1::moe2_exec_close::BALLOT_PROGRAM_TAG)){
+                    return Err(io::Error::other("resident EXEC group changes its original freeze or programs"));
+                }
+                (Hash64::default(),true)
+            },
+            ResidentStageV2::Final{terms}=>{
+                terms.check_group(&transactions).map_err(io::Error::other)?;
+                if terms.deadline_exclusive!=self.deadline_exclusive{return Err(io::Error::other("resident Final deadline changed"));}
+                (terms.marker,false)
+            },
+            ResidentStageV2::Supply{claim}=>{
+                use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+                use kaspa_consensus_core::palw_tb1::panel_material::PUBLIC_END_REQUEST_TAG;
+                if transactions.len()!=2||!transactions[0].payload.starts_with(PUBLIC_END_REQUEST_TAG)
+                    ||transactions[0].payload.get(PUBLIC_END_REQUEST_TAG.len()..PUBLIC_END_REQUEST_TAG.len()+64)!=Some(claim.as_byte_slice())
+                    ||transactions[0].payload.get(PUBLIC_END_REQUEST_TAG.len()+64)!=Some(&0x83)
+                    ||Moe2AwardReference::decode(&transactions[1].payload).map_err(|e|io::Error::other(e.reason()))?.claim!=claim{
+                    return Err(io::Error::other("resident supply group lacks the exact provided opening and reference"));
+                }
+                (Hash64::default(),true)
+            },
+            ResidentStageV2::WorkFault{claim}=>{
+                if transactions.len()!=1||kaspa_consensus_core::palw_minimal_review_v1::court::WorkFactsCaseV1::decode(&transactions[0].payload)?.claim!=claim{
+                    return Err(io::Error::other("resident objective fault changes its exact Claim or evidence"));
+                }
+                (Hash64::default(),true)
+            },
+            ResidentStageV2::MaterialRequest{claim}=>{
+                use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
+                if transactions.len()!=2||Moe2AwardReference::decode(&transactions[1].payload).map_err(|e|io::Error::other(e.reason()))?.claim!=claim{
+                    return Err(io::Error::other("resident objective acquisition changes its Original reference"));
+                }
+                misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::requested_coordinate(&transactions[0].payload,claim)?;
+                (Hash64::default(),true)
+            },
+            ResidentStageV2::Original{offer}=>{
+                if offer==Hash64::default(){return Err(io::Error::other("resident Original has no exact offer"));}
+                let chain=kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(),Some(self.genesis));
+                let(marker,deadline)=kaspa_consensus_core::palw_tb1::qf1_original_carrier::winner_packet_terms(&chain.as_bytes(),&transactions)
+                    .map_err(io::Error::other)?;
+                if deadline!=self.deadline_exclusive{return Err(io::Error::other("resident Original deadline changed"));}
+                (marker,false)
+            },
+        };
+        Ok(LocalMad2{parent:self.selected_parent,reviewed_parent:self.selected_parent,deadline:self.deadline_exclusive,
+            commitment,native_marker,transactions})
     }
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AdmissionPacket {
+    Resident(ResidentPacketV2),
     Paid(PaidPacket),
     Single(SinglePacket),
     Proposal(Packet),
@@ -156,6 +245,7 @@ pub(super) struct LocalMad2 {
     reviewed_parent: BlockHash,
     pub deadline: u64,
     commitment: Hash64,
+    native_marker: bool,
     pub transactions: Vec<Transaction>,
 }
 
@@ -172,16 +262,22 @@ impl LocalMad2 {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
         };
-        const MAX_BYTES: u64 = 1 << 20;
-        if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        let max_bytes=params.palw_fast_final600.map_or(1<<20,|p|p.max_payload_bytes.saturating_mul(4).saturating_add(1<<20).min(64<<20));
+        if !metadata.is_file() || metadata.len() > max_bytes {
             return Err(io::Error::other("invalid local MAD2 packet file"));
         }
         let mut bytes = Vec::new();
-        fs::File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path)?;
+            if !file.metadata()?.is_file(){return Err(io::Error::other("local mining packet must be a regular file"));}
+            file.take(max_bytes+1).read_to_end(&mut bytes)?;
+        }
+        if bytes.len() as u64 > max_bytes {
             return Err(io::Error::other("oversized local MAD2 packet"));
         }
         let packet = match serde_json::from_slice::<AdmissionPacket>(&bytes)? {
+            AdmissionPacket::Resident(packet) => return packet.into_local(params,daa).map(Some),
             AdmissionPacket::Paid(packet) => return packet.into_local(params, daa).map(Some),
             AdmissionPacket::Proposal(packet) => packet,
             AdmissionPacket::Single(packet) => {
@@ -198,7 +294,7 @@ impl LocalMad2 {
                 }
                 return Ok(Some(Self {
                     parent: packet.template_parent, reviewed_parent: packet.selected_parent,
-                    deadline, commitment: packet.marker, transactions: vec![tx],
+                    deadline, commitment: packet.marker, native_marker:false, transactions: vec![tx],
                 }));
             }
         };
@@ -226,6 +322,7 @@ impl LocalMad2 {
             reviewed_parent: packet.selected_parent,
             deadline: packet.deadline_exclusive,
             commitment: packet.commitment,
+            native_marker:false,
             transactions: vec![first, second],
         }))
     }
@@ -304,7 +401,8 @@ impl LocalMad2 {
     }
 
     fn matches_admission(&self, parent: BlockHash, daa: u64, marker: Option<[u8; 64]>, body: &[Transaction]) -> bool {
-        self.parent == parent && daa < self.deadline && marker == Some(self.commitment.as_bytes()) && self.exact_carriers(body)
+        self.parent == parent && daa < self.deadline
+            && (self.native_marker || marker == Some(self.commitment.as_bytes())) && self.exact_carriers(body)
     }
 }
 
@@ -585,6 +683,7 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
+            native_marker:false,
             transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let spend = |parent: &Transaction, tag: u8| {
@@ -622,6 +721,7 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
+            native_marker:false,
             transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let normal = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![5]);

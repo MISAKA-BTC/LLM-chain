@@ -75,6 +75,9 @@ mod palw_settlement;
 mod palw_shard_court;
 mod palw_shard_licensing;
 mod palw_status;
+mod natural_target;
+mod minimal_review_job;
+mod minimal_services;
 mod palw_tokenizer_registration;
 mod palw_user;
 mod palw_verify_context;
@@ -2152,6 +2155,45 @@ enum PalwCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Read the native natural-target window or an immutable retained snapshot at an exact selected parent.
+    NaturalTarget {
+        #[arg(long, value_name = "BLOCK_HASH")]
+        pinned_block: Hash64,
+        #[arg(long, value_name = "SNAPSHOT_ID")]
+        snapshot: Option<Hash64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Quote the model target and maximum CCU reward from a native StaticJobV1 Borsh file. Read-only and unsigned.
+    QuoteJobEconomics {
+        #[arg(long, value_name = "BLOCK_HASH")]
+        pinned_block: Hash64,
+        #[arg(long, value_name = "STATIC_JOB_BORSH")]
+        job: std::path::PathBuf,
+        #[arg(long, value_name = "POSITIVE_INTEGER")]
+        maximum_ccu: u128,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Prepare an unsigned v2 JobOffer with the native fixed candidate snapshot. Creates a new file.
+    PrepareReviewJob {
+        #[arg(long, value_name = "BLOCK_HASH")]
+        pinned_block: Hash64,
+        #[arg(long, value_name = "DRAFT_JOB_OFFER_BORSH")]
+        offer: std::path::PathBuf,
+        #[arg(long, value_name = "NEW_JOB_OFFER_BORSH")]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sign an explicit native common Panel enrollment and save its ordinary carrier. Submit only with --submit.
+    MinimalOperator(minimal_services::OperatorArgs),
+    /// Sign the prepared v2 Job with owner, native reward owner and payer consents; save its ordinary carrier.
+    SignReviewJob(minimal_services::JobArgs),
+    /// Inspect one earned fixed service-payment instruction at a pinned parent. Read-only.
+    ReviewFee(minimal_services::QuoteArgs),
+    /// Page native successful allocations whose fixed service fee has not been paid. Read-only.
+    PendingReviewFees(minimal_services::PendingArgs),
     /// Historical model-tier records (op 227). Shows the original coefficient, source and aggregate cap.
     /// Under RFC-0016, all admitted models have coefficient 1.0.
     ModelTier {
@@ -5008,6 +5050,16 @@ async fn run_cli() -> std::process::ExitCode {
             Box::pin(async move { palw_status::model_tier(ctx, class.as_deref(), json).await })
         }
         Command::Palw(PalwCmd::Arming { json }) => Box::pin(async move { palw_status::arming(ctx, json).await }),
+        Command::Palw(PalwCmd::NaturalTarget { pinned_block, snapshot, json }) =>
+            Box::pin(async move { natural_target::status(ctx, pinned_block, snapshot, json).await }),
+        Command::Palw(PalwCmd::QuoteJobEconomics { pinned_block, job, maximum_ccu, json }) =>
+            Box::pin(async move { natural_target::quote(ctx, pinned_block, &job, maximum_ccu, json).await }),
+        Command::Palw(PalwCmd::PrepareReviewJob { pinned_block, offer, out, json }) =>
+            Box::pin(async move { minimal_review_job::prepare(ctx, pinned_block, &offer, &out, json).await }),
+        Command::Palw(PalwCmd::MinimalOperator(args)) => Box::pin(minimal_services::register_operator(ctx,args)),
+        Command::Palw(PalwCmd::SignReviewJob(args)) => Box::pin(minimal_services::sign_job(ctx,args)),
+        Command::Palw(PalwCmd::ReviewFee(args)) => Box::pin(minimal_services::quote(ctx,args)),
+        Command::Palw(PalwCmd::PendingReviewFees(args)) => Box::pin(minimal_services::pending(ctx,args)),
         Command::Palw(PalwCmd::Budget { bond, claim, model, assignment, json }) => Box::pin(async move {
             let target = palw_status::budget_target(bond, claim, model, assignment)?;
             palw_status::budget(ctx, target, json).await

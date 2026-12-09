@@ -1,0 +1,250 @@
+//! Finite, explicitly three-key-authorized Original production from native v2 Jobs.
+use super::{common_keys::read_operator_seed,minimal_review_vote::{optional_file,lock},
+    successor_dealer::common::retain_once,stable_import_epoch};
+use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
+    palw_fast_worker_v1::producer::ProducerWorkV1,
+    palw_tb1::{exec_registration::ExecRegistration,material_supplier::{SupplierTerms,SupplierFunding}},
+    tx::TransactionOutpoint};
+use libcrux_ml_dsa::ml_dsa_87;
+use std::{io,path::{Path,PathBuf}};
+mod execution;
+use execution::Numerical;
+const DOMAIN:&[u8]=b"MISAKA/autonomous-minimal-original-production/v2";
+#[derive(Clone,serde::Deserialize,borsh::BorshSerialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Supplier{
+    bond:TransactionOutpoint,lot:u64,principal:u64,maximum_total_fee:u64,max_until_exclusive:u64,
+    response_inputs:[TransactionOutpoint;2],response_fees:[u64;2],reuse_response_change:bool,
+}
+#[derive(Clone,serde::Deserialize,borsh::BorshSerialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Job{offer:Hash64,prompt:Vec<u32>,supplier:Supplier}
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Settings{version:u16,genesis:Hash64,profile:Hash64,model:PathBuf,
+    owner_seed:PathBuf,producer_seed:PathBuf,supplier_seed:PathBuf,jobs:Vec<Job>}
+#[derive(serde::Deserialize,borsh::BorshSerialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Terms{
+    version:u16,genesis:Hash64,profile:Hash64,params:kaspa_hashes::Hash,schedule:kaspa_hashes::Hash,configuration:Hash64,
+    owner:Hash64,producer:Hash64,supplier:Hash64,
+    not_before_daa:u64,expires_exclusive_daa:u64,maximum_jobs:u32,
+    maximum_signed_bytes:u64,maximum_retained_bytes:u64,
+}
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Authority{terms:Terms,owner_signature:String,producer_signature:String,supplier_signature:String}
+#[derive(Clone,borsh::BorshSerialize,borsh::BorshDeserialize)]
+struct Duty{offer:Hash64,binding:Hash64,signed_bytes:u64,retained_bytes:u64}
+#[derive(Clone,borsh::BorshSerialize,borsh::BorshDeserialize)]
+pub struct PreparedOriginalV2{
+    pub offer:Hash64,pub lease:Hash64,pub claim:Hash64,pub registration:Hash64,
+    pub deadline_exclusive:u64,pub payloads:Vec<Vec<u8>>,pub original_fee_input:TransactionOutpoint,
+    pub original_fee_maximum:u64,pub original_fee_payer:[u8;2592],pub response_inputs:[TransactionOutpoint;2],
+}
+#[derive(Clone,borsh::BorshSerialize,borsh::BorshDeserialize)]
+struct Outcome{binding:Hash64,ticket:[u8;32],packet:Option<PreparedOriginalV2>}
+fn invalid(s:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
+fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
+fn decode_sig(text:&str)->io::Result<ml_dsa_87::MLDSA87Signature>{
+    let mut raw=[0u8;4627];if text.len()!=raw.len()*2{return Err(invalid("invalid production policy signature length"))}
+    faster_hex::hex_decode(text.as_bytes(),&mut raw).map_err(invalid)?;Ok(ml_dsa_87::MLDSA87Signature::new(raw))
+}
+fn verify_policy(root:&Path,params:&Params,cfg:&Settings,raw:&[u8],daa:u64)
+    ->io::Result<(Authority,[ml_dsa_87::MLDSA87KeyPair;3],Hash64)>{
+    let bytes=optional_file(&root.join("autonomous-minimal-original-policy-v2.json"),65536)?
+        .ok_or_else(||invalid("explicit three-owner Original production authority is missing"))?;
+    let auth:Authority=serde_json::from_slice(&bytes)?;let t=&auth.terms;
+    if cfg.version!=2||cfg.genesis!=params.genesis.hash||params.palw_fast_final600.is_none_or(|p|p.id()!=cfg.profile)
+        ||cfg.jobs.is_empty()||cfg.jobs.len()>512||cfg.jobs.iter().enumerate().any(|(i,j)|j.offer==Hash64::default()
+            ||j.prompt.len()>1<<20||cfg.jobs[..i].iter().any(|x|x.offer==j.offer))
+        ||t.version!=2||t.genesis!=cfg.genesis||t.profile!=cfg.profile||t.params!=params.consensus_params_id()
+        ||t.schedule!=params.consensus_schedule_id()||t.configuration!=hash(raw)||t.maximum_jobs==0||t.maximum_jobs>512
+        ||cfg.jobs.len()>t.maximum_jobs as usize||t.maximum_signed_bytes==0
+        ||t.maximum_retained_bytes==0||t.maximum_retained_bytes>1u64<<50
+        ||t.not_before_daa>=t.expires_exclusive_daa||!(t.not_before_daa..t.expires_exclusive_daa).contains(&daa){
+        return Err(invalid("Original production policy differs from exact finite jobs, schedule or budgets"))
+    }
+    let keys=[&cfg.owner_seed,&cfg.producer_seed,&cfg.supplier_seed].map(|p|read_operator_seed(&root.join(p)).map(ml_dsa_87::generate_key_pair));
+    let [a,b,c]=keys;let keys=[a?,b?,c?];
+    let message=[DOMAIN,&borsh::to_vec(t)?].concat();
+    for ((key,id),signature) in keys.iter().zip([t.owner,t.producer,t.supplier])
+        .zip([&auth.owner_signature,&auth.producer_signature,&auth.supplier_signature]){
+        if kaspa_hashes::blake2b_512_address_payload(key.verification_key.as_slice())!=id
+            ||ml_dsa_87::verify(&key.verification_key,&message,DOMAIN,&decode_sig(signature)?).is_err(){
+            return Err(invalid("Original production authority signer or purpose differs"))
+        }
+    }
+    let id=hash(&message);Ok((auth,keys,id))
+}
+fn reserve(root:&Path,id:Hash64,terms:&Terms,duty:&Duty)->io::Result<()>{
+    let mut missing=false;let mut count=0;let mut signed=0u64;let mut retained=0u64;let mut found=false;
+    for i in 0..terms.maximum_jobs{
+        match optional_file(&root.join(format!("minimal-production-{id}-duty-{i}")),1024)?{
+            Some(raw)=>{
+                if missing{return Err(invalid("SigningStateUncertain: production duty journal has a gap"))}
+                let old:Duty=borsh::from_slice(&raw)?;
+                if old.offer==duty.offer{
+                    if borsh::to_vec(&old)?!=borsh::to_vec(duty)?||found{return Err(invalid("SigningStateUncertain: Job attempted a second production scope"))}
+                    found=true;
+                }
+                signed=signed.checked_add(old.signed_bytes).ok_or_else(||invalid("production signed bytes overflow"))?;
+                retained=retained.checked_add(old.retained_bytes).ok_or_else(||invalid("production retained bytes overflow"))?;count+=1;
+            },None=>missing=true,
+        }
+    }
+    if signed>terms.maximum_signed_bytes||retained>terms.maximum_retained_bytes{return Err(invalid("production saved budget exceeds authority"))}
+    if found{return Ok(())}
+    if count>=terms.maximum_jobs||signed.checked_add(duty.signed_bytes).is_none_or(|n|n>terms.maximum_signed_bytes)
+        ||retained.checked_add(duty.retained_bytes).is_none_or(|n|n>terms.maximum_retained_bytes){return Err(invalid("production finite authority exhausted"))}
+    retain_once(root,&format!("minimal-production-{id}-duty-{count}"),&borsh::to_vec(duty)?)
+}
+fn supplier(native:&dyn ConsensusApi,params:&Params,tip:Hash64,w:&ProducerWorkV1,j:&Job,key:&ml_dsa_87::MLDSA87KeyPair)
+    ->io::Result<(SupplierTerms,SupplierFunding,Hash64)>{
+    let attribution=params.palw_qf1_supplier_attribution.filter(|p|w.close_daa>=p.from_daa)
+        .ok_or_else(||invalid("v2 Original requires adopted funded material supplier policy"))?;
+    let cfg=&j.supplier;
+    let terms=SupplierTerms{bond:kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(cfg.bond),lot:cfg.lot,principal:cfg.principal,
+        maximum_total_fee:cfg.maximum_total_fee,max_until_exclusive:cfg.max_until_exclusive};
+    let funding=SupplierFunding{attribution,inputs:cfg.response_inputs,fees:cfg.response_fees,reuse_response_change:cfg.reuse_response_change};
+    if funding.inputs.contains(&w.offer.offer.original_fee.input){return Err(invalid("supplier response stock overlaps Original fee"))}
+    let mut actor=None;
+    native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
+        let bond=state.bond(&terms.bond).ok_or_else(||invalid("supplier Bond missing"))?;
+        let row=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("producer context changed"))?;
+        let daa=native.get_virtual_daa_score().max(state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score);
+        let clocks=row.court_policy.ok_or_else(||invalid("supplier lost Court policy"))?
+            .deadlines(daa,row.deadline_exclusive_daa,row.quote.ok_or_else(||invalid("supplier lost quote"))?.deadline)
+            .ok_or_else(||invalid("supplier cannot cover original horizons"))?;
+        if bond.pubkey.as_slice()!=key.verification_key.as_slice()||!terms.covers_liability(clocks.liability_until)
+            ||!funding.covers_registration(params,state,terms,w.offer.offer.job.local,|point|native.get_virtual_utxo_entry(*point))
+            ||funding.inputs.iter().any(|p|state.qf1_supplier_input_reserved(*p)){
+            return Err(invalid("supplier authority or actual response UTXO stock differs"))
+        }
+        actor=Some(bond.operator_id);Ok(())
+    })?;
+    Ok((terms,funding,actor.ok_or(io::ErrorKind::WouldBlock)?))
+}
+type NumericalResult=io::Result<Numerical>;
+#[derive(Default)]
+struct Running{job:Option<(Hash64,std::thread::JoinHandle<NumericalResult>)>}
+impl Running{
+    fn poll(&mut self,scope:Hash64,work:ProducerWorkV1,model:PathBuf,root:PathBuf,cap:u64)->io::Result<Option<Numerical>>{
+        if self.job.as_ref().is_some_and(|(_,h)|h.is_finished()){
+            let(id,h)=self.job.take().expect("completed production");let result=h.join().unwrap_or_else(|_|Err(io::Error::other("numerical producer stopped")))?;
+            if id==scope{return Ok(Some(result))}
+        }
+        if self.job.is_some(){return Ok(None)}
+        self.job=Some((scope,std::thread::Builder::new().name("palw-natural-original".into())
+            .spawn(move||execution::run(&root,scope,&model,&work,cap))?));Ok(None)
+    }
+}
+pub fn poll_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
+    poll_inner(native,params,tip,offer,root,false)
+}
+pub fn retained_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
+    poll_inner(native,params,tip,offer,root,true)
+}
+fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path,retained_only:bool)
+    ->io::Result<Option<PreparedOriginalV2>>{
+    let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
+    let cfg:Settings=serde_json::from_slice(&raw)?;
+    let Some(job)=cfg.jobs.iter().find(|j|j.offer==offer) else{return Ok(None)};
+    let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
+    let daa=native.get_virtual_daa_score().max(native.get_header(tip).map_err(io::Error::other)?.daa_score);
+    let(auth,keys,authority)=verify_policy(root,params,&cfg,&raw,daa)?;
+    let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
+    if keys[0].verification_key.as_slice()!=work.offer.offer.job.owner||keys[1].verification_key.as_slice()!=work.producer_key{
+        return Err(invalid("production keys differ from original Job and producer Bond"))
+    }
+    let (terms,funding,supplier_actor)=supplier(native,params,tip,&work,job,&keys[2])?;
+    let registration=ExecRegistration::inspect_context(&work.context).map_err(|_|invalid("invalid retained producer context"))?;
+    let registration_id=Hash64::from_bytes(registration.key);
+    let scope=hash(&borsh::to_vec(&(b"MISAKA/minimal-original-duty/v2".as_slice(),cfg.genesis,cfg.profile,offer))?);
+    let binding=hash(&borsh::to_vec(&(authority,&work.context,work.input.context_id(),work.input.canonical_attempt(),work.input.work_key(),
+        work.producer,work.producer_lot,work.producer_principal,&terms,&funding,supplier_actor))?);
+    // The committed four-tree material excludes the full numerical tile archive.
+    // Reserve the latter explicitly before inference, using the signed position
+    // tile ceiling and the existing public-material record bound. JSON encodes
+    // readout bytes as hex and token IDs as decimal, so its separate framing and
+    // expansion are included in the local retention authority as well.
+    let material=work.runtime.maximum_work_material_bytes().map_err(|e|invalid(format!("producer material budget: {e:?}")))?;
+    let input=work.input.tokens().len()as u128;let answers=u128::from(registration.decode_tokens);
+    let positions=input.checked_add(answers).and_then(|n|n.checked_sub(1)).ok_or_else(||invalid("production positions overflow"))?;
+    let tiles=positions.checked_mul(u128::from(work.offer.offer.job.court.max_position_tiles))
+        .and_then(|n|n.checked_mul((2+kaspa_consensus_core::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES)as u128))
+        .ok_or_else(||invalid("production numerical archive bound overflow"))?;
+    let numerical_cap=u64::try_from(tiles+u128::from(material)*3+positions*1024+(input+answers)*11+(64<<10)).map_err(invalid)?;
+    let packet_bound=(128u64<<10).checked_add(4u64.checked_mul(job.prompt.len()as u64).ok_or_else(||invalid("Original opening bound overflow"))?).ok_or_else(||invalid("Original packet bound overflow"))?;
+    let duty=Duty{offer,binding,signed_bytes:packet_bound,retained_bytes:numerical_cap};
+    let _lock=lock(root,&format!("minimal-production-{authority}"))?;
+    reserve(root,authority,&auth.terms,&duty)?;
+    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+    let output_name=format!("minimal-original-{scope}.outcome");
+    if let Some(bytes)=optional_file(&root.join(&output_name),usize::try_from(packet_bound.checked_add(97).ok_or_else(||invalid("outcome envelope overflow"))?).map_err(invalid)?)?{
+        let prior:Outcome=borsh::from_slice(&bytes)?;
+        if prior.binding!=binding{return Err(invalid("SigningStateUncertain: original production intent changed"))}
+        return Ok(prior.packet)
+    }
+    if retained_only{return Ok(None)}
+    retain_once(root,&format!("minimal-original-{scope}.started"),binding.as_byte_slice())?;
+    let numeric_name=format!("minimal-original-{scope}.numerical");
+    let numeric=if let Some(bytes)=optional_file(&root.join(&numeric_name),4096)?{borsh::from_slice::<Numerical>(&bytes)?}
+    else{
+        static RUNNING:std::sync::OnceLock<std::sync::Mutex<Running>>=std::sync::OnceLock::new();
+        let Some(result)=RUNNING.get_or_init(Default::default).lock().map_err(|_|invalid("production worker lock failed"))?
+            .poll(scope,work,root.join(&cfg.model),root.to_path_buf(),numerical_cap)? else{return Ok(None)};
+        result
+    };
+    // Reopen current native bindings after every potentially long replay.
+    let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
+    let (terms,funding,supplier_actor)=supplier(native,params,tip,&work,job,&keys[2])?;
+    let again=hash(&borsh::to_vec(&(authority,&work.context,work.input.context_id(),work.input.canonical_attempt(),work.input.work_key(),
+        work.producer,work.producer_lot,work.producer_principal,&terms,&funding,supplier_actor))?);
+    if again!=binding{return Err(invalid("SigningStateUncertain: original source or liability changed during inference"))}
+    let registration=ExecRegistration::inspect_context(&work.context).map_err(|_|invalid("invalid original context"))?;
+    if !registration.ticket_qualifies(&numeric.body.ticket).map_err(invalid)?{
+        retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:None})?)?;
+        return Ok(None)
+    }
+    let packet=execution::sign(&work,&numeric,&job.prompt,&keys,terms,funding,supplier_actor)?;
+    if packet.registration!=registration_id||borsh::to_vec(&packet)?.len()>duty.signed_bytes as usize{
+        return Err(invalid("Original packet exceeds finite signing authority"))
+    }
+    kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+    retain_once(root,&output_name,&borsh::to_vec(&Outcome{binding,ticket:numeric.body.ticket,packet:Some(packet.clone())})?)?;
+    Ok(Some(packet))
+}
+
+pub fn has_started_original(params:&Params,offer:Hash64,root:&Path)->io::Result<bool>{
+    let Some(profile)=params.palw_fast_final600 else{return Ok(false)};
+    let scope=hash(&borsh::to_vec(&(b"MISAKA/minimal-original-duty/v2".as_slice(),params.genesis.hash,profile.id(),offer))?);
+    Ok(optional_file(&root.join(format!("minimal-original-{scope}.started")),64)?.is_some())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn terms()->Terms{
+        let h=Hash64::from_u64_word;
+        Terms{version:2,genesis:h(1),profile:h(2),params:Default::default(),schedule:Default::default(),configuration:h(3),
+            owner:h(4),producer:h(5),supplier:h(6),not_before_daa:1,expires_exclusive_daa:100,maximum_jobs:2,
+            maximum_signed_bytes:200,maximum_retained_bytes:2000}
+    }
+    #[test]
+    fn recovery_retains_original_duty_and_never_retargets_or_releases_its_budget(){
+        let root=tempfile::tempdir().unwrap();let t=terms();let id=Hash64::from_u64_word(9);
+        let duty=Duty{offer:Hash64::from_u64_word(10),binding:Hash64::from_u64_word(11),signed_bytes:100,retained_bytes:1000};
+        reserve(root.path(),id,&t,&duty).unwrap();
+        let path=root.path().join(format!("minimal-production-{id}-duty-0"));let saved=std::fs::read(&path).unwrap();
+        reserve(root.path(),id,&t,&duty).unwrap();assert_eq!(std::fs::read(&path).unwrap(),saved);
+        let mut fork=duty.clone();fork.binding=Hash64::from_u64_word(12);
+        assert!(reserve(root.path(),id,&t,&fork).is_err());
+        let mut next=duty.clone();next.offer=Hash64::from_u64_word(13);
+        reserve(root.path(),id,&t,&next).unwrap();
+        next.offer=Hash64::from_u64_word(14);assert!(reserve(root.path(),id,&t,&next).is_err());
+        assert!(!root.path().join(format!("minimal-production-{id}-duty-2")).exists());
+        std::fs::remove_file(path).unwrap();
+        assert!(reserve(root.path(),id,&t,&duty).is_err());
+    }
+}

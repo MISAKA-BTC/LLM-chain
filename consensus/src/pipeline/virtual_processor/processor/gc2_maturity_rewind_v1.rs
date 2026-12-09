@@ -7,10 +7,17 @@ use crate::consensus::reader_store_io_error;
 use kaspa_consensus_core::{
     palw_gc2::header::Gc2AcceptedAncestryV1,
     palw_native_resource_v1::{NativeChainStateV1, NativeDemandLeaseV1, btree_node_envelope_bytes_v1, reserve_native_pending_requests_v1},
-    palw_state_v2::moe3_award::gc2_confirmation::{Gc2AnchorAwardOpeningV1, Gc2ConfirmationRequestV1},
+    palw_state_v2::moe3_award::gc2_confirmation::{Gc2AnchorAwardOpeningV1, Gc2ConfirmationRequestV1,
+        Gc2ConfirmationOpeningV1,Gc2ConfirmationOutcomeV1,Gc2ConfirmationSearchV1,
+        MinimalRewardSourceProofV1,prepare_minimal_source_confirmation_v1},
 };
 use std::io;
 type Key = (BlockHash, Hash64, BlockHash);
+type OpeningKey=(BlockHash,Hash64,BlockHash,u8);
+struct SourceSearch {
+    search:Gc2ConfirmationSearchV1,
+    _workspace:Option<NativeDemandLeaseV1>,
+}
 struct Entry<T> {
     value: T,
     used: u64,
@@ -25,17 +32,18 @@ pub(super) struct Gc2MaturityRewindsV1 {
     scope: Option<(Hash64, PalwHistoricalViewV1)>,
     tick: u64,
     active: BTreeMap<Key, Entry<Rewind>>,
-    ready: BTreeMap<Key, Entry<Gc2AnchorAwardOpeningV1>>,
+    ready: BTreeMap<OpeningKey, Entry<Gc2AnchorAwardOpeningV1>>,
+    source_search: BTreeMap<Key, Entry<Arc<SourceSearch>>>,
 }
 fn pending(why: impl std::fmt::Display) -> io::Error { io::Error::new(io::ErrorKind::WouldBlock, why.to_string()) }
 fn invalid(why: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, why) }
-fn book<T>(rows: &mut BTreeMap<Key, Entry<T>>, maximum: usize) -> io::Result<Option<NativeDemandLeaseV1>> {
+fn book<K:Ord+Copy,T>(rows: &mut BTreeMap<K, Entry<T>>, maximum: usize) -> io::Result<Option<NativeDemandLeaseV1>> {
     if maximum == 0 { return Err(invalid("GC2 history has zero native workspace")); }
     if rows.len() >= maximum {
         let old = *rows.iter().min_by_key(|(_, v)| v.used).expect("non-empty cache").0;
         rows.remove(&old);
     }
-    reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<Key, Entry<T>>() as u64).map_err(pending)
+    reserve_native_pending_requests_v1(btree_node_envelope_bytes_v1::<K, Entry<T>>() as u64).map_err(pending)
 }
 
 // Advance only complete steps. A failure leaves all earlier steps on the
@@ -51,7 +59,7 @@ fn advance<T>(cursor: &mut T, target: BlockHash, budget: &mut u32,
 }
 
 impl Gc2MaturityRewindsV1 {
-    fn remember(&mut self, key: Key, maximum: usize, value: Gc2AnchorAwardOpeningV1) -> io::Result<Gc2AnchorAwardOpeningV1> {
+    fn remember(&mut self, key: OpeningKey, maximum: usize, value: Gc2AnchorAwardOpeningV1) -> io::Result<Gc2AnchorAwardOpeningV1> {
         let lease = book(&mut self.ready, maximum)?;
         if let Some(owner) = &lease { owner.materialized_v1(); }
         self.ready.insert(key, Entry { value: value.clone(), used: self.tick, _ticket: lease });
@@ -95,7 +103,7 @@ impl VirtualStateProcessor {
         }
         cache.tick = cache.tick.saturating_add(1);
         let tick = cache.tick;
-        let done_key = (request.claim(), path.child().parent_palw_commitment(), anchor);
+        let done_key = (request.claim(), path.child().parent_palw_commitment(), anchor, request.origin_kind());
         if let Some(row) = cache.ready.get_mut(&done_key) {
             row.used = tick;
             self.check_palw_historical_view_v1(&view)?;
@@ -221,5 +229,74 @@ mod tests {
         assert!(!advance(&mut state, target, &mut 2, point, step).unwrap());
         assert!(advance(&mut state, target, &mut 1, point, step).unwrap());
         assert_eq!(state, (h(1), 1));
+    }
+}
+
+impl VirtualStateProcessor {
+    /// Current selected-state proof for a new minimal Job, without funding or
+    /// an invented monetary award. Local search hints carry no authority.
+    pub(crate) fn minimal_reward_source_proof_v1(&self,state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64)
+        ->io::Result<Option<MinimalRewardSourceProofV1>> {
+        self.gc2_checked_history_read_v1(||self.minimal_reward_source_proof_inner_v1(state,reference,daa))
+    }
+    fn minimal_reward_source_proof_inner_v1(&self,state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64)
+        ->io::Result<Option<MinimalRewardSourceProofV1>> {
+        let Some(finality)=state.minimal_native_final_receipt(reference.claim)? else{return Ok(None)};
+        let point=state.last_point().ok_or_else(||invalid("minimal issuance lacks selected source point"))?;
+        if self.gc2_palw_inner_root_checked_v1(point.block)?!=state.state_root() {
+            return Err(invalid("minimal issuance source is not the accepted selected state"))
+        }
+        let profile=self.native_redemption_params_v33.isolated_gc2_profile()
+            .ok_or_else(||invalid("minimal source lacks adopted GC2 history"))?;
+        let view=self.palw_historical_view_checked_v1()?;
+        let scope=(profile.id(),view);
+        // Reuse only discovery hints across later tips; each candidate is
+        // opened again against this request's exact accepted ancestry/root.
+        let key=(reference.claim,finality.id(),finality.block());
+        let previous={
+            let mut cache=self.gc2_maturity_rewinds.lock();
+            if cache.scope!=Some(scope){*cache=Gc2MaturityRewindsV1{scope:Some(scope),..Default::default()};}
+            cache.tick=cache.tick.saturating_add(1);let tick=cache.tick;
+            cache.source_search.get_mut(&key).map(|entry|{entry.used=tick;Arc::clone(&entry.value)})
+        };
+        let opening=prepare_minimal_source_confirmation_v1(state,reference,daa,previous.as_ref().map(|p|&p.search))?;
+        let Gc2ConfirmationOpeningV1::Prepared(request)=opening else{return Ok(None)};
+        let result=self.selected_confirmation_v1(&request,state)?;
+        self.check_palw_historical_view_v1(&view)?;
+        match result {
+            Gc2ConfirmationOutcomeV1::Satisfied(proof)=>{
+                let proof=proof.into_minimal_source_proof(&request)?;
+                proof.check_source(state,reference,daa)?;
+                Ok(Some(proof))
+            },
+            Gc2ConfirmationOutcomeV1::Pending(_)=>Ok(None),
+            Gc2ConfirmationOutcomeV1::Progress(search)=>{
+                let continue_search=search.has_more();
+                let bytes=search.retained_capacity().checked_mul(std::mem::size_of::<Hash64>())
+                    .and_then(|n|n.checked_add(std::mem::size_of::<SourceSearch>()+4*std::mem::size_of::<usize>()))
+                    .ok_or_else(||pending("minimal source search memory overflow"))?;
+                let workspace=reserve_native_pending_requests_v1(bytes as u64).map_err(pending)?;
+                let mut cache=self.gc2_maturity_rewinds.lock();
+                if cache.scope!=Some(scope){return Err(pending("minimal source history view changed"))}
+                let maximum=(profile.manifest().certification.max_observed_certificates as usize)
+                    .checked_add(profile.manifest().history.max_parent_reads as usize)
+                    .ok_or_else(||invalid("minimal source history bound overflow"))?;
+                let ticket=book(&mut cache.source_search,maximum)?;
+                let value=Arc::new(SourceSearch{search,_workspace:workspace});
+                if let Some(owner)=&value._workspace{owner.materialized_v1()}
+                if let Some(owner)=&ticket{owner.materialized_v1()}
+                let used=cache.tick;
+                cache.source_search.insert(key,Entry{value,used,_ticket:ticket});
+                if continue_search{let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);}
+                Ok(None)
+            },
+        }
+    }
+    pub(crate) fn minimal_reward_source_ready_v1(&self,state:&kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        reference:&kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,daa:u64)
+        ->io::Result<bool> {
+        Ok(self.minimal_reward_source_proof_v1(state,reference,daa)?.is_some())
     }
 }

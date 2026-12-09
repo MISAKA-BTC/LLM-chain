@@ -1180,10 +1180,88 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    fn palw_fast_exec_close_v2(&self, _tip: BlockHash, _cycle: Hash64)
+        -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::execution::PreparedExecCloseV2>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    /// Actual selected EXEC and numerical input, from the header's authenticated
+    /// semantic parent. An RPC tip or local cache cannot grant a work proposal.
+    fn palw_minimal_producer_work_v1(&self, _tip: BlockHash, _offer: Hash64, _prompt: &[u32])
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::producer::ProducerWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_facts_work_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::FactsWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_reward_source_quote_v1(&self, _tip: BlockHash,
+        _reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
+        -> std::io::Result<Option<crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_supply_work_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::SupplyWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_original_replay_work_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::OriginalReplayWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_final_payloads_v1(&self, _tip: BlockHash, _claim: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::FinalWorkV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Selected-history natural target, or one retained immutable snapshot.
+    /// The pinned parent must remain selected throughout the read.
+    fn palw_natural_target_status_v1(&self, _tip: BlockHash, _snapshot: Option<Hash64>)
+        -> std::io::Result<(u64, Option<serde_json::Value>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native natural-target reader unavailable"))
+    }
+
+    /// Recompute the model-specific target and maximum reward at a pinned parent.
+    /// This is an unsigned quote, not a budget reservation or admission receipt.
+    fn palw_natural_job_economics_v1(&self, _tip: BlockHash,
+        _job: &crate::palw_fast_final600::offer::StaticJobV1, _maximum_ccu: u128)
+        -> std::io::Result<(u64, crate::palw_minimal_economics_v1::FrozenJobEconomicsV1)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native model-target quote unavailable"))
+    }
+
+    /// Derive the complete eligible common Panel snapshot at this exact parent.
+    /// The draft may omit only its candidate commitment; no role or funds are reserved.
+    fn palw_minimal_review_candidate_snapshot_v1(&self, _tip: BlockHash,
+        _offer: &crate::palw_fast_final600::offer::JobOfferV1)
+        -> std::io::Result<(u64, crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native minimal review snapshot unavailable"))
+    }
+
+    fn palw_minimal_review_replay_work_v1(&self, _tip: BlockHash, _claim: Hash64,
+        _role: crate::palw_minimal_review_v1::ReviewRoleV1, _allocation: Hash64)
+        -> std::io::Result<Option<crate::palw_fast_worker_v1::minimal_review::ReplayWorkV1>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "native minimal replay work unavailable"))
+    }
+
     /// Exact dedicated fee quote for one admitted job's real signed Original.
     /// This read never grants an ordinary UTXO-validation exception.
     fn palw_fast_job_original_funding_v1(&self, _tip: Hash64, _offer: Hash64, _payload: &[u8], _input: TransactionOutpoint)
         -> std::io::Result<Option<crate::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    fn palw_minimal_operator_preflight_v1(&self, _tip: Hash64,
+        _body: &crate::palw_minimal_review_v1::operator::MinimalOperatorRegistrationV1)
+        -> std::io::Result<(u64, serde_json::Value)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Native earned-role quote over the current real dedicated UTXO. Zero
+    /// transaction fee is for mass estimation only and cannot authorize a debit.
+    fn palw_minimal_review_fee_quote_v1(&self, _tip: Hash64, _offer: Hash64, _allocation: Hash64, _transaction_fee: u64)
+        -> std::io::Result<Option<crate::palw_minimal_review_v1::fees::MinimalReviewFeeQuoteV1>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn palw_minimal_pending_review_fees_v1(&self, _tip: Hash64, _after: Option<Hash64>, _limit: u32)
+        -> std::io::Result<Vec<(Hash64, Hash64)>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 

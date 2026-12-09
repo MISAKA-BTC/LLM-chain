@@ -116,3 +116,12 @@ RFC/ADR-0018・0019・0020 の隔離検証入口は [4台の起動manifest](docs
 合格条件は、同一親で全pool・旧Court・TB1・dealer・ordinary・stockを計上し、旧targetが先に成立した場合も元rate/phaseを保持すること、exact未署名後継だけが新設定を使うこと、署名前と復元時のscopeが一致することとする。未来jobの下限を全体成立と報告せず、native maturity・MOE3・POSITIONまでの実受理と区別する。
 
 ソース・回帰準備・構文解析を完了。型検査以降のビルドはAGENTSの具体的範囲に対する明示許可を待つ。現在の容量値と4台運転は変更していない。
+
+
+## 2026-12-10 — 最小検証GC2・CCU・通常無人経路の統合
+
+[RFC・実装引継ぎ](PALW_RFC_IMPLEMENTATION_HANDOFF.ja.md)に基づき、利用者が最小GC2の5項目と役務固定費の5%精算を採択した。仕様、通常入口、元契約、復元、試験準備は[実装記録](PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md)へ対応付ける。既存T12/P2の容量実装と署名済み契約は別の版として維持する。
+
+合格条件は、元モデル／CCU／targetで自然当選した同一Claimが、独立G14・Gate C各1席の完全再実行、実供給から6時間と適時義務の終端、元確認Work・EXEC深度を経て、C−Uの実発行・元payerへのR精算・POSITION・適格I17一回処理まで成立すること。虚偽CCUは元署名と局所openingから本人の実lotへ一回回収し、容量飽和、失敗、0額、reorg、restart、IBDでも旧義務と保存則が一致すること。無人24時間／7日は同一候補で別途観測し、空振りや手動介入を隠さない。
+
+今回のソースと試験準備を固定してから、[一括検証範囲](PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md)に対する明示build許可を得る。静的解析、型検査、回帰実行、候補ビルド、4台実証、公開配備を別々に報告する。新しい公開profileやFenceはこのソース統合で有効化しない。

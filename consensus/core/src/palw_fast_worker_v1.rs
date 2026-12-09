@@ -2,6 +2,9 @@
 //! Plans are returned only from the native frozen job queue. Local clocks,
 //! proposed offers and a previous generation's Ready cannot create a plan.
 pub mod final_gap;
+pub mod minimal_review;
+pub mod producer;
+mod publication;
 
 use crate::{
     Hash64,
@@ -26,9 +29,14 @@ pub struct RoundSnapshotV1 {
     pub public: Vec<AcceptedCyclePacketV1>,
     pub ready: Vec<AcceptedCyclePacketV1>,
     pub ends: Option<[Option<Tb1DealerEnd>; 4]>,
+    pub freeze: Option<fast_vss::FastRoundFreezeReceiptV1>,
+    pub short_freeze: Option<fast_vss::FastPublicationPacketV1>,
+    pub releases: Vec<fast_vss::FastPublicationPacketV1>,
+    pub certificate: Option<fast_vss::FastCertificateReceiptV1>,
 }
 pub struct CycleSnapshotV1 {
     pub sequence: u64,
+    pub review: Option<crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1>,
     pub phases_ms: [u64; 6],
     pub plan: Option<CyclePlanV1>,
     pub offers: Vec<AcceptedJobOfferV1>,
@@ -162,12 +170,44 @@ pub fn read(
                             return Err(invalid("cycle snapshot exceeds bounded retained bytes"));
                         }
                     }
-                    rounds.push(RoundSnapshotV1 { round: *round, public, ready, ends: state.fast_vss_dealer_ends(round.id())? });
+                    let short_freeze = state.fast_vss_short_freeze(round.id())?;
+                    let releases = state.fast_vss_releases(round.id())?;
+                    for packet in short_freeze.iter().chain(releases.iter()) {
+                        bytes = bytes.checked_add(packet.payload.len()).ok_or_else(|| invalid("cycle publication extent overflow"))?;
+                        if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("cycle publication exceeds snapshot budget")); }
+                    }
+                    rounds.push(RoundSnapshotV1 { round: *round, public, ready, ends: state.fast_vss_dealer_ends(round.id())?,
+                        freeze: state.fast_vss_freeze(round.id())?, short_freeze, releases, certificate: state.fast_vss_certificate(round.id())? });
                 }
             } else if accepted.is_some() {
                 return Err(invalid("accepted cycle lost its frozen native plan"));
             }
-            cycles.push(CycleSnapshotV1 { sequence, phases_ms, plan: planned.map(|p| p.0), offers, queue, accepted, rounds });
+            cycles.push(CycleSnapshotV1 { sequence, review: None, phases_ms, plan: planned.map(|p| p.0), offers, queue, accepted, rounds });
+        }
+        for accepted in state.fast_vss_active()?.into_iter().filter(|r| r.plan.version == 2 && r.plan.lease == lease_id) {
+            let scope = state.fast_vss_review_scope(accepted.id())?.ok_or_else(|| invalid("review snapshot lost native scope"))?;
+            if clock.0 > scope.bounds().map_err(invalid)?[8] { continue }
+            let mut rounds = Vec::new();
+            for round in accepted.round_refs(state)? {
+                let public = state.fast_vss_packets(round.id(), false)?;
+                let ready = state.fast_vss_packets(round.id(), true)?;
+                let short_freeze = state.fast_vss_short_freeze(round.id())?;
+                let releases = state.fast_vss_releases(round.id())?;
+                for payload in public.iter().chain(ready.iter()).map(|r| &r.payload)
+                    .chain(short_freeze.iter().chain(releases.iter()).map(|r| &r.payload))
+                {
+                    bytes = bytes.checked_add(payload.len()).ok_or_else(|| invalid("review snapshot extent overflow"))?;
+                    if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("review snapshot exceeds original resident budget")); }
+                }
+                rounds.push(RoundSnapshotV1 { round, public, ready, ends: state.fast_vss_dealer_ends(round.id())?,
+                    freeze: state.fast_vss_freeze(round.id())?, short_freeze, releases, certificate: state.fast_vss_certificate(round.id())? });
+            }
+            let offer = state.fast_cycle_offer(scope.offer)?.ok_or_else(|| invalid("review snapshot lost original offer"))?;
+            bytes = bytes.checked_add(borsh::to_vec(&offer)?.len()).ok_or_else(|| invalid("review offer extent overflow"))?;
+            if bytes > MAX_SNAPSHOT_BYTES { return Err(invalid("review snapshot exceeds resident budget")); }
+            cycles.push(CycleSnapshotV1 { sequence: accepted.plan.cycle_sequence, review: Some(scope),
+                phases_ms: accepted.phase_bounds(state)?, plan: Some(accepted.plan), offers: vec![offer], queue: None,
+                accepted: Some(accepted), rounds });
         }
         result = Some(FastCycleSnapshotV1 {
             tip,
@@ -230,14 +270,15 @@ pub fn packet_disposition(
             return Err(invalid("packet changes its adopted profile"));
         }
         let clock = inclusion_clock(params, native, state, &profile)?;
-        let phases = lease.lease.phases.absolute(profile.cycle_start(sequence).map_err(invalid)?).map_err(invalid)?;
-        let Some((_, refs)) = state.fast_vss_plan(lease_id, sequence)? else { return Ok(()) };
-        if !refs.iter().any(|r| r.id() == round_id) {
-            return Err(invalid("packet changes frozen full round"));
+        let Some((row, _)) = state.fast_vss_round(round_id)? else { return Ok(()) };
+        if row.plan.lease != lease_id || row.plan.cycle_sequence != sequence {
+            return Err(invalid("packet changes frozen lease or full round"));
         }
-        let row = state
-            .fast_vss_cycle(fast_vss::cycle_id(lease_id, sequence))?
-            .ok_or_else(|| invalid("packet lacks initialized native preparation"))?;
+        let phases = row.phase_bounds(state)?;
+        if !payload.starts_with(crypto::PUBLIC_TAG) && !payload.starts_with(crypto::READY_TAG) {
+            result = publication::disposition(native, state, lease_id, holder, &row, round_id, clock, payload)?;
+            return Ok(());
+        }
         let keys = fast_vss::role_keys(state, lease_id)?;
         let (phase, sender, ready) = if payload.starts_with(crypto::PUBLIC_TAG) {
             let header = crypto::verify_public_signature(&keys, payload)?;

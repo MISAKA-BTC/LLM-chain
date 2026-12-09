@@ -16,6 +16,8 @@ const STORAGE_BINDING: &str = "fast-cycle-tb1-storage-binding";
 
 pub struct DealerPlan<'a> {
     pub lease: Hash64,
+    /// Native Original claim; excludes fork-specific candidate/freezing hashes from the local lock.
+    pub review_claim: Option<Hash64>,
     pub round: &'a ExecutionRoundRefV2,
     pub phases_ms: [u64; 6],
     pub roster_keys: &'a [MLDSA87VerificationKey; 4],
@@ -42,10 +44,15 @@ impl<'a> DealerCustody<'a> {
         let holder_key = plan.roster_keys.get(seat).ok_or_else(|| invalid("invalid cycle dealer seat"))?;
         let roster = Tb1Roster { coordinates: &Tb1BootstrapPlan::coordinates(), holder_keys: plan.roster_keys, f: 1 };
         roster.root().map_err(|_| invalid("invalid cycle holder roster"))?;
+        let purpose_and_time = if let Some(claim) = plan.review_claim {
+            claim != Hash64::default() && matches!(plan.round.purpose, PurposeV2::Panel | PurposeV2::GateC)
+                && plan.phases_ms[0] == plan.round.start_ms && plan.phases_ms[5] < plan.round.end_exclusive_ms
+        } else {
+            matches!(plan.round.purpose, PurposeV2::Exec | PurposeV2::Panel) && plan.phases_ms[5] < plan.round.start_ms
+        };
         if plan.lease == Hash64::default()
-            || !matches!(plan.round.purpose, PurposeV2::Exec | PurposeV2::Panel)
+            || !purpose_and_time
             || !plan.phases_ms.windows(2).all(|w| w[0] < w[1])
-            || plan.phases_ms[5] >= plan.round.start_ms
             || plan.channel_keys.iter().any(|key| *key == [0; 2592])
             || plan.channel_keys.iter().collect::<std::collections::BTreeSet<_>>().len() != 4
         {
@@ -54,15 +61,17 @@ impl<'a> DealerCustody<'a> {
         let round = plan.round.id();
         // Slot excludes fork-specific plan hashes: another fork cannot obtain
         // new coefficients for the same signed lease/sequence/purpose.
-        let slot = Hash64::from_bytes(
-            Sha3_512::new()
+        let slot = if let Some(claim) = plan.review_claim {
+            Hash64::from_bytes(Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/MinimalGC2/local-dealer-slot/v2")
+                .chain_update(plan.lease.as_byte_slice()).chain_update(claim.as_byte_slice())
+                .chain_update(plan.round.purpose.domain()).finalize().into())
+        } else {
+            Hash64::from_bytes(Sha3_512::new()
                 .chain_update(b"MISAKA/PALW/FastFinal600/local-dealer-slot/v1")
-                .chain_update(plan.lease.as_byte_slice())
-                .chain_update(plan.round.cycle_sequence.to_be_bytes())
-                .chain_update(plan.round.purpose.domain())
-                .finalize()
-                .into(),
-        );
+                .chain_update(plan.lease.as_byte_slice()).chain_update(plan.round.cycle_sequence.to_be_bytes())
+                .chain_update(plan.round.purpose.domain()).finalize().into())
+        };
         let mut binding = Sha3_512::new()
             .chain_update(b"MISAKA/PALW/FastFinal600/local-dealer-binding/v1")
             .chain_update(plan.lease.as_byte_slice())
@@ -426,6 +435,7 @@ mod tests {
         fn plan<'a>(&'a self, round: &'a ExecutionRoundRefV2) -> DealerPlan<'a> {
             DealerPlan {
                 lease: Hash64::from_u64_word(6),
+                review_claim: None,
                 round,
                 phases_ms: [100, 200, 300, 400, 500, 600],
                 roster_keys: &self.keys,

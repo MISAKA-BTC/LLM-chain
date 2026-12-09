@@ -44,6 +44,18 @@ fn digest(domain: &[u8], value: &impl BorshSerialize) -> Result<Hash64, RuntimeE
 }
 
 fn authenticated_exec(work: &WorkContext, state: &PalwChainStateV2) -> Result<Hash64, RuntimeError> {
+    if let Some(close) = state.fast_exec_close(work.execution_anchor).map_err(|_|RuntimeError::History)? {
+        let certificate = state.fast_exec_certificate(work.execution_anchor).map_err(|_|RuntimeError::History)?
+            .ok_or(RuntimeError::History)?;
+        let cycle = state.fast_vss_cycle(close.close.cycle).map_err(|_|RuntimeError::History)?
+            .ok_or(RuntimeError::History)?;
+        let ready = cycle.ready().ok_or(RuntimeError::History)?;
+        if close.ready != work.exec_round || ready.id() != work.exec_entropy_commitment {
+            return Err(RuntimeError::Binding);
+        }
+        return digest(b"MISAKA/PALW/MinimalGC2/authenticated-exec-entropy/v2",
+            &(close.close.round, ready.id(), close.freeze, certificate.seed));
+    }
     let close = state.tb1_exec_close_receipt(work.execution_anchor).ok_or(RuntimeError::History)?;
     let certificate = state.tb1_exec_certificate(work.execution_anchor).ok_or(RuntimeError::History)?;
     if certificate.close != work.execution_anchor || close.preparation != work.exec_round
@@ -107,6 +119,15 @@ fn terms_for(
                 registration.court_policy, registration.post_final,
                 registration.deferred_award.map(|award| (award.policy_digest, award.last_award_daa, award.economic_depth))))?,
     };
+    if version == registration::MINIMAL_REVIEW_VERSION {
+        let fast = registration.fast_final.ok_or(RuntimeError::Binding)?;
+        terms.expiry_policy = crate::palw_fast_final600::registration::minimal_expiry_commitment(
+            fast.profile, registration.deadline_exclusive_daa, &quote,
+            registration.court_policy.ok_or(RuntimeError::Binding)?,
+            registration.local_evidence_policy.ok_or(RuntimeError::Binding)?,
+            registration.split_filing_policy.ok_or(RuntimeError::Binding)?,
+        );
+    }
     if registration::funds_court_fault(version) {
         terms.resource_envelope = digest(b"MISAKA/PALW/GC2/funded-court-resources/v2",
             &(terms.resource_envelope, terms.expiry_policy, registration::FAULT_STOCK_BYTES))?;
@@ -168,7 +189,9 @@ impl Runtime {
         profile: Gc2Profile, context: &[u8], class: &PalwTirClassV1, base: &[u8], frame: &[u8],
     ) -> Result<Self, RuntimeError> {
         let parsed = ExecRegistration::inspect_context(context).map_err(|_| RuntimeError::Encoding)?;
-        let (inner, _) = registration::split_wrapper(context).map_err(|_| RuntimeError::Encoding)?.ok_or(RuntimeError::Binding)?;
+        let wrapped = crate::palw_fast_final600::registration::split_wrapper(context)
+            .map_err(|_| RuntimeError::Encoding)?.map_or(context, |(inner,_)|inner);
+        let (inner, _) = registration::split_wrapper(wrapped).map_err(|_| RuntimeError::Encoding)?.ok_or(RuntimeError::Binding)?;
         let runtime = Self::from_verified_registration(profile, &parsed, class, base, frame)?;
         if runtime.terms.original_contract != RegistrationTerms::original_contract(profile.id(), inner) {
             return Err(RuntimeError::Binding);

@@ -33,8 +33,7 @@ pub(super) fn project_cuts(
     if point.block == prior.block || point.blue_score <= prior.blue_score || point.daa_score < prior.daa_score || clock.0 < old_clock {
         return Err(invalid("cycle acceptance does not extend exact native preparation order"));
     }
-    let lease = state.fast_cycle_lease(row.plan.lease)?.ok_or_else(|| invalid("cycle cut lost native lease"))?;
-    let bounds = lease.lease.phases.absolute(row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?).map_err(invalid)?;
+    let bounds = row.phase_bounds(state)?;
     for (i, boundary) in bounds[1..].iter().copied().enumerate() {
         if row.cuts[i].is_none() && clock.0 > boundary {
             if old_clock > boundary {
@@ -45,7 +44,7 @@ pub(super) fn project_cuts(
     }
     Ok(())
 }
-fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, point: PalwBlockContextV2, clock: ConsensusTimeMs) -> io::Result<()> {
+pub(super) fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, point: PalwBlockContextV2, clock: ConsensusTimeMs) -> io::Result<()> {
     if row.outcome.is_some() {
         return Ok(());
     }
@@ -71,7 +70,7 @@ fn finalize(state: &PalwChainStateV2, row: &mut CycleVssStateV1, point: PalwBloc
     let accepted = PhaseCutV1::at(point, clock);
     row.outcome = Some(match qualified {
         [Some(exec), Some(panel)]
-            if clock.0 < row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?
+            if clock.0 < row.ready_deadline(state)?
                 && point.daa_score < lease.lease.original_service_until_exclusive_daa =>
         {
             PreparationOutcomeV1::Ready(CycleReadyReceiptV1 {
@@ -150,12 +149,11 @@ fn reclaim(
     clock: ConsensusTimeMs,
     row: &mut CycleVssStateV1,
 ) -> Result<(), PalwStateV2Error> {
-    let end = row
-        .profile
-        .cycle_start(row.plan.cycle_sequence)
-        .map_err(|_| INVALID)?
-        .checked_add(crate::palw_fast_final600::PAYLOAD_EXPIRE_MS)
-        .ok_or(INVALID)?;
+    let end = row.expiry_ms(&builder.state).map_err(|_| INVALID)?;
+    if row.plan.version == 2 {
+        let lease = builder.state.fast_cycle_lease(row.plan.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        if point.daa_score < lease.lease.original_evidence_until_exclusive_daa { return Ok(()) }
+    }
     if clock.0 < end || row.outcome.is_none() || row.reclaimed_at.is_some() || has_open_case(&builder.state, row.plan.lease)? {
         return Ok(());
     }
@@ -202,6 +200,7 @@ pub(in crate::palw_state_v2) fn advance(
         let clock = lease.elapsed_clock(elapsed_ms).map_err(|_| INVALID)?;
         initialize(builder, *point, clock, job.offer.lease, job.offer.cycle_sequence)?;
     }
+    review::initialize_due(builder, *point, elapsed_ms)?;
     for mut row in builder.state.fast_vss_active().map_err(|_| INVALID)? {
         let clock = ConsensusTimeMs(row.profile.origin_ms.checked_add(elapsed_ms).ok_or(INVALID)?);
         let before = row.clone();
@@ -209,6 +208,7 @@ pub(in crate::palw_state_v2) fn advance(
             project_cuts(&builder.state, &mut row, *point, clock).map_err(|_| INVALID)?;
             finalize(&builder.state, &mut row, *point, clock).map_err(|_| INVALID)?;
         }
+        review::freeze_due(builder, &row, *point, clock)?;
         reclaim(builder, *point, clock, &mut row)?;
         if row != before {
             write(builder, row.plan.lease, key(CYCLE, row.id()), Some(&row))?;

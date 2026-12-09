@@ -88,8 +88,21 @@ pub(in crate::palw_state_v2) fn scan<R: Read>(key: &[u8], frame: &mut NativeWire
 
 pub(in crate::palw_state_v2) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {
     evidence::validate_snapshot(route)?;
-    let bmr = super::super::bmr1::panel_v2::restore_pointer_count(route)?;
-    let any = [ENROLLMENT, COUNT, POOL, MEMBER, HELD, G14_CLAIM, DUE, DUE_AT].iter().any(|prefix| {
+    let bmr = super::super::bmr1::panel_v2::restore_pointer_count(route)?
+        .checked_sub(super::super::minimal_review::restored_pointer_count(route)?)
+        .ok_or_else(|| invalid("minimal review lots exceed shared native pointer owner"))?;
+    // The HELD balance belongs to actual tagged lots from either profile.
+    // Minimal roles do not fabricate a legacy P2 enrollment population.
+    for ((_, k), raw) in route.aux.range((TABLE, HELD.to_vec())..)
+        .take_while(|((t,k),_)| *t==TABLE && k.starts_with(HELD)) {
+        let tail=k.strip_prefix(HELD).filter(|s|s.len()==68).ok_or_else(||invalid("malformed shared Panel balance"))?;
+        let bond=PalwBondKeyV2(crate::tx::TransactionOutpoint {
+            transaction_id:Hash64::from_bytes(tail[..64].try_into().unwrap()),
+            index:u32::from_be_bytes(tail[64..].try_into().unwrap()),
+        });
+        super::super::bmr1::panel_v2::restore_balance(route,bond,borsh::from_slice(raw)?)?;
+    }
+    let any = [ENROLLMENT, COUNT, POOL, MEMBER, G14_CLAIM, DUE, DUE_AT].iter().any(|prefix| {
         route.aux.range((TABLE, prefix.to_vec())..).next().is_some_and(|((table, key), _)| *table == TABLE && key.starts_with(prefix))
     });
     if !any {

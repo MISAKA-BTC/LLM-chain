@@ -4,7 +4,7 @@ fn owner(state: &PalwChainStateV2, k: &[u8], raw: &[u8]) -> io::Result<Hash64> {
     if release::owns(k) {
         return release::owner(state, k, raw);
     }
-    let id = if let Some(suffix) = k.strip_prefix(CYCLE) {
+    let id = if let Some(suffix) = k.strip_prefix(CYCLE).or_else(|| k.strip_prefix(review::SCOPE)) {
         Hash64::from_bytes(suffix.try_into().map_err(|_| invalid("invalid native cycle key"))?)
     } else if k.starts_with(ROUND) {
         borsh::from_slice::<(Hash64, u8)>(raw)?.0
@@ -38,16 +38,25 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
 }
 
 fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()> {
-    let (plan, profile) = derive_plan(state, row.plan.lease, row.plan.cycle_sequence)?;
-    if row.plan != plan || row.profile != profile {
-        return Err(invalid("cycle changed its prior immutable job queue"));
-    }
+    let profile = if row.plan.version == 2 {
+        let scope = review::check_scope(state, row)?;
+        if row.initialized.blue_score <= scope.frozen_at.blue_score
+            || row.initialized.daa_score < scope.frozen_at.daa_score
+        { return Err(invalid("review preparation precedes accepted candidate freeze")); }
+        row.profile
+    } else {
+        let (plan, profile) = derive_plan(state, row.plan.lease, row.plan.cycle_sequence)?;
+        if row.plan != plan || row.profile != profile {
+            return Err(invalid("cycle changed its prior immutable job queue"));
+        }
+        profile
+    };
     let lease = state.fast_cycle_lease(row.plan.lease)?.ok_or_else(|| invalid("cycle lost original native lease"))?;
     let point = state.last_point().ok_or_else(|| invalid("cycle snapshot lacks native selected point"))?;
     let elapsed = state.selected_rate_clock_ms()?.ok_or_else(|| invalid("cycle snapshot lacks native clock"))?;
     let now = profile.origin_ms.checked_add(elapsed).ok_or_else(|| invalid("cycle snapshot clock overflow"))?;
-    let start = profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?;
-    let boundaries = lease.lease.phases.absolute(start).map_err(invalid)?;
+    let start = row.ready_deadline(state)?;
+    let boundaries = row.phase_bounds(state)?;
     if row.initialized.block == Hash64::default()
         || row.initialized.blue_score > point.blue_score
         || row.initialized.daa_score > point.daa_score
@@ -94,8 +103,8 @@ fn check_cycle(state: &PalwChainStateV2, row: &CycleVssStateV1) -> io::Result<()
     }
     if let Some(gc) = row.reclaimed_at {
         if gc.block == Hash64::default()
-            || gc.clock_ms
-                < start.checked_add(crate::palw_fast_final600::PAYLOAD_EXPIRE_MS).ok_or_else(|| invalid("cycle expiry overflow"))?
+            || gc.clock_ms < row.expiry_ms(state)?
+            || (row.plan.version == 2 && gc.daa_score < lease.lease.original_evidence_until_exclusive_daa)
             || gc.clock_ms > now
             || gc.daa_score > point.daa_score
             || gc.blue_score > point.blue_score
@@ -179,7 +188,7 @@ fn check_packet(state: &PalwChainStateV2, k: &[u8], packet: &AcceptedCyclePacket
         return Err(invalid("cycle packet changed immutable native round or slot"));
     }
     let lease = state.fast_cycle_lease(row.plan.lease)?.ok_or_else(|| invalid("packet lost finite cycle lease"))?;
-    let bounds = lease.lease.phases.absolute(row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?).map_err(invalid)?;
+    let bounds = row.phase_bounds(state)?;
     let before = row.cuts[phase as usize].ok_or_else(|| invalid("packet's preceding phase cut is unavailable"))?;
     let point = state.last_point().ok_or_else(|| invalid("packet snapshot lacks selected point"))?;
     if packet.accepted.block == Hash64::default()
@@ -226,8 +235,13 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
         if release::owns(k) {
             continue;
         }
-        let id = if let Some(suffix) = k.strip_prefix(CYCLE) {
-            Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
+        let id = if let Some(suffix) = k.strip_prefix(CYCLE).or_else(|| k.strip_prefix(review::SCOPE)) {
+            let id = Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?);
+            if k.starts_with(review::SCOPE) {
+                let scope: crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1 = borsh::from_slice(raw).map_err(|_| INVALID)?;
+                if scope.cycle_id() != id { return Err(INVALID) }
+            }
+            id
         } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
             let id = Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?);
             let lease: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
@@ -299,6 +313,13 @@ pub(in crate::palw_state_v2) fn check_delta(
                     return Err(INVALID);
                 }
             }
+        } else if k.starts_with(review::SCOPE) {
+            let scope: crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1 =
+                borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            if old.is_some() || key(review::SCOPE, scope.cycle_id()) != *k
+                || scope.frozen_at.blue_score >= delta.point.blue_score
+                || scope.frozen_at.daa_score > delta.point.daa_score
+            { return Err(INVALID) }
         } else if k.starts_with(ROUND) {
             if old.is_some() || new.is_none() {
                 return Err(INVALID);
@@ -336,6 +357,9 @@ pub(crate) fn scan_row<R: io::Read>(k: &[u8], frame: &mut NativeWireReaderV1<R>)
     }
     if k.strip_prefix(CYCLE).is_some_and(|s| s.len() == 64) {
         return CycleVssStateV1::scan_native_wire_v1(frame);
+    }
+    if k.strip_prefix(review::SCOPE).is_some_and(|s| s.len() == 64) {
+        return crate::palw_minimal_randomness_v1::ReviewRandomnessScopeV1::scan_native_wire_v1(frame);
     }
     if k.strip_prefix(ROUND).is_some_and(|s| s.len() == 64) {
         return <(Hash64, u8)>::scan_native_wire_v1(frame);

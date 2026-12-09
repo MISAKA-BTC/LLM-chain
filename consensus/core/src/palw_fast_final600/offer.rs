@@ -22,6 +22,12 @@ use sha3::{Digest, Sha3_512};
 use std::io;
 
 pub const TAG: &[u8; 8] = b"FFJOB001";
+pub const REVIEW_TAG: &[u8; 8] = b"FFJOB002";
+mod wire;
+
+pub fn is_payload(payload: &[u8]) -> bool {
+    payload.starts_with(TAG) || payload.starts_with(REVIEW_TAG)
+}
 pub const OWNER_DOMAIN: &[u8] = b"MISAKA/PALW/FastFinal600/job-offer/input/v1";
 pub const REWARD_DOMAIN: &[u8] = b"MISAKA/PALW/FastFinal600/job-offer/reward-budget/v1";
 pub const FEE_DOMAIN: &[u8] = b"MISAKA/PALW/FastFinal600/job-offer/original-fee/v1";
@@ -151,7 +157,7 @@ impl StaticJobV1 {
             || !self.court.valid()
             || !self.local.valid()
             || self.gc2.original_contract != Hash64::default()
-            || !matches!(self.gc2.version, 1..=3)
+            || !matches!(self.gc2.version, 1..=4)
             || self.gc2.model_descriptor != self.descriptor
             || [
                 self.accepted_model,
@@ -258,7 +264,7 @@ pub struct OriginalFeeV1 {
     pub envelope: NativeCarrierEnvelopeV22,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobOfferV1 {
     pub version: u16,
     pub network: Hash64,
@@ -268,11 +274,27 @@ pub struct JobOfferV1 {
     pub cycle_sequence: u64,
     pub job: StaticJobV1,
     pub original_fee: OriginalFeeV1,
+    /// V2-only pre-EXEC candidate, role-cost and liability commitment. V1 wire
+    /// bytes omit this field entirely and retain the original signature domains.
+    pub review: Option<crate::palw_minimal_review_v1::MinimalReviewJobTermsV1>,
 }
 
 impl JobOfferV1 {
     pub fn id(&self) -> Hash64 {
-        digest(b"MISAKA/PALW/FastFinal600/job-offer/id/v1", self)
+        let domain: &[u8] = if self.version == 2 { b"MISAKA/PALW/MinimalGC2/job-offer/id/v2" }
+            else { b"MISAKA/PALW/FastFinal600/job-offer/id/v1" };
+        digest(domain, self)
+    }
+    pub fn signature_domains(&self) -> io::Result<[&'static [u8]; 3]> {
+        match (self.version, self.review.is_some()) {
+            (1, false) => Ok([OWNER_DOMAIN, REWARD_DOMAIN, FEE_DOMAIN]),
+            (2, true) => Ok([
+                b"MISAKA/PALW/MinimalGC2/job-offer/input/v2",
+                b"MISAKA/PALW/MinimalGC2/job-offer/reward-budget/v2",
+                b"MISAKA/PALW/MinimalGC2/job-offer/original-fee/v2",
+            ]),
+            _ => Err(invalid("job offer version and review contract disagree")),
+        }
     }
     pub fn reward_reservation(&self) -> Hash64 {
         digest(b"MISAKA/PALW/FastFinal600/job-offer/reward-reservation/v1", &self.id())
@@ -296,8 +318,43 @@ impl JobOfferV1 {
             (None, None) => {}
             _ => return Err(invalid("missing or unexpected new-profile economic snapshot")),
         }
-        if self.version != 1
-            || self.profile != profile.id()
+        self.signature_domains()?;
+        match (profile.review, self.review.as_ref()) {
+            (None, None) if self.version == 1 && matches!(self.job.gc2.version, 1..=3) => {},
+            (Some(policy), Some(review)) if self.version == 2 => {
+                review.validate()?;
+                review.check_policy(&policy)?;
+                if self.job.post_final.deferred_award.is_none()
+                    || self.job.gc2.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION
+                    || self.job.gc2.expiry_policy != super::registration::minimal_expiry_commitment(
+                        self.profile, self.job.deadline_exclusive_daa, &self.job.quote,
+                        self.job.court, self.job.local, self.job.split)
+                {
+                    return Err(invalid("minimal review requires the signed pre-EXEC expiry contract and finite original award policy"));
+                }
+                for open in [self.job.earliest_open_daa,self.job.latest_open_daa] {
+                    let terms=self.job.post_final.terms(open,self.job.court,self.job.quote.limits.max_reward).map_err(invalid)?;
+                    let end=terms.notice_until(terms.last_final_daa).ok_or_else(||invalid("original award deadline overflow"))?
+                        .min(self.job.quote.deadline);
+                    if review.original_deadline_daa>terms.last_final_daa||review.fee_finalization_daa>=end {
+                        return Err(invalid("review and fee deadlines must leave the original signed Final and award windows"))
+                    }
+                }
+                if review.fee_input == self.original_fee.input || review.fee_input == self.job.quote.funding_bond.0 {
+                    return Err(invalid("review service fees reuse the Original or reward responsibility source"));
+                }
+                if review.policy != policy.id() || review.snapshot_parent != self.source_anchor
+                    || review.role_liability_sompi != policy.role_liability_sompi
+                    || review.role_fee_cap_sompi != policy.role_fee_cap_sompi
+                    || review.original_deadline_daa > self.job.deadline_exclusive_daa
+                    || review.fee_finalization_daa >= self.job.quote.deadline
+                    || review.original_deadline_ms <= profile.cycle_start(self.cycle_sequence).map_err(invalid)? {
+                    return Err(invalid("review offer changes the adopted policy, prior parent, role budget or deadline"));
+                }
+            },
+            _ => return Err(invalid("minimal review requires an explicit version-2 offer and profile")),
+        }
+        if self.profile != profile.id()
             || self.network != profile.network
             || [self.lease, self.source_anchor].contains(&Hash64::default())
             || self.job.class_id != profile.job_class
@@ -322,8 +379,10 @@ impl JobOfferV1 {
         if body.len() > MAX_BODY_BYTES {
             return Err(invalid("job offer exceeds its fixed body limit"));
         }
-        let mut message = Vec::with_capacity(TAG.len() + 4 + body.len());
-        message.extend_from_slice(TAG);
+        self.signature_domains()?;
+        let tag = if self.version == 2 { REVIEW_TAG } else { TAG };
+        let mut message = Vec::with_capacity(tag.len() + 4 + body.len());
+        message.extend_from_slice(tag);
         message.extend_from_slice(&(body.len() as u32).to_le_bytes());
         message.extend_from_slice(&body);
         Ok(message)
@@ -345,8 +404,9 @@ pub fn decode_and_verify(
     quote_owner: impl FnOnce(&crate::palw_state_v2::PalwBondKeyV2) -> Option<[u8; MLDSA87_PUBKEY_LEN]>,
 ) -> io::Result<JobOfferV1> {
     use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
+    let (tag, version) = if payload.starts_with(REVIEW_TAG) { (REVIEW_TAG, 2) } else { (TAG, 1) };
     let bytes = payload
-        .strip_prefix(TAG)
+        .strip_prefix(tag)
         .filter(|_| payload.len() <= MAX_PAYLOAD_BYTES)
         .ok_or_else(|| invalid("invalid job offer prefix or size"))?;
     let (size, rest) = bytes.split_first_chunk::<4>().ok_or_else(|| invalid("short job offer"))?;
@@ -355,12 +415,13 @@ pub fn decode_and_verify(
         return Err(invalid("invalid job offer frame"));
     }
     let body: JobOfferV1 = borsh::from_slice(&rest[..len])?;
+    if body.version != version { return Err(invalid("job offer tag and body version disagree")); }
     body.validate(profile)?;
     let funder = quote_owner(&body.job.quote.funding_bond).ok_or_else(|| invalid("job offer reward owner is unavailable"))?;
     let signed = &payload[..TAG.len() + 4 + len];
-    for (i, (key, domain)) in
-        [(body.job.owner, OWNER_DOMAIN), (funder, REWARD_DOMAIN), (body.original_fee.payer_key, FEE_DOMAIN)].into_iter().enumerate()
-    {
+    let domains = body.signature_domains()?;
+    for (i, (key, domain)) in [body.job.owner, funder, body.original_fee.payer_key]
+        .into_iter().zip(domains).enumerate() {
         let sig = rest[len + i * MLDSA87_SIGNATURE_LEN..len + (i + 1) * MLDSA87_SIGNATURE_LEN]
             .try_into()
             .map_err(|_| invalid("invalid job offer proof width"))?;
@@ -378,7 +439,7 @@ crate::palw_native_resource_v1::native_struct!(StaticJobV1;economics,accepted_mo
 crate::palw_native_resource_v1::wire::wire_struct!(StaticJobV1;Option<crate::palw_minimal_economics_v1::FrozenJobEconomicsV1>,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,[u8;MLDSA87_PUBKEY_LEN],[u8;32],[u8;33],u32,u32,u32,u32,u64,u64,u64,u64,Moe2PreDrawQuote,Policy,LocalEvidencePolicy,SplitFilingPolicy,PostFinalPolicy,RegistrationTerms);
 crate::palw_native_resource_v1::native_struct!(OriginalFeeV1;payer_key,input,maximum_fee,envelope);
 crate::palw_native_resource_v1::wire::wire_struct!(OriginalFeeV1;[u8;MLDSA87_PUBKEY_LEN],TransactionOutpoint,u64,NativeCarrierEnvelopeV22);
-crate::palw_native_resource_v1::native_struct!(JobOfferV1;version,network,profile,lease,source_anchor,cycle_sequence,job,original_fee);
-crate::palw_native_resource_v1::wire::wire_struct!(JobOfferV1;u16,Hash64,Hash64,Hash64,Hash64,u64,StaticJobV1,OriginalFeeV1);
+crate::palw_native_resource_v1::native_struct!(JobOfferV1;version,network,profile,lease,source_anchor,cycle_sequence,job,original_fee,review);
+// The version-aware scanner is implemented alongside the unchanged V1 codec in wire.rs.
 
 crate::palw_native_resource_v1::wire::wire_struct!(RegistrationTerms;u16,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64,Hash64);

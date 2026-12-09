@@ -525,6 +525,13 @@ impl VirtualStateProcessor {
                 Err(_)=>return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
             }
         }
+        // These frames bind their own selected parent and native evidence.
+        // Do not attach an unrelated legacy Court verdict marker to them.
+        if self.native_redemption_params_v33.palw_fast_final600_at(daa).is_some()
+            && template.block.transactions.iter().any(|tx|
+                kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx).is_some()) {
+            return Ok(());
+        }
         let bootstrap_plan = self.palw_tb1_bootstrap_plan_at(daa);
         if !template.miner_data.extra_data.is_empty()
             || (bootstrap_plan.is_none() && self.palw_mad2_plan_at(daa).is_none())
@@ -625,17 +632,28 @@ impl VirtualStateProcessor {
             let reference = source.reference;
             let parent = template.selected_parent_hash;
             let state = self.tb1_template_parent_state(parent)?;
-            let Some(certificate) = state.tb1_exec_certificate(reference.close) else { return Ok(()) };
-            let history = CloseHistory(self, Some(&state));
             let unavailable = |_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable);
+            let Some(certificate) = state.execution_certificate_block(reference.close).map_err(unavailable)? else { return Ok(()) };
+            let history = CloseHistory(self, Some(&state));
             if !history.is_chain_ancestor_of(reference.close, parent).map_err(unavailable)?
-                || !history.is_chain_ancestor_of(certificate.certificate(), parent).map_err(unavailable)?
+                || !history.is_chain_ancestor_of(certificate, parent).map_err(unavailable)?
             {
                 return Ok(());
             }
             let close = history.get_block(reference.close).map_err(unavailable)?;
-            let Ok(contract) = check_original_submission(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa)
-                else { return Ok(()) };
+            let Ok((_, registration, _)) = state.execution_registration(&close, reference.slot) else { return Ok(()) };
+            let contract = if registration.gc2_terms.is_some() {
+                use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalCarrier, check_original_submission_gc2};
+                use super::processor::gc2_original_input_v1::Gc2OriginalInputFaultV1;
+                let Ok(original) = Qf1OriginalCarrier::from_block(&template.block) else { return Ok(()) };
+                let packet = match self.gc2_original_packet_v1(&state, parent, &close, reference, &original) {
+                    Ok(packet) => packet,
+                    Err(Gc2OriginalInputFaultV1::Invalid(_)) => return Ok(()),
+                    Err(Gc2OriginalInputFaultV1::Pending(_)) => return Err(RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable)),
+                };
+                check_original_submission_gc2(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa, &packet)
+            } else { check_original_submission(&self.native_redemption_params_v33, &state, &close, txs, template.block.header.blue_score, daa) };
+            let Ok(contract) = contract else { return Ok(()) };
             if let Some((terms, funding, local)) = contract {
                 use crate::model::stores::virtual_state::VirtualStateStoreReader;
                 use kaspa_consensus_core::utxo::utxo_view::UtxoView;
@@ -926,7 +944,9 @@ impl VirtualStateProcessor {
             let Ok((case, filing_tx)) = Qf1TerminalCarrier::filing_from_block(&candidate) else { return Ok(()) };
             let reference = source.reference;
             let Some((origin, deadline)) = state.qf1_original_receipt(reference.claim) else { return Ok(()) };
-            if self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none() || state.tb1_exec_certificate(reference.close).is_none()
+            if self.palw_tb1_panel_policy_at(candidate.header.daa_score).is_none()
+                || state.execution_certificate_block(reference.close)
+                    .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable).into_rule_error_v1())?.is_none()
                 || origin != case.original_block || candidate.header.daa_score >= deadline
             {
                 return Ok(());
@@ -1165,14 +1185,18 @@ impl VirtualStateProcessor {
         state: &PalwChainStateV2,
         mut lookup: impl FnMut(&kaspa_consensus_core::tx::TransactionOutpoint) -> Option<kaspa_consensus_core::tx::UtxoEntry>,
     ) -> Result<Option<Qf1TerminalUpdate>, PalwLocalTransitionFaultV1> {
+        // active_at checks every required native policy. Each issuer below then
+        // authenticates the exact original lease/profile and selected parent.
+        let minimal_profile_available = self.native_redemption_params_v33
+            .palw_fast_final600_at(candidate.header.daa_score).is_some();
         if let Some(tx) = candidate.transactions.iter().find(|tx|
             tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
-                && tx.payload.starts_with(kaspa_consensus_core::palw_fast_final600::offer::TAG))
+                && kaspa_consensus_core::palw_fast_final600::offer::is_payload(&tx.payload))
         {
             if candidate.transactions.iter().filter(|tx|
                 tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
                 || state.last_point().is_none_or(|point| point.block != parent)
-                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+                || !minimal_profile_available
             { return Ok(None); }
             let locks = self.palw_v2_locked_bond_outpoints(state, candidate.header.daa_score)?;
             let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
@@ -1184,7 +1208,53 @@ impl VirtualStateProcessor {
             return Ok(private_tb1_evidence_result(checked)?
                 .map(|proof| Qf1TerminalUpdate::FastJobOffer(Box::new(proof))));
         }
+        if candidate.transactions.iter().any(|tx| tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            && tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::fast_jobs::execution::TAG)) {
+            if state.last_point().is_none_or(|p|p.block!=parent)
+                || !minimal_profile_available { return Ok(None); }
+            let point = PalwBlockContextV2 { block:candidate.hash(),daa_score:candidate.header.daa_score,
+                blue_score:candidate.header.blue_score,subsidy:self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
+            let checked = kaspa_consensus_core::palw_state_v2::fast_jobs::execution::verify(
+                &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,candidate);
+            return Ok(private_tb1_evidence_result(checked)?.map(|p|Qf1TerminalUpdate::FastExecClose(Box::new(p))));
+        }
         let mut unspent = |point: &kaspa_consensus_core::tx::TransactionOutpoint| lookup(point).map(|entry| entry.amount);
+        if let Some(tx) = candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::operator::TAG))
+        {
+            if candidate.transactions.iter().filter(|tx|
+                tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                || state.last_point().is_none_or(|point| point.block != parent)
+                || !minimal_profile_available
+            { return Ok(None); }
+            let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
+                blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
+            let checked = kaspa_consensus_core::palw_state_v2::minimal_operator::verify_admission(
+                &self.native_redemption_params_v33,state,point,&tx.payload,
+                |source| if candidate.transactions.iter().any(|tx|tx.inputs.iter().any(|input|input.previous_outpoint==*source))
+                    {None} else {unspent(source)});
+            return Ok(private_tb1_evidence_result(checked)?
+                .map(|receipt| Qf1TerminalUpdate::MinimalOperatorRegistration(Box::new(receipt))));
+        }
+        if let Some(tx) = candidate.transactions.iter().find(|tx|
+            tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                && (tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::miner::MINER_ADMISSION_TAG)
+                    || tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::APPROVAL_TAG)
+                    || tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::court::WORK_FAULT_TAG)))
+        {
+            if candidate.transactions.iter().filter(|tx|
+                tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
+                || state.last_point().is_none_or(|point| point.block != parent)
+                || !minimal_profile_available
+            { return Ok(None); }
+            let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
+                blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
+            let checked = kaspa_consensus_core::palw_state_v2::minimal_review::verify_admission(
+                &self.native_redemption_params_v33,&CloseHistory(self,Some(state)),state,point,&tx.payload);
+            return Ok(private_tb1_evidence_result(checked)?
+                .map(|receipt| Qf1TerminalUpdate::MinimalReview(Box::new(receipt))));
+        }
         if let Some(tx) = candidate.transactions.iter().find(|tx|
             tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
                 && (tx.payload.starts_with(kaspa_consensus_core::palw_tb1::fast_cycle_vss::PUBLIC_TAG)
@@ -1193,7 +1263,7 @@ impl VirtualStateProcessor {
             if candidate.transactions.iter().filter(|tx|
                 tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
                 || state.last_point().is_none_or(|point| point.block != parent)
-                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+                || !minimal_profile_available
             { return Ok(None); }
             let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
                 blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
@@ -1213,7 +1283,7 @@ impl VirtualStateProcessor {
             if candidate.transactions.iter().filter(|tx|
                 tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
                 || state.last_point().is_none_or(|point| point.block != parent)
-                || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+                || !minimal_profile_available
             { return Ok(None); }
             let point = PalwBlockContextV2 { block: candidate.hash(), daa_score: candidate.header.daa_score,
                 blue_score: candidate.header.blue_score, subsidy: self.coinbase_manager.calc_block_subsidy(candidate.header.daa_score) };
@@ -1237,7 +1307,7 @@ impl VirtualStateProcessor {
             {
                 if candidate.transactions.iter().filter(|row| row.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE).count() != 1
                     || state.last_point().is_none_or(|point| point.block != parent)
-                    || kaspa_consensus_core::palw_fast_final600::native_activation_ready().is_err()
+                    || !minimal_profile_available
                 { return Ok(None); }
                 let checked = kaspa_consensus_core::palw_state_v2::fast_cycle::verify_admission(
                     &self.native_redemption_params_v33, &CloseHistory(self, Some(state)), state,

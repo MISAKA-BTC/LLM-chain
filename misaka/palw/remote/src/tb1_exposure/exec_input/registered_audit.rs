@@ -19,6 +19,8 @@ use crate::tb1_exposure::exec_input::material_request::audit_history_tile;
 
 #[path = "history_discovery.rs"]
 mod discovery;
+#[path = "minimal_facts.rs"]
+pub mod minimal_facts;
 pub use discovery::Replay;
 
 /// A P2 positive decision requires every numerical position from the signed O2
@@ -44,6 +46,42 @@ pub(crate) fn replay_selected_gc2_match(
         .map_err(invalid)?;
     let replay = discovery::replay_live_original(&artifact,history,subject.original_id,input)?;
     Ok(replay.matches_original(subject.original_id,original_block))
+}
+
+/// The minimal roles observe canonical CCU facts in the same successful
+/// numerical replay that reproduced all four Original roots and its Ticket.
+pub(crate) fn replay_selected_minimal_facts(
+    model: &Path, work: &kaspa_consensus_core::palw_fast_worker_v1::minimal_review::ReplayWorkV1,
+) -> io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>> {
+    replay_minimal_content(model,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
+}
+pub(crate) fn replay_minimal_original_facts(model:&Path,
+    work:&kaspa_consensus_core::palw_fast_worker_v1::minimal_review::OriginalReplayWorkV1,
+)->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
+    replay_minimal_content(model,&work.history,&work.context,&work.subject,work.original_block,work.claim,work.meter)
+}
+fn replay_minimal_content(model:&Path,history:&kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    context:&kaspa_consensus_core::palw_gc2::WorkContext,subject:&kaspa_consensus_core::palw_gc2::CertificationSubject,
+    original_block:Hash64,claim:Hash64,meter_policy:kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalMeterPolicyV1,
+)->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
+    use misaka_palw_tir_exec::node::{TirArtifactV1,decoder_spec::DecoderSpec};
+    use kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1;
+    if history.original_block != original_block || claim != subject.original_id
+        || history.counts != subject.counts || history.roots != subject.roots || history.ticket != subject.ticket
+        || history.descriptor != context.model_descriptor
+        || history.decoder.spec.inventory_root != context.model_artifact.as_bytes()
+    { return Err(invalid("minimal replay differs from accepted Original and registered decoder")); }
+    kaspa_consensus_core::palw_gc2::work_weight(&context.ticket_target, &subject.ticket)
+        .map_err(|_| invalid("minimal replay Ticket misses original frozen target"))?;
+    let input = history.selected_gc2_replay_tokens(subject.attempt, subject.work_key)?;
+    let artifact = TirArtifactV1::open(model).map_err(invalid)?;
+    let spec = DecoderSpec::from_artifact(&artifact, history.limit, history.eos).map_err(invalid)?;
+    spec.verify_registered_frame(&artifact, &history.decoder.class_id.to_string(),
+        &context.model_descriptor.as_bytes(), &history.frame).map_err(invalid)?;
+    let meter = CheckedTirMeterV1::compile(&artifact.plan().program.encode(), meter_policy)?;
+    let replay = discovery::replay_live_original_with_meter(&artifact, history, subject.original_id, input, &meter)?;
+    if !replay.matches_original(subject.original_id, original_block) { return Ok(None) }
+    replay.canonical_facts().cloned().map(Some).ok_or_else(|| invalid("successful minimal replay lost observed canonical facts"))
 }
 
 type AuthenticatedOpening = (Vec<u8>, Vec<[u8; 64]>);

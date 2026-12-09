@@ -6,6 +6,26 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
     let offer = &row.offer;
     let lease = state.fast_cycle_lease(offer.lease).map_err(|_| INVALID)?.ok_or(INVALID)?;
     offer.validate(&lease.profile).map_err(|_| INVALID)?;
+    if lease.profile.economics.is_some() {
+        // Restore authenticates the original snapshot and BFT generation. It
+        // must never reprice a retained trial using today's target/model.
+        state.verify_retained_fast_job_economics(&offer.job, offer.source_anchor, row.accepted, &lease.profile)
+            .map_err(|_| INVALID)?;
+    }
+    if let Some(terms) = &offer.review {
+        let snapshot = state.minimal_review_candidate_snapshot(terms.candidate_snapshot)
+            .map_err(|_| INVALID)?.ok_or(INVALID)?;
+        if snapshot.network != offer.network || snapshot.profile != offer.profile || snapshot.lease != offer.lease
+            || snapshot.parent.block != offer.source_anchor || snapshot.parent.block != terms.snapshot_parent
+            || snapshot.parent.blue_score >= row.accepted.blue_score
+            || snapshot.job_scope != offer.job.id() || snapshot.model != offer.job.class_id
+            || snapshot.execution_contract != offer.job.gc2.rule || snapshot.miner_bond != terms.miner_bond
+            || snapshot.policy.id() != terms.policy
+            || snapshot.original_deadline_ms != terms.original_deadline_ms
+            || snapshot.original_deadline_daa != terms.original_deadline_daa {
+            return Err(INVALID);
+        }
+    }
     let at = state.last_point().ok_or(INVALID)?;
     let now = lease.elapsed_clock(state.selected_rate_clock_ms().map_err(|_| INVALID)?.ok_or(INVALID)?).map_err(|_| INVALID)?;
     let start = lease.profile.cycle_start(offer.cycle_sequence).map_err(|_| INVALID)?;
@@ -72,7 +92,9 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
                 return Err(INVALID);
             }
             if let Some(held) = budget.claim_row(&reservation)
-                && (held.origin != (PalwBudgetOriginV1::Moe2ExecBound { expires_at: expires, close, slot })
+                && (held.origin != (PalwBudgetOriginV1::FastExecBound { expires_at: expires, close, slot,
+                        offer: id, offer_accepted_daa: row.accepted.daa_score, source_anchor: offer.source_anchor })
+                    || held.accepted_daa != row.accepted.daa_score
                     || held.bond != offer.job.quote.funding_bond
                     || held.model.is_none_or(|(m, _)| m != offer.job.class_id))
             {
@@ -108,6 +130,7 @@ fn check_queue(state: &PalwChainStateV2, key_bytes: &[u8], raw: &[u8]) -> Result
 }
 
 pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Result<(), PalwStateV2Error> {
+    execution::validate_state(state).map_err(|_| INVALID)?;
     let Some(route) = &state.kernel_route else { return Ok(()) };
     for ((table, k), raw) in route.aux.range((TABLE, PREFIX.to_vec())..) {
         if *table != TABLE || !k.starts_with(PREFIX) {
@@ -137,7 +160,7 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
                 return Err(INVALID);
             }
             id
-        } else if funding::owns_key(k) {
+        } else if funding::owns_key(k) || execution::owns_key(k) {
             continue;
         } else {
             return Err(INVALID);
@@ -178,6 +201,7 @@ pub(in crate::palw_state_v2) fn check_delta(
     revert: bool,
 ) -> Result<(), PalwStateV2Error> {
     funding::check_delta(state, delta, revert)?;
+    execution::check_delta(state, delta, revert)?;
     let mut touched = BTreeSet::new();
     let mut touched_queue = false;
     for entry in &delta.entries {
@@ -227,7 +251,7 @@ pub(in crate::palw_state_v2) fn check_delta(
             if old.is_some() == new.is_some() {
                 return Err(INVALID);
             }
-        } else if !funding::owns_key(k) {
+        } else if !funding::owns_key(k) && !execution::owns_key(k) {
             return Err(INVALID);
         }
     }
@@ -243,6 +267,9 @@ pub(in crate::palw_state_v2) fn check_delta(
 }
 
 pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    if delta.entries.iter().any(|e|matches!(e,PalwDeltaEntryV2::KernelRouteRow {table: TABLE,key,..} if execution::owns_key(key))) {
+        execution::validate_state(state).map_err(|_|INVALID)?;
+    }
     let mut touched = BTreeSet::new();
     for entry in &delta.entries {
         if let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, .. } = entry {
@@ -290,5 +317,7 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
             result = result.checked_add((9 + k.len() + raw.len()) as u64).ok_or_else(|| invalid("job retained-byte overflow"))?;
         }
     }
-    result.checked_add(funding::retained_bytes(state, lease)?).ok_or_else(|| invalid("job funding retained-byte overflow"))
+    result.checked_add(funding::retained_bytes(state, lease)?)
+        .and_then(|n|n.checked_add(execution::retained_bytes(state,lease).ok()?))
+        .ok_or_else(|| invalid("job funding/EXEC retained-byte overflow"))
 }

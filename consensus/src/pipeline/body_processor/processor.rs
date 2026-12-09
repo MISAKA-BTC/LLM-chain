@@ -71,6 +71,9 @@ pub struct BlockBodyProcessor {
     /// **RFC-0008 v2**: the unified EXEC payload's fence. Past it a coinbase may end in an anchor trailer, a lane block's may not,
     /// and an `EXEC_SLICE` block carries only its coinbase.
     pub(super) palw_exec_v2: Option<kaspa_consensus_core::config::params::ForkActivation>,
+    /// Shape-only allowance; full native validation must authenticate CCU,
+    /// finalization and original budget before this declaration is payable.
+    pub(super) palw_minimal_reward_profile: Option<kaspa_consensus_core::palw_fast_final600::FastFinalProfileV1>,
 
     /// RFC-0051: cap each physical source body before it can enter a mergeset.
     pub(super) palw_batch_plain_output_v2:
@@ -143,6 +146,7 @@ impl BlockBodyProcessor {
             palw_round_lane: params.palw_execution_lane_fence().map(|lane| lane.activation),
             palw_lane_accept_parents_first: params.palw_lane_accept_parents_first_fence(),
             palw_exec_v2: params.palw_exec_payload_v2_fence(),
+            palw_minimal_reward_profile: params.palw_fast_final600,
             palw_batch_plain_output_v2: params.palw_batch_plain_output_v2_fence(),
             palw_tokenizer_registration_v1: params.palw_tokenizer_registration_v1_fence().copied(),
 

@@ -1,4 +1,5 @@
 //! Independent replay of a selected Original followed by authenticated first-difference descent.
+mod canonical_trace;
 use super::*;
 use kaspa_consensus_core::{
     palw_carriage::PALW_CARRIAGE_MAX_OPENINGS_PER_CALL,
@@ -24,6 +25,7 @@ pub struct Replay {
     inputs: HistoryInputTokens,
     positions: Vec<Position>,
     matches: bool,
+    facts: Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>,
     roots: [Hash64; 4],
     last: u32,
     post_slot: u32,
@@ -63,6 +65,9 @@ impl Replay {
     pub fn matches_original(&self, claim: Hash64, block: Hash64) -> bool {
         self.matches && self.claim == claim && self.original_block == block
     }
+    pub(super) fn canonical_facts(&self) -> Option<&kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1> {
+        self.facts.as_ref()
+    }
 }
 
 pub(super) enum Finding {
@@ -86,6 +91,18 @@ fn step(
 }
 
 pub(super) fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: HistoryInputTokens) -> io::Result<Replay> {
+    replay_live_original_inner(artifact, work, claim, inputs, None)
+}
+pub(super) fn replay_live_original_with_meter(
+    artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: HistoryInputTokens,
+    meter: &kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1,
+) -> io::Result<Replay> {
+    replay_live_original_inner(artifact, work, claim, inputs, Some(meter))
+}
+fn replay_live_original_inner(
+    artifact: &TirArtifactV1, work: &HistoryWork, claim: Hash64, inputs: HistoryInputTokens,
+    meter: Option<&kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1>,
+) -> io::Result<Replay> {
     let spec = DecoderSpec::from_artifact(artifact, work.limit, work.eos).map_err(invalid)?;
     DecoderSpec::from_hex64_preimages(&work.descriptor.as_bytes(), &spec.encode(), &work.frame).map_err(invalid)?;
     let readout = DecoderReadout::resolve(artifact.plan()).map_err(invalid)?;
@@ -93,12 +110,19 @@ pub(super) fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork,
     let mut exec = TirExecutor::new(artifact.plan(), artifact.params()).map_err(invalid)?;
     let mut positions = Vec::new();
     let mut generated = Vec::new();
+    let mut routes = Vec::new();
+    let mut route_values = 0u64;
     let mut row = Vec::new();
     let mut token = *inputs.first().ok_or_else(|| invalid("empty registered input"))?;
     loop {
         let pos = exec.pos();
         let mut trace = DecoderPositionTrace::new(pos);
-        step(artifact, &mut exec, &readout, inputs.len(), token, &mut row, &mut trace)?;
+        if let Some(meter) = meter {
+            canonical_trace::step(artifact, &mut exec, &readout, inputs.len(), token, &mut row, &mut trace,
+                meter, &mut routes, &mut route_values)?;
+        } else {
+            step(artifact, &mut exec, &readout, inputs.len(), token, &mut row, &mut trace)?;
+        }
         let (count, root) = trace.commitment(&work.descriptor.as_bytes()).map_err(invalid)?;
         let first_readout = trace.readout_first_tile();
         committed.position(pos, count, root, first_readout.map(|i| (i, row.as_slice()))).map_err(invalid)?;
@@ -119,11 +143,24 @@ pub(super) fn replay_live_original(artifact: &TirArtifactV1, work: &HistoryWork,
     }
     let result = committed.finish(&generated, work.eos, work.limit).map_err(invalid)?;
     let matches = result.counts == work.counts && result.roots == work.roots && result.ticket == work.ticket;
+    let facts = meter.map(|meter| {
+        use kaspa_consensus_core::palw_canonical_ccu_v1::{CanonicalExecutionFactsV1, CanonicalStopV1};
+        let last_token = *generated.last().ok_or_else(|| invalid("canonical replay generated no token"))?;
+        let facts = CanonicalExecutionFactsV1 { version: 1,
+            input_tokens: u32::try_from(inputs.len()).map_err(invalid)?,
+            generated_tokens: u32::try_from(generated.len()).map_err(invalid)?,
+            stop: if Some(last_token) == work.eos { CanonicalStopV1::Eos } else { CanonicalStopV1::Limit },
+            last_token, reused_prefix: None, routes,
+        };
+        facts.check_original_counts(result.counts, &work.decoder)?;
+        facts.check_meter(meter)?;
+        Ok::<_, io::Error>(facts)
+    }).transpose()?;
     let mut tokens = inputs;
     work.append_replay_generated_prefix(&mut tokens, &generated[..generated.len()-1])?;
     let post = artifact.plan().program.schedule.layers.len() + 1;
     Ok(Replay { local_cache_until: work.local_cache_until, post_slot: artifact.plan().slot_bases[post], post_occurrence: u32::try_from(post).map_err(invalid)?,
-        local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, roots: result.roots, last: *generated.last().expect("nonempty answer") })
+        local_openings: LocalPositionOpenings::default(), pending_operand: None, claim, original_block: work.original_block, inputs: tokens, positions, matches, facts, roots: result.roots, last: *generated.last().expect("nonempty answer") })
 }
 
 fn local_tile(model: &Path, work: &HistoryWork, inputs: &[u32], target: &Position, pos: u32, index: u32)

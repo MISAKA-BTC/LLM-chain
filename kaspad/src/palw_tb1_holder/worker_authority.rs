@@ -14,6 +14,8 @@ use misaka_palw_remote::tb1_exposure::gc2_panel_vote::{
 use std::{collections::BTreeMap, io, path::Path};
 
 const DOMAIN: &[u8] = b"MISAKA/autonomous-worker-policy/v1";
+const MINIMAL_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-review-worker-policy/v2";
+const MINER_DOMAIN: &[u8] = b"MISAKA/autonomous-minimal-owner-worker-policy/v2";
 const MAX_DUTIES: usize = 4096;
 const WIRE_BYTES: u64 = (4 + 2 * 64 + SignedPanelVoteV2::BYTES) as u64;
 
@@ -80,12 +82,22 @@ fn hex<const N: usize>(raw: &str) -> io::Result<[u8; N]> {
     Ok(out)
 }
 impl Terms {
+    fn wire_bytes(&self) -> u64 {
+        if self.version == 3 {
+            self.maximum_signed_bytes.checked_div(u64::from(self.maximum_duties)).unwrap_or(0)
+        } else if self.version == 2 {
+            (8 + kaspa_consensus_core::palw_minimal_review_v1::MAX_APPROVAL_BYTES) as u64
+        } else { WIRE_BYTES }
+    }
     fn check(&self, params: &Params) -> io::Result<()> {
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
             params.net.to_string().as_bytes(),
             Some(params.genesis.hash),
         );
-        if self.version != 1
+        if !matches!(self.version, 1 | 2 | 3)
+            || self.version >= 2 && self.fast_final_profile.is_none()
+            || self.version == 3 && params.palw_fast_final600.and_then(|p|p.meter).is_none_or(|m|
+                self.wire_bytes() < u64::from(m.max_facts_bytes) + kaspa_consensus_core::palw_minimal_review_v1::MAX_APPROVAL_BYTES as u64 + 20)
             || self.network != network
             || self.genesis != params.genesis.hash
             || self.consensus_params != params.consensus_params_id()
@@ -99,7 +111,7 @@ impl Terms {
             || self.drain_until_daa == u64::MAX
             || self.maximum_duties == 0
             || self.maximum_duties as usize > MAX_DUTIES
-            || self.maximum_signed_bytes < WIRE_BYTES
+            || self.maximum_signed_bytes < self.wire_bytes()
             || self.maximum_signed_bytes.checked_mul(20).is_none_or(|n| n > self.maximum_retry_bytes)
         {
             return Err(invalid("worker authority has a different profile, principal, finite clock or byte budget"));
@@ -109,8 +121,20 @@ impl Terms {
 }
 impl Authority {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Self> {
-        let worker = bounded_packet(&root.join("gc2-panel-worker.json"), 8192)?;
-        let raw = bounded_packet(&root.join("autonomous-worker-policy-v1.json"), 32 << 10)?;
+        Self::open_kind(root, params, 1)
+    }
+    pub(super) fn open_minimal(root: &Path, params: &Params) -> io::Result<Self> {
+        Self::open_kind(root, params, 2)
+    }
+    pub(super) fn open_miner(root:&Path,params:&Params)->io::Result<Self>{Self::open_kind(root,params,3)}
+    fn open_kind(root: &Path, params: &Params, kind:u16) -> io::Result<Self> {
+        let (settings, filename, domain, version) = match kind {
+            3=>("minimal-miner-worker.json","autonomous-minimal-owner-policy-v2.json",MINER_DOMAIN,3),
+            2=>("minimal-review-worker.json", "autonomous-minimal-review-policy-v2.json", MINIMAL_DOMAIN, 2),
+            _=>("gc2-panel-worker.json", "autonomous-worker-policy-v1.json", DOMAIN, 1),
+        };
+        let worker = bounded_packet(&root.join(settings), 8192)?;
+        let raw = bounded_packet(&root.join(filename), 32 << 10)?;
         let Some(raw) = raw else {
             if params.palw_fast_final600.is_some() && worker.is_some() {
                 return Err(invalid("FastFinal600 replay worker requires its signed finite operation policy"));
@@ -119,6 +143,7 @@ impl Authority {
         };
         let signed: Signed = serde_json::from_slice(&raw)?;
         signed.terms.check(params)?;
+        if signed.terms.version != version { return Err(invalid("worker policy is for a different signing purpose")); }
         if worker.as_ref().map(|raw| worker_configuration_id(raw)) != Some(signed.terms.worker_configuration) {
             return Err(invalid("worker operation authority differs from exact configured replay settings"));
         }
@@ -128,8 +153,8 @@ impl Authority {
             return Err(invalid("worker policy principal differs"));
         }
         let body = borsh::to_vec(&signed.terms)?;
-        ml_dsa_87::portable::verify(&key, &body, DOMAIN, &signature).map_err(|_| invalid("invalid worker policy signature"))?;
-        let id = digest(&[DOMAIN, body.as_slice()].concat());
+        ml_dsa_87::portable::verify(&key, &body, domain, &signature).map_err(|_| invalid("invalid worker policy signature"))?;
+        let id = digest(&[domain, body.as_slice()].concat());
         retain_once(root, &format!("autonomous-worker-policy-{id}"), &[body.as_slice(), signature.as_ref()].concat())?;
         let mut policy = Policy { terms: signed.terms, id, duties: BTreeMap::new() };
         let mut missing = false;
@@ -159,6 +184,7 @@ impl Authority {
     ) -> io::Result<Option<SignedPanelVoteV2>> {
         poll_local_vote_with_authority(native, params, tip, slot, root, &mut |scope| {
             if let Some(policy) = &mut self.policy {
+                if policy.terms.version != 1 { return Err(invalid("minimal authority cannot authorize P2 signatures")); }
                 policy.reserve(root, params, scope)
             } else if params.palw_fast_final600.is_some() {
                 Err(invalid("FastFinal600 worker cannot sign without finite authority"))
@@ -166,6 +192,47 @@ impl Authority {
                 Ok(())
             }
         })
+    }
+
+    pub(super) fn poll_minimal(
+        &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64,
+        claim: Hash64, role: kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1, root: &Path,
+    ) -> io::Result<Option<misaka_palw_remote::tb1_exposure::minimal_review_vote::SignedMinimalApprovalV1>> {
+        misaka_palw_remote::tb1_exposure::minimal_review_vote::poll_local_approval(
+            native, params, tip, claim, role, root, &mut |scope| {
+                let policy = self.policy.as_mut().ok_or_else(|| invalid("minimal replay requires finite signed authority"))?;
+                if policy.terms.version != 2 || scope.signed_bytes.checked_add(8).is_none_or(|n| n > policy.terms.wire_bytes()) {
+                    return Err(invalid("minimal replay exceeds its explicit purpose or signed byte authority"));
+                }
+                policy.reserve(root, params, &WorkerVoteScopeV1 {
+                    worker_configuration: scope.worker_configuration, duty: scope.duty, binding: scope.binding,
+                    worker_key: scope.worker_key, admitted_daa: scope.admitted_daa, tip: scope.tip, import_epoch: scope.import_epoch,
+                })
+            },
+        )
+    }
+    pub(super) fn poll_miner(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,root:&Path)
+        ->io::Result<Option<misaka_palw_remote::tb1_exposure::minimal_miner_vote::SignedMinerAdmissionV1>>{
+        misaka_palw_remote::tb1_exposure::minimal_miner_vote::poll_local_miner_admission(native,params,tip,claim,root,&mut|scope|{
+            let policy=self.policy.as_mut().ok_or_else(||invalid("Original accounting requires finite owner authority"))?;
+            if policy.terms.version!=3||scope.signed_bytes.checked_add(8).is_none_or(|n|n>policy.terms.wire_bytes()){
+                return Err(invalid("Original accounting exceeds its explicit signing purpose or budget"));
+            }
+            policy.reserve(root,params,&WorkerVoteScopeV1{worker_configuration:scope.worker_configuration,duty:scope.duty,
+                binding:scope.binding,worker_key:scope.worker_key,admitted_daa:scope.admitted_daa,tip:scope.tip,import_epoch:scope.import_epoch})
+        })
+    }
+    pub(super) fn reserve_miner_send(&self,root:&Path,payload:&[u8],now:u64)->io::Result<bool>{
+        let policy=self.policy.as_ref().ok_or_else(||invalid("Original accounting retry lacks authority"))?;
+        if policy.terms.version!=3||payload.len()as u64>policy.terms.wire_bytes(){return Err(invalid("Original accounting retry changes purpose or bound"));}
+        Ok(action_journal::reserve_worker_send(root,payload,now)?==action_journal::SendPermit::Ready)
+    }
+    pub(super) fn reserve_minimal_send(&self, root: &Path, payload: &[u8], now: u64) -> io::Result<bool> {
+        let policy = self.policy.as_ref().ok_or_else(|| invalid("minimal retry lacks signed authority"))?;
+        if policy.terms.version != 2 || payload.len() as u64 > policy.terms.wire_bytes() {
+            return Err(invalid("minimal retry has different purpose or exceeds byte authority"));
+        }
+        Ok(action_journal::reserve_worker_send(root, payload, now)? == action_journal::SendPermit::Ready)
     }
 
     pub(super) fn reserve_send(
@@ -190,7 +257,7 @@ impl Policy {
             || self.duties.contains_key(&duty.id)
             || !(self.terms.not_before_daa..self.terms.expires_daa).contains(&duty.admitted_daa)
             || self.duties.len() >= self.terms.maximum_duties as usize
-            || (self.duties.len() as u64 + 1).checked_mul(WIRE_BYTES).is_none_or(|n| n > self.terms.maximum_signed_bytes)
+            || (self.duties.len() as u64 + 1).checked_mul(self.terms.wire_bytes()).is_none_or(|n| n > self.terms.maximum_signed_bytes)
         {
             return Err(invalid("worker duty exceeds finite authority or duplicates an existing duty"));
         }

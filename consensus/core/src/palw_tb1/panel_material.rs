@@ -73,10 +73,11 @@ pub struct PublicMaterialTerms {
     deadline: u64,
     duty: [u8;64],
     fast:Option<crate::palw_state_v2::court6h::FastCourtWindowV1>,
+    startup:Vec<PublicOpening>,
 }
 
 impl PublicMaterialTerms {
-    fn hard_open(&self,daa:u64)->bool{self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
+    fn hard_open(&self,daa:u64)->bool{!self.startup.is_empty() || self.fast.map_or(daa<self.deadline,|w|w.hard_open())}
     fn batch_fits(&self,daa:u64,count:usize)->bool{self.fast.map_or_else(||batch_fits_before_deadline(daa,count,self.deadline),|w|count>0&&w.filing_open()&&w.material_fits(count))}
     pub fn selected(state: &crate::palw_state_v2::PalwChainStateV2, chain: [u8;64], original: Hash64) -> Option<Self> {
         let (original_block, _) = state.qf1_original_receipt(original)?;
@@ -89,7 +90,7 @@ impl PublicMaterialTerms {
             if draw.original_block != original_block || draw.chain != chain || draw.original != original { return None; }
             (draw.deadline, draw.duty)
         };
-        Some(Self { fast:state.fast_court_window(original).ok()?, descriptor: state.qf1_winner_trace_descriptor(original), original, original_block, chain, deadline, duty, retained: state.qf1_deadlines(original).is_some() })
+        Some(Self { startup:state.minimal_supply_probe_coordinates(original).ok()?, fast:state.fast_court_window(original).ok()?, descriptor: state.qf1_winner_trace_descriptor(original), original, original_block, chain, deadline, duty, retained: state.qf1_deadlines(original).is_some() })
     }
 }
 
@@ -153,10 +154,10 @@ impl OriginalMaterial {
     ) -> bool {
         let [deposit, reference_tx] = pair;
         let Some(parent) = state.last_point() else { return false };
-        if candidate_daa < parent.daa_score || !state.qf1_filing_open_at(terms.original,candidate_daa)
+        if candidate_daa < parent.daa_score || (terms.startup.is_empty() && !state.qf1_filing_open_at(terms.original,candidate_daa))
             || state.qf1_court_outcome(terms.original) == Some(crate::palw_state_v2::Qf1CourtOutcome::Refuted)
             || deposit.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
-            || !state.qf1_service_tail_fits(terms.original, candidate_daa, 0) { return false; }
+            || (terms.startup.is_empty() && !state.qf1_service_tail_fits(terms.original, candidate_daa, 0)) { return false; }
         let Some(bytes) = deposit.payload.strip_prefix(PUBLIC_END_REQUEST_TAG) else { return false };
         let Ok(reference) = Moe2AwardReference::from_transactions(std::iter::once(reference_tx)) else { return false };
         let Some(request) = VerifiedMaterialRequest::supplied_request(terms, parent.block, parent.block, candidate_daa, bytes)
@@ -331,7 +332,9 @@ impl VerifiedMaterialRequest {
         let (coordinates, opening) = index.split_at_checked(10)?;
         if !duty.retained || original != duty.original.as_byte_slice() || coordinates[0] != 1
             || opening.len() > 2 + MAX_TRACE_RECORD_BYTES + 64 * MAX_TRACE_PATH_DEPTH || !duty.hard_open(daa) { return None; }
-        let mut request = Self::opening_batch(duty, parent, block, PublicOpening::read_batch(duty.original, coordinates)?, true)?;
+        let positions=PublicOpening::read_batch(duty.original, coordinates)?;
+        if !duty.startup.is_empty() && positions.iter().any(|p|!duty.startup.contains(p)){return None;}
+        let mut request = Self::opening_batch(duty, parent, block, positions, true)?;
         request.supplied = Some((duty.descriptor?, opening.to_vec()));
         Some(request)
     }
@@ -912,7 +915,7 @@ mod winner_reply_capacity_tests {
     #[test]
     fn supplied_deposit_parser_binds_one_coordinate_claim_and_exclusive_deadline() {
         let id = Hash64::from_u64_word;
-        let terms = PublicMaterialTerms { fast:None,
+        let terms = PublicMaterialTerms { startup:Vec::new(), fast:None,
             descriptor: Some(id(1)), retained: true, original: id(2), original_block: id(3),
             chain: [4; 64], deadline: 12, duty: [5; 64],
         };

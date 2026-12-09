@@ -612,7 +612,11 @@ impl VirtualStateProcessor {
         );
         let mut primary_kept = false;
         let mut marker_deferred_ids = std::collections::HashSet::new();
+        let minimal_active = self.native_redemption_params_v33.palw_fast_final600_at(marker_daa).is_some();
         let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
+            if minimal_active {
+                if let Some(tag) = kaspa_consensus_core::palw_tb1::candidate_carriage::minimal_transition_tag(tx) { return Some(*tag); }
+            }
             if !marker_gate {
                 return None;
             }
@@ -701,8 +705,8 @@ impl VirtualStateProcessor {
             };
             let read_close = |close| {
                 let state: &PalwChainStateV2 = state;
-                let certificate = state.tb1_exec_certificate(close)?;
-                if ![close, certificate.certificate()].into_iter().all(|anchor|
+                let certificate = state.execution_certificate_block(close).ok()??;
+                if ![close, certificate].into_iter().all(|anchor|
                     self.gc2_is_chain_ancestor_of_v1(anchor, parent).ok() == Some(true))
                 {
                     return None;
@@ -1304,6 +1308,7 @@ impl VirtualStateProcessor {
         // (Stage 3) selected by DAA, identically to the validation path — and past ADR-0126's fence
         // the full split lowered, through the one reader both paths call.
         let carve = self.fee_split_at(virtual_state.daa_score);
+        let minimal_sources=self.minimal_source_blocks_v1(&virtual_state.ghostdag_data).map_err(Self::minimal_reward_error_v1)?;
         // **One PALW state, at the selected parent** (mainnet audit H-1 + testnet-11 2026-09-21).
         // The five reads below and the header root all ask about the SAME block the validator
         // reconstructs — virtual's selected parent — not the store tip. Walking from the tip is
@@ -1330,13 +1335,14 @@ impl VirtualStateProcessor {
             // No params means no V2 bundle, which means no entitlement question — and an `expect`
             // here panics every hash-only network's template, because the DNS carve this closure
             // computes exists on networks PALW does not.
-            self.coinbase_manager.coinbase_validator_pool(
+            self.coinbase_manager.coinbase_validator_pool_with_minimal_sources_v1(
                 &virtual_state.ghostdag_data,
                 &virtual_state.mergeset_rewards,
                 &virtual_state.mergeset_non_daa,
                 fs,
                 &palw_unentitled_blues,
                 &self.palw_round_blocks_of(&virtual_state.ghostdag_data),
+                &minimal_sources,
             )
         });
         let (validator_reward_outputs, _rewarded_keys, newly_included_stake, expected_stake) = self
@@ -1391,8 +1397,9 @@ impl VirtualStateProcessor {
             .as_ref()
             .map(|(block, state)| {
                 let daa = virtual_state.daa_score;
-                self.paid_devnet_moe3_award_withheld(state, *block, daa, &txs, self.palw_v2_escrow_withheld_at(state, *block, daa))
+                self.moe3_award_withheld_checked_v1(state, *block, daa, &txs, self.palw_v2_escrow_withheld_at(state, *block, daa))
             })
+            .transpose().map_err(Self::minimal_reward_error_v1)?
             .unwrap_or(0);
         // Launch blockers §8, construction side: the merged blues this template may not pay. Same
         // state, same question, same answer as the validating walk — a template that disagreed
@@ -1444,14 +1451,16 @@ impl VirtualStateProcessor {
             }
             None => miner_data.clone(),
         };
+        let minimal_source=palw_at_selected_parent.as_ref().map(|(_,state)|
+            self.minimal_source_for_miner_v1(state,virtual_state.daa_score,
+                &coinbase_miner_data.script_public_key,coinbase_miner_data.extra_data.as_ref()))
+            .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
+        let own_subsidy=minimal_source.map_or_else(||self.coinbase_manager.calc_block_subsidy(virtual_state.daa_score),|q|q.nominal_sompi);
         let coinbase = self
             .coinbase_manager
-            .expected_coinbase_transaction(
+            .expected_coinbase_transaction_with_minimal_sources_v1(
                 virtual_state.daa_score,
-                // The template path always builds the bonded lanes' coinbase; a heartbeat
-                // template is derived from it by `heartbeat_adapt_block_template`, which
-                // re-declares the subsidy as zero (ADR-0060 Decision 1.4).
-                self.coinbase_manager.calc_block_subsidy(virtual_state.daa_score),
+                own_subsidy,
                 coinbase_miner_data,
                 &virtual_state.ghostdag_data,
                 &virtual_state.mergeset_rewards,
@@ -1467,6 +1476,7 @@ impl VirtualStateProcessor {
                 &self.palw_round_blocks_of(&virtual_state.ghostdag_data),
                 // RFC-0009: the merged V4 receipt blocks' split payouts.
                 &palw_receipt_v4_payouts,
+                &minimal_sources,
             )
             .map_err(|why| match why {
                 kaspa_consensus_core::errors::coinbase::CoinbaseError::LocalNativeCapacityUnavailable(why) => {

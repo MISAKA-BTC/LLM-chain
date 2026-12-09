@@ -1166,7 +1166,7 @@ pub(crate) mod tests {
         let envelope = crate::palw_gc2::certificate::CertificateEnvelope::read(profile, &wire).unwrap();
         let authenticated = envelope.authenticate_observed(profile, &restored).unwrap();
         assert_eq!(authenticated.bytes(), wire.as_slice());
-        assert_eq!(*authenticated.certificate(), observed);
+        assert_eq!(authenticated.legacy_certificate(), Some(&observed));
         assert_eq!(*authenticated.work(), fixture.work);
         assert_eq!(*authenticated.subject(), fixture.subject);
         assert!(envelope.verify_selected(profile, &restored, id(900), 122).is_err());

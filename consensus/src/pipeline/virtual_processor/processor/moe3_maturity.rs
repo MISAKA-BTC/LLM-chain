@@ -58,7 +58,7 @@ fn check_charge(
 }
 
 impl VirtualStateProcessor {
-    fn selected_confirmation_v1(
+    pub(super) fn selected_confirmation_v1(
         &self, request: &Gc2ConfirmationRequestV1<'_>, parent: &PalwChainStateV2,
     ) -> std::io::Result<Gc2ConfirmationOutcomeV1> {
         self.gc2_checked_history_read_v1(|| {

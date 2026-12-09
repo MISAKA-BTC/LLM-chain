@@ -61,7 +61,34 @@ impl ObservedCreditIndex {
             self.poisoned = true;
             return Err(ObservedCreditError::Profile);
         }
-        self.insert_parts(verified.certificate(), verified.work(), verified.subject())
+        match verified.certificate() {
+            crate::palw_gc2::certificate::ObservedCertificateV1::P2(certificate) =>
+                self.insert_parts(certificate, verified.work(), verified.subject()),
+            crate::palw_gc2::certificate::ObservedCertificateV1::Minimal(confirmed) => {
+                if self.poisoned { return Err(ObservedCreditError::Poisoned) }
+                let work = confirmed.work();
+                if work.protocol_profile != self.profile.id() || work.network_id != self.profile.manifest().network
+                    || work.genesis_hash != self.profile.manifest().genesis {
+                    self.poisoned = true;
+                    return Err(ObservedCreditError::Profile);
+                }
+                let id = confirmed.certificate_id();
+                let known = self.certificates.contains(&id);
+                if !known && self.certificates.len() >= self.profile.manifest().certification.max_observed_certificates as usize {
+                    self.poisoned = true;
+                    return Err(ObservedCreditError::Limit);
+                }
+                match self.index.apply_minimal(confirmed) {
+                    Ok(change) if known == change.is_none() => {
+                        self.certificates.insert(id);
+                        if let Some(owner) = &self._owner { owner.materialized_v1(); }
+                        Ok(!known)
+                    }
+                    Ok(_) => { self.poisoned = true; Err(ObservedCreditError::Poisoned) }
+                    Err(error) => { self.poisoned = true; Err(ObservedCreditError::SafetyFault(error)) }
+                }
+            }
+        }
     }
 
     fn insert_parts(

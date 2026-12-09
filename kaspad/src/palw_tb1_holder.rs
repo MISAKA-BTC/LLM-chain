@@ -29,6 +29,8 @@ pub use misaka_palw_remote::tb1_exposure::recovery_authorization::sign_common_re
 #[cfg(feature = "private-integration-config")]
 pub use misaka_palw_remote::tb1_exposure::recovery_review::review_common_recovery_funding;
 mod gc2_panel_gateway;
+mod minimal_review_gateway;
+mod minimal_miner_gateway;
 mod managed_gc;
 mod operation;
 mod ready_fees;
@@ -325,6 +327,8 @@ pub(super) struct ConfiguredHolder {
 enum Worker {
     Successor(Box<successor_exchange::Exchange>),
     Panel(gc2_panel_gateway::Gateway),
+    Minimal(minimal_review_gateway::Gateway),
+    MinimalMiner(minimal_miner_gateway::Gateway),
     Bootstrap(Holder),
     Material { fees: ReadyFees },
 }
@@ -397,6 +401,16 @@ impl ConfiguredHolder {
                 managed_gc,
                 _directory_lease: lease,
             });
+        }
+        if let Some(worker) = minimal_miner_gateway::Gateway::open(root, params)? {
+            if fees.is_some() || root.join("minimal-review-gateway.json").try_exists()? {
+                return Err(io::Error::other("Original owner needs its own key and authority directory"));
+            }
+            return Ok(Self { service_name: "palw-minimal-owner", worker: Worker::MinimalMiner(worker), managed_gc, _directory_lease: lease });
+        }
+        if let Some(worker) = minimal_review_gateway::Gateway::open(root, params)? {
+            if fees.is_some() { return Err(io::Error::other("minimal replay needs its own key and authority directory")); }
+            return Ok(Self { service_name: "palw-minimal-review", worker: Worker::Minimal(worker), managed_gc, _directory_lease: lease });
         }
         if let Some(panel) = gc2_panel_gateway::Gateway::open(root, params)? {
             if fees.is_some() {
@@ -489,6 +503,14 @@ impl AsyncService for HolderService {
                         };
                         let mut holder = holder.lock().unwrap();
                         let holder = match &mut holder.worker {
+                            Worker::MinimalMiner(worker) => {
+                                worker.poll(api, &config.params, head.hash);
+                                return (false, false, Vec::new());
+                            }
+                            Worker::Minimal(worker) => {
+                                worker.poll(api, &config.params, head.hash);
+                                return (false, false, Vec::new());
+                            }
                             Worker::Panel(panel) => {
                                 panel.poll(api, &config.params, head.hash);
                                 return (false, false, Vec::new());
@@ -615,7 +637,7 @@ impl HolderService {
                 let mut h = holder.lock().unwrap();
                 let fees = match &mut h.worker {
                     Worker::Material { fees, .. } => fees,
-                    Worker::Successor(_) | Worker::Panel(_) => return Ok(None),
+                    Worker::Successor(_) | Worker::Panel(_) | Worker::Minimal(_) | Worker::MinimalMiner(_) => return Ok(None),
                     Worker::Bootstrap(holder) => {
                         let Some(fees) = &mut holder.fees else { return Ok(None) };
                         fees

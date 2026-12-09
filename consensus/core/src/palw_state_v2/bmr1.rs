@@ -3,6 +3,7 @@
 //! their original release contract.
 mod checked;
 pub(super) mod panel_v2;
+pub(super) mod minimal_review;
 pub(super) mod review_hold;
 pub(super) mod common_tb1;
 pub(super) mod model_service;

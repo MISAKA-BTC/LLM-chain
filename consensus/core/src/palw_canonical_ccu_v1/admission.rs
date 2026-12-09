@@ -40,6 +40,9 @@ pub struct VerifiedModelWorkOpeningV1 {
     pub(crate) body:ModelWorkAdmissionV1,
     pub(crate) policy:CanonicalMeterPolicyV1,
     pub(crate) registered_hex64:bool,
+    /// Exact registered decoder disclosure, already authenticated by its descriptor.
+    /// Retained for Stop/count checks after the original BFT opening closes.
+    pub(crate) program_disclosure:Vec<u8>,
 }
 impl VerifiedModelWorkOpeningV1 {
     pub fn registered_hex64(&self)->bool{self.registered_hex64}
@@ -93,8 +96,12 @@ pub(crate) fn verify_opening(
         }
         body.model.check_program(&policy,&admission.class.program)?;
     }
-    Ok(VerifiedModelWorkOpeningV1{body,policy,registered_hex64})
+    let program_disclosure = if registered_hex64 {
+        mad2_admission::carrier(txs, mad2_admission::registration::HEX64_TAG)
+            .ok_or_else(|| invalid("missing authenticated decoder disclosure"))?.to_vec()
+    } else { Vec::new() };
+    Ok(VerifiedModelWorkOpeningV1{body,policy,registered_hex64,program_disclosure})
 }
 crate::palw_native_resource_v1::native_struct!(ModelWorkAdmissionV1;version,network_profile,base_registration,model);
 crate::palw_native_resource_v1::wire::wire_struct!(ModelWorkAdmissionV1;u16,Hash64,Hash64,ModelWorkProfileV1);
-crate::palw_native_resource_v1::native_struct!(VerifiedModelWorkOpeningV1;body,policy,registered_hex64);
+crate::palw_native_resource_v1::native_struct!(VerifiedModelWorkOpeningV1;body,policy,registered_hex64,program_disclosure);

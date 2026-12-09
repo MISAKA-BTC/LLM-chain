@@ -101,6 +101,28 @@ pub fn transition_tag_with_split(transactions:&[Transaction],mad2_assigned:bool,
     Ok(tag)
 }
 
+/// New native transitions use their own prior-ledger authority. Callers enable
+/// this set only under the adopted MinimalGC2 profile; old profile tag rules
+/// and coinbase marker interpretation therefore remain unchanged.
+pub fn minimal_transition_tag(tx: &Transaction) -> Option<&[u8; 8]> {
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE { return None; }
+    let tag = tx.payload.first_chunk::<8>()?;
+    let reserved: &[&[u8; 8]] = &[
+        crate::palw_fast_final600::cycle::LEASE_TAG,
+        crate::palw_fast_final600::offer::TAG,
+        crate::palw_fast_final600::offer::REVIEW_TAG,
+        crate::palw_state_v2::fast_jobs::execution::TAG,
+        super::fast_cycle_vss::PUBLIC_TAG, super::fast_cycle_vss::READY_TAG,
+        super::fast_cycle_release::SHORT_TAG, super::fast_cycle_release::RELEASE_TAG,
+        super::fast_cycle_release::CERTIFICATE_TAG,
+        crate::palw_minimal_review_v1::operator::TAG,
+        crate::palw_minimal_review_v1::miner::MINER_ADMISSION_TAG,
+        crate::palw_minimal_review_v1::APPROVAL_TAG,
+        crate::palw_minimal_review_v1::court::WORK_FAULT_TAG,
+    ];
+    reserved.contains(&tag).then_some(tag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -26,6 +26,9 @@ impl VirtualStateProcessor {
     }
     fn gc2_authenticate_with_source_v1<'a>(&self,profile:Gc2Profile,original:Hash64,bytes:&'a[u8],known_id:Option<Hash64>)->io::Result<(VerifiedObservedEnvelope<'a>,Hash64)>{
         self.gc2_checked_history_read_v1(|| {
+            if bytes.starts_with(kaspa_consensus_core::palw_gc2::certificate::minimal::MAGIC) {
+                return self.gc2_authenticate_minimal_history_v1(profile, original, bytes, known_id);
+            }
             let frame=CertificateEnvelope::read(profile,bytes).map_err(|why|invalid(format!("GC2 wire: {why:?}")))?;
             let cert=frame.seed_certificate();
             let link=self.gc2_accepted_link_inner_checked_v1(cert)?;
@@ -100,6 +103,33 @@ impl VirtualStateProcessor {
             Err(pending("GC2 paid certificate acceptance not available on retained native branches"))
         })
     }
+    fn gc2_authenticate_minimal_history_v1<'a>(
+        &self, profile: Gc2Profile, original: Hash64, bytes: &'a [u8], known_id: Option<Hash64>,
+    ) -> io::Result<(VerifiedObservedEnvelope<'a>, Hash64)> {
+        use kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1;
+        let frame = MinimalCertificateEnvelopeV1::read(profile, bytes)
+            .map_err(|why| invalid(format!("minimal GC2 locator: {why:?}")))?;
+        if frame.original_block != original || known_id.is_some_and(|id| id != frame.certificate) {
+            return Err(invalid("minimal GC2 locator disagrees with archive identity"));
+        }
+        let link = self.gc2_accepted_link_inner_checked_v1(frame.history_block)?;
+        if link.profile() != profile.id()
+            || !self.gc2_is_chain_ancestor_inner_checked_v1(original, frame.history_block)? {
+            return Err(invalid("minimal GC2 proof is outside the accepted Original lineage"));
+        }
+        let owner = self.palw_historical_state_checked_v1(frame.history_block)?;
+        if owner.block() != frame.history_block
+            || owner.state().last_point().map(|p| p.block) != Some(frame.history_block) {
+            return Err(invalid("minimal GC2 history does not open the named accepted state"));
+        }
+        let confirmed = owner.state().minimal_confirmed_credit(frame.claim)?
+            .ok_or_else(|| pending("minimal GC2 six-hour confirmation or native proof unavailable"))?;
+        let verified = frame.authenticate(confirmed)
+            .map_err(|why| invalid(format!("minimal GC2 proof binding: {why:?}")))?;
+        self.check_palw_historical_state_v1(&owner)?;
+        Ok((verified, frame.history_block))
+    }
+
     fn gc2_history_hint_frame_v1<'a>(&self,profile:Gc2Profile,original:Hash64,cert:Hash64,at:Hash64,frame:&CertificateEnvelope<'a>)
         ->io::Result<Option<VerifiedObservedEnvelope<'a>>> {
         if !self.gc2_is_chain_ancestor_inner_checked_v1(cert,at)?{return Ok(None)}

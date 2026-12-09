@@ -741,6 +741,8 @@ pub mod palw_canonical_ccu_v1;
 pub mod palw_natural_target_v1;
 
 pub mod palw_minimal_review_v1;
+pub mod palw_minimal_reward_v1;
+pub mod palw_minimal_randomness_v1;
 pub mod palw_fast_worker_v1;
 pub mod palw_autonomous_income;
 pub mod palw_gc2;

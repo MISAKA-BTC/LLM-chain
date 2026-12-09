@@ -114,7 +114,7 @@ pub fn open_registered_hex64(
     { return None; }
     let bound = crate::palw_tir_container_v1::palw_tir_bound_container_v1(state, proposal.model)?;
     let container = bound.container_root;
-    if proposal.registration_ref != hex64_registration_ref(proposal.model, proposal.artifact_root, container, wire)
+    if state.canonical_base_registration_ref(proposal).ok()? != hex64_registration_ref(proposal.model, proposal.artifact_root, container, wire)
         || proposal.readout.manifest != container || proposal.readout.final_norm != u16::MAX
         || proposal.readout.scales.iter().any(|scale| *scale != Hash64::default())
     { return None; }

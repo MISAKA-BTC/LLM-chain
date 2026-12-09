@@ -124,7 +124,7 @@ pub fn verify_native_work_facts_fault(
     if source.subject.original_id!=scope.claim || source.original_block!=scope.original_block
         || source.subject.work_key!=scope.work_key || source.subject.roots!=scope.four_roots
         || source.work.registration_id!=scope.registration_id || source.work.network_id!=scope.network
-        || source.work.original_contract!=scope.execution_contract || terms.profile!=scope.profile
+        || source.work.rule!=scope.execution_contract || terms.profile!=scope.profile
         || facts.id()!=checked.binding().facts {
         return Err(invalid("CCU Court source, registration, model facts or native contract differs"));
     }
@@ -207,7 +207,8 @@ fn attribute_replay_receipt(
         responsibility_source:allocation.responsibility_source,liability_lot:allocation.liability_lot,
     }})
 }
-/// Check the Original owner's CCU statement against its actual native Miner
+/// Check the original registration owner's CCU signature and the Bond owner's
+/// native consent to that registration against its actual native Miner
 /// hold. Each actor is verified independently; this never charges a replayer.
 pub fn attribute_miner_fault(
     state:&PalwChainStateV2,native:&VerifiedMinimalApprovalV1,
@@ -233,7 +234,7 @@ pub fn attribute_miner_fault(
         .map_err(|_|invalid("native Miner CCU liability is inconsistent"))?
         .ok_or_else(||invalid("a legacy Miner hold cannot acquire CCU liability"))?;
     if operator!=row.miner_operator
-        || actor!=crate::palw_tb1::panel_reply_carrier::actor_id(registration.owner) {
+        || actor!=operator {
         return Err(invalid("Miner CCU signer differs from the actual duty owner"));
     }
     Ok(VerifiedIndividualWorkFaultV1{receipt:IndividualWorkFaultV1{
@@ -247,3 +248,77 @@ crate::palw_native_resource_v1::native_struct!(WorkFactsFaultReceiptV1;version,s
 crate::palw_native_resource_v1::native_struct!(IndividualWorkFaultV1;version,claim,fault,actor,operator,statement,allocation,responsibility_source,liability_lot);
 #[cfg(test)]
 mod tests;
+
+
+/// Attribute only a role which actually signed this exact false statement.
+/// The other replay role need not have approved; its absence grants no liability.
+pub fn attribute_native_replay_fault(state:&PalwChainStateV2,role:ReviewRoleV1,fault:&VerifiedWorkFactsFaultV1)
+    ->io::Result<Option<VerifiedIndividualWorkFaultV1>>{
+    let claim=fault.receipt.source.claim;
+    let Some(signed)=state.minimal_review_signed_approval(claim,role)? else{return Ok(None)};
+    let set=state.minimal_review_candidate_set(claim)?.ok_or_else(||invalid("fault has no native candidate source"))?;
+    let allocation=state.minimal_review_allocation(claim,role)?.ok_or_else(||invalid("false replay has no native allocation"))?;
+    state.minimal_review_allocation_by_id(allocation.id())?.ok_or_else(||invalid("false replay lot is not authenticated"))?;
+    let c=set.candidates.iter().find(|c|Some(c.panel_id)==allocation.selected()).ok_or_else(||invalid("false replay signer missing"))?;
+    let row=verify_approval(&signed,&c.signing_key)?;
+    if set.source.accounting_source()!=fault.receipt.source||set.source.work!=fault.receipt.work
+        ||!row.matches_source(&set.source)||row.verdict!=ReplayVerdictV1::Matches||row.role!=role
+        ||row.allocation!=allocation.id()||row.panel_id!=c.panel_id||row.operator_id!=c.operator_id
+        ||row.selected_position!=allocation.position{return Err(invalid("objective contradiction is outside this actor's own signature"));}
+    Ok(Some(VerifiedIndividualWorkFaultV1 {receipt:IndividualWorkFaultV1 {version:VERSION,claim,fault:fault.receipt.id(),
+        actor:if role==ReviewRoleV1::G14{WorkFaultActorV1::G14}else{WorkFaultActorV1::GateC},
+        operator:c.operator_id,statement:row.id(),allocation:allocation.id(),responsibility_source:allocation.responsibility_source,
+        liability_lot:allocation.liability_lot}}))
+}
+pub fn attribute_native_miner_fault(state:&PalwChainStateV2,fault:&VerifiedWorkFactsFaultV1)->io::Result<VerifiedIndividualWorkFaultV1>{
+    let claim=fault.receipt.source.claim;
+    let set=state.minimal_review_candidate_set(claim)?.ok_or_else(||invalid("Miner fault lacks native Original facts"))?;
+    let offer=state.minimal_review_original_offer(claim)?.ok_or_else(||invalid("Miner fault lacks original registered owner"))?;
+    let signed=state.minimal_review_miner_statement(claim)?.ok_or_else(||invalid("Miner never signed these facts"))?;
+    let row=super::miner::verify_miner_work(&signed,&offer.offer.job.owner)?;
+    let (operator,actor,bond,lot)=state.qf1_retained_miner_ccu_liability(claim).map_err(io::Error::other)?
+        .ok_or_else(||invalid("Miner lacks actual native CCU liability"))?;
+    if !row.matches_source(&set.source)||set.source.accounting_source()!=fault.receipt.source||set.source.work!=fault.receipt.work
+        ||row.miner_operator!=operator||actor!=operator{
+        return Err(invalid("Miner's own signed false facts differ from the actual consented actor"));
+    }
+    Ok(VerifiedIndividualWorkFaultV1{receipt:IndividualWorkFaultV1{version:VERSION,claim,fault:fault.receipt.id(),actor:WorkFaultActorV1::Miner,
+        operator,statement:row.id(),allocation:Hash64::default(),responsibility_source:bond,liability_lot:lot}})
+}
+pub const WORK_FAULT_TAG:&[u8;8]=b"MNRFLT02";
+#[derive(Clone,Debug,PartialEq,Eq,BorshSerialize,BorshDeserialize)]
+pub struct WorkFactsCaseV1 {pub version:u16,pub claim:Hash64,pub evidence:WorkFactsEvidenceV1}
+impl WorkFactsCaseV1 {
+    pub fn encode(&self)->io::Result<Vec<u8>>{self.evidence.bounded()?;Ok([WORK_FAULT_TAG.as_slice(),&borsh::to_vec(self)?].concat())}
+    pub fn decode(payload:&[u8])->io::Result<Self>{
+        use crate::palw_native_resource_v1::{NativeWireReaderV1,NativeWireScanV1};
+        let body=payload.strip_prefix(WORK_FAULT_TAG).ok_or_else(||invalid("wrong objective CCU Court tag"))?;
+        if body.len()>terminal::MAX_READOUT_OPENING_BYTES+128{return Err(invalid("CCU Court carrier exceeds local proof bound"));}
+        let mut reader=NativeWireReaderV1::new(body,body.len() as u64);Self::scan_native_wire_v1(&mut reader)?;
+        if reader.remaining()!=0{return Err(invalid("trailing objective CCU Court bytes"));}
+        let row:Self=borsh::from_slice(body)?;row.evidence.bounded()?;
+        if row.version!=VERSION||row.claim==Hash64::default(){return Err(invalid("invalid objective CCU Court scope"));}Ok(row)
+    }
+}
+crate::palw_native_resource_v1::native_enum!(WorkFactsEvidenceV1;Terminal{opening},InteriorEos{opening},Route{route,first,program,opening});
+impl crate::palw_native_resource_v1::NativeWireScanV1 for WorkFactsEvidenceV1 {
+    fn scan_native_wire_v1<R:io::Read>(r:&mut crate::palw_native_resource_v1::NativeWireReaderV1<R>)->io::Result<crate::palw_native_resource_v1::NativeWireShapeV1>{
+        use crate::palw_native_resource_v1::NativeWireScanV1;r.step()?;
+        match r.byte()?{0|1=>Vec::<u8>::scan_native_wire_v1(r),2=><(u32,u32,Vec<u8>,Vec<u8>)>::scan_native_wire_v1(r),_=>Err(invalid("unknown CCU proof variant"))}
+    }
+}
+crate::palw_native_resource_v1::native_struct!(WorkFactsCaseV1;version,claim,evidence);
+crate::palw_native_resource_v1::wire::wire_struct!(WorkFactsCaseV1;u16,Hash64,WorkFactsEvidenceV1);
+
+impl crate::palw_native_resource_v1::NativeWireScanV1 for WorkFactsFaultKindV1 {
+    fn scan_native_wire_v1<R:io::Read>(r:&mut crate::palw_native_resource_v1::NativeWireReaderV1<R>)->io::Result<crate::palw_native_resource_v1::NativeWireShapeV1>{
+        r.step()?;if r.byte()?>3{return Err(invalid("unknown work-facts fault kind"))}Ok(Default::default())
+    }
+}
+impl crate::palw_native_resource_v1::NativeWireScanV1 for WorkFaultActorV1 {
+    fn scan_native_wire_v1<R:io::Read>(r:&mut crate::palw_native_resource_v1::NativeWireReaderV1<R>)->io::Result<crate::palw_native_resource_v1::NativeWireShapeV1>{
+        r.step()?;if r.byte()?>2{return Err(invalid("unknown work-fault actor"))}Ok(Default::default())
+    }
+}
+crate::palw_native_resource_v1::wire::wire_struct!(WorkFactsFaultReceiptV1;u16,CanonicalJobSourceV1,WorkAccountingBindingV1,Hash64,WorkFactsFaultKindV1);
+crate::palw_native_resource_v1::wire::wire_struct!(IndividualWorkFaultV1;u16,Hash64,Hash64,WorkFaultActorV1,Hash64,Hash64,Hash64,PalwBondKeyV2,u64);

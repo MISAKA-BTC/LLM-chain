@@ -417,3 +417,42 @@ GC2PLAN6のCloseは有償の準備、同じ登録slotのOriginal・G14の受理�
 ### 通常の2 replayでのCCU照合
 
 [RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)のprofileでは、G14と独立Gate Cは各自の通常の完全再実行で、同じ元Claimの推論と規範計数を照合し、計数事実とmeter版を役務承認に結ぶ。Nodeは両役務について、同じ計数事実への正規署名と自ら再計算したCCUとの完全一致を検査し、虚偽の値の過少・過大を問わず承認を拒否する。6時間の公開反証はCCU水増しや虚偽承認にも適用する。照合と帰責の規則は[RFC-0013 §10.4](0013-model-work-accounting.md#104-g14gate-cの虚偽ccu申告を拒否する規則)に従う。計数専用の再実行や役務委員会は追加しない。
+
+### 最小検証GC2の元snapshot、native承認と確認起点
+
+新規Job版2の候補snapshotは、review欄自身を除いた静的Job scope、元selected parent、元modelと数値実行rule、元review policy、MinerのBond・operator・既知支配成分、本人とJob ownerの鍵、元期限、および昇順の適格候補を固定する。候補には当時の登録世代、worker鍵、payout、両役務の能力、責任と料金capを含める。snapshotをJob全体の署名とoffer IDへ結び、EXEC登録のregistration-set commitmentも同じofferを指す。復元時に最新候補や現在のBond残高を使って元snapshotを作り直さない。
+
+自然当選Original後の両抽選は、元Claim・Original・offer・snapshot・役務・実freeze clockをそれぞれのTB1 scopeに含める。全位相の有限境界とcertificate期限を元profileに固定し、既存EXEC/PANELの結果を独立Gate Cの公開証明として転用しない。Gate C候補から実G14の既知支配成分を除く。交代は元候補順と時間枠内で行い、追加乱数、期限延長又は旧責任のすり替えを行わない。
+
+`MNRJOB02`、両役務の `MNRAPR02`、実allocationとlot、原署名と規範CCUの照合からnative二承認receiptを発行する。通常Finalはこの実receiptを参照し、元Ticket・Work・Attemptの一回消費を行う。旧PanelDraw、旧P2票又は定足数証明書を合成しない。役務の成立、供給開始と6時間終端、合意credit、貨幣の発行は別のreceiptである。
+
+後続確認Workとして数えるのは、その仕事自身の公開窓と適時義務を終了した正のnative creditである。その仕事の貨幣成熟は条件に含めない。新規の貨幣発行前確認では、元仕事の実Finalを不変起点とし、後続WorkのEXEC anchorが同じFinalを含む受理済みnative状態を参照したことを検証する。元GC2のaccepted selected ancestry、子headerの親状態commitment、元profileのWork閾値と深度を使い、自己Workを除外し、同じWorkとAttemptを一回だけ加算する。深度は正のWorkを持つ異なるanchorの数とする。金額sourceや架空のAwardReceiptを先に作って起点を代用しない。
+
+この確認の保存枠は、元の署名済みGC2成熟profileの最大progress/custodyから有界に導出し、Job受付時に全幅を確保する。実発行では選択親と状態root、元Final identity、自己certificate、確認Work列、正の合計と深度を同じ幅へ保存する。旧monetary Award起点と新Final起点は明示的に区別する。履歴探索のcursorは候補の手掛かりであり、別の親状態へ持ち越した場合も全Workとanchorを再検証する。元資料bulkを回収した後の復元でも、保存したnative元情報と一回性を照合する。
+
+### 最小検証GC2のoperator本人登録と同一支配の履歴
+
+新規共通Panel登録の `MNROPR02` は、`version:u16=2`、network、profile、review policy、元selected parent、前世代登録ID、generation、effective-from DAA、operator公開鍵とoperator ID、既存Bond、worker公開鍵、申告control group、昇順の `(model, numerical execution rule, ability commitment)`、両役務を表す `role_mask=3`、G14/Gate Cの各責任額とfee上限、active状態をBorsh順で含む。公開鍵はML-DSA-87の2592 bytes、末尾はoperator本人と既存native Bond鍵による各4627-byte署名とする。双方とも `tag || body` 全体を署名し、domainはそれぞれ `MISAKA/PALW/MinimalGC2/operator-consent/v2` と `MISAKA/PALW/MinimalGC2/operator-bond-consent/v2` に分ける。operator IDを既存BondのIDおよび開示operator公開鍵の規範IDに照合する。Bond owner署名だけではoperator本人の申告に代えない。
+
+モデル列は既存 `PALW_MAX_CAPABLE_CLASSES=16` とnative Bondのモデル能力に従い、数値実行規則は登録モデルのTIR版・graph root・layout digestからNodeが再導出する。元profileの両役務責任額と、役割ごとの初期・交代fee上限の大きい方に一致する登録だけを受け付ける。単一登録の最大carrierは18090 bytesであり、実受理は通常の署名済み有償lifecycle搬送・Mass・native保存量の検査を通す。現在のactive登録数に加え、明示profileの `max_registered_operators` と `max_operator_registrations` で全operator数と更新履歴を有限に制限する。モデルごとの候補数 `max_candidates` と全登録履歴の上限は別に扱う。満杯時は新規登録を保留し、既知関係や未決責任の根拠を消して空きを作らない。
+
+元profileの `operator_boundary_policy` は固定native規則IDに一致させる。IDは `MISAKA/PALW/MinimalGC2/operator-boundary/v2` domainと空tupleのBorsh符号化から規範digestで導出し、単なるnonzeroの任意IDを認めない。受理済みの全世代から、同一operator、同一Bond、operator/Bond/worker間で再使用した同一署名鍵、および本人署名済みの同一control groupを連結する。entity種別は別domainで符号化し、連結成分の最小node IDから規範control IDを導出する。active解除、鍵変更、group変更でも、同じ選択枝で既に認証した結合を消さない。新しい候補集合では最新のactive世代・元モデル能力・未拘束額を確認し、Minerと同じ成分を除く。同一成分の複数登録にはpanel ID昇順の最初の適格登録を一件だけ用い、候補全体もpanel ID昇順とする。これは認証できた関係の集約であり、非公開の共謀が存在しないという暗号的保証ではない。
+
+元JobのsnapshotにはMinerのnative Bond鍵と実Job owner鍵を保持する。元Jobの署名で認証した両鍵の委任関係を同一支配の結合に加え、将来snapshotでも既知関係を消さない。復元時はsnapshot親までに受理された登録・世代・署名・当時の連結成分と照合し、後日の登録やBond残高で過去のsnapshotを変更しない。Bond解除後も元の認証済みMiner鍵を保持する。登録それ自体では両役務の責任額を引き当てない。自然当選後の実選出席だけを、既存BMR1のPanel/Gate C purposeとGc2G14/Gc2GateC dutyに結び、通常のcommitted balanceへ同じ原子差分で反映する。旧P1/P2の予約・元署名・期限・責任を新登録へ転用しない。
+
+
+### 最小検証GC2の固定料金、実UTXO支払と通常入口
+
+新規Job版2は候補snapshot、元親、Miner Bondとowner、profile、両役務policy、独立乱数規則に加え、専用 `fee_input`、総上限 `fee_maximum_sompi`、1入力2出力の `fee_envelope`、1支払い当たり通常tx費上限 `fee_transaction_maximum_sompi`、初期固定料金 `role_fee_sompi[2]`、交代固定料金 `replacement_fee_sompi[2]`、有限の `fee_finalization_daa` を全体署名へ含める。owner、元報酬Bond鍵、Original fee payerの3署名を別domainで照合し、第三署名者が専用fee payerも兼ねる。入力を省略したときに料金、締切又は資金を暗黙に採択しない。
+
+固定料金と上限は別である。初期固定料金は正値で元初期cap以下、交代を許す場合の交代料金も正値で元交代cap以下とする。交代無しの場合だけ交代料金0を許す。候補は初期又は交代のいずれにも選出され得るため、operatorの引受上限は両capの大きい方以上を満たす。元Jobが全許容positionの固定額と最大2×(交代回数+1)件の通常tx費を収めることをchecked arithmeticで確認する。fee capの署名は任意の金額の支払指図ではなく、この範囲の元Job固定料金を受け入れる資格であり、実assignmentと成功署名を要する。
+
+受付は実UTXOのunspent、額、payer script、coinbase成熟、既存native lock、同候補の消費を照合する。Bond、元報酬予約、Original搬送料、他Jobの専用入力と共有できない。十分な正のpayer changeを残せる額を要求し、実受理と同時に元inputを専用native lockへ結ぶ。単なる署名、残高申告又は上限をfunded/paidと表示しない。
+
+`MNRFEE02` は元offer/claim、allocation、役割、初期又は交代の位置、source sequenceを指す。元役務の正当な完全再実行 `Matches` 署名を確認した後、その一件に限って元payerの通常署名取引を認める。入力は現在の専用head一つ、出力0はfreezeしたnative Bondのpayoutへ元固定料金ぴったり、出力1は同じpayerへの正確な正のchangeとする。通常script検証、正のtx費と元cap、実Mass、元envelopeを省略しない。worker鍵をpayoutへ置き換えない。無応答又は未成立の位置へ成功料金を発生させない。
+
+実取引の選択枝での通常受理だけが一回debit receiptを作り、lockを次changeへ同じ差分で移す。署名・送信・見積りでは進めない。実成功は役割ごと最大一件で、二件の支払履歴を元Jobの固定長slotに保存する。終了後も未払の成功料金があれば同じ専用headを保持する。新成功が生じない終端で全既成立料金を払い終えた場合は、同じ未使用payer出力のlockを解除する。新たな返金mintや自動spendを作らない。
+
+Fの確定、遅延支払権の保全、5%枠からの元payerへの一回精算、未使用分の不発行、Courtと後続Workを先行させる発行条件は [RFC-0016の固定料金精算](0016-position-market-and-rewards.md#最小検証gc2版2の固定役務料金と5枠の精算) に従う。虚偽署名の回収は元責任lotからの別契約であり、専用feeのlockだけからSlash又は強制支払権を導かない。
+
+通常の照会は固定したselected blockに対し、operator preflight、候補freeze、役務fee quoteと未払一覧を返す。`palw minimal-operator` はoperator本人とBond owner、`palw sign-review-job` はJob owner・報酬Bond owner・payerを明示した鍵で署名し、署名前の元親・native所有者・候補snapshotを再照合する。署名済み通常carrierを排他的な新規ファイルへ保存し、明示 `--submit` の場合だけ送信する。保存・送信と実native受理を区別して表示する。`palw review-fee` と `palw pending-review-fees` は読み取り専用であり、実支払権又は署名を生成しない。無人payerは別の本人署名済み有限支払policyがある場合だけ、同じquote・普通署名・outbox・実receiptを使う。

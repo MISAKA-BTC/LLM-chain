@@ -39,13 +39,39 @@ pub const PAYLOAD_EXPIRE_MS: u64 = 21_600_000;
 pub const PREPARED_CYCLES_AHEAD: u64 = 2;
 /// Current bounded queue capacity, not a guarantee of Ticket eligibility.
 pub const MAX_REGISTERED_JOBS_PER_CYCLE: u64 = 1;
-/// This is a capability gate, not a user-settable activation flag. The new
-/// signed inputs cannot be accepted by substituting old one-round semantics.
-pub fn native_activation_ready() -> Result<(), &'static str> {
-    Err(
-        "MinimalGC2 activation requires native model-meter and economic snapshot authentication, independent EXEC/G14/GateC certificates, adopted target-update/clock/operator/replacement policies, authenticated public supply-start evidence and consumer effects",
-    )
+/// The implemented native path supports these explicit policy versions only.
+/// This checks configuration completeness, not the authority of any Job, TB1
+/// certificate, supplied opening or source proof; their native issuers still
+/// authenticate each action against its original selected-state contract.
+pub fn native_activation_ready(profile: &FastFinalProfileV1) -> Result<(), &'static str> {
+    profile.validate()?;
+    let (Some(_), Some(_), Some(_), Some(review)) =
+        (profile.economics, profile.meter, profile.retarget, profile.review)
+    else {
+        return Err("MinimalGC2 activation requires CCU, target and complete review policies");
+    };
+    if review.candidate_rules != crate::palw_minimal_review_v1::hash_order_rule_id()
+        || review.response_timeout_ms == u64::MAX
+        || (review.max_replacements > 0 && review.replacement_fee_cap_sompi.contains(&0))
+    {
+        return Err("MinimalGC2 activation requires the implemented candidate order and finite funded replacement policy");
+    }
+    let probe_service = u64::from(review.supply.probes_per_tree).checked_mul(4)
+        .and_then(|n| n.checked_mul(profile.court.claim_service_interval_ms().ok()?))
+        .ok_or("MinimalGC2 initial supply service bound overflows")?;
+    if probe_service >= review.supply.startup_timeout_ms {
+        return Err("MinimalGC2 initial supply cannot fit its explicit protected service interval");
+    }
+    let first_supply = profile.origin_ms.checked_add(review.randomness.certificate_end_ms)
+        .and_then(|n| n.checked_add(review.response_timeout_ms))
+        .and_then(|n| n.checked_add(review.supply.startup_timeout_ms))
+        .ok_or("MinimalGC2 review and initial supply clocks overflow")?;
+    profile.court.stages(first_supply)?;
+    Ok(())
 }
+
+#[cfg(test)]
+pub(crate) fn test_native_profile() -> FastFinalProfileV1 { tests::profile() }
 
 /// Deliberately distinct from DAA, blue score and a local wall clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
@@ -79,7 +105,10 @@ impl FastFinalProfileV1 {
         if let Some(policy) = self.economics {
             policy.validate()?;
         }
-        if let Some(policy) = self.review { policy.validate()?; }
+        if let Some(policy) = self.review {
+            policy.validate()?;
+            if policy.clock_policy != self.carrier_policy { return Err("review clock differs from the adopted schedule"); }
+        }
         if let Some(meter) = self.meter { meter.validate()?; }
         if let Some(retarget) = self.retarget {
             retarget.validate()?;
@@ -103,6 +132,13 @@ impl FastFinalProfileV1 {
         Ok(())
     }
 
+    /// Activation requires every explicitly adopted new contract policy.
+    /// Incomplete profiles may still be decoded for inspection and old test
+    /// vectors, but cannot authorize any native Job or monetary effect.
+    pub fn validate_native_activation(&self) -> Result<(), &'static str> {
+        native_activation_ready(self)
+    }
+
     pub fn id(&self) -> Hash64 {
         let fixed =
             [EXECUTION_CYCLE_MS, MEAN_NATURAL_WIN_INTERVAL_MS, PUBLIC_REFUTATION_WINDOW_MS, PREPARED_CYCLES_AHEAD];
@@ -115,7 +151,7 @@ impl FastFinalProfileV1 {
     }
 
     pub fn active_at(&self, daa: u64) -> bool {
-        self.validate().is_ok() && daa >= self.activation_daa
+        self.validate_native_activation().is_ok() && daa >= self.activation_daa
     }
 
     pub fn cycle_start(&self, sequence: u64) -> Result<u64, &'static str> {

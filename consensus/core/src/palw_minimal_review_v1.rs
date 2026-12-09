@@ -52,6 +52,10 @@ pub struct MinimalReviewPolicyV1 {
     pub candidate_rules: Hash64,
     pub max_candidates: u16,
     pub max_active_reviews: u32,
+    pub max_registered_operators: u32,
+    pub max_operator_registrations: u32,
+    pub randomness: crate::palw_minimal_randomness_v1::ReviewRandomnessPolicyV1,
+    pub supply: supply::MinimalSupplyPolicyV1,
     pub max_replacements: u16,
     pub response_timeout_ms: u64,
     pub role_liability_sompi: [u64; 2],
@@ -62,10 +66,14 @@ pub struct MinimalReviewPolicyV1 {
 impl MinimalReviewPolicyV1 {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.version != VERSION
-            || [self.clock_policy, self.operator_boundary_policy, self.candidate_rules].contains(&Hash64::default())
+            || self.clock_policy == Hash64::default()
+            || self.operator_boundary_policy != operator::boundary_policy_id()
+            || self.candidate_rules != hash_order_rule_id()
             || self.max_candidates < 2
             || usize::from(self.max_candidates) > MAX_CANDIDATES
             || self.max_active_reviews == 0
+            || self.max_registered_operators < 3
+            || self.max_operator_registrations < self.max_registered_operators
             || self.max_replacements >= self.max_candidates
             || self.response_timeout_ms == 0
             || self.role_liability_sompi.contains(&0)
@@ -75,6 +83,8 @@ impl MinimalReviewPolicyV1 {
         {
             return Err("minimal review requires finite explicit clock/operator/replacement/funding terms");
         }
+        self.randomness.validate()?;
+        self.supply.validate()?;
         for i in 0..2 {
             self.replacement_fee_cap_sompi[i]
                 .checked_mul(u64::from(self.max_replacements))
@@ -154,6 +164,7 @@ pub struct MinimalCandidateV1 {
     pub operator_id: Hash64,
     pub control_group: Hash64,
     pub signing_key: [u8; 2592],
+    pub payout_payload: Hash64,
     pub model: Hash64,
     pub execution_contract: Hash64,
     pub ability_commitment: Hash64,
@@ -167,7 +178,7 @@ impl MinimalCandidateV1 {
         digest(b"MISAKA/PALW/MinimalGC2/candidate/v1", self)
     }
     pub fn validate(&self) -> io::Result<()> {
-        if [self.panel_id, self.operator_id, self.control_group, self.model, self.execution_contract, self.ability_commitment]
+        if [self.panel_id, self.operator_id, self.control_group, self.payout_payload, self.model, self.execution_contract, self.ability_commitment]
             .contains(&Hash64::default())
             || self.signing_key == [0; 2592]
             || self.role_mask == 0
@@ -222,10 +233,15 @@ impl MinimalCandidateSetV1 {
         let mut operators = std::collections::BTreeSet::new();
         let mut controls = std::collections::BTreeSet::new();
         let mut sources = std::collections::BTreeSet::new();
+        let mut signing_keys = std::collections::BTreeSet::new();
         for c in &self.candidates {
             c.validate()?;
-            if !operators.insert(c.operator_id) || !controls.insert(c.control_group) || !sources.insert(c.responsibility_source) {
-                return Err(invalid("candidate aliases repeat an operator, control group or funding source"));
+            if !operators.insert(c.operator_id)
+                || !controls.insert(c.control_group)
+                || !sources.insert(c.responsibility_source)
+                || !signing_keys.insert(&c.signing_key)
+            {
+                return Err(invalid("candidate aliases repeat an operator, control group, signing key or funding source"));
             }
             if c.model != self.source.model
                 || c.execution_contract != self.source.execution_contract
@@ -461,12 +477,12 @@ macro_rules! small_review_enum {
 small_review_enum!(ReviewRoleV1);
 small_review_enum!(ReplayVerdictV1);
 crate::palw_native_resource_v1::native_struct!(MinimalReviewPolicyV1;version,clock_policy,operator_boundary_policy,candidate_rules,
-    max_candidates,max_active_reviews,max_replacements,response_timeout_ms,role_liability_sompi,role_fee_cap_sompi,
+    max_candidates,max_active_reviews,max_registered_operators,max_operator_registrations,randomness,supply,max_replacements,response_timeout_ms,role_liability_sompi,role_fee_cap_sompi,
     replacement_fee_cap_sompi,max_retained_bytes);
-crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewPolicyV1;u16,Hash64,Hash64,Hash64,u16,u32,u16,u64,[u64;2],[u64;2],[u64;2],u64);
-crate::palw_native_resource_v1::native_struct!(MinimalCandidateV1;panel_id,operator_id,control_group,signing_key,model,
+crate::palw_native_resource_v1::wire::wire_struct!(MinimalReviewPolicyV1;u16,Hash64,Hash64,Hash64,u16,u32,u32,u32,crate::palw_minimal_randomness_v1::ReviewRandomnessPolicyV1,supply::MinimalSupplyPolicyV1,u16,u64,[u64;2],[u64;2],[u64;2],u64);
+crate::palw_native_resource_v1::native_struct!(MinimalCandidateV1;panel_id,operator_id,control_group,signing_key,payout_payload,model,
     execution_contract,ability_commitment,responsibility_source,role_mask,liability_sompi,fee_cap_sompi);
-crate::palw_native_resource_v1::wire::wire_struct!(MinimalCandidateV1;Hash64,Hash64,Hash64,[u8;2592],Hash64,Hash64,Hash64,
+crate::palw_native_resource_v1::wire::wire_struct!(MinimalCandidateV1;Hash64,Hash64,Hash64,[u8;2592],Hash64,Hash64,Hash64,Hash64,
     PalwBondKeyV2,u8,[u64;2],[u64;2]);
 crate::palw_native_resource_v1::native_struct!(MinimalCandidateSetV1;version,source,policy,frozen_at,original_deadline_ms,
     original_deadline_daa,miner_control_group,candidates);
@@ -518,7 +534,8 @@ pub fn calculate_provisional_approval(
             || a.role != role
             || a.randomness.role != role
             || a.candidate_set != set.id()
-            || a.ordered_candidates != candidate_order(set, &a.randomness, None)?
+            || a.ordered_candidates
+                != candidate_order(set, &a.randomness, (role == ReviewRoleV1::GateC).then_some(controls[1]))?
             || a.position > set.policy.max_replacements
             || a.original_deadline_ms != set.original_deadline_ms
             || a.original_deadline_daa != set.original_deadline_daa
@@ -529,7 +546,7 @@ pub fn calculate_provisional_approval(
             || accepted.blue_score <= a.accepted.blue_score
             || accepted.daa_score < a.accepted.daa_score
             || c.liability_sompi[i] < set.policy.role_liability_sompi[i]
-            || c.fee_cap_sompi[i] < set.policy.role_fee_cap_sompi[i]
+            || c.fee_cap_sompi[i] < if a.position==0 {set.policy.role_fee_cap_sompi[i]} else {set.policy.replacement_fee_cap_sompi[i]}
         {
             return Err(invalid("replay assignment changed its source, role, order, funds or deadline"));
         }
@@ -594,7 +611,7 @@ pub fn check_replacement_scope(
     next: &MinimalAllocationV1,
 ) -> io::Result<()> {
     policy.validate().map_err(invalid)?;
-    if prior.position.checked_add(1) != Some(next.position)
+    if prior.position >= next.position
         || next.position > policy.max_replacements
         || next.selected().is_none()
         || next.accepted.block == Hash64::default()
@@ -602,7 +619,7 @@ pub fn check_replacement_scope(
         || next.accepted.daa_score < prior.accepted.daa_score
         || next.accepted.daa_score > prior.original_deadline_daa
     {
-        return Err(invalid("replacement is not the bounded next original candidate"));
+        return Err(invalid("replacement does not advance within the bounded original candidate order"));
     }
     let mut permitted = prior.clone();
     permitted.position = next.position;
@@ -614,6 +631,11 @@ pub fn check_replacement_scope(
     }
     Ok(())
 }
+pub mod supply;
+pub mod job;
+pub mod operator;
+pub mod fees;
+pub use job::{MinimalCandidateSnapshotV1, MinimalReviewJobTermsV1};
 pub mod miner;
 pub mod court;
 #[cfg(test)]

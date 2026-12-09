@@ -21,7 +21,10 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
 mod stock;
+mod protected;
 pub use stock::retained_stock;
+pub use protected::{ReviewCourtStockKindV1, available_retained_stock};
+pub(in crate::palw_state_v2) use protected::{check_review_court_stock,reserve_review_court_stock,consume_review_court_stock,release_review_court_stock};
 pub(super) use stock::{charge_retained_rows, charge_retained_stock};
 
 pub const PREFIX: &[u8] = b"FastCycle/v1/";
@@ -445,6 +448,15 @@ pub(super) fn evidence_case(
     charge_retained_rows(builder, id, start)
 }
 
+fn pending_cycle_key(id:Hash64,sequence:u64)->Vec<u8>{[PENDING,id.as_byte_slice(),&sequence.to_be_bytes()].concat()}
+pub(super) fn pending_cycle_row_growth(state:&PalwChainStateV2,id:Hash64,sequence:u64)->io::Result<u64>{
+    let k=pending_cycle_key(id,sequence);
+    if state.kernel_route.as_ref().ok_or_else(||invalid("pending cycle lacks native rows"))?.aux.contains_key(&(TABLE,k.clone())){
+        return Err(invalid("first Job cannot reopen an existing pending cycle"))
+    }
+    u64::try_from(9+k.len()+borsh::object_length(&sequence)?).map_err(|_|invalid("pending cycle extent overflow"))
+}
+
 /// A cycle cannot disappear from the lease just because a VSS or Final timed
 /// out. Its normal terminal path must first close all funded obligations.
 pub(super) fn pending_cycle(
@@ -457,7 +469,7 @@ pub(super) fn pending_cycle(
     if row.closed() || !row.lease.admits_sequence(sequence) {
         return Err(INVALID);
     }
-    let k = [PENDING, id.as_byte_slice(), &sequence.to_be_bytes()].concat();
+    let k = pending_cycle_key(id,sequence);
     let exists = builder.state.kernel_route.as_ref().ok_or(INVALID)?.aux.contains_key(&(TABLE, k.clone()));
     if exists == open {
         return Err(INVALID);
@@ -490,7 +502,8 @@ pub(super) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64, elapsed_clock
             continue;
         }
         let id = row.id();
-        if has_prefix(&builder.state, &key(PENDING, id))? {
+        if has_prefix(&builder.state, &key(PENDING, id))?
+            || protected::remaining(&builder.state,id).map_err(|_|INVALID)? != 0 {
             continue;
         }
         let expected = due(&lease);
@@ -532,6 +545,7 @@ pub(super) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64, elapsed_clock
 }
 
 pub(crate) fn scan_row<R: io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    if let Some(result) = protected::scan(key, frame) { return result; }
     if let Some(result) = stock::scan(key, frame) {
         return result;
     }
@@ -570,7 +584,7 @@ pub(super) fn validate_state(state: &PalwChainStateV2) -> Result<(), PalwStateV2
         if *table != TABLE || !k.starts_with(PREFIX) {
             break;
         }
-        if k.starts_with(ACTIVE) || stock::owned_key(k) {
+        if k.starts_with(ACTIVE) || stock::owned_key(k) || protected::owned_key(k) {
             continue;
         }
         if let Some(suffix) = k.strip_prefix(LEASE) {
@@ -734,7 +748,7 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &super::PalwStateDelt
             if id == Hash64::default() {
                 return Err(INVALID);
             }
-        } else if stock::owned_key(k) {
+        } else if stock::owned_key(k) || protected::owned_key(k) {
             continue;
         } else if k.starts_with(ACTIVE) {
             if k.len() != ACTIVE.len() + 64 || old.is_some() == new.is_some() {
@@ -752,6 +766,7 @@ pub(super) fn check_delta(state: &PalwChainStateV2, delta: &super::PalwStateDelt
         }
     }
     stock::check_delta(delta)?;
+    protected::check_delta(delta)?;
     if changed {
         validate_state(state)?;
         if revert && state.last_point().map(|p| p.block) != Some(delta.point.block) {

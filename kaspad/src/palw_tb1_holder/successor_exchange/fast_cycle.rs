@@ -3,6 +3,7 @@
 mod authority;
 mod dispatch;
 mod progress;
+mod publication;
 use super::{Settings, TimedStream, funding::bounded_packet, read_configuration, read_key, retain_once};
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_consensus_core::{
@@ -68,6 +69,7 @@ struct ActiveWorker {
     next_route: usize,
     next_packet: usize,
     outbox_count: usize,
+    last_selection: Option<(Hash64, u64)>,
     pending: BTreeMap<Hash64, Pending>,
     private_attempts: BTreeMap<Hash64, Instant>,
 }
@@ -91,6 +93,7 @@ impl ActiveWorker {
             next_route: 0,
             next_packet: 0,
             outbox_count: 0,
+            last_selection: None,
             pending: BTreeMap::new(),
             private_attempts: BTreeMap::new(),
         };
@@ -166,6 +169,7 @@ impl ActiveWorker {
     ) -> io::Result<DealerCustody<'a>> {
         let plan = DealerPlan {
             lease: snapshot.lease.id(),
+            review_claim: cycle.review.as_ref().map(|s| s.claim),
             round: &round.round,
             phases_ms: cycle.phases_ms,
             roster_keys: roster,
@@ -174,6 +178,7 @@ impl ActiveWorker {
         DealerCustody::prepare(root, &plan, seat, snapshot.clock, storage)
     }
     pub fn poll(&mut self, native: &dyn ConsensusApi, tip: Hash64, epoch: u64, settings: &Settings) -> io::Result<()> {
+        self.reconcile_selection(native, tip, epoch)?;
         let leases = view::discover(native, tip, epoch)?;
         let selected: Vec<_> = leases
             .iter()
@@ -192,33 +197,19 @@ impl ActiveWorker {
         let Some(snapshot) = view::read(native, &self.params, tip, epoch, lease)? else { return Ok(()) };
         let Some(seat) = self.seat(&snapshot) else { return Ok(()) };
         let peers = self.peers(settings, &snapshot, seat)?;
-        // Only native receipts complete an outbox action. Expiry keeps its financial
-        // reservation and records an unsuccessful cycle; it never grants new funds.
-        let obsolete: Vec<_> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| p.lease == lease)
-            .filter_map(|(id, p)| {
-                let c = snapshot.cycles.iter().find(|c| c.sequence == p.sequence)?;
-                let r = c.rounds.iter().find(|r| r.round.id() == p.round)?;
-                let received = r.public.iter().chain(&r.ready).any(|a| a.payload == p.payload);
-                (received || snapshot.clock.0 > c.phases_ms[5]).then_some((*id, received))
-            })
-            .collect();
-        for (id, received) in obsolete {
-            if !received && bounded_packet(&self.root.join(format!("fast-cycle-expired-{id}")), 256)?.is_none() {
-                retain_once(&self.root, &format!("fast-cycle-expired-{id}"), &borsh::to_vec(&(tip, snapshot.clock.0))?)?;
-            }
-            self.pending.remove(&id);
-        }
+        // The dispatcher alone retires accepted or expired native packets.
+        // Review publication continues beyond the Ready preparation boundary.
         let rounds: Vec<_> = snapshot
             .cycles
             .iter()
             .flat_map(|c| c.rounds.iter().enumerate().map(move |(p, r)| (c, p, r)))
-            .filter(|(c, _, _)| {
+            .filter(|(c, _, r)| {
+                let through = c.review.and_then(|s| s.bounds().ok().map(|b| b[8])).or_else(||
+                    snapshot.profile.cycle_start(c.sequence).ok().and_then(|s| s.checked_add(kaspa_consensus_core::palw_fast_final600::PANEL_READY_END_MS)));
                 c.phases_ms[0] <= snapshot.clock.0
-                    && snapshot.clock.0 <= c.phases_ms[5]
-                    && c.accepted.as_ref().is_none_or(|r| r.outcome.is_none() && r.reclaimed_at.is_none())
+                    && through.is_some_and(|end| snapshot.clock.0 <= end)
+                    && r.certificate.is_none()
+                    && c.accepted.as_ref().is_none_or(|r| (r.outcome.is_none() || r.ready().is_some()) && r.reclaimed_at.is_none())
             })
             .collect();
         if rounds.is_empty() {
@@ -226,7 +217,7 @@ impl ActiveWorker {
         }
         let (cycle, purpose, round) = rounds[self.next_round % rounds.len()];
         self.next_round = self.next_round.wrapping_add(1);
-        self.authority.round(&self.root, snapshot.point.daa_score, lease, &round.round)?;
+        self.authority.round(&self.root, snapshot.point.daa_score, lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
         let channels = self.channels(native, &snapshot, purpose)?;
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
@@ -274,6 +265,8 @@ impl ActiveWorker {
                 retain_once(&self.root, &format!("fast-cycle-transfer-{id}"), &wire)?;
                 break;
             }
+        } else if cycle.accepted.as_ref().is_some_and(|r| r.ready().is_some()) {
+            self.poll_publication(native, &snapshot, cycle, round, purpose, seat, &peers, &custody)?;
         } else {
             let packets = custody.packets(native, &snapshot, cycle, round, &self.key, &self.storage, &mut |name, message| {
                 self.authority.packet(&self.root, snapshot.point.daa_score, round.round.id(), name, message)
@@ -322,7 +315,7 @@ impl ActiveWorker {
             || route.sender >= 4
             || route.recipient >= 4
             || route.sender == route.recipient
-            || route.cross != 255 && route.cross >= 4
+            || route.cross != 255 && route.cross != publication::SHORT_ROUTE && route.cross >= 4
         {
             return Err(bad("invalid cycle private request"));
         }
@@ -336,21 +329,25 @@ impl ActiveWorker {
         let cycle = snapshot
             .cycles
             .iter()
-            .find(|c| c.sequence == route.sequence)
+            .find(|c| c.sequence == route.sequence && c.rounds.iter().any(|r| r.round.id() == route.round))
             .ok_or_else(|| bad("private request leaves bounded current cycle window"))?;
         let round = cycle
             .rounds
             .get(route.purpose as usize)
             .filter(|r| r.round.id() == route.round)
             .ok_or_else(|| bad("private request changes accepted full RoundRefV2"))?;
-        if snapshot.clock.0 < cycle.phases_ms[0] || snapshot.clock.0 > cycle.phases_ms[1] {
+        if route.cross != publication::SHORT_ROUTE
+            && (snapshot.clock.0 < cycle.phases_ms[0] || snapshot.clock.0 > cycle.phases_ms[1]) {
             return Err(bad("cycle private request outside native exchange window"));
         }
-        self.authority.round(&self.root, snapshot.point.daa_score, route.lease, &round.round)?;
+        self.authority.round(&self.root, snapshot.point.daa_score, route.lease, cycle.review.as_ref().map(|s| s.claim), &round.round)?;
         self.authority.private_attempt(&self.root, snapshot.point.daa_score, &raw)?;
         let channels = self.channels(native, &snapshot, route.purpose as usize)?;
         let roster = snapshot.holder_keys.map(MLDSA87VerificationKey::new);
         let custody = Self::custody(&self.root, &snapshot, cycle, round, seat, &roster, &channels, &self.storage)?;
+        if route.cross == publication::SHORT_ROUTE {
+            return self.receive_short(native, &snapshot, cycle, round, &route, seat, &custody, stream);
+        }
         let channel = ml_dsa_87::generate_key_pair(read_key(
             &self
                 .root
@@ -383,7 +380,8 @@ impl Worker {
         self.new_payload_allowed = allowed;
     }
     fn ready(&mut self, tip: Hash64, epoch: u64) -> io::Result<bool> {
-        let observation = match kaspa_consensus_core::palw_fast_final600::native_activation_ready() {
+        let profile = self.params.palw_fast_final600.as_ref().ok_or_else(|| bad("resident fast profile disappeared"))?;
+        let observation = match kaspa_consensus_core::palw_fast_final600::native_activation_ready(profile) {
             Ok(()) => {
                 if self.active.is_none() {
                     self.active = ActiveWorker::open(&self.root, &self.params)?;

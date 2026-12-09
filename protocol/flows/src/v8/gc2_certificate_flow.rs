@@ -2,7 +2,7 @@
 //! stays pending and is retried on a later inventory cycle, never raw credit.
 use crate::{flow_context::FlowContext, flow_trait::Flow};
 use kaspa_consensus_core::palw_gc2::{
-    certificate::CertificateEnvelope,
+    certificate::check_envelope_shape,
     relay::{CertificateFrameV1, CertificateLocatorV1, INVENTORY_LIMIT},
 };
 use kaspa_hashes::Hash64;
@@ -107,7 +107,7 @@ impl Flow for Gc2CertificateFlow {
                             if verified_at.elapsed()<PACE { continue; }
                             verified_at=Instant::now();
                             let Some(original)=hash(&raw.original_block) else { continue };
-                            if CertificateEnvelope::read(profile,&raw.certificate).is_err() { continue; }
+                            if check_envelope_shape(profile,&raw.certificate).is_err() { continue; }
                             let Some(permit)=self.ctx.palw_prefix_history().try_public_read_v1() else { continue };
                             let Ok(frame)=CertificateFrameV1::copy_from(profile,original,&raw.certificate) else { continue };
                             drop(raw);

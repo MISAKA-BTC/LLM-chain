@@ -194,7 +194,7 @@ impl Qf1OriginalAdmission {
         close_daa: u64,
         block: &Block,
     ) -> Result<Self, &'static str> {
-        if parent.tb1_exec_close_receipt(source.reference.close).is_some() {
+        if parent.execution_close_known(source.reference.close).map_err(|_|"invalid accepted EXEC close")? {
             return Err("recorded QF1 EXEC close requires its certificate");
         }
         source.reference.check_parent_reservation(parent, block.header.daa_score)?;
@@ -218,6 +218,13 @@ impl Qf1OriginalAdmission {
     pub fn check_certified_slot_open(
         parent: &PalwChainStateV2, close: Hash64, slot: u64, candidate_blue: u64,
     ) -> Result<(), &'static str> {
+        if let Some(receipt)=parent.fast_exec_close(close).map_err(|_|"invalid native EXEC close")? {
+            let certificate=parent.fast_exec_certificate(close).map_err(|_|"invalid native EXEC certificate")?
+                .ok_or("native EXEC certificate is not accepted")?;
+            if slot as usize>=receipt.close.rows.len() || candidate_blue<=certificate.accepted.blue_score
+                || parent.qf1_panel_slot_admitted(close,slot) {return Err("minimal Original slot is unavailable")}
+            return Ok(());
+        }
         let close_receipt = parent.tb1_exec_close_receipt(close).ok_or("missing accepted QF1 EXEC close")?;
         let selected_parent = parent.last_point().ok_or("missing QF1 Original parent state")?.block;
         let pair = parent.tb1_prepared_mining_pair(close_receipt.preparation, selected_parent)
@@ -404,9 +411,16 @@ pub fn check_winner_funding(
 ) -> Result<(), &'static str> {
     let funds = reference.parent_reservation(state, daa)?;
     let quote = registration.quote.ok_or("winner registration requires a signed funding quote")?;
-    state.check_unassigned_winner_slot(quote.deadline, reference.reservation)?;
+    if registration.fast_final.is_some() {
+        if !state.fast_court_owns_reservation(reference.reservation).map_err(|_|"invalid native Court booking")? {
+            return Err("minimal Original lacks its exact unconsumed Court booking");
+        }
+    } else { state.check_unassigned_winner_slot(quote.deadline, reference.reservation)?; }
+    let bound=Moe2ExecSlot{registration:registration.key,slot:reference.slot,close:reference.close,close_daa,quote};
     if funds.bond != quote.funding_bond || funds.model.map(|row| row.0) != Some(registration.class_id)
-        || funds.reserved.reward_sompi != quote.limits.max_reward || funds.accepted_daa != close_daa
+        || funds.reserved.reward_sompi != quote.limits.max_reward
+        || !bound.matches_budget_origin(funds.origin).map_err(|_|"invalid EXEC budget origin")?
+        || !bound.matches_budget_acceptance(funds).map_err(|_|"invalid EXEC budget acceptance")?
         || funds.origin.moe2_exec_expiry() != quote.deadline.checked_add(1)
     {
         return Err("winner reservation differs from the signed EXEC quote");
@@ -519,13 +533,12 @@ fn certified_registration_fields<'a>(
     parent: &PalwChainStateV2, source: Moe2AwardSource<'_>, close: &'a Block,
 ) -> Result<(&'a [u8], ExecRegistration<'a>, [u8; 64]), &'static str> {
     let reference = source.reference;
-    let receipt = parent.tb1_exec_close_receipt(reference.close).ok_or("missing accepted QF1 EXEC close")?;
-    let certificate = parent.tb1_exec_certificate(reference.close).ok_or("missing accepted QF1 EXEC certificate")?;
-    if certificate.freeze_id != receipt.freeze_id || close.hash() != reference.close {
-        return Err("QF1 EXEC certificate differs from its close");
+    if close.hash()!=reference.close
+        || parent.execution_certificate_block(reference.close).map_err(|_|"invalid EXEC certificate")?.is_none() {
+        return Err("Original lacks the actual selected EXEC certificate");
     }
-    let (context, registration, funding_ref) = ExecCloseCarrier::read_accepted_registration(close, &receipt, reference.slot)
-        .map_err(|_| "invalid QF1 EXEC close registration")?;
+    let (context, registration, funding_ref) = parent.execution_registration(close,reference.slot)
+        .map_err(|_|"invalid selected EXEC close registration")?;
     let reservation = registration.quote.map_or_else(Hash64::default, |quote| {
         Moe2ExecSlot {
             registration: registration.key,
@@ -578,14 +591,17 @@ fn check_signed_result(
 /// Read the claim and its signed expiry for an operator-local block template.
 /// Branch membership, funding and admission are checked by the native template builder.
 pub fn winner_packet_terms(chain: &[u8; 64], txs: &[crate::tx::Transaction]) -> Result<(Hash64, u64), &'static str> {
-    if !(3..=4).contains(&txs.len()) || txs.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE)
-        || !txs[2].payload.starts_with(super::exec_registration::PRODUCER_TAG)
-        || txs.get(3).is_some_and(|tx| !tx.payload.starts_with(super::material_supplier::FUNDED_TAG)) {
+    if !(3..=4).contains(&txs.len()) || txs.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE) {
         return Err("winner packet requires Original, job reference, producer consent and optional funded supplier");
     }
     let source = Moe2AwardSource::from_transactions(&txs[1..2]).map_err(|e| e.reason())?;
     let context = source.registration_context().ok_or("missing signed EXEC context")?;
     let registration = ExecRegistration::decode(context, registration_key(context)).map_err(|_| "invalid EXEC registration")?;
+    let fast=registration.fast_final.is_some();
+    if !winner_consent_shape(&txs[2].payload,super::fast_court_consent::DutyRoleV1::Miner,fast)
+        ||txs.get(3).is_some_and(|tx|!winner_consent_shape(&tx.payload,super::fast_court_consent::DutyRoleV1::Supplier,fast)) {
+        return Err("winner consent codec differs from the original signed contract and role");
+    }
     let ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile else {
         return Err("winner packet requires a registered HEX64 descriptor");
     };
@@ -599,6 +615,21 @@ pub fn winner_packet_terms(chain: &[u8; 64], txs: &[crate::tx::Transaction]) -> 
     check_original_target(&original, &registration)?;
     verify_original_owner(&original, reference, &registration)?;
     Ok((reference.claim, registration.deadline_exclusive_daa))
+}
+
+// This is only the operator-local packet shape. The ordinary native
+// Original path still verifies both nested consent and new owner signatures.
+fn winner_consent_shape(payload:&[u8],role:super::fast_court_consent::DutyRoleV1,fast:bool)->bool {
+    use super::fast_court_consent::{self,DutyRoleV1};
+    let expected=match role {
+        DutyRoleV1::Miner=>super::exec_registration::PRODUCER_TAG,
+        DutyRoleV1::Supplier=>super::material_supplier::FUNDED_TAG,
+        DutyRoleV1::Panel=>return false,
+    };
+    if fast {
+        fast_court_consent::role(payload)==Some(role)
+            &&fast_court_consent::legacy_payload(payload).is_ok_and(|legacy|legacy.starts_with(expected))
+    }else{payload.starts_with(expected)}
 }
 
 /// Review a signed mining group against a selected branch before paying to relay it.
@@ -784,6 +815,38 @@ pub fn signing_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn winner_packet_shape_binds_original_consent_version_and_role() {
+        use super::super::fast_court_consent::DutyRoleV1;
+        fn wrapper(tag: &[u8; 8], nested: &[u8]) -> Vec<u8> {
+            let mut bytes = tag.to_vec();
+            bytes.extend((nested.len() as u32).to_le_bytes());
+            bytes.extend(nested);
+            bytes
+        }
+        // Packet shape is not a signature receipt. The complete body and both
+        // original/new owner signatures are checked by native Original intake.
+        let producer = super::super::exec_registration::PRODUCER_TAG;
+        let supplier = super::super::material_supplier::FUNDED_TAG;
+        let miner = wrapper(b"FCMSMIN1", producer);
+        let supply = wrapper(b"FCMSSUP1", supplier);
+        assert!(winner_consent_shape(producer, DutyRoleV1::Miner, false));
+        assert!(winner_consent_shape(supplier, DutyRoleV1::Supplier, false));
+        assert!(winner_consent_shape(&miner, DutyRoleV1::Miner, true));
+        assert!(winner_consent_shape(&supply, DutyRoleV1::Supplier, true));
+        assert!(!winner_consent_shape(producer, DutyRoleV1::Miner, true));
+        assert!(!winner_consent_shape(&miner, DutyRoleV1::Miner, false));
+        assert!(!winner_consent_shape(&supply, DutyRoleV1::Miner, true));
+        assert!(!winner_consent_shape(&miner, DutyRoleV1::Supplier, true));
+        assert!(!winner_consent_shape(&wrapper(b"FCMSMIN1", supplier), DutyRoleV1::Miner, true));
+        assert!(!winner_consent_shape(b"FCMSMIN1", DutyRoleV1::Miner, true));
+        assert!(!winner_consent_shape(&miner[..miner.len() - 1], DutyRoleV1::Miner, true));
+        let mut oversized = b"FCMSMIN1".to_vec();
+        oversized.extend(u32::MAX.to_le_bytes());
+        assert!(!winner_consent_shape(&oversized, DutyRoleV1::Miner, true));
+        assert!(!winner_consent_shape(&wrapper(b"FCMSPAN1", b"G14LOT01"), DutyRoleV1::Panel, true));
+    }
 
     #[test]
     fn public_original_policy_requires_a_checked_winner_reservation_after_the_cut() {

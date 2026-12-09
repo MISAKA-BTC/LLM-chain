@@ -292,6 +292,31 @@ Claim別のP2多重positionと全候補の完全再実行を積み上げる事�
 
 各実候補で既存Mass、1ブロック1マーカー、転送・検証・保持の上限を検査する。Profileは必要な局所反証と最遅申立ての処理能力を、通常役務との競合も含めて検証する。新しいGas制度や全TRACEのClaim別Node予約を要求しない。容量不足時は元資料・Bond・責任を保全した上で新規受付を制限する。
 
+
+### 事前署名Jobから実EXECへの結合
+
+最小検証GC2の新規Job版2は、受付時点で候補snapshot、完全なStaticJob、料金・責任・保持の上限、Readyが許されるDAA範囲、元の最終期限を固定する。実Readyのblock hashやDAAを事前に推測して署名しない。実際に選択枝で受理したReadyを、後続のnative EXEC closeで一度だけ元Jobへ結合する。
+
+新規Jobには元の有限PostFinal deferred policyを必須とし、許容open範囲の両端でOriginal受付期限が元Final期限内、fee確定cutoffが元quoteとaward期限内に収まることを署名前に検査する。新しい時計や期限値を補わない。新FinalではOriginal受付時のnoticeとaward dueを維持し、旧G14 anchorを合成して期限短縮を適用しない。金額0又は未受賞で終わる場合も元exclusive期限で未発行予約を一回解放し、報酬発行・新しいI17権利へ読み替えない。
+
+GC2 registration版4はこの前後関係を明示する。事前のexpiry commitmentは ASCII domain `MISAKA/PALW/MinimalGC2/pre-EXEC-expiry/v4` と、Borshのprofile ID・登録期限・quote有効開始・quote期限・Court policy・local evidence policy・split policyをSHA3-512で束縛する。実Readyが成立した後、完全な内側契約からoriginal-contract IDを再計算する。旧版1〜3のexpiry commitmentと署名bytesは変更しない。
+
+native closeのcarrierは `FFEXE002` とBorshのversion=2、selected parent、cycle ID、独立EXEC RoundRef、offer ID昇順の行を運ぶ。各行は元offer IDと完成したregistration contextであり、件数は元profileの上限、各contextは登録wrapperの有限上限、全体は元payload上限に制限する。同一blockには、これらのモデルについて元BFTが認証したprogram disclosureだけを同梱する。Nodeは選択状態に保持した完全なJob集合から全bytesを再導出し、行の省略・追加・重複・順序変更・未知の補助carrierを拒否する。
+
+EXEC freezeは、同じ順序の全offer/contextをconsumer rootへ含め、元profile、実Ready、対象round、受理親、合意時計と照合する。freeze後の正規short-freeze・share・certificateを経て初めてOriginalの入力を導出できる。元EXEC seedをG14/Gate Cの独立乱数へ流用しない。旧EXEC carrierでは新しいJobの採用を認めず、旧RoundRefを新しい証明として扱わない。
+
+元Jobのreward reservationは、実close・slotから導く新reservationへ原子的に一回だけ引き継ぐ。新しいbudget originは、close・slot・元offer ID・元Job受付DAA・元source anchor・元expiryを保持する。受付DAA、予算epoch、hold clock、元金額をEXEC受付時点で作り直さない。Originalでは新reservationと元quoteの全結合を検査し、元JobのCourt予約をClaimへ一回だけ移す。新旧双方の予約を積み増して同じ仕事を二重計上しない。
+
+復元ではclose本文、全Job、Ready、freeze、cycle索引、各slotの有限source openingを照合する。Original入力の認証はこのsource openingと実EXEC certificateを使い、自己申告のseed、非ゼロID、ローカルJSONから合意権限を作らない。旧T12/P2は成立時のEXEC・署名・予約・元期限のまま再生する。
+
+新規Jobの価格基準 `quote_anchor` は元Jobが署名したsource anchorであり、後から成立するReadyのselected parentへ付け替えない。通常Original・Awardの価格復元では、実EXEC closeと元offerの全quote・slot・reservationを照合し、quote anchorから現在の選択親までの認証済みaccepted linkとnative state ownerを使って元価格状態を開く。単なるGHOSTDAG到達性、現在の価格、Ready時点の価格から元Jobの価格権限を代用しない。旧registrationのReadyと価格anchorの一致条件は維持する。
+
+### 署名前の初期保存量とCourt保護枠
+
+新規Jobのunsigned preflightと実受付は、候補snapshot、offerと索引、専用fee account、二役の実払いslot、料金確定slot、元manifestが要求する確認証跡slot、Court book、周期pending行の実Borsh frame幅を同じconstructorから合算する。署名、責任Bond、reward reserveを拘束する前に、元leaseの未使用stockとminimal-reviewの個別上限を照合する。後払い・確認証跡の固定slotは元Job受付時に最大保持幅を課金し、後続Jobがその追加幅を消費しないようにする。
+
+さらに、客観的faultと未成功終端の有限metadata行を元lease内に保護する。通常VSS・Job・fee行はこの未消費枠を借用できず、元Claimの実fault又はfailure遷移だけが対応する枠を一度消費する。元Originalの不成立・正規終端・義務解放で未消費分を解放する。復元は実receiptと使用bit・所有offer・元leaseを照合する。これは全TRACEのNode保管、既存Courtの反証枠削減、容量上限の自動拡張を意味しない。
+
 ### 最小検証GC2の自然当選と難易度調整
 
 [設計原則](../PRINCIPLES.md#採掘開始周期と自然当選の600秒目標2026-12-09ユーザー決定)に従い、平均600秒に1件の自然当選を目標とする。終了済みの観測窓で、元targetを満たして選択枝で受理された一意の当選Originalを数える。再送・重複は除き、空振り・供給不足の時間は測定区間から除外しない。Finalの受理、公開反証、経済成熟は独立した観測項目とする。空の周期を補うための強制当選・Finalは行わない。

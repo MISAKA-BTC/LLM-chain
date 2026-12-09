@@ -228,7 +228,7 @@ impl Params {
         if let Some(profile) = self.palw_fast_final600 {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             use crate::palw_unified_carrier_and_eligibility_v1::schedule::NativeRateClockPolicy;
-            profile.validate().map_err(Invalid)?;
+            profile.validate_native_activation().map_err(Invalid)?;
             let network = crate::palw_attempt_v2::palw_network_domain_v2_for(
                 self.net.to_string().as_bytes(), Some(self.genesis.hash),
             );
@@ -244,10 +244,12 @@ impl Params {
             {
                 return Err(Invalid("FastFinal600 and carrier clocks, network or activation disagree"));
             }
-            if self.isolated_gc2_profile_at(profile.activation_daa).is_none() {
-                return Err(Invalid("FastFinal600 requires an independently adopted GC2 contract"));
-            }
-            crate::palw_fast_final600::native_activation_ready().map_err(Invalid)?;
+            let gc2 = self.isolated_gc2_profile_at(profile.activation_daa)
+                .ok_or(Invalid("MinimalGC2 requires an independently adopted V2 GC2 header contract"))?;
+            crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(
+                gc2.manifest(), profile.activation_daa,
+            ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
+            profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
         if let Some(profile) = &self.evm_pq_launch {
             if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])

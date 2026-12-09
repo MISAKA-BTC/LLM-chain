@@ -2443,10 +2443,22 @@ impl PalwProducerService {
         let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
         } else { source };
+        let mut minimal_nominal = None;
         let miner_data = match source {
             Some((job, contract)) => {
                 use kaspa_consensus_core::palw_state_v2::moe3_award;
-                let extra = if params.is_paid_devnet() {
+                let parent = facts.chain_point;
+                let quote = session.clone().spawn_blocking(move |native|
+                    native.palw_minimal_reward_source_quote_v1(parent, job)).await.map_err(|e| e.to_string())?;
+                let extra = if let Some(quote) = quote {
+                    quote.validate().map_err(|e| e.to_string())?;
+                    if quote.claim != job.claim { return Err("minimal reward source changed its original claim".into()); }
+                    // A zero nominal/issued award needs no issuance source. No
+                    // old source marker or ordinary subsidy substitutes for it.
+                    if quote.issued_sompi == 0 { return Ok(None); }
+                    minimal_nominal = Some(quote.nominal_sompi);
+                    kaspa_consensus_core::palw_minimal_reward_v1::source_marker(job.claim)
+                } else if params.is_paid_devnet() {
                     moe3_award::paid_devnet_source_marker(job.claim)
                 } else {
                     miner_data.extra_data
@@ -2476,7 +2488,8 @@ impl PalwProducerService {
                 params.pre_deflationary_phase_base_subsidy, params.target_time_per_block_history(),
             ).deserialize_coinbase_payload(&coinbase.payload).map_err(|e| e.to_string())?;
             let expected = contract.script(self.config.genesis_hash, job);
-            if data.subsidy == 0 || data.miner_data.script_public_key != expected {
+            if data.subsidy == 0 || data.miner_data.script_public_key != expected
+                || minimal_nominal.is_some_and(|nominal| data.subsidy != nominal) {
                 return Err("MOE3 template does not fund its requested worker subsidy".into());
             }
             session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))

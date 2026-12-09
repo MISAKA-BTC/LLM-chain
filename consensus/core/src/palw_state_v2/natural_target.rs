@@ -111,7 +111,7 @@ impl PalwChainStateV2 {
             .ok_or_else(||invalid("no currently accepted model CCU generation"))?;
         let m=model.model();
         if m.artifact!=job.model_root||m.descriptor!=job.descriptor||m.tokenizer!=job.tokenizer
-            || w_job_max==0||w_job_max>m.w_max {
+            || w_job_max==0||w_job_max>m.w_max||w_job_max!=self.canonical_job_maximum(job,&profile)? {
             return Err(invalid("job differs from its accepted model/maximum CCU"));
         }
         let target=derive_model_target(s.target,policy.target_cap,m.w_ref,policy.work_unit).map_err(invalid)?;
@@ -126,6 +126,38 @@ impl PalwChainStateV2 {
         m.check_economics(&terms)?;
         Ok(VerifiedJobEconomicsV1{terms})
     }
+    /// Restore an accepted Job against its original immutable profile and
+    /// snapshot. Current target/model generations cannot rewrite its promise.
+    pub fn verify_retained_fast_job_economics(
+        &self, job:&StaticJobV1, source_anchor:Hash64, accepted:PalwBlockContextV2,
+        profile:&FastFinalProfileV1,
+    )->io::Result<VerifiedJobEconomicsV1> {
+        let terms=job.economics.ok_or_else(||invalid("accepted Job lacks its frozen economics"))?;
+        let policy=profile.economics.ok_or_else(||invalid("original Job profile lacks economics"))?;
+        terms.check_policy(&policy).map_err(invalid)?;
+        job.validate()?;
+        if source_anchor==Hash64::default()||accepted.block==Hash64::default()
+            ||accepted.block==source_anchor||terms.network!=profile.network||terms.profile!=profile.id()
+            ||terms.budget_snapshot!=policy.budget_snapshot_id(source_anchor) {
+            return Err(invalid("Job economics differs from its original source/profile"));
+        }
+        let snapshot=self.natural_target_snapshot(terms.target_snapshot)?
+            .ok_or_else(||invalid("accepted Job lost its original target snapshot"))?;
+        if snapshot.profile!=profile.id()||Some(snapshot.policy)!=profile.retarget
+            ||snapshot.target!=terms.global_target||snapshot.accepted.daa_score>accepted.daa_score
+            ||snapshot.accepted.blue_score>accepted.blue_score||snapshot.accepted.block==accepted.block {
+            return Err(invalid("Job target snapshot is not from its original selected history"));
+        }
+        let (model,_)=self.retained_model_work(job.class_id,job.accepted_model,profile)?;
+        model.model().check_economics(&terms)?;
+        if terms.w_job_max!=self.canonical_job_maximum(job,profile)?
+            ||job.quote.policy!=policy.reward_budget_policy
+            ||job.quote.limits.max_reward!=terms.reserved_reward {
+            return Err(invalid("Job maximum CCU or reward reservation differs from original authority"));
+        }
+        Ok(VerifiedJobEconomicsV1{terms})
+    }
+
     pub fn verify_fast_job_economics(&self,params:&Params,job:&StaticJobV1,source_anchor:Hash64,daa:u64)
         ->io::Result<VerifiedJobEconomicsV1>
     {
@@ -143,14 +175,15 @@ impl PalwChainStateV2 {
     }
 }
 fn winner_source(state:&PalwChainStateV2,claim:Hash64,clock:u64)->io::Result<Option<NativeWinnerV1>>{
-    let Some((terms,original_block))=state.fast_final_cycle_terms(claim)? else{return Ok(None)};
+    let Some((terms,registration_id))=state.fast_final_cycle_terms(claim)? else{return Ok(None)};
     let row=state.fast_cycle_offer_for_terms(&terms)?.ok_or_else(||invalid("winner lost frozen job offer"))?;
     let Some(e)=row.offer.job.economics else{return Ok(None)};
     e.validate().map_err(invalid)?;
     let snapshot=state.natural_target_snapshot(e.target_snapshot)?.ok_or_else(||invalid("winner target snapshot absent"))?;
     let source=state.gc2_original_source(claim)?.ok_or_else(||invalid("winner lacks native Original source"))?;
+    let original_block=source.original_block;
     if snapshot.target!=e.global_target||snapshot.profile!=terms.profile
-        || source.original_block!=original_block||source.subject.original_id!=claim
+        || source.work.registration_id!=registration_id||source.subject.original_id!=claim
         || state.qf1_original_receipt(claim).map(|r|r.0)!=Some(original_block)
         || source.work.ticket_target!=e.target33()||!e.ticket_wins(&source.subject.ticket).map_err(invalid)?
         || source.work.registration_id==Hash64::default()
@@ -209,10 +242,10 @@ pub(super) fn advance(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,ela
 }
 /// Runs only after the exact Original was folded in this accepting block.
 pub(super) fn record_winner(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,claim:Hash64)->Result<(),PalwStateV2Error>{
-    let Some(mut w)=live(&b.state).map_err(|_|INVALID)? else{
-        if b.state.fast_final_contract_exists(claim).map_err(|_|INVALID)? {return Err(INVALID);}
-        return Ok(());
-    };
+    let Some((terms,_))=b.state.fast_final_cycle_terms(claim).map_err(|_|INVALID)? else{return Ok(())};
+    let offer=b.state.fast_cycle_offer_for_terms(&terms).map_err(|_|INVALID)?.ok_or(INVALID)?;
+    if offer.offer.job.economics.is_none(){return Ok(());}
+    let mut w=live(&b.state).map_err(|_|INVALID)?.ok_or(INVALID)?;
     let carrier=b.extras.exec_carrier.as_ref().and_then(|r|r.as_ref().ok())
         .filter(|r|r.block()==point.block).ok_or(INVALID)?;
     let now=w.profile.origin_ms.checked_add(carrier.inclusion_window().rate_clock_ms).ok_or(INVALID)?;
@@ -241,7 +274,7 @@ pub(super) fn validate_state(state:&PalwChainStateV2)->io::Result<()> {
     }
     let route=state.kernel_route.as_ref().ok_or_else(||invalid("target route absent"))?;
     let mut snapshots=BTreeMap::new();
-    for ((table,k),raw) in route.aux.range((TABLE,PREFIX.to_vec())).take_while(|((t,k),_)|*t==TABLE&&k.starts_with(PREFIX)){
+    for ((table,k),raw) in route.aux.range((TABLE,PREFIX.to_vec())..).take_while(|((t,k),_)|*t==TABLE&&k.starts_with(PREFIX)){
         if *table!=TABLE{return Err(invalid("invalid target table"));}
         if k.as_slice()==LIVE{continue;}
         if !k.starts_with(SNAPSHOT)||k.len()!=SNAPSHOT.len()+64{return Err(invalid("unknown target namespace key"));}
@@ -302,12 +335,25 @@ pub(super) fn check_delta(state:&PalwChainStateV2,delta:&PalwStateDeltaV2)->Resu
         if let PalwDeltaEntryV2::KernelRouteRow{table,key,old,new}=entry
             &&key.starts_with(PREFIX) {
             if *table!=TABLE{return Err(INVALID);}
-            for raw in old.iter().chain(new) {
-                if key.as_slice()==LIVE {let _:LiveWindow=borsh::from_slice(raw).map_err(|_|INVALID)?;}
-                else if key.starts_with(SNAPSHOT) {let s:NativeTargetSnapshotV1=borsh::from_slice(raw).map_err(|_|INVALID)?;
-                    if self::key(s.id())!=*key{return Err(INVALID);}}
-                else{return Err(INVALID);}
-            }
+            if key.as_slice()==LIVE {
+                let next:LiveWindow=borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_|INVALID)?;
+                next.profile.validate().map_err(|_|INVALID)?;
+                let policy=next.profile.retarget.ok_or(INVALID)?;
+                if next.version!=1||next.winners.len()>policy.max_winners_per_window as usize {
+                    return Err(INVALID);
+                }
+                if let Some(raw)=old {
+                    let prior:LiveWindow=borsh::from_slice(raw).map_err(|_|INVALID)?;
+                    if next.profile!=prior.profile||next.lease_source!=prior.lease_source
+                        ||next.last_clock_ms<prior.last_clock_ms {
+                        return Err(INVALID);
+                    }
+                }
+            } else if key.starts_with(SNAPSHOT) {
+                if old.is_some(){return Err(INVALID);}
+                let s:NativeTargetSnapshotV1=borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_|INVALID)?;
+                if self::key(s.id())!=*key||s.accepted!=delta.point{return Err(INVALID);}
+            } else{return Err(INVALID);}
         }
     }
     Ok(())

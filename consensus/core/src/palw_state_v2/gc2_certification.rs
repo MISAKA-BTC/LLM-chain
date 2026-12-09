@@ -15,6 +15,11 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
+mod minimal;
+pub use minimal::VerifiedMinimalCreditV1;
+pub(super) use minimal::retain_closed as retain_minimal_closed;
+pub(super) const MINIMAL_RECEIPT_VERSION: u16 = 4;
+
 pub(super) const WORK: &[u8] = b"gc2/observed-certificate/v1/";
 pub(super) const ATTEMPT: &[u8] = b"gc2/observed-attempt/v1/";
 
@@ -68,7 +73,8 @@ impl StoredReceipt {
             384 => Ok(Self::Legacy(borsh::from_slice(raw)?)),
             DATED_CERTIFICATE_BYTES => {
                 let point: DatedReceipt = borsh::from_slice(raw)?;
-                if point.version != TRACE_RETENTION_VERSION || point.accepted == Hash64::default() {
+                if !matches!(point.version, TRACE_RETENTION_VERSION | MINIMAL_RECEIPT_VERSION)
+                    || point.accepted == Hash64::default() {
                     return Err(invalid());
                 }
                 Ok(Self::Dated(point))
@@ -102,7 +108,15 @@ pub(super) fn work_with_point(route: &PalwKernelRouteStateV1, work: Hash64)
 {
     let Some(raw) = route.aux.get(&(TABLE, key(WORK, work))) else { return Ok(None) };
     let stored = StoredReceipt::decode(raw)?;
+    if let StoredReceipt::Dated(row) = &stored {
+        if row.version == MINIMAL_RECEIPT_VERSION {
+            return minimal::read_receipt(route, work, row).map(|receipt| Some((receipt, Some((row.accepted, row.daa)))));
+        }
+    }
     let (original, _) = stored.owners();
+    if super::court6h::cycle_terms_from_route(route, original)?.is_some() {
+        return Err(invalid()); // new review contracts never acquire a legacy P2 receipt
+    }
     let opening = read_opening(route, original)?.ok_or_else(invalid)?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
     let weight = work_weight(&opening.work.ticket_target, &opening.subject.ticket).map_err(|_| invalid())?.to_le_bytes();
@@ -200,6 +214,11 @@ pub(super) fn delta_receipts(state:&PalwChainStateV2,entries:&[PalwDeltaEntryV2]
 pub(super) fn verify_replay_parent(state: &PalwChainStateV2, original: Hash64) -> Result<(), PalwStateV2Error> {
     let invalid = || PalwStateV2Error::DeltaMismatch("GC2 certification journal has no parent Original and G14");
     let route = state.kernel_route.as_ref().ok_or_else(invalid)?;
+    if state.fast_final_contract_exists(original).map_err(|_| invalid())? {
+        state.verified_minimal_approval(original).map_err(|_| invalid())?.ok_or_else(invalid)?;
+        state.gc2_original_source(original).map_err(|_| invalid())?.ok_or_else(invalid)?;
+        return Ok(());
+    }
     read_opening(route, original).map_err(|_| invalid())?.ok_or_else(invalid)?;
     let source = super::gc2_original_receipt::read_source(route, original).map_err(|_| invalid())?.ok_or_else(invalid)?;
     if crate::palw_gc2::registration::funds_court_fault(source.version) {
@@ -242,6 +261,9 @@ pub struct Gc2TraceRetention {
 impl PalwChainStateV2 {
     pub fn gc2_trace_retention(&self, claim: Hash64, now: u64) -> io::Result<Option<Gc2TraceRetention>> {
         use crate::palw_gc2::registration::trace_retention_policy;
+        // New minimal contracts retain material under their authenticated public
+        // window and unresolved duties, never the earlier P2 certificate clock.
+        if self.fast_final_contract_exists(claim)? { return Ok(None); }
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
         let Some(source) = trace_contract_source(route, claim)? else { return Ok(None) };
         let policy = trace_retention_policy(source.work.protocol_profile, source.open_daa).ok_or_else(invalid)?;
@@ -285,6 +307,9 @@ pub(super) fn fold(
     let original = accepted.original();
     let certificate = accepted.certificate();
     super::court6h::check_new_certification(builder, &point, original)?;
+    if builder.state.fast_final_contract_exists(original).map_err(|_| mismatch())? {
+        return Err(mismatch()); // only the native minimal Court owner writes version 4
+    }
     if parent.last_point().map(|point| point.block) != Some(selected_parent)
         || point.daa_score != accepted_daa
         || builder.state.qf1_has_valid_refutation(original)

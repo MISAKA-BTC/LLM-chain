@@ -75,7 +75,8 @@ mod tests {
         assert_ne!(params.consensus_identity_id(), original_identity);
         assert_ne!(params.consensus_schedule_id(), original_schedule);
         assert_eq!(params.palw_fast_final600_at(profile.activation_daa - 1), None);
-        assert_eq!(params.palw_fast_final600_at(profile.activation_daa), Some(profile));
+        assert_eq!(params.palw_fast_final600_at(profile.activation_daa), None);
+        assert!(profile.validate_native_activation().is_err());
         assert_eq!(params.palw_winner_difficulty, original_target);
         let first_id = params.consensus_identity_id();
         params.palw_fast_final600 = Some(FastFinalProfileV1 { max_payload_bytes: 2_048, ..profile });

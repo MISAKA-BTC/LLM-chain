@@ -75,7 +75,8 @@ impl PalwBondBudgetStateV1 {
                 moves.push((before, after, shadow));
             }
         }
-        row.origin = PalwBudgetOriginV1::Moe2ExecBound { expires_at: expires, close: slot.close, slot: slot.slot };
+        row.origin = PalwBudgetOriginV1::FastExecBound { expires_at: expires, close: slot.close, slot: slot.slot,
+            offer, offer_accepted_daa: row.accepted_daa, source_anchor };
         moves.push((old, new, row));
         for (before, after, value) in moves {
             let mut clocks = BTreeSet::from([value.reuse_not_before]);
@@ -98,7 +99,8 @@ impl PalwBondBudgetStateV1 {
     /// bounded active rows cannot be pruned as though EXEC had already closed.
     pub fn fast_job_quote_anchors(&self) -> impl Iterator<Item = Hash64> + '_ {
         self.claims.values().filter_map(|row| match row.origin {
-            PalwBudgetOriginV1::FastJobOffer { source_anchor, .. } if row.open && row.live => Some(source_anchor),
+            PalwBudgetOriginV1::FastJobOffer { source_anchor, .. } | PalwBudgetOriginV1::FastExecBound { source_anchor, .. }
+                if row.open && row.live => Some(source_anchor),
             _ => None,
         })
     }
@@ -171,7 +173,11 @@ mod tests {
         assert!(state.claim_row(&old).is_none());
         assert_eq!((after.accepted_daa,after.reuse_not_before,after.reserved,after.consumed,after.model,after.liability_sompi),
             (before.accepted_daa,before.reuse_not_before,before.reserved,before.consumed,before.model,before.liability_sompi));
-        assert_eq!(after.origin,PalwBudgetOriginV1::Moe2ExecBound{expires_at:70,close:slot.close,slot:0});
+        assert_eq!(after.origin,PalwBudgetOriginV1::FastExecBound{expires_at:70,close:slot.close,slot:0,
+            offer,offer_accepted_daa:before.accepted_daa,source_anchor:slot.quote.quote_anchor});
+        assert!(slot.matches_budget_acceptance(&after).unwrap());
+        let mut repriced=after;repriced.accepted_daa=slot.close_daa;
+        assert!(!slot.matches_budget_acceptance(&repriced).unwrap());
         assert_eq!(state.model_row(&slot.quote.model),Some(&model_before));
         assert_eq!(state.model_available(&slot.quote.model),available_before);
         for (view,key,expected) in shadows{

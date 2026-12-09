@@ -27,14 +27,20 @@ pub(super) fn fixture(keys: [[u8;2592];2]) -> (MinimalCandidateSetV1, [MinimalAl
     // authorization in this fixture is test-only, never a production issuer.
     let (source, checked) = crate::palw_canonical_ccu_v1::test_work();
     let policy = MinimalReviewPolicyV1 {
-        version: VERSION, clock_policy:h(71), operator_boundary_policy:h(72),
-        candidate_rules:hash_order_rule_id(), max_candidates:4,max_active_reviews:2,max_replacements:1,
+        version: VERSION, clock_policy:h(71), operator_boundary_policy:operator::boundary_policy_id(),
+        candidate_rules:hash_order_rule_id(), max_candidates:4,max_active_reviews:2,
+        max_registered_operators:8,max_operator_registrations:16,
+        randomness:crate::palw_minimal_randomness_v1::ReviewRandomnessPolicyV1 {
+            version:2,exchange_end_ms:10,complaints_end_ms:20,reveals_end_ms:30,consistent_end_ms:40,
+            ready_end_ms:50,freeze_end_ms:60,release_end_ms:70,certificate_end_ms:80,
+        },supply:supply::MinimalSupplyPolicyV1 {version:2,probe_rule:supply::probe_rule_id(),probes_per_tree:1,
+            startup_timeout_ms:10_000,max_probe_bytes:100_000,max_probe_fee_sompi:1_000,max_simultaneous_probes:1},max_replacements:1,
         response_timeout_ms:1_000, role_liability_sompi:[100;2],role_fee_cap_sompi:[10;2],
         replacement_fee_cap_sompi:[10;2],max_retained_bytes:100_000,
     };
     let candidates=(0..2).map(|i| MinimalCandidateV1 {
         panel_id:h(100+i as u64), operator_id:h(110+i as u64), control_group:h(120+i as u64),
-        signing_key:keys[i], model:source.model, execution_contract:source.execution_contract,
+        signing_key:keys[i], payout_payload:h(150+i as u64), model:source.model, execution_contract:source.execution_contract,
         ability_commitment:h(130+i as u64),
         responsibility_source:PalwBondKeyV2(crate::tx::TransactionOutpoint { transaction_id:h(140+i as u64),index:0 }),
         role_mask:1<<i,liability_sompi:[100;2],fee_cap_sompi:[10;2],
@@ -149,6 +155,7 @@ fn candidate_order_is_frozen_before_randomness_and_ignores_carriage_identifiers(
     let (mut set,a,_)=fixture([[1;2592],[2;2592]]);
     let mut third=set.candidates[1].clone();
     third.panel_id=h(102);third.operator_id=h(112);third.control_group=h(122);
+    third.signing_key=[3;2592];third.payout_payload=h(152);
     third.responsibility_source=PalwBondKeyV2(crate::tx::TransactionOutpoint{transaction_id:h(142),index:0});
     set.candidates.push(third);
     for candidate in &mut set.candidates {candidate.role_mask=3;}
@@ -181,4 +188,89 @@ fn replacement_never_changes_work_randomness_candidate_order_or_original_deadlin
     assert!(check_replacement_scope(&set.policy,prior,&reselected).is_err());
     let mut exhausted=next.clone();exhausted.position=2;
     assert!(check_replacement_scope(&set.policy,prior,&exhausted).is_err());
+}
+
+#[test]
+fn independent_gate_c_order_excludes_the_selected_g14_control_group() {
+    let actors: [_; 2] = std::array::from_fn(|i| ml_dsa_87::generate_key_pair([221 + i as u8; 32]));
+    let keys = std::array::from_fn(|i| actors[i].verification_key.as_slice().try_into().unwrap());
+    let (mut set, mut a, checked) = fixture(keys);
+    for candidate in &mut set.candidates {
+        candidate.role_mask = 3;
+    }
+    set.source.review_candidates = set.commitment();
+    for allocation in &mut a {
+        allocation.candidate_set = set.id();
+        allocation.randomness.candidate_set = set.id();
+    }
+    a[0].ordered_candidates = candidate_order(&set, &a[0].randomness, None).unwrap();
+    let g14 = set.candidates.iter().find(|c| Some(c.panel_id) == a[0].selected()).unwrap();
+    a[0].responsibility_source = g14.responsibility_source;
+    let unexcluded = candidate_order(&set, &a[1].randomness, None).unwrap();
+    a[1].ordered_candidates = candidate_order(&set, &a[1].randomness, Some(g14.control_group)).unwrap();
+    assert_eq!(unexcluded.len(), 2);
+    assert_eq!(a[1].ordered_candidates.len(), 1);
+    assert!(!a[1].ordered_candidates.contains(&g14.panel_id));
+    a[1].responsibility_source = set.candidates.iter().find(|c| Some(c.panel_id) == a[1].selected()).unwrap().responsibility_source;
+    let sign = |allocation: &MinimalAllocationV1| {
+        let row = approval(&set, allocation);
+        let index = set.candidates.iter().position(|c| c.panel_id == row.panel_id).unwrap();
+        let mut wire = approval_message(&row);
+        wire.extend_from_slice(ml_dsa_87::sign(&actors[index].signing_key, &wire, row.role.domain(), [0; 32]).unwrap().as_slice());
+        wire
+    };
+    let signed = [sign(&a[0]), sign(&a[1])];
+    calculate_provisional_approval(&set, &a, [&signed[0], &signed[1]], point(14), 20_000, &checked).unwrap();
+    let mut incompatible = a.clone();
+    incompatible[1].ordered_candidates = unexcluded;
+    let gate_c = set.candidates.iter().find(|c| Some(c.panel_id) == incompatible[1].selected()).unwrap();
+    incompatible[1].responsibility_source = gate_c.responsibility_source;
+    let changed = sign(&incompatible[1]);
+    assert!(calculate_provisional_approval(&set, &incompatible, [&signed[0], &changed], point(14), 20_000, &checked).is_err());
+}
+
+#[test]
+fn candidate_aliases_cannot_share_a_signing_key_under_different_operator_labels() {
+    let (mut set, _, _) = fixture([[1; 2592], [2; 2592]]);
+    assert_ne!(set.candidates[0].operator_id, set.candidates[1].operator_id);
+    assert_ne!(set.candidates[0].control_group, set.candidates[1].control_group);
+    set.candidates[1].signing_key = set.candidates[0].signing_key;
+    set.source.review_candidates = set.commitment();
+    assert!(set.validate().is_err());
+}
+
+fn native_candidate_snapshot()->MinimalCandidateSnapshotV1 {
+    let (mut set,_,_)=fixture([[1;2592],[2;2592]]);
+    for candidate in &mut set.candidates {candidate.role_mask=3;}
+    MinimalCandidateSnapshotV1{version:VERSION,network:set.source.network,profile:set.source.profile,lease:h(400),
+        job_scope:h(401),miner_signing_key:[7;2592],miner_owner_key:[8;2592],model:set.source.model,
+        execution_contract:set.source.execution_contract,policy:set.policy,parent:point(5),
+        miner_bond:PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(402),0)),miner_operator:set.source.miner_operator,
+        miner_control_group:set.miner_control_group,original_deadline_ms:set.original_deadline_ms,
+        original_deadline_daa:set.original_deadline_daa,candidates:set.candidates}
+}
+#[test]
+fn native_snapshot_rejects_direct_miner_and_delegated_owner_key_aliases(){
+    let snapshot=native_candidate_snapshot();snapshot.validate().unwrap();
+    for key in [snapshot.miner_signing_key,snapshot.miner_owner_key,snapshot.candidates[1].signing_key] {
+        let mut alias=snapshot.clone();alias.candidates[0].signing_key=key;
+        assert!(alias.validate().is_err());
+    }
+    let mut underfunded=snapshot.clone();underfunded.policy.replacement_fee_cap_sompi=[11;2];
+    assert!(underfunded.validate().is_err());
+    for c in &mut underfunded.candidates {c.fee_cap_sompi=[11;2];}
+    underfunded.validate().unwrap();
+}
+#[test]
+fn snapshot_commitment_fixes_parent_payout_owner_and_execution_contract(){
+    let snapshot=native_candidate_snapshot();let id=snapshot.id();
+    let mut changed=snapshot.clone();changed.parent=point(6);assert_ne!(id,changed.id());
+    changed=snapshot.clone();changed.miner_owner_key=[9;2592];assert_ne!(id,changed.id());
+    changed=snapshot.clone();changed.candidates[0].payout_payload=h(777);assert_ne!(id,changed.id());
+    changed=snapshot.clone();changed.execution_contract=h(778);assert_ne!(id,changed.id());assert!(changed.validate().is_err());
+    changed=snapshot.clone();changed.original_deadline_ms+=1;assert_ne!(id,changed.id());
+    let bytes=borsh::to_vec(&snapshot).unwrap();
+    use crate::palw_native_resource_v1::{NativeWireReaderV1,NativeWireScanV1};
+    let mut reader=NativeWireReaderV1::new(bytes.as_slice(),bytes.len() as u64);
+    MinimalCandidateSnapshotV1::scan_native_wire_v1(&mut reader).unwrap();assert_eq!(reader.remaining(),0);
 }

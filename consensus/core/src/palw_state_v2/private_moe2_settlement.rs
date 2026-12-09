@@ -292,9 +292,36 @@ pub struct Moe2QuoteAnchorV1 {
     anchor: Hash64,
     root: Hash64,
     reservation: Hash64,
+    minimal: bool,
 }
 
 impl Moe2QuoteAnchorV1 {
+    pub fn is_minimal(&self) -> bool { self.minimal }
+    /// New Jobs freeze price before Ready. The accepted child authenticates
+    /// that original post-state independently of the later execution entropy.
+    pub fn resolve_minimal(
+        params:&crate::config::params::Params,parent:&PalwChainStateV2,anchor:&PalwChainStateV2,
+        path:&crate::palw_gc2::header::Gc2AcceptedAncestryV1,
+        reference:&Moe2AwardReference,slot:&Moe2ExecSlot,
+    )->std::io::Result<Self>{
+        let bad=||std::io::Error::new(std::io::ErrorKind::InvalidData,"minimal price differs from its original signed Job or accepted history");
+        let point=parent.last_point().ok_or_else(bad)?;
+        let child=path.child();
+        if path.tip()!=point.block||path.anchor().block()!=slot.quote.quote_anchor
+            ||child.parent()!=slot.quote.quote_anchor||anchor.last_point().map(|p|p.block)!=Some(slot.quote.quote_anchor)
+            ||crate::palw_fork_choice_rule_e_leaf_v3::palw_committed_state_root_v2(anchor,params)!=child.parent_palw_commitment(){return Err(bad())}
+        let close=parent.fast_exec_close(slot.close)?.ok_or_else(bad)?;
+        let entry=close.close.rows.get(usize::try_from(slot.slot).map_err(|_|bad())?).ok_or_else(bad)?;
+        let registration=crate::palw_tb1::exec_registration::ExecRegistration::inspect_context(&entry.context).map_err(|_|bad())?;
+        let offer=parent.fast_cycle_offer(entry.offer)?.ok_or_else(bad)?;
+        let held=reference.parent_reservation(parent,point.daa_score).map_err(|_|bad())?;
+        if registration.key!=slot.registration||registration.quote!=Some(slot.quote)
+            ||offer.offer.version!=2||offer.offer.review.is_none()||offer.offer.source_anchor!=slot.quote.quote_anchor
+            ||offer.offer.job.quote!=slot.quote||!slot.matches_budget_acceptance(held).map_err(|_|bad())?
+            ||reference.close!=slot.close||reference.slot!=slot.slot||reference.reservation!=slot.reservation_key(){return Err(bad())}
+        Ok(Self{parent:point.block,preparation:child.block(),anchor:slot.quote.quote_anchor,
+            root:anchor.state_root(),reservation:slot.reservation_key(),minimal:true})
+    }
     pub fn state_block_for(&self, selected_parent: Hash64) -> Option<Hash64> {
         (self.parent == selected_parent).then_some(self.anchor)
     }
@@ -351,7 +378,7 @@ impl Moe2QuoteAnchorV1 {
         }
         let root = crate::palw_state_proof_v1::state_root_of_pinned_header_v1(header, preparation)
             .map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
-        Ok(Self { parent, preparation, anchor, root, reservation: slot.reservation_key() })
+        Ok(Self { parent, preparation, anchor, root, reservation: slot.reservation_key(), minimal: false })
     }
 }
 

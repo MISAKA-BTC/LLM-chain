@@ -5138,6 +5138,9 @@ impl VirtualStateProcessor {
         out.extend(state.fast_job_locked_fee_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
             kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
         ))?);
+        out.extend(state.minimal_review_fee_locked_outpoints().map_err(|_| PalwLocalTransitionFaultV1::Context(
+            kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::StoreUnreadable,
+        ))?);
         if self.palw_bond_params_v2.is_none() {return Ok(out);}
         for (key, record) in state.bonds_iter() {
             if self.palw_v2_bond_is_locked(state, key, record, now_daa, duty_gate)? {
@@ -5474,6 +5477,17 @@ impl VirtualStateProcessor {
         point: &kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
     ) -> Result<BlockHashMap<u64>, PalwLocalTransitionFaultV1> {
         let mut withheld = BlockHashMap::default();
+        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
+            for block in ghostdag_data.unordered_mergeset_without_selected_parent(){
+                if mergeset_non_daa.contains(block){continue}
+                if let Some((_,nominal))=self.minimal_declared_source_v1(*block).map_err(|e|
+                    PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "minimal merged source",&e.to_string())))?{
+                    // A non-selected source has no immediate, unique award.
+                    withheld.insert(*block,nominal);
+                }
+            }
+        }
         let Some(state_params) = self.palw_state_params_v2.as_ref() else {
             return Ok(withheld);
         };
@@ -11822,6 +11836,14 @@ impl VirtualStateProcessor {
                     continue;
                 }
             };
+            if self.native_redemption_params_v33.palw_fast_final600_at(header.daa_score).is_some()
+                && self.minimal_declared_source_v1(*blue).map_err(|e|
+                    PalwLocalTransitionFaultV1::Resource(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                        "minimal merged source",&e.to_string())))?.is_some(){
+                // Its dedicated monetary source is withheld in every anticone;
+                // it does not become another BASE claim or work credit.
+                continue;
+            }
             match self.palw_v2_check_attempt_admission(&header, state, state_params, point, None) {
                 Ok(Some(envelope)) => works.push(PalwMergedOwnedWorkV1::Attempt(
                     *blue,

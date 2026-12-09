@@ -5,6 +5,8 @@ pub(in crate::palw_tb1_holder) mod funding;
 pub(super) use funding::SendPermit;
 mod gc2;
 mod fast_cycle;
+mod minimal_review;
+mod resident_mining;
 mod schedule;
 mod release_packets;
 mod handover_votes;
@@ -117,6 +119,8 @@ pub(super) struct Exchange {
     schedule: schedule::Worker,
     gc2: gc2::Worker,
     fast_cycle: Option<fast_cycle::Worker>,
+    minimal_review: Option<minimal_review::Worker>,
+    resident_mining: Option<resident_mining::Worker>,
     root: PathBuf,
     listener: TcpListener,
     current_assignment: Option<AssignmentStart>,
@@ -198,6 +202,8 @@ impl Exchange {
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
             gc2: gc2::Worker::new(params),
             fast_cycle: fast_cycle::Worker::open(root, params)?,
+            minimal_review: minimal_review::Worker::open(root, params)?,
+            resident_mining: resident_mining::Worker::open(root, params)?,
             fees: funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
                     || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA))?,
@@ -246,6 +252,7 @@ impl Exchange {
 
     pub(super) fn set_new_payload_admission(&mut self, allowed: bool) {
         if let Some(worker) = &mut self.fast_cycle { worker.set_new_payload_admission(allowed); }
+        if let Some(worker) = &mut self.resident_mining { worker.set_new_payload_admission(allowed); }
     }
 
     pub(super) fn has_funding(&self) -> bool { self.fees.is_some() }
@@ -470,6 +477,13 @@ impl Exchange {
                 self.last_warning = Some(Instant::now());
             }
         }
+        if let Some(worker) = &mut self.minimal_review {
+            if let Err(error) = worker.poll_credit(native, tip, status.epoch)
+                && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                kaspa_core::warn!("[palw-minimal-gc2] Court-confirmed relay: {error}");
+                self.last_warning = Some(Instant::now());
+            }
+        }
         let mut incoming = None;
         if self.schedule.enabled() {
             if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
@@ -492,6 +506,10 @@ impl Exchange {
                     let mut stream = TimedStream::new(socket, Duration::from_secs(2))?;
                     let mut header = [0; 4];
                     stream.read_exact(&mut header)?;
+                    if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
+                        return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
+                            .receive(native,tip,status.epoch,&header,&mut stream);
+                    }
                     if &header == fast_cycle::TAG {
                         return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
                             .receive(native,tip,status.epoch,&self.settings,&mut stream);
@@ -642,6 +660,10 @@ impl Exchange {
             return result;
         };
         if index.is_none() {
+            if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
+                return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
+                    .receive(native,tip,status.epoch,&header,&mut stream);
+            }
             if &header == fast_cycle::TAG {
                 return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
                     .receive(native,tip,status.epoch,&self.settings,&mut stream);

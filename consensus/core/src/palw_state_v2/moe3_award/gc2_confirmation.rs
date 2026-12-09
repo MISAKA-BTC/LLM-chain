@@ -17,6 +17,10 @@ use crate::{
 };
 use kaspa_math::Uint512;
 use super::gc2_discovery::Gc2Search;
+pub use super::gc2_discovery::Gc2Search as Gc2ConfirmationSearchV1;
+mod minimal_source;
+pub use minimal_source::{MinimalRewardSourceProofV1, MinimalSourceConfirmationV1,
+    prepare_minimal_source_confirmation_v1, validate_minimal_source_activation_v1};
 use std::io::{self, Error, ErrorKind};
 
 fn invalid(why: &'static str) -> Error { Error::new(ErrorKind::InvalidData, why) }
@@ -39,7 +43,18 @@ pub enum Gc2ConfirmationOpeningV1<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ConfirmationPurpose { MonetaryRelease, MinimalSource }
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ConfirmationOrigin {
+    MonetaryAward(AwardReceipt),
+    MinimalFinal(crate::palw_state_v2::court6h::VerifiedMinimalFinalV1),
+}
+impl ConfirmationOrigin {
+    fn block(&self)->Hash64 {match self {Self::MonetaryAward(a)=>a.block,Self::MinimalFinal(f)=>f.block()}}
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Binding {
+    purpose: ConfirmationPurpose,
     profile: Hash64,
     claim: Hash64,
     selected_parent: Hash64,
@@ -58,7 +73,7 @@ pub struct Gc2ConfirmationRequestV1<'a> {
     manifest: IsolatedGc2Manifest,
     source: OriginalSource,
     own: SelectedCertificationReceipt,
-    award: AwardReceipt,
+    origin: ConfirmationOrigin,
     search: Gc2Search,
     page: Vec<Hash64>,
     after: Hash64,
@@ -153,11 +168,12 @@ pub(in crate::palw_state_v2) fn prepare_gc2_confirmation_v1<'a>(
     Ok(Gc2ConfirmationOpeningV1::Prepared(Gc2ConfirmationRequestV1 {
         current,
         binding: Binding {
+            purpose:ConfirmationPurpose::MonetaryRelease,
             profile, claim, selected_parent: parent_point.block,
             parent_inner_root: parent.state_root(), candidate: point.block,
             candidate_daa: point.daa_score, pre_maturity_inner_root: current.state_root(),
         },
-        manifest, source, own, award, search, page, after, capacity, max_award_bytes,
+        manifest, source, own, origin:ConfirmationOrigin::MonetaryAward(award), search, page, after, capacity, max_award_bytes,
         _read_workspace: workspace,
     }))
 }
@@ -195,10 +211,16 @@ impl Gc2ConfirmationRequestV1<'_> {
                 != child.parent_palw_commitment() {
             return Err(invalid("GC2 native anchor does not open selected child commitment"));
         }
+        let origin=match &self.origin {
+            ConfirmationOrigin::MonetaryAward(_)=>award_at(state,self.claim(),self.max_award_bytes)?.map(ConfirmationOrigin::MonetaryAward),
+            ConfirmationOrigin::MinimalFinal(_)=>state.minimal_native_final_receipt(self.claim())?.map(ConfirmationOrigin::MinimalFinal),
+        };
         Ok(Gc2AnchorAwardOpeningV1 { profile: self.profile(), claim: self.claim(), anchor: anchor.block(),
-            root: child.parent_palw_commitment(), award: award_at(state, self.claim(), self.max_award_bytes)? })
+            root: child.parent_palw_commitment(), origin })
     }
-    pub fn award_block(&self) -> Hash64 { self.award.block }
+    pub fn award_block(&self) -> Hash64 { self.origin.block() }
+    /// Separates local cache entries for legacy monetary R and native Final.
+    pub fn origin_kind(&self)->u8 {match self.binding.purpose {ConfirmationPurpose::MonetaryRelease=>0,ConfirmationPurpose::MinimalSource=>1}}
     pub fn profile(&self) -> Hash64 { self.binding.profile }
     pub fn manifest(&self) -> &IsolatedGc2Manifest { &self.manifest }
     /// Recheck retained candidates first, then visit the next selected receipt page.
@@ -239,7 +261,7 @@ pub struct Gc2AnchorAwardOpeningV1 {
     claim: Hash64,
     anchor: Hash64,
     root: Hash64,
-    award: Option<AwardReceipt>,
+    origin: Option<ConfirmationOrigin>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -329,11 +351,11 @@ impl Gc2ConfirmationWitnessV1 {
         {
             return Err(invalid("GC2 anchor differs from original context or installed profile"));
         }
-        let Some(award) = opening.award.as_ref() else {
-            return Ok(()); // Authenticated exact anchor genuinely predates R.
+        let Some(origin) = opening.origin.as_ref() else {
+            return Ok(()); // Authenticated exact anchor genuinely predates this origin.
         };
-        if award != &request.award {
-            return Err(invalid("GC2 confirmer anchor contains another monetary R"));
+        if origin != &request.origin {
+            return Err(invalid("GC2 confirmer anchor contains another immutable origin"));
         }
         let item = CountedWork {
             work: work.work, attempt: work.receipt.attempt,
@@ -431,7 +453,7 @@ impl Gc2ConfirmedDescendantsV1 {
         &self, parent: &PalwChainStateV2, current: &PalwChainStateV2, claim: Hash64,
     ) -> io::Result<()> {
         let binding = self.witness.binding;
-        if binding.claim != claim
+        if binding.purpose != ConfirmationPurpose::MonetaryRelease || binding.claim != claim
             || parent.last_point().map(|point| point.block) != Some(binding.selected_parent)
             || parent.state_root() != binding.parent_inner_root
             || current.last_point().map(|point| (point.block, point.daa_score))

@@ -572,6 +572,28 @@ impl VirtualStateProcessor {
         // differ. The match is written total anyway rather than asserted,
         // because a panic here would be a remote one.
         let mut paid_devnet_source = false;
+        if self.native_redemption_params_v33.palw_fast_final600_at(point.daa_score).is_some(){
+            use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable;
+            let body=if let Some(input)=template_state.as_ref(){input.candidate.transactions.clone()}
+                else{self.block_transactions_store.get(current).map_err(|_|PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?};
+            match self.minimal_source_from_body_v1(state,point.daa_score,&body){
+                Ok(Some(_))=>{
+                    if !projecting&&!matches!(&own_attempt_admission,PalwOwnAttemptAdmissionV2::Attempt(envelope)
+                        if envelope.attempt.class_id==state_params.base_class_id()){
+                        return Ok(PalwCandidateResultV3::Refused{stage:"minimal reward source",why:"source has no admitted BASE carrier".into()})
+                    }
+                    // The authenticated Job earns this declaration. The carrier
+                    // may not create a second ordinary BASE reward claim.
+                    paid_devnet_source=true;
+                }
+                Ok(None)=>{}
+                Err(e) if matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::NotFound|std::io::ErrorKind::Other)=>{
+                    return Err(PalwLocalTransitionFaultV1::Resource(
+                        kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("minimal reward source",&e.to_string())))
+                }
+                Err(e)=>return Ok(PalwCandidateResultV3::Refused{stage:"minimal reward source",why:e.to_string()}),
+            }
+        }
         if self.native_redemption_params_v33.is_paid_devnet() && !projecting {
             use kaspa_consensus_core::{
                 palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
@@ -1027,6 +1049,7 @@ impl VirtualStateProcessor {
             extras.gc2_idle_source=gc2_idle_source;
             extras.gc2_dealer_stage_debits.clone_from(&ctx.gc2_stage_debits);
             extras.fast_job_original_debits.clone_from(&ctx.fast_job_debits);
+            extras.minimal_review_fee_debits.clone_from(&ctx.review_fee_debits);
             extras.gc2_panel_enrollments = gc2_panel_enrollments;
             extras.gc2_selected_frames=gc2_selected_frames;
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
@@ -1568,6 +1591,24 @@ impl VirtualStateProcessor {
                         Err(RuleError::LocalNativeCapacityUnavailable(why)) => return Err(why.into()),
                         Err(RuleError::LocalNativeStateContextUnavailable(why)) => return Err(PalwLocalTransitionFaultV1::Context(why)),
                         Err(why) => return Ok(PalwCandidateResultV3::Refused { stage: "UTXO maturity commitment", why: why.to_string() }),
+                    }
+                }
+                if !projecting {
+                    if let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(point.daa_score) {
+                        let capacity = |why| NativeCoverageV1::unsupported::<Self>("minimal confirmed credit archive", why);
+                        for entry in &delta.entries {
+                            let Some(confirmed) = next.minimal_confirmed_credit_change(entry, delta.point)
+                                .map_err(|_| capacity("native confirmation changed after successful fold"))? else { continue };
+                            let bytes = confirmed.frame_bytes().map_err(|_| capacity("confirmed envelope encoding failed"))?;
+                            let frame = kaspa_consensus_core::palw_gc2::certificate::minimal::MinimalCertificateEnvelopeV1::read(profile, &bytes)
+                                .map_err(|_| capacity("confirmed envelope exceeds signed transport profile"))?;
+                            let verified = frame.authenticate(confirmed).map_err(|_| capacity("confirmed locator differs from its native source"))?;
+                            let prepared = crate::model::stores::gc2_certificates::PreparedSelectedGc2Frame::from_verified(
+                                profile, confirmed.original_block(), current, &verified)
+                                .map_err(|_| capacity("confirmed frame reservation unavailable"))?;
+                            ctx.gc2_observed_frames.try_reserve(1).map_err(|_| capacity("confirmed archive allocation unavailable"))?;
+                            ctx.gc2_observed_frames.push(prepared);
+                        }
                     }
                 }
                 let observation = court_observation_guard.finish().map(|outcomes| {

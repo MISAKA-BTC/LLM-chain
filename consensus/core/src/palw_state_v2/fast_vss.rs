@@ -19,11 +19,13 @@ use std::{
 };
 
 mod release;
+mod review;
 mod transition;
 mod validation;
 pub use release::{
     FastCertificateReceiptV1, FastPublicationPacketV1, FastRoundFreezeReceiptV1, VerifiedFastFreezeV1, VerifiedPublicationV1,
     freeze_commitment, verify_freeze_scope, verify_publication,
+    certificate_from_route,
 };
 pub(super) use release::{bind_publication, bind_round_freeze};
 pub(super) use transition::{advance, bind_packet};
@@ -98,7 +100,32 @@ pub struct CycleVssStateV1 {
 }
 impl CycleVssStateV1 {
     pub fn id(&self) -> Hash64 {
-        cycle_id(self.plan.lease, self.plan.cycle_sequence)
+        if self.plan.version == 2 {
+            crate::palw_minimal_randomness_v1::review_cycle_id(&self.plan)
+        } else {
+            cycle_id(self.plan.lease, self.plan.cycle_sequence)
+        }
+    }
+    pub fn phase_bounds(&self, state: &PalwChainStateV2) -> io::Result<[u64; 6]> {
+        if self.plan.version == 2 {
+            let bounds = review::check_scope(state, self)?.bounds().map_err(invalid)?;
+            return Ok(bounds[..6].try_into().expect("six preparation bounds"));
+        }
+        let lease = state.fast_cycle_lease(self.plan.lease)?.ok_or_else(|| invalid("cycle lost phase lease"))?;
+        lease.lease.phases.absolute(self.profile.cycle_start(self.plan.cycle_sequence).map_err(invalid)?).map_err(invalid)
+    }
+    fn ready_deadline(&self, state: &PalwChainStateV2) -> io::Result<u64> {
+        if self.plan.version == 2 {
+            return Ok(review::check_scope(state, self)?.bounds().map_err(invalid)?[6]);
+        }
+        self.profile.cycle_start(self.plan.cycle_sequence).map_err(invalid)
+    }
+    fn expiry_ms(&self, state: &PalwChainStateV2) -> io::Result<u64> {
+        if self.plan.version == 2 {
+            return Ok(state.fast_cycle_lease(self.plan.lease)?.ok_or_else(|| invalid("review lost original retention lease"))?.lease.coverage_until_ms);
+        }
+        self.profile.cycle_start(self.plan.cycle_sequence).map_err(invalid)?
+            .checked_add(crate::palw_fast_final600::PAYLOAD_EXPIRE_MS).ok_or_else(|| invalid("cycle expiry overflow"))
     }
     pub fn ready(&self) -> Option<CycleReadyReceiptV1> {
         match self.outcome {
@@ -106,8 +133,11 @@ impl CycleVssStateV1 {
             _ => None,
         }
     }
-    fn round_refs(&self, state: &PalwChainStateV2) -> io::Result<[ExecutionRoundRefV2; 2]> {
+    pub fn round_refs(&self, state: &PalwChainStateV2) -> io::Result<[ExecutionRoundRefV2; 2]> {
         let lease = state.fast_cycle_lease(self.plan.lease)?.ok_or_else(|| invalid("cycle lost its signed lease"))?;
+        if self.plan.version == 2 {
+            return review::check_scope(state, self)?.round_refs(&lease.lease, &self.profile).map_err(invalid);
+        }
         self.plan.round_refs(&lease.lease, &self.profile).map_err(invalid)
     }
 }
@@ -189,6 +219,9 @@ impl PalwChainStateV2 {
             return Err(invalid("cycle row changed its immutable scope"));
         }
         Ok(Some(row))
+    }
+    pub fn fast_vss_round(&self, round: Hash64) -> io::Result<Option<(CycleVssStateV1, u8)>> {
+        find_round(self, round)
     }
     pub fn fast_vss_ready(&self, lease: Hash64, sequence: u64) -> io::Result<Option<CycleReadyReceiptV1>> {
         Ok(self.fast_vss_cycle(cycle_id(lease, sequence))?.and_then(|row| row.ready()))
@@ -308,7 +341,7 @@ pub fn verify_packet(
     let clock = super::fast_jobs::inclusion_clock(params, native, state, &row.profile)?;
     transition::project_cuts(state, &mut row, point, clock)?;
     let lease = state.fast_cycle_lease(row.plan.lease)?.ok_or_else(|| invalid("cycle packet lost its native lease"))?;
-    let limits = lease.lease.phases.absolute(row.profile.cycle_start(row.plan.cycle_sequence).map_err(invalid)?).map_err(invalid)?;
+    let limits = row.phase_bounds(state)?;
     let left = limits[phase as usize + 1];
     let right = limits[phase as usize + 2];
     if !(left < clock.0 && clock.0 <= right)

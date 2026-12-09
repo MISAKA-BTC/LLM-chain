@@ -1098,17 +1098,26 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         if request.extra_data.starts_with(b"MOE3SRC") && source.is_none() {
             return Err(moe3_invalid_request(None, "unknown MOE3 source contract".into()));
         }
-        let (script_public_key, miner_extra, funding_job) = if let Some(contract) = source {
-            // The request dedicates this template's worker destination to a
-            // single job. The selected-parent and candidate-DAA checks below
-            // verify the Original and its reserved slot before returning it.
+        let (script_public_key, miner_extra, funding_job, minimal_source) = if let Some(contract) = source {
             let job = moe3_award::source_template_reference(self.config.params.genesis.hash, &request.extra_data)
                 .map_err(|why| moe3_invalid_request(None, why.to_owned()))?;
-            (contract.script(self.config.params.genesis.hash, job), &[][..], Some((job, contract)))
+            let (source_parent,quote)=session.spawn_blocking(move|c|{
+                let parent=c.get_sink();
+                (parent,c.palw_minimal_reward_source_quote_v1(parent,job))
+            }).await;
+            let quote=quote.map_err(|e|moe3_rpc_error(e,source_parent,Some(job.claim)))?;
+            let minimal=quote.is_some();
+            if quote.as_ref().is_some_and(|q|q.issued_sompi==0){
+                return Err(moe3_invalid_request(Some(job.claim),"zero CCU reward has no monetary source".into()));
+            }
+            let extra=if minimal{kaspa_consensus_core::palw_minimal_reward_v1::source_marker(job.claim)}else{Vec::new()};
+            (contract.script(self.config.params.genesis.hash, job), extra, Some((job, contract)),minimal)
         } else {
-            (kaspa_txscript::pay_to_address_script(&request.pay_address), request.extra_data.as_slice(), None)
+            (kaspa_txscript::pay_to_address_script(&request.pay_address), request.extra_data.clone(), None,false)
         };
-        let extra_data = version().as_bytes().iter().chain(once(&(b'/'))).chain(miner_extra).cloned().collect::<Vec<_>>();
+        let extra_data = if minimal_source{miner_extra}else{
+            version().as_bytes().iter().chain(once(&(b'/'))).chain(&miner_extra).cloned().collect::<Vec<_>>()
+        };
         let miner_data: MinerData = MinerData::new(script_public_key, extra_data);
         let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
 
@@ -4172,6 +4181,83 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
+        if request.view == "natural-target-v1" {
+            let (tip, snapshot) = crate::natural_target::parse_status(&request.key)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, view) = session.spawn_blocking(move |api| api.palw_natural_target_status_v1(tip, snapshot))
+                .await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            return Ok(GetPalwFenceScheduleResponse {
+                available: true, found: view.is_some(), now_daa,
+                view_json: view.unwrap_or_else(|| serde_json::json!({
+                    "version": 1, "selectedBlock": tip, "selectedDaa": now_daa,
+                    "state": null, "reason": "no native target snapshot at this selected parent",
+                })).to_string(),
+            });
+        }
+        if request.view == "natural-job-economics-v1" {
+            let (tip, maximum_ccu, job) = crate::natural_target::parse_quote(&request.key)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            static ECONOMIC_QUOTE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = ECONOMIC_QUOTE.try_acquire().map_err(|_| RpcError::General("model-target quote is busy".into()))?;
+            let input_job = job.id();
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, terms) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_natural_job_economics_v1(tip, &job, maximum_ccu)
+            }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            let view = crate::natural_target::quote_view(tip, now_daa, input_job, &terms)
+                .map_err(|e| moe3_rpc_error(e, tip, None))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: view.to_string() });
+        }
+        if request.view == "minimal-review-candidate-snapshot-v1" {
+            let (tip, offer) = crate::natural_target::parse_review_snapshot(&request.key)
+                .map_err(|e| RpcError::General(e.to_string()))?;
+            static REVIEW_SNAPSHOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = REVIEW_SNAPSHOT.try_acquire().map_err(|_| RpcError::General("candidate snapshot is busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, view) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                let (daa, snapshot) = api.palw_minimal_review_candidate_snapshot_v1(tip, &offer)?;
+                let view = crate::natural_target::review_snapshot_view(tip, daa, offer, &snapshot)?;
+                Ok::<_, std::io::Error>((daa, view))
+            }).await.map_err(|e| moe3_rpc_error(e, tip, None))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json: view.to_string() });
+        }
+        if request.view == "minimal-operator-preflight-v2" {
+            let (tip, body)=crate::minimal_services::operator_query(&request.key).map_err(|e|RpcError::General(e.to_string()))?;
+            static OPERATOR_PREFLIGHT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+            let permit=OPERATOR_PREFLIGHT.try_acquire().map_err(|_|RpcError::General("operator preflight is busy".into()))?;
+            let instance=self.consensus_manager.consensus();let session=instance.session().await;
+            let (now_daa,view)=session.spawn_blocking(move|api|{let _permit=permit;api.palw_minimal_operator_preflight_v1(tip,&body)})
+                .await.map_err(|e|moe3_rpc_error(e,tip,None))?;
+            return Ok(GetPalwFenceScheduleResponse{available:true,found:true,now_daa,view_json:view.to_string()});
+        }
+        if request.view == "minimal-review-fee-quote-v2" {
+            let (tip,offer,allocation,fee)=crate::minimal_services::fee_query(&request.key).map_err(|e|RpcError::General(e.to_string()))?;
+            let instance=self.consensus_manager.consensus();let session=instance.session().await;
+            let (now_daa,quote)=session.spawn_blocking(move|api|->std::io::Result<_>{
+                let quote=api.palw_minimal_review_fee_quote_v1(tip,offer,allocation,fee)?;
+                Ok((api.get_virtual_daa_score(),quote))
+            }).await.map_err(|e|moe3_rpc_error(e,tip,None))?;
+            let view=crate::minimal_services::fee_view(tip,offer,allocation,fee,quote.as_ref()).map_err(|e|moe3_rpc_error(e,tip,None))?;
+            return Ok(GetPalwFenceScheduleResponse{available:true,found:quote.is_some(),now_daa,view_json:view.to_string()});
+        }
+        if request.view == "minimal-review-fees-v2" {
+            let (tip,after,limit)=crate::minimal_services::pending_query(&request.key).map_err(|e|RpcError::General(e.to_string()))?;
+            let instance=self.consensus_manager.consensus();let session=instance.session().await;
+            let (now_daa,rows)=session.spawn_blocking(move|api|->std::io::Result<_>{
+                let rows=api.palw_minimal_pending_review_fees_v1(tip,after,limit)?;
+                Ok((api.get_virtual_daa_score(),rows))
+            }).await.map_err(|e|moe3_rpc_error(e,tip,None))?;
+            let view=serde_json::json!({"version":2,"selectedBlock":tip,"pending":rows.iter()
+                .map(|(offer,allocation)|serde_json::json!({"offer":offer,"allocation":allocation})).collect::<Vec<_>>(),
+                "nextAfter":rows.last().map(|(_,allocation)|allocation),"paid":false});
+            return Ok(GetPalwFenceScheduleResponse{available:true,found:!rows.is_empty(),now_daa,view_json:view.to_string()});
+        }
         if matches!(request.view.as_str(), "gc2-profile-v1" | "isolated-gc2-profile-v1") {
             if !request.key.is_empty() {
                 return Err(RpcError::General("GC2 profile view has no subject key".into()));

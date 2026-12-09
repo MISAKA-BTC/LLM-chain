@@ -4,7 +4,16 @@ fn h(n: u64) -> Hash64 {
     Hash64::from_u64_word(n)
 }
 
-fn profile() -> FastFinalProfileV1 {
+/// Explicit arithmetic fixture, never a deployed network preset.
+pub(super) fn profile() -> FastFinalProfileV1 {
+    use crate::palw_canonical_ccu_v1::{CanonicalMeterPolicyV1,CanonicalCostTableV1,CanonicalJobGeometryV1};
+    let meter=CanonicalMeterPolicyV1 {
+        version:1,primitive_set:h(90),table:CanonicalCostTableV1{version:1,matmul_mac:1,
+            elementwise:1,transcendental:2,weight_dtype_priced:true},
+        reference:CanonicalJobGeometryV1{input_tokens:1,generated_tokens:1},reference_contract:h(91),work_unit:1,
+        max_program_bytes:1024,max_logical_nodes:1024,max_positions:128,max_route_facts:128,
+        max_route_values:128,max_facts_bytes:100_000,max_ccu:1_000_000,
+    };
     FastFinalProfileV1 {
         network: h(1),
         activation_daa: 10,
@@ -14,11 +23,35 @@ fn profile() -> FastFinalProfileV1 {
         job_class: h(4),
         max_payload_bytes: 1_000_000,
         court: crate::palw_tb1::winner_capacity::fast_court::test_policy(),
-        economics: None,
-        meter: None,
-        retarget: None,
+        economics: Some(crate::palw_minimal_economics_v1::MinimalEconomicsPolicyV1 {
+            version:1,meter:meter.id(),reference_job:meter.reference_job_id(),
+            target_rule:crate::palw_minimal_economics_v1::target_rule_id(),
+            reward_rule:crate::palw_minimal_economics_v1::reward_rule_id(),reward_budget_policy:h(92),
+            base_reward_sompi:100,work_unit:meter.work_unit,target_cap:[255;32],
+        }),
+        meter: Some(meter),
+        retarget: Some(crate::palw_natural_target_v1::NaturalTargetPolicyV1 {
+            version:1,clock_policy:h(3),observation_window_ms:600_000,
+            minimum_target:[1;32],initial_target:[128;32],maximum_target:[255;32],
+            decrease_numerator:1,decrease_denominator:2,increase_numerator:2,increase_denominator:1,
+            max_winners_per_window:32,max_retained_snapshots:4,
+        }),
         max_jobs_per_cycle: 1,
-        review: None,
+        review: Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1 {
+            version:2,clock_policy:h(3),operator_boundary_policy:crate::palw_minimal_review_v1::operator::boundary_policy_id(),
+            candidate_rules:crate::palw_minimal_review_v1::hash_order_rule_id(),max_candidates:4,max_active_reviews:2,
+            max_registered_operators:8,max_operator_registrations:16,
+            randomness:crate::palw_minimal_randomness_v1::ReviewRandomnessPolicyV1 {
+                version:2,exchange_end_ms:10,complaints_end_ms:20,reveals_end_ms:30,consistent_end_ms:40,
+                ready_end_ms:50,freeze_end_ms:60,release_end_ms:70,certificate_end_ms:80,
+            },
+            supply:crate::palw_minimal_review_v1::supply::MinimalSupplyPolicyV1 {
+                version:2,probe_rule:crate::palw_minimal_review_v1::supply::probe_rule_id(),probes_per_tree:1,
+                startup_timeout_ms:10_000,max_probe_bytes:100_000,max_probe_fee_sompi:1_000,max_simultaneous_probes:1,
+            },
+            max_replacements:1,response_timeout_ms:1_000,role_liability_sompi:[100;2],role_fee_cap_sompi:[10;2],
+            replacement_fee_cap_sompi:[10;2],max_retained_bytes:1_000_000,
+        }),
     }
 }
 
@@ -53,7 +86,7 @@ fn minimal_start_cycle_and_mean_natural_win_target_are_distinct() {
     assert_eq!(p.cycle_start(8).unwrap() - p.cycle_start(7).unwrap(), EXECUTION_CYCLE_MS);
     let mut invalid=p; invalid.max_jobs_per_cycle=0;
     assert!(invalid.validate().is_err());
-    assert!(native_activation_ready().is_err());
+    assert!(native_activation_ready(&p).is_ok());
 }
 
 #[test]
@@ -175,8 +208,33 @@ fn fast_final_permit_equivocation_keeps_one_spend_right() {
 }
 
 #[test]
-fn fast_final_capability_cannot_be_enabled_by_configuration_only() {
-    assert!(native_activation_ready().is_err());
+fn native_activation_requires_every_supported_policy_and_preserves_the_explicit_cut() {
+    let p=profile();
+    native_activation_ready(&p).unwrap();
+    assert!(!p.active_at(p.activation_daa-1));assert!(p.active_at(p.activation_daa));
+    for missing in [FastFinalProfileV1{economics:None,..p},FastFinalProfileV1{meter:None,..p},
+        FastFinalProfileV1{retarget:None,..p},FastFinalProfileV1{review:None,..p}] {
+        assert!(native_activation_ready(&missing).is_err());
+        assert!(!missing.active_at(p.activation_daa));
+    }
+    let review=p.review.unwrap();let retarget=p.retarget.unwrap();let economics=p.economics.unwrap();
+    for invalid in [
+        FastFinalProfileV1{review:Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1{clock_policy:h(999),..review}),..p},
+        FastFinalProfileV1{review:Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1{operator_boundary_policy:h(999),..review}),..p},
+        FastFinalProfileV1{review:Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1{candidate_rules:h(999),..review}),..p},
+        FastFinalProfileV1{review:Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1{max_operator_registrations:0,..review}),..p},
+        FastFinalProfileV1{review:Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1{response_timeout_ms:u64::MAX,..review}),..p},
+        FastFinalProfileV1{review:Some(crate::palw_minimal_review_v1::MinimalReviewPolicyV1{replacement_fee_cap_sompi:[0;2],..review}),..p},
+        FastFinalProfileV1{retarget:Some(crate::palw_natural_target_v1::NaturalTargetPolicyV1{clock_policy:h(999),..retarget}),..p},
+        FastFinalProfileV1{economics:Some(crate::palw_minimal_economics_v1::MinimalEconomicsPolicyV1{work_unit:economics.work_unit+1,..economics}),..p},
+    ] {assert!(native_activation_ready(&invalid).is_err());}
+    let mut short=review;
+    short.supply.startup_timeout_ms=4*u64::from(short.supply.probes_per_tree)*p.court.claim_service_interval_ms().unwrap();
+    assert!(native_activation_ready(&FastFinalProfileV1{review:Some(short),..p}).is_err());
+    short.supply.startup_timeout_ms+=1;
+    assert!(native_activation_ready(&FastFinalProfileV1{review:Some(short),..p}).is_ok());
+    let mut aliased=review;aliased.randomness.release_end_ms=aliased.randomness.freeze_end_ms;
+    assert!(native_activation_ready(&FastFinalProfileV1{review:Some(aliased),..p}).is_err());
 }
 
 #[test]

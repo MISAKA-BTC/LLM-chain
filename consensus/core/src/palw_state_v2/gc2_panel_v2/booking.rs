@@ -569,6 +569,14 @@ impl PalwChainStateV2 {
         reference: crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
         original_bytes: u64,
     ) -> Result<bool, &'static str> {
+        if let Some(terms) = registration.fast_final {
+            let offer=self.fast_cycle_offer_for_terms(&terms).map_err(|_|"invalid native minimal Job")?
+                .ok_or("missing native minimal Job")?;
+            let lease=self.fast_cycle_lease(offer.offer.lease).map_err(|_|"invalid original minimal lease")?
+                .ok_or("missing original minimal lease")?;
+            return self.fast_court_native_demand_fits(&terms,original_bytes,lease.profile.court.per_turn)
+                .map_err(|_|"invalid prior minimal material reservation");
+        }
         let manifest = self.gc2_protocol_manifest().map_err(|_| "invalid GC2 stock profile")?;
         if !manifest.is_some_and(|manifest| manifest.version == 2) {
             return Ok(self.winner_work_material_bytes(reference.reservation) == Some(original_bytes));

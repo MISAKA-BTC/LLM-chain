@@ -2361,6 +2361,169 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_fast_exec_registration_v1(&self, tip: Hash64, close: Hash64, slot: u64)
+        -> std::io::Result<Option<Vec<u8>>> {
+        self.with_gc2_candidate_clock(tip, |_,_| {
+            self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip, |state,_| {
+                if state.fast_exec_close(close)?.is_none() {return Ok(None)}
+                let body=self.virtual_processor.qf1_source_block_at(state,close).map_err(std::io::Error::other)?;
+                let (context,_,_)=state.execution_registration(&body,slot)?;
+                Ok(Some(context.to_vec()))
+            }))
+        })
+    }
+    fn palw_fast_exec_close_v2(&self, tip: BlockHash, cycle: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::fast_jobs::execution::PreparedExecCloseV2>> {
+        self.with_gc2_candidate_clock(tip, |_,daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
+                let Some(row)=state.fast_vss_cycle(cycle)? else{return Ok(None)};
+                if row.plan.version!=1 || row.ready().is_none() || state.fast_exec_close_for_cycle(cycle)?.is_some(){return Ok(None)}
+                let now=kaspa_consensus_core::palw_state_v2::fast_jobs::inclusion_clock(
+                    &self.config.params,self,state,&row.profile)?;
+                if now.0>=row.profile.cycle_start(row.plan.cycle_sequence).map_err(std::io::Error::other)?{return Ok(None)}
+                kaspa_consensus_core::palw_state_v2::fast_jobs::execution::prepare(&self.config.params,state,cycle,daa).map(Some)
+            }))
+        })
+    }
+    fn palw_minimal_producer_work_v1(&self, tip: BlockHash, offer: Hash64, prompt: &[u32])
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::producer::ProducerWorkV1>> {
+        self.with_gc2_candidate_clock(tip, |_,_| {
+            self.virtual_processor.minimal_producer_work_v1(tip, offer, prompt)
+        })
+    }
+    fn palw_minimal_facts_work_v1(&self, tip: BlockHash, claim: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::FactsWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::{original_locator,FactsWorkV1};
+        self.with_gc2_candidate_clock(tip,|_,daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
+                let Some((original,execution))=original_locator(state,claim)? else{return Ok(None)};
+                let origin=self.virtual_processor.qf1_source_block_at(state,original).map_err(std::io::Error::other)?;
+                let close=self.virtual_processor.qf1_source_block_at(state,execution).map_err(std::io::Error::other)?;
+                FactsWorkV1::read(&self.config.params,state,claim,daa,&origin,&close)
+            }))
+        })
+    }
+    fn palw_minimal_reward_source_quote_v1(&self, tip: BlockHash,
+        reference: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1>> {
+        self.with_gc2_candidate_clock(tip,|_,daa| self.read_holder_state(tip,|state,_| {
+            self.virtual_processor.minimal_source_quote_v1(state,reference,daa)
+        }))
+    }
+    fn palw_minimal_supply_work_v1(&self, tip: BlockHash, claim: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::SupplyWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::{original_locator,SupplyWorkV1};
+        self.with_gc2_candidate_clock(tip,|_,daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
+                let Some((original,execution))=original_locator(state,claim)? else{return Ok(None)};
+                let origin=self.virtual_processor.qf1_source_block_at(state,original).map_err(std::io::Error::other)?;
+                let close=self.virtual_processor.qf1_source_block_at(state,execution).map_err(std::io::Error::other)?;
+                SupplyWorkV1::read(&self.config.params,state,claim,daa,&origin,&close)
+            }))
+        })
+    }
+    fn palw_minimal_original_replay_work_v1(&self, tip: BlockHash, claim: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::OriginalReplayWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::{original_locator,OriginalReplayWorkV1};
+        self.with_gc2_candidate_clock(tip,|_,_| {
+            self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
+                let Some((original,execution))=original_locator(state,claim)? else{return Ok(None)};
+                let origin=self.virtual_processor.qf1_source_block_at(state,original).map_err(std::io::Error::other)?;
+                let close=self.virtual_processor.qf1_source_block_at(state,execution).map_err(std::io::Error::other)?;
+                OriginalReplayWorkV1::read(state,claim,&origin,&close)
+            }))
+        })
+    }
+    fn palw_minimal_final_payloads_v1(&self, tip: BlockHash, claim: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::FinalWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::{original_locator,FinalWorkV1};
+        self.with_gc2_candidate_clock(tip,|_,daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
+                let Some((original,execution))=original_locator(state,claim)? else{return Ok(None)};
+                let origin=self.virtual_processor.qf1_source_block_at(state,original).map_err(std::io::Error::other)?;
+                let close=self.virtual_processor.qf1_source_block_at(state,execution).map_err(std::io::Error::other)?;
+                FinalWorkV1::read(&self.config.params,state,claim,daa,&origin,&close)
+            }))
+        })
+    }
+
+    fn palw_natural_target_status_v1(&self, tip: BlockHash, snapshot: Option<Hash64>)
+        -> std::io::Result<(u64, Option<serde_json::Value>)> {
+        self.with_gc2_candidate_clock(tip, |_, _| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                let point = state.last_point().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))?;
+                if point.block != tip { return Err(std::io::ErrorKind::WouldBlock.into()); }
+                let view = if let Some(id) = snapshot {
+                    state.natural_target_snapshot(id)?.map(|row| serde_json::json!({
+                        "version": 1, "snapshot": id, "profile": row.profile,
+                        "sequence": row.sequence, "windowOpenedMs": row.opened_ms,
+                        "globalTarget": row.target, "previous": row.previous,
+                        "acceptedBlock": row.accepted.block, "acceptedDaa": row.accepted.daa_score,
+                        "acceptedBlueScore": row.accepted.blue_score,
+                        "completedWinners": row.completed_winners.len(), "update": row.update,
+                        "retainedSnapshot": true,
+                    }))
+                } else { state.natural_target_status()? };
+                Ok((point.daa_score, view.map(|state| serde_json::json!({
+                    "version": 1, "selectedBlock": tip, "selectedDaa": point.daa_score,
+                    "selectedBlueScore": point.blue_score, "state": state,
+                }))))
+            }))
+        })
+    }
+
+    fn palw_natural_job_economics_v1(&self, tip: BlockHash,
+        job: &kaspa_consensus_core::palw_fast_final600::offer::StaticJobV1, maximum_ccu: u128)
+        -> std::io::Result<(u64, kaspa_consensus_core::palw_minimal_economics_v1::FrozenJobEconomicsV1)> {
+        self.with_gc2_candidate_clock(tip, |_, candidate_daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                if state.last_point().is_none_or(|point| point.block != tip) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                let quote = state.quote_fast_job_economics(&self.config.params, job, tip, candidate_daa, maximum_ccu)?;
+                Ok((candidate_daa, *quote.terms()))
+            }))
+        })
+    }
+
+    fn palw_minimal_review_candidate_snapshot_v1(&self, tip: BlockHash,
+        offer: &kaspa_consensus_core::palw_fast_final600::offer::JobOfferV1)
+        -> std::io::Result<(u64, kaspa_consensus_core::palw_minimal_review_v1::MinimalCandidateSnapshotV1)> {
+        self.with_gc2_candidate_clock(tip, |candidate_blue, candidate_daa| {
+            let locked=self.palw_locked_bond_outpoints_checked_v3().map_err(std::io::Error::other)?
+                .into_iter().collect::<std::collections::BTreeSet<_>>();
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                if state.last_point().is_none_or(|point| point.block != tip) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                let snapshot = kaspa_consensus_core::palw_state_v2::minimal_review::derive_candidate_snapshot(
+                    &self.config.params, state, offer)?;
+                let mut prepared = offer.clone();
+                prepared.review.as_mut().ok_or(std::io::ErrorKind::InvalidData)?.candidate_snapshot = snapshot.id();
+                let lease = state.fast_cycle_lease(prepared.lease)?.ok_or(std::io::ErrorKind::InvalidData)?;
+                prepared.validate(&lease.profile)?;
+                kaspa_consensus_core::palw_state_v2::fast_jobs::preflight_unsigned(
+                    &self.config.params,self,state,&prepared,candidate_blue,candidate_daa,
+                    |input|self.get_virtual_utxo_entry(*input),|input|locked.contains(input))?;
+                Ok((candidate_daa, snapshot))
+            }))
+        })
+    }
+
+    fn palw_minimal_review_replay_work_v1(&self, tip: BlockHash, claim: Hash64,
+        role: kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1, allocation: Hash64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::ReplayWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::{replay_locator, ReplayWorkV1};
+        self.with_gc2_candidate_clock(tip, |_, _| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| self.read_holder_state(tip, |state, _| {
+                let Some((original, execution)) = replay_locator(state, claim, role, allocation)? else { return Ok(None) };
+                let origin = self.virtual_processor.qf1_source_block_at(state, original).map_err(std::io::Error::other)?;
+                let close = self.virtual_processor.qf1_source_block_at(state, execution).map_err(std::io::Error::other)?;
+                ReplayWorkV1::read(state, claim, role, allocation, &origin, &close)
+            }))
+        })
+    }
+
     fn palw_fast_job_original_funding_v1(&self, tip: Hash64, offer: Hash64, payload: &[u8],
         input: kaspa_consensus_core::tx::TransactionOutpoint)
         -> std::io::Result<Option<kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding>> {
@@ -2379,6 +2542,53 @@ impl ConsensusApi for Consensus {
             }
             Ok(quote.filter(|q|q.source_amount()==entry.amount
                 && kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)==Some(q.payer())))
+        })
+    }
+
+    fn palw_minimal_operator_preflight_v1(&self, tip: Hash64,
+        body: &kaspa_consensus_core::palw_minimal_review_v1::operator::MinimalOperatorRegistrationV1)
+        -> std::io::Result<(u64,serde_json::Value)> {
+        self.with_gc2_candidate_clock(tip,|_,daa| {
+            self.virtual_processor.gc2_checked_history_read_v1(|| {
+                let entry=self.get_virtual_utxo_entry(body.bond.0);
+                let view=self.read_holder_state(tip,|state,_|
+                    kaspa_consensus_core::palw_state_v2::minimal_operator::preflight(
+                        &self.config.params,state,body,daa,entry.as_ref().map(|e|e.amount)))?;
+                if self.get_sink()!=tip || self.get_virtual_utxo_entry(body.bond.0)!=entry {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                Ok((daa,view))
+            })
+        })
+    }
+
+    fn palw_minimal_review_fee_quote_v1(&self, tip: Hash64, offer: Hash64, allocation: Hash64, transaction_fee: u64)
+        -> std::io::Result<Option<kaspa_consensus_core::palw_minimal_review_v1::fees::MinimalReviewFeeQuoteV1>> {
+        self.virtual_processor.gc2_checked_history_read_v1(|| {
+            if self.get_sink()!=tip {return Err(std::io::ErrorKind::WouldBlock.into());}
+            let Some(quote)=self.read_holder_state(tip,|state,_|state.minimal_review_fee_quote(offer,allocation,transaction_fee))?
+                else {return Ok(None)};
+            let Some(entry)=self.get_virtual_utxo_entry(quote.input) else{return Ok(None)};
+            if quote.parent!=tip || quote.input_amount!=entry.amount
+                || kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_payload(&entry.script_public_key)
+                    !=Some(kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&quote.payer_key))
+                || self.palw_bond_payout_payload_v2(kaspa_consensus_core::palw_state_v2::PalwBondKeyV2(quote.input)).is_some()
+                || entry.is_coinbase && !kaspa_consensus_core::dns_finality::coinbase_spend_settled(
+                    entry.block_daa_score,self.get_virtual_daa_score(),self.config.params.coinbase_spend_maturity(),None)
+            {return Ok(None)}
+            if self.get_sink()!=tip || self.get_virtual_utxo_entry(quote.input).as_ref()!=Some(&entry){
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Ok(Some(quote))
+        })
+    }
+    fn palw_minimal_pending_review_fees_v1(&self, tip: Hash64, after: Option<Hash64>, limit: u32)
+        -> std::io::Result<Vec<(Hash64,Hash64)>> {
+        self.virtual_processor.gc2_checked_history_read_v1(|| {
+            if self.get_sink()!=tip{return Err(std::io::ErrorKind::WouldBlock.into());}
+            let result=self.read_holder_state(tip,|state,_|state.minimal_pending_review_fees_after(after,limit))?;
+            if self.get_sink()!=tip{return Err(std::io::ErrorKind::WouldBlock.into());}
+            Ok(result)
         })
     }
 
@@ -2941,6 +3151,10 @@ impl ConsensusApi for Consensus {
                 if source.reference != job { return Err(Error::new(ErrorKind::InvalidInput, FundingError::SourceMismatch)); }
                 let (slot, _) = self.virtual_processor.read_private_moe2_reserved_terms(parent, source).map_err(Error::other)?;
                 if slot.quote.plan != Moe2WorkerPlan::Moe3Atoms { return Err(Error::new(ErrorKind::Unsupported, "funding request names a legacy MOE2 job")); }
+                if state.fast_final_contract_exists(job.claim)? {
+                    self.virtual_processor.minimal_source_quote_v1(state,job,daa)?
+                        .ok_or_else(||Error::new(ErrorKind::InvalidData,"minimal source lost original reward authority"))?;
+                }
                 Ok(())
             };
             read().map_err(|error| SelectedStateError::attach(state.state_root(), error))

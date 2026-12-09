@@ -1469,6 +1469,8 @@ mod gc2_certificate_relay_v1;
 mod gc2_virtual_v1;
 mod gc2_ancestry_v1;
 mod gc2_maturity_rewind_v1;
+mod minimal_reward_source_v1;
+pub(super) use minimal_reward_source_v1::MinimalSourceBlocksV1;
 mod gc2_history_checked_v1;
 mod palw_historical_state_v1;
 pub(crate) use palw_historical_state_v1::PalwHistoricalStateV1;
@@ -6205,6 +6207,16 @@ impl VirtualStateProcessor {
         use kaspa_consensus_core::{errors::tx::TxRuleError,palw_state_v2::gc2_dealer_publication as publication,tx::PopulatedTransaction};
         let Some(outpoint)=first_locked_input(tx,&gate.locked) else{return Ok(())};
         let refused=||TxRuleError::SpendsNonReleasableBond(outpoint);
+        if tx.payload.starts_with(kaspa_consensus_core::palw_minimal_review_v1::fees::TAG) {
+            let (_,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;
+            let entries=tx.inputs.iter().map(|i|view.get(&i.previous_outpoint)).collect::<Option<Vec<_>>>().ok_or_else(refused)?;
+            let carrier=PopulatedTransaction::new(tx,entries);
+            return match kaspa_consensus_core::palw_state_v2::minimal_review_fee::verify_live_payment(
+                &self.native_redemption_params_v33,state,&carrier) {
+                Ok(Some(quote)) if quote.input==outpoint && quote.parent==parent=>Ok(()),
+                _=>Err(refused()),
+            };
+        }
         if !self.native_redemption_params_v33.isolated_gc2_profile_at(daa).is_some_and(|p|p.manifest().version==2)
             || !publication::may_contain_gc2_stage(&tx.payload) {return Err(refused());}
         let (scope,state)=gate.case_source_parent.as_ref().filter(|(p,_)|*p==parent).ok_or_else(refused)?;

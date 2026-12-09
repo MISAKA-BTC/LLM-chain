@@ -39,7 +39,10 @@ pub(crate) fn authorization_read_bound(route: &PalwKernelRouteStateV1) -> io::Re
     if public_bytes > crate::palw_gc2::public_activation::MAX_BYTES {
         return Err(invalid());
     }
-    MAX_AUTHORIZATION_READ_BYTES.checked_add(public_bytes).ok_or_else(invalid)
+    let minimal = if super::super::fast_jobs::execution::has_sources(route) {
+        super::super::fast_jobs::execution::EXTRA_SOURCE_READ_MAX
+    } else { 0 };
+    MAX_AUTHORIZATION_READ_BYTES.checked_add(public_bytes).and_then(|n|n.checked_add(minimal)).ok_or_else(invalid)
 }
 const SOURCE_CLOSE: &[u8] = b"G14CLSE1";
 
@@ -100,6 +103,8 @@ impl OriginalSource {
             TRACE_RETENTION_VERSION => manifest.version == FAULT_STOCK_VERSION
                 && trace_retention_policy(profile, self.open_daa).is_some_and(|rule|
                     rule.until_exclusive(self.deadline).is_some() && self.work.expiry_policy == rule.expiry_commitment(funded)),
+            crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION => manifest.version == FAULT_STOCK_VERSION
+                && self.work.expiry_policy != Hash64::default(),
             _ => false,
         };
         if !contract_valid
@@ -253,7 +258,8 @@ fn decode_source(
         return Err(invalid());
     }
     let source: OriginalSource = borsh::from_slice(raw)?;
-    if (source.version != 1 && !crate::palw_gc2::registration::funds_court_fault(source.version)) || source.subject.original_id != claim {
+    if (!matches!(source.version, 1 | crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION)
+        && !crate::palw_gc2::registration::funds_court_fault(source.version)) || source.subject.original_id != claim {
         return Err(invalid());
     }
     Ok(Some(source))
@@ -301,9 +307,15 @@ fn authorization_extent(route: &PalwKernelRouteStateV1, claim: Hash64, source: &
             sum = sum.checked_add(raw.len()).ok_or_else(invalid)?;
         }
     }
-    let maximum = authorization_read_bound(route)?;
-    let public_bytes = maximum.checked_sub(MAX_AUTHORIZATION_READ_BYTES).ok_or_else(invalid)?;
-    sum = sum.checked_add(public_bytes).ok_or_else(invalid)?;
+    let public_bytes=route.aux.get(&(TABLE,gc2_protocol_profile::PUBLIC_ACTIVATION_KEY.to_vec())).map_or(0,Vec::len);
+    let minimal = if source.version==crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+        super::super::fast_jobs::execution::source_read_extent(route,source.work.registration_id)?
+    } else {0};
+    let maximum=MAX_AUTHORIZATION_READ_BYTES.checked_add(public_bytes)
+        .and_then(|n|n.checked_add(if minimal>0 {super::super::fast_jobs::execution::EXTRA_SOURCE_READ_MAX}else{0}))
+        .ok_or_else(invalid)?;
+    if maximum>authorization_read_bound(route)?{return Err(invalid())}
+    sum = sum.checked_add(public_bytes).and_then(|n|n.checked_add(minimal)).ok_or_else(invalid)?;
     if sum > maximum {
         return Err(invalid());
     }
@@ -320,6 +332,9 @@ pub(crate) fn read_source(
     forfeiture_authorization_preflight(route, claim)?;
     let profile = gc2_protocol_profile::read(route)?.ok_or_else(invalid)?;
     source.check_manifest(&profile.manifest)?;
+    if source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+        super::super::fast_jobs::execution::check_source(route, &source)?;
+    }
     let receipt: Option<(Hash64, u64)> = route.aux_row(TABLE, &key(b"R", claim));
     let close: Option<Hash64> = route.aux_row(TABLE, &key(SOURCE_CLOSE, claim));
     let intake: Qf1PanelOriginal = route
@@ -436,9 +451,13 @@ pub(crate) fn retain_source(
     )
     .map_err(|_| mismatch())?
     .ok_or_else(mismatch)?;
-    super::super::gc2_dealer_lifecycle::selected_slots::record_claim(
-        builder, point, source.work.registration_slot_key, source.subject.original_id, source.deadline, false,
-    )
+    if source.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION {
+        Ok(())
+    } else {
+        super::super::gc2_dealer_lifecycle::selected_slots::record_claim(
+            builder, point, source.work.registration_slot_key, source.subject.original_id, source.deadline, false,
+        )
+    }
 }
 
 pub(super) fn validate_snapshot(route: &PalwKernelRouteStateV1) -> io::Result<()> {

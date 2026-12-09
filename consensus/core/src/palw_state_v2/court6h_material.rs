@@ -57,9 +57,10 @@ pub(in crate::palw_state_v2) fn reserve_material_batch(
     let Some(route) = b.state.kernel_route.as_ref() else { return Ok(false) };
     let Some(c) = checked_contract(route, open.original).map_err(bad)? else { return Ok(false) };
     let now = accepting_clock(b, p, &c)?;
-    let end = response_end(&b.state, &c, now, open.unanswered_coordinates())
+    let startup=b.state.minimal_supply_accepts_open(open).map_err(bad)?;
+    let end = if startup { now } else { response_end(&b.state, &c, now, open.unanswered_coordinates())
         .map_err(bad)?
-        .ok_or_else(|| bad("ms material batch consumes the reserved data/replay/filing tail"))?;
+        .ok_or_else(|| bad("ms material batch consumes the reserved data/replay/filing tail"))? };
     if b.state.qf1_material_request_exists(open.original, open.actor) {
         return Ok(true);
     }
@@ -142,6 +143,11 @@ impl PalwChainStateV2 {
 fn validate_one(route: &PalwKernelRouteStateV1, claim: Hash64, actor: Hash64) -> io::Result<()> {
     let clock = get(route, claim, actor)?.ok_or_else(invalid)?;
     let c = checked_contract(route, claim)?.ok_or_else(invalid)?;
+    if let Some((start,end))=super::super::minimal_review::authenticated_startup_probe(route,claim,actor)? {
+        if clock.claim!=claim || clock.actor!=actor || clock.accepted_ms!=start || clock.deadline_ms!=end
+            ||clock.reply!=Some((clock.request,start)){return Err(invalid());}
+        return Ok(());
+    }
     let public = authenticated_public_window(route, claim)?.ok_or_else(invalid)?;
     let stages = c.court.stages(public.opened_ms).map_err(|_| invalid())?;
     let selected: Clock = borsh::from_slice(route.aux.get(&(TABLE, CLOCK.to_vec())).ok_or_else(invalid)?)?;
@@ -317,4 +323,9 @@ mod tests {
         route.aux.insert((TABLE, case_key(c.claim, actor)), borsh::to_vec(&clock).unwrap());
         assert!(validate_snapshot(state.kernel_route.as_ref().unwrap()).is_err());
     }
+}
+
+pub(in crate::palw_state_v2) fn startup_material_receipt_matches(route:&PalwKernelRouteStateV1,claim:Hash64,actor:Hash64,block:Hash64,clock_ms:u64)->io::Result<bool>{
+    Ok(get(route,claim,actor)?.is_some_and(|r|r.claim==claim&&r.actor==actor&&r.request==block
+        &&r.accepted_ms==clock_ms&&r.deadline_ms==clock_ms&&r.reply==Some((block,clock_ms))))
 }

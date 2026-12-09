@@ -61,7 +61,8 @@ pub(super) fn issue_on_first_maturity(
     let maturity = opening.maturity.as_ref().ok_or(bad("EXEC credit requires authenticated first maturity"))?;
     if !builder.state.model_mining_authorized_at_cut(award.model, point.daa_score, builder.extras.current_protocol_cut)
         || builder.state.bond(&award.miner).is_none_or(|bond| bond.status != PalwBondStatusV2::Active)
-        || builder.state.tb1_winner_close_assignment(maturity.close).is_none() {
+        || builder.state.execution_close_role_assignment(maturity.close)
+            .map_err(|_|bad("invalid EXEC credit native close authority"))?.is_none() {
         return Ok(());
     }
     let route = builder.state.kernel_route.as_ref().ok_or(bad("missing EXEC credit maturity state"))?;
@@ -104,6 +105,10 @@ impl PalwKernelRouteStateV1 {
     /// monetary custody during full or pruned native-state restoration.
     pub(in crate::palw_state_v2) fn check_issued_exec_credit_maturity(&self, work: Hash64) -> Result<(), &'static str> {
         let (award, claim, expiry) = self.issued_exec_credit(work).ok_or("invalid EXEC credit issuance owner")?;
+        if let Some(daa)=super::minimal_review::credit_maturity(self,claim,&award)? {
+            if expiry<=daa{return Err("minimal EXEC credit expires before first monetary maturity")}
+            return Ok(())
+        }
         if deferred_maturity(self, claim, &award)?.is_some_and(|maturity| expiry <= maturity.matured_daa) {
             return Err("deferred EXEC credit expires before its first maturity");
         }

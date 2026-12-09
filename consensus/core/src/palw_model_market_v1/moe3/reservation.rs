@@ -115,7 +115,31 @@ impl ReservationBook {
         weights: &[(Hash64, u128)],
         verification: Option<&[(VerificationRole, Hash64, u128)]>,
     ) -> Result<(), ReservationError> {
-        let point = state.last_point().ok_or(ReservationError::MissingSource)?;
+        let ceiling=state.last_point().ok_or(ReservationError::MissingSource)?.subsidy;
+        self.reserve_with_limit(state,coinbase,ceiling,weights,verification)
+    }
+
+    /// New minimal Jobs already authenticated C from their original CCU and
+    /// fee contract. The legacy block-schedule metadata is not that issuance
+    /// ceiling. This remains an accounting projection, never a mint permit.
+    pub(crate) fn reserve_minimal_review(
+        &mut self,state:&PalwChainStateV2,
+        quote:&crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1,model:Hash64,
+    )->Result<(),ReservationError>{
+        let original=state.minimal_review_original_offer(quote.claim)
+            .map_err(|_|ReservationError::SourceMismatch)?.ok_or(ReservationError::SourceMismatch)?;
+        if original.id()!=quote.offer || original.offer.job.quote.model!=model
+            || state.minimal_review_reward_quote(quote.claim,quote.nominal_sompi)
+                .map_err(|_|ReservationError::SourceMismatch)?!=Some(*quote){
+            return Err(ReservationError::SourceMismatch)
+        }
+        self.reserve_with_limit(state,u128::from(quote.nominal_sompi),quote.nominal_sompi,&[(model,1)],None)
+    }
+
+    fn reserve_with_limit(&mut self,state:&PalwChainStateV2,coinbase:u128,ceiling:u64,
+        weights:&[(Hash64,u128)],verification:Option<&[(VerificationRole,Hash64,u128)]>)
+        ->Result<(),ReservationError>{
+        let point=state.last_point().ok_or(ReservationError::MissingSource)?;
         if self.rows.contains_key(&point.block) {
             return Err(ReservationError::SourceAlreadyAllocated);
         }
@@ -135,7 +159,9 @@ impl ReservationBook {
         let row = SourceTerms {
             source: point.block,
             state_root: state.state_root(),
-            subsidy: point.subsidy,
+            // The byte layout is unchanged. For explicitly versioned minimal
+            // contracts the authenticated ceiling is original nominal C.
+            subsidy: ceiling,
             coinbase,
             weights,
             verification_plan,
@@ -189,6 +215,21 @@ impl ReservationBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_structurally_valid_minimal_quote_cannot_replace_native_ccu_authority() {
+        use crate::palw_state_v2::minimal_review_fee::MinimalReviewRewardQuoteV1;
+        let h=Hash64::from_u64_word;
+        let q=MinimalReviewRewardQuoteV1{version:2,offer:h(1),claim:h(2),payer:h(3),fee_finalization:h(4),
+            nominal_sompi:100,panel_budget_sompi:5,paid_service_sompi:2,reimbursement_sompi:2,
+            unissued_sompi:3,issued_sompi:97};
+        q.validate().unwrap();
+        assert_eq!(ReservationBook::default().reserve_minimal_review(&PalwChainStateV2::genesis(),&q,h(5)),
+            Err(ReservationError::SourceMismatch));
+        let legacy=SourceTerms{source:h(1),state_root:h(2),coinbase:101,subsidy:100,
+            weights:vec![(h(3),1)],verification_plan:None};
+        assert_eq!(legacy.resolve(),Err(ReservationError::Accounting(Refusal::OutsideQuote)));
+    }
 
     #[test]
     fn moe3_restores_authenticated_gate_c_plan_from_an_old_source() {

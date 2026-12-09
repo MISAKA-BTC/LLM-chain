@@ -78,9 +78,8 @@ impl VirtualStateProcessor {
             let Ok(source) = Moe2AwardSource::from_transactions([row]) else { continue };
             let reference = source.reference;
             if cache.entries.iter().any(|entry| (entry.close, entry.slot, entry.reservation) == (reference.close, reference.slot, reference.reservation)) { continue; }
-            let Some(receipt) = parent.tb1_exec_close_receipt(reference.close) else { continue };
             let Ok(close) = self.qf1_source_block_at(parent, reference.close) else { continue };
-            let Ok((_, registration, _)) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, reference.slot) else { continue };
+            let Ok((_, registration, _)) = parent.execution_registration(&close, reference.slot) else { continue };
             if registration.gc2_terms.is_none() { continue; }
             let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile_at(registration.open_daa) else { continue };
             let Ok((anchor, post_close, _)) = self.gc2_original_anchor_v1(profile, selected_parent, &close, reference.slot, reference.reservation) else { continue };
@@ -134,9 +133,8 @@ impl VirtualStateProcessor {
         if parent.last_point().map(|point| point.block) != Some(selected_parent) {
             return Err(Gc2OriginalInputFaultV1::pending("native parent is not the selected semantic point"));
         }
-        let receipt = parent.tb1_exec_close_receipt(close.hash()).ok_or(Invalid("missing accepted close"))?;
-        let (_, registration, funding) = ExecCloseCarrier::read_accepted_registration(close, &receipt, reference.slot)
-            .map_err(|_| Invalid("invalid signed registration"))?;
+        let (_, registration, funding) = parent.execution_registration(close, reference.slot)
+            .map_err(|_| Invalid("invalid accepted registration"))?;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(registration.open_daa)
             .ok_or(Invalid("no active isolated GC2 profile for original registration"))?;
         if registration.gc2_terms.is_none() || close.hash() != reference.close {
@@ -215,6 +213,21 @@ impl VirtualStateProcessor {
     }
 
     /// Public producer proposal, pinned to the selected header's committed state.
+    /// Produce only from the actual accepted header's semantic parent. Reading
+    /// the current holder at the header hash would mix two different ledgers.
+    pub(crate) fn minimal_producer_work_v1(&self, selected_header: BlockHash, offer: Hash64, prompt: &[u32])
+        -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::producer::ProducerWorkV1>> {
+        use kaspa_consensus_core::palw_fast_worker_v1::producer::{producer_locator,ProducerWorkV1};
+        let pending = |why: String| std::io::Error::new(std::io::ErrorKind::WouldBlock, why);
+        let link=self.gc2_accepted_link_at_v1(selected_header).map_err(|e|pending(e.to_string()))?;
+        let state_point=link.parent();
+        let state=self.palw_template_parent_checked_v1(state_point).map_err(|e|pending(format!("producer checked parent: {e:?}")))?;
+        let Some((close,slot,reservation))=producer_locator(&state,offer)? else{return Ok(None)};
+        let proposal=self.gc2_work_proposal_v1(selected_header,state_point,close,slot,reservation)?;
+        let body=self.qf1_source_block_at(&state,close).map_err(|e|pending(e.to_string()))?;
+        ProducerWorkV1::read(&self.native_redemption_params_v33,&state,selected_header,offer,&proposal,&body,prompt)
+    }
+
     pub(crate) fn gc2_work_proposal_v1(
         &self, selected_header: BlockHash, state_point: BlockHash, close_hash: BlockHash, slot: u64, reservation: Hash64,
     ) -> std::io::Result<WorkProposalV1> {
@@ -226,9 +239,8 @@ impl VirtualStateProcessor {
         if selected_link.parent() != state_point { return Err(err("selected header does not commit the requested semantic parent".into())); }
         let state = self.palw_template_parent_checked_v1(state_point).map_err(|e| err(format!("parent state unavailable: {e:?}")))?;
         let close = self.qf1_source_block_at(&state, close_hash).map_err(|e| err(e.to_string()))?;
-        let receipt = state.tb1_exec_close_receipt(close_hash).ok_or_else(|| err("close is not accepted in the pinned state".into()))?;
-        let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, slot)
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid selected registration"))?;
+        let (_, registration, _) = state.execution_registration(&close, slot)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid selected accepted registration"))?;
         let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(registration.open_daa)
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "registration has no GC2 profile"))?;
         let (anchor, _, accepted_child) = self.gc2_original_anchor_v1(profile, selected_header, &close, slot, reservation)

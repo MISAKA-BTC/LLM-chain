@@ -280,13 +280,19 @@ pub enum PalwBudgetOriginV1 {
     /// New signed pre-VSS job. Its exact reward and liability are reserved
     /// before the draw, then handed to one real EXEC slot without reopening.
     FastJobOffer { expires_at: u64, offer: Hash64, source_anchor: Hash64 } = 18,
+    /// Rekey of that exact prior reservation. Acceptance, epoch and hold clocks
+    /// remain at the signed offer; the close supplies only the eventual slot.
+    FastExecBound {
+        expires_at: u64, close: Hash64, slot: u64, offer: Hash64,
+        offer_accepted_daa: u64, source_anchor: Hash64,
+    } = 19,
 }
 
 impl PalwBudgetOriginV1 {
     pub(crate) fn moe2_exec_expiry(self) -> Option<u64> {
         match self {
             Self::Moe2Exec { expires_at } | Self::Moe2ExecBound { expires_at, .. }
-                | Self::FastJobOffer { expires_at, .. } => Some(expires_at),
+                | Self::FastJobOffer { expires_at, .. } | Self::FastExecBound { expires_at, .. } => Some(expires_at),
             _ => None,
         }
     }
@@ -1469,7 +1475,7 @@ pub struct PalwBudgetClaimRowV1 {
 impl PalwBudgetClaimRowV1 {
     pub(crate) fn after_exec_slot_reward(mut self, reward: u64) -> Result<Self, PalwBudgetRefusalV1> {
         if !matches!(self.origin, PalwBudgetOriginV1::Attempt | PalwBudgetOriginV1::Moe2Exec { .. }
-            | PalwBudgetOriginV1::Moe2ExecBound { .. }) || !self.open || !self.live {
+            | PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastExecBound { .. }) || !self.open || !self.live {
             return Err(PalwBudgetRefusalV1::NotOpen);
         }
         if self.consumed != PalwBudgetVectorV1::ZERO || self.reserved.claims != 1 {
@@ -1799,7 +1805,8 @@ impl PalwBondBudgetStateV1 {
                 continue;
             }
             match row.origin {
-                PalwBudgetOriginV1::Moe2ExecBound { close, slot, .. } if closes.insert(close) => {
+                PalwBudgetOriginV1::Moe2ExecBound { close, slot, .. } | PalwBudgetOriginV1::FastExecBound { close, slot, .. }
+                    if closes.insert(close) => {
                     let bound = anchor_blue_score(close, slot, *id)?.saturating_sub(1);
                     ceiling = Some(ceiling.map_or(bound, |old: u64| old.min(bound)));
                 }
@@ -3430,7 +3437,7 @@ impl PalwBondBudgetStateV1 {
         &mut self, key: &Hash64, j: &mut Vec<PalwBudgetWriteV1>,
     ) -> Result<u64, PalwBudgetRefusalV1> {
         let Some(mut claim) = self.claims.get(key).copied() else { return Ok(0) };
-        if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. })
+        if !matches!(claim.origin, PalwBudgetOriginV1::Moe2ExecBound { .. } | PalwBudgetOriginV1::FastJobOffer { .. } | PalwBudgetOriginV1::FastExecBound { .. })
             || claim.consumed != PalwBudgetVectorV1::ZERO {
             return Err(PalwBudgetRefusalV1::BadShrink);
         }

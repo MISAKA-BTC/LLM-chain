@@ -10,6 +10,16 @@ use crate::{Hash64, mldsa87_primitives::MLDSA87_SIGNATURE_LEN};
 use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
 
 pub use super::attestation::VerifiedPanelEvidenceV2;
+pub mod minimal;
+
+/// Shape validation for transport/DB only. Neither alternative grants credit.
+pub fn check_envelope_shape(profile: Gc2Profile, bytes: &[u8]) -> Result<(), CertificateError> {
+    if bytes.starts_with(minimal::MAGIC) {
+        minimal::MinimalCertificateEnvelopeV1::read(profile, bytes).map(|_| ())
+    } else {
+        CertificateEnvelope::read(profile, bytes).map(|_| ())
+    }
+}
 pub const MAGIC: &[u8; 8] = b"MSKGC2C1";
 pub const HEADER_BYTES: usize = 8 + 2 + 4 * 64 + 2;
 pub const VOTE_BYTES: usize = 64 + MLDSA87_SIGNATURE_LEN;
@@ -132,7 +142,8 @@ impl<'a> CertificateEnvelope<'a> {
     ) -> Result<VerifiedObservedEnvelope<'a>, CertificateError> {
         let certificate = self.verify_observed(profile, assignment)?;
         let (work, subject) = assignment.original_parts();
-        Ok(VerifiedObservedEnvelope { envelope: self, certificate, work, subject })
+        Ok(VerifiedObservedEnvelope { raw: self.raw, profile: self.profile,
+            certificate: ObservedCertificateV1::P2(certificate), work, subject })
     }
     pub fn verify_selected_panel_evidence(&self,profile:Gc2Profile,assignment:&GateCAssignment<'_>,
         security_parent:Hash64,effect_daa:u64)->Result<(VerifiedSelectedReceipt,Option<VerifiedPanelEvidenceV2>),CertificateError>{
@@ -149,7 +160,8 @@ impl<'a> CertificateEnvelope<'a> {
         parent:Hash64,daa:u64)->Result<(VerifiedSelectedReceipt,Option<VerifiedPanelEvidenceV2>,VerifiedObservedEnvelope<'a>),CertificateError>{
         let (selected,evidence)=self.verify_selected_panel_evidence(profile,assignment,parent,daa)?;
         let (work,subject)=assignment.original_parts();
-        let global=VerifiedObservedEnvelope{envelope:self,certificate:*selected.certificate(),work,subject};
+        let global=VerifiedObservedEnvelope{raw:self.raw,profile:self.profile,
+            certificate:ObservedCertificateV1::P2(*selected.certificate()),work,subject};
         Ok((selected,evidence,global))
     }
     pub fn verify_selected(
@@ -163,24 +175,41 @@ impl<'a> CertificateEnvelope<'a> {
     }
 }
 
+/// Each alternative retains its own native authority; a two-role confirmation
+/// is never represented as a legacy P2 threshold certificate.
+#[derive(Clone, Copy, Debug)]
+pub enum ObservedCertificateV1 {
+    P2(VerifiedCertificate),
+    Minimal(crate::palw_state_v2::gc2_certification::VerifiedMinimalCreditV1),
+}
+impl ObservedCertificateV1 {
+    pub fn certificate_id(&self) -> Hash64 {
+        match self { Self::P2(row) => row.certificate_id(), Self::Minimal(row) => row.certificate_id() }
+    }
+}
+
 /// The exact bounded frame and its matching complete historical verification.
 /// Persistence accepts this capability, never a raw frame plus unrelated proof.
 #[derive(Clone, Copy, Debug)]
 pub struct VerifiedObservedEnvelope<'a> {
-    envelope: CertificateEnvelope<'a>,
-    certificate: VerifiedCertificate,
+    raw: &'a [u8],
+    profile: Hash64,
+    certificate: ObservedCertificateV1,
     work: super::WorkContext,
     subject: super::CertificationSubject,
 }
 impl<'a> VerifiedObservedEnvelope<'a> {
     pub fn bytes(&self) -> &'a [u8] {
-        self.envelope.raw
+        self.raw
     }
     pub fn profile(&self) -> Hash64 {
-        self.envelope.profile
+        self.profile
     }
-    pub fn certificate(&self) -> &VerifiedCertificate {
+    pub fn certificate(&self) -> &ObservedCertificateV1 {
         &self.certificate
+    }
+    pub fn legacy_certificate(&self) -> Option<&VerifiedCertificate> {
+        match &self.certificate { ObservedCertificateV1::P2(row) => Some(row), _ => None }
     }
     pub fn work(&self) -> &super::WorkContext {
         &self.work

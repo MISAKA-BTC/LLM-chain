@@ -213,6 +213,7 @@ pub struct FinalGapMonitorV1 {
     last_clock: Option<IndependentObservationEnvelopeV1>,
     boundary_elapsed: Option<RunElapsedMs>,
     last_native_blue: Option<u64>,
+    last_native_block: Option<Hash64>,
     recent: VecDeque<Hash64>,
     seen: [u64; DEDUP_WORDS],
     finished: bool,
@@ -224,6 +225,7 @@ impl Default for FinalGapMonitorV1 {
             last_clock: None,
             boundary_elapsed: None,
             last_native_blue: None,
+            last_native_block: None,
             recent: VecDeque::new(),
             seen: [0; DEDUP_WORDS],
             finished: false,
@@ -283,6 +285,17 @@ impl FinalGapMonitorV1 {
         selected: &NativeSelectionObservationV1,
         finality: Option<&ActualNativeFinalObservationV1>,
     ) {
+        self.observe_finals(clock, selected, finality.map_or(&[][..], std::slice::from_ref));
+    }
+    /// Record every distinct native Final first accepted in the same selected
+    /// block against one independent clock sample. Multiple winners must not be
+    /// collapsed into one event or require a fabricated later observation time.
+    pub fn observe_finals(
+        &mut self,
+        clock: &IndependentObservationEnvelopeV1,
+        selected: &NativeSelectionObservationV1,
+        finalities: &[ActualNativeFinalObservationV1],
+    ) {
         if self.finished {
             self.invalid(FinalGapIssueV1::ObserverInterrupted);
             return;
@@ -330,21 +343,26 @@ impl FinalGapMonitorV1 {
             self.invalid(FinalGapIssueV1::SelectedBranchChanged);
         }
         self.age(elapsed);
-        if let Some(finality) = finality {
+        for finality in finalities {
             if finality.selected_tip != selected.tip
                 || finality.import_epoch != selected.import_epoch
                 || finality.accepted_block == Hash64::default()
             {
                 self.invalid(FinalGapIssueV1::NativeSelectionMismatch);
-            } else if self.last_native_blue.is_some_and(|blue| finality.accepted_blue <= blue) {
+            } else if self.last_native_blue.is_some_and(|blue| finality.accepted_blue < blue) {
                 // A prior accepted source replay cannot reset trailing silence.
                 self.report.duplicate_count = self.report.duplicate_count.saturating_add(1);
+            } else if self.last_native_blue == Some(finality.accepted_blue)
+                && self.last_native_block != Some(finality.accepted_block)
+            {
+                self.invalid(FinalGapIssueV1::NativeSelectionMismatch);
             } else if !self.seen_claim(finality.claim) {
                 if self.report.observed_final_count > 0 {
                     let gap = elapsed.0 - self.boundary_elapsed.expect("initialized elapsed boundary").0;
                     self.report.max_adjacent_gap_ms = Some(self.report.max_adjacent_gap_ms.unwrap_or(0).max(gap));
                 }
                 self.last_native_blue = Some(finality.accepted_blue);
+                self.last_native_block = Some(finality.accepted_block);
                 self.report.observed_final_count = self.report.observed_final_count.saturating_add(1);
                 self.boundary_elapsed = Some(elapsed);
                 self.report.trailing_silence_ms = Some(0);
@@ -424,6 +442,37 @@ mod tests {
     }
 
     #[test]
+    fn distinct_finals_in_one_native_block_are_counted_once_each() {
+        let mut m = FinalGapMonitorV1::default();
+        let first = event(0, 101);
+        let second = event(0, 102);
+        m.observe_finals(&clock(0, 600_000), &selection(0), &[first.clone(), second.clone(), first]);
+        assert_eq!(m.report().observed_final_count, 2);
+        assert_eq!(m.report().duplicate_count, 1);
+        assert_eq!(m.report().initial_wait_ms, Some(600_000));
+        assert_eq!(m.report().max_adjacent_gap_ms, Some(0));
+        assert_eq!(m.report().status, FinalGapStatusV1::Observing);
+        // A retained duplicate in a later sample cannot hide trailing silence.
+        let mut current = second;
+        current.selected_tip = selection(1).tip;
+        m.observe(&clock(1, 600_100), &selection(1), Some(&current));
+        assert_eq!(m.report().observed_final_count, 2);
+        assert_eq!(m.report().duplicate_count, 2);
+        assert_eq!(m.report().trailing_silence_ms, Some(100));
+    }
+
+    #[test]
+    fn same_blue_score_cannot_substitute_another_native_source() {
+        let mut m = FinalGapMonitorV1::default();
+        m.observe(&clock(0, 1), &selection(0), Some(&event(0, 101)));
+        let mut another = event(1, 102);
+        another.accepted_blue = 1;
+        m.observe(&clock(1, 2), &selection(1), Some(&another));
+        assert_eq!(m.report().observed_final_count, 1);
+        assert_eq!(m.report().reason, Some(FinalGapIssueV1::NativeSelectionMismatch));
+    }
+
+    #[test]
     fn wall_and_run_elapsed_must_agree_before_any_success() {
         // Each tuple is (name, wall origin, later wall, later elapsed, verdict).
         let origin = 10_000;
@@ -481,7 +530,7 @@ mod tests {
         m.observe(&clock(0, 1), &selection(0), Some(&event(0, 101)));
         m.observe(&clock(1, 500_000), &selection(1), Some(&event(1, 101)));
         let mut old = event(2, 102);
-        old.accepted_blue = 1;
+        old.accepted_blue = 0; // Earlier than the first observed acceptance.
         m.observe(&clock(2, 600_002), &selection(2), Some(&old));
         assert_eq!(m.report().observed_final_count, 1);
         assert_eq!(m.report().duplicate_count, 2);

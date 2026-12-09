@@ -336,6 +336,45 @@ impl HistoryWork {
         }
         Ok(Some(work))
     }
+    /// Both minimal-review roles use the immutable Original's complete
+    /// numerical job, gated by their actual native allocation and deadline.
+    pub fn for_minimal_review_v2(
+        state: &PalwChainStateV2, claim: Hash64,
+        role: crate::palw_minimal_review_v1::ReviewRoleV1, allocation: Hash64,
+        block: &Block, close: &Block,
+    ) -> Result<Option<Self>, NativeDecodeErrorV1<&'static str>> {
+        use NativeDecodeErrorV1::Decode;
+        let Some((origin, exec)) = crate::palw_fast_worker_v1::minimal_review::replay_locator(state, claim, role, allocation)
+            .map_err(|_| Decode("invalid native minimal-review allocation"))? else { return Ok(None) };
+        if origin != block.hash() || exec != close.hash() { return Err(Decode("minimal replay source locator mismatch")); }
+        let source = state.gc2_original_source(claim).map_err(|_| Decode("invalid minimal Original source"))?
+            .ok_or(Decode("missing minimal Original source"))?;
+        let work = Self::from_authenticated_original(source.work.network_id.as_bytes(), state, claim, block, close)?
+            .ok_or(Decode("minimal Original lacks its historical numerical job"))?;
+        if work.canonical_attempt() != Some(source.subject.attempt) || work.counts != source.subject.counts
+            || work.roots != source.subject.roots || work.ticket != source.subject.ticket
+            || work.descriptor != source.work.model_descriptor
+        { return Err(Decode("minimal replay differs from original committed numerical job")); }
+        Ok(Some(work))
+    }
+    /// Actual native Original used by its owner accounting worker, before the
+    /// independent reviewer draw exists. No reviewer authority is created here.
+    pub fn for_minimal_original_v2(state:&PalwChainStateV2,claim:Hash64,block:&Block,close:&Block)
+        ->Result<Option<Self>,NativeDecodeErrorV1<&'static str>>{
+        use NativeDecodeErrorV1::Decode;
+        let Some((origin,exec))=crate::palw_fast_worker_v1::minimal_review::original_locator(state,claim)
+            .map_err(|_|Decode("invalid native minimal Original"))? else{return Ok(None)};
+        if origin!=block.hash()||exec!=close.hash(){return Err(Decode("minimal Original historical source mismatch"));}
+        let source=state.gc2_original_source(claim).map_err(|_|Decode("invalid actual minimal source"))?
+            .ok_or(Decode("minimal Original source missing"))?;
+        let work=Self::from_authenticated_original(source.work.network_id.as_bytes(),state,claim,block,close)?
+            .ok_or(Decode("minimal Original lost numerical history"))?;
+        if work.canonical_attempt()!=Some(source.subject.attempt)||work.counts!=source.subject.counts
+            ||work.roots!=source.subject.roots||work.ticket!=source.subject.ticket||work.descriptor!=source.work.model_descriptor{
+            return Err(Decode("minimal Original history changed committed work"));
+        }
+        Ok(Some(work))
+    }
     fn from_authenticated_original(chain:[u8;64],state:&PalwChainStateV2,claim:Hash64,block:&Block,close:&Block)
         ->Result<Option<Self>,NativeDecodeErrorV1<&'static str>>{
         use NativeDecodeErrorV1::Decode;
@@ -754,7 +793,7 @@ impl Qf1TerminalRuling {
         original_block: &Block,
         candidate: &Block,
     ) -> Result<Self, &'static str> {
-        if parent.tb1_exec_close_receipt(source.reference.close).is_some() {
+        if parent.execution_close_known(source.reference.close).map_err(|_|"invalid accepted EXEC close")? {
             return Err("recorded QF1 EXEC close requires its certificate");
         }
         source.reference.check_parent_reservation(parent, candidate.header.daa_score)?;

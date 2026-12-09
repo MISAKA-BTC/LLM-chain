@@ -821,9 +821,16 @@ fn palw_status_view_unchecked_with_cut_v1(
             let funding = state.moe3_issued_funding(claim);
             let receipt = state.moe3_award_receipt(claim);
             let service = funding.as_ref().zip(receipt.as_ref()).filter(|(f, _)| f.expiry_close_slot.is_some())
-                .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_award(claim, r, f).ok());
+                .and_then(|(f, r)| crate::palw_state_v2::moe3_award::market_expiry::ServiceDebit::from_native_award(
+                    state.kernel_route.as_ref()?,claim,r,f).ok());
+            let minimal=state.moe3_minimal_review_award(claim).ok().flatten();
             Some(json!({
             "version": PALW_USER_STATUS_VERSION_V1, "kind": "palwMoe3Award", "root": state.state_root(),
+            "minimalReviewSettlement":minimal.as_ref().map(|r|serde_json::json!({
+                "version":2,"offer":r.quote.offer,"payer":r.quote.payer,"feeFinalization":r.quote.fee_finalization,
+                "nominalSompi":r.quote.nominal_sompi.to_string(),"actualIssuedSompi":r.quote.issued_sompi.to_string(),
+                "panelBudgetSompi":r.quote.panel_budget_sompi.to_string(),"paidServiceSompi":r.quote.paid_service_sompi.to_string(),
+                "payerReimbursementSompi":r.quote.reimbursement_sompi.to_string(),"unissuedSompi":r.quote.unissued_sompi.to_string()})),
             "marketReserveFunding": service.zip(receipt.as_ref()).and_then(|(service, receipt)|
                 crate::palw_state_v2::moe3_award::market_expiry::ReserveDebit::from_award(service, receipt).ok()
                     .map(|debit| json!({

@@ -99,11 +99,26 @@ impl Moe2ExecSlot {
         Ok(PalwBudgetOriginV1::Moe2ExecBound { expires_at, close: self.close, slot: self.slot })
     }
 
-    fn matches_budget_origin(&self, origin: PalwBudgetOriginV1) -> Result<bool, Moe2SettlementError> {
+    pub fn matches_budget_origin(&self, origin: PalwBudgetOriginV1) -> Result<bool, Moe2SettlementError> {
         let expected = self.budget_origin()?;
         Ok(match origin {
             PalwBudgetOriginV1::Moe2Exec { .. } => origin.moe2_exec_expiry() == expected.moe2_exec_expiry(),
+            PalwBudgetOriginV1::FastExecBound { expires_at, close, slot, offer, offer_accepted_daa, source_anchor } =>
+                Some(expires_at)==expected.moe2_exec_expiry() && close==self.close && slot==self.slot
+                    && offer!=Hash64::default() && source_anchor==self.quote.quote_anchor
+                    && source_anchor!=Hash64::default() && offer_accepted_daa<=self.close_daa,
             _ => origin == expected,
+        })
+    }
+
+    /// New EXEC adoption preserves the prior signed Job's budget epoch and all
+    /// hold clocks. Only that explicit origin can predate the actual close.
+    pub fn matches_budget_acceptance(&self, row: &crate::palw_bond_budget_v1::PalwBudgetClaimRowV1)
+        -> Result<bool, Moe2SettlementError> {
+        Ok(match row.origin {
+            PalwBudgetOriginV1::FastExecBound { offer_accepted_daa, .. } =>
+                row.accepted_daa==offer_accepted_daa && self.matches_budget_origin(row.origin)?,
+            _ => row.accepted_daa==self.close_daa,
         })
     }
 
@@ -940,7 +955,7 @@ impl Moe2SettlementBook {
         let row = budget.claim_row(&slot.reservation_key()).ok_or(ReservationMismatch)?;
         if !(slot.quote.valid_from..=slot.quote.deadline).contains(&slot.close_daa)
             || budget.header.policy_digest != slot.quote.policy
-            || row.accepted_daa != slot.close_daa
+            || !slot.matches_budget_acceptance(row)?
             || (row.origin != PalwBudgetOriginV1::Attempt && !slot.matches_budget_origin(row.origin)?)
             || !row.live
             || !row.open
@@ -1055,7 +1070,7 @@ impl Moe2SettlementBook {
                 None => row.origin != PalwBudgetOriginV1::Attempt || row.accepted_daa > terms.valid_from,
                 Some(slot) => {
                     slot.quote.for_claim(claim) != terms
-                        || slot.close_daa != row.accepted_daa
+                        || !slot.matches_budget_acceptance(row)?
                         || !(terms.valid_from..=position.point.daa_score).contains(&slot.close_daa)
                         || row.reserved.reward_sompi != terms.limits.max_reward
                         || (row.origin != PalwBudgetOriginV1::Attempt

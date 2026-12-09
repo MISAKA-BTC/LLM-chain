@@ -3365,3 +3365,20 @@ capacity値・adoption親・発効DAAは未採択、既定None。現在の4台�
 重なるParams・fork表示は公開GC2と隔離の各capabilityを保持した。有限後続Workの元の署名前検査を維持し、無人運転側の署名journalと期限切れ記録を接続した。既存の4台、DB、鍵、署名journal、承認済みビルド入力は変更していない。
 
 統合版の型検査・Rust回帰・バイナリ作成は未実施。旧候補の試験結果を統合版へ引き継がない。容量値の採択、native quote、実決済とPOSITION配分、公開配備・発効は個別判定を維持する。
+
+
+## 2026-12-10 JST — 最小検証GC2・CCU・通常無人経路のソース統合
+
+対象は `codex/rdc-integration-20261209`、基点HEAD `c9dfe91db1a66615bd4e34980598cab93c96586d` の未コミット差分。利用者は `PALW_MINIMAL_GC2_COMPLETION_DECISIONS.ja.md` の5項目と `PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md` の実費・Panel 5%精算を明示採択した。既存T12/P2の容量工程と、新規Jobの版付き最小検証を分離して実装する。
+
+仕様節→通常入口→保存／復元→試験準備の対応は [PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md](PALW_MINIMAL_GC2_IMPLEMENTATION.ja.md)、常駐workerの設定と署名権限は [PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md](PALW_MINIMAL_GC2_WORKERS_IMPLEMENTATION.ja.md) を正本とする。RFC-0007/0008/0009/0011/0013/0014/0015/0016とADR-0014/0015に採択内容を具体化した。新しい公開preset・発効値は設定していない。
+
+今回の主要接続は、元BFT開示のCanonical CCU・model target、本人署名operator/control snapshot、元Jobの料金・責任・実UTXO、FFEXE002とFastExecBound、独立二役の実VSSと再実行、実供給からの6時間、局所虚偽CCU反証から本人lot回収、Court確認済みWork、実Final起点の発行前成熟、MNRISS02のC−U実出力とpayer一回精算、元authorityに拘束した無人workerである。新sourceのsubsidyに旧carveを重ねず、通常feeと旧sourceは元規則を保つ。I17、新EXECの実一回消費、0額報酬と元expiry、旧G14 anchorを作らない新Finalの復元も接続した。
+
+静的確認はrustfmtの `--emit stdout --config skip_children=true` によるparse-onlyと、前後SHA256、git差分形式、参照先の存在確認。**型検査・Rust回帰実行・候補build・ノード起動・実鍵署名・実UTXO操作・4台実証・commit/pushは未実施**。過去の682件等の成功を今回の差分へ流用しない。
+
+package・feature・toolchain・target・既存cache・対象回帰と候補binaryを [PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md](PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md) に準備した。AGENTSの明示build許可はこの固定差分についてまだ受けていない。主担当の最終source manifest・全変更Rust parse・リンク確認結果は、同文書の固定記録とcheckout外の `rdc-implementation-completion-20261209T142505Z` へ記録する。
+
+### 上記固定版の主担当確認
+
+2026-12-10 02:08 JSTのcode固定。差分192ファイル、Rust173ファイルを重複なしでparse-only確認し173/173成功・前後SHA256不変。`git diff --check` 終了0。非MarkdownのGit可視10,979入力を収めた `source_manifest.json` のSHA256は `3e8cf21dc7e58943083a7c90f1cd25a447bf5b4b357c51dc33a1670c92a5bad9`。codeの検査後は実装記録・検証範囲の文書だけを更新した。型検査／試験実行／candidate buildは未実施のまま。詳細と全ファイル一覧は `PALW_MINIMAL_GC2_BUILD_SCOPE.ja.md` の固定記録へリンクした。

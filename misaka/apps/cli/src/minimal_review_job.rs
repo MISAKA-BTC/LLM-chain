@@ -1,0 +1,89 @@
+//! Prepare the unsigned v2 Job with the node-derived common Panel snapshot.
+use crate::{CliError, CliResult, exit, node::Ctx, palw_user::{emit, text}};
+use kaspa_consensus_core::{
+    Hash64, palw_fast_final600::offer::{JobOfferV1, MAX_BODY_BYTES},
+    palw_minimal_review_v1::{MinimalCandidateSnapshotV1, MAX_CANDIDATES},
+    palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1},
+};
+use serde_json::Value;
+use std::{io::Write, path::Path};
+
+fn fail(why: impl ToString) -> CliError { CliError::new(exit::GENERIC, why.to_string()) }
+fn decode<T: borsh::BorshDeserialize + borsh::BorshSerialize + NativeWireScanV1>(bytes: &[u8]) -> Result<T, CliError> {
+    let mut scanner = NativeWireReaderV1::new(bytes, bytes.len() as u64);
+    T::scan_native_wire_v1(&mut scanner).map_err(fail)?;
+    if scanner.remaining() != 0 { return Err(fail("trailing native bytes")); }
+    let value: T = borsh::from_slice(bytes).map_err(fail)?;
+    if borsh::to_vec(&value).map_err(fail)? != bytes { return Err(fail("noncanonical native bytes")); }
+    Ok(value)
+}
+fn bounded_hex(doc: &Value, field: &str, limit: usize) -> Result<Vec<u8>, CliError> {
+    let encoded = doc[field].as_str().ok_or_else(|| fail(format!("missing {field}")))?;
+    if encoded.is_empty() || encoded.len() % 2 != 0 || encoded.len() > 2 * limit { return Err(fail("invalid response extent")); }
+    let mut bytes = vec![0; encoded.len() / 2];
+    faster_hex::hex_decode(encoded.as_bytes(), &mut bytes).map_err(fail)?;
+    Ok(bytes)
+}
+pub(crate) fn checked_prepared(doc: &Value, tip: Hash64, draft: &JobOfferV1) -> Result<Vec<u8>, CliError> {
+    let bytes = bounded_hex(doc, "canonicalOfferHex", MAX_BODY_BYTES)?;
+    let prepared: JobOfferV1 = decode(&bytes)?;
+    let snapshot_bytes = bounded_hex(doc, "canonicalSnapshotHex", 8192 + MAX_CANDIDATES * 4096)?;
+    let snapshot: MinimalCandidateSnapshotV1 = decode(&snapshot_bytes)?;
+    snapshot.validate().map_err(fail)?;
+    let mut expected = draft.clone();
+    let terms = expected.review.as_mut().ok_or_else(|| fail("v2 review terms are required"))?;
+    terms.candidate_snapshot = snapshot.id();
+    terms.validate().map_err(fail)?;
+    let terms = *terms;
+    if prepared != expected || snapshot.parent.block != tip || snapshot.parent.block != terms.snapshot_parent
+        || snapshot.job_scope != draft.job.id() || snapshot.lease != draft.lease
+        || snapshot.model != draft.job.class_id || snapshot.execution_contract != draft.job.gc2.rule
+        || snapshot.miner_bond != terms.miner_bond || snapshot.policy.id() != terms.policy
+        || snapshot.original_deadline_ms != terms.original_deadline_ms || snapshot.original_deadline_daa != terms.original_deadline_daa
+        || doc["version"] != 1 || doc["selectedBlock"] != tip.to_string()
+        || doc["inputOffer"] != draft.id().to_string() || doc["preparedOffer"] != prepared.id().to_string()
+        || doc["candidateSnapshot"] != snapshot.id().to_string() || doc["candidateDaa"].as_u64().is_none()
+        || doc["candidateCount"].as_u64() != Some(snapshot.candidates.len() as u64)
+        || doc["network"] != snapshot.network.to_string() || doc["profile"] != snapshot.profile.to_string()
+        || doc["policy"] != snapshot.policy.id().to_string()
+        || doc["minerOperator"] != snapshot.miner_operator.to_string()
+        || doc["minerControlGroup"] != snapshot.miner_control_group.to_string()
+        || doc["admissionProven"] != false || doc["fundsReserved"] != false || doc["signed"] != false {
+        return Err(fail("candidate response changes the original job, parent, funding or deadline"));
+    }
+    let rows = doc["candidates"].as_array().ok_or_else(|| fail("missing candidate summary"))?;
+    if rows.len() != snapshot.candidates.len() || rows.iter().zip(&snapshot.candidates).any(|(row, c)|
+        row["panel"] != c.panel_id.to_string() || row["operator"] != c.operator_id.to_string()
+            || row["controlGroup"] != c.control_group.to_string() || row["roleMask"].as_u64() != Some(u64::from(c.role_mask))) {
+        return Err(fail("candidate summary differs from canonical snapshot"));
+    }
+    Ok(bytes)
+}
+
+pub(crate) async fn prepare(ctx: &Ctx, tip: Hash64, path: &Path, output: &Path, json: bool) -> CliResult {
+    if tip == Hash64::default() { return Err(fail("nonzero selected parent is required")); }
+    let bytes = crate::natural_target::read_bounded(path, MAX_BODY_BYTES)?;
+    let draft: JobOfferV1 = decode(&bytes)?;
+    if draft.version != 2 || draft.source_anchor != tip { return Err(fail("draft must name v2 and the pinned parent")); }
+    draft.signature_domains().map_err(fail)?;
+    draft.job.validate().map_err(fail)?;
+    draft.review.as_ref().ok_or_else(|| fail("missing draft terms"))?.validate_draft().map_err(fail)?;
+    let key = format!("{tip}/{}", faster_hex::hex_string(&bytes));
+    let (available, found, raw) = crate::palw_status::status_view(ctx, "minimal-review-candidate-snapshot-v1", key).await?;
+    if !available || !found { return Err(fail("native candidate snapshot unavailable at this parent")); }
+    let doc: Value = serde_json::from_str(&raw).map_err(fail)?;
+    let prepared = checked_prepared(&doc, tip, &draft)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(output).map_err(fail)?;
+    file.write_all(&prepared).map_err(fail)?;
+    file.sync_all().map_err(fail)?;
+    emit(ctx, json, doc, |d| format!(
+        "Prepared unsigned job: {}\nSelected parent: {tip}\nCandidate snapshot: {}\nEligible common Panels: {}\nNo role assignment or money is reserved by this preparation.\n",
+        output.display(), text(&d["candidateSnapshot"]), text(&d["candidateCount"])));
+    Ok(())
+}

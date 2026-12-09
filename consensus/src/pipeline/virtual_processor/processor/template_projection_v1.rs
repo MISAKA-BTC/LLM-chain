@@ -299,20 +299,21 @@ impl VirtualStateProcessor {
         bond_view: &ActiveBondView, parent: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, non_daa: &BlockHashSet,
     ) -> Result<(), RuleError> {
         let reward = self.coinbase_inputs_for_candidate_v3(ctx, bond_view, header, &template.block.transactions, non_daa, Some(parent))?;
-        ctx.palw_v2_escrow_withheld = self.paid_devnet_moe3_award_withheld(
+        ctx.palw_v2_escrow_withheld = self.moe3_award_withheld_checked_v1(
             parent, ctx.selected_parent(), header.daa_score, &template.block.transactions, ctx.palw_v2_escrow_withheld,
-        );
+        ).map_err(Self::minimal_reward_error_v1)?;
         let old_coinbase = template.block.transactions.first().ok_or_else(|| RuleError::BadPalwCommitmentShape("coinbase absent".into()))?;
         let _decode_lease = self.coinbase_manager.reserve_coinbase_payload_decode_v2(&old_coinbase.payload)
             .map_err(|why| RuleError::BadPalwCommitmentShape(format!("coinbase decode: {why:?}")))?;
         let miner = self.coinbase_manager.deserialize_coinbase_payload(&old_coinbase.payload)
             .map_err(RuleError::BadCoinbasePayload)?.miner_data;
-        let coinbase = self.coinbase_manager.expected_coinbase_transaction(
+        let coinbase = self.coinbase_manager.expected_coinbase_transaction_with_minimal_sources_v1(
             header.daa_score, reward.own_subsidy, miner,
             &ctx.ghostdag_data, &ctx.mergeset_rewards, non_daa,
             reward.validator_reward_outputs.iter().chain(ctx.palw_v2_payout_outputs.iter()),
             reward.carve.as_ref(), reward.inclusion, ctx.palw_v2_escrow_withheld, &ctx.palw_v2_unentitled_blues, true,
             &ctx.palw_v2_merged_escrow_withheld, &self.palw_round_blocks_of(&ctx.ghostdag_data), &ctx.palw_v2_receipt_v4_payouts,
+            &reward.minimal_sources,
         ).map_err(|why| match why {
             kaspa_consensus_core::errors::coinbase::CoinbaseError::LocalNativeCapacityUnavailable(why) =>
                 RuleError::LocalNativeCapacityUnavailable(why),

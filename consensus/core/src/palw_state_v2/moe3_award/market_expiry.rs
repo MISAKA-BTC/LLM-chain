@@ -65,6 +65,23 @@ impl ServiceDebit {
         Ok(Self { reference, outpoint: funding.outpoint, input_sompi: funding.output_value, source_daa: funding.source_daa, service_sompi })
     }
 
+    /// New minimal contracts keep nominal allocation in AwardReceipt and
+    /// authenticate the actual issued amount and payer reimbursement separately.
+    pub(crate) fn from_native_award(route:&crate::palw_kernel_route_v1::PalwKernelRouteStateV1,
+        claim:Hash64,receipt:&AwardReceipt,funding:&IssuedFunding)->Result<Self,&'static str>{
+        let Some(bound)=super::minimal_review::checked(route,claim,receipt)? else{
+            return Self::from_award(claim,receipt,funding)
+        };
+        let (close,slot)=funding.expiry_close_slot.ok_or("minimal reward lacks versioned source debit authority")?;
+        receipt.check_conservation()?;
+        if funding.output_value<bound.quote.issued_sompi{return Err("source below actual minimal issuance")}
+        let service_sompi=bound.quote.reimbursement_sompi.checked_add(if receipt.bft_paid{receipt.bft}else{0})
+            .ok_or("minimal service sum overflows")?;
+        if service_sompi>funding.output_value{return Err("minimal service debit exceeds actual issued source")}
+        let reference=Moe2AwardReference{claim,close,slot,attempt:funding.attempt,reservation:receipt.reservation};
+        Ok(Self{reference,outpoint:funding.outpoint,input_sompi:funding.output_value,source_daa:funding.source_daa,service_sompi})
+    }
+
     pub fn market_input(&self) -> Option<(TransactionOutpoint, u64)> {
         if self.service_sompi == 0 { return Some((self.outpoint, self.input_sompi)); }
         remainder(b"MISAKA/MOE3/service-remainder/v2", self.outpoint, self.reference.claim, self.input_sompi, self.service_sompi)
@@ -111,7 +128,7 @@ impl PalwChainStateV2 {
                 || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
                 return Err("reserve debit does not belong to selected market fill");
             }
-            debits.push(ReserveDebit::from_award(ServiceDebit::from_award(claim, &receipt, &funding)?, &receipt)?);
+            debits.push(ReserveDebit::from_award(ServiceDebit::from_native_award(route,claim, &receipt, &funding)?, &receipt)?);
         }
         Ok(debits)
     }
@@ -126,7 +143,7 @@ impl PalwChainStateV2 {
             || route.aux_row::<Hash64>(TABLE, &funding_owner_key(funding.outpoint)) != Some(claim) {
             return Err("service debit does not belong to selected award");
         }
-        let debit = ServiceDebit::from_award(claim, &receipt, &funding)?;
+        let debit = ServiceDebit::from_native_award(route,claim, &receipt, &funding)?;
         if debit.service_sompi == 0 { return Err("empty MOE3 service debit"); }
         Ok(Some(debit))
     }
@@ -159,7 +176,7 @@ impl PalwChainStateV2 {
         pending.checked_source(&receipt)?;
         let burned_sompi = receipt.purchase.checked_add(receipt.lp_cash).ok_or("MOE3 expiry overflow")?;
         if burned_sompi == 0 || burned_sompi > funding.output_value { return Err("invalid MOE3 burn amount"); }
-        let debit = ServiceDebit::from_award(claim, &receipt, &funding)?;
+        let debit = ServiceDebit::from_native_award(route,claim, &receipt, &funding)?;
         let (outpoint, input_sompi) = debit.market_input().ok_or("no MOE3 market remainder")?;
         if burned_sompi > input_sompi { return Err("MOE3 burn exceeds market remainder"); }
         Ok(Some(MarketBurn { claim, deadline, source_daa: funding.source_daa, burned_sompi, outpoint, input_sompi,

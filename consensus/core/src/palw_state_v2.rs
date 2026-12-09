@@ -12028,6 +12028,10 @@ pub mod fast_cycle;
 pub mod fast_jobs;
 pub mod minimal_selection;
 pub mod minimal_review;
+pub mod canonical_ccu;
+pub mod minimal_operator;
+pub mod minimal_review_fee;
+pub mod natural_target;
 pub mod fast_vss;
 mod gc2_fault_receipt;
 pub use gc2_fault_receipt::Gc2FaultReceipt;
@@ -16354,6 +16358,9 @@ fn apply_palw_transition_v7_inner(
     for debit in &extras.fast_job_original_debits {
         fast_jobs::funding::fold_original_debit(&mut builder,parent,ctx,debit)?;
     }
+    for debit in &extras.minimal_review_fee_debits {
+        minimal_review_fee::fold_debit(&mut builder,parent,ctx,debit)?;
+    }
     // Advance recurring preparation on the accepting parent's authenticated
     // clock before QF1 consumes Ready and before the carrier cursor changes.
     if let Some(Ok(carrier))=&extras.exec_carrier {
@@ -16361,6 +16368,9 @@ fn apply_palw_transition_v7_inner(
             return Err(PalwStateV2Error::DeltaMismatch("recurring preparation carrier differs from accepting block"));
         }
         fast_vss::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+        natural_target::advance(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
+        minimal_review::advance(&mut builder,ctx)?;
+        minimal_review_fee::sweep(&mut builder,ctx,carrier.inclusion_window().rate_clock_ms)?;
     }
     court6h::begin_block(&mut builder, ctx)?;
     let has_fast_original=matches!(private_qf1_court.as_ref(),Some(Qf1TerminalUpdate::Original(admission)) if admission.fast_final.is_some());
@@ -17193,7 +17203,14 @@ fn apply_palw_transition_v7_inner(
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed lease: {error}")))?;
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
     fast_jobs::finish_delta(&builder.state,&delta)?;
+    minimal_review_fee::finish_delta(&builder.state,&delta)?;
+    minimal_review::finish_delta(&builder.state,&delta)?;
     fast_vss::finish_delta(&builder.state,&delta)?;
+    canonical_ccu::check_delta(&delta)?;
+    minimal_operator::check_delta(&delta)?;
+    canonical_ccu::validate_state(&builder.state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("canonical CCU model state: {error}")))?;
+    natural_target::check_delta(&builder.state,&delta)?;
     minimal_review::check_delta(&delta)?;
     minimal_selection::check_delta(&delta)?;
     let materials =
@@ -22109,6 +22126,7 @@ pub struct PalwTransitionExtrasV1 {
     /// native UTXO spending below supplies the separate economic receipt.
     pub fast_job_original_proposal: Option<fast_jobs::funding::VerifiedFastJobOriginalTransfer>,
     pub fast_job_original_debits: Vec<fast_jobs::funding::FastJobOriginalDebit>,
+    pub minimal_review_fee_debits: Vec<minimal_review_fee::MinimalReviewFeeDebitV1>,
     pub gc2_panel_enrollments: Vec<gc2_panel_v2::AcceptedPanelEnrollmentV2>,
     /// A verified branch-local GC2 observation. The global certificate
     /// stream has an independent authenticated input.
@@ -24586,7 +24604,11 @@ pub(crate) fn replay_delta_owned_v1(
     fast_cycle::check_delta(&state, delta, revert)?;
     fast_jobs::check_delta(&state, delta, revert)?;
     fast_vss::check_delta(&state, delta, revert)?;
+    canonical_ccu::check_delta(delta)?;
+    minimal_operator::check_delta(delta)?;
+    natural_target::check_delta(&state,delta)?;
     minimal_review::check_delta(delta)?;
+    minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
@@ -24768,7 +24790,15 @@ pub(crate) fn replay_delta_owned_v1(
     court6h::finish_delta(&state, delta)?;
     fast_cycle::finish_delta(&state, delta)?;
     fast_jobs::finish_delta(&state, delta)?;
+    minimal_review_fee::finish_delta(&state, delta)?;
+    minimal_review::finish_delta(&state, delta)?;
     fast_vss::finish_delta(&state, delta)?;
+    canonical_ccu::validate_state(&state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
+    minimal_operator::validate_state(&state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed minimal operator state: {error}")))?;
+    natural_target::validate_state(&state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
     Ok(state)
@@ -27949,7 +27979,14 @@ impl PalwStateCarriageV2 {
         fast_cycle::validate_state(&state)
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
         fast_jobs::validate_state(&state)?;
+        minimal_review_fee::validate_state(&state)?;
         fast_vss::validate_restored_state(&state)?;
+        canonical_ccu::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored canonical CCU state: {error}")))?;
+        minimal_operator::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored minimal operator state: {error}")))?;
+        natural_target::validate_state(&state)
+            .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored natural target state: {error}")))?;
         minimal_review::validate_restored_state(&state)?;
         minimal_selection::validate_restored_state(&state)?;
         if let Some(expected) = expected_root {

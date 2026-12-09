@@ -526,8 +526,20 @@ pub(in crate::palw_state_v2) fn before_court(b: &mut TransitionBuilder<'_>, p: &
             let intake = o.panel_intake.as_ref().ok_or(INVALID)?;
             if !funding.live || !funding.open || funding.consumed.claims != 0
                 || funding.model.map(|m| m.0) != Some(o.class)
-                || !matches!(funding.origin, crate::palw_bond_budget_v1::PalwBudgetOriginV1::Moe2ExecBound { close, slot, expires_at }
-                    if close == intake.close && slot == intake.slot && p.daa_score < expires_at)
+                || !match funding.origin {
+                    crate::palw_bond_budget_v1::PalwBudgetOriginV1::Moe2ExecBound { close, slot, expires_at } =>
+                        close == intake.close && slot == intake.slot && p.daa_score < expires_at,
+                    crate::palw_bond_budget_v1::PalwBudgetOriginV1::FastExecBound {
+                        close,slot,expires_at,offer,offer_accepted_daa,source_anchor } => {
+                        let original=b.state.fast_cycle_offer(offer).map_err(|_|INVALID)?.ok_or(INVALID)?;
+                        close==intake.close && slot==intake.slot && p.daa_score<expires_at
+                            && funding.accepted_daa==offer_accepted_daa && original.accepted.daa_score==offer_accepted_daa
+                            && original.offer.version==2 && original.offer.review.is_some()
+                            && original.offer.source_anchor==source_anchor
+                            && original.phase==(super::super::fast_jobs::JobPhaseV1::ExecBound{close,slot,reservation})
+                    },
+                    _=>false,
+                }
             { return Err(INVALID); }
             let bond = o.producer.ok_or(INVALID)?;
             let backing = b.state.bond(&bond).ok_or(INVALID)?;
@@ -856,9 +868,12 @@ pub(in crate::palw_state_v2) fn independent(state: &PalwChainStateV2, offence: H
         return Ok(conviction.claim_id == claim && conviction.accused != reporter.0
             && accused.operator_id != who.operator_id && accused.pubkey != who.pubkey && accused.payout_payload != who.payout_payload);
     }
+    let minimal=state.minimal_work_fault_reporter_independent(offence,claim,reporter).map_err(|_|INVALID)?;
+    if minimal==Some(false){return Ok(false)}
     let mut known_offence = match super::super::gc2_panel_v2::reporter_for_vote(state,offence,claim,reporter)?{
         Some(false)=>return Ok(false), Some(true)=>true, None=>false,
     };
+    known_offence |= minimal==Some(true);
     for role in [MINER, PANEL, SUPPLIER] {
         if let Some(c) = read::<Contract>(state, row(role, claim.as_byte_slice()))? {
             let subject = offence_id(claim, role, c) == offence;
@@ -897,6 +912,13 @@ impl PalwChainStateV2 {
     /// evidence. This neither extends a legacy duty nor issues a Slash.
     pub(crate) fn qf1_miner_ccu_liability(&self, claim: Hash64)
         -> Result<Option<(Hash64, Hash64, PalwBondKeyV2, u64)>, PalwStateV2Error> {
+        let Some(v)=self.qf1_retained_miner_ccu_liability(claim)? else{return Ok(None)};
+        if !self.bmr1_lot(v.2,v.3).ok_or(INVALID)?.held {return Err(INVALID)}
+        Ok(Some(v))
+    }
+    /// The original consent and exact lot remain authentic after release.
+    pub(crate) fn qf1_retained_miner_ccu_liability(&self, claim: Hash64)
+        -> Result<Option<(Hash64, Hash64, PalwBondKeyV2, u64)>, PalwStateV2Error> {
         let Some((cycle, registration)) = self.fast_final_cycle_terms(claim).map_err(|_| INVALID)? else { return Ok(None); };
         let c: Contract = read(self, row(MINER, claim.as_byte_slice()))?.ok_or(INVALID)?;
         let terms: DutyTermsV1 = read(self, ms_duty_key(claim, MINER))?.ok_or(INVALID)?;
@@ -905,8 +927,9 @@ impl PalwChainStateV2 {
         let lot = self.bmr1_lot(c.bond, c.index).ok_or(INVALID)?;
         if !matches_ms_contract(terms, MINER, c) || c.block != original.original_block
             || c.execution != original.work.execution_anchor
-            || read::<(PalwBondKeyV2,u64)>(self,Duty::Qf1Miner.key(claim,c.bond))? != Some((c.bond,c.index))
-            || !lot.held || lot.model != c.model || lot.owner != c.operator || lot.funding != c.bond
+            || if lot.held {read::<(PalwBondKeyV2,u64)>(self,Duty::Qf1Miner.key(claim,c.bond))? != Some((c.bond,c.index))}
+               else {read::<(PalwBondKeyV2,u64)>(self,Duty::Qf1Miner.key(claim,c.bond))?.is_some()}
+            || lot.model != c.model || lot.owner != c.operator || lot.funding != c.bond
             || lot.index != c.index || lot.purpose != Duty::Qf1Miner.purpose() || lot.remaining > c.cap {
             return Err(INVALID);
         }
@@ -1090,10 +1113,13 @@ pub(in crate::palw_state_v2) fn public_court_update(extras: &PalwTransitionExtra
         | Qf1TerminalUpdate::CommonDecision(_) | Qf1TerminalUpdate::CommonConflict(_)
         | Qf1TerminalUpdate::Preparation(_) | Qf1TerminalUpdate::CommonRecovery(..)
         | Qf1TerminalUpdate::CommonDutyKeys(_) | Qf1TerminalUpdate::CommonRoleFreeze(_)
+        | Qf1TerminalUpdate::MinimalOperatorRegistration(_)
+        | Qf1TerminalUpdate::MinimalReview(_)
         | Qf1TerminalUpdate::FastCycleLease(_)
         | Qf1TerminalUpdate::FastJobOffer(_)
         | Qf1TerminalUpdate::FastCyclePacket(_)
         | Qf1TerminalUpdate::FastCyclePublication(_)
+        | Qf1TerminalUpdate::FastExecClose(_)
         | Qf1TerminalUpdate::CommonHandover(..) | Qf1TerminalUpdate::CommonReleaseConflict(_)
         | Qf1TerminalUpdate::CommonRoleAssignment(_) | Qf1TerminalUpdate::CommonJointReady(..)
         | Qf1TerminalUpdate::HolderLeaseOpen(_) | Qf1TerminalUpdate::HolderLeaseExpire(_))
@@ -1370,3 +1396,7 @@ mod suspension_tests {
         assert!(!mining_suspended(&state, operator));
     }
 }
+
+mod minimal_work;
+pub(in crate::palw_state_v2) use minimal_work::{collect_minimal_work_fault,check_minimal_work_recovery};
+pub use minimal_work::minimal_work_offence_id;

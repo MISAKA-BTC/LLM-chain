@@ -952,7 +952,7 @@ impl PalwKernelRouteStateV1 {
                     return Err(corrupt());
                 }
             } else if funding.expiry_close_slot.is_some() {
-                let debit = expiry::ServiceDebit::from_award(slot_owner, &receipt, &funding)
+                let debit = expiry::ServiceDebit::from_native_award(self,slot_owner, &receipt, &funding)
                     .map_err(|why| Error::new(ErrorKind::InvalidData, why))?;
                 let marked = service_marker == Some(slot_owner);
                 if marked && debit.service_sompi == 0 { return Err(corrupt()); }
@@ -984,8 +984,19 @@ impl PalwKernelRouteStateV1 {
             }
             let requires_burn = funding.expiry_close_slot.is_some() && receipt.market_terminal.is_some() && receipt.unallocated_cash != 0;
             if requires_burn != aux.contains_key(&(TABLE, [expiry::BURN, &claim].concat())) { return Err(corrupt()); }
-            if funding.output_value < receipt.coinbase || funding.source_daa > receipt.deadline
-                || aux.get(&(TABLE, attempt_key)).map(Vec::as_slice) != Some(claim.as_slice())
+            let actual_issued=crate::palw_state_v2::moe3_award::minimal_review::issued(self,slot_owner,&receipt)
+                .map_err(|why|Error::new(ErrorKind::InvalidData,why))?;
+            let owns_attempt=match crate::palw_state_v2::gc2_original_receipt::read_source(self,slot_owner)? {
+                Some(source)=>{
+                    let reference=crate::palw_model_market_v1::moe2::award_reference::Moe2AwardReference{
+                        claim:slot_owner,close:source.work.execution_anchor,slot:source.work.exec_slot,
+                        attempt:funding.attempt,reservation:receipt.reservation};
+                    crate::palw_state_v2::gc2_original_receipt::consumption_matches_source(self,&source,reference,receipt.work)?
+                }
+                None=>aux.get(&(TABLE, attempt_key)).map(Vec::as_slice)==Some(claim.as_slice()),
+            };
+            if funding.output_value < actual_issued || funding.source_daa > receipt.deadline
+                || !owns_attempt
                 || aux.get(&(TABLE, funding_owner_key(funding.outpoint))).map(Vec::as_slice) != Some(claim.as_slice()) {
                 return Err(corrupt());
             }
@@ -1024,7 +1035,7 @@ impl PalwKernelRouteStateV1 {
             let receipt: AwardReceipt = self.aux_row(TABLE, &[b"MOE3r".as_slice(), claim.as_byte_slice()].concat()).ok_or_else(corrupt)?;
             if k.strip_prefix(expiry::BURN) != Some(claim.as_byte_slice().as_slice()) || effect.burned_sompi == 0
                 || binding.expiry_close_slot != Some((effect.reference.close, effect.reference.slot)) || effect.reference.claim != claim
-                || effect.reference.reservation != receipt.reservation || effect.reference.attempt != binding.attempt || expiry::ServiceDebit::from_award(claim, &receipt, &binding)
+                || effect.reference.reservation != receipt.reservation || effect.reference.attempt != binding.attempt || expiry::ServiceDebit::from_native_award(self,claim, &receipt, &binding)
                     .map_err(|why| Error::new(ErrorKind::InvalidData, why))?.market_input() != Some((effect.outpoint, effect.input_sompi))
                 || binding.source_daa != effect.source_daa  || receipt.deadline != effect.deadline
                 || receipt.market_terminal != Some(block) || receipt.unallocated_cash != effect.burned_sompi {

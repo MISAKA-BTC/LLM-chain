@@ -8,7 +8,7 @@ use std::io::{self,Read};
 use std::ops::Bound::{Excluded,Included,Unbounded};
 
 const HEADER:usize=1+3*64+4;
-#[derive(borsh::BorshSerialize,borsh::BorshDeserialize,Debug,Eq,PartialEq)]
+#[derive(Clone,borsh::BorshSerialize,borsh::BorshDeserialize,Debug,Eq,PartialEq)]
 pub struct Gc2Search {
     version:u8, award:Hash64, profile:Hash64, after:Hash64, retained:Vec<Hash64>,
 }
@@ -29,6 +29,13 @@ impl Gc2Search {
         if value.award!=award || value.profile!=profile || value.retained.windows(2).any(|w|w[0]>=w[1]){return Err(invalid())}
         Ok(value)
     }
+    pub(super) fn scoped(&self,award:Hash64,profile:Hash64,cap:usize)->io::Result<()> {
+        if self.version!=2||self.award!=award||self.profile!=profile||self.retained.len()>cap
+            ||self.retained.windows(2).any(|w|w[0]>=w[1]) {return Err(invalid())}Ok(())
+    }
+    pub fn retained_count(&self)->usize{self.retained.len()}
+    pub fn retained_capacity(&self)->usize{self.retained.capacity()}
+    pub fn has_more(&self)->bool{self.after!=Hash64::default()}
     pub(super) fn keys(&self)->&[Hash64]{&self.retained}
     pub(super) fn update(&self,after:Hash64,mut keys:Vec<Hash64>)->Self{
         keys.sort_unstable();

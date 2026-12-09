@@ -23,7 +23,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use std::{collections::BTreeSet, io};
 
 pub const PREFIX: &[u8] = b"FastJob/v1/";
-const OFFER: &[u8] = b"FastJob/v1/offer/";
+pub(super) const OFFER: &[u8] = b"FastJob/v1/offer/";
 const QUEUE: &[u8] = b"FastJob/v1/queue/";
 const COLLECT: &[u8] = b"FastJob/v1/collect/";
 const GLOBAL: &[u8] = b"FastJob/v1/global/";
@@ -87,9 +87,13 @@ impl AcceptedJobOfferV1 {
         self.offer.id()
     }
     fn validate(&self) -> io::Result<()> {
-        if self.accepted.block == Hash64::default()
-            || self.accepted.block == self.offer.source_anchor
-            || self.reward_reservation != self.offer.reward_reservation()
+        if self.accepted.block==Hash64::default()||self.accepted.block==self.offer.source_anchor{
+            return Err(invalid("invalid immutable job offer acceptance point"))
+        }
+        self.validate_terms()
+    }
+    fn validate_terms(&self)->io::Result<()> {
+        if self.reward_reservation != self.offer.reward_reservation()
             || self.reserved_reward_sompi != self.offer.job.quote.limits.max_reward
             || self.fee_source_amount < self.offer.original_fee.maximum_fee
             || self.fee_payer != mldsa87_key_id(&self.offer.original_fee.payer_key)
@@ -106,6 +110,8 @@ pub struct VerifiedJobAdmission {
     receipt: AcceptedJobOfferV1,
     capital: u64,
     ask: PalwBudgetAskV1,
+    review_snapshot: Option<crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,
+    review_fee: Option<super::minimal_review_fee::VerifiedFeeReserveV1>,
 }
 impl VerifiedJobAdmission {
     pub fn receipt(&self) -> &AcceptedJobOfferV1 {
@@ -241,18 +247,60 @@ pub fn inclusion_clock(
 /// locked-input predicate covering responsibility bonds, DNS, GC2 and all
 /// other existing reservations. No caller-created receipt is accepted.
 pub fn verify_admission(
-    params: &Params,
-    native: &dyn ConsensusApi,
-    state: &PalwChainStateV2,
-    point: PalwBlockContextV2,
-    payload: &[u8],
-    candidate_spends: impl Fn(&TransactionOutpoint) -> bool,
-    mut unspent: impl FnMut(&TransactionOutpoint) -> Option<UtxoEntry>,
-    mut locked: impl FnMut(&TransactionOutpoint) -> bool,
-) -> io::Result<VerifiedJobAdmission> {
-    let parent = state.last_point().ok_or_else(|| invalid("job queue lacks native parent"))?;
-    let profile = params.palw_fast_final600_at(point.daa_score).ok_or_else(|| invalid("inactive job offer profile"))?;
-    let body = offer::decode_and_verify(payload, &profile, |bond| state.bond(bond)?.pubkey.as_slice().try_into().ok())?;
+    params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,payload:&[u8],
+    candidate_spends:impl Fn(&TransactionOutpoint)->bool,
+    unspent:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>,locked:impl FnMut(&TransactionOutpoint)->bool,
+)->io::Result<VerifiedJobAdmission>{
+    if point.block==Hash64::default()||state.last_point().is_none_or(|p|p.block==point.block){
+        return Err(invalid("job admission requires an actual distinct accepting block"))
+    }
+    let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
+    let body=offer::decode_and_verify(payload,&profile,|bond|state.bond(bond)?.pubkey.as_slice().try_into().ok())?;
+    let (receipt,capital,ask,review_snapshot,review_fee)=project_offer(
+        params,native,state,point,body,candidate_spends,unspent,locked)?;
+    receipt.validate()?;
+    let proof=VerifiedJobAdmission{receipt,capital,ask,review_snapshot,review_fee};
+    check_initial_stock(state,&proof)?;
+    Ok(proof)
+}
+
+/// Read-only native funding and exact initial-byte preflight. This returns no
+/// admission token, reserves no funds and cannot be bound by the accepting fold.
+pub fn preflight_unsigned(
+    params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,body:&JobOfferV1,
+    candidate_blue:u64,candidate_daa:u64,
+    unspent:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>,locked:impl FnMut(&TransactionOutpoint)->bool,
+)->io::Result<()>{
+    if body.version!=2||body.review.is_none(){return Err(invalid("unsigned minimal preflight requires explicit v2 terms"))}
+    let parent=state.last_point().ok_or_else(||invalid("unsigned Job preflight lacks selected parent"))?;
+    if candidate_blue<=parent.blue_score||candidate_daa<parent.daa_score{
+        return Err(invalid("unsigned Job preflight has stale native candidate clocks"))
+    }
+    // Zero is a non-authoritative sizing sentinel for the not-yet-existing
+    // accepting block. validate() and bind() cannot accept this projection.
+    let point=PalwBlockContextV2{block:Hash64::default(),daa_score:candidate_daa,blue_score:candidate_blue,subsidy:0};
+    let (row,_,_,snapshot,fee)=project_offer(params,native,state,point,body.clone(),|_|false,unspent,locked)?;
+    check_initial_stock_parts(state,&row,snapshot.as_ref(),fee.as_ref())
+}
+
+fn project_offer(
+    params:&Params,native:&dyn ConsensusApi,state:&PalwChainStateV2,point:PalwBlockContextV2,body:JobOfferV1,
+    candidate_spends:impl Fn(&TransactionOutpoint)->bool,
+    mut unspent:impl FnMut(&TransactionOutpoint)->Option<UtxoEntry>,mut locked:impl FnMut(&TransactionOutpoint)->bool,
+)->io::Result<(AcceptedJobOfferV1,u64,PalwBudgetAskV1,
+    Option<crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,Option<super::minimal_review_fee::VerifiedFeeReserveV1>)>{
+    let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
+    let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
+    body.validate(&profile)?;
+    // Signed admission and unsigned sizing share the native model, target,
+    // original budget and live UTXO checks. This projection creates no admission
+    // token or ledger writes; only verify_admission can authenticate signatures.
+    if profile.economics.is_some() {
+        state.verify_fast_job_economics(params, &body.job, body.source_anchor, point.daa_score)?;
+    }
+    let review_snapshot = if body.review.is_some() {
+        Some(super::minimal_review::verify_candidate_snapshot(params, state, &body)?)
+    } else { None };
     let lease = state.fast_cycle_lease(body.lease)?.ok_or_else(|| invalid("job queue lacks accepted cycle lease"))?;
     let clock = inclusion_clock(params, native, state, &profile)?;
     let start = profile.cycle_start(body.cycle_sequence).map_err(invalid)?;
@@ -267,8 +315,6 @@ pub fn verify_admission(
     let route = state.kernel_route.as_ref().ok_or_else(|| invalid("job queue lacks native reservation table"))?;
     let global = collection::global_ids(state, &profile, body.cycle_sequence)?;
     if body.source_anchor != parent.block
-        || point.block == parent.block
-        || point.block == Hash64::default()
         || point.daa_score < parent.daa_score
         || lease.closed()
         || lease.lease.profile != profile.id()
@@ -297,6 +343,9 @@ pub fn verify_admission(
     NativeCarriageMassParamsV22::from_consensus_params(params).packet_mass(&body.original_fee.envelope).map_err(io::Error::other)?;
     let (capital, ask) =
         body.job.quote.budget_ask_at(params, state, point.daa_score).map_err(|e| io::Error::other(format!("{e:?}")))?;
+    let review_fee = super::minimal_review_fee::prepare_reserve(
+        params, state, &body, point, &candidate_spends, &mut unspent, &mut locked,
+    )?;
     let receipt = AcceptedJobOfferV1 {
         reward_reservation: body.reward_reservation(),
         reserved_reward_sompi: ask.reward_sompi,
@@ -309,8 +358,45 @@ pub fn verify_admission(
         original_fee_paid: None,
         original_fee_released: false,
     };
-    receipt.validate()?;
-    Ok(VerifiedJobAdmission { receipt, capital, ask })
+    receipt.validate_terms()?;
+    Ok((receipt,capital,ask,review_snapshot,review_fee))
+}
+
+/// The unsigned preflight and accepting fold must account for the same
+/// initial rows before any reward or fee reservation is bound.
+fn check_initial_stock(state:&PalwChainStateV2,proof:&VerifiedJobAdmission)->io::Result<()>{
+    check_initial_stock_parts(state,&proof.receipt,proof.review_snapshot.as_ref(),proof.review_fee.as_ref())
+}
+fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
+    snapshot:Option<&crate::palw_minimal_review_v1::MinimalCandidateSnapshotV1>,
+    fee:Option<&super::minimal_review_fee::VerifiedFeeReserveV1>)->io::Result<()>{
+    let offer=&row.offer;
+    if offer.review.is_none(){return Ok(())}
+    let snapshot=snapshot.ok_or_else(||invalid("review Job lost frozen candidates"))?;
+    let fee=fee.ok_or_else(||invalid("review Job lost exact funded fee account"))?;
+    let initial_review=super::minimal_review::candidate_snapshot_row_growth(state,snapshot)?;
+    let mut total=initial_review;
+    let mut add=|n:u64|->io::Result<()>{total=total.checked_add(n).ok_or_else(||invalid("Job initial stock overflow"))?;Ok(())};
+    let frame=|k:Vec<u8>,size:usize|->io::Result<u64>{
+        if state.kernel_route.as_ref().ok_or_else(||invalid("Job preflight has no native rows"))?.aux.contains_key(&(TABLE,k.clone())){
+            return Err(invalid("Job initial frame already exists"))
+        }
+        u64::try_from(9+k.len()+size).map_err(|_|invalid("Job initial frame overflow"))
+    };
+    let id=row.id();
+    add(frame(key(OFFER,id),borsh::object_length(row)?)?)?;
+    let hash_bytes=borsh::object_length(&id)?;
+    for k in [collection::collect_key(offer.lease,offer.cycle_sequence,id),
+        collection::global_offer_key(offer.profile,offer.cycle_sequence,id),key(FUNDING,row.reward_reservation),
+        fee_key(offer.original_fee.input),key(ACTIVE,id)]{
+        add(frame(k,hash_bytes)?)?;
+    }
+    add(fee.initial_retained_bytes(state)?)?;
+    add(super::court6h::job_capacity_row_growth(state,&row.accepted,offer)?)?;
+    if state.fast_cycle_collected_offers(offer.lease,offer.cycle_sequence)?.is_empty(){
+        add(super::fast_cycle::pending_cycle_row_growth(state,offer.lease,offer.cycle_sequence)?)?;
+    }
+    super::fast_cycle::check_review_court_stock(state,offer.lease,total,initial_review)
 }
 
 /// Charge the exact serialized auxiliary frame against the lease's shared
@@ -358,6 +444,17 @@ pub(super) fn bind(
     {
         return Err(INVALID);
     }
+    check_initial_stock(&builder.state,proof).map_err(|_|INVALID)?;
+    match (&offer.review, &proof.review_snapshot) {
+        (None, None) => (),
+        (Some(terms), Some(snapshot))
+            if terms.candidate_snapshot == snapshot.id() && terms.snapshot_parent == snapshot.parent.block
+                && snapshot.lease == offer.lease && snapshot.job_scope == offer.job.id() =>
+        {
+            super::minimal_review::retain_candidate_snapshot(builder, point, snapshot)?;
+        }
+        _ => return Err(INVALID),
+    }
     let policy = builder.params.bond_budget().ok_or(INVALID)?.policy.clone();
     let origin = PalwBudgetOriginV1::FastJobOffer {
         expires_at: offer.job.quote.deadline.checked_add(1).ok_or(INVALID)?,
@@ -384,6 +481,11 @@ pub(super) fn bind(
         return Err(INVALID);
     }
     write(builder, offer.lease, key(OFFER, id), Some(row))?;
+    match (&offer.review, &proof.review_fee) {
+        (None, None) => (),
+        (Some(_), Some(fee)) => super::minimal_review_fee::bind_reserve(builder, point, fee)?,
+        _ => return Err(INVALID),
+    }
     super::court6h::reserve_job_capacity(builder, point, offer)?;
     write(builder, offer.lease, collection::collect_key(offer.lease, offer.cycle_sequence, id), Some(&id))?;
     write(builder, offer.lease, collection::global_offer_key(offer.profile, offer.cycle_sequence, id), Some(&id))?;
@@ -392,6 +494,9 @@ pub(super) fn bind(
     write(builder, offer.lease, key(ACTIVE, id), Some(&offer.lease))?;
     if first_in_cycle {
         super::fast_cycle::pending_cycle(builder, offer.lease, offer.cycle_sequence, true)?;
+    }
+    if offer.review.is_some() {
+        super::fast_cycle::reserve_review_court_stock(builder,offer.lease,id)?;
     }
     Ok(())
 }
@@ -469,6 +574,9 @@ pub(super) fn sweep(
         }
         if changed {
             write(builder, row.offer.lease, key(OFFER, id), Some(&row))?;
+            if row.offer.review.is_some() && (row.original_fee_released || matches!(row.phase,JobPhaseV1::Unexecuted{..})) {
+                super::fast_cycle::release_review_court_stock(builder,row.offer.lease,id)?;
+            }
             super::court6h::release_job_capacity(builder, point, &row.offer)?;
             if !matches!(row.phase, JobPhaseV1::Queued) && (row.original_fee_paid.is_some() || row.original_fee_released) {
                 write::<Hash64>(builder, row.offer.lease, key(ACTIVE, id), None)?;
@@ -490,6 +598,7 @@ pub(super) fn sweep(
 }
 
 pub(crate) fn scan_row<R: io::Read>(k: &[u8], reader: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+    if let Some(shape) = execution::scan_row(k, reader)? { return Ok(shape); }
     if let Some(shape) = funding::scan_row(k, reader)? {
         return Ok(shape);
     }
@@ -527,7 +636,7 @@ impl NativeWireScanV1 for JobPhaseV1 {
 }
 crate::palw_native_resource_v1::native_struct!(AcceptedJobOfferV1;offer,accepted,accepted_clock_ms,reward_reservation,reserved_reward_sompi,fee_source_amount,fee_payer,phase,original_fee_paid,original_fee_released);
 crate::palw_native_resource_v1::wire::wire_struct!(AcceptedJobOfferV1;JobOfferV1,PalwBlockContextV2,u64,Hash64,u64,u64,Hash64,JobPhaseV1,Option<Hash64>,bool);
-crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;receipt,capital,ask);
+crate::palw_native_resource_v1::native_struct!(VerifiedJobAdmission;receipt,capital,ask,review_snapshot,review_fee);
 
 crate::palw_native_resource_v1::native_struct!(PalwBudgetAskV1;block_units,reward_sompi,final_weight,liability_sompi);
 
@@ -538,3 +647,4 @@ pub use validation::retained_bytes;
 pub(super) use validation::{check_delta, finish_delta, validate_state};
 
 pub mod funding;
+pub mod execution;

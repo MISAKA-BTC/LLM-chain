@@ -141,6 +141,64 @@ pub fn prepare_holder_carrier(
         public_key.as_slice().try_into().map_err(|_| "invalid holder public key")?) })
 }
 
+/// Prepare only the exact v2 Job's native locked Original fee source.
+pub fn prepare_native_original_carrier(config:&Config,key:&ml_dsa_87::MLDSA87VerificationKey,
+    authority:&kaspa_consensus_core::palw_state_v2::fast_jobs::funding::FastJobOriginalFunding,
+    entry:&UtxoEntry,payload:Vec<u8>,cap:u64,
+)->Result<PreparedFeeCarrier,String>{
+    let prepared=prepare_holder_carrier(config,key,authority.input(),entry,payload,cap.min(authority.maximum_fee()))?;
+    let mut shape=prepared.unsigned_transaction().clone();
+    shape.inputs[0].signature_script=carrier_signature_script(&vec![0;kaspa_txscript::MLDSA87_SIG_LEN+1],key.as_slice())?;
+    shape.finalize();
+    let populated=MutableTransaction::with_entries(shape,vec![entry.clone()]);
+    authority.verify_transaction(&config.params,&populated.as_verifiable()).map_err(|e|e.to_string())?;
+    Ok(prepared)
+}
+
+/// Price the exact native minimal service payout shape without signing or spending.
+/// A zero-fee native quote is useful only for this read-only mass calculation.
+pub fn quote_minimal_review_fee_carrier(
+    config:&Config, quote:&kaspa_consensus_core::palw_minimal_review_v1::fees::MinimalReviewFeeQuoteV1,
+    entry:&UtxoEntry, cap:u64,
+)->Result<CarrierFeeQuote,String>{
+    let payer=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
+        &blake2b_512_address_payload(&quote.payer_key).as_bytes());
+    if entry.script_public_key!=payer || entry.amount!=quote.input_amount || quote.service_sompi==0 {
+        return Err("minimal service source differs from native payer and amount".into());
+    }
+    let recipient=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&quote.recipient.as_bytes());
+    let extra=[TransactionOutput::new(quote.service_sompi,recipient)];
+    let (_,mass)=unsigned_carrier(config,quote.payload().map_err(|e|e.to_string())?,SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0,&extra,quote.input,entry,None,None,0)?;
+    if mass.fee_sompi>cap{return Err("minimal service carriage exceeds local authorized fee cap".into());}
+    Ok(mass)
+}
+
+/// Prepare only the unchanged native fee quote, including the dedicated locked
+/// input, earned service recipient and exact remaining payer change.
+pub fn prepare_minimal_review_fee_carrier(
+    config:&Config, key:&ml_dsa_87::MLDSA87VerificationKey,
+    quote:&kaspa_consensus_core::palw_minimal_review_v1::fees::MinimalReviewFeeQuoteV1,
+    entry:&UtxoEntry,cap:u64,
+)->Result<PreparedFeeCarrier,String>{
+    let mass=quote_minimal_review_fee_carrier(config,quote,entry,cap)?;
+    if key.as_slice()!=quote.payer_key || quote.transaction_fee_sompi<mass.fee_sompi || quote.transaction_fee_sompi>cap {
+        return Err("minimal payout changes payer or native exact transaction fee".into());
+    }
+    let recipient=kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&quote.recipient.as_bytes());
+    let extra=[TransactionOutput::new(quote.service_sompi,recipient)];
+    let (unsigned,priced)=unsigned_carrier(config,quote.payload().map_err(|e|e.to_string())?,SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0,&extra,quote.input,entry,None,Some(quote.transaction_fee_sompi),0)?;
+    if priced.change_sompi!=quote.change_sompi{return Err("minimal payout change differs from its native quote".into());}
+    // Check the full signed shape against the admitted carriage envelope without a key operation.
+    let mut shape=unsigned.tx.clone();
+    shape.inputs[0].signature_script=carrier_signature_script(&vec![0;kaspa_txscript::MLDSA87_SIG_LEN+1],key.as_slice())?;
+    shape.finalize();
+    let populated=MutableTransaction::with_entries(shape,vec![entry.clone()]);
+    quote.verify_transaction(&config.params,&populated.as_verifiable()).map_err(|e|e.to_string())?;
+    Ok(PreparedFeeCarrier{unsigned,public_key:ml_dsa_87::MLDSA87VerificationKey::new(*key.as_ref())})
+}
+
 /// Price a pre-authorized GC2 source subset without signing. Insufficient
 /// funding returns None before the caller creates any permanent signing intent.
 pub fn prepare_gc2_sponsor_group(

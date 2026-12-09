@@ -269,3 +269,28 @@ GC2のAwardLockedと派生POSITIONは[RFC-0015](0015-dag-blocks-and-settlement.m
 ### モデル別targetを使うJobのMOE3原資
 
 [RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)を有効にした新規契約では、`W_actual / W_ref[m]` に共通の基準原資を掛けた整数額を、元予約と経済成熟を照合してMOE3へ渡す。現行の配分率・元の発行枠・POSITION市場の資産単位と一回性を維持する。モデル別の難易度係数は原資・市場・役務配分へ重ねて掛けない。既発行原資は元契約で精算する。
+
+
+### 最小検証GC2版2の固定役務料金と5%枠の精算
+
+利用者が採択した追加判断 [固定役務料金とPanel 5%原資の精算](../../PALW_MINIMAL_GC2_FEE_SETTLEMENT_DECISION.ja.md) を、新規 `JobOfferV1.version=2` とその署名済み review terms に適用する。既存T12・P2・旧Jobの署名、配分、発行・支払時点、保存形式は変更しない。
+
+名目報酬 `C` は、当該Jobの元profileの基準額 `R_base`、元 `W_ref[m]`、Minerと両席についてNodeが完全一致を確認した実CCUから計算する。最新target、最新モデルmeter、現在のスケジュールsubsidyへ差し替えない。元の最大CCUに対する予約と、実CCUに対する報酬の差は未消費予約であり、役務へ追加支出できる資金ではない。
+
+従来と同じ整数配分でPanel枠 `P=C/20` を求める。元Jobに固定されたG14・Gate Cの役務に対し、選択枝の通常UTXO受理で実際に支払った固定料金の合計を `F` とする。対象は元offer、allocation、役割・選出位置、署名者、元Bondの支払先、元payer、正確な金額、実受理点を結ぶ一回receiptに限る。見積り、予約、mempool送信、署名済みだが未受理の取引、通常tx手数料はFへ含めない。
+
+正常Jobの元payerへの精算額は `R=min(P,F)`、不発行額は `U=P-R`、実発行は `C-U` とする。他の4配分は名目Cから元規則のまま求める。G14・Gate Cへは専用fee UTXOから既に固定料金が支払われているため、従来Panel支払キューを追加しない。通常tx手数料、FのうちPを超える額、締切後の支払いは元署名payerの負担であり、追加mint・役務者への二重払い・責任Bondからの無断回収を行わない。
+
+元Job署名前に `fee_finalization_daa` を明示する。これは元Original受付の最終DAA以上で、元quoteと元PostFinal契約から導いた最終受賞DAAの双方より前とし、締切後の確定と元期限内の発行の余地を残す。新版Jobは元の有限 `deferred_award` policyを必須とし、許容openの両端でOriginal受付期限が元Final期限を越えないことも署名前に検査する。期限以内に二つの成功役務が共に実払い済みならFを早期確定できる。それ以外は締切DAAを過ぎた最初の選択遷移で、実受理DAAが締切以下のreceiptだけを合算してFを確定する。同じ締切DAAで後から正当に受理される支払いを除外しないため、締切DAAそのものでは未払いを打ち切らない。確定後の追加支払いでF・Rを増やさず、元期限を延長しない。
+
+成立済みの未払い役務権は締切で消さない。専用fee資金のlock、元署名、成功allocationと支払先、未払い・実払いの固定receiptを保持し、後払いは同じ通常payer署名経路で処理する。Job受理時にG14・Gate C各1件の固定長支払slotと固定長精算slot、元GC2 manifestの明示容量でpaddingした後続確認slotを実bytesとして予約する。空slotは金銭権限を持たず、支払時は空slotを同じ幅で埋める。未払いだけを理由にCourtやROLEの稼働席を延々と占有せず、閉じたleaseでは正の保存量増分を認めない。成功は各役割最大1件であり、その後に同じ役割を交代させて別の成功料金を増やさない。
+
+暫定承認・Final・合意に用いる確認Workは、報酬を先に発行する条件ではない。実発行前に、元Originalと実Final、6時間Courtの終端、元GC2の正の後続Workと重複排除した深度、選択祖先、F確定を検証する。新しいsealed `MinimalRewardSourceProofV1` が当該親状態・原Claim/attempt/EXEC slot・実発行DAAを認証し、受賞適用でも同じ証拠を再確認する。従来の未成熟 `LockedAward` を新契約の先行発行へ流用しない。後続Work自身の金銭成熟待ちに確認を戻さない。
+
+新規sourceの `MNRISS02` は名目Cを宣言し、Nodeは元CCUのCと一致させる。実coinbase出力はC-Uを基礎とする。版付け `MinimalReviewAwardReceiptV2` は元source、受賞block、Work、reservation、offer/claim、payer、F確定ID、C/P/F/R/U/実発行額を保持する。旧 `AwardReceipt.coinbase` と `panel` は元の名目配分の意味を保持し、新版sidecarが実発行と実精算を明示する。保存則 `C=(C-U)+U`、`P=R+U` をchecked arithmeticで検査する。
+
+新版のservice debitは元source実入力からRと成立済みBFT分だけを引き、Rを元payerの支払キューへ一度だけ登録する。市場のpurchase・LP、元未設定BFT枠、同じ出力に含まれる通常手数料、原期限と用途別remainderは既存の意味を維持する。`AwardReceipt.unallocated_cash` へUを混ぜず、Uを実burnや架空の共有poolへの返還と数えない。元sourceの入力額は実支払、reserve振替、正当な市場burn、残額の和と一致する。
+
+C=0では市場・報酬発行・精算receiptを作らない元規則を維持し、元仕事・役務義務を免除しない。元Original受理時に保存した未受賞期限索引を、元 `last_award_daa+1` で通常expiry foldが処理し、未消費報酬予約だけを一度解放する。新sourceやAwardを捏造せず、C=0を新しいI17権利の根拠にしない。正額の新版Awardについては、sealed source確認と実funding・一回Work消費が同じ最初の金銭成熟を認証した場合だけ、元SCHEDULEの発効・寿命・model/producer条件で既存I17を一度発行する。新版EXECの元ROLE所有はnative closeから読み、復元では版付sidecar・元Original・実消費・確認DAAを照合する。不成功Jobも新しいC/Pを発行せず、既に成立した正当な固定役務料金は元Jobの依頼費用として残る。虚偽CCU・虚偽承認の帰責と回収はRFC-0013 §10.4の別権限に従う。
+
+受理・通常UTXO・source発行・service debit・sidecar・remainderを同じ選択枝の可逆journalへ結ぶ。保存時、restart、undo/redo、IBDで、元署名と締切、実払い列、固定slotのcanonicalな空状態、F不変、後続確認根拠、C/P/F/R/U保存、一回消費を照合する。旧契約にsidecarがない場合は旧額を使い、不整合な新版を旧経路へ降格させない。公開profileと発効境界の自動採択は行わない。

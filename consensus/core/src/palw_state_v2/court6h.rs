@@ -26,8 +26,8 @@ const MAX_ACTIVE_SCAN: usize = 256;
 mod job_capacity;
 #[path = "court6h_material.rs"]
 mod material;
-pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity};
-pub(super) use material::{accept_material_reply, reserve_material_batch};
+pub(super) use job_capacity::{release_job_capacity, reserve_job_capacity, job_capacity_row_growth};
+pub(super) use material::{accept_material_reply, reserve_material_batch, startup_material_receipt_matches};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid signed FastFinal600 Court state")
@@ -165,6 +165,37 @@ struct Final {
     block: Hash64,
     subject: Hash64,
     accepted_ms: u64,
+}
+
+/// Exact native Final accepted after the two independent replay approvals.
+/// This is an origin capability, not monetary issuance or economic maturity.
+/// It deliberately has no decoder and cannot be made from a public receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VerifiedMinimalFinalV1 {
+    claim: Hash64,
+    profile: Hash64,
+    original: Hash64,
+    registration: Hash64,
+    approval: Hash64,
+    work: Hash64,
+    attempt: Hash64,
+    finality: Final,
+}
+impl VerifiedMinimalFinalV1 {
+    pub fn block(&self) -> Hash64 { self.finality.block }
+    pub fn subject(&self) -> Hash64 { self.finality.subject }
+    pub fn claim(&self) -> Hash64 { self.claim }
+    pub fn work(&self) -> Hash64 { self.work }
+    pub fn accepted_ms(&self) -> u64 { self.finality.accepted_ms }
+    pub fn id(&self) -> Hash64 {
+        crate::palw_minimal_review_v1::digest(b"MISAKA/PALW/MinimalGC2/native-final-origin/v1",
+            &(self.claim,self.profile,self.original,self.registration,self.approval,self.work,self.attempt,self.finality))
+    }
+}
+impl crate::palw_native_resource_v1::NativeHeapV1 for VerifiedMinimalFinalV1 {
+    fn native_heap_v1(&self,_:&str)->crate::palw_native_resource_v1::NativeCoverageV1 {
+        crate::palw_native_resource_v1::NativeCoverageV1::zero()
+    }
 }
 
 /// The historical unresolved discriminator is retained for wire diagnosis.
@@ -437,12 +468,8 @@ pub(super) fn accept_final(
     b.write_kernel_row_encoded_v1(TABLE, &key(FINAL, claim), Some(&Final { block: point.block, subject, accepted_ms: now }))
 }
 
-fn public_supply_unavailable() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "authenticated public supply-start issuer is not adopted or connected")
-}
-/// A receipt-shaped row is never supply authority. Until the public protocol
-/// verifies manifest availability, obligations and an objective request/reply
-/// history, no persisted row can open the challenge clock or release its pins.
+/// Reopen the exact dual approval and independently selected, paid material
+/// receipts. A row with the right shape alone cannot start the public clock.
 fn authenticated_public_window(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<PublicWindowReceiptV1>> {
     let Some(c) = checked_contract(route, claim)? else { return Ok(None) };
     let Some(w) = read::<PublicWindowReceiptV1>(route, PUBLIC_WINDOW, claim)? else { return Ok(None) };
@@ -453,7 +480,45 @@ fn authenticated_public_window(route: &PalwKernelRouteStateV1, claim: Hash64) ->
     if approval.id() != w.approval || approval.profile != w.profile || approval.original_block != w.original_block {
         return Err(invalid());
     }
-    Err(public_supply_unavailable())
+    let supply=super::minimal_review::authenticated_supply_from_route(route,claim)?.ok_or_else(invalid)?;
+    if supply.id()!=w.supply || supply.approval!=w.approval || supply.opened!=w.opened || supply.opened_ms!=w.opened_ms {
+        return Err(invalid());
+    }
+    Ok(Some(w))
+}
+
+/// The ordinary material fold calls this only after the last required paid
+/// opening and its native service receipt have been persisted in the same delta.
+pub(super) fn open_native_supply_window(b:&mut TransitionBuilder<'_>,point:&PalwBlockContextV2,supply:&super::minimal_review::NativeSupplyStartV1)
+    ->Result<(),PalwStateV2Error>{
+    let route=b.state.kernel_route.as_ref().ok_or_else(||bad("missing supply route"))?;
+    let c=checked_contract(route,supply.claim).map_err(bad)?.ok_or_else(||bad("supply has no original Court contract"))?;
+    if read::<PublicWindowReceiptV1>(route,PUBLIC_WINDOW,supply.claim).map_err(bad)?.is_some()
+        || super::minimal_review::authenticated_supply_from_route(route,supply.claim).map_err(bad)?.as_ref()!=Some(supply)
+        || supply.opened!=*point || supply.opened_ms!=accepting_clock(b,point,&c)? {return Err(bad("duplicate or non-native supply start"));}
+    let set=b.state.minimal_review_candidate_set(supply.claim).map_err(bad)?.ok_or_else(||bad("supply lost original review"))?;
+    let window=PublicWindowReceiptV1 {version:1,profile:c.terms.profile,claim:supply.claim,original_block:c.original_block,
+        approval:supply.approval,supply:supply.id(),clock_policy:set.policy.clock_policy,opened:*point,
+        opened_ms:supply.opened_ms,closed_ms:supply.opened_ms.checked_add(crate::palw_fast_final600::PUBLIC_REFUTATION_WINDOW_MS)
+            .ok_or_else(||bad("public six-hour window overflow"))?};
+    if !window.valid(){return Err(bad("invalid exact six-hour window"));}
+    b.write_kernel_row_encoded_v1(TABLE,&key(PUBLIC_WINDOW,supply.claim),Some(&window))
+}
+
+/// Historical proof components only; a live credit issuer additionally checks
+/// current pins, native dual approval, payment and refutation state.
+pub(super) fn confirmed_pair_from_route(
+    route: &PalwKernelRouteStateV1, claim: Hash64,
+) -> io::Result<Option<(CourtTerminalReceiptV1, PublicWindowReceiptV1)>> {
+    let Some(contract) = checked_contract(route, claim)? else { return Ok(None) };
+    let Some(terminal) = read::<CourtTerminalReceiptV1>(route, TERMINAL, claim)? else { return Ok(None) };
+    let window = authenticated_public_window(route, claim)?.ok_or_else(invalid)?;
+    if terminal.version != 2 || terminal.claim != claim || terminal.profile != contract.terms.profile
+        || terminal.block == Hash64::default() || terminal.closed_ms < window.closed_ms
+        || terminal.kind == CourtTerminalKindV1::ClosedUnresolved {
+        return Err(invalid());
+    }
+    Ok((terminal.kind == CourtTerminalKindV1::ClosedVerified).then_some((terminal, window)))
 }
 
 pub(super) fn cycle_terms_from_route(route: &PalwKernelRouteStateV1, claim: Hash64) -> io::Result<Option<(CycleTermsV1, Hash64)>> {
@@ -491,7 +556,7 @@ impl PalwChainStateV2 {
         if !self.fast_final_contract_exists(claim)? {
             return Ok(None);
         }
-        Ok(Some(self.fast_final_payload_release(claim)?.is_none()))
+        Ok(Some(self.fast_final_payload_release(claim)?.is_none()&&self.minimal_failed_review(claim)?.is_none()))
     }
     pub fn fast_public_window(&self, claim: Hash64) -> io::Result<Option<PublicWindowReceiptV1>> {
         let Some(route) = self.kernel_route.as_ref() else { return Ok(None) };
@@ -529,7 +594,7 @@ impl PalwChainStateV2 {
             filing_end_ms: stages.map(|s| s.filing_end_ms),
             service_target_ms: stages.map(|s| s.inclusion_end_ms),
             service_interval_ms: c.court.claim_service_interval_ms().map_err(|_| invalid())?,
-            terminal: self.fast_final_court_terminal(claim)?.is_some(),
+            terminal: self.fast_final_court_terminal(claim)?.is_some()||self.minimal_failed_review(claim)?.is_some(),
             noticed: read::<(Hash64, u64)>(route, NOTICE, claim)?.is_some(),
             unresolved: self.qf1_unresolved_post_final_duty(claim),
         }))
@@ -576,6 +641,30 @@ impl PalwChainStateV2 {
     }
     pub fn fast_final_contract_exists(&self, claim: Hash64) -> io::Result<bool> {
         self.kernel_route.as_ref().map_or(Ok(false), |r| checked_contract(r, claim).map(|c| c.is_some()))
+    }
+
+    /// Historical origin for source-before-issuance confirmation. The caller
+    /// must separately require its current Court closure and confirmed Work.
+    pub fn minimal_native_final_receipt(&self,claim:Hash64)->io::Result<Option<VerifiedMinimalFinalV1>> {
+        let Some(route)=self.kernel_route.as_ref() else{return Ok(None)};
+        let Some(c)=checked_contract(route,claim)? else{return Ok(None)};
+        let Some(finality)=read::<Final>(route,FINAL,claim)? else{return Ok(None)};
+        validate_claim_snapshot(route,claim)?;
+        let source=self.gc2_original_source(claim)?.ok_or_else(invalid)?;
+        let approval=self.verified_minimal_approval(claim)?.ok_or_else(invalid)?;
+        let public=self.fow1_public_final_receipt(&finality.subject.as_bytes()).ok_or_else(invalid)?;
+        if approval.receipt().claim!=claim || approval.receipt().profile!=c.terms.profile
+            ||approval.receipt().original_block!=c.original_block ||source.original_block!=c.original_block
+            ||approval.receipt().work_key!=source.subject.work_key ||approval.receipt().registration_id!=c.registration
+            ||self.qf1_post_final_subject(claim)!=Some(finality.subject)
+            ||self.gc2_final_attempt_owner(source.subject.attempt)?!=Some(finality.subject)
+            ||public.claim!=claim ||public.approval!=approval.receipt().accepted.block
+            ||self.last_point().is_none_or(|p|public.final_daa>p.daa_score) {
+            return Err(invalid())
+        }
+        Ok(Some(VerifiedMinimalFinalV1{claim,profile:c.terms.profile,original:c.original_block,
+            registration:c.registration,approval:approval.receipt().id(),work:source.subject.work_key,
+            attempt:source.subject.attempt,finality}))
     }
 
     pub fn fast_final_court_terminal(&self, claim: Hash64) -> io::Result<Option<CourtTerminalReceiptV1>> {
@@ -637,12 +726,37 @@ impl PalwChainStateV2 {
         self.fast_final_new_effects_checked(claim).unwrap_or(false)
     }
 
-    pub(crate) fn fast_final_new_effects_checked(&self, claim: Hash64) -> io::Result<bool> {
-        // No consumer policy is adopted for provisional work.
-        Ok(!self.fast_final_contract_exists(claim)?)
+    /// An issued award remains in custody. This predicate authorizes only the
+    /// original one-time award; it never grants confirmation work or spendable value.
+    pub(crate) fn fast_final_provisional_award_allowed(&self, claim: Hash64) -> io::Result<bool> {
+        if !self.fast_final_contract_exists(claim)? {
+            return Ok(true);
+        }
+        Ok(self.fast_final_original_paid(claim)?
+            && self.verified_minimal_approval(claim)?.is_some()
+            && !self.qf1_has_valid_refutation(claim)
+            && !self.fast_final_court_terminal(claim)?
+                .is_some_and(|terminal| terminal.kind != CourtTerminalKindV1::ClosedVerified))
     }
+
+    /// Monetary consumers also enforce their own signed Work/depth maturity
+    /// and one-time accounting. Court completion is necessary, not sufficient.
+    pub(crate) fn fast_final_new_effects_checked(&self, claim: Hash64) -> io::Result<bool> {
+        self.fast_final_confirmation_allowed(claim)
+    }
+
+    /// RFC-0015: a work contributes only after its authenticated six-hour window
+    /// and timely duties close. Its own economic maturity is intentionally absent:
+    /// requiring it here would make later confirmation works wait on one another.
     pub(crate) fn fast_final_confirmation_allowed(&self, claim: Hash64) -> io::Result<bool> {
-        Ok(!self.fast_final_contract_exists(claim)?)
+        if !self.fast_final_contract_exists(claim)? {
+            return Ok(true);
+        }
+        Ok(self.fast_final_provisional_award_allowed(claim)?
+            && self.fast_final_court_terminal(claim)?
+                .is_some_and(|terminal| terminal.kind == CourtTerminalKindV1::ClosedVerified)
+            && self.fast_payload_pins(claim)?.is_some_and(|pins| !pins.required())
+            && self.fast_final_verified_evidence(claim))
     }
 }
 
@@ -750,8 +864,9 @@ pub(super) fn supplier_assessment_open(
 }
 
 pub(super) fn check_replayed_certification(state: &PalwChainStateV2, claim: Hash64) -> io::Result<()> {
-    if state.fast_final_contract_exists(claim)? {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "new provisional credit consumer policy is not adopted"));
+    if !state.fast_final_confirmation_allowed(claim)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+            "minimal review credit requires its closed six-hour window and resolved timely duties"));
     }
     Ok(())
 }
@@ -785,7 +900,14 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
         let route = b.state.kernel_route.as_ref().ok_or_else(|| bad("missing route"))?;
         let c = checked_contract(route, claim).map_err(bad)?.ok_or_else(|| bad("orphan active obligation"))?;
         let now = accepting_clock(b, point, &c)?;
-        let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else { continue };
+        let Some(window) = b.state.fast_public_window(claim).map_err(bad)? else {
+            if super::minimal_review::close_failed(b,point,claim,now)? {
+                b.write_kernel_row(TABLE,key(ACTIVE_SERVICE,claim),None)?;
+                b.write_kernel_row(TABLE,key(ACTIVE_STOCK,claim),None)?;
+                super::qf1_terminal_court::release_fast_winner_material(b,claim,point)?;
+            }
+            continue;
+        };
         let pins = b.state.fast_payload_pins(claim).map_err(bad)?.ok_or_else(|| bad("missing active pins"))?;
         if pins.required() {
             continue;
@@ -812,6 +934,10 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
             b.write_kernel_row(TABLE, key(ACTIVE_SERVICE, claim), None)?;
             t
         };
+        if terminal.kind == CourtTerminalKindV1::ClosedVerified
+            && !super::gc2_certification::retain_minimal_closed(b, point, claim)? {
+            continue;
+        }
         let source = b.state.gc2_original_source(claim).map_err(bad)?.ok_or_else(|| bad("release lost original source"))?;
         let award = b.state.moe3_award_receipt(claim);
         let funding = b.state.moe3_issued_funding(claim);
@@ -821,7 +947,8 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
                 award.check_conservation().map_err(bad)?;
                 if award.reservation != source.reservation
                     || award.work != source.subject.work_key
-                    || funding.output_value < award.coinbase
+                    || funding.output_value < super::moe3_award::minimal_review::issued(
+                        b.state.kernel_route.as_ref().ok_or_else(||bad("release lost issuance route"))?,claim,award).map_err(bad)?
                 {
                     return Err(bad("release custody differs from original source"));
                 }
@@ -852,6 +979,7 @@ pub(super) fn sweep(b: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2) -
             original_issued_sompi,
         };
         b.write_kernel_row_encoded_v1(TABLE, &key(RELEASE, claim), Some(&release))?;
+        super::minimal_review::release_role_lots(b,claim)?;
         b.write_kernel_row(TABLE, key(ACTIVE_STOCK, claim), None)?;
         super::qf1_terminal_court::release_fast_winner_material(b, claim, point)?;
     }
@@ -865,13 +993,10 @@ pub(super) fn validate_completed_state(state: &PalwChainStateV2) -> io::Result<(
     state.fast_court_reserved_service()?;
     state.fast_court_reserved_stock()?;
     let Some(route) = state.kernel_route.as_ref() else { return Ok(()) };
-    if route
-        .aux
-        .range((TABLE, PUBLIC_WINDOW.to_vec())..)
-        .next()
-        .is_some_and(|((table, k), _)| *table == TABLE && k.starts_with(PUBLIC_WINDOW))
-    {
-        return Err(public_supply_unavailable());
+    for ((table,k),_) in route.aux.range((TABLE,PUBLIC_WINDOW.to_vec())..) {
+        if *table!=TABLE || !k.starts_with(PUBLIC_WINDOW){break;}
+        let claim=Hash64::from_bytes(k[PUBLIC_WINDOW.len()..].try_into().map_err(|_|invalid())?);
+        authenticated_public_window(route,claim)?.ok_or_else(invalid)?;
     }
     if let Some(raw) = route.aux.get(&(TABLE, CLOCK.to_vec())) {
         let clock: Clock = borsh::from_slice(raw)?;
@@ -996,8 +1121,10 @@ fn validate_claim_snapshot(route: &PalwKernelRouteStateV1, claim: Hash64) -> io:
         }
     }
     let release = read::<PayloadReleaseReceiptV1>(route, RELEASE, claim)?;
-    if read::<bool>(route, ACTIVE_SERVICE, claim)? != terminal.is_none().then_some(true)
-        || read::<bool>(route, ACTIVE_STOCK, claim)? != release.is_none().then_some(true)
+    let failed=super::minimal_review::failure_from_route(route,claim)?;
+    if failed.is_some()&&(window.is_some()||terminal.is_some()||release.is_some()) {return Err(invalid())}
+    if read::<bool>(route, ACTIVE_SERVICE, claim)? != (terminal.is_none()&&failed.is_none()).then_some(true)
+        || read::<bool>(route, ACTIVE_STOCK, claim)? != (release.is_none()&&failed.is_none()).then_some(true)
     {
         return Err(invalid());
     }
