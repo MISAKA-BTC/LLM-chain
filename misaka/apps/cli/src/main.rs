@@ -4212,7 +4212,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
                 | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
                     | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
-                    | BondCmd::Status { .. } | BondCmd::Capability { .. })
+                    | BondCmd::Status { .. } | BondCmd::Capability { .. } | BondCmd::Retire { .. })
                 | Command::Wallet(WalletCmd::Utxo(UtxoCmd::List { .. }) | WalletCmd::Send { .. } | WalletCmd::QuoteSend { .. })
                 | Command::Evm(EvmCmd::DepositLock { .. } | EvmCmd::Claim { .. } | EvmCmd::Refund { .. })
                 | Command::Palw(PalwCmd::TirRegistration { .. } | PalwCmd::SubmitObject { .. }

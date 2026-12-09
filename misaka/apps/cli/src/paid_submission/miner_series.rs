@@ -370,9 +370,34 @@ mod tests {
 
     #[test]
     fn job_budget_is_finite_without_redefining_confirmation_work() {
-        let jobs=(0..=MAX_SERIES_JOBS).map(|i|serde_json::json!({"assignment":Hash64::from_u64_word(i as u64+1),
-            "request":"public-request.json","mine_request":"public-miner.json"})).collect::<Vec<_>>();
-        let series:Series=serde_json::from_value(serde_json::json!({"genesis":Hash64::from_u64_word(1),"assignments":jobs})).unwrap();
-        assert!(series.validate(false).is_err());
+        let roles = RoleInputs {
+            owner_grant: "owner.json".into(), panel_specs: vec!["panel.json".into()],
+            plan_draft: "plan.json".into(), policy: "policy.json".into(),
+            service_funding: vec!["service.json".into()], plan_funding: "plan-fee.json".into(),
+            deal_funding: "deal-fee.json".into(), plan_packet: "plan-packet.json".into(),
+            deal_packet: "deal-packet.json".into(), ordinary_c1_funding: "ordinary.json".into(),
+            dealer_bonds: std::array::from_fn(|i| kaspa_consensus_core::tx::TransactionOutpoint::new(
+                Hash64::from_u64_word(i as u64 + 100), 0)),
+        };
+        let series = |count: usize, follow_on: bool| Series {
+            genesis: Hash64::from_u64_word(1),
+            assignments: (0..count).map(|i| Job {
+                assignment: SeriesAssignment::Selected(Assignment::Exact(Hash64::from_u64_word(i as u64 + 1))),
+                request: "public-request.json".into(), mine_request: "public-miner.json".into(),
+                panel_signers: None, shared_exec: false, producer_rpc: None, panel_archive_provider: None,
+                role_inputs: follow_on.then(|| roles.clone()),
+            }).collect(),
+            follow_on: follow_on.then(|| follow_on::Goal {
+                original: "retained-original.json".into(), claim: Hash64::from_u64_word(2),
+                until_daa: 1000, require_exec_credit: false,
+            }),
+        };
+        // Exercise the real follow-on branch with otherwise valid public
+        // prerequisites. Omitting the goal selects the legacy 4096-job bound.
+        assert!(series(MAX_SERIES_JOBS, true).validate(false).is_ok());
+        let error = series(MAX_SERIES_JOBS + 1, true).validate(false).unwrap_err();
+        assert!(error.msg.contains("one to 64 explicit job authorizations"));
+        assert!(series(MAX_ASSIGNMENTS, false).validate(false).is_ok());
+        assert!(series(MAX_ASSIGNMENTS + 1, false).validate(false).is_err());
     }
 }

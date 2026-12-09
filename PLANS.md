@@ -3565,3 +3565,38 @@ RFC-0011/0009/0015が残している運営者境界、公開供給の開始根�
 新CCUモデルは、実登録TIR/decoderと採択meterからwork/graph/ruleを導出し、通常のMAD2 proposal・HEX64・MWACCU01の3carrierを個別funding・事前Mass見積り・実native opening markerへ結ぶ。旧BFT YESを新モデルのauthorityへ読み替えない。既存 `prepare-mad2-model-proposal --output-packet` と `MISAKA_HEARTBEAT_MAD2_PACKET` のatomic local publicationを使い、個別RPC送信は3carrierの同block受理を保証しないため拒否する。heartbeatのreviewed parentはGC2 SecurityParentを返す既存semantic APIで照合する。
 
 13fileのpending patchと8fileの型修正を統合し、21fileのparse-onlyとgit diff --checkは成功した。証跡はcheckout外 `../rdc-c462-completion-evidence-20261210/` の `pending-application01.json`、`root-check05-fixes.json`、`ccu-followup-application.json`、`root-integrated-startup-ccu-parse.json`。新snapshotで統合型検査を続ける。Rust回帰、固定candidate build、同じ4台のnative adoption/restart/世代越え/6時間Final/後続確認Workは未実施で、未設定の数値profileを推測して有効化しない。実DB・実鍵・署名journal・clock/permit・fleet processはこの実装作業では変更していない。
+
+## 2026-12-10 JST — upstream integrationの履歴の取り込み
+
+以下は別integrationブランチの ce47982d7..a614342e3 の保存済み作業記録である。そこに記された旧候補の検査・回帰・実機結果を、このc462統合候補の合格証拠へ転用しない。既存のc462統合記録、失敗ログ、未実施の実機gateは上記のまま保持する。
+
+Further integrated typechecks advanced through core, validator and remote crates; repaired one public ML-DSA library call and explicit path-module resolution, then 13 consensus diagnostics involving configuration references, complete outpoint keys, Hash64 iterator values, source-context accessor, sibling reader visibility and template carrier borrowing. No protocol/authority/threshold changes. Obsolete prior-day local consensus/core .rlib/.rmeta objects (53 files) were verified idle/unopened and removed under the existing 2026-12-07 cleanup authorization; all executable artifacts/native dependencies/DB/keys/journals preserved. Free bytes 27,927,638,016 to 35,323,564,032, receipt ../rdc-same-claim-settlement-20261210/obsolete-intermediate-cleanup.json.
+
+
+## 2026-12-10 JST: fixed P2 settlement candidate compilation and capacity admission
+
+The current user requested isolated same-Claim actual settlement through POSITION. The held four DBs remain at blue5565/DAA2782 while preparing a single reviewable candidate; no public deployment or Fence is in scope.
+
+Resolved integration build errors in RPC session ownership, CLI retained owner arrays, explicit Hash64 imports, wallet quoted-send compatibility and canonical outpoint ordering, CLI argument Debug derivations and error diagnostics, holder payer identity, holder helper visibility and task-join error propagation. The last preliminary --tests check reached all production targets and stopped only at a test mock using an outdated pruning-import result type; that mock now uses the canonical alias without changing assertions. Earlier failed checks and immutable source manifests are retained in ../rdc-same-claim-settlement-20261210.
+
+Normal GC2 PLAN/DEAL funding admission now recognizes the exact active capacity descriptor policy ID and SharedSupply, requiring the original service quote. Existing legacy policies, enrollment cutoff, cohort/source/consent checks are preserved. Five pinned-native-fixture regressions cover absent/early capacity, modified canonical fields, stock mismatch, legacy/cutoff compatibility and cohort separation. This is an implementation connection, not capacity adoption.
+
+Next gate: clean fixed-head --tests check, frozen historical1257 selection plus explicit supplemental tests, native owner tests with the held5565 fixture, and Node/CLI build. Runtime switch and collateral/authority actions remain gated on actual successful receipts. Prospective16phase/2GiB ten-attempt funding/capacity evidence is outside the source; exact native parent/ROLE and combined quotes are still required before adoption.
+
+The clean414ae check reached the later CLI library test target and exposed an exactly duplicated post_final_quote_bounds_tests module. Compared both complete module bodies before removing only the second copy; all8 unique names and assertions remain. The failed immutable check is retained. The separate rdc-wip-c462-merge worktree is compiling on the Mac; this task will wait for compiler/cache availability without stopping that unrelated build.
+
+The full working-revision --tests check passed: cargo-p2-test-fixture-fixed-check-20261209T203423Z, exit0,102.33s, no source changes or disk-floor stop. Fixed2 public-key array copies in minimal operator signature fixtures and explicitly initialized the3 absent inactive fast-job/review transfer fields in2 EVM fixtures; every assertion remains unchanged. The changed operator/EVM fixture modules are added to explicit supplemental native selection. The build controller records and rechecks the exact held5565 native fixture environment/manifest for owner execution, preventing a fixture-less pass from satisfying runtime gates.
+
+
+## 2026-12-10 Same-Claim settlement: ordinary retirement and exact capacity review
+
+The user authorized completing settlement of one immutable Claim on the existing isolated P2 fleet. The fleet remains held at blue5565 / DAA2782; no Claim settlement, key generation, retirement, replacement collateral or capacity activation has occurred in this step.
+
+- Added the ordinary Bond Retire command to the existing paid-devnet CLI allowlist. Network, loopback, owner, native retirement, fee and retained-liability checks stay in the ordinary implementation; withdrawal is not enabled by this change.
+- Added bounded read-only `getPalwFenceSchedule` view `gc2-capacity-adoption-review-v1`. It reads the actual native selected-parent poststate for the next candidate, binds its inner state root, native virtual clock and current unsigned successor, and optionally invokes the unchanged native capacity adoption predicate. The existing selected-parent carriage view is one block older and cannot be relabelled as the current anchor. No synthetic child, manual state override or activation is produced by the reviewer.
+- Added five native regressions for actual source point and root, no mutation, all unsigned-component barriers, actual candidate clock/window and detached ROLE selection.
+- Corrected the follow-on job-limit regression fixture: it omitted the follow-on goal and therefore selected the legacy 4096-job limit while expecting the 64-job follow-on limit. The corrected fixture supplies valid public role inputs and checks acceptance/rejection at 64/65 and 4096/4097. Production job limits and confirmation-work rules are unchanged.
+
+Validation before these changes: clean bf0778e9f7f6c5309838ed2c16afdb7858eb9c82 check and nine-target test compilation passed; historical native selection passed 1239 baseline cases plus9 postfinal cases with9 pre-existing ignored tests. Supplemental tests retain five failures in the new public activation path because public T12 has native width180 while that path's shared calendar requires width10. Removing the native guard or changing the public fixture would conceal the incompatibility. The isolated P2 width10 path is the task scope; public activation remains absent and public release is blocked. The whole supplemental suite is not reported as passing. A separate CLI supplemental failure exposed the fixture issue fixed above.
+
+The source and test preparation below are not evidence of settlement. Next: fixed-source check, affected native regressions including the retained baseline, actual owner-rejection fixture and CLI preflight, candidate node/CLI build, same-profile four-node recovery, ordinary participant replacement and later capacity admission. Keep original signatures, Court material/obligations and custody intact. Evidence lives in `../rdc-same-claim-settlement-20261210/`, including `public-width-blocker-isolated-scope-assessment.json` and `capacity-adoption-review-draft-v1/manifest.json`.

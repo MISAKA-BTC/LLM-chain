@@ -571,6 +571,15 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 successor schedule review unavailable"))
     }
 
+    /// Bounded, read-only preparation against the actual current selected
+    /// parent poststate. An empty descriptor requests context; canonical bytes
+    /// additionally run the unchanged native adoption predicate.
+    fn palw_gc2_capacity_adoption_review_v1(
+        &self, _tip: BlockHash, _descriptor: &[u8],
+    ) -> std::io::Result<(u64, serde_json::Value)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "current GC2 capacity review unavailable"))
+    }
+
     /// Producer candidate only. No accepted link, certification or economic authority.
     fn palw_gc2_work_proposal(
         &self, _selected_header: BlockHash, _state_point: BlockHash, _close: BlockHash, _slot: u64, _reservation: BlockHash,
