@@ -406,3 +406,12 @@ publication に固定する。safe/settled/EVM 公開読者が別の観測集合
 新しいcoinbase extra-dataは `MNRISS02 || claim[64]` と任意の既存EXEC trailerを使う。payload subsidyは元CCUから認証する名目額Cであり、通常block scheduleの報酬額ではない。名目C、実払いF、精算R、未発行Uの計算は[RFC-0016](0016-position-market-and-rewards.md)に従う。直後の正規AwardだけがC−Uの実出力を消費でき、sourceが未消費又は非選択枝にある場合はCを全額withholdする。新sourceのCへ旧block subsidyの分配・inclusion bounty・validator配分を重ねず、通常取引feeと旧sourceの配分規則は維持する。加算とwithholdには桁あふれしない演算を使い、未認証の申告額が別の枝の支払いを増やさないようにする。
 
 元source、reservation、精算payer、確認証明、未発行額を専用版の会計sidecarで結合し、通常のUTXO・市場・I17の一回処理へ渡す。既存T12/P2のsource marker、貨幣Award、成熟証跡、配分・残余識別子は変更しない。新しい発行額が0になる場合に名目額を切り上げたり、架空の非ゼロsourceを作ったりしない。
+
+
+<a id="palw-safe-recovery-acceptance"></a>
+
+## PALW障害時の合意・送金・回復
+
+対象profileごとに、ブロック受理・DAG選択・safe/settled frontier・通常MISAKA送金の受理と確定・新規PALW仕事・市場決済の依存を列挙する。個別job・役務・市場の障害は影響範囲に閉じ込め、必要な合意条件を満たす通常送金と健全なPALW経路は進行させる。送金のmempool受付、ブロック包含、支出可能な確定を個別に観測する。
+
+同じ合意規則で十分な仕事・認証を確保できない場合、依存する確定を最後の安全な位置で保全停止し、元の資格・定足数・認証条件を満たす回復後に通常経路を再開する。別採掘への自動切替、閾値低下、認証のない加点や確定を禁止する。回復規則と成立条件が未定義のprofileは試験保留とする。回復試験では、経済的抑止と独立に、競合する支払いが二重に確定しないことを照合する。[RFC-0020のG15試験](0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に判定を定める。

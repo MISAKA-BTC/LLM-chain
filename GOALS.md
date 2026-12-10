@@ -86,8 +86,10 @@ RFC/ADR-0018・0019・0020 の隔離検証入口は [4台の起動manifest](docs
 | G11 Studio | 2ユーザーが別の鍵・認可・journalで通常Studioから実推論し、同一隔離網で受賞と報酬を取得。再起動・RPC切断・peer変更・期限・reorg後の帰属照合 |
 | G12 GC2事後Court | 同一のGC2 Claimを暫定受賞から独立した後参加の反証、裁定、責任Bondの実回収と配分まで4台の選択枝で追跡 |
 | G13 GC2認証仕事・履歴選択 | 通常受付で認証した仕事、SecurityParent、選択履歴、成熟条件を照合し、再起動・reorg・IBD後にも4台で一致。GC01〜GC26と該当するCT試験の結果を記録 |
+| G14 MOE3のMEV抑止 | 実整数会計で必要Burn率と最大純利益を算定し、採択対象範囲でBurn前の正のMEVを実効Burnが上回ることを確認する |
+| G15 PALWの障害回復 | 影響を隔離して安全に進められるPALW仕事・送金が継続し、確定保留を要する場合は正規回復後に4台で再開・収束することを確認する |
 
-採択した境界での更新・復旧は[隔離リハーサル手順](docs/operations/releases/release-process.md#5-t12更新候補の隔離リハーサル)を使用する。G12・G13の規範は[RFC-0020](docs/rfc/0020-devnet-release-and-migration.md#gc2新規契約)を参照する。
+採択した境界での更新・復旧は[隔離リハーサル手順](docs/operations/releases/release-process.md#5-t12更新候補の隔離リハーサル)を使用する。G14・G15は[RFC-0020の追加試験](docs/rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に従う。G12・G13の規範は[RFC-0020](docs/rfc/0020-devnet-release-and-migration.md#gc2新規契約)を参照する。
 
 公開T12への配備、署名・送信、公開ピアへの接続は今回の隔離検証の対象外とする。
 
@@ -106,7 +108,7 @@ RFC/ADR-0018・0019・0020 の隔離検証入口は [4台の起動manifest](docs
 - 後続Workは元Original・Claim・Awardと実選択assignmentを固定し、通常のROLE・P2・PLAN6・DEAL2・資金・capacityで受理する。署名済み義務の再開を優先し、native first maturity、実決済とPOSITIONが揃うまで完了と数えない。
 - I17は既定Noneの互換性を維持し、明示発効と通常成熟時の一回発行を検証する。過去の成熟へのbackfill、expiry延長、現在の権限から過去の適格性を推測する処理は認めない。
 - 元の容量・署名済み期限・担保・支払上限を守る。新規順次target＋3確認poolのmaterial下限不足は、ソース接続の完了と分けて記録する。
-- 上記G01〜G13の実動条件を弱めない。ソース・静的確認・型検査・回帰・候補build・4台実証を別々に報告する。bc45の合格は新差分の合格に流用しない。
+- 上記G01〜G15の実動条件を弱めない。ソース・静的確認・型検査・回帰・候補build・4台実証を別々に報告する。bc45の合格は新差分の合格に流用しない。
 
 公開配備とFence有効化は保留を継続。隔離4台の実運転は既存の切替開始担当へ統一し、本セッションは実装と独立検証を担う。対象ソースと一括検証範囲を具体化してから、AGENTSに基づく今回のビルド許可を得る。
 

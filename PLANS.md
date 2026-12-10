@@ -3764,3 +3764,8 @@ Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、
 旧a614送信側から08b受信側への実IBDはヘッダー間のGC2履歴が次の区間へ続くところで切断。さらにBlue 5565/DAA 2782の停止済みArchival台帳の独立複製を08bで開き、元のCourt 309行、PALW/UTXO、4台上の祖先を照合した。08b送信側と08bの空Pruned・Archival受信側でも同じ箇所で拒否した。受信後のオフライン再起動は未到達。両受信側のログとsnapshot/clock保全記録は `restore-readback-08b3550d4-Rfar0x/stopped-5565-summary.json`。同じ台帳の公開Minimal移行と最終公開認定は別項目。
 
 通常RequestHeadersの祖先照合では検証済み履歴の型付き継続だけを同じimport世代とpruning pointで再開する。1区間ずつ同期ロックを解放し、切断・既存応答期限・進捗停止・履歴欠落なら終了する。完了時は元の真偽を用いる。wireと署名済み契約は維持する。対象回帰はconsensusの型照合1件とp2p-flowsの範囲照合2件。修正後の固定版で型検査・全選択回帰と、同版donorから空Pruned/Archivalへの実IBD・オフライン再起動を再検証する。
+
+
+## 2026-12-10 MOE3のMEV抑止とPALW障害回復の受入追加
+
+[RFC-0020](docs/rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)へG14・G15を追加した。G14は実整数会計で対象範囲のMEV上限と必要Burn率を求め、G15は障害ごとの通常送金・PALW仕事の継続、保全停止時の正規再開と4台の収束を確認する。事後責任の抑止評価と合意安全性は別に判定する。GOALS、仕様監査表、更新手順の合格条件を同期した。必要率の実測・採択と隔離4台の試験は未実施。

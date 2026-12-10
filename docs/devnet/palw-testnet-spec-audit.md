@@ -262,3 +262,13 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 | native選択枝（PM04） | 実際の親block・DAA・blue・state rootとの一致、親違い・別枝・遅着・重複に対する個別の拒否又は同一結果の再生 | 候補実測待ち |
 | 移行前の資金と責任（PM05） | 旧outpoint・額・所有script・予約・未払額・原期限・frontierの前後差分、新規支出の資金源と旧契約の一回決済 | 候補実測待ち |
 | 復元（PM06） | 同じ選択点でのrestart・reorg・redo・Pruned/Archival IBDの各state rootと個別台帳項目、重複決済件数0 | 候補実測待ち |
+
+
+## MOE3のMEV抑止とPALW障害回復
+
+| 受入試験 | 仕様と実行時の観測点 | 検証状況 |
+| --- | --- | --- |
+| G14 MOE3のMEV抑止 | [RFC-0016](../rfc/0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)の通常売買・市場決済から整数quote、約定、reserve、Burn、純損益を照合 | 近似の検算値を記載。実市場の必要率と上限は未計測 |
+| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 障害別の実行証跡は未取得 |
+
+合否は[RFC-0020の追加試験](../rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に従う。
