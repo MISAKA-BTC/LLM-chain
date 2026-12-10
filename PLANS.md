@@ -3826,3 +3826,5 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 修正版 `25d4323c4` の9パッケージ型検査は成功。Rustの選択回帰1,599件は1,590成功、0失敗、9 ignored。失敗していた資金付き旧契約の親・発効子・後続子のimport/undo/redoと、旧8-byte/V2 82-byteの読取回帰の両方が成功。Mac回帰は471件成功。証跡は `native-cursor-7kbE88CH/regression-status.json` と `mac-fixed-25d4323c4/result.json`。通常ノード・隔離ノード・CLIのMacビルドは埋込full commitとSHA-256を `native-cursor-7kbE88CH/artifacts.json` に記録した。
 
 同版で保存済みBlue 5565の複製から空のPruned/Archival DBへのnative P2P同期が42.8秒/43.8秒で成立した。peerを外した再起動でも選択点、PALW/UTXO commitment、Court 309行と元の9 UTXOが一致した。原本の保存照合、署名0件、採掘0件を含む `restore-cursor-25d4323c4/run-01/completed.json`。実網の公開P2 V2→Minimalの同期は未実証。
+
+元台帳に対する2026-12-11 02:52 JSTの復旧操作は、実空き31,161,008,128 bytes（運転下限24,719,239,750 bytes）と4台の保存済み登録を照合して開始。元のparentと取引IDに固定したheartbeatでBlue 5705の直子 `29e62497…` が生成された。4台目は時刻検査で一時切断し、時計や許容幅を変更せずnativeの再接続後に追いついた。全台が同じheader・選択先端・署名済み登録wireを持ち、同期済み、mempool 0件。Blue 5705時点で両出力は存在し、実selected履歴での受理0件。4台とも直近600ブロックにPALW仕事がない旨の警報を報告した。再署名・再送なし。照合原本は `rdc-same-claim-settlement-20261210/mac-owner0-stale-5704-reconcile-01/four-peer-inclusion.json` と `registration-observation.json`。通常MOE3の整数会計と準備金境界の2件も25d4323c4で成功。
