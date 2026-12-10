@@ -3907,3 +3907,9 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 元4台の停止DBを別々に複製し、外部peerのない候補ノードで同じ選択先端の `moe3-award`、受賞DAAのsettlement、原資outpointを読んだ。4台とも元Claim `dfdb2951…` の元coinbase（320,084,650,080 sompi、DAA 1854）の額・script・outpointが受賞時の記録と一致。Courtの経済条件は成立し、適格後続アンカー0/30、safe frontier Blue/DAA 0/0。役務・市場の引落しはともに0、全額拘束中。原資の内訳6項目の整数和と未使用UTXOも一致した。4台の元DBのファイルdigestを終了後に再照合。証跡 `mac-candidate-verification-bBMwdB1P/four-original-custody-5706-2tovlepk/custody-comparison.json`（SHA256 7186b55448610f51dd14838ec0e1403fefa8aaf111fd0a71fc31959cf5062cc0）。
 
 Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に支払coinbaseを受理した選択ブロックのBlue位置にも照合する。同一DAAの一つ前でfrontierが止まる場合は観測を継続する。固定版 `4f2013f3f` のMac回帰485件成功、skip 0。証跡 `mac-candidate-verification-bBMwdB1P/mac-fixed-4f2013f3f/result.json`。
+
+### G15/TB1 初回復旧の全選択履歴と世代交代後の状態
+
+旧隔離genesis `c80022f4…` の停止Archival DBのコピーで、genesisからBlue 5756までの選択ブロック5,755件（genesisを除く）とmerge-set内の別枝1件を照会。genesisを含む5,757本体から全6,192受理取引を引き、元3席の署名に対応する `TB1RCV03` がBlue 82に入り、その直子で一度だけ受理されたことを確認した。復旧前後、世代2〜5の交代と再起動、最終点の計10ヘッダーから親状態のkernel-aux rootを再構成し、初回復旧行は挿入後すべて同一だった。全世代で元DBのデータを保全。世代3〜5では交代後に複数の選択ブロックを経てから再起動記録に達しており、直子と再起動時の両方を検査した。
+
+`scripts/drills/g15_tb1_recovery_readback.py` の `--archive-port`、`--history-tip`、`--max-history-blocks` で全選択履歴の検査を再実行できる。固定版 `33a390296` の通常入口でアーカイブを再検査し、Mac回帰486件成功、skip 0。証跡 `mac-candidate-verification-bBMwdB1P/g15-archive-command-CjG9BCaz/result.json` および `g15-recovery-commitments-HztnIDBM/commitments.json`。この系列の一回性を確認した。復旧ブロック自体のreorg時の動作、元roundの失敗終端・freeze/consume・署名履歴は別の未検証項目。
