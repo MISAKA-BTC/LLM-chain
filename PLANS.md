@@ -3734,3 +3734,11 @@ RFC-0009には既存carrier群への展開と未完了工程の追跡、RFC-0014
 静的検査ではgit diff --checkが成功、RFC/ADR各20本と現行参照エラー0件を確認した。check_design_docs.pyは既存のrfc配下ディレクトリ検出1件で変更前後とも失敗。check_docs.pyも既存の欠落参照875件（既知763件、既存baseline未収録112件）で変更前後とも失敗し、今回の増加は0件、正常参照は5400件から5414件へ増えた。全体検査を合格とは報告しない。既存の失敗や過去証跡を修正・削除して帳尻を合わせていない。
 
 文書の整合確認と分担レビューを完了した。最大負荷の数値確定、最適化の実装・型検査・帯域/保持の実測・OPT試験・実6時間/長期実証・公開発効は今回実行しておらず、3課題の実容量が解決済みとは判定していない。
+
+## 2026-12-10　RDC統合後の公開GC2 calendar V2とMac検証
+
+公開P2の幅180 DAA・4相の仕様を採択し、実装を `4df70f295`、復元時の同時予約上限の検査を `715006206` に統合した。新しいdescriptor、旧幅の予約、実親・容量、Court受付、条件付きPLAN6、undo/redo、CLIを対象とする。既存の公開回帰5件は同じ試験に残した。このソースのRust型検査・回帰はNOT_RUN。前任568733c92の既知5件の失敗は前任の記録として保持する。公開Minimalの導入・移行は別提案に記録した。
+
+Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、元資金修復の固定資料131件は `scripts/drills/isolated-resident-controller/verify_registration_repair.py` で再実行できる。Testnetで実測する5項目の採録・判定手順は [TestnetでのRFC実証](scripts/drills/testnet_rfc_qualification.md)、条項・試験の対応は[仕様照合表](docs/devnet/palw-testnet-spec-audit.md)に記した。
+
+隔離Macの同一管理者の4台を通常ランチャーで再起動し、blue 5698 / DAA 2848の元選択点、PALW・UTXO commitment、退役bond、元入金を照合した。退役producerを無効にした起動証跡のSHA-256は `378322162d298b7e4fc57a100ea3f57947dcc8e09afa48d4c74e87a26508a9cd`。owner0への通常補充100,000,000 sompi、手数料250,000 sompiの単一送信について、伝播後に同じtxidと署名済み取引を4台で照合した。pending記録のSHA-256は `6d507222f34273af3695dff63b49f044327ac40011f965a540e5c53a2cfbe2cb`。選択枝の受理、後続Work、元Claimの経済成熟・決済は各native証跡で別に判定する。
