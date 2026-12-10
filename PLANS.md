@@ -3804,3 +3804,11 @@ G15用の通常送金対照では4台のselected-chain履歴を追加照合し�
 通常のgenesis MOE3売買の保存記録は `scripts/drills/moe3_ordinary_trade_readback.py` で再検証できる。入力はprofile・ledger・model・owner・move indexと11証跡を指定するmanifest、別途照合したSHA-256、証跡ディレクトリ。旧隔離G05のBlue 5750–5756で2,092,000 sompiの投入について、売却受取1,888,011、最終reserve 20、取引Burn再構成203,969 sompiの保存則と、同一売却の支払queue key・受取outpoint・queue消費を照合した。支払記録は旧台帳の4peer集計を含む。通常取引Burn累計のnative読取、他の実支配先への還流、今回の元Claimの再投入は未観測。manifestと再検証結果は `g14-596a6db65-9hmIApiO/ordinary-market-readback/` に保存した。
 
 G15の先行補充について、元の4台に対するBlue 5704の決済読取はDAA 2850、全台available=true、settled=false、safe frontier DAA=0で一致した。結果は `g15-topup-settlement-read-5704.json`。3bb4e12bdではMac統合回帰466件成功。別のドリル41モジュールの371件も成功し、結果は `offline-native-drills-3bb4e12bd/result.json` に記録した。両方に含まれる試験は重複計数しない。
+
+### 2026-12-11 00:48 JST　元4台の復旧前読取
+
+元の4台はBlue 5704の選択枝と署名済みowner0登録を保持。全台のmempoolと次ブロック候補（Blue 5705 / DAA 2852）に同一登録が各1件あった。保存済みwire、受付時mass、手数料419,937 sompi、4DB、process、元時計、署名journal、peer graphを照合した。getInfo/getSyncStatusは4台ともfalse。先端経過時間の下限11,487,914 msは当該構成の閾値7,920,000 msを超えている。4台のgetBlockTemplateはisSynced=true。Node 1の既存heartbeatは親用permit待ちに達した。最終slot・送信・選択枝受理は未観測。実空き17,708,048,384 bytes、元運転下限24,719,239,750 bytes。復旧実行・permit発行・時計変更・再署名・再送は行っていない。
+
+証跡 `rdc-same-claim-settlement-20261210/mac-stale5704-readonly-AUbtpPPg/result.json` （SHA-256 `65ee4174abd68fa2fa31b4cd2407521db08c22655261a03bffd26de38cd227f9`）および同所の `freshness-reason.json`。次ブロック候補への掲載は受理を意味しない。容量回復後は元の選択点・pendingと通常のheartbeat条件を再照合して判定する。
+
+固定版567e4fc99のMac回帰は469件すべて成功。正本文書検査はRFC/ADR各20本、現行参照エラー0件。証跡は `mac-candidate-verification-bBMwdB1P/mac-fixed-567e4fc99/result.json` と `design-docs-567e4fc99.json`。
