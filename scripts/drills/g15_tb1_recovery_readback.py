@@ -1,4 +1,5 @@
 """Verify archived isolated RFC-0006 first-recovery receipts offline, using public data."""
+from contextlib import closing
 import argparse
 import hashlib
 import importlib.util
@@ -150,13 +151,71 @@ def verify(files, openssl, preservation=None, root=None):
     return result
 
 
+def selected_recovery_history(peer, genesis, tip, recovery, max_blocks):
+    """Resolve every accepted ID to a body on this selected history, including merge-set bodies."""
+    from protected_claim_observation import chain_read
+
+    require(hex_id(tip, 128) and max_blocks > 0, "invalid history tip or block bound")
+    def check_tip():
+        require(peer.call("getBlockDagInfo")["sink"] == tip, "archive selected tip changed")
+    check_tip()
+    path = chain_read(peer, genesis, max_blocks, tip=tip)
+    selected_blocks = [genesis, *path["addedChainBlockHashes"]]
+    require(len(selected_blocks) <= max_blocks and tip != genesis and selected_blocks[-1] == tip, "missing selected history")
+    parents = dict(zip(selected_blocks[1:], selected_blocks))
+    groups = path["acceptedTransactionIds"]
+    require([g["acceptingBlockHash"] for g in groups] == selected_blocks[1:],
+            "acceptance groups do not cover the selected history")
+    accepted = {}
+    for group in groups:
+        block = group["acceptingBlockHash"]
+        for txid in group["acceptedTransactionIds"]:
+            require(txid not in accepted, "duplicate selected acceptance")
+            accepted[txid] = block
+
+    pending = list(selected_blocks)
+    scheduled = set(pending)
+    unresolved = set(accepted)
+    recovery_blocks = {}
+    while pending:
+        block = pending.pop()
+        body = peer.call("getBlock", dict(hash=block, includeTransactions=True))["block"]
+        view = body["verboseData"]
+        require(body["header"]["hash"] == block and body["transactions"], "archive block body missing")
+        if block in parents:
+            require(view["selectedParentHash"] == parents[block], "archive selected parent differs")
+        for side in view["mergeSetBluesHashes"] + view["mergeSetRedsHashes"]:
+            if side not in scheduled:
+                require(len(scheduled) < max_blocks, "merge-set history exceeds scan bound")
+                scheduled.add(side)
+                pending.append(side)
+        for tx in body["transactions"]:
+            txid = tx["verboseData"]["transactionId"]
+            unresolved.discard(txid)
+            if txid in accepted and bytes.fromhex(tx["payload"]).startswith(b"TB1RCV"):
+                recovery_blocks.setdefault(txid, set()).add(block)
+    check_tip()
+    require(not unresolved, "accepted transaction missing from archived bodies")
+    target = recovery["verifiedRecoveryTransaction"]
+    require(set(recovery_blocks) == {target} and recovery["recoveryBlock"] in recovery_blocks[target]
+            and accepted[target] == recovery["pinnedBlock"], "initial recovery acceptance differs")
+    return dict(selectedTip=tip, selectedBlocksAfterGenesis=len(parents), blocksRead=len(scheduled),
+                acceptedTransactions=len(accepted), recoveryTransaction=target, acceptedAt=accepted[target])
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest",type=Path);p.add_argument("--sha256",required=True)
     p.add_argument("--root",type=Path,required=True);p.add_argument("--openssl",default="openssl")
     p.add_argument("--preservation", type=Path, help="optional stopped-fleet file inventory for the original authorities")
     p.add_argument("--preservation-sha256")
+    p.add_argument("--archive-port", type=int, help="local archival RPC for a complete selected-history check")
+    p.add_argument("--history-tip", help="expected selected block hash at the archive RPC")
+    p.add_argument("--max-history-blocks", type=int, help="bound including genesis and merge-set blocks")
     args=p.parse_args()
+    history_args = (args.archive_port, args.history_tip, args.max_history_blocks)
+    if any(v is not None for v in history_args) and not all(v is not None for v in history_args):
+        p.error("supply all three archive history arguments")
     if bool(args.preservation) != bool(args.preservation_sha256):
         p.error("supply both preservation arguments")
     archive = read_pinned((str(args.preservation), args.preservation_sha256)) if args.preservation else None
@@ -169,6 +228,12 @@ def main():
     result = verify(files, args.openssl, archive, args.root)
     if archive is not None:
         result["firstRecoverySigningJournals"]["preservationSha256"] = args.preservation_sha256
+    if args.archive_port is not None:
+        from misaka_wrpc_json import WsRpc
+        with closing(WsRpc(port=args.archive_port,timeout=120)) as peer:
+            result["selectedRecoveryHistory"] = selected_recovery_history(
+                peer, result["genesis"], args.history_tip, result["review"], args.max_history_blocks)
+        result["unobserved"][1] = "recovery uniqueness after a separately observed reorg"
     print(json.dumps(result,sort_keys=True,indent=2))
 
 

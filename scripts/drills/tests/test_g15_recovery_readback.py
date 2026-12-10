@@ -189,3 +189,38 @@ class FirstRecoveryReadback(unittest.TestCase):
             entries[0]["sha256"] = hashlib.sha256(journal.read_bytes()).hexdigest()
             with self.assertRaises(ValueError):
                 check(entries, {0: signature})
+
+
+class RecoveryHistoryTests(unittest.TestCase):
+    def test_archive_requires_every_acceptance_group_and_accepted_body(self):
+        from unittest.mock import Mock
+        from g15_tb1_recovery_readback import selected_recovery_history
+        genesis, award, tip, side, tx = [c * 128 for c in "12345"]
+        path = dict(removedChainBlockHashes=[], addedChainBlockHashes=[award, tip],
+                    acceptedTransactionIds=[dict(acceptingBlockHash=award, acceptedTransactionIds=[]),
+                                            dict(acceptingBlockHash=tip, acceptedTransactionIds=[tx])])
+        def block(h, parent, txid, payload="00", merged=()):
+            return dict(block=dict(header=dict(hash=h), verboseData=dict(selectedParentHash=parent,
+                mergeSetBluesHashes=list(merged), mergeSetRedsHashes=[]),
+                transactions=[dict(verboseData=dict(transactionId=txid), payload=payload)]))
+        carrier = b"TB1RCV03".hex()
+        bodies = {genesis: block(genesis, None, "a"*128), award: block(award, genesis, tx, carrier),
+                  tip: block(tip, award, "b"*128, merged=[side]), side: block(side, genesis, "c"*128)}
+        peer = Mock()
+        peer.call.side_effect = lambda name, args=None: (
+            {"sink":tip} if name=="getBlockDagInfo" else path if name=="getVirtualChainFromBlock"
+            else bodies[args["hash"]])
+        review = dict(recoveryBlock=award, verifiedRecoveryTransaction=tx, pinnedBlock=tip)
+        def scan(): return selected_recovery_history(peer, genesis, tip, review, 4)
+        self.assertEqual(scan()["blocksRead"], 4)
+        ids = path["acceptedTransactionIds"][1]["acceptedTransactionIds"]
+        ids.append("d"*128)
+        with self.assertRaisesRegex(ValueError, "missing from archived"):
+            scan()
+        ids[-1] = "c"*128
+        bodies[side]["block"]["transactions"][0]["payload"] = carrier
+        with self.assertRaisesRegex(ValueError, "acceptance differs"):
+            scan()
+        path["acceptedTransactionIds"].pop(0)
+        with self.assertRaisesRegex(ValueError, "do not cover"):
+            scan()
