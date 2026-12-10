@@ -28,6 +28,46 @@ def variant(name, changes):
     return text.encode()
 
 
+def operator_domain_entries(files, life, plan, batch):
+    """Keep historical producers available while new reviews use PALW operator IDs."""
+    text = files[life].decode()
+    identities = (HERE / "replacement_operator_identity.py").read_text()
+    def replace_once(old, new):
+        nonlocal text
+        if text.count(old) != 1:
+            raise ValueError("unexpected identity source layout: " + old)
+        text = text.replace(old, new)
+    replace_once("def keys(ctx,plan,args):", identities + "\n\ndef keys(ctx,plan,args):")
+    replace_once('public=bytes.fromhex(pub["public_key"]);keysha=', 'public=bytes.fromhex(pub["public_key"]);ids=replacement_ids(public)\n        need(ids["validatorId"]==pub["validator_id"],"CLI validator ID differs")\n        keysha=')
+    replace_once('operatorId=pub["validator_id"]','**ids')
+    replace_once('dict(schema="same-claim-four-replacement-keys-v1",planSha256', 'dict(schema="same-claim-four-replacement-keys-v2",planSha256')
+    replace_once('v["schema"]=="same-claim-four-replacement-keys-v1"', 'v["schema"] in ("same-claim-four-replacement-keys-v1","same-claim-four-replacement-keys-v2")')
+    replace_once('    return v\n\ndef treasury', '    v=dict(v, owners=[replacement_identity(row,v["schema"]) for row in v["owners"]])\n    need(len({r["operatorId"] for r in v["owners"]})==4,"replacement operator identities repeat")\n    return v\n\ndef treasury')
+    replace_once('            registry=same([read_bonds(p,h) for p in peers],"four registration owner proofs differ")',
+                 '            verify_replacement_wire(submission,owner)\n            registry=same([read_bonds(p,h) for p in peers],"four registration owner proofs differ")')
+    replace_once('def acceptance(ctx,submission,out):', """def verify_replacement_wire(submission,owner):
+    signed=read(check_ref(submission["signed"]));rows=read(check_ref(submission["pending"]))
+    txid=submission["transactionId"]
+    need(signed["tx_id"]==txid and signed["bond"]==submission["bond"]==txid+":0" and
+         signed["pubkey"]==owner["publicKeyHex"] and [r["node"] for r in rows]==[1,2,3,4],"signed operator source differs")
+    for row in rows:
+        tx=row["transaction"]
+        need(tx["verboseData"]["transactionId"]==row["transactionId"]==txid,"pending transaction differs")
+        ids=self_operated_registration(bytes.fromhex(tx["payload"]),bytes.fromhex(signed["pubkey"]))
+        need(all(owner[k]==value for k,value in ids.items()),"signed owner/operator identity differs")
+    return ids
+
+def acceptance(ctx,submission,out):""")
+    ast.parse(text)
+    current_life = "normal_owner_replacement_v6.py"
+    current_plan = "prepare_replacement_pacing_plan_v6.py"
+    plan_text = files[plan].decode().replace("from " + life[:-3] + " import", "from " + current_life[:-3] + " import")
+    # REPAIR_HELPER and its digest remain the producer of the original consolidation.
+    batch_text = files[batch].decode().replace(life[:-3], current_life[:-3]).replace(plan,current_plan)
+    batch_text = batch_text.replace(digest(files[life]), digest(text.encode())).replace(digest(files[plan]),digest(plan_text.encode()))
+    return {current_life:text.encode(), current_plan:plan_text.encode(), "normal_retired_replacement_batch_v4.py":batch_text.encode()}
+
+
 def contents():
     life, plan, batch = "normal_owner_replacement_v5.py", "prepare_replacement_pacing_plan_v5.py", "normal_retired_replacement_batch_v3.py"
     reader = (HERE/"remaining_owner_pending_v1.py").read_text()
@@ -106,6 +146,7 @@ def contents():
         'for r in deps.values():check_ref(r)\n    if not a.execute:':
             'for r in deps.values():check_ref(r)\n    need(deps[str(LIFECYCLE)]["sha256"]=="'+digest(files[life])+'" and deps[str(PACING_PLAN)]["sha256"]=="'+digest(files[plan])+'","changed v5 lifecycle or plan")\n    if not a.execute:',
     })
+    files.update(operator_domain_entries(files, life, plan, batch))
     return files
 
 

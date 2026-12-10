@@ -3828,3 +3828,11 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 同版で保存済みBlue 5565の複製から空のPruned/Archival DBへのnative P2P同期が42.8秒/43.8秒で成立した。peerを外した再起動でも選択点、PALW/UTXO commitment、Court 309行と元の9 UTXOが一致した。原本の保存照合、署名0件、採掘0件を含む `restore-cursor-25d4323c4/run-01/completed.json`。実網の公開P2 V2→Minimalの同期は未実証。
 
 元台帳に対する2026-12-11 02:52 JSTの復旧操作は、実空き31,161,008,128 bytes（運転下限24,719,239,750 bytes）と4台の保存済み登録を照合して開始。元のparentと取引IDに固定したheartbeatでBlue 5705の直子 `29e62497…` が生成された。4台目は時刻検査で一時切断し、時計や許容幅を変更せずnativeの再接続後に追いついた。全台が同じheader・選択先端・署名済み登録wireを持ち、同期済み、mempool 0件。Blue 5705時点で両出力は存在し、実selected履歴での受理0件。4台とも直近600ブロックにPALW仕事がない旨の警報を報告した。再署名・再送なし。照合原本は `rdc-same-claim-settlement-20261210/mac-owner0-stale-5704-reconcile-01/four-peer-inclusion.json` と `registration-observation.json`。通常MOE3の整数会計と準備金境界の2件も25d4323c4で成功。
+
+### Blue 5706でのowner0の受理
+
+元の登録取引 `51d4da56…` は選択ブロック `b33f40d5…`（Blue 5706）で4台の履歴に各1回だけ受理された。両出力の金額が一致し、全台のBond詳細はactive、登録DAA 2852、担保58,682,185,848,000 sompi、slash 0。元公開鍵から導くCLI validator IDとPALW operator IDは異なる。既存の受付ドリルはvalidator IDをoperator ID欄へ入れており、この比較をそのまま合格にできない。元の署名済み登録の変更は不要。Blue 5706のheaderに対応するbonds集合には登録の収録を確認できていない。後続ブロックの状態rootによる照合と、残り9件は未実施。
+
+この2番目のedgeではpacer終了時にDarwinがprocess groupへのsignalへEPERMを返し、後片付けが中断した。排他ロック、元親、提出済み子、保存済みpermitと同一inodeであることを確認し、当該permitを撤収した。guardian修正版を含めた隔離回帰38件は成功。旧操作は1回限りで、元600秒の期限は03:02 JSTで終了。4台の原本は `rdc-same-claim-settlement-20261210/mac-owner0-stale-5706-native-readback-01/four-native-observations.json`、部分判定は同所の `reconciled-operation.json`。
+
+次版の受付ドリルは元の公開鍵からCLI validator IDとPALW operator IDを個別に導出する。署名済みwireでowner/operatorの両公開鍵が元owner0と一致し、全4台のBond詳細にあるoperator ID `9e60375b…` はPALWのドメイン付き導出値、CLIのvalidator IDは `3d44c609…` と照合した。別鍵への変更・再登録は不要。既存の署名・旧版installerの原本digestを保った版付き入口、元の受理済み登録の比較、重複operator拒否は `mac-candidate-verification-bBMwdB1P/owner-operator-domain-01/` に記録した。
