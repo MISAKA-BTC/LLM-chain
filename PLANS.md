@@ -2,6 +2,10 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 公開Minimalの前任・境界・会計の固定回帰
+
+PM01–04では、合成の公開P2 V2前任を使い、descriptorの各ID、cycle・I17の欠落と不一致、親の4座標、跨ぎのDAA上限、旧creditの保留・消費済み履歴を個別に検査する。PM05では同一の親と発効子に旧Original、元の予約とsource feeを置き、別bondの新Job予約を通す。元期限の解放、予算への一回の計上、再適用時のroot・journalを照合する。実UTXOへの支払い、新Jobの署名・lease受付、実網前任での移行には別の証跡を要する。
+
 ## 12月11日 隔離devnetの後続1ブロックの試験条件
 
 元の登録取引を再送せず、次のブロックで登録後の状態を照合するため、隔離ノードの通常heartbeat workerに、指定した親とvirtual DAAでcoinbaseだけを許すローカルpermitを追加する。通常のslot・nonce・合意検査を通し、提出前に親・DAA・permitと完成したブロック本体を再照合する。旧ノードは新書式のpermitを拒否する。

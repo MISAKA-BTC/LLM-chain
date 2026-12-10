@@ -295,15 +295,67 @@ mod tests {
         let (_, value) = fixture();
         let mut prior = palw_t12_shipped_params();
         assert!(value.check_existing_policies(&prior).is_err());
+        prior.palw_exec_schedule = Some(value.schedule);
+        assert!(value.check_existing_policies(&prior).is_err());
+        prior.palw_exec_schedule = None;
         prior.palw_fast_final600 = Some(value.profile);
         assert!(value.check_existing_policies(&prior).is_err());
         prior.palw_exec_schedule = Some(value.schedule);
         value.check_existing_policies(&prior).unwrap();
         prior.palw_exec_schedule.as_mut().unwrap().generation += 1;
         assert!(value.check_existing_policies(&prior).is_err());
-        prior.palw_exec_schedule = Some(value.schedule);
         prior.palw_fast_final600.as_mut().unwrap().max_jobs_per_cycle += 1;
         assert!(value.check_existing_policies(&prior).is_err());
+        prior.palw_exec_schedule = Some(value.schedule);
+        assert!(value.check_existing_policies(&prior).is_err());
+    }
+
+    #[test]
+    fn synthetic_public_predecessor_checks_each_descriptor_and_parameter_pin() {
+        let (historical, _) = super::super::public_activation::fixture_v2();
+        let (public, mut value) = fixture();
+        let mut prior = historical.clone();
+        prior.install_public_gc2_profile(public, historical).unwrap();
+        // Model an already provisioned predecessor for the descriptor predicate.
+        // No published preset or startup override supplies these synthetic terms.
+        let origin_ms = prior.genesis.timestamp - 2 * crate::palw_unified_carrier_and_eligibility_v1::UAI1_CARRIER_SLOT_MS_V1;
+        value.common.profile.origin_ms = origin_ms;
+        value.common.schedule.rate_clock = NativeRateClockPolicy::SelectedPrefixMonotonicV2 { origin_ms };
+        let clock_id = Params::fast_final600_schedule_id(&value.schedule);
+        value.common.profile.carrier_policy = clock_id;
+        value.common.profile.review.as_mut().unwrap().clock_policy = clock_id;
+        value.common.profile.retarget.as_mut().unwrap().clock_policy = clock_id;
+        prior.max_block_mass = 1 << 26;
+        prior.palw_winner_service_capacity = Some(value.profile.court.aggregate_per_interval);
+        prior.palw_fast_final600 = Some(value.profile);
+        prior.palw_exec_schedule = Some(value.schedule);
+        value.common.prior_params_id = prior.consensus_params_id();
+        value.common.prior_schedule_id = prior.consensus_schedule_id();
+        value.common.prior_identity_id = prior.consensus_identity_id();
+        value.validate_against_params(&prior).unwrap();
+        let mut configured = OverrideParams::from(prior.clone());
+        configured.palw_public_minimal_gc2 = Some(value);
+        let decoded: OverrideParams = serde_json::from_slice(&serde_json::to_vec(&configured).unwrap()).unwrap();
+        assert_eq!(decoded.palw_public_minimal_gc2, Some(value));
+        for field in ["version", "network", "genesis", "public activation", "base profile", "params", "schedule", "identity"] {
+            let mut changed = value;
+            let other = Hash64::from_u64_word(987);
+            let pin = kaspa_hashes::Hash::from_bytes([0xcf; 32]);
+            match field {
+                "version" => changed.common.version += 1,
+                "network" => { changed.common.network = other; changed.common.profile.network = other; }
+                "genesis" => changed.common.genesis = other,
+                "public activation" => changed.prior_public_activation_id = other,
+                "base profile" => changed.common.base_profile_id = other,
+                "params" => changed.common.prior_params_id = pin,
+                "schedule" => changed.common.prior_schedule_id = pin,
+                "identity" => changed.common.prior_identity_id = pin,
+                _ => unreachable!(),
+            }
+            assert!(changed.validate_against_params(&prior).is_err(), "{field}");
+        }
+        let isolated = super::super::profile::fixture_minimal_profile(Hash64::from_u64_word(41));
+        assert!(isolated.with_public_minimal_activation(value).is_err());
     }
 
     #[test]
@@ -315,6 +367,11 @@ mod tests {
         let ids = (params.consensus_params_id(), params.consensus_schedule_id(), params.consensus_identity_id());
         let successor = base.with_public_minimal_activation(value).unwrap();
         assert_eq!(successor.id(), base.id());
+        assert_eq!(successor.with_public_minimal_activation(value).unwrap(), successor);
+        let mut replacement = value;
+        replacement.common.activation_daa += 1;
+        replacement.validate_for_public(&public).unwrap();
+        assert!(successor.with_public_minimal_activation(replacement).is_err());
         assert_eq!(successor.public_minimal_activation_at(value.activation_daa - 1), None);
         assert_eq!(successor.public_minimal_activation_at(value.activation_daa), Some(value));
         params.palw_public_gc2 = Some(successor);
@@ -323,6 +380,23 @@ mod tests {
         assert_eq!(params.consensus_identity_id(), ids.2);
         assert!(crate::fork_id_v1::fork_id_gate_fences_v1(&params).contains(&value.activation_daa));
         assert_eq!(params.public_minimal_predecessor().unwrap().consensus_params_id(), ids.0);
+    }
+
+    #[test]
+    fn unconfigured_presets_offer_no_public_minimal_contract() {
+        use crate::config::params::*;
+        let presets: &[fn() -> Params] = &[
+            || MAINNET_PARAMS, || TESTNET_PARAMS, || TESTNET11_PARAMS, || DEVNET_PARAMS, || SIMNET_PARAMS,
+            mainnet_shipped_params, devnet_shipped_params, palw_rc_base_params, palw_rc_shipped_params,
+            palw_t12_base_params, palw_t12_shipped_params, palw_t12_pre_model_panel_one_params_v1, palw_t12_launch_params_v1,
+            palw_t12_release_v1_params, palw_t12_release_v2_params,
+            palw_t12_release_v3_params, palw_t12_release_v4_params, palw_t12_release_v5_params, palw_t12_release_v6_params,
+        ];
+        for preset in presets {
+            let params = preset();
+            assert!(params.palw_public_gc2.and_then(|p| p.public_minimal_activation()).is_none());
+            assert!(OverrideParams::from(params).palw_public_minimal_gc2.is_none());
+        }
     }
 
     #[test]

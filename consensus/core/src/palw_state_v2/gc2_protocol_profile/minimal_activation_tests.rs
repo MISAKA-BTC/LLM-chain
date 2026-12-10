@@ -176,13 +176,94 @@ fn public_crossing_fixture() -> (PalwStateParamsV2, PalwChainStateV2, Gc2Profile
 
 #[test]
 fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_obligations() {
-    let (params, parent, base, value) = public_crossing_fixture();
+    use crate::palw_state_v2::{
+        PalwBondKeyV2, exec_carrier::{self, ConsumedCredit, CreditHold}, moe3_award::{AwardReceipt, row},
+    };
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::{ExecPurpose, ScheduleFreeze, ScheduledSpend};
+    let (params, mut parent, base, mut value) = public_crossing_fixture();
+    let cursor = exec_carrier::CURSOR;
+    let id = Hash64::from_u64_word;
+    let route = parent.kernel_route.as_mut().unwrap();
+    route.aux.insert((TABLE, cursor.to_vec()), borsh::to_vec(&(2u8, value.adoption_anchor.block, 12u64, 12_000u64, false)).unwrap());
+    // Two synthetic, indexed historical awards. One is still held for its round,
+    // the other spent its published slot before the selected activation parent.
+    for (round, consumed) in [(1u64, false), (2, true)] {
+        let work = id(300 + round);
+        let claim = id(310 + round);
+        let miner = PalwBondKeyV2(crate::tx::TransactionOutpoint::new(id(320 + round), 0));
+        let award = AwardReceipt {
+            source: id(330 + round), block: id(340 + round), work, model: id(8), reservation: id(350 + round),
+            miner, coinbase: 100, purchase: 70, lp_cash: 20, panel: 5, bft: 5, bft_authority: id(10),
+            bft_paid: false, deadline: value.adoption_anchor.daa_score - 3, market_terminal: None, unallocated_cash: 0, gross_atoms: 0, lp_atoms: 0, miner_atoms: 0,
+        };
+        route.aux.insert((TABLE, row(b'r', claim.as_byte_slice())), borsh::to_vec(&award).unwrap());
+        route.aux.insert((TABLE, row(b's', award.source.as_byte_slice())), borsh::to_vec(&claim).unwrap());
+        route.aux.insert((TABLE, row(b'w', work.as_byte_slice())), borsh::to_vec(&claim).unwrap());
+        route.aux.insert((TABLE, row(b'e', work.as_byte_slice())), borsh::to_vec(&(value.adoption_anchor.daa_score + 10)).unwrap());
+        let purpose = ExecPurpose::Slice;
+        let generation = value.schedule.generation;
+        let freeze = ScheduleFreeze {
+            network: Hash64::from_bytes(route.header.policy.network_domain), carrier_network: value.schedule.carrier_network,
+            policy_generation: generation, generation, round, roster: id(12), purpose_domain: value.schedule.purpose_domain,
+            credit_set: exec_carrier::credit_set_root(&std::collections::BTreeMap::from([(work, purpose)])),
+            reservation: id(360 + round), allocation_policy: value.schedule.allocation_policy,
+            first_slot: if consumed { 7 } else { 13 }, end_slot_exclusive: if consumed { 9 } else { 15 },
+        };
+        let block = id(370 + round);
+        let hold = CreditHold { freeze: freeze.clone(), freeze_block: block, purpose };
+        let lock = [exec_carrier::LOCK, work.as_byte_slice(), freeze.reservation.as_byte_slice()].concat();
+        route.aux.insert((TABLE, lock), borsh::to_vec(&(block, generation, round, purpose)).unwrap());
+        let seal = [exec_carrier::ROUND_FREEZE, &generation.to_be_bytes(), &round.to_be_bytes()].concat();
+        if consumed {
+            let seed = [31u8; 32];
+            let allocation = id(32);
+            route.aux.insert((TABLE, seal), borsh::to_vec(&(block, &freeze, 3u8, seed, allocation)).unwrap());
+            let spend = ScheduledSpend { work, producer: miner, slot: 8, schedule_id: freeze.schedule_id(block, &seed, allocation),
+                signed_anchor: id(23), signed_round: 3, permit_index: 0, header: [0; 32], purpose };
+            let spent = ConsumedCredit { accepting: id(18), carrier: id(19), certificate_block: id(20),
+                certificate_id: id(21), reservation: hold, spend };
+            route.aux.insert((TABLE, [exec_carrier::USED, work.as_byte_slice()].concat()), borsh::to_vec(&spent).unwrap());
+        } else {
+            route.aux.insert((TABLE, seal), borsh::to_vec(&(block, &freeze, 2u8)).unwrap());
+            route.aux.insert((TABLE, [exec_carrier::HELD, work.as_byte_slice()].concat()), borsh::to_vec(&hold).unwrap());
+        }
+    }
+    exec_carrier::restore::check_snapshot(route).unwrap();
+    value.common.adoption_anchor.palw_state = parent.state_root();
     let anchor = value.adoption_anchor;
-    let cursor = crate::palw_state_v2::exec_carrier::CURSOR;
     let profile = base.with_public_minimal_activation(value).unwrap();
     let point = PalwBlockContextV2 { block: Hash64::from_u64_word(901), daa_score: value.activation_daa,
         blue_score: anchor.blue_score + 1, subsidy: 0 };
     let extras = PalwTransitionExtrasV1::default();
+    for name in ["parent block", "parent DAA", "parent blue", "parent root"] {
+        let mut wrong = value;
+        match name {
+            "parent block" => wrong.common.adoption_anchor.block = Hash64::from_u64_word(986),
+            "parent DAA" => wrong.common.adoption_anchor.daa_score -= 1,
+            "parent blue" => wrong.common.adoption_anchor.blue_score -= 1,
+            "parent root" => wrong.common.adoption_anchor.palw_state = Hash64::from_u64_word(987),
+            _ => unreachable!(),
+        }
+        let wrong_profile = base.with_public_minimal_activation(wrong).unwrap();
+        let mut trial = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        assert!(fold_capacity(&mut trial, &parent, &point, Some(wrong_profile)).is_err(), "{name}");
+        assert!(trial.entries.is_empty(), "{name}");
+        assert_eq!(trial.state.state_root(), anchor.palw_state, "{name}");
+    }
+    for daa in [anchor.daa_score - 1, value.activation_daa - 1, anchor.daa_score + 180] {
+        let mut trial = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        let candidate = PalwBlockContextV2 { daa_score: daa, ..point };
+        fold_capacity(&mut trial, &parent, &candidate, Some(profile)).unwrap();
+        if daa < value.activation_daa {
+            assert!(value.check_child_daa(daa).is_err());
+            assert!(trial.entries.is_empty());
+            assert_eq!(trial.state.state_root(), anchor.palw_state);
+        } else {
+            assert_eq!(trial.entries.len(), 1);
+            fold_capacity(&mut trial, &parent, &candidate, Some(profile)).unwrap();
+            assert_eq!(trial.entries.len(), 1);
+        }
+    }
     let mut b = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
     let late = PalwBlockContextV2 { daa_score: anchor.daa_score + 181, ..point };
     assert!(fold_capacity(&mut b, &parent, &late, Some(profile)).is_err());
@@ -194,6 +275,13 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
     b.entries.push(PalwDeltaEntryV2::LastPoint { old: parent.last_point().copied(), new: Some(point) });
     let delta = PalwStateDeltaV2 { point, entries: b.entries };
     let child = apply_delta_v2(&parent, &delta, &params).unwrap();
+    assert!(parent.pending_schedule_freeze(value.schedule.generation, 1).unwrap().is_some());
+    assert!(parent.exec_credit_hold(id(301)).is_some());
+    assert!(parent.exec_credit_consumption(id(302)).is_some());
+    let mut surviving = child.kernel_route.as_ref().unwrap().aux.clone();
+    assert!(surviving.remove(&(TABLE, PUBLIC_MINIMAL_KEY.to_vec())).is_some());
+    assert_eq!(surviving, parent.kernel_route.as_ref().unwrap().aux);
+    exec_carrier::restore::check_snapshot(child.kernel_route.as_ref().unwrap()).unwrap();
     assert_eq!(child.gc2_minimal_contract().unwrap(), Some(MinimalContract::Public(value)));
     assert!(child.gc2_minimal_activation().unwrap().is_none());
     child.check_gc2_protocol_profile(Some(profile)).unwrap();
@@ -205,6 +293,17 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
         let mut missing = parent.clone();
         missing.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key.to_vec()));
         assert!(apply_delta_v2(&missing, &delta, &params).is_err());
+    }
+    for name in ["duplicate", "replacement", "trailing byte"] {
+        let mut corrupt = delta.clone();
+        if name == "duplicate" {
+            corrupt.entries.insert(1, corrupt.entries[0].clone());
+        } else {
+            let PalwDeltaEntryV2::KernelRouteRow { old, new, .. } = &mut corrupt.entries[0] else { panic!("missing public row") };
+            if name == "replacement" { *old = new.clone(); } else { new.as_mut().unwrap().push(0); }
+        }
+        assert!(apply_delta_v2(&parent, &corrupt, &params).is_err(), "{name}");
+        assert!(revert_delta_v2(&child, &corrupt, &params).is_err(), "{name}");
     }
     let mut replaced = delta.clone();
     if let PalwDeltaEntryV2::KernelRouteRow { key, .. } = &mut replaced.entries[0] { *key = MINIMAL_ACTIVATION_KEY.to_vec(); }
@@ -288,3 +387,6 @@ fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
         }
     }
 }
+
+#[path = "public_crossing_accounting_tests.rs"]
+mod public_crossing_accounting_tests;
