@@ -114,6 +114,23 @@ def parse_trade(side, selected, sent, preview, spec):
     return dict(txid=txid, atoms=atoms, gross=gross, net=net, burn=burn, carrierFee=uint(tx["fee_sompi"]))
 
 
+def paired_cash_flow(buy_gross, sell_paid, buy_fee, sell_fee, *, creator_entitlements, creator_paid_to_trader):
+    """Cash flows for two completed legs. Caller verifies entitlement, receipt and common control."""
+    buy_gross, sell_paid, buy_fee, sell_fee = map(uint, (buy_gross, sell_paid, buy_fee, sell_fee))
+    require(len(creator_entitlements) == len(creator_paid_to_trader) == 2, "expected one creator entry per leg")
+    returned = 0
+    for entitlement, paid in zip(creator_entitlements, creator_paid_to_trader):
+        entitlement, paid = uint(entitlement), uint(paid)
+        require(paid <= entitlement, "creator cash return exceeds leg entitlement")
+        returned += paid
+    trade_delta = sell_paid - buy_gross
+    fees = buy_fee + sell_fee
+    scoped_net = trade_delta + returned - fees
+    return dict(tradeCashDeltaSompi=trade_delta, creatorPaidToTraderSompi=returned,
+                carrierFeesSompi=fees, pairedCashDeltaSompi=scoped_net,
+                outcome="LOSS" if scoped_net < 0 else "GAIN" if scoped_net > 0 else "BREAK_EVEN")
+
+
 def check_position(selected, downstream, model, expected):
     pos = selected["position"]
     require(pos["quantityProfile"] == "MOE3" and exact(pos["decimals"], 8) and pos["model"] == model, "wrong position profile")
@@ -205,7 +222,14 @@ def reconcile(manifest, manifest_sha256, evidence_dir):
 
     total = b["burn"] + s["burn"]
     require(b["gross"] + real == s["net"] + final + total, "cash does not reconcile")
+    # This historical profile has no creator entitlement on either leg. Its
+    # two observed fees are separate from the curve burn already in net cash.
+    control = paired_cash_flow(b["gross"], s["net"], b["carrierFee"], s["carrierFee"],
+                               creator_entitlements=(0, 0), creator_paid_to_trader=(0, 0))
+    require(control["tradeCashDeltaSompi"] == -(total + final - real), "trade cash delta differs from reserve and burn")
     return dict(profile=PROFILE, ledger=ledger, manifestSha256=manifest_sha256, model=model, owner=owner,
+                ordinaryControl=control, otherOperatingCosts="NOT_OBSERVED", otherRealizedIncome="NOT_OBSERVED",
+                publicProfitBound="NOT_ESTABLISHED", requiredPublicBurnRate="NOT_ESTABLISHED",
                 buy=b, sell=s, openingReserveSompi=real, closingReserveSompi=final, payoutOutpoint=payout["outpoint"],
                 payoutQueueKey=payout["queueKey"], payoutSompi=s["net"], inferredTradeBurnSumSompi=total,
                 creatorEntitlementSompi=0, cumulativeLedgerTradeBurn="NOT_OBSERVED", otherBeneficiaryControl="NOT_OBSERVED",

@@ -271,18 +271,35 @@ class QualificationTests(unittest.TestCase):
         quote = dict(claim=x, fee_finalization=x)
         proof = dict(version=1, complete=True, monetaryConsumptionChecked=True, claim=x, ownWork=x,
                      finalId=x, finalBlock=x, finalSubject=x, selectedParent=x)
-        state = dict(original=dict(work=x,reservation=x), courtTerminal=dict(kind="ClosedVerified", claim=x),
+        weight = (3).to_bytes(64, "little").hex()
+        row = dict(work="a"*128, attempt=x, certificate=x, originalBlock=x, acceptedBlock=x,
+                   executionAnchor=x, weightLittleEndianHex=weight, acceptedDaa="42")
+        proof.update(confirmations=[row], count=1, depth=1, ownCertificate=x,
+                     totalWorkLittleEndianHex=weight, issuanceDaa="42")
+        state = dict(original=dict(work=x,reservation=x, block=x), ownCertification=dict(certificate=x, originalBlock=x),
+                     courtTerminal=dict(kind="ClosedVerified", claim=x),
                      nativeFinal=dict(id=x,block=x,subject=x,work=x,claim=x), retainedSourceConfirmation=proof,
                      actualIssuance=dict(quote=quote, source=x, work=x, reservation=x),
                      finalizedEconomics=quote, feeFinalization=dict(id=x))
         q.check_issuance(state,x)
-        for field, wrong in (("claim","2"*128),("monetaryConsumptionChecked",False),("selectedParent","3"*128)):
+        for field, wrong in (("claim","2"*128),("monetaryConsumptionChecked",False),("selectedParent","3"*128),
+                             ("confirmations", []), ("ownCertificate", "4"*128), ("depth", 2),
+                             ("count", 2), ("totalWorkLittleEndianHex", (4).to_bytes(64, "little").hex()),
+                             ("issuanceDaa", "41"), ("confirmations", [dict(row, work=x)])):
             with self.subTest(field=field):
                 previous = proof[field]
                 proof[field] = wrong
                 with self.assertRaises(ValueError):
                     q.check_issuance(state,x)
                 proof[field] = previous
+
+        proof.update(count=2, totalWorkLittleEndianHex=(6).to_bytes(64, "little").hex())
+        for repeated in ("work", "attempt"):
+            second = dict(row, work="b"*128, attempt="c"*128)
+            second[repeated] = row[repeated]
+            proof["confirmations"] = [row, second]
+            with self.subTest(repeated=repeated), self.assertRaises(ValueError):
+                q.check_issuance(state, x)
 
     def test_native_coverage_rejects_gaps_errors_and_short_windows(self):
         path = self.root / "samples"

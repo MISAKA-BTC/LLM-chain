@@ -89,6 +89,24 @@ class OrdinaryReadbackTests(unittest.TestCase):
         self.assertEqual(result["inferredTradeBurnSumSompi"],9)
         self.assertEqual(result["cumulativeLedgerTradeBurn"], "NOT_OBSERVED")
 
+        self.assertEqual(result["ordinaryControl"], dict(tradeCashDeltaSompi=-10, creatorPaidToTraderSompi=0,
+                         carrierFeesSompi=6, pairedCashDeltaSompi=-16, outcome="LOSS"))
+        self.assertEqual(result["publicProfitBound"], "NOT_ESTABLISHED")
+
+    def test_creator_receipts_and_strict_boundary(self):
+        for paid, expected, outcome in [((1, 0), -1, "LOSS"), ((1, 1), 0, "BREAK_EVEN"), ((2, 1), 1, "GAIN")]:
+            with self.subTest(paid=paid):
+                flow = drill.paired_cash_flow(100, 100, 1, 1, creator_entitlements=(2, 1), creator_paid_to_trader=paid)
+                self.assertEqual((flow["pairedCashDeltaSompi"], flow["outcome"]), (expected, outcome))
+
+    def test_creator_entitlement_is_not_a_receipt(self):
+        opts = dict(creator_entitlements=(3, 0), creator_paid_to_trader=(0, 0))
+        flow = drill.paired_cash_flow(100, 100, 1, 1, **opts)
+        self.assertEqual(flow["pairedCashDeltaSompi"], -2)
+        for paid in [(0, 1), (4, 0), (True, 0), (-1, 0), (1,)]:
+            with self.subTest(paid=paid), self.assertRaises(ValueError):
+                drill.paired_cash_flow(100, 100, 1, 1, **dict(opts, creator_paid_to_trader=paid))
+
     def test_manifest_and_evidence_digest(self):
         manifest, pin, root = self.materialize(*fixture())
         with self.assertRaisesRegex(ValueError,"digest mismatch"):

@@ -183,7 +183,7 @@ def claim_snapshot(args, cfg):
         for view in views:
             observer.need(view["found"] and view["state"]["claim"] == claim, "Claim unavailable at checked tip")
         fields = ("claim", "original", "candidateSet", "reviews", "dualApproval", "publicWindow", "courtTerminal",
-                  "actualIssuance", "feeFinalization", "finalizedEconomics", "retainedSourceConfirmation", "nativeFinal")
+                  "actualIssuance", "feeFinalization", "finalizedEconomics", "retainedSourceConfirmation", "nativeFinal", "ownCertification")
         stable = observer.same_receipts([{k: v["state"][k] for k in fields} for v in views],
                                         "four peers disagree on immutable Claim receipts")
         block = observer.hash64(stable["original"]["block"])
@@ -338,6 +338,26 @@ def check_issuance(state, claim):
             and issuance["work"] == state["original"]["work"] and issuance["reservation"] == state["original"]["reservation"]
             and quote == state["finalizedEconomics"] and quote["claim"] == claim
             and quote["fee_finalization"] == fees["id"], "issuance or maturity receipt differs")
+
+    own = state["ownCertification"]
+    require(own["certificate"] == proof["ownCertificate"] and valid_id(own["certificate"], 128)
+            and own["originalBlock"] == state["original"]["block"], "source certificate differs")
+    rows = proof["confirmations"]
+    require(isinstance(rows, list) and 1 <= len(rows) <= 64 and number(proof["count"]) == len(rows),
+            "missing or incomplete confirming Work")
+    issuance_daa = number(proof["issuanceDaa"])
+    total = 0
+    for row in rows:
+        require(all(valid_id(row[key], 128) for key in ("work", "attempt", "certificate", "originalBlock",
+                    "acceptedBlock", "executionAnchor", "weightLittleEndianHex"))
+                and row["work"] != proof["ownWork"] and number(row["acceptedDaa"]) <= issuance_daa,
+                "invalid confirming Work or acceptance point")
+        total += int.from_bytes(bytes.fromhex(row["weightLittleEndianHex"]), "little")
+    require(all(len({row[key] for row in rows}) == len(rows) for key in ("work", "attempt"))
+            and number(proof["depth"]) == len({row["executionAnchor"] for row in rows})
+            and valid_id(proof["totalWorkLittleEndianHex"], 128)
+            and total == int.from_bytes(bytes.fromhex(proof["totalWorkLittleEndianHex"]), "little"),
+            "confirmation count, depth or accumulated Work differs")
 
 
 def assess(args, cfg):
