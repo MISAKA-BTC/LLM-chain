@@ -1,0 +1,106 @@
+{
+  "schema": "retirement-local-reservation-preflight-source-review-v1",
+  "status": "PASS",
+  "cases": 36,
+  "names": [
+    "actual_four_native_views_preserve_local_reservation",
+    "same_views_with_no_local_reservations",
+    "all_native_totals_recounted_after_no_local_reservations",
+    "changed_recent_order_is_same_native_set",
+    "selected_reserved_on_one_node_changes_native_choice",
+    "selected_bonded_on_one_node",
+    "selected_immature_on_one_node",
+    "one_native_amount_changed_with_honest_totals",
+    "one_native_daa_changed",
+    "one_native_settlement_changed",
+    "one_native_vesting_changed",
+    "one_native_settlement_available_changed",
+    "native_address_changed",
+    "native_response_not_ok",
+    "native_total_truncated",
+    "native_mature_total_wrong",
+    "native_reserved_total_wrong",
+    "native_total_boolean",
+    "native_category_count_boolean",
+    "native_reserved_flag_integer",
+    "native_amount_boolean",
+    "native_amount_negative",
+    "native_amount_over_u64",
+    "unknown_wallet_lock_field",
+    "unknown_coin_lock_field",
+    "malformed_outpoint",
+    "duplicate_outpoint",
+    "only_three_native_views",
+    "tie_for_largest_native_choice",
+    "real_unsigned_quote_graph_with_native_saved_views",
+    "protected_selected_coin_rejected_before_quote",
+    "vesting_selected_coin_rejected_before_quote",
+    "coinbase_selected_coin_rejected_before_quote",
+    "stale_inventory_rejected_before_quote",
+    "native_fee_over_cap_rejected",
+    "source_moved_after_four_quotes_rejected"
+  ],
+  "graph": {
+    "real_unsigned_quote_graph_with_native_saved_views": {
+      "transportQuoteCalls": 4,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    },
+    "protected_selected_coin_rejected_before_quote": {
+      "transportQuoteCalls": 0,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    },
+    "vesting_selected_coin_rejected_before_quote": {
+      "transportQuoteCalls": 0,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    },
+    "coinbase_selected_coin_rejected_before_quote": {
+      "transportQuoteCalls": 0,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    },
+    "stale_inventory_rejected_before_quote": {
+      "transportQuoteCalls": 0,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    },
+    "native_fee_over_cap_rejected": {
+      "transportQuoteCalls": 4,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    },
+    "source_moved_after_four_quotes_rejected": {
+      "transportQuoteCalls": 4,
+      "actualNativeCalls": 0,
+      "privateKeysRead": 0,
+      "signaturesCreated": 0,
+      "submissions": 0
+    }
+  },
+  "exactReverseToOriginal": true,
+  "originalRealFullViewFailureReproduced": true,
+  "source": {
+    "path": "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/retirement_source_preflight_v2.py",
+    "sha256": "10a7b24825441e282fb1774aec5f47c6f1bf4ddf2483e3137835105409b7444b"
+  },
+  "actualNativeCalls": 0,
+  "actualPrivateKeysRead": 0,
+  "actualSignatures": 0,
+  "actualSubmissions": 0,
+  "transportAndAuthorityFixturesExplicit": true,
+  "nativeAcceptanceClaimed": false
+}

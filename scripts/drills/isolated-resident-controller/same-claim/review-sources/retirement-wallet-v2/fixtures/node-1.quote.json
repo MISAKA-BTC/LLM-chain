@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "purpose": "ordinary-wallet-unsigned-send",
+  "genesis": "5ba90a408b1bfecce86ee90759f673397d2f5ddaffe41e99d38e429e7a9f4d0aecb52d7b22b17ee95414bcb55ce411c6127a2721cca50cba95aa1e8a6949d469",
+  "consensusParamsId": "c2acf20471fc1a877bc12613d758d2102fc4a222ec47a01d350a402fdb519373",
+  "consensusScheduleId": "63221dda78886c7442a19f6a25ab18832ae2f910fe3b0ebfc05861d0f5fc197f",
+  "checkpoint": "a35da69a3cc6ad337ecddf94d289df0480c64e9867f66241d0a6b49f3098f6a75820670abebfdabbe5dad9608ff89ba1cfcef26f1a0444eb31938be41ebc2bbe",
+  "virtualDaaScore": 2846,
+  "from": "misakadev:qg2wwfm037zhm9mgmnlhys5xds3ygmt4yqzq2md0zs3h2fsrhhgmumgllx5x6e289fu2rc7vv7wpvpuk23knaxp56t3c7tvw8wvr8vlfgrhqlaf2",
+  "to": "misakadev:qg2wwfm037zhm9mgmnlhys5xds3ygmt4yqzq2md0zs3h2fsrhhgmumgllx5x6e289fu2rc7vv7wpvpuk23knaxp56t3c7tvw8wvr8vlfgrhqlaf2",
+  "amountSompi": 4999731331,
+  "maximumFeeSompi": 5000000,
+  "coinbaseOnly": false,
+  "inputs": [
+    {
+      "outpoint": {
+        "transactionId": "7d6561c2865cc2743efaf14d9cdb8c954b090d8a9cfc5418d8f472b4886f434cfb21fdfda31ea303e196f58a84aafd9a73353cd3d149bd2f5a4cd66093dde07c",
+        "index": 0
+      },
+      "utxoEntry": {
+        "amount": 9999462663,
+        "scriptPublicKey": "000076c44014e7276f8f857d9768dcff7242866c22446d752004056daf1423752603bdd1be6d1ff9a86d65472a78a1e3cc679c160796546d3e9834d2e38f2d8e3b9833b3e988a6",
+        "blockDaaScore": 48,
+        "isCoinbase": false
+      }
+    }
+  ],
+  "feeSompi": 250000,
+  "changeSompi": 4999481332,
+  "computeMass": 18998,
+  "transientMass": 30312,
+  "storageMass": 1200,
+  "maxBlockMass": 500000
+}

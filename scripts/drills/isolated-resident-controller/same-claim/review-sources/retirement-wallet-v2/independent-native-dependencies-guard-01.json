@@ -1,0 +1,32 @@
+{
+  "schema": "independent-guarded-retirement-preflight-review-v1",
+  "status": "PASS",
+  "forbiddenAttempts": [],
+  "sourceAndFixturesUnchanged": true,
+  "inputPins": {
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/retirement_source_preflight_v2.py": "10a7b24825441e282fb1774aec5f47c6f1bf4ddf2483e3137835105409b7444b",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/review_native_dependencies.py": "a82102d659edf104127b840dc5eff163465c681caf2363dc0ac35ea46d6addd3",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/original/retirement_source_preflight.py": "66f2d207a1f2854f80d5c636c9f3d995bf63a8420e526e3a86420a37719d3069",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/native-source/retained_public_identifier_guards.py": "df4189e582efdff2dcd229e5e6ba1970bf3038c2268186bc680cfda98bafba85",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/change-fragments.json": "68d2cd992e09c9e1460d75ffcae72ac9bd320486f1a14df5f5ebff1451e652ae",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/four-quote-review.json": "f0b8284c79ab12ac3d4f3ece6a6dadfa694c440a50b0ef244d92a7e3a9b7769f",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/inspection.json": "ed33ec1b5938c4ba70165504524332077ede2fd5aca8929ecabfa9ddc593ef41",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-1.quote.json": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-1.wallet.json": "f158a1b70d709838b97fcde74aece656dd908d1e4726243ccbc8df70dd60bdf2",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-2.quote.json": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-2.wallet.json": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-3.quote.json": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-3.wallet.json": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-4.quote.json": "76f0ba09087e8ecb8c9c4974fe32218b47510f40d3bf250f9d2d88028d304168",
+    "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/fixtures/node-4.wallet.json": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+  },
+  "report": {
+    "path": "/workspace/scratch/794f9d3a1ce3/retirement_wallet_v2/independent-native-dependencies-review-01.json",
+    "sha256": "d9f79ae9edaf2ae20403dc229130c9079832a4c30875ce3032acbf4140f50541"
+  },
+  "actualNativeCalls": 0,
+  "privateKeysRead": 0,
+  "signatures": 0,
+  "submissions": 0,
+  "claim": "offline saved-evidence and source review only"
+}

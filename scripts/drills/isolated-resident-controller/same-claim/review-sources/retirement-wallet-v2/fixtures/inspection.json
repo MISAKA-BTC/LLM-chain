@@ -1,0 +1,44 @@
+{
+  "schema": "root-retirement-wallet-difference-inspection-v1",
+  "source": {
+    "block": "a35da69a3cc6ad337ecddf94d289df0480c64e9867f66241d0a6b49f3098f6a75820670abebfdabbe5dad9608ff89ba1cfcef26f1a0444eb31938be41ebc2bbe",
+    "parent": "eb3bf5a63408991528ab27acef57efd18b8db6f6520505562c3a7d24106738f0ec4acbc3f32cc60511836604f381c45534db1a9912736cde8323cd70f5300aa9",
+    "daa": 2845,
+    "blue": 5692,
+    "palwCommitment": "187fb17416547b1f9d13f7ff708701e1adf0b4ecc1c0f3fa2155c7bf2d308e457d252ca261951e21db614111500762b3e493f1bfaa578bcd98aee2c6ceb1125f",
+    "utxoCommitment": "4dfbc12d528c8f3d6ad0fc7f92cb8b2b9661260ac01011acb222a2e3d0c8a4c40961c2d104e7a521421b4b8158bbf0a7778c693c70a53f9b5c78ccfaaeae713a",
+    "genesis": "5ba90a408b1bfecce86ee90759f673397d2f5ddaffe41e99d38e429e7a9f4d0aecb52d7b22b17ee95414bcb55ce411c6127a2721cca50cba95aa1e8a6949d469",
+    "params": "c2acf20471fc1a877bc12613d758d2102fc4a222ec47a01d350a402fdb519373",
+    "schedule": "63221dda78886c7442a19f6a25ab18832ae2f910fe3b0ebfc05861d0f5fc197f",
+    "parentStateRoot": "187fb17416547b1f9d13f7ff708701e1adf0b4ecc1c0f3fa2155c7bf2d308e457d252ca261951e21db614111500762b3e493f1bfaa578bcd98aee2c6ceb1125f"
+  },
+  "ownerAddress": "misakadev:qg2wwfm037zhm9mgmnlhys5xds3ygmt4yqzq2md0zs3h2fsrhhgmumgllx5x6e289fu2rc7vv7wpvpuk23knaxp56t3c7tvw8wvr8vlfgrhqlaf2",
+  "views": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-wallet-difference-01/node-1.wallet.json",
+      "sha256": "f158a1b70d709838b97fcde74aece656dd908d1e4726243ccbc8df70dd60bdf2"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-wallet-difference-01/node-2.wallet.json",
+      "sha256": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-wallet-difference-01/node-3.wallet.json",
+      "sha256": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-retire8-wallet-difference-01/node-4.wallet.json",
+      "sha256": "ec1e4273306b1aaf4629b39284228139b4c1337844b839ba398d54482e6cdf0b"
+    }
+  ],
+  "differingTopLevelFields": [
+    "mature",
+    "recent",
+    "reserved"
+  ],
+  "allEqualAfterSort": false,
+  "nativeSignaturesCreated": 0,
+  "nativeTransactionsSubmitted": 0,
+  "clockChanged": false,
+  "createdUtc": "2026-12-10T06:23:03.484529+00:00"
+}
