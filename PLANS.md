@@ -3773,3 +3773,7 @@ Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、
 ### G15 の通常送金・復旧観測
 
 `scripts/drills/g15_recovery_readback.py` は固定SHA-256付きのpacer前後記録と既受理の送金記録を照合する。`--check` は指定した個別観測について終了コードを返す。MacのBlue 5700から5701への移行で、同一profileの4台の選択枝・PALW/UTXO commitment、通常送金の2出力、Courtの309行の件数・digest、親子関係を確認した。結果は `mac-candidate-verification-bBMwdB1P/g15-transfer-control-5701.json`。指定した障害と元契約を含む前後記録は未取得で、G15の7種の障害は未実証。欠落・異なるtip・UTXOの相違を含む8件をMacのrestart-recovery回帰に追加した。
+
+### G14 の通常売買対照
+
+MOE3 の `MarketAmounts::buy_atoms` と `sell_atoms` を通す通常売買の整数会計対照を `consensus/core/tests/moe3_ordinary_trade_accounting.rs` に用意した。genesis・登録モデルで購入額19/20/21、99/100/101、10001 sompiを照合し、Burn・登録者分のfloorと還流先別の手取り、実準備金・POSITION残高を検査する。引出可能額0と1 sompiの売却境界も対象。実行入口は `cargo test --locked -p kaspa-consensus-core --test moe3_ordinary_trade_accounting`。固定版別の許可・実行を要する。対象市場入力の上限、同一取引の実支払とBurn累計の4台照合、G14の利益上限は未実証。通常売買のBurn率は現行5%。
