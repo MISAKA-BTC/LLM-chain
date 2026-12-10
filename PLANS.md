@@ -3913,3 +3913,7 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 旧隔離genesis `c80022f4…` の停止Archival DBのコピーで、genesisからBlue 5756までの選択ブロック5,755件（genesisを除く）とmerge-set内の別枝1件を照会。genesisを含む5,757本体から全6,192受理取引を引き、元3席の署名に対応する `TB1RCV03` がBlue 82に入り、その直子で一度だけ受理されたことを確認した。復旧前後、世代2〜5の交代と再起動、最終点の計10ヘッダーから親状態のkernel-aux rootを再構成し、初回復旧行は挿入後すべて同一だった。全世代で元DBのデータを保全。世代3〜5では交代後に複数の選択ブロックを経てから再起動記録に達しており、直子と再起動時の両方を検査した。
 
 `scripts/drills/g15_tb1_recovery_readback.py` の `--archive-port`、`--history-tip`、`--max-history-blocks` で全選択履歴の検査を再実行できる。固定版 `33a390296` の通常入口でアーカイブを再検査し、Mac回帰486件成功、skip 0。証跡 `mac-candidate-verification-bBMwdB1P/g15-archive-command-CjG9BCaz/result.json` および `g15-recovery-commitments-HztnIDBM/commitments.json`。この系列の一回性を確認した。復旧ブロック自体のreorg時の動作、元roundの失敗終端・freeze/consume・署名履歴は別の未検証項目。
+
+### 新規Claimの連続自動運転（2026-12-11）
+
+固定版 `6863c10c1` で通常Minerの後継照会に台帳のauthority IDを使用し、Panelへの資料送信を元の期限内で再試行する。受領済み送信の再開と、Node側の一括送信で一部の取引だけが再試行回数を消費する問題を修正した。Mac回帰486件成功。隔離実走の基準は新規EXEC、Original、G14 Final、受賞・報酬拘束の4台照合を連続2件と、Job開始間隔の実測。過去の復元記録はこの合格条件に算入しない。

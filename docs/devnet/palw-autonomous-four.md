@@ -79,3 +79,7 @@ python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --r
 ```
 
 番号は旧先端を観測するノードの0始まりの位置。通常worker稼働中にそのノードが選択した先端を追跡する。先行受賞以降の共通祖先から枝が分かれ、後続受賞までに置換枝へ移った場合だけ、責任重複の照合対象にする。4台のpeer ID、旧枝の除去系列、置換枝の最初のブロック、共通祖先と親状態root、受賞照合時の先端が選択枝に残っていることを確認し、報告の `selectedBranchRecovery` に残す。単にブロックが追加された実走では合格しない。このオプションは観測用で、分岐は通常のブロック生成と伝播条件で発生させる。
+
+## 新規Claimの連続受賞を検査する
+
+`run` に `--fresh-awards --award-report /absolute/run/fresh-awards.json` を指定する。worker起動直前の4台共通の選択先端を記録し、2件ともEXEC close、Original、受賞がこの先端より後にあること、その先端が終了時も4台の選択枝に残っていることを確認する。記録は `workerStartBlock`。600秒周期の判定には、各Jobの開始時刻を別途計測する。受賞ブロックの間隔だけでは推論開始の周期は確定しない。
