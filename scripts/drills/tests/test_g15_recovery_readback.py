@@ -109,3 +109,55 @@ class TestG15(unittest.TestCase):
             row["history"]["acceptedTransactionIds"][0]["acceptedTransactionIds"].append(txid)
         with self.assertRaises(ValueError):
             check()
+class FirstRecoveryReadback(unittest.TestCase):
+    def setUp(self):
+        import g15_tb1_recovery_readback as recovery
+        self.r = recovery
+        self.profile = dict(genesis="1"*128,consensusParamsId="2"*64,consensusScheduleId="3"*64)
+        self.identity = dict(genesis=self.profile["genesis"],params=self.profile["consensusParamsId"],schedule=self.profile["consensusScheduleId"])
+        self.keys = [str(i)*128 for i in range(1,5)]
+        self.old = self.snapshot("4"*128,"5"*128,9,"4"*128)
+        self.new = self.snapshot("6"*128,"4"*128,10,"7"*128)
+        proof = dict(pinnedBlock="7"*128,palwCommitment="a"*128,stateParent="6"*128,recoveryBlock="6"*128,
+                     recoveryBlue=10,recoveryDaa=5,verifiedRecoveryTransaction="8"*128,approvedAssignment="9"*128,
+                     dutyAssignment="a"*128,successorKeyCommitments=self.keys)
+        self.new["reviews"] = [copy.deepcopy(proof) for _ in range(4)]
+
+    def snapshot(self,block,parent,blue,sink):
+        cp=dict(self.identity,block=block,parent=parent,daa=5,blue=blue,palwCommitment="a"*128,utxoCommitment="b"*128,parentStateRoot="c"*128)
+        return dict(checkpoint=cp,nodes=[dict(self.identity,peer=str(UUID(int=i+1)),sink=sink,virtualDaa=5) for i in range(4)])
+
+    def check(self, upper=6):
+        return self.r.selected(self.old,self.new,self.profile,"8"*128,"9"*128,"a"*128,self.keys,5,upper)
+
+    def test_native_selected_receipt_within_signed_window(self):
+        self.assertEqual(self.check(),self.new["reviews"][0])
+        with self.assertRaises(ValueError):
+            self.check(upper=5)
+
+    def test_sibling_block_and_repeated_peer_are_refused(self):
+        self.new["checkpoint"]["parent"]="e"*128
+        with self.assertRaises(ValueError):
+            self.check()
+        self.new["checkpoint"]["parent"]=self.old["checkpoint"]["block"]
+        self.new["nodes"][3]["peer"]=self.new["nodes"][0]["peer"]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_different_receipt_and_successor_key_are_refused(self):
+        self.new["reviews"][1]["verifiedRecoveryTransaction"]="f"*128
+        with self.assertRaises(ValueError):
+            self.check()
+        self.new["reviews"][1]["verifiedRecoveryTransaction"]="8"*128
+        for r in self.new["reviews"]:
+            r["successorKeyCommitments"]=[self.keys[1],*self.keys[1:]]
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_strict_native_quorum_encoding(self):
+        def rows(indices):
+            return bytes([len(indices)])+b"".join(bytes([i])+bytes(self.r.COMMON_SIGNATURE_BYTES) for i in indices)
+        self.assertEqual(list(self.r.signature_rows(rows([0,1,3]))),[0,1,3])
+        for invalid in (rows([0,1]), rows([1,1,3]), rows([0,3,1]), rows([0,1,4]), rows([0,1,3])+b"x"):
+            with self.subTest(invalid=len(invalid)), self.assertRaises(ValueError):
+                self.r.signature_rows(invalid)

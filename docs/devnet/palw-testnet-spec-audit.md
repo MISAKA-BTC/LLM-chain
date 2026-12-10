@@ -271,6 +271,6 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 | 受入試験 | 仕様と実行時の観測点 | 検証状況 |
 | --- | --- | --- |
 | G14 MOE3のMEV抑止 | [RFC-0016](../rfc/0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)の通常売買・市場決済から整数quote、約定、reserve、Burn、純損益を照合 | 固定版596a6db65の通常売買対照2件成功。旧隔離genesis市場の買売2件は入金・払出・reserveからBurn合計203,969 sompiを再計算。実市場の必要率、利益上限、元帳のBurn累計は未実証 |
-| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 元隔離4台の先行補充をBlue 5701で選択枝受理。Blue 5704時点で当該DAAの決済RPCは4台とも未決済。旧隔離記録で両slotの自然落選と後続世代の受賞を確認。7種の障害発生から復旧までの実証は未完了 |
+| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 元隔離4台の先行補充をBlue 5701で選択枝受理。Blue 5704時点で当該DAAの決済RPCは4台とも未決済。旧隔離記録で両slotの自然落選と後続世代の受賞を確認。旧隔離のTB1初回復旧は元planの3署名と、原窓 [40,103) 内のDAA 40・Blue 82での復旧取引を4台の記録から再検証。元roundの失敗終端、journal、reorg後の一回性、送金と両frontierの連続は未実証。7種の障害発生から復旧までの実証は未完了 |
 
 合否は[RFC-0020の追加試験](../rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に従う。
