@@ -3937,3 +3937,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 停止後の容量監査では空き22,660,763,648 B、資料保存基準24,719,239,750 B。不足2,058,476,102 Bに対し、使用中のビルド領域外で確認した中間物は合計230,891,520 Bだった。削除・4台再起動は行っていない。RFC-0020 §4に基づく別genesis `0f42deac…` では、最初から隔離時計を固定し、起動前のnative IDと構成を照合した。実起動は保存基準で停止。再現手順は `mac-candidate-verification-bBMwdB1P/fresh-functional-clock-t5x76jjE/短窓試験の再現.md`。実時間の周期判定には通常時計を使用する。
 
 保存済みの隔離fleet 7組も照合した。期間内の新しい2件に使える認可と手数料が同時に揃ったものは確認できなかった。旧multi-claimの次世代には元CourtのDAA 2170の予約、short-courtにはDAA 2160の予約がある。rolling v7の保存点はBlue 5756・DAA 2875で、次世代の最早開始はDAA 2990。その後に正規のVSS・EXEC・PANELと新規資金認可が必要になる。
+
+固定版 `75d4486c3` の通常ノード・隔離ノード・CLIのビルドと埋め込みcommitの照合が成功した。通常CLIの有償処理70件、資料転送の再開1件、登録モデルの検査3件、実providerからのcold取得・異なるnetworkの拒否・取得後の再利用1件、推論時刻の帰属1件、Nodeの送信journal 6件、対象Rust回帰は計82件成功した。cold取得は試験用モデルによる実バイナリ・実providerの試験。最初のprovider filterで対象0件だった実行は計上せず、Rustが列挙した正しいモジュール名で実行した。証跡は `mac-candidate-verification-bBMwdB1P/resident-model-loop-iTYSp5aI/`。
