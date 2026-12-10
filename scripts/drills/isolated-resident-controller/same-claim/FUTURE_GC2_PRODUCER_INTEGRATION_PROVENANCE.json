@@ -1,0 +1,235 @@
+{
+  "schema": "root-reviewed-source-integration-v1",
+  "createdUtc": "2026-12-10T06:54:20.618514+00:00",
+  "sourceDelivery": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/delivery-receipt.json",
+    "sha256": "2f901665fa91ee7113dd95ff3e8486430959b383884a2244ef0538794ca51501"
+  },
+  "files": [
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_producer_policy_v1.py",
+        "sha256": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/native_worker_producer_policy_v1.py",
+      "sha256": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_eligibility_future_v2.py",
+        "sha256": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/native_worker_eligibility_future_v2.py",
+      "sha256": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_worker_packets_v2.py",
+        "sha256": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/native_gc2_worker_packets_v2.py",
+      "sha256": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_future_v4.py",
+        "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_native_worker_scope_future_v4.py",
+      "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v3.py",
+        "sha256": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_native_worker_scope_gc2_v3.py",
+      "sha256": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v6.py",
+        "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_future_v6.py",
+      "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v5.py",
+        "sha256": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_gc2_v5.py",
+      "sha256": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v7.py",
+        "sha256": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_v7.py",
+      "sha256": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v5.py",
+        "sha256": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_gc2_v5.py",
+      "sha256": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v6.py",
+        "sha256": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_v6.py",
+      "sha256": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v5.py",
+        "sha256": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_gc2_v5.py",
+      "sha256": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v5.py",
+        "sha256": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_future_empty_plan_v5.py",
+      "sha256": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v5.py",
+        "sha256": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_gc2_empty_plan_v5.py",
+      "sha256": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_key06_primary_authority_v1.py",
+        "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/native_key06_primary_authority_v1.py",
+      "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/FUTURE_GC2_PRODUCER_V1.ja.md",
+        "sha256": "c85b93d178c91c7f5a448b32c5b55f8931ffadfb27f131c6d8d708e589e7f598"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/FUTURE_GC2_PRODUCER_V1.ja.md",
+      "sha256": "c85b93d178c91c7f5a448b32c5b55f8931ffadfb27f131c6d8d708e589e7f598"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/FUTURE_GC2_PRODUCER_SOURCE_MANIFEST.json",
+        "sha256": "a717bac56c70a7a875e27bbacf31f57c92e6792633cc60784643232e3cc0ebe7"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/FUTURE_GC2_PRODUCER_SOURCE_MANIFEST.json",
+      "sha256": "a717bac56c70a7a875e27bbacf31f57c92e6792633cc60784643232e3cc0ebe7"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/INDEPENDENT_FUNCTION_GRAPH_REVIEW_01.ja.md",
+        "sha256": "967888d2b35de926db0c47dd378fe3b1dbd3b69323febcdcccbc13990e869edb"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/INDEPENDENT_FUNCTION_GRAPH_REVIEW_01.ja.md",
+      "sha256": "967888d2b35de926db0c47dd378fe3b1dbd3b69323febcdcccbc13990e869edb"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/independent-paid-pipeline-review-01.json",
+        "sha256": "e433f616b23142bea88a91daab9847723ac9e3fa461e537469109c27ba55b9bc"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/independent-paid-pipeline-review-01.json",
+      "sha256": "e433f616b23142bea88a91daab9847723ac9e3fa461e537469109c27ba55b9bc"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/independent-policy-review-02.json",
+        "sha256": "ab7fda71f9ba2a5c662bf648302c979c3d56c348994b96327316ee20f0bb1ec6"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/independent-policy-review-02.json",
+      "sha256": "ab7fda71f9ba2a5c662bf648302c979c3d56c348994b96327316ee20f0bb1ec6"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/independent-key06-worker-hook-review-01.json",
+        "sha256": "0a2cb1cb0ebc4a683d6f998fb4fb2ff8c950f7e34d059ae07c78cecbf07c3672"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/independent-key06-worker-hook-review-01.json",
+      "sha256": "0a2cb1cb0ebc4a683d6f998fb4fb2ff8c950f7e34d059ae07c78cecbf07c3672"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/independent-gc2-source-exclusion-review-02.json",
+        "sha256": "dba7e3b9cc7ae43106a49e97523967b45f32d67a8a067ff67e14482c42f1f570"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/independent-gc2-source-exclusion-review-02.json",
+      "sha256": "dba7e3b9cc7ae43106a49e97523967b45f32d67a8a067ff67e14482c42f1f570"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/review_future_paid_pipeline_v1.py",
+        "sha256": "b0174123201295f35dafc1e3ecf9307e9e482201c1d9755ecf3f4ee2b91bd87f"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/review_future_paid_pipeline_v1.py",
+      "sha256": "b0174123201295f35dafc1e3ecf9307e9e482201c1d9755ecf3f4ee2b91bd87f"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/review_key06_worker_hook_v1.py",
+        "sha256": "2a1d3dfbf2fa2756fb1ac40eb292d1d0eda4f6e2d2a97ec08567a996a6fc168c"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/review_key06_worker_hook_v1.py",
+      "sha256": "2a1d3dfbf2fa2756fb1ac40eb292d1d0eda4f6e2d2a97ec08567a996a6fc168c"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/test_independent_native_producer_policy_v1.py",
+        "sha256": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/test_independent_native_producer_policy_v1.py",
+      "sha256": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/test_native_gc2_source_exclusion_01.py",
+        "sha256": "4c00c518cd711baa9c4d1839c0182fb6a23df88372babdeb6fa6d772500f6de0"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/future-gc2-producer-v1/test_native_gc2_source_exclusion_01.py",
+      "sha256": "4c00c518cd711baa9c4d1839c0182fb6a23df88372babdeb6fa6d772500f6de0"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/FUTURE_GC2_PRODUCER_DELIVERY_MANIFEST.json",
+        "sha256": "410ada7c746da8cfe570b4ba2c3039191c226d85cd6ce3d0c55af4418bfc3287"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/FUTURE_GC2_PRODUCER_DELIVERY_MANIFEST.json",
+      "sha256": "410ada7c746da8cfe570b4ba2c3039191c226d85cd6ce3d0c55af4418bfc3287"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/delivery-receipt.json",
+        "sha256": "2f901665fa91ee7113dd95ff3e8486430959b383884a2244ef0538794ca51501"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/FUTURE_GC2_PRODUCER_SOURCE_DELIVERY_RECEIPT.json",
+      "sha256": "2f901665fa91ee7113dd95ff3e8486430959b383884a2244ef0538794ca51501"
+    }
+  ],
+  "fullAuditArchive": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/FUTURE_GC2_PRODUCER_BUNDLE_01.tar.gz",
+    "sha256": "f0df836e9e0958a1b932c64ec3d7b50d9ed78acea1a59c838defa65a2a53d1dc"
+  },
+  "independentSameCohortTests": 176,
+  "separateKey06AuthorityTests": 58,
+  "lateHistoricalJobsApproved": false,
+  "nativeExecutionByIntegration": false,
+  "publicPush": false
+}

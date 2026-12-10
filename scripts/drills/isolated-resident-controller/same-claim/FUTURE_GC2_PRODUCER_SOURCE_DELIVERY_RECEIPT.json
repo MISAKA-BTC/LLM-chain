@@ -1,0 +1,219 @@
+{
+  "allSourcesByteIdentical": true,
+  "archive": {
+    "bytes": 2994474,
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/FUTURE_GC2_PRODUCER_BUNDLE_01.tar.gz",
+    "sha256": "f0df836e9e0958a1b932c64ec3d7b50d9ed78acea1a59c838defa65a2a53d1dc"
+  },
+  "archiveReadback": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/archive-readback.json",
+    "sha256": "a66b09d23d1de728b0c9641d1638b5a97c055fa4f9670cb670f2ede48cf8ec64"
+  },
+  "clockWrites": 0,
+  "deliveryManifest": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/FUTURE_GC2_PRODUCER_DELIVERY_MANIFEST.json",
+    "sha256": "410ada7c746da8cfe570b4ba2c3039191c226d85cd6ce3d0c55af4418bfc3287"
+  },
+  "fleetChanges": 0,
+  "independentSameCohortTestsPassed": 176,
+  "lateHistoricalJobCohortApproved": false,
+  "legacySourcesUnchanged": [
+    {
+      "bytes": 20346,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_eligibility_future_v1.py",
+      "sha256": "1b15e661f7028d6612b226c09082057c1aeca30416d913bf04e95ab8f6714730"
+    },
+    {
+      "bytes": 32550,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_worker_packets_v1.py",
+      "sha256": "f8a89a71574140d29c269c32cebf31dfb320e694a49a9a5b0951843e6203008a"
+    },
+    {
+      "bytes": 15099,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_future_v3.py",
+      "sha256": "859bf66ac99373ebf167e2990d045791dd3519ba7150cefc36568404746f4648"
+    },
+    {
+      "bytes": 23315,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v2.py",
+      "sha256": "3c9ab4158ac0b94af6e122659b0d1d1a98f182497532c36dae66dbbdb04430eb"
+    },
+    {
+      "bytes": 51252,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v5.py",
+      "sha256": "c92fec7d10a147be1ba479eac0e28ecd009711b90867501046116ed82be1061d"
+    },
+    {
+      "bytes": 63916,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v4.py",
+      "sha256": "d8118b067a8d119dd08ae156f194b0d28330a0b5fa9ea7acacd2fc3cdf70fce8"
+    },
+    {
+      "bytes": 30958,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v6.py",
+      "sha256": "a4ada3abb15174dd64fc9f4ab6a253e5f40493295ea0a6e471608446d8a82386"
+    },
+    {
+      "bytes": 31304,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v4.py",
+      "sha256": "1b58c75607bc444e074c0daa37762b196ad57956ef92385475068ddc70e8b122"
+    },
+    {
+      "bytes": 9576,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v5.py",
+      "sha256": "7c55ee6f1864ec1e4a967f7129efc4bde36547f489aadd150af48bfddd5a2466"
+    },
+    {
+      "bytes": 9580,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v4.py",
+      "sha256": "20489a8c41febaaafc8c58b533016edfcb16217002e1df5453d06b57b32e02bc"
+    },
+    {
+      "bytes": 3943,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v4.py",
+      "sha256": "ee2fe2e276eccda233156e75f8031b591b63a1890517368172091c3ccaed693b"
+    },
+    {
+      "bytes": 3949,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v4.py",
+      "sha256": "731b52dc9a547e88f9c175674826e265960a2a7bb415b5ef42ba73c0241eb95b"
+    }
+  ],
+  "nativeAdmissionOrSettlementClaimed": false,
+  "nativeOperations": 0,
+  "preflight": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/target-preflight.json",
+    "sha256": "9ea824993b2065b715172ed445b814ede26be1f90800a0db3f175aea2f5bd777"
+  },
+  "publicationLog": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/publication.jsonl",
+    "sha256": "182c41186f84c61de85c5a318a9db85cc9b1ff982d92f54149ec887a55ca986e"
+  },
+  "repositoryWrites": 0,
+  "rpcCalls": 0,
+  "schema": "future-gc2-key06-source-delivery-receipt-v1",
+  "scope": "Independent same-cohort source bundle plus separately reviewed exact KEY06 authority. No native execution or late historical-cohort approval.",
+  "separateKey06TestsPassed": 58,
+  "signatures": 0,
+  "sourceFiles": [
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 36449,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_producer_policy_v1.py",
+      "readbackPassed": true,
+      "sha256": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/native_worker_producer_policy_v1.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 21122,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_eligibility_future_v2.py",
+      "readbackPassed": true,
+      "sha256": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/native_worker_eligibility_future_v2.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 32589,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_worker_packets_v2.py",
+      "readbackPassed": true,
+      "sha256": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/native_gc2_worker_packets_v2.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 15364,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_future_v4.py",
+      "readbackPassed": true,
+      "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/prepare_native_worker_scope_future_v4.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 23580,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v3.py",
+      "readbackPassed": true,
+      "sha256": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/prepare_native_worker_scope_gc2_v3.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 57251,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v6.py",
+      "readbackPassed": true,
+      "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/advance_same_claim_workers_future_v6.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 70786,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v5.py",
+      "readbackPassed": true,
+      "sha256": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/advance_same_claim_workers_gc2_v5.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 34604,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v7.py",
+      "readbackPassed": true,
+      "sha256": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/advance_same_claim_paid_groups_v7.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 34886,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v5.py",
+      "readbackPassed": true,
+      "sha256": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/advance_same_claim_paid_groups_gc2_v5.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 9576,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v6.py",
+      "readbackPassed": true,
+      "sha256": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/prepare_native_paid_group_plan_v6.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 9580,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v5.py",
+      "readbackPassed": true,
+      "sha256": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/prepare_native_paid_group_plan_gc2_v5.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 3943,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v5.py",
+      "readbackPassed": true,
+      "sha256": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/prepare_future_empty_plan_v5.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 3949,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v5.py",
+      "readbackPassed": true,
+      "sha256": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/source/prepare_gc2_empty_plan_v5.py"
+    },
+    {
+      "action": "create-new-exact-bytes",
+      "bytes": 24093,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_key06_primary_authority_v1.py",
+      "readbackPassed": true,
+      "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0",
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-key06-primary-authority-03/native_key06_primary_authority_v1.py"
+    }
+  ],
+  "sourceFilesCount": 14,
+  "sourceManifest": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-future-gc2-producer-delivery-01/bundle/evidence/FUTURE_GC2_PRODUCER_SOURCE_MANIFEST.json",
+    "sha256": "a717bac56c70a7a875e27bbacf31f57c92e6792633cc60784643232e3cc0ebe7"
+  },
+  "status": "PASS",
+  "submissions": 0
+}

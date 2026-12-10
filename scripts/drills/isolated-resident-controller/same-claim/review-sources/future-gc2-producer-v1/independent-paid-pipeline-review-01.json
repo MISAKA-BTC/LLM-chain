@@ -1,0 +1,219 @@
+{
+  "actualClockWrites": 0,
+  "actualNativeCalls": 0,
+  "actualProcessesLaunched": 0,
+  "cases": 24,
+  "forbiddenCalls": [],
+  "graphs": [
+    {
+      "actualOrderDiffersFromPreproposal": true,
+      "actualProcessesLaunched": 0,
+      "completeByTransaction": {
+        "4e94f70588873f18e2a011ada043ab8979563eac1da49f62c5f68193d76a9d086ccbcdd95eb7073f0d8ba9913ab9a0f4fbdea626d757788d405e0ae72ea3a1c3": true,
+        "8c75bb8154cdbae104e1f48ec0f4fd581af33f3bec8745f14ab8e30fb0b69ecb8ce976f0e6f08d446e27a628ab9eed792b7bc21b836d5a97bb60b78e0107f948": true,
+        "94eb77c64f856463387478ff04ed6c7311d60fd3513d328f6edb27c36390160b15af37c9cb6a6861dde20a0d5340abaf487a82e2f76619e26f875c5528cd9209": true,
+        "b4d62f7ebc87f0b66588f05cab69856667e6ab8b6a9ea5a12987871b2aadf7b09fc2957ad7253dfe37c4143a8714387613cb6fbae79f9559eefad3bcc5591d9e": true
+      },
+      "family": "future",
+      "graph": "scope\u2192paid context\u2192worker observe\u2192group gate\u2192real one-edge function\u2192actual inclusion\u2192two tails\u2192acceptance\u2192context continuation",
+      "nativeProcessTransports": 3,
+      "realNativeAdmissionClaimed": false,
+      "receiptTransactionCounts": [
+        4,
+        0,
+        0
+      ],
+      "rpcTransportReads": 800
+    },
+    {
+      "actualOrderDiffersFromPreproposal": true,
+      "actualProcessesLaunched": 0,
+      "completeByTransaction": {
+        "4e94f70588873f18e2a011ada043ab8979563eac1da49f62c5f68193d76a9d086ccbcdd95eb7073f0d8ba9913ab9a0f4fbdea626d757788d405e0ae72ea3a1c3": true,
+        "8c75bb8154cdbae104e1f48ec0f4fd581af33f3bec8745f14ab8e30fb0b69ecb8ce976f0e6f08d446e27a628ab9eed792b7bc21b836d5a97bb60b78e0107f948": true,
+        "94eb77c64f856463387478ff04ed6c7311d60fd3513d328f6edb27c36390160b15af37c9cb6a6861dde20a0d5340abaf487a82e2f76619e26f875c5528cd9209": true,
+        "b4d62f7ebc87f0b66588f05cab69856667e6ab8b6a9ea5a12987871b2aadf7b09fc2957ad7253dfe37c4143a8714387613cb6fbae79f9559eefad3bcc5591d9e": true
+      },
+      "family": "gc2",
+      "graph": "scope\u2192paid context\u2192worker observe\u2192group gate\u2192real one-edge function\u2192actual inclusion\u2192two tails\u2192acceptance\u2192context continuation",
+      "nativeProcessTransports": 3,
+      "realNativeAdmissionClaimed": false,
+      "receiptTransactionCounts": [
+        4,
+        0,
+        0
+      ],
+      "rpcTransportReads": 800
+    }
+  ],
+  "results": [
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "future complete actual-function graph",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual paid edge bytes/order/anchor differ from authenticated receipt')",
+      "expectedError": "actual paid edge bytes/order/anchor differ",
+      "name": "future rejects stale preproposal order as actual receipt",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('unrecognized native producer edge receipt')",
+      "expectedError": "unrecognized native producer edge receipt",
+      "name": "future rejects old or other helper receipt",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual paid edge bytes/order/anchor differ from authenticated receipt')",
+      "expectedError": "actual paid edge bytes/order/anchor differ",
+      "name": "future rejects changed required transaction",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual paid marker receipt differs')",
+      "expectedError": "actual paid marker receipt differs",
+      "name": "future rejects marker provenance removal",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('four actual native selected bodies differ')",
+      "expectedError": "four actual native selected bodies differ",
+      "name": "future rejects one-node actual body drift",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual native selected body contains only part of a paid group')",
+      "expectedError": "part of a paid group",
+      "name": "future rejects actual group partial selection",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual selected child changed native paid marker')",
+      "expectedError": "actual selected child changed native paid marker",
+      "name": "future rejects actual marker for another group",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('previously included native transaction returned to pool')",
+      "expectedError": "previously included native transaction returned",
+      "name": "future rejects duplicate actual inclusion on continuation",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('continuation does not end at actual held parent')",
+      "expectedError": "continuation does not end at actual held parent",
+      "name": "future past chain rejects missing observed bytes",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('continuation does not end at actual held parent')",
+      "expectedError": "continuation does not end at actual held parent",
+      "name": "future past chain rejects stale proposal-derived edge index",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "gc2 complete actual-function graph",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual paid edge bytes/order/anchor differ from authenticated receipt')",
+      "expectedError": "actual paid edge bytes/order/anchor differ",
+      "name": "gc2 rejects stale preproposal order as actual receipt",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('unrecognized native producer edge receipt')",
+      "expectedError": "unrecognized native producer edge receipt",
+      "name": "gc2 rejects old or other helper receipt",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual paid edge bytes/order/anchor differ from authenticated receipt')",
+      "expectedError": "actual paid edge bytes/order/anchor differ",
+      "name": "gc2 rejects changed required transaction",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual paid marker receipt differs')",
+      "expectedError": "actual paid marker receipt differs",
+      "name": "gc2 rejects marker provenance removal",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('four actual native selected bodies differ')",
+      "expectedError": "four actual native selected bodies differ",
+      "name": "gc2 rejects one-node actual body drift",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual native selected body contains only part of a paid group')",
+      "expectedError": "part of a paid group",
+      "name": "gc2 rejects actual group partial selection",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('actual selected child changed native paid marker')",
+      "expectedError": "actual selected child changed native paid marker",
+      "name": "gc2 rejects actual marker for another group",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('previously included native transaction returned to pool')",
+      "expectedError": "previously included native transaction returned",
+      "name": "gc2 rejects duplicate actual inclusion on continuation",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('continuation does not end at actual held parent')",
+      "expectedError": "continuation does not end at actual held parent",
+      "name": "gc2 past chain rejects missing observed bytes",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('continuation does not end at actual held parent')",
+      "expectedError": "continuation does not end at actual held parent",
+      "name": "gc2 past chain rejects stale proposal-derived edge index",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "all operational source and suite hashes unchanged",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "global native/process/network denials remained unused",
+      "status": "PASS"
+    }
+  ],
+  "schema": "future-paid-producer-function-graph-review-v1",
+  "scope": "Real current Python function graph over saved public native source/61fee proof plus explicitly synthetic paid/native-outcome transport. No real acceptance or settlement inferred.",
+  "signatures": 0,
+  "sourcePins": {
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_paid_groups_gc2_v5.py": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_paid_groups_v7.py": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_workers_future_v6.py": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_workers_gc2_v5.py": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_gc2_worker_packets_v2.py": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_worker_eligibility_future_v2.py": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_worker_producer_policy_v1.py": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_future_empty_plan_v5.py": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_gc2_empty_plan_v5.py": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_paid_group_plan_gc2_v5.py": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_paid_group_plan_v6.py": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_worker_scope_future_v4.py": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/prepare_native_worker_scope_gc2_v3.py": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/review_future_paid_pipeline_v1.py": "b0174123201295f35dafc1e3ecf9307e9e482201c1d9755ecf3f4ee2b91bd87f",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/saved_scope_fixture_01/SAVED_PUBLIC_SOURCE_MANIFEST.json": "e2c5871bd5ce6c2dc28aba6e923531727efbb28b22065ed65c020df242201e22",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/saved_scope_fixture_01/paid_native/SOURCE_REFERENCES.json": "28cbc6d42965c3d86364de923d4c7ceb10bbbeb3d874d14fd695bc5c6e5ccea3",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/test_independent_native_producer_policy_v1.py": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0"
+  },
+  "status": "PASS",
+  "submissions": 0
+}

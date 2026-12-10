@@ -1,0 +1,227 @@
+{
+  "actualClockWrites": 0,
+  "actualNativeCalls": 0,
+  "actualProcessesLaunched": 0,
+  "cases": 26,
+  "forbiddenCalls": [],
+  "graphs": [
+    {
+      "actualIncluded": {
+        "aafb3c3dadd4774eaaded07cd9dfa990176b4c46cb69ac608fd47e67c3c89422bc1968c921225d823e9a750a6e6a1ae399fe4fbf17dd8857e3f731524b9ad0b5": 0
+      },
+      "family": "future",
+      "functionGraph": [
+        "worker.authorize",
+        "base.validate_funding",
+        "worker.module exact hash",
+        "KEY06.verify",
+        "KEY06.retained/replay_commands",
+        "worker.native_four with four RPC transports",
+        "current authenticated-row transport",
+        "worker typed authority/history update"
+      ],
+      "nativePreviewTransportReads": 52,
+      "originalTypedCount": 4,
+      "remainingPoolIds": [
+        "2f5c981ae1599a1a2a696c1bcd1017547d96283b06ee49f4d2eb48f7f4fe1d1ef2dd3a8427d573eb333c4f1d3428be9a84e97f3f7d65bfb4086e1a0d01737c26",
+        "c846e8e21d9bbae0cbbc70155835044788ba0478af7b2944c181aecd9f190096885fcafbb5fcf76de71ff16d65c30d56ee0e6119cd49425b4ff8f8398e01ba93",
+        "a85a46479b32c400106f63b7e95fa732764eee287dc9019f1015da93ea8ccf810ef8419f25cc44527feb0651014132a2c96280b1b47559655b9d22762b893940"
+      ]
+    },
+    {
+      "actualIncluded": {
+        "aafb3c3dadd4774eaaded07cd9dfa990176b4c46cb69ac608fd47e67c3c89422bc1968c921225d823e9a750a6e6a1ae399fe4fbf17dd8857e3f731524b9ad0b5": 0
+      },
+      "family": "gc2",
+      "functionGraph": [
+        "worker.authorize",
+        "base.validate_funding",
+        "worker.module exact hash",
+        "KEY06.verify",
+        "KEY06.retained/replay_commands",
+        "worker.native_four with four RPC transports",
+        "current authenticated-row transport",
+        "worker typed authority/history update"
+      ],
+      "nativePreviewTransportReads": 52,
+      "originalTypedCount": 4,
+      "remainingPoolIds": [
+        "2f5c981ae1599a1a2a696c1bcd1017547d96283b06ee49f4d2eb48f7f4fe1d1ef2dd3a8427d573eb333c4f1d3428be9a84e97f3f7d65bfb4086e1a0d01737c26",
+        "c846e8e21d9bbae0cbbc70155835044788ba0478af7b2944c181aecd9f190096885fcafbb5fcf76de71ff16d65c30d56ee0e6119cd49425b4ff8f8398e01ba93",
+        "a85a46479b32c400106f63b7e95fa732764eee287dc9019f1015da93ea8ccf810ef8419f25cc44527feb0651014132a2c96280b1b47559655b9d22762b893940"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "future real worker loads exact verifier and authorizes original four",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "future actual included seat zero leaves three current-parent previews",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "future unknown lifecycle primary holds before native preview",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "future relabelled ordinary KEY06 holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "future opaque lifecycle cannot gain primary authority",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "future opaque native-subnet payload cannot use ordinary exemption",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('four native replies differ: getPalwFenceSchedule')",
+      "expectedError": "four native replies differ",
+      "name": "future four current native preview drift holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('pending proof belongs to another actual worker context')",
+      "expectedError": "pending proof belongs to another actual worker context",
+      "name": "future changed retained source cannot become a new primary",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('current authenticated source checkpoint differs')",
+      "expectedError": "current authenticated source checkpoint differs",
+      "name": "future current authenticated row transport drift holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('current native signed KEY06 preview rejected exact full payload')",
+      "expectedError": "current native signed KEY06 preview rejected",
+      "name": "future boolean selected DAA cannot substitute current preview",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('already accepted KEY06 cannot authorize another edge')",
+      "expectedError": "already accepted KEY06 cannot authorize another edge",
+      "name": "future already included KEY06 never reauthorizes",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('public/native UTXO rows differ')",
+      "expectedError": "public/native UTXO rows differ",
+      "name": "future real native funding/public UTXO equality remains required",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "gc2 real worker loads exact verifier and authorizes original four",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "gc2 actual included seat zero leaves three current-parent previews",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "gc2 unknown lifecycle primary holds before native preview",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "gc2 relabelled ordinary KEY06 holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "gc2 opaque lifecycle cannot gain primary authority",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('non-ordinary primary requires its typed native authority')",
+      "expectedError": "non-ordinary primary requires its typed native authority",
+      "name": "gc2 opaque native-subnet payload cannot use ordinary exemption",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('four native replies differ: getPalwFenceSchedule')",
+      "expectedError": "four native replies differ",
+      "name": "gc2 four current native preview drift holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('pending proof belongs to another actual worker context')",
+      "expectedError": "pending proof belongs to another actual worker context",
+      "name": "gc2 changed retained source cannot become a new primary",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('current authenticated source checkpoint differs')",
+      "expectedError": "current authenticated source checkpoint differs",
+      "name": "gc2 current authenticated row transport drift holds",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('current native signed KEY06 preview rejected exact full payload')",
+      "expectedError": "current native signed KEY06 preview rejected",
+      "name": "gc2 boolean selected DAA cannot substitute current preview",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('already accepted KEY06 cannot authorize another edge')",
+      "expectedError": "already accepted KEY06 cannot authorize another edge",
+      "name": "gc2 already included KEY06 never reauthorizes",
+      "status": "PASS"
+    },
+    {
+      "error": "RuntimeError('public/native UTXO rows differ')",
+      "expectedError": "public/native UTXO rows differ",
+      "name": "gc2 real native funding/public UTXO equality remains required",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "all final operational and fixture hashes stable",
+      "status": "PASS"
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "zero forbidden process/network/native calls",
+      "status": "PASS"
+    }
+  ],
+  "schema": "future-key06-worker-function-hook-review-v1",
+  "scope": "Both exact worker authorize implementations invoke the real pinned KEY06 verifier and unchanged funding/wire guards. Retained records and current native outcomes are explicit synthetic file/RPC/proof transports. No real native acceptance inferred.",
+  "signatures": 0,
+  "sourcePins": {
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_03/native_key06_primary_authority_v1.py": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_03/test_native_key06_primary_authority_v1.py": "55449fa3448bcea9524ef88c614a2f4a180fc06cdf53927cdad3eff650961676",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_workers_future_v6.py": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/advance_same_claim_workers_gc2_v5.py": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_worker_producer_policy_v1.py": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/review_future_paid_pipeline_v1.py": "b0174123201295f35dafc1e3ecf9307e9e482201c1d9755ecf3f4ee2b91bd87f",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/review_key06_worker_hook_v1.py": "2a1d3dfbf2fa2756fb1ac40eb292d1d0eda4f6e2d2a97ec08567a996a6fc168c"
+  },
+  "status": "PASS",
+  "submissions": 0
+}

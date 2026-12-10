@@ -1,0 +1,219 @@
+{
+  "clockWrites": 0,
+  "existingSourcesModified": false,
+  "guide": {
+    "bytes": 16239,
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_V1.ja.md",
+    "sha256": "c85b93d178c91c7f5a448b32c5b55f8931ffadfb27f131c6d8d708e589e7f598"
+  },
+  "independentPassed": 176,
+  "independentReports": [
+    {
+      "bytes": 6285,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/INDEPENDENT_FUNCTION_GRAPH_REVIEW_01.ja.md",
+      "sha256": "967888d2b35de926db0c47dd378fe3b1dbd3b69323febcdcccbc13990e869edb"
+    },
+    {
+      "bytes": 11401,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-paid-pipeline-review-01.json",
+      "sha256": "e433f616b23142bea88a91daab9847723ac9e3fa461e537469109c27ba55b9bc"
+    },
+    {
+      "bytes": 23237,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-policy-review-02.json",
+      "sha256": "ab7fda71f9ba2a5c662bf648302c979c3d56c348994b96327316ee20f0bb1ec6"
+    },
+    {
+      "bytes": 10349,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-key06-worker-hook-review-01.json",
+      "sha256": "0a2cb1cb0ebc4a683d6f998fb4fb2ff8c950f7e34d059ae07c78cecbf07c3672"
+    },
+    {
+      "bytes": 13674,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-gc2-source-exclusion-review-02.json",
+      "sha256": "dba7e3b9cc7ae43106a49e97523967b45f32d67a8a067ff67e14482c42f1f570"
+    }
+  ],
+  "lateHistoricalJobCohortApproved": false,
+  "nativeExecutions": 0,
+  "noHelperContinuationRelabeling": true,
+  "operationalFiles": [
+    {
+      "bytes": 36449,
+      "name": "native_worker_producer_policy_v1.py",
+      "original": null,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_producer_policy_v1.py",
+      "scope": "Exact sole native producer; finite real same-parent proposal coverage; full allowed-pool and actual native subset body proof. No native mutation.",
+      "sha256": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc"
+    },
+    {
+      "bytes": 21122,
+      "name": "native_worker_eligibility_future_v2.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_eligibility_audit_01/native_worker_eligibility_future_v1.py",
+        "sha256": "1b15e661f7028d6612b226c09082057c1aeca30416d913bf04e95ab8f6714730"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_worker_eligibility_future_v2.py",
+      "scope": "Require genuine Node1 admission witness for every native worker; truthful metadata. Original source, signature-record, stage/window and native preview checks unchanged.",
+      "sha256": "b214b601a996b64f30fe10dbd9a24065f651760f9429c1919a5378cee4a2f354"
+    },
+    {
+      "bytes": 32589,
+      "name": "native_gc2_worker_packets_v2.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/native_gc2_worker_packets_v1.py",
+        "sha256": "f8a89a71574140d29c269c32cebf31dfb320e694a49a9a5b0951843e6203008a"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_worker_packets_v2.py",
+      "scope": "Replace all-four identical template membership with fully verified genuine Node1 witness. Keep native status, source contract, sponsorship, signed windows, paid-event proof and no-preview declarations unchanged.",
+      "sha256": "597afafaeb40e2f1bd62fcbc7118e148ef34a3d92a1675c6b19a6e31d269ab57"
+    },
+    {
+      "bytes": 15364,
+      "name": "prepare_native_worker_scope_future_v4.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/prepare_native_worker_scope_future_v3.py",
+        "sha256": "859bf66ac99373ebf167e2990d045791dd3519ba7150cefc36568404746f4648"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_future_v4.py",
+      "scope": "Exact new verifier/parser/producer-policy refs only; original scope authority/limits unchanged.",
+      "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf"
+    },
+    {
+      "bytes": 23580,
+      "name": "prepare_native_worker_scope_gc2_v3.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/prepare_native_worker_scope_gc2_v2.py",
+        "sha256": "3c9ab4158ac0b94af6e122659b0d1d1a98f182497532c36dae66dbbdb04430eb"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v3.py",
+      "scope": "Exact new verifier/parser/producer-policy refs only; original scope authority/limits unchanged.",
+      "sha256": "489ebf86ccd3afb464364d1f671fe3e942165d3d41b68b4fbfc384dff1cd3f55"
+    },
+    {
+      "bytes": 57251,
+      "name": "advance_same_claim_workers_future_v6.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/advance_same_claim_workers_future_v5.py",
+        "sha256": "c92fec7d10a147be1ba479eac0e28ecd009711b90867501046116ed82be1061d"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v6.py",
+      "scope": "Full native pool authority and genuine producer witness; actual subset receipt/inclusion; exact ROLE permit anchor, actual CHO progression, unchanged finite bounds/fees/ordinary acceptance.",
+      "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3"
+    },
+    {
+      "bytes": 70786,
+      "name": "advance_same_claim_workers_gc2_v5.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/advance_same_claim_workers_gc2_v4.py",
+        "sha256": "d8118b067a8d119dd08ae156f194b0d28330a0b5fa9ea7acacd2fc3cdf70fce8"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v5.py",
+      "scope": "Full native pool authority and genuine producer witness; actual subset receipt/inclusion; exact ROLE permit anchor, actual CHO progression, unchanged finite bounds/fees/ordinary acceptance.",
+      "sha256": "8ddb181734ead6a0f1efd88cf29151482353ab6ddd8fab1a8291eaa4dd8ea36c"
+    },
+    {
+      "bytes": 34604,
+      "name": "advance_same_claim_paid_groups_v7.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/advance_same_claim_paid_groups_v6.py",
+        "sha256": "a4ada3abb15174dd64fc9f4ab6a253e5f40493295ea0a6e471608446d8a82386"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v7.py",
+      "scope": "Complete same-parent paid-group producer witnesses; actual-body/marker/atomicity bookkeeping and continuation; exact context bindings. Signed fees, observer authorities and finite budgets unchanged.",
+      "sha256": "10da21098cff82a7e3385a145070ef2e51751d9b258c02fb7652940f0384c60d"
+    },
+    {
+      "bytes": 34886,
+      "name": "advance_same_claim_paid_groups_gc2_v5.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/advance_same_claim_paid_groups_gc2_v4.py",
+        "sha256": "1b58c75607bc444e074c0daa37762b196ad57956ef92385475068ddc70e8b122"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v5.py",
+      "scope": "Complete same-parent paid-group producer witnesses; actual-body/marker/atomicity bookkeeping and continuation; exact context bindings. Signed fees, observer authorities and finite budgets unchanged.",
+      "sha256": "b7f874873dab8d4b74c4e082fb3ca80e6c82450a8ee951bdb2cf283b840ccc2e"
+    },
+    {
+      "bytes": 9576,
+      "name": "prepare_native_paid_group_plan_v6.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/prepare_native_paid_group_plan_v5.py",
+        "sha256": "7c55ee6f1864ec1e4a967f7129efc4bde36547f489aadd150af48bfddd5a2466"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v6.py",
+      "scope": "Exact matching paid controller path/digest only.",
+      "sha256": "0a31ae6d0063f57b7f79df4a47103053486e0b8df872812c2e31ac3688d3efcc"
+    },
+    {
+      "bytes": 9580,
+      "name": "prepare_native_paid_group_plan_gc2_v5.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/prepare_native_paid_group_plan_gc2_v4.py",
+        "sha256": "20489a8c41febaaafc8c58b533016edfcb16217002e1df5453d06b57b32e02bc"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v5.py",
+      "scope": "Exact matching paid controller path/digest only.",
+      "sha256": "fa5aec97da442740bff17553c1905926d3b982f27cf3b9b9287ed9e5a366dabf"
+    },
+    {
+      "bytes": 3943,
+      "name": "prepare_future_empty_plan_v5.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/prepare_future_empty_plan_v4.py",
+        "sha256": "ee2fe2e276eccda233156e75f8031b591b63a1890517368172091c3ccaed693b"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v5.py",
+      "scope": "Exact matching worker/scope path/digest only.",
+      "sha256": "d5b9e5abe8a029740f32a4683f30a121efd6f5b4e1dfb8c55cabbabf02469601"
+    },
+    {
+      "bytes": 3949,
+      "name": "prepare_gc2_empty_plan_v5.py",
+      "original": {
+        "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/read_retry_future_01/capacity_lineage_01/prepare_gc2_empty_plan_v4.py",
+        "sha256": "731b52dc9a547e88f9c175674826e265960a2a7bb415b5ef42ba73c0241eb95b"
+      },
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v5.py",
+      "scope": "Exact matching worker/scope path/digest only.",
+      "sha256": "af7b5521c2bd727fa01865b8077ced283c2b071cb6ed550ca5bc6948b0f4faa2"
+    }
+  ],
+  "repositoryArchiveRelativeDirectory": "scripts/drills/isolated-resident-controller/same-claim",
+  "requiredSeparateKey06Authority": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_key06_primary_authority_v1.py",
+    "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+  },
+  "schema": "future-gc2-native-producer-delivery-v1",
+  "signatures": 0,
+  "sourceLocationsRemainOperationalE": true,
+  "sourceManifest": {
+    "bytes": 9963,
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/FUTURE_GC2_PRODUCER_SOURCE_MANIFEST.json",
+    "sha256": "a717bac56c70a7a875e27bbacf31f57c92e6792633cc60784643232e3cc0ebe7"
+  },
+  "status": "INDEPENDENT_OFFLINE_SAME_COHORT_APPROVED_NOT_EXECUTED",
+  "submissions": 0,
+  "testSources": [
+    {
+      "bytes": 46518,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/review_future_paid_pipeline_v1.py",
+      "sha256": "b0174123201295f35dafc1e3ecf9307e9e482201c1d9755ecf3f4ee2b91bd87f"
+    },
+    {
+      "bytes": 15788,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/review_key06_worker_hook_v1.py",
+      "sha256": "2a1d3dfbf2fa2756fb1ac40eb292d1d0eda4f6e2d2a97ec08567a996a6fc168c"
+    },
+    {
+      "bytes": 41119,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/test_independent_native_producer_policy_v1.py",
+      "sha256": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0"
+    },
+    {
+      "bytes": 27562,
+      "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/test_native_gc2_source_exclusion_01.py",
+      "sha256": "4c00c518cd711baa9c4d1839c0182fb6a23df88372babdeb6fa6d772500f6de0"
+    }
+  ]
+}

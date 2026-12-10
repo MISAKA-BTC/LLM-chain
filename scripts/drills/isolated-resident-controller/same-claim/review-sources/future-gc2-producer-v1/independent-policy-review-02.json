@@ -1,0 +1,584 @@
+{
+  "cases": [
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "exact actual candidate/profile/native source/proposal fixture pins",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual native RPC view1 and actual980-byte manifest2 are distinct valid types",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual NUL parser and four saved process identities bind sole Node1 producer",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "named environment review leaves original protocol allowlist unchanged",
+      "passed": true
+    },
+    {
+      "error": "unreviewed native heartbeat address environment override",
+      "expectedError": "environment override",
+      "name": "Node1 hidden heartbeat override rejected by actual parser",
+      "passed": true
+    },
+    {
+      "error": "unreviewed native heartbeat address environment override",
+      "expectedError": "environment override",
+      "name": "Node2 hidden heartbeat override rejected by actual parser",
+      "passed": true
+    },
+    {
+      "error": "unreviewed native heartbeat address environment override",
+      "expectedError": "environment override",
+      "name": "Node3 hidden heartbeat override rejected by actual parser",
+      "passed": true
+    },
+    {
+      "error": "unreviewed native heartbeat address environment override",
+      "expectedError": "environment override",
+      "name": "Node4 hidden heartbeat override rejected by actual parser",
+      "passed": true
+    },
+    {
+      "error": "truncated process environment",
+      "expectedError": "truncated",
+      "name": "actual process parser rejects truncated",
+      "passed": true
+    },
+    {
+      "error": "invalid process argc",
+      "expectedError": "invalid process argc",
+      "name": "actual process parser rejects argc zero",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "Node1 profile identity drift rejected",
+      "passed": true
+    },
+    {
+      "error": "four actual native candidate clocks differ",
+      "expectedError": "clocks differ",
+      "name": "Node1 actual candidate clock drift rejected",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "Node2 profile identity drift rejected",
+      "passed": true
+    },
+    {
+      "error": "four actual native candidate clocks differ",
+      "expectedError": "clocks differ",
+      "name": "Node2 actual candidate clock drift rejected",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "Node3 profile identity drift rejected",
+      "passed": true
+    },
+    {
+      "error": "four actual native candidate clocks differ",
+      "expectedError": "clocks differ",
+      "name": "Node3 actual candidate clock drift rejected",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "Node4 profile identity drift rejected",
+      "passed": true
+    },
+    {
+      "error": "four actual native candidate clocks differ",
+      "expectedError": "clocks differ",
+      "name": "Node4 actual candidate clock drift rejected",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "native profile rejects view2",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "native profile rejects boolean view",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "native profile rejects future activation",
+      "passed": true
+    },
+    {
+      "error": "native loaded profile identity/activation differs; RPC view version is not manifest version",
+      "expectedError": "profile identity",
+      "name": "native profile rejects negative activation",
+      "passed": true
+    },
+    {
+      "error": "only authenticated Node1 may be the native heartbeat producer",
+      "expectedError": "only authenticated Node1",
+      "name": "second heartbeat CLI producer rejected",
+      "passed": true
+    },
+    {
+      "error": "only authenticated Node1 may be the native heartbeat producer",
+      "expectedError": "only authenticated Node1",
+      "name": "absent Node1 heartbeat producer rejected",
+      "passed": true
+    },
+    {
+      "error": "all four authenticated nodes must retain the exact original native P2 profile",
+      "expectedError": "exact original native P2 profile",
+      "name": "alternate profile argv syntax rejected",
+      "passed": true
+    },
+    {
+      "error": "producer-policy source changed",
+      "expectedError": "source changed",
+      "name": "changed manifest header fails exact actual source digest",
+      "passed": true
+    },
+    {
+      "error": "native GC2 exclusion source differs from authenticated candidate",
+      "expectedError": "exclusion source differs",
+      "name": "different authenticated native exclusion source fails before collection",
+      "passed": true
+    },
+    {
+      "error": "native producer process identity changed",
+      "expectedError": "process identity changed",
+      "name": "process identity drift after environment reads rejected",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "full collector accepts exact saved ordinary proposal and retains raw evidence",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual signed ordinary inputs and public UTXOs authorize every allowed fee",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual native body can include an authorized ordinary omitted from old proposal",
+      "passed": true
+    },
+    {
+      "error": "four actual native selected bodies differ",
+      "expectedError": "bodies differ",
+      "name": "actual body rejects four peer body mismatch",
+      "passed": true
+    },
+    {
+      "error": "actual body includes an unknown, repeated or previously included carrier",
+      "expectedError": "unknown, repeated",
+      "name": "actual body rejects duplicate actual carrier",
+      "passed": true
+    },
+    {
+      "error": "actual selected wire differs from authorized pre-edge bytes",
+      "expectedError": "authorized pre-edge bytes",
+      "name": "actual body rejects changed actual signature",
+      "passed": true
+    },
+    {
+      "error": "actual selected block requires one first coinbase",
+      "expectedError": "one first coinbase",
+      "name": "actual body rejects second coinbase",
+      "passed": true
+    },
+    {
+      "error": "actual native body omitted the exact required permit anchor",
+      "expectedError": "permit anchor",
+      "name": "actual body rejects anchor omitted",
+      "passed": true
+    },
+    {
+      "error": "actual body includes an unknown, repeated or previously included carrier",
+      "expectedError": "previously included",
+      "name": "actual body rejects previously included carrier",
+      "passed": true
+    },
+    {
+      "error": "native witness full pool/fee binding differs",
+      "expectedError": "pool/fee binding differs",
+      "name": "allowed body rejects fee bool",
+      "passed": true
+    },
+    {
+      "error": "exact full-pool fee/authority proof required",
+      "expectedError": "full-pool fee/authority",
+      "name": "allowed body rejects authority missing",
+      "passed": true
+    },
+    {
+      "error": "ordinary source authority differs",
+      "expectedError": "ordinary source authority",
+      "name": "allowed body rejects ordinary source intent changed",
+      "passed": true
+    },
+    {
+      "error": "authorized native input absent at current parent",
+      "expectedError": "input absent",
+      "name": "allowed body rejects native input absent",
+      "passed": true
+    },
+    {
+      "error": "public/native UTXO rows differ",
+      "expectedError": "UTXO rows differ",
+      "name": "allowed body rejects native/public UTXO mismatch",
+      "passed": true
+    },
+    {
+      "error": "previously included native transaction returned to pool",
+      "expectedError": "previously included",
+      "name": "allowed body rejects previously included transaction in current pool",
+      "passed": true
+    },
+    {
+      "error": "native producer raw witness changed",
+      "expectedError": "raw witness changed",
+      "name": "raw proposal digest mutation rejected",
+      "passed": true
+    },
+    {
+      "error": "retained actual producer witness differs",
+      "expectedError": "retained actual producer witness differs",
+      "name": "proposal order cannot be normalized or forged",
+      "passed": true
+    },
+    {
+      "error": "native producer admission witness scope differs",
+      "expectedError": "witness scope differs",
+      "name": "witness cannot claim native selected acceptance",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "two genuine Node1 observations cover different current native workers",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "exact worker membership binds native wire dde2470a",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "exact worker membership binds native wire 04ab47b2",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "collector waits between reads without clearing template cache",
+      "passed": true
+    },
+    {
+      "error": "clock changed during native proposal coverage",
+      "expectedError": "clock changed",
+      "name": "collection rejects changing clock bytes",
+      "passed": true
+    },
+    {
+      "error": "four-node state or pool changed during native proposal coverage",
+      "expectedError": "state or pool changed",
+      "name": "collection rejects changing four pool state",
+      "passed": true
+    },
+    {
+      "error": "native proposal coverage source moved",
+      "expectedError": "source moved",
+      "name": "collection rejects changing selected DAG sink",
+      "passed": true
+    },
+    {
+      "error": "some potentially included native worker has no actual producer witness; no edge authorized",
+      "expectedError": "no actual producer witness",
+      "name": "eight observations without second worker HOLD before any native edge",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "incomplete coverage retains all eight exact raw observations and no ninth call",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "one genuine GC2 anchor excludes other known current GC2 from this edge",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "excluded GC2 is absent from actual allowed map after full current source/fee checks",
+      "passed": true
+    },
+    {
+      "error": "native carrier is not the exact witnessed nonprimary pool member",
+      "expectedError": "exact witnessed nonprimary",
+      "name": "excluded GC2 cannot obtain a payload membership witness",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual body with authenticated required GC2 anchor is accepted by policy only",
+      "passed": true
+    },
+    {
+      "error": "actual body includes an unknown, repeated or previously included carrier",
+      "expectedError": "unknown, repeated",
+      "name": "actual body containing excluded GC2 is rejected",
+      "passed": true
+    },
+    {
+      "error": "actual body exceeds native single GC2 service marker",
+      "expectedError": "single GC2 service marker",
+      "name": "independent actual-body max1 guard rejects two GC2 markers even in a forged allowed map",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "current original source/fee",
+      "name": "deferred GC2 rejects conditional status false",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "current original source/fee",
+      "name": "deferred GC2 rejects false payload admission",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "current original source/fee",
+      "name": "deferred GC2 rejects inclusion promoted",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "current original source/fee",
+      "name": "deferred GC2 rejects stale source point",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "current original source/fee",
+      "name": "deferred GC2 rejects fake current eligibility",
+      "passed": true
+    },
+    {
+      "error": "deferred GC2 lacks current original source/fee or pinned native exclusion",
+      "expectedError": "current original source/fee",
+      "name": "deferred GC2 rejects exclusion anchor changed",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "actual view1/profile2 plus exact PLAN6 contract binds native conditional status",
+      "passed": true
+    },
+    {
+      "error": "GC2 conditional service is not in the actual loaded native version2 PLAN6 profile",
+      "expectedError": "version2 PLAN6 profile",
+      "name": "native conditional profile rejects plan version4",
+      "passed": true
+    },
+    {
+      "error": "GC2 conditional service is not in the actual loaded native version2 PLAN6 profile",
+      "expectedError": "version2 PLAN6 profile",
+      "name": "native conditional profile rejects booking version4",
+      "passed": true
+    },
+    {
+      "error": "GC2 conditional service is not in the actual loaded native version2 PLAN6 profile",
+      "expectedError": "version2 PLAN6 profile",
+      "name": "native conditional profile rejects other profile",
+      "passed": true
+    },
+    {
+      "error": "GC2 conditional service is not in the actual loaded native version2 PLAN6 profile",
+      "expectedError": "version2 PLAN6 profile",
+      "name": "native conditional profile rejects other genesis",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "exact ROLE close witness is required anchor and excludes all recognized GC2",
+      "passed": true
+    },
+    {
+      "error": "some potentially included native worker has no actual producer witness; no edge authorized",
+      "expectedError": "no actual producer witness",
+      "name": "missing exact ROLE close witness HOLDs even when GC2 is witnessed",
+      "passed": true
+    },
+    {
+      "error": "some potentially included native worker has no actual producer witness; no edge authorized",
+      "expectedError": "no actual producer witness",
+      "name": "conditional status without any native GC2 payload witness HOLDs",
+      "passed": true
+    },
+    {
+      "error": "GC2 pending classification overlaps primary or unknown inputs",
+      "expectedError": "overlaps primary",
+      "name": "GC2 cannot be relabeled as ordinary primary",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "complete paid primary group has one genuine same-parent proposal witness",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "complete paid actual body passes only with exact group and required anchor",
+      "passed": true
+    },
+    {
+      "error": "actual native selected body contains only part of a paid group",
+      "expectedError": "only part of a paid group",
+      "name": "partial paid group in actual body is rejected",
+      "passed": true
+    },
+    {
+      "error": "every pending paid primary group needs its complete semantic review",
+      "expectedError": "complete semantic review",
+      "name": "paid primary full witness without semantic review is insufficient",
+      "passed": true
+    },
+    {
+      "error": "opaque primary payload is not an ordinary transfer",
+      "expectedError": "not an ordinary transfer",
+      "name": "opaque paid primary cannot use plain ordinary fee exemption",
+      "passed": true
+    },
+    {
+      "error": "paid primary lacks its exact complete native witness",
+      "expectedError": "exact complete native witness",
+      "name": "paid authority must bind current complete witness",
+      "passed": true
+    },
+    {
+      "error": "some potentially included native worker has no actual producer witness; no edge authorized",
+      "expectedError": "no actual producer witness",
+      "name": "paid group split across separate proposals remains pre-edge HOLD",
+      "passed": true
+    },
+    {
+      "error": null,
+      "expectedError": null,
+      "name": "paid incomplete witness preserves all finite observations",
+      "passed": true
+    },
+    {
+      "error": "paid group is only partly present before producer coverage",
+      "expectedError": "only partly present",
+      "name": "partly pending paid group cannot advance",
+      "passed": true
+    },
+    {
+      "error": "simultaneous paid close and ROLE anchors need a separate native review",
+      "expectedError": "simultaneous paid close and ROLE anchors",
+      "name": "simultaneous paid-close and ROLE anchor conflict HOLDs",
+      "passed": true
+    }
+  ],
+  "evidenceScope": {
+    "actual": "saved candidate source manifest, original980-byte profile, native profile view1, four ordinary signed transactions/UTXOs/proposals and public process records",
+    "derived": "before projection plus earlier actual public profile rows; clock serialization used only to test byte-stability; kernel NUL buffers reconstructed from retained argv/public env",
+    "realFunctions": [
+      "checked",
+      "producer_binding",
+      "proposal",
+      "actual_clock",
+      "held",
+      "pending_paid_groups",
+      "selection",
+      "collect",
+      "validate_admission",
+      "evidence",
+      "group_evidence",
+      "current_gc2_profile",
+      "gc2_exclusion",
+      "allowed_body",
+      "actual_body",
+      "native wire codec and transaction_id",
+      "public_coin",
+      "pinned public_environment"
+    ],
+    "substitutedTransports": [
+      "read-only filesystem mapping for exact retained Mac paths",
+      "kernel process_environment read to real public_environment parser",
+      "read-only RPC fixtures",
+      "runtimeOwner.process_set snapshot transport",
+      "monotonic clock/sleep"
+    ],
+    "synthetic": "worker/GC2/ROLE/paid payloads and source authority transport objects test only policy boundaries; no synthetic admission or selected acceptance claimed"
+  },
+  "failed": 0,
+  "forbiddenAttempts": [],
+  "inputPins": {
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/advance_same_claim_current_locks_v6.py": "b1cc4021f515e9dbd8a1845334d580581e604be8dc9dfc75cbb5bdf485afc11e",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/fee_recovery_01/checkpoint_shape_v2/after.json": "ab18833b92deb959b2d406bc98230e634c46f35b6c80282a1d86f7d483584101",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_eligibility_audit_01/profile_binding_sources_01/isolated-p2-blue3710.borsh": "3b3ded5ee085809bd2a4c78d6748ee70f84440de6526458e154ec3c9b820edf5",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-policy-fixtures/ACTUAL_SOURCE_REFERENCES.json": "0260fcef634b60b52ae1845c92bff9e9c3893b3df50ff563b87c24f53737629c",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-policy-fixtures/candidate-source-manifest.json": "8d891ef85eb4d35d678a93116d09ed71cf9690ed15431363f79108cf40bde8ef",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-policy-fixtures/candidate.json": "6a3b1b8fb5f966bac7509dcaf22db9677ea0f91ef3c0d7a8c4ba89721aa4c7d1",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/independent-policy-fixtures/origin.json": "5ac347c8d7d3541ee617aeb85371089b5db170092ab28018c83edfa96c855ee4",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/native_worker_producer_policy_v1.py": "ebcd7e15b920c361afc734504b436a9d79a8d98bb9e92a251c85dfe6c25472bc",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/future_producer_01/test_independent_native_producer_policy_v1.py": "d27dddb0209fa76a8e5f8d2ab54ba601bb46860e64e0743f3e54b6156bd027c0",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/native_worker_wire.py": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/approved-v8-before-projection.json": "edc69bf662c786c1b0bcfa568193903680462ce442d43fd6fa74f225574599cb",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/approved-v8-review.json": "851e3cff31eacf11a2b1f3527982fca515585f2cfb2934a49198e12859d5ea13",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/local-nodes.json": "63120a130a76ad0dea0ba15e45cd634bb93ab3864e4b7565debafa375083aeca",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/native_stack_runtime_v2.py": "0fe7478d47aaad9909fe9f6aa3caa09ddcfece75203cb1bd57748d32e7832a5c",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/node-1-native-proposal.json": "af5fcdd3cf9d0df8d16639b1baa17592cb8b34f196cc5cd66544f37609013ff7",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/node-2-native-proposal.json": "51a1888b18e7e45bd2d660514635adb210c5268b36a77d9a9d82159d6c18e22c",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/node-3-native-proposal.json": "8ea7f0ccacef2ced91ce2d0138dfa770ba73f7b988a22e1ef379b6f393c7a248",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/node-4-native-proposal.json": "b35f4c0b7b4bc9a497abe7f62c39cb89fc1983d37dc9a1575f181c9cdec7c70a"
+  },
+  "inputPinsUnchanged": true,
+  "nativeCalls": 0,
+  "networkCalls": 0,
+  "newClockWrites": 0,
+  "passed": 86,
+  "schema": "independent-native-producer-policy-offline-review-v1",
+  "signatures": 0,
+  "status": "PASS",
+  "submissions": 0,
+  "total": 86
+}
