@@ -51,12 +51,6 @@ async fn selection(
         return Err(error("archive belongs to another genesis"));
     }
     let (view, header) = selected_carriage(node, tip).await?;
-    if !view
-        .state
-        .qf1_panel_intake_slot_matches(close, slot, claim, original)
-    {
-        return Err(error("archive differs from the selected PANEL Original"));
-    }
     let (receipt, _) = view
         .state
         .read_certified_exec(view.parent, close)
@@ -66,8 +60,17 @@ async fn selection(
         .tb1_prepared_mining_pair(receipt.preparation, view.parent)
         .map_err(error)?
         .ok_or_else(|| error("archive has no qualified PANEL round"))?;
-    if header.blue_score >= rounds.panel().close_blue_score {
-        return Err(error("archive arrived after PANEL close"));
+    let panel = rounds.panel();
+    if header.blue_score >= panel.close_blue_score || header.daa_score >= panel.release_from_daa {
+        return Err(super::expired_mining_window("panel_archive", serde_json::json!({
+            "close":close, "slot":slot, "claim":claim, "original":original
+        }), &header, view.parent, Some(panel.close_blue_score), Some(panel.release_from_daa)));
+    }
+    if !view
+        .state
+        .qf1_panel_intake_slot_matches(close, slot, claim, original)
+    {
+        return Err(error("archive differs from the selected PANEL Original"));
     }
     let close_body = qf1_source_body(node, &view.state, close).await?;
     let original_body = qf1_source_body(node, &view.state, original).await?;
@@ -94,12 +97,8 @@ pub(super) async fn upload(
     output: &Path,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
-    let stage: SignedStage = match File::open(output) {
-        Ok(file) => serde_json::from_reader(file).map_err(error)?,
-        Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(why) => return Err(error(why)),
-    };
-    let node = wallet::connect(ctx).await?;
+    let stage: SignedStage = serde_json::from_reader(File::open(output).map_err(error)?).map_err(error)?;
+    let mut node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
     let checkpoint = match checkpoint {
         Some(pin) => Some(pin.open(&node).await?),
@@ -144,45 +143,49 @@ pub(super) async fn upload(
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let manifest = ProviderArchiveV1::from_local(
-            &directory,
-            stage.genesis,
-            job.close,
-            job.slot,
-            job.claim,
-            &chosen.work,
-        )?;
-        let sign = |data: &[u8], domain: &[u8]| {
-            ml_dsa_87::sign(&signer.signing_key, data, domain, randomness()?)
-                .map(|sig| sig.as_slice().to_vec())
-                .map_err(|_| io_error("owner archive signature failed"))
-        };
-        let transfer = || {
+    let chain = chosen.chain;
+    let provider_key = chosen.provider_key;
+    let owner_key = chosen.owner_key;
+    let local = directory.clone();
+    let manifest = tokio::task::spawn_blocking(move || ProviderArchiveV1::from_local(
+        &local, stage.genesis, job.close, job.slot, job.claim, &chosen.work,
+    )).await.map_err(error)?.map_err(error)?;
+    let signer = Arc::new(signer);
+    loop {
+        let local = directory.clone();
+        let provider = provider_key.clone();
+        let archive = manifest.clone();
+        let key = signer.clone();
+        let transfer = tokio::task::spawn_blocking(move || {
+            let sign = |data: &[u8], domain: &[u8]| {
+                ml_dsa_87::sign(&key.signing_key, data, domain, randomness()?)
+                    .map(|sig| sig.as_slice().to_vec())
+                    .map_err(|_| io_error("owner archive signature failed"))
+            };
             let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
             configure_stream(&stream)?;
-            exchange::send(
-                &mut stream,
-                &directory,
-                &manifest,
-                chosen.chain,
-                &chosen.provider_key,
-                &sign,
-            )
-        };
-        for backoff in [200, 500, 1_000] {
-            match transfer() {
-                Err(why) if retryable_transport(&why) => {
-                    std::thread::sleep(Duration::from_millis(backoff))
-                }
-                result => return result,
-            }
+            exchange::send(&mut stream, &local, &archive, chain, &provider, &sign)
+        }).await.map_err(error)?;
+        match transfer {
+            Err(why) if retryable_transport(&why) => (),
+            result => return result.map_err(error),
         }
-        transfer()
-    })
-    .await
-    .map_err(error)?
-    .map_err(error)
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let tip = match worker_sink(&node).await {
+            Ok(tip) => tip,
+            Err(why) if why.code == crate::exit::CONNECTION => {
+                node = super::selected_replay::reconnect_follower(ctx, &node).await?;
+                worker_sink(&node).await?
+            }
+            Err(why) => return Err(why),
+        };
+        if let Some(anchor) = checkpoint { anchor.check(&node).await?; }
+        let current = selection(&node, tip, manifest.genesis, manifest.close, manifest.slot,
+                                manifest.claim, manifest.original_block).await?;
+        if current.chain != chain || current.provider_key != provider_key || current.owner_key != owner_key {
+            return Err(error("archive retry differs from original selected authority"));
+        }
+    }
 }
 
 pub(crate) async fn serve(
@@ -218,7 +221,9 @@ pub(crate) async fn serve(
     let runtime = tokio::runtime::Handle::current();
     let stop = Arc::new(AtomicBool::new(false));
     let receiver_stop = stop.clone();
+    let receiver_ctx = ctx.clone();
     let mut receiving = tokio::task::spawn_blocking(move || -> CliResult {
+        let mut node = node;
         while !receiver_stop.load(Ordering::Relaxed) {
             let (mut stream, _) = match listener.accept() {
                 Ok(accepted) => accepted,
@@ -231,6 +236,19 @@ pub(crate) async fn serve(
             let result = (|| -> io::Result<()> {
                 configure_stream(&stream)?;
                 let manifest = exchange::read_manifest(&mut stream)?;
+                // A restarted Node can leave the receiver holding a disconnected client.
+                // Reopen its original endpoint and verify the profile before signing a challenge.
+                if let Err(why) = runtime.block_on(worker_sink(&node)) {
+                    if why.code != crate::exit::CONNECTION { return Err(io_error(why.msg)); }
+                    let replacement = runtime.block_on(wallet::connect(&receiver_ctx)).map_err(|e| io_error(e.msg))?;
+                    runtime.block_on(check_paid_profile(&replacement)).map_err(|e| io_error(e.msg))?;
+                    if replacement.params.genesis.hash != node.params.genesis.hash
+                        || replacement.params.consensus_params_id() != node.params.consensus_params_id()
+                        || replacement.params.consensus_schedule_id() != node.params.consensus_schedule_id() {
+                        return Err(io_error("reconnected archive provider profile changed"));
+                    }
+                    node = replacement;
+                }
                 let choose = || {
                     runtime
                         .block_on(async {
@@ -249,24 +267,22 @@ pub(crate) async fn serve(
                         .map_err(|why| io_error(why.msg))
                 };
                 let authority = choose()?;
-                manifest.check_sizes(&authority.work)?;
-                let bytes = manifest
-                    .journal
-                    .bytes
-                    .checked_add(manifest.tiles.as_ref().map_or(0, |file| file.bytes))
-                    .ok_or_else(|| io_error("PANEL archive storage size overflow"))?;
-                let free = kaspa_utils::storage_budget::volume_free_bytes(&root)
-                    .ok_or_else(|| io_error("cannot measure provider archive free space"))?;
-                if free.saturating_sub(reserve_floor) < bytes {
-                    return Err(io_error("insufficient space for a selected PANEL archive"));
-                }
                 let still_selected = || choose().map(|_| ());
                 let sign = |data: &[u8], domain: &[u8]| {
                     ml_dsa_87::sign(&signer.signing_key, data, domain, randomness()?)
                         .map(|sig| sig.as_slice().to_vec())
                         .map_err(|_| io_error("provider archive signature failed"))
                 };
-                exchange::receive(
+                let check_capacity = |remaining| {
+                    let free = kaspa_utils::storage_budget::volume_free_bytes(&root)
+                        .ok_or_else(|| io_error("cannot measure provider archive free space"))?;
+                    if free.checked_sub(reserve_floor).is_none_or(|space| space < remaining) {
+                        return Err(io_error("insufficient space for the remaining selected PANEL archive"));
+                    }
+                    Ok(())
+                };
+                check_capacity(0)?;
+                exchange::receive_with_capacity(
                     &mut stream,
                     &root,
                     manifest.clone(),
@@ -274,6 +290,7 @@ pub(crate) async fn serve(
                     randomness()?,
                     &sign,
                     still_selected,
+                    check_capacity,
                 )
             })();
             if let Err(why) = result {

@@ -222,6 +222,10 @@ class PaidFourFixture(unittest.TestCase):
             for key in ('award', 'original', 'execClose', 'source', 'work', 'reservation', 'finalMarker'):
                 self.assertFalse(first.matches(dict(proof, **{key: 'e' * 128})))
             self.assertEqual(claims(rows), (a['claim'], b['claim']))
+            fresh_rows = [a, dict(b, liabilityUntil=40), c]
+            fresh = launch.award_pair({}, fresh_rows, baseline=a['execClose'])
+            self.assertEqual((fresh[0].claim, fresh[1].claim), (b['claim'], c['claim']))
+            self.assertIsNone(launch.award_pair({}, fresh_rows, baseline=b['execClose']))
             binding = dict(close=c['execClose'], slot=c['slot'])
             self.assertEqual(claims(rows, binding), (a['claim'], c['claim']))
             self.assertIsNone(claims([a, b], binding))

@@ -175,7 +175,7 @@ impl SeriesFunding {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AssignmentPin { genesis:Hash64, assignment:Hash64, authority:Hash64 }
+pub(super) struct AssignmentPin { genesis:Hash64, pub(super) assignment:Hash64, pub(super) authority:Hash64 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -356,12 +356,12 @@ impl JobGuard {
             &AssignmentPin{genesis:self.target.genesis,assignment,authority},2048)
     }
 
-    pub(super) fn recorded_assignment(directory:&Path,genesis:Hash64)->Result<Option<Hash64>,CliError> {
+    pub(super) fn recorded_assignment(directory:&Path,genesis:Hash64)->Result<Option<AssignmentPin>,CliError> {
         let row=signing_journal::read::<AssignmentPin>(&directory.join(".follow-on-assignment.json"),2048)?;
         if row.as_ref().is_some_and(|r|r.genesis!=genesis || r.authority==Hash64::default()) {
             return Err(error("prior series job has an invalid retained assignment authority"));
         }
-        Ok(row.map(|r|r.assignment))
+        Ok(row)
     }
 
     pub(super) async fn at_parent(&self,node:&wallet::NodeView,view:&PalwStateCarriageVerifiedV1,head:&kaspa_rpc_core::RpcHeader,
@@ -782,7 +782,10 @@ mod tests {
         target.award=h(99); assert!(signing_journal::retain(&path,&target,4096).is_err());
         let path=dir.path().join(".follow-on-assignment.json");
         signing_journal::retain(&path,&AssignmentPin{genesis:h(1),assignment:h(2),authority:h(3)},2048).unwrap();
-        assert_eq!(JobGuard::recorded_assignment(dir.path(),h(1)).unwrap(),Some(h(2)));
+        let saved=JobGuard::recorded_assignment(dir.path(),h(1)).unwrap();
+        assert_eq!(saved.as_ref().unwrap().assignment,h(2));
+        assert_eq!(super::super::miner_series::SeriesAssignment::Prior{successor_of_job:0}
+            .resolve(1,&[saved]).unwrap(),super::super::assignment::Assignment::Successor{successor_of:h(3)});
         assert!(JobGuard::recorded_assignment(dir.path(),h(4)).is_err());
     }
 }

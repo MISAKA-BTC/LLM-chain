@@ -1,5 +1,5 @@
 //! One miner's finite authorizations. Other participants follow selected state independently.
-use super::{assignment::Assignment, follow_on::{self, JobGuard, RoleInputs, Target}, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment, signing_journal};
+use super::{assignment::Assignment, follow_on::{self, AssignmentPin, JobGuard, RoleInputs, Target}, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment, signing_journal};
 use crate::{CliResult, node::Ctx};
 use kaspa_consensus_core::Hash64;
 use serde::{Deserialize, Serialize};
@@ -33,11 +33,11 @@ impl SeriesAssignment {
     fn directory_name(self) -> String {
         match self { Self::Selected(a)=>a.directory_name(), Self::Prior{successor_of_job}=>format!("successor-of-job-{successor_of_job}") }
     }
-    pub(super) fn resolve(self, index:usize, prior:&[Option<Hash64>]) -> Result<Assignment,crate::CliError> {
+    pub(super) fn resolve(self, index:usize, prior:&[Option<AssignmentPin>]) -> Result<Assignment,crate::CliError> {
         match self {
             Self::Selected(a)=>Ok(a),
-            Self::Prior{successor_of_job} if successor_of_job<index => prior.get(successor_of_job).copied().flatten()
-                .map(|successor_of|Assignment::Successor{successor_of})
+            Self::Prior{successor_of_job} if successor_of_job<index => prior.get(successor_of_job).and_then(Option::as_ref)
+                .map(|pin|Assignment::Successor{successor_of:pin.authority})
                 .ok_or_else(||error(format!("job {index} requires job {successor_of_job}'s actual retained selected assignment; no future cohort is inferred"))),
             Self::Prior{..}=>Err(error("successor_of_job must name a strictly earlier job")),
         }
@@ -92,6 +92,15 @@ impl Series {
         }
         Ok(())
     }
+}
+
+fn archive_outcome(path: &Path, binding: &serde_json::Value) -> Result<Option<serde_json::Value>, crate::CliError> {
+    let Some(saved) = signing_journal::read::<serde_json::Value>(path, 4096)? else { return Ok(None) };
+    if saved.get("binding") != Some(binding) || !matches!(saved["outcome"].as_str(),
+        Some("archive_delivered" | "archive_window_expired")) {
+        return Err(error("recorded archive outcome differs from its signed Original or provider"));
+    }
+    Ok(Some(saved))
 }
 
 #[path = "series_award_receipts.rs"]
@@ -191,7 +200,7 @@ pub(crate) async fn run(
                 serde_json::json!({"status":"retained-registration-requires-normal-resume","freshSignatureAllowed":false})
             } else {follow_on::registration_quote(&node,&view,&head,resolved,inputs).await?};
             jobs.push(serde_json::json!({"job":index,"assignment":selector,"selectedAssignment":resolved,
-                "retainedAssignment":retained,"prerequisites":prerequisites,"slot":inputs.intent.slot(),
+                "retainedAssignment":retained.as_ref().map(|pin|pin.assignment),"prerequisites":prerequisites,"slot":inputs.intent.slot(),
                 "funding":follow_on::public_fees(inputs)?.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>(),
                 "registrationQuote":registration_quote}));
             prior.push(retained);
@@ -305,7 +314,23 @@ pub(crate) async fn run(
         }
         prior.push(JobGuard::recorded_assignment(&dir,series.genesis)?);
         if let Some(provider) = provider && output.try_exists().map_err(error)? {
-            super::panel_archive::upload(ctx, provider, &miner, &output, checkpoint).await?;
+            let receipt_path = dir.join("archive-delivery.json");
+            let original = misaka_cli::paid_hex64::read(&output, 64 << 20).map_err(error)?;
+            let binding = serde_json::json!({"version":1, "genesis":series.genesis,
+                "manifest":manifest_digest, "assignment":assignment, "provider":provider,
+                "originalSha256":follow_on::sha(&original)});
+            if let Some(saved) = archive_outcome(&receipt_path, &binding)? {
+                println!("{}", saved);
+                continue;
+            }
+            let outcome = match super::panel_archive::upload(ctx, provider, &miner, &output, checkpoint).await {
+                Ok(()) => "archive_delivered",
+                Err(why) if why.code == crate::exit::PAID_WINDOW_EXPIRED => "archive_window_expired",
+                Err(why) => return Err(why),
+            };
+            let receipt = serde_json::json!({"binding":binding, "outcome":outcome});
+            signing_journal::retain(&receipt_path, &receipt, 4096)?;
+            println!("{}", receipt);
         }
     }
     if let Some(target)=target {target.finish(ctx,checkpoint).await?;}
@@ -326,6 +351,22 @@ mod tests {
         assert!(studio.check_daa(34).is_ok());
         assert!(studio.check_daa(35).is_err());
         assert!(format!("bad:{hash}").parse::<PaidCheckpointPin>().is_err());
+    }
+
+    #[test]
+    fn resumed_archive_outcome_binds_the_original_and_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = serde_json::json!({"originalSha256":"digest","provider":"127.0.0.1:1234"});
+        for outcome in ["archive_delivered", "archive_window_expired", "awaiting_panel"] {
+            let path = dir.path().join(outcome);
+            assert_eq!(archive_outcome(&path, &binding).unwrap(), None);
+            let receipt = serde_json::json!({"binding":binding, "outcome":outcome});
+            signing_journal::retain(&path, &receipt, 4096).unwrap();
+            if outcome == "awaiting_panel" { assert!(archive_outcome(&path, &binding).is_err()); }
+            else { assert_eq!(archive_outcome(&path, &binding).unwrap(), Some(receipt)); }
+            let other = serde_json::json!({"originalSha256":"other","provider":"127.0.0.1:1234"});
+            assert!(archive_outcome(&path, &other).is_err());
+        }
     }
 
     #[test]
@@ -357,14 +398,12 @@ mod tests {
 
     #[test]
     fn future_jobs_require_a_recorded_prior_assignment_and_cannot_cycle() {
-        let h=Hash64::from_u64_word;
         let next=SeriesAssignment::Prior{successor_of_job:0};
         assert!(next.resolve(0,&[]).is_err());
         assert!(next.resolve(1,&[None]).is_err());
-        assert_eq!(next.resolve(1,&[Some(h(7))]).unwrap(),Assignment::Successor{successor_of:h(7)});
-        assert!(SeriesAssignment::Prior{successor_of_job:2}.resolve(1,&[Some(h(7))]).is_err());
+        assert!(SeriesAssignment::Prior{successor_of_job:2}.resolve(1,&[None]).is_err());
         assert_eq!(next.directory_name(),"successor-of-job-0");
-        let raw=serde_json::json!({"successor_of_job":0,"successor_of":h(9)});
+        let raw=serde_json::json!({"successor_of_job":0,"successor_of":Hash64::from_u64_word(9)});
         assert!(serde_json::from_value::<SeriesAssignment>(raw).is_err());
     }
 

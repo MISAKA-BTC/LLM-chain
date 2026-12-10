@@ -104,7 +104,13 @@ pub(in crate::palw_tb1_holder) fn reserve_send(root: &Path, tx: &Transaction, no
 /// every retry budget before consuming any; a pending partner cannot consume
 /// the other transaction's retry quota on each idle poll.
 pub(in crate::palw_tb1_holder) fn reserve_batch(root: &Path, transactions: &[&Transaction], now_ms: u64) -> io::Result<SendPermit> {
-    if transactions.is_empty() || transactions.len() > 2 {
+    reserve_group(root, transactions, now_ms, 2)
+}
+
+pub(in crate::palw_tb1_holder) fn reserve_group(
+    root: &Path, transactions: &[&Transaction], now_ms: u64, maximum_members: u64,
+) -> io::Result<SendPermit> {
+    if transactions.is_empty() || transactions.len() as u64 > maximum_members {
         return Err(invalid("invalid bounded funded send group"));
     }
     let mut records = Vec::new();
@@ -265,6 +271,27 @@ mod tests {
             assert_eq!(reserve_send(dir.path(), &tx, now).unwrap(), SendPermit::Ready);
         }
         assert_eq!(reserve_send(dir.path(), &tx, 1_000_000).unwrap(), SendPermit::Exhausted);
+    }
+
+    #[test]
+    fn resident_group_waits_without_charging_its_other_members() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, prepared) = fixture();
+        let template = prepared.sign(&key).unwrap();
+        let members: Vec<_> = (0..4).map(|ordinal| {
+            let mut tx = template.clone();
+            tx.payload.push(ordinal);
+            tx.finalize();
+            tx
+        }).collect();
+        let refs: Vec<_> = members.iter().collect();
+        assert_eq!(reserve_send(dir.path(), refs[3], 10_000).unwrap(), SendPermit::Ready);
+        for now in [10_100, 10_500, 10_999] {
+            assert_eq!(reserve_group(dir.path(), &refs, now, 4).unwrap(), SendPermit::Backoff);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(reserve_group(dir.path(), &refs, 11_000, 4).unwrap(), SendPermit::Ready);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 5);
     }
 
     #[test]

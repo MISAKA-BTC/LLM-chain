@@ -258,9 +258,11 @@ impl Worker{
         let path=self.root.join(&self.settings.packet_name);
         self.active_group()?;
         if bounded_packet(&path,64<<20)?.as_deref()==Some(bytes.as_slice()){return Ok(true)}
-        for tx in &row.transactions{
-            if action_journal::reserve_send(&self.root,tx,kaspa_core::time::unix_now())?!=action_journal::SendPermit::Ready{return Ok(false)}
-        }
+        let profile=params.palw_fast_final600.ok_or_else(||invalid("resident publication lost its profile"))?;
+        let members:Vec<_>=row.transactions.iter().collect();
+        let permit=action_journal::reserve_group(&self.root,&members,kaspa_core::time::unix_now(),
+            profile.max_jobs_per_cycle.saturating_add(3))?;
+        if permit!=action_journal::SendPermit::Ready{return Ok(false)}
         handover_votes::current(native,tip,epoch)?;
         let temporary=self.root.join(format!(".resident-mining-{}.pending",self.id));
         if temporary.try_exists()?{std::fs::remove_file(&temporary)?;}

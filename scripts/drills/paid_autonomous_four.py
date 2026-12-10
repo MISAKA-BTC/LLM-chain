@@ -353,7 +353,7 @@ class ObservedAward:
             evidence['source'], evidence['work'], evidence['reservation'], evidence['finalMarker'])
 
 
-def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=None):
+def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=None, baseline=None):
     # Builder observations nominate pairs. The Rust reviewer reconstructs the
     # chosen pair independently at the historical state on all four peers.
     headers = {}
@@ -366,6 +366,11 @@ def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=No
             headers[block] = header if data['isChainBlock'] else None
         return headers[block]
 
+    floor = None
+    if baseline is not None:
+        header = selected(baseline)
+        require(header is not None, 'worker-start checkpoint left the selected chain')
+        floor = header['blueScore']
     confirmed = {}
     for record in records:
         claim = hash64(record['claim'])
@@ -375,6 +380,8 @@ def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=No
         close = selected(record['execClose'])
         original = selected(record['originalBlock'])
         require(close is not None and original is not None, 'selected award lacks selected Original or EXEC close')
+        if floor is not None and min(close['blueScore'], original['blueScore'], award['blueScore']) <= floor:
+            continue
         until = record['liabilityUntil']
         require(type(until) is int and until >= 0, 'award lacks its Ticket liability deadline')
         row = ObservedAward(claim, record['awardBlock'], record['originalBlock'], record['execClose'], record['slot'],
@@ -477,7 +484,7 @@ class MinerRestart:
         return dict(record, claim=matches[0]['claim'], originalSha256=digest)
 
 
-def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None):
+def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False):
     children = []
     roles = []
     observed = {}
@@ -548,6 +555,17 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             healthy()
             require(time.monotonic() < deadline, 'nodes did not synchronize before worker startup')
             time.sleep(.5)
+        baseline = None
+        if fresh:
+            deadline = time.monotonic() + 300
+            while True:
+                healthy()
+                tips = {hash64(rpc(node, 'getBlockDagInfo')['sink']) for node in nodes}
+                if len(tips) == 1:
+                    baseline = tips.pop()
+                    break
+                require(time.monotonic() < deadline, 'no common worker-start checkpoint')
+                time.sleep(.5)
         if delay is not None:
             resources.enter_context(delay)
         for index, command in enumerate(workers):
@@ -605,6 +623,13 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         result['builderRpcDelay'] = dict(record, claim=delayed_claim, worker=delay.index, pid=roles[delay.index].pid)
                     if reorg is not None:
                         result['selectedBranchRecovery'] = reorg.verify(nodes, pair, result)
+                    if fresh:
+                        for node in nodes:
+                            selected = rpc(node, 'getBlock', {'hash': baseline, 'includeTransactions': False})['block']
+                            require(selected['header']['hash'] == baseline and selected['verboseData']['isChainBlock']
+                                    and selected['header']['blueScore'] < min(pair[0].close_blue, pair[1].close_blue),
+                                    'fresh awards lost the common worker-start checkpoint')
+                        result['workerStartBlock'] = baseline
                     publish_review(report, result)
                     return
                 require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
@@ -618,7 +643,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         time.sleep(.05)
                         continue
                     try:
-                        pair = award_pair(nodes[0], receipts, restart.record['binding'] if restart else None, delayed_claim, reorg)
+                        pair = award_pair(nodes[0], receipts, restart.record['binding'] if restart else None, delayed_claim, reorg, baseline)
                     except (ValueError, RuntimeError):
                         if {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes} != tips:
                             continue
@@ -659,6 +684,8 @@ if __name__ == '__main__':
     parser.add_argument('mode', choices=('inspect', 'run'))
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--award-report', type=Path, help='finish run after the first verified pair and save the four-node evidence')
+    parser.add_argument('--fresh-awards', action='store_true',
+                        help='require both EXEC registrations and Originals after the common worker-start block')
     parser.add_argument('--restart-miner', type=int, metavar='WORKER_INDEX',
                         help='interrupt this miner after its first certified attempt and verify the recovered award')
     parser.add_argument('--delay-builder', nargs=2, type=int, metavar=('WORKER_INDEX', 'MILLISECONDS'),
@@ -668,6 +695,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.award_report and args.mode != 'run':
         parser.error('--award-report requires run')
+    if args.fresh_awards and not args.award_report:
+        parser.error('--fresh-awards requires --award-report')
     if args.restart_miner is not None and not args.award_report:
         parser.error('--restart-miner requires --award-report')
     if args.require_reorg is not None and not args.award_report:
@@ -683,4 +712,4 @@ if __name__ == '__main__':
             parser.error('--delay-builder must name an award worker')
         delay = BuilderRpcDelay(*args.delay_builder, workers) if args.delay_builder else None
         reorg = BranchChanges(args.require_reorg, nodes) if args.require_reorg is not None else None
-        supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg)
+        supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards)

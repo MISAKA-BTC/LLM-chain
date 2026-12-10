@@ -41,6 +41,20 @@ pub fn receive(
     sign: Signer<'_>,
     still_selected: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
+    receive_with_capacity(stream, root, manifest, selection, nonce, sign, still_selected, |_| Ok(()))
+}
+
+/// Check remaining storage after authenticating and locking the specific resumable archive.
+pub fn receive_with_capacity(
+    stream: &mut (impl Read + Write),
+    root: &Path,
+    manifest: ProviderArchiveV1,
+    selection: SelectedArchive,
+    nonce: [u8; 32],
+    sign: Signer<'_>,
+    still_selected: impl Fn() -> io::Result<()>,
+    check_capacity: impl FnOnce(u64) -> io::Result<()>,
+) -> io::Result<()> {
     manifest.check_sizes(&selection.work)?;
     let session = ArchiveSession::new(selection.chain, &manifest, nonce)?;
     let challenge = SignedArchiveMessage::challenge(&session, sign)?;
@@ -51,8 +65,11 @@ pub fn receive(
     let journal_bytes = manifest.journal.bytes;
     let tile_bytes = manifest.tiles.as_ref().map_or(0, |file| file.bytes);
     let store = StagingArchive::open(root, manifest.clone(), &selection.work)?;
+    let mut receipt = store.receipt(session.clone())?;
+    if !receipt.complete {
+        check_capacity(remaining_bytes(journal_bytes, tile_bytes, &receipt)?)?;
+    }
     loop {
-        let mut receipt = store.receipt(session.clone())?;
         if !receipt.complete
             && receipt.journal_offset == journal_bytes
             && receipt.tiles_offset == tile_bytes
@@ -82,7 +99,14 @@ pub fn receive(
             ));
         }
         store.accept(&session, chunk)?;
+        receipt = store.receipt(session.clone())?;
     }
+}
+
+fn remaining_bytes(journal: u64, tiles: u64, receipt: &ArchiveReceipt) -> io::Result<u64> {
+    journal.checked_sub(receipt.journal_offset)
+        .and_then(|left| left.checked_add(tiles.checked_sub(receipt.tiles_offset)?))
+        .ok_or_else(|| invalid("invalid remaining provider archive extent"))
 }
 
 pub fn send(
@@ -196,4 +220,22 @@ pub fn local_file(directory: &Path, name: String, maximum: u64) -> io::Result<Ar
 
 fn offsets(receipt: &ArchiveReceipt) -> (u64, u64) {
     (receipt.journal_offset, receipt.tiles_offset)
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn resumed_provider_storage_counts_only_the_authenticated_remaining_extent() {
+        let receipt = ArchiveReceipt {
+            session: ArchiveSession { chain: Hash64::default(), archive: Hash64::default(), nonce: [1;32] },
+            journal_offset: 25, tiles_offset: 50, complete: false,
+        };
+        assert_eq!(remaining_bytes(25, 60, &receipt).unwrap(), 10);
+        assert_eq!(remaining_bytes(25, 50, &receipt).unwrap(), 0);
+        assert!(remaining_bytes(24, 60, &receipt).is_err());
+        assert!(remaining_bytes(25, 49, &receipt).is_err());
+        assert!(remaining_bytes(u64::MAX, u64::MAX, &receipt).is_err());
+    }
 }
