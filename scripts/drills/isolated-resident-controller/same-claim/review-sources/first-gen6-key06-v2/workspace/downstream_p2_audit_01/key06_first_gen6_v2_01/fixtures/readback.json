@@ -1,0 +1,93 @@
+{
+  "schema": "actual-readonly-native-mempool-shape-v1",
+  "nodes": [
+    {
+      "node": 1,
+      "record": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-float1-mempool-shape-01/node-1.json",
+        "sha256": "341b243d87035ced21d4a9665aecf27606c6e7d9f1ed1e3abfeb34ef1260c290"
+      },
+      "sink": "344ec26fdae053898f9997c875d01ba6fe31f1c12c53338c1337815112dd13a01991e8f60ebf3144232f4ef85aa187a92fe8ac35770d6c5c800047083829ad2a",
+      "poolKeys": [
+        "mempoolEntries"
+      ],
+      "entries": [
+        {
+          "keys": [
+            "fee",
+            "is_orphan",
+            "transaction"
+          ],
+          "transactionId": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857"
+        }
+      ]
+    },
+    {
+      "node": 2,
+      "record": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-float1-mempool-shape-01/node-2.json",
+        "sha256": "7be4cfc7b77750e96b9cc49992dd5e612d1ec3794c6ab9fdad0b685876a13648"
+      },
+      "sink": "344ec26fdae053898f9997c875d01ba6fe31f1c12c53338c1337815112dd13a01991e8f60ebf3144232f4ef85aa187a92fe8ac35770d6c5c800047083829ad2a",
+      "poolKeys": [
+        "mempoolEntries"
+      ],
+      "entries": [
+        {
+          "keys": [
+            "fee",
+            "is_orphan",
+            "transaction"
+          ],
+          "transactionId": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857"
+        }
+      ]
+    },
+    {
+      "node": 3,
+      "record": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-float1-mempool-shape-01/node-3.json",
+        "sha256": "b65c9ae43d6c59c7791b3214f4726174cd22409aee52a6a38f24afa2bed4f05e"
+      },
+      "sink": "344ec26fdae053898f9997c875d01ba6fe31f1c12c53338c1337815112dd13a01991e8f60ebf3144232f4ef85aa187a92fe8ac35770d6c5c800047083829ad2a",
+      "poolKeys": [
+        "mempoolEntries"
+      ],
+      "entries": [
+        {
+          "keys": [
+            "fee",
+            "is_orphan",
+            "transaction"
+          ],
+          "transactionId": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857"
+        }
+      ]
+    },
+    {
+      "node": 4,
+      "record": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-float1-mempool-shape-01/node-4.json",
+        "sha256": "0c5a217a3816d94d773eeb9785fcdf6393bd8116d51dd6cf73387d88750be5c1"
+      },
+      "sink": "344ec26fdae053898f9997c875d01ba6fe31f1c12c53338c1337815112dd13a01991e8f60ebf3144232f4ef85aa187a92fe8ac35770d6c5c800047083829ad2a",
+      "poolKeys": [
+        "mempoolEntries"
+      ],
+      "entries": [
+        {
+          "keys": [
+            "fee",
+            "is_orphan",
+            "transaction"
+          ],
+          "transactionId": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857"
+        }
+      ]
+    }
+  ],
+  "signatures": 0,
+  "submissions": 0,
+  "clockWrites": 0,
+  "writesToNode": 0
+}

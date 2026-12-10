@@ -1,0 +1,225 @@
+{
+  "schema": "root-reviewed-source-integration-v1",
+  "createdUtc": "2026-12-10T06:56:26.669332+00:00",
+  "sourceDelivery": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/delivery-receipt.json",
+    "sha256": "9eb000aeea42f8e20f37d0b6e2682048748cfe85f146aa3a52b4311228fa48a7"
+  },
+  "files": [
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/prepare_native_key06_plan_v2.py",
+        "sha256": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/prepare_native_key06_plan_v2.py",
+      "sha256": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/test_first_gen6_key06_plan_v2.py",
+        "sha256": "ebc753df48283e69140442896d96f390c43934c5bc3a64abe25986cd82adbe39"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/test_first_gen6_key06_plan_v2.py",
+      "sha256": "ebc753df48283e69140442896d96f390c43934c5bc3a64abe25986cd82adbe39"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/first-gen6-planner-v1-to-v2.patch",
+        "sha256": "cf0f9e485e8b2c235a222e0a4dbba0ec05119e2c5c52aa7d86e0e7f75faef3a9"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/first-gen6-planner-v1-to-v2.patch",
+      "sha256": "cf0f9e485e8b2c235a222e0a4dbba0ec05119e2c5c52aa7d86e0e7f75faef3a9"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/offline-boundaries-01.json",
+        "sha256": "cbfbd8879038be9081d4fc2b93839cd5b68c5477f7ee70690113ddb001bffebe"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/offline-boundaries-01.json",
+      "sha256": "cbfbd8879038be9081d4fc2b93839cd5b68c5477f7ee70690113ddb001bffebe"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/independent-first-gen6-review-01.json",
+        "sha256": "f2068599894835351159c631357cb82da2cfd1c69e8ddcd3465402bab4d8e70e"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/independent-first-gen6-review-01.json",
+      "sha256": "f2068599894835351159c631357cb82da2cfd1c69e8ddcd3465402bab4d8e70e"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/independent-first-gen6-review-01.log",
+        "sha256": "413493dc3e5eea53f717ceaf62134512de49113511b37f4f3a5bdbde20a7ad79"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/independent-first-gen6-review-01.log",
+      "sha256": "413493dc3e5eea53f717ceaf62134512de49113511b37f4f3a5bdbde20a7ad79"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/INDEPENDENT_FIRST_GEN6_KEY06_REVIEW_01.ja.md",
+        "sha256": "e53bc120cd11869819917004cca3c6fccad694e07aa6df9af3c78edbc2383c57"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/INDEPENDENT_FIRST_GEN6_KEY06_REVIEW_01.ja.md",
+      "sha256": "e53bc120cd11869819917004cca3c6fccad694e07aa6df9af3c78edbc2383c57"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/FIRST_GEN6_KEY06_GUIDE.ja.md",
+        "sha256": "39809dd21d0fa6ce248ef755a3cab4476bce9dfd4f518f3d1a2b9111db0052f9"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/FIRST_GEN6_KEY06_GUIDE.ja.md",
+      "sha256": "39809dd21d0fa6ce248ef755a3cab4476bce9dfd4f518f3d1a2b9111db0052f9"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/prepare_native_key06_plan_base_v1.py",
+        "sha256": "efff609acc6b25d758d83112063c049afc754e2304849f78327fcb049b936759"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/prepare_native_key06_plan_base_v1.py",
+      "sha256": "efff609acc6b25d758d83112063c049afc754e2304849f78327fcb049b936759"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/native_worker_wire.py",
+        "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/native_worker_wire.py",
+      "sha256": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/readback.json",
+        "sha256": "07275da928345d49d0cc8d81ed9b51cdc9b8ead78f70ec341cc890c0b91e1ef1"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/readback.json",
+      "sha256": "07275da928345d49d0cc8d81ed9b51cdc9b8ead78f70ec341cc890c0b91e1ef1"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-1.json",
+        "sha256": "341b243d87035ced21d4a9665aecf27606c6e7d9f1ed1e3abfeb34ef1260c290"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-1.json",
+      "sha256": "341b243d87035ced21d4a9665aecf27606c6e7d9f1ed1e3abfeb34ef1260c290"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-2.json",
+        "sha256": "7be4cfc7b77750e96b9cc49992dd5e612d1ec3794c6ab9fdad0b685876a13648"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-2.json",
+      "sha256": "7be4cfc7b77750e96b9cc49992dd5e612d1ec3794c6ab9fdad0b685876a13648"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-3.json",
+        "sha256": "b65c9ae43d6c59c7791b3214f4726174cd22409aee52a6a38f24afa2bed4f05e"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-3.json",
+      "sha256": "b65c9ae43d6c59c7791b3214f4726174cd22409aee52a6a38f24afa2bed4f05e"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-4.json",
+        "sha256": "0c5a217a3816d94d773eeb9785fcdf6393bd8116d51dd6cf73387d88750be5c1"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_first_gen6_v2_01/fixtures/node-4.json",
+      "sha256": "0c5a217a3816d94d773eeb9785fcdf6393bd8116d51dd6cf73387d88750be5c1"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_planner_v2_draft/test_key06_native_mempool_shape_v2.py",
+        "sha256": "ca84ecdb4cd1a594454a56bd250de2a6e654ab757c09612d8c0d2c5c26d218f3"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_planner_v2_draft/test_key06_native_mempool_shape_v2.py",
+      "sha256": "ca84ecdb4cd1a594454a56bd250de2a6e654ab757c09612d8c0d2c5c26d218f3"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/gc2_audit/restart_same_claim_cohort_locks_v6.py",
+        "sha256": "522fa73e3ef744c0b398ba0700958f5847a850ffb2bdb674840a535a5f7cfc86"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/gc2_audit/restart_same_claim_cohort_locks_v6.py",
+      "sha256": "522fa73e3ef744c0b398ba0700958f5847a850ffb2bdb674840a535a5f7cfc86"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/source/prepare_key06_tail_funding_v1.py",
+        "sha256": "e19c3a7f04dd422f52601d29fb3d908368cec030a01f2da2e611bfa674c5e809"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/source/prepare_key06_tail_funding_v1.py",
+      "sha256": "e19c3a7f04dd422f52601d29fb3d908368cec030a01f2da2e611bfa674c5e809"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/downstream_p2_audit_01/key06_primary_authority_03/native_key06_primary_authority_v1.py",
+        "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/downstream_p2_audit_01/key06_primary_authority_03/native_key06_primary_authority_v1.py",
+      "sha256": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/gc2_audit/future_producer_01/prepare_native_worker_scope_future_v4.py",
+        "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/gc2_audit/future_producer_01/prepare_native_worker_scope_future_v4.py",
+      "sha256": "ecb8a5b2603e92c94ca4be9644a20f065a802aff6be49583c5b56b32a481d0cf"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/workspace/gc2_audit/future_producer_01/advance_same_claim_workers_future_v6.py",
+        "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/workspace/gc2_audit/future_producer_01/advance_same_claim_workers_future_v6.py",
+      "sha256": "2c59eebe65e0d5cbe68dde09d150e6687b523a60f07b2c819ef52b597972e9f3"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/FIRST_GEN6_KEY06_DELIVERY_MANIFEST.json",
+        "sha256": "47e82cf5edb9a176f28a791f83ad13795cdd94469e6d6434658541baa90595ed"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/FIRST_GEN6_KEY06_DELIVERY_MANIFEST.json",
+      "sha256": "47e82cf5edb9a176f28a791f83ad13795cdd94469e6d6434658541baa90595ed"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/mac-offline-boundaries-01.json",
+        "sha256": "d9b3705980455a2a7bb3841bcc93a028126f8b9f69c62a431f570e214fe9021b"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/mac-offline-boundaries-01.json",
+      "sha256": "d9b3705980455a2a7bb3841bcc93a028126f8b9f69c62a431f570e214fe9021b"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/target-preflight.json",
+        "sha256": "d13972b124935a6fb171f2e2f176aa34a0288520bda906fce93832a27c07848e"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/review-sources/first-gen6-key06-v2/target-preflight.json",
+      "sha256": "d13972b124935a6fb171f2e2f176aa34a0288520bda906fce93832a27c07848e"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_key06_plan_v2.py",
+        "sha256": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/prepare_native_key06_plan_v2.py",
+      "sha256": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-first-gen6-key06-plan-01/delivery-receipt.json",
+        "sha256": "9eb000aeea42f8e20f37d0b6e2682048748cfe85f146aa3a52b4311228fa48a7"
+      },
+      "repositoryPath": "scripts/drills/isolated-resident-controller/same-claim/FIRST_GEN6_KEY06_SOURCE_DELIVERY_RECEIPT.json",
+      "sha256": "9eb000aeea42f8e20f37d0b6e2682048748cfe85f146aa3a52b4311228fa48a7"
+    }
+  ],
+  "authorTests": 49,
+  "independentTests": 49,
+  "macTests": 49,
+  "uniqueCases": 49,
+  "scope": "first actual Gen5 to Gen6 only; pre-capacity v6 descendant; original physical61 and tail-v1",
+  "nativeExecutionByIntegration": false,
+  "publicPush": false
+}
