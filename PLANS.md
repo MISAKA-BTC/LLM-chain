@@ -3812,3 +3812,13 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 証跡 `rdc-same-claim-settlement-20261210/mac-stale5704-readonly-AUbtpPPg/result.json` （SHA-256 `65ee4174abd68fa2fa31b4cd2407521db08c22655261a03bffd26de38cd227f9`）および同所の `freshness-reason.json`。次ブロック候補への掲載は受理を意味しない。容量回復後は元の選択点・pendingと通常のheartbeat条件を再照合して判定する。
 
 固定版567e4fc99のMac回帰は469件すべて成功。正本文書検査はRFC/ADR各20本、現行参照エラー0件。証跡は `mac-candidate-verification-bBMwdB1P/mac-fixed-567e4fc99/result.json` と `design-docs-567e4fc99.json`。
+
+### 無人運転の周期境界とG15の自然落選
+
+固定版 `2c186c6c0` のMac回帰は471件成功（`mac-candidate-verification-bBMwdB1P/mac-fixed-2c186c6c0/result.json`）。無人運転の判定器はstream交代をまたぐ実開始の間隔を調べる。24時間144周期・7日1,008周期への算入では窓の終端を除外し、観測時刻に幅がある場合は600秒を超え得る間隔を未実証とする。Macでの回帰は計測器の機能試験。公開Testnetでの24時間・7日間の実証は未実施。
+
+旧隔離genesis `c80022…` のG15自然落選を2件の署名済み登録、Ticket、予約journal、PANEL証明書から再計算した。元の閾値に両slotとも届かず、Blue 3706 / DAA 1851でOriginalは0件。後続の通常送金5,000,000,000 sompiをDAA 1975の4台で照合し、次世代の登録・Original・G14の後にDAA 2194で1人が受賞した。同時送金、両frontier、未決Bondと全credit、現候補での再現は未実証。原本digestと再計算器は `mac-candidate-verification-bBMwdB1P/g15-natural-miss-readback-01/`。再計算結果は保存JSONとバイト一致した。
+
+元のBlue 5704台帳は再観測でも全4台が同じ選択点・同じ署名済みowner0登録を保持した。2026-12-11 01:01 JSTの実空きは17,710,120,960 bytes、運転下限24,719,239,750 bytes。観測原本は `rdc-same-claim-settlement-20261210/mac-stale5704-readonly-11CYUYSC/result.json`。同ディレクトリの親にある `stale_heartbeat_5704_v1.py`（SHA-256 `db3abe09cfbc3b67bac2dc948449a64927426ad234920318063c75e48ef518c0`）と `stale_heartbeat_5704_tail_v1.py`（`cd05971f69819890bcb7374c8f4628709b7f6be4d504e1b6bed03d0d2ec00530`）の隔離回帰は合計17件成功。後者は先頭の復旧子を元の600秒・16子予算に含め、元署名・契約のまま既存のowner0受理判定へ接続する。実台帳での復旧子・登録受理・残9件は未実行。
+
+`2c186c6c0` のNative移行試験は6件成功・新規PM06 1件失敗。親のcarriage復元が `trailing aux212 value bytes` で終了した。通常writerはI17のV2カーソルを82 bytesで保存し、table 212の事前検査は旧8-byte slotだけを読んでいた。`25d4323c4` で旧8-byte形式とV2の読み取りを既存の状態デコーダに揃え、版・slot・bool・端数長の回帰を追加した。修正前の失敗原本は `pm06-2c186c6c0-azMlohJz/pm06.log`。
