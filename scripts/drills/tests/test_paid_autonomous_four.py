@@ -207,7 +207,7 @@ class PaidFourFixture(unittest.TestCase):
         c = receipt(3, 24, 25, 34, 40)
         def lookup(node, method, params):
             key = params['hash']
-            return dict(block=dict(header=dict(hash=key, blueScore=heights[key], daaScore=heights[key]),
+            return dict(block=dict(header=dict(hash=key, blueScore=str(heights[key]), daaScore=heights[key]),
                                    verboseData=dict(hash=key, isChainBlock=heights[key] != 99)))
         with patch.object(launch, 'rpc', side_effect=lookup):
             def claims(rows, binding=None):
@@ -226,6 +226,10 @@ class PaidFourFixture(unittest.TestCase):
             fresh = launch.award_pair({}, fresh_rows, baseline=a['execClose'])
             self.assertEqual((fresh[0].claim, fresh[1].claim), (b['claim'], c['claim']))
             self.assertIsNone(launch.award_pair({}, fresh_rows, baseline=b['execClose']))
+            baseline = f'{9:0128x}'
+            heights[baseline] = 9
+            after = launch.award_pair({}, rows, baseline=baseline)
+            self.assertEqual((after[0].claim, after[1].claim), (a['claim'], b['claim']))
             binding = dict(close=c['execClose'], slot=c['slot'])
             self.assertEqual(claims(rows, binding), (a['claim'], c['claim']))
             self.assertIsNone(claims([a, b], binding))

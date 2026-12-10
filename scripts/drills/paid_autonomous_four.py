@@ -370,7 +370,7 @@ def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=No
     if baseline is not None:
         header = selected(baseline)
         require(header is not None, 'worker-start checkpoint left the selected chain')
-        floor = header['blueScore']
+        floor = int(header['blueScore'])
     confirmed = {}
     for record in records:
         claim = hash64(record['claim'])
@@ -380,7 +380,7 @@ def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=No
         close = selected(record['execClose'])
         original = selected(record['originalBlock'])
         require(close is not None and original is not None, 'selected award lacks selected Original or EXEC close')
-        if floor is not None and min(close['blueScore'], original['blueScore'], award['blueScore']) <= floor:
+        if floor is not None and min(int(h['blueScore']) for h in (close, original, award)) <= floor:
             continue
         until = record['liabilityUntil']
         require(type(until) is int and until >= 0, 'award lacks its Ticket liability deadline')
@@ -627,7 +627,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         for node in nodes:
                             selected = rpc(node, 'getBlock', {'hash': baseline, 'includeTransactions': False})['block']
                             require(selected['header']['hash'] == baseline and selected['verboseData']['isChainBlock']
-                                    and selected['header']['blueScore'] < min(pair[0].close_blue, pair[1].close_blue),
+                                    and int(selected['header']['blueScore']) < min(pair[0].close_blue, pair[1].close_blue),
                                     'fresh awards lost the common worker-start checkpoint')
                         result['workerStartBlock'] = baseline
                     publish_review(report, result)
