@@ -150,7 +150,8 @@ def selected_archive_header(peer, block):
 def settled_payments(peers, tip, payments):
     """Date the final service output by the block accepting its coinbase."""
     last = payments['batches'][-1]['acceptingBlock']
-    accepted = selected_archive_header(peers[0], last)['daaScore']
+    accepting_header = selected_archive_header(peers[0], last)
+    accepted = accepting_header['daaScore']
     require(accepted == max(row['blockDaaScore'] for row in payments['outputs'].values()),
             'latest service acceptance differs from the observed UTXOs')
     sink_daa = block_read(peers[0], tip)['header']['daaScore']
@@ -164,6 +165,9 @@ def settled_payments(peers, tip, payments):
         evidence = dict(acceptedBlock=last, acceptedDaa=accepted, selectedTip=tip, sinkDaa=sink_daa,
                         depth=row['depth'], depthIsLowerBound=row['depthIsLowerBound'], retiredAt=row.get('dnsRetiredAt'))
         if evidence['retiredAt'] is None:
+            # The RPC settles a DAA score. Several selected blocks can share it.
+            if row['safeFrontierBlueScore'] < accepting_header['blueScore']:
+                raise AwaitingSettlement('PALW frontier has not reached the accepting block')
             require(row['safeFrontierDaa'] >= accepted, 'PALW frontier has not reached the payment')
             evidence.update(safeFrontierDaa=row['safeFrontierDaa'], safeFrontierBlueScore=row['safeFrontierBlueScore'])
         else:
