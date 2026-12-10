@@ -15,7 +15,7 @@ fn committed_runs_match_individual_lane_opens_and_cap_edges() {
             let before = original.program.blocks[..block as usize].iter().flat_map(|b| &b.nodes).filter(|n| n.commit).count();
             original.program.blocks[block as usize].nodes.iter().enumerate().filter(|(_, n)| n.commit).enumerate().find_map(
                 |(offset, (index, n))| {
-                    if block == original.program.post && index == original.program.logits as usize {
+                    if block == original.program.schedule.post && index == original.program.logits as usize {
                         return None;
                     }
                     let lanes = element_count(&n.out.resolve(h));
