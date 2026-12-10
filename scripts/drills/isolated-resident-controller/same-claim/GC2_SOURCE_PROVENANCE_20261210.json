@@ -1,0 +1,287 @@
+{
+  "schema": "same-claim-gc2-repository-source-provenance-v1",
+  "authoritativeOperationalDirectory": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210",
+  "repositoryArchiveDirectory": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim",
+  "sourceArchiveOnly": true,
+  "nativeP2SourceCommit": "a614342e3e1f9f6b894407ab6ae8c76de5f4040a",
+  "separateQualifiedNativeCandidate": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/fixed-a243b386b100-integrated-01/candidate.json",
+    "sha256": "1a8381e01d3024276825f116818e8f47dde4c79f594ec9e2748ba43c33314cbe"
+  },
+  "repositoryHeadBeforeCopy": "d380e483958d096cad2a9aabdcdcf2630aac79f6",
+  "manifestsAndReviews": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/GC2_INTEGRATION_MANIFEST.v1.json",
+      "sha256": "c525bfa02b90df7d31c295e2059cc4b4fb0e31cca18005a4bbfa93a3a8878c26"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/GC2_DELIVERY_MANIFEST.v1.json",
+      "sha256": "e5430dde2b4c6dfcf487d7e0a775a2d15aead6f3b2a3bb31381d036a4c77f37d"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_GC2_INTEGRATION_V1_CLARIFICATION_01.ja.md",
+      "sha256": "7e6796c7a8d331fc7b7b0f6de95d0a2bfd9546ea8ac36a724142213edb709fb3"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_MEMPOOL_ORPHAN_V7_MANIFEST.json",
+      "sha256": "e364d77ac5a0bd138bd67fca0702f049032ac22b0ce54f555b7df8d754682447"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/NATIVE_MEMPOOL_ORPHAN_V7_DELIVERY.json",
+      "sha256": "3ffac3b98f54b24041cce885c128068c013522f36eacbd23089fa8986f13390b"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/INDEPENDENT_NATIVE_MEMPOOL_REVIEW_02.ja.md",
+      "sha256": "a2443230dd80f8adca1b59ed49c029dbb54e3a709c0a3e9e074fceb13ae04b64"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/independent-native-mempool-shape-review-02.json",
+      "sha256": "df9e1e287d03e659502d6edc6f892271b44c098fc9ed8be067781c50eab8bfd1"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/independent-native-mempool-guard-02.json",
+      "sha256": "2b040557482f24d668e29780d2789ef4b5d0be638c44ff30a43729d1e89a8a66"
+    }
+  ],
+  "processGuardReview": {
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-gc2-integration-01/process-guard-review.json",
+    "sha256": "247a8379f2ebbae2fea363964c9eaf703e98edaa83923d17bffb7d09c6722538"
+  },
+  "files": [
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_current_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_current_gc2_v1.py",
+      "sha256": "6a4ba8e9e189ed6c54847523bd728d0d0d9834889330645559fb652308ba71d2",
+      "bytes": 32240,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_gc2_v1.py",
+      "sha256": "8c024169123bbeed482dea397934e84ccb4fbbe18bf58a6498fc9abe1e23ee66",
+      "bytes": 31304,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_gc2_v1.py",
+      "sha256": "8e50ecd7837ec79cba14953370d76c0da988a6493390f376d8a40595cbae77a3",
+      "bytes": 63568,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/native_gc2_runtime_install_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/native_gc2_runtime_install_v1.py",
+      "sha256": "8597a76c7f50a39ce459d8aaa0ad981972516d9c90810dd0a01ce0bb5abaefa6",
+      "bytes": 44536,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_gc2_empty_plan_v1.py",
+      "sha256": "69b43a407437055c8f11563c558de27d8fda8424a32e8457e960702ebe0a1175",
+      "bytes": 3949,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_runtime_install_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_gc2_runtime_install_v1.py",
+      "sha256": "114505effe369302969a32c11ce938058636d793e7fd3cfd9d96cc7e023adb47",
+      "bytes": 5007,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_gc2_v1.py",
+      "sha256": "8f84c2ec44a3e9ccbab97933a23f89886a7b4a339aca8ff8f28d2124e775cafe",
+      "bytes": 9580,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_worker_scope_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_worker_scope_gc2_v1.py",
+      "sha256": "e8fb865901636d9c7687c4058191501b26dcc148bc91458939f49e9b381bdfbe",
+      "bytes": 23175,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/restart_same_claim_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/restart_same_claim_gc2_v1.py",
+      "sha256": "9e03605e798fb2dbe4ae6b961eb5da0aff4f554d75a6a30282f5202119b3d03f",
+      "bytes": 99806,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/review_native_gc2_controller_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/review_native_gc2_controller_v1.py",
+      "sha256": "37f2fd9724d1e275a63a1d35ada27462e5741cd67a1a8783fd0ee687b530f8ef",
+      "bytes": 15142,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/review_native_gc2_runtime_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/review_native_gc2_runtime_v1.py",
+      "sha256": "aade6682704b410a3cfd3d537f6fa11f0cc971900c5954295fe9e3a094fdcdee",
+      "bytes": 24501,
+      "group": "original-gc2"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_cohort_config_gc2_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_future_cohort_config_gc2_v1.py",
+      "sha256": "2a0fca1d4156aa5d3e6f6d08c166a76187c0b9438f70127e51b7147dda08f9e1",
+      "bytes": 5990,
+      "group": "parent-cohort-config"
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v2.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_gc2_v2.py",
+      "sha256": "d590dbc80b06b635d23a2f44caf0a0b20eab316a40e2bf79b5c2de217523fa0e",
+      "bytes": 31304,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_gc2_v1.py",
+        "sha256": "8c024169123bbeed482dea397934e84ccb4fbbe18bf58a6498fc9abe1e23ee66"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v4.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_v4.py",
+      "sha256": "c6e91c61b5172903a6749b3f8ec9a2cefed95024ac95d3f5b2480378dc39dc43",
+      "bytes": 30958,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_paid_groups_v3.py",
+        "sha256": "69f50c39ccea78226d78cc5c34dbd822033a665d7cb1ac61cb5a0ce55b1a523a"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v3.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_future_v3.py",
+      "sha256": "6d0b9ad4e878f094c8153fe44eda8432b2610b305fffee029e48fca71ace5cc8",
+      "bytes": 50907,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_future_v2.py",
+        "sha256": "08c34b74caf8fa35d91c2d05c94dc83b9fd619c194eb2fee849aff0bc146f178"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v2.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_gc2_v2.py",
+      "sha256": "043471a8323c2fe39a17d650197ceb369c856a06ab21c8547921554d583408b5",
+      "bytes": 63569,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_gc2_v1.py",
+        "sha256": "8e50ecd7837ec79cba14953370d76c0da988a6493390f376d8a40595cbae77a3"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_locks_v7.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_locks_v7.py",
+      "sha256": "6284b4cf11b4c17918c8d64039dd98837eb58bf320e6bbf918651c559e913c21",
+      "bytes": 33861,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_locks_v6.py",
+        "sha256": "30dc70b849debf369537647adea83b4a9b93189790904c1c49aa0c01155d6d2d"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v7.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/normal_replacement_batch_locks_v7.py",
+      "sha256": "fc524c3da52aa7581e95d65448f558a0a206387a03e9f7255182eb9ccaccdc9d",
+      "bytes": 14870,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v6.py",
+        "sha256": "cfc537ae7cfd96a062d2594141d12f784008e36af1957a3a70120b393aaec1c0"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v2.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_future_empty_plan_v2.py",
+      "sha256": "9d6e18b53bd18ddba91d153acf373b34d39edc4fa8c509bde400ee01a3d2925f",
+      "bytes": 3943,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_future_empty_plan_v1.py",
+        "sha256": "8ddb2c7a617f4650b666c57bfb8288cbb8096f128cdab0fc1b6b883852156773"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v2.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_gc2_empty_plan_v2.py",
+      "sha256": "9fecde1a007c45d285f811ceffd23ce8edfcd6f8bc9ee1b2d55da4643e98639b",
+      "bytes": 3949,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_gc2_empty_plan_v1.py",
+        "sha256": "69b43a407437055c8f11563c558de27d8fda8424a32e8457e960702ebe0a1175"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v2.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_gc2_v2.py",
+      "sha256": "e10365beeca921fa489d5837e1f4ad35d2e8642bd1691722b6822fdc43c9885a",
+      "bytes": 9580,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_gc2_v1.py",
+        "sha256": "8f84c2ec44a3e9ccbab97933a23f89886a7b4a339aca8ff8f28d2124e775cafe"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v3.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_v3.py",
+      "sha256": "4898766f579bb3a5392fc929fd899cf483c2b7b7bc4df0780bb04afad9cfafd7",
+      "bytes": 9576,
+      "group": "mempool-successor-and-review",
+      "supersedesExecution": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_native_paid_group_plan_v2.py",
+        "sha256": "2e4c4d7bbaa989dd0d2a5ba6efe5afac551f4157e06690e45b2a53a031d6099d"
+      }
+    },
+    {
+      "source": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/review_native_mempool_shape_v1.py",
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/review_native_mempool_shape_v1.py",
+      "sha256": "ce503cdf1a155ef589869d0450053c818dd33e33373fce7013fa9813172acd6c",
+      "bytes": 10082,
+      "group": "mempool-successor-and-review"
+    }
+  ],
+  "offlineTests": {
+    "gc2RuntimePassed": 105,
+    "gc2ControllerPassed": 36,
+    "mempoolIndependentFinalPassed": 79,
+    "nativeCallsByTheseTests": 0,
+    "successDoesNotProveLiveSettlement": true
+  },
+  "controlOwnership": "User confirmed a single actual controller for all four Node/Miner/Panel keys. No independent control groups are synthesized.",
+  "preservedExistingPaths": [
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/FUTURE_COHORT_NATIVE_SEQUENCE_V2.ja.md",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_paid_groups_v2.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_future_v2.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/native-gc2-worker-integration-v1.md",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/native_gc2_worker_packets_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/native_paid_observer_scope_v5.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/native_paid_stage_packets_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/ordinary_fee_coordinator_future_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_future_cohort_config_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_future_empty_plan_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_key06_tail_funding_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_paid_group_plan_v1.py",
+    "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/prepare_native_worker_scope_future_v2.py"
+  ],
+  "historicalPathsRequired": true,
+  "operationsByThisSourceIntegration": {
+    "nativeBuilds": 0,
+    "nativeCli": 0,
+    "nativeRpc": 0,
+    "signatures": 0,
+    "submissions": 0,
+    "fleetWrites": 0,
+    "databaseWrites": 0
+  },
+  "originalAndSupersededSourcesPreserved": true
+}
