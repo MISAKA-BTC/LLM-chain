@@ -1,0 +1,68 @@
+{
+  "activation": {
+    "children": 2,
+    "edgeHook": "verify_activation_edge(step_ref,{block:actualSelectedHash},index)",
+    "localPaidPacketPermission": false,
+    "needs": [
+      "real reviewed source/anchor and descriptor",
+      "same-four restart/native startup receipt",
+      "actual unchanged clock origin reference",
+      "current local-packet/publication conflict review",
+      "native first-child and proof-child verification via the edge hook"
+    ],
+    "reader": "load_activation_step({path,sha256})",
+    "readerOutputSchema": "same-four-minimal-activation-step-v1"
+  },
+  "allRuntimeOperationsDuringPreparation": 0,
+  "canonicalSetup": {
+    "canonicalAdmissionInferred": false,
+    "nativeInspectionMeaning": "actual native preparation receipt; no separate packet-inspect CLI is assumed",
+    "needs": [
+      "actual native prepare-mad2-model-proposal command/stdout/request/packet receipt",
+      "exact current pinned parent and producer environment packet path",
+      "native adopted profile and finite deadline/fee scope",
+      "actual finite setup runtime receipt"
+    ],
+    "permission": "exact pinned native preparation packet only at the initial parent; following edges are ordinary",
+    "reader": "load_canonical_setup_controller({path,sha256})",
+    "readerOutputSchema": "same-four-minimal-canonical-setup-controller-inputs-v1",
+    "readyForResidentMining": false
+  },
+  "clockAcknowledgements": {
+    "oldProcessAcknowledgementsAllowed": false,
+    "required": "actual current launch receipt, four PID/lstart values, log paths/device/inode/start offsets, native clock-start/ack line fences",
+    "retainedParser": "clock_acknowledgements.py, unchanged; paths/offsets are bound by runtime_clock_ack_v1.py",
+    "runtimeHook": "verify_activation_runtime(input_ref) or verify_controller_runtime(input_ref)"
+  },
+  "controllerCreatesJobsCertificatesRoleStagesOrSignatures": false,
+  "leaseSetup": {
+    "automaticResidentPromotion": false,
+    "localPaidPacketPermission": false,
+    "needs": [
+      "authenticated adoption/reopen context",
+      "actual finite core-authority inspection receipts",
+      "ordinary holder installation/launch evidence",
+      "finite native child/blue/DAA/wall bounds"
+    ],
+    "purpose": "native ordinary worker submits the initial lease; controller only advances bounded ordinary edges",
+    "reader": "load_lease_setup_controller({path,sha256})",
+    "readerOutputSchema": "same-four-minimal-lease-setup-controller-inputs-v1",
+    "readyForResidentMining": false
+  },
+  "resident": {
+    "initialActivationContextIsInsufficient": true,
+    "needs": [
+      "actual post-adoption source anchor",
+      "workerRuntime installation receipt",
+      "finite native authority inspection receipts",
+      "resident publication settings/configuration ID",
+      "producer environment packet-path binding",
+      "same-four node/binary/profile binding",
+      "finite native blue/DAA/children/wall bounds",
+      "actual heartbeat/permit/clock/nonce environment binding; native CPU mining remains available"
+    ],
+    "reader": "load_resident_controller({path,sha256}) \u2014 post-adoption ready validator required",
+    "readerOutputSchema": "same-four-minimal-resident-controller-inputs-v1"
+  },
+  "schema": "same-four-minimal-controller-input-requirements-v1"
+}
