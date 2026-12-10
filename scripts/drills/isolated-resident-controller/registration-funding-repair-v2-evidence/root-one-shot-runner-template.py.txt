@@ -1,0 +1,48 @@
+from pathlib import Path
+from contextlib import ExitStack
+import json,hashlib,fcntl,os,subprocess,datetime,sys,time,shutil
+os.umask(0o077)
+E=Path('/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210')
+R=E.parent
+AUDIT=E/'continuation-registration-repair-v2-root-01'
+def sha(p): return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+def put(p,v):
+ with Path(p).open('x') as f: json.dump(v,f,ensure_ascii=False,indent=2);f.write('\n')
+ return {'path':str(p),'sha256':sha(p)}
+pins={
+'normal_owner_replacement_v2.py':'e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5',
+'normal_owner_replacement.py':'bad7c3b05fada8579693ad6f337b4e48b93d502a1ec2d0fdb37f70823f0078ce',
+'same_claim_cohorts.py':'3321ecb02222e04fba01e69d17ff8b9d29da918c12ee18721e7d78bad856f333',
+'same_claim_orchestrator.py':'b657d89da8139ed1b88f4dc42df9e7c795297d33376c6e521e3aa654b6cb41e8',
+'retirement_source_preflight.py':'66f2d207a1f2854f80d5c636c9f3d995bf63a8420e526e3a86420a37719d3069',
+'collect_retirement_public_aux_v1.py':'f49eb235145a7f4472aaa24858c49006a20f89d40a6cb8ff537ed714c332ca45',
+'prepare_native_worker_scope_locks_v6.py':'f5cb7f28d6b8a8c0cedde234b3c8c904fd4647a30624ea5ed7ab0ec7e64bc61e',
+'prepare_replacement_pacing_plan.py':'7fbfed357921907798960a1400142f9e824b99d8cf0c3b3feff90af176743e80',
+'prepare_replacement_pacing_plan_v2.py':'6dd6fc6c97888091ad805f49680686be14d3871ab98f70855080b2beb723e291',
+'advance_same_claim_workers_locks_v9.py':'de26009d496b56076d970d58d8ea1305bd09e08148e419b06e752e72d2929845',
+'native_worker_wire.py':'034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d',
+'continuation-replacement-config-v6-02.json':'39dd76f0a73ea8693351068e2e0ffc1e64c64cd5bd4690621392bf2455299aa7',
+'continuation-key-bind-operation-v10-01/current-context.json':'e465cc7f125721368f251da5cdefd1262b0ea4695bcda3250023a0de199e31eb',
+'continuation-replacement-keys-v10-01/keys.json':'f8e4ded5e65cf7a4fbc45840347dbcbe3e35476ee1180847561b1c69d0c58966',
+'normal-owner-replacement-plan-420p.proposed.json':'b6d12d89ba58c867ad829ba86618b2db5c08152440629940a74bccad4fc54ac0'}
+for path,digest in pins.items(): assert sha(E/path)==digest, 'immutable source changed: '+path
+assert spec['stage'].replace('-','').isalnum()
+argv=spec['argv'];assert argv[:2]==['/opt/homebrew/bin/python3','-Bu']
+assert Path(argv[2]).parent==E and Path(argv[2]).name in pins
+for p,digest in spec.get('evidencePins',{}).items(): assert sha(p)==digest,'review evidence changed: '+p
+AUDIT.mkdir(mode=0o700,exist_ok=True)
+intent=AUDIT/(spec['stage']+'.intent.json');log=AUDIT/(spec['stage']+'.log');result=AUDIT/(spec['stage']+'.exit.json')
+assert not any(p.exists() for p in (intent,log,result)), 'stage already attempted; inspect original intent'
+with ExitStack() as stack:
+ if spec['outerLocks']:
+  for path in [R/'mac-devnet-2b67d21d6/target/.palw-native-validation.lock',R/'t12-candidate-88501446/rdc-p2-live-blue3710/r13-operations/fleet.lock']:
+   h=stack.enter_context(path.open('r'));fcntl.flock(h,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ assert shutil.disk_usage(E).free>=24719239750, 'preserved native disk floor reached'
+ receipt=put(intent,dict(schema='root-one-shot-registration-repair-intent-v1',stage=spec['stage'],argv=argv,sourcePins=pins,evidencePins=spec.get('evidencePins',{}),outerLocks=spec['outerLocks'],createdUtc=datetime.datetime.now(datetime.timezone.utc).isoformat(),automaticRetry=False))
+ print(json.dumps({'stage':spec['stage'],'intent':receipt,'state':'STARTED'}),flush=True)
+ start=time.monotonic()
+ with log.open('xb') as f:
+  r=subprocess.run(argv,cwd=E,stdout=f,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,env={k:v for k,v in os.environ.items() if not k.startswith('MISAKA_')})
+ record=put(result,dict(stage=spec['stage'],exit=r.returncode,elapsedSeconds=time.monotonic()-start,log={'path':str(log),'sha256':sha(log)},intent=receipt,automaticRetry=False))
+ print(json.dumps({'stage':spec['stage'],'exit':r.returncode,'receipt':record}),flush=True)
+ sys.exit(r.returncode)

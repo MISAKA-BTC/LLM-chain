@@ -1,0 +1,116 @@
+{
+  "schema": "native-key06-primary-authority-v2-offline-boundaries-v1",
+  "tests": 81,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "success": true,
+  "pinsBefore": {
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/native_key06_primary_authority_v2.py": "e95a9c3ad59e84dafa1769cbff444c1d66eaa662b770cedea2da8187783502fd",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/native_key06_primary_authority_base_v1.py": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_first_gen6_v2_01/prepare_native_key06_plan_v2.py": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/native_worker_wire.py": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/test_native_key06_primary_authority_v2.py": "4f29ead9896afb89e3ea33f902ee460672ea94e82a72ceed8078c9eda69ad663"
+  },
+  "pinsAfter": {
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/native_key06_primary_authority_v2.py": "e95a9c3ad59e84dafa1769cbff444c1d66eaa662b770cedea2da8187783502fd",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/native_key06_primary_authority_base_v1.py": "98fb1db674a76dd144953ba623863a7bc285f1ff2dbd45d37b3ace19e1ece8c0",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_first_gen6_v2_01/prepare_native_key06_plan_v2.py": "39ec0762a14f815344587ab15c6b04d99aa457eb3b2832474554bde44b5b182b",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/native_worker_wire.py": "034973a4746a5b2e4672f1edb3afd3cad2671af0a9463f26ffe91bc85096554d",
+    "/workspace/scratch/794f9d3a1ce3/downstream_p2_audit_01/key06_primary_authority_v2_01/test_native_key06_primary_authority_v2.py": "4f29ead9896afb89e3ea33f902ee460672ea94e82a72ceed8078c9eda69ad663"
+  },
+  "forbiddenCalls": [],
+  "nativeCalls": 0,
+  "signaturesCreated": 0,
+  "transactionsSubmitted": 0,
+  "clockWrites": 0,
+  "actualKey06AcceptanceClaimed": false,
+  "fixtureScope": "synthetic public full retained command/funding/packet graph; real codec+authority; native transport only adapted"
+}
+test_actual_inclusion_context_is_mandatory (__main__.Key06AuthorityTests.test_actual_inclusion_context_is_mandatory) ... ok
+test_already_accepted_packet_never_reauthorizes (__main__.Key06AuthorityTests.test_already_accepted_packet_never_reauthorizes) ... ok
+test_already_consented_seat_rejected (__main__.Key06AuthorityTests.test_already_consented_seat_rejected) ... ok
+test_already_selected_seat_rejected (__main__.Key06AuthorityTests.test_already_selected_seat_rejected) ... ok
+test_boolean_authority_is_not_proof (__main__.Key06AuthorityTests.test_boolean_authority_is_not_proof) ... ok
+test_boolean_fee_not_integer (__main__.Key06AuthorityTests.test_boolean_fee_not_integer) ... ok
+test_candidate_missing_preview_source_rejected (__main__.Key06AuthorityTests.test_candidate_missing_preview_source_rejected) ... ok
+test_candidate_source_commit_must_match_native (__main__.Key06AuthorityTests.test_candidate_source_commit_must_match_native) ... ok
+test_changed_grant_detected_before_any_native_call (__main__.Key06AuthorityTests.test_changed_grant_detected_before_any_native_call) ... ok
+test_changed_owner_signed_packet_is_rejected (__main__.Key06AuthorityTests.test_changed_owner_signed_packet_is_rejected) ... ok
+test_complete_original_four_authority_and_current_preview (__main__.Key06AuthorityTests.test_complete_original_four_authority_and_current_preview) ... ok
+test_current_checkpoint_unknown_alias_rejected (__main__.Key06AuthorityTests.test_current_checkpoint_unknown_alias_rejected) ... ok
+test_current_clock_boolean_rejected (__main__.Key06AuthorityTests.test_current_clock_boolean_rejected) ... ok
+test_current_clock_disagreement_rejected (__main__.Key06AuthorityTests.test_current_clock_disagreement_rejected) ... ok
+test_current_fee_boolean_rejected (__main__.Key06AuthorityTests.test_current_fee_boolean_rejected) ... ok
+test_current_fee_change_rejected (__main__.Key06AuthorityTests.test_current_fee_change_rejected) ... ok
+test_current_pool_body_change_rejected (__main__.Key06AuthorityTests.test_current_pool_body_change_rejected) ... ok
+test_current_template_parent_rejected (__main__.Key06AuthorityTests.test_current_template_parent_rejected) ... ok
+test_current_template_root_disagreement_rejected (__main__.Key06AuthorityTests.test_current_template_root_disagreement_rejected) ... ok
+test_different_runtime_context_rejected (__main__.Key06AuthorityTests.test_different_runtime_context_rejected) ... ok
+test_duplicate_json_fields_rejected (__main__.Key06AuthorityTests.test_duplicate_json_fields_rejected) ... ok
+test_exact_public_evidence_order_is_not_optional (__main__.Key06AuthorityTests.test_exact_public_evidence_order_is_not_optional) ... ok
+test_first_authority_cannot_be_relabelled_current_v2 (__main__.Key06AuthorityTests.test_first_authority_cannot_be_relabelled_current_v2) ... ok
+test_first_authority_updated_digest_is_not_the_original_owner (__main__.Key06AuthorityTests.test_first_authority_updated_digest_is_not_the_original_owner) ... ok
+test_first_exact_pair_runs_complete_original_four_without_relabelling (__main__.Key06AuthorityTests.test_first_exact_pair_runs_complete_original_four_without_relabelling) ... ok
+test_first_missing_original_authority_is_rejected (__main__.Key06AuthorityTests.test_first_missing_original_authority_is_rejected) ... ok
+test_first_original_authority_file_tamper_rejected (__main__.Key06AuthorityTests.test_first_original_authority_file_tamper_rejected) ... ok
+test_first_pair_still_rechecks_actual_current_native_preview (__main__.Key06AuthorityTests.test_first_pair_still_rechecks_actual_current_native_preview) ... ok
+test_first_pair_still_rejects_already_selected_seat (__main__.Key06AuthorityTests.test_first_pair_still_rejects_already_selected_seat) ... ok
+test_first_pair_still_requires_all_original_command_receipts (__main__.Key06AuthorityTests.test_first_pair_still_requires_all_original_command_receipts) ... ok
+test_first_producer_changed_bytes_even_with_fresh_ref_are_rejected (__main__.Key06AuthorityTests.test_first_producer_changed_bytes_even_with_fresh_ref_are_rejected) ... ok
+test_first_same_authority_bytes_different_path_rejected (__main__.Key06AuthorityTests.test_first_same_authority_bytes_different_path_rejected) ... ok
+test_first_same_bytes_different_producer_path_rejected (__main__.Key06AuthorityTests.test_first_same_bytes_different_producer_path_rejected) ... ok
+test_missing_current_fourth_peer_rejected (__main__.Key06AuthorityTests.test_missing_current_fourth_peer_rejected) ... ok
+test_missing_original_command_receipt_rejected (__main__.Key06AuthorityTests.test_missing_original_command_receipt_rejected) ... ok
+test_native_callbacks_use_read_only_preview_only (__main__.Key06AuthorityTests.test_native_callbacks_use_read_only_preview_only) ... ok
+test_native_command_exit_boolean_is_not_zero (__main__.Key06AuthorityTests.test_native_command_exit_boolean_is_not_zero) ... ok
+test_native_pending_definitions_cannot_be_relabelled (__main__.Key06AuthorityTests.test_native_pending_definitions_cannot_be_relabelled) ... ok
+test_native_proposal_output_field_is_required (__main__.Key06AuthorityTests.test_native_proposal_output_field_is_required) ... ok
+test_native_proposal_output_metadata_rejects_different_path (__main__.Key06AuthorityTests.test_native_proposal_output_metadata_rejects_different_path) ... ok
+test_native_synced_numeric_rejected (__main__.Key06AuthorityTests.test_native_synced_numeric_rejected) ... ok
+test_new_v3_exact_owner_is_required_even_for_same_bytes_copy (__main__.Key06AuthorityTests.test_new_v3_exact_owner_is_required_even_for_same_bytes_copy) ... ok
+test_new_v3_producer_digest_change_is_rejected (__main__.Key06AuthorityTests.test_new_v3_producer_digest_change_is_rejected) ... ok
+test_new_v3_proof_cannot_inherit_original_v1_owner (__main__.Key06AuthorityTests.test_new_v3_proof_cannot_inherit_original_v1_owner) ... ok
+test_normal_native_cli_file_can_exceed_json_limit (__main__.Key06AuthorityTests.test_normal_native_cli_file_can_exceed_json_limit) ... ok
+test_only_output_path_metadata_may_differ (__main__.Key06AuthorityTests.test_only_output_path_metadata_may_differ) ... ok
+test_original_v1_planner_is_not_a_new_authority_path (__main__.Key06AuthorityTests.test_original_v1_planner_is_not_a_new_authority_path) ... ok
+test_other_seat_packet_tamper_rejected_when_verifying_seat_zero (__main__.Key06AuthorityTests.test_other_seat_packet_tamper_rejected_when_verifying_seat_zero) ... ok
+test_owner_intent_tamper_is_rejected (__main__.Key06AuthorityTests.test_owner_intent_tamper_is_rejected) ... ok
+test_pending_source_repin_rejected (__main__.Key06AuthorityTests.test_pending_source_repin_rejected) ... ok
+test_preview_boolean_daa_rejected (__main__.Key06AuthorityTests.test_preview_boolean_daa_rejected) ... ok
+test_preview_duplicate_view_json_fields_rejected (__main__.Key06AuthorityTests.test_preview_duplicate_view_json_fields_rejected) ... ok
+test_preview_fourth_reply_mismatch_rejected (__main__.Key06AuthorityTests.test_preview_fourth_reply_mismatch_rejected) ... ok
+test_preview_not_found_rejected (__main__.Key06AuthorityTests.test_preview_not_found_rejected) ... ok
+test_preview_now_daa_boolean_rejected (__main__.Key06AuthorityTests.test_preview_now_daa_boolean_rejected) ... ok
+test_preview_now_daa_is_selected_parent_not_candidate (__main__.Key06AuthorityTests.test_preview_now_daa_is_selected_parent_not_candidate) ... ok
+test_preview_numeric_flags_rejected (__main__.Key06AuthorityTests.test_preview_numeric_flags_rejected) ... ok
+test_preview_parent_state_root_is_not_candidate_root (__main__.Key06AuthorityTests.test_preview_parent_state_root_is_not_candidate_root) ... ok
+test_preview_selected_daa_is_not_candidate_daa (__main__.Key06AuthorityTests.test_preview_selected_daa_is_not_candidate_daa) ... ok
+test_preview_three_replies_rejected (__main__.Key06AuthorityTests.test_preview_three_replies_rejected) ... ok
+test_preview_unavailable_rejected (__main__.Key06AuthorityTests.test_preview_unavailable_rejected) ... ok
+test_preview_unknown_response_fields_rejected (__main__.Key06AuthorityTests.test_preview_unknown_response_fields_rejected) ... ok
+test_preview_unknown_view_fields_rejected (__main__.Key06AuthorityTests.test_preview_unknown_view_fields_rejected) ... ok
+test_preview_wrong_parent_rejected (__main__.Key06AuthorityTests.test_preview_wrong_parent_rejected) ... ok
+test_private_seed_paths_not_opened (__main__.Key06AuthorityTests.test_private_seed_paths_not_opened) ... ok
+test_producer_reference_rejects_status_or_extra_fields (__main__.Key06AuthorityTests.test_producer_reference_rejects_status_or_extra_fields) ... ok
+test_producer_symlink_is_not_a_canonical_owner (__main__.Key06AuthorityTests.test_producer_symlink_is_not_a_canonical_owner) ... ok
+test_remaining_seats_use_same_payload_after_one_actual_acceptance (__main__.Key06AuthorityTests.test_remaining_seats_use_same_payload_after_one_actual_acceptance) ... ok
+test_retained_proposal_bytes_are_not_reprepared (__main__.Key06AuthorityTests.test_retained_proposal_bytes_are_not_reprepared) ... ok
+test_retained_proposal_file_branch_can_report_null_output (__main__.Key06AuthorityTests.test_retained_proposal_file_branch_can_report_null_output) ... ok
+test_schema_is_required_before_selecting_a_pair (__main__.Key06AuthorityTests.test_schema_is_required_before_selecting_a_pair) ... ok
+test_status_booleans_do_not_substitute_authority (__main__.Key06AuthorityTests.test_status_booleans_do_not_substitute_authority) ... ok
+test_supplier_reserved_input_rejected (__main__.Key06AuthorityTests.test_supplier_reserved_input_rejected) ... ok
+test_uncompleted_command_is_not_proof (__main__.Key06AuthorityTests.test_uncompleted_command_is_not_proof) ... ok
+test_unknown_new_producer_cannot_select_current_owner (__main__.Key06AuthorityTests.test_unknown_new_producer_cannot_select_current_owner) ... ok
+test_unknown_primary_kind_rejected (__main__.Key06AuthorityTests.test_unknown_primary_kind_rejected) ... ok
+test_wrong_authority_verifier_pin_rejected (__main__.Key06AuthorityTests.test_wrong_authority_verifier_pin_rejected) ... ok
+test_wrong_payload_magic_changes_exact_transaction (__main__.Key06AuthorityTests.test_wrong_payload_magic_changes_exact_transaction) ... ok
+test_fixed_pair_bytes_and_native_definitions_are_unchanged (__main__.SourceContractTests.test_fixed_pair_bytes_and_native_definitions_are_unchanged) ... ok
+test_no_operational_dependency_cycle_or_new_import (__main__.SourceContractTests.test_no_operational_dependency_cycle_or_new_import) ... ok
+test_only_owner_dispatch_changes_original_authority_functions (__main__.SourceContractTests.test_only_owner_dispatch_changes_original_authority_functions) ... ok
+
+----------------------------------------------------------------------
+Ran 81 tests in 4.056s
+
+OK
+

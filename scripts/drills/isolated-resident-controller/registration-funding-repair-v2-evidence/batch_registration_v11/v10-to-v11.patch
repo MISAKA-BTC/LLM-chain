@@ -1,0 +1,25 @@
+--- normal_replacement_batch_locks_v10.py
++++ normal_replacement_batch_locks_v11.py
+@@ -6,11 +6,11 @@
+ from __future__ import annotations
+ import argparse, hashlib, json, os, re, subprocess, sys, time
+ from pathlib import Path
+-from normal_owner_replacement import EV, PLAN_SHA, plan_file, current
++from normal_owner_replacement_v2 import EV, PLAN_SHA, plan_file, current
+ from same_claim_cohorts import CohortContext
+ from same_claim_orchestrator import need, read, put, ref, check_ref
+ PY="/opt/homebrew/bin/python3"
+-LIFECYCLE=EV/"normal_owner_replacement.py"
++LIFECYCLE=EV/"normal_owner_replacement_v2.py"
+ PREFLIGHT=EV/"retirement_source_preflight.py"
+ SCOPE=EV/"prepare_native_worker_scope_locks_v6.py"
+ PACER=EV/"advance_same_claim_workers_locks_v9.py"
+@@ -81,7 +81,7 @@
+     remaining=all_steps[len(prior):]
+     need(1<=a.count<=len(remaining),"finite requested operation count exceeds remaining fixed stage")
+     if a.stage=="registrations":
+-        from normal_owner_replacement import load_keys
++        from normal_owner_replacement_v2 import load_keys
+         need(a.keys is not None,"actual four native replacement key receipt required")
+         load_keys(a.keys,plan)
+     else:need(a.keys is None,"retirement stage cannot generate or register keys")

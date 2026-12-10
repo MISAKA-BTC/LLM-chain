@@ -1,0 +1,54 @@
+{
+  "actualContinuationGate": "Root fresh native quote/source/process checks and ordinary acceptance remain required",
+  "actualNativeExecutionApprovedByThisReceipt": false,
+  "bundle": {
+    "bytes": 708183,
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-registration-funding-repair-v2-01/registration-funding-repair-v2-reviewed.tar.gz",
+    "sha256": "a2116392a961708771d60867ff80871b943e003fcef6f9d950d3800cf544f858"
+  },
+  "clockWrites": 0,
+  "deliveryManifest": {
+    "bytes": 16313,
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-registration-funding-repair-v2-01/REGISTRATION_REPAIR_DELIVERY_MANIFEST.json",
+    "sha256": "9553675e1623a17d460763fa7aa83171484a99581a065c77f48a50d4ba9c5a4e"
+  },
+  "independentFailed": 0,
+  "independentPassed": 131,
+  "nativeExecutions": 0,
+  "nodeFleetChanged": false,
+  "oldHelpersUnchanged": {
+    "normal_owner_replacement.py": "bad7c3b05fada8579693ad6f337b4e48b93d502a1ec2d0fdb37f70823f0078ce",
+    "normal_replacement_batch_locks_v10.py": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2",
+    "prepare_replacement_pacing_plan.py": "7fbfed357921907798960a1400142f9e824b99d8cf0c3b3feff90af176743e80"
+  },
+  "operationalSources": [
+    {
+      "bytes": 81112,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_owner_replacement_v2.py",
+      "sha256": "e7c4a4582d2a67f8df29091cca19fabd97f20c7a9a21a54a6f6e6952def0a0c5"
+    },
+    {
+      "bytes": 8110,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/prepare_replacement_pacing_plan_v2.py",
+      "sha256": "6dd6fc6c97888091ad805f49680686be14d3871ab98f70855080b2beb723e291"
+    },
+    {
+      "bytes": 17293,
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v11.py",
+      "sha256": "6a73c181b748d42042e2af3ed22c6de8ff2cee70403e0b2a8ef163c5674d87e2"
+    }
+  ],
+  "payloadDirectory": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-registration-funding-repair-v2-01/payload",
+  "publicPush": false,
+  "realSignatures": 0,
+  "realSubmissions": 0,
+  "schema": "registration-ordinary-funding-repair-delivery-receipt-v1",
+  "sourceManifest": {
+    "bytes": 3942,
+    "path": "/Users/wata/Downloads/palw-testnet-work/rdc-c462-completion-evidence-20261210/continuation-registration-funding-repair-v2-01/REGISTRATION_REPAIR_SOURCE_MANIFEST.json",
+    "sha256": "7382ebd9670e54bb08f3e5cbac35bc32788f932a298fb7f003911eba29f403db"
+  },
+  "status": "DELIVERED_REVIEWED_SOURCE_ONLY",
+  "verifiedMemberCount": 72,
+  "workingCheckoutChanged": false
+}

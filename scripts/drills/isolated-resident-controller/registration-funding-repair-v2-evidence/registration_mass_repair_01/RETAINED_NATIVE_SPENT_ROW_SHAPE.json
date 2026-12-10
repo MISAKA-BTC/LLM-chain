@@ -1,0 +1,233 @@
+{
+  "absentRows": [
+    {
+      "node": 1,
+      "rows": [
+        {
+          "amount": 0,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+          "present": false,
+          "scriptHex": "",
+          "scriptVersion": 0
+        }
+      ]
+    },
+    {
+      "node": 2,
+      "rows": [
+        {
+          "amount": 0,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+          "present": false,
+          "scriptHex": "",
+          "scriptVersion": 0
+        }
+      ]
+    },
+    {
+      "node": 3,
+      "rows": [
+        {
+          "amount": 0,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+          "present": false,
+          "scriptHex": "",
+          "scriptVersion": 0
+        }
+      ]
+    },
+    {
+      "node": 4,
+      "rows": [
+        {
+          "amount": 0,
+          "blockDaaScore": 0,
+          "isCoinbase": false,
+          "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+          "present": false,
+          "scriptHex": "",
+          "scriptVersion": 0
+        }
+      ]
+    }
+  ],
+  "currentReadAttempt": "Root reports lock acquisition stopped before RPC; no fresh source evidence claimed",
+  "currentRegistrationRepairInputSpentProved": false,
+  "historicalShapeEvidenceOnly": true,
+  "rawBackingReads": [
+    {
+      "backing": {
+        "available": true,
+        "outpoints": [
+          {
+            "amount": 0,
+            "blockDaaScore": 0,
+            "isCoinbase": false,
+            "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+            "present": false,
+            "scriptHex": "",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 1028455412,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:0",
+            "present": true,
+            "scriptHex": "76c440ce10ad5ace29b6db322a41ed5fd26267f638b55bce1d05e935683a75ea6fd06872645eea63f92c085645ad575f87a6884e06dcb9327fe996779e4a1da4891db888a6",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 999234242306418758,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:1",
+            "present": true,
+            "scriptHex": "76c440338b119ab6ace85d369935e6d63d6494ae6f715951db9976547d961cf2bc065172154a61dc3193e92e11ef501fb0611117478434f0e63588f07e28c4fe90542b88a6",
+            "scriptVersion": 0
+          }
+        ],
+        "reserveBalances": [],
+        "sink": "26e4a3ac95893be17cb53977a6c6d930b39385c5c86ab309b45c779c92103e03ff7c6bbbe829e9f9ad61953df88793b6f44534b1e8282a42b10f1cc1dcca2bf8",
+        "virtualDaa": 2788
+      },
+      "node": 1
+    },
+    {
+      "backing": {
+        "available": true,
+        "outpoints": [
+          {
+            "amount": 0,
+            "blockDaaScore": 0,
+            "isCoinbase": false,
+            "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+            "present": false,
+            "scriptHex": "",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 1028455412,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:0",
+            "present": true,
+            "scriptHex": "76c440ce10ad5ace29b6db322a41ed5fd26267f638b55bce1d05e935683a75ea6fd06872645eea63f92c085645ad575f87a6884e06dcb9327fe996779e4a1da4891db888a6",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 999234242306418758,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:1",
+            "present": true,
+            "scriptHex": "76c440338b119ab6ace85d369935e6d63d6494ae6f715951db9976547d961cf2bc065172154a61dc3193e92e11ef501fb0611117478434f0e63588f07e28c4fe90542b88a6",
+            "scriptVersion": 0
+          }
+        ],
+        "reserveBalances": [],
+        "sink": "26e4a3ac95893be17cb53977a6c6d930b39385c5c86ab309b45c779c92103e03ff7c6bbbe829e9f9ad61953df88793b6f44534b1e8282a42b10f1cc1dcca2bf8",
+        "virtualDaa": 2788
+      },
+      "node": 2
+    },
+    {
+      "backing": {
+        "available": true,
+        "outpoints": [
+          {
+            "amount": 0,
+            "blockDaaScore": 0,
+            "isCoinbase": false,
+            "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+            "present": false,
+            "scriptHex": "",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 1028455412,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:0",
+            "present": true,
+            "scriptHex": "76c440ce10ad5ace29b6db322a41ed5fd26267f638b55bce1d05e935683a75ea6fd06872645eea63f92c085645ad575f87a6884e06dcb9327fe996779e4a1da4891db888a6",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 999234242306418758,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:1",
+            "present": true,
+            "scriptHex": "76c440338b119ab6ace85d369935e6d63d6494ae6f715951db9976547d961cf2bc065172154a61dc3193e92e11ef501fb0611117478434f0e63588f07e28c4fe90542b88a6",
+            "scriptVersion": 0
+          }
+        ],
+        "reserveBalances": [],
+        "sink": "26e4a3ac95893be17cb53977a6c6d930b39385c5c86ab309b45c779c92103e03ff7c6bbbe829e9f9ad61953df88793b6f44534b1e8282a42b10f1cc1dcca2bf8",
+        "virtualDaa": 2788
+      },
+      "node": 3
+    },
+    {
+      "backing": {
+        "available": true,
+        "outpoints": [
+          {
+            "amount": 0,
+            "blockDaaScore": 0,
+            "isCoinbase": false,
+            "outpoint": "9d1bda55d141623f2459facbceb0aae2016f911c14e3958c14d75ddaefc0d7e4ca03e811ee3b5ed818e97cfe54cc1c2d6aa94fefb398e9ab8dbae4ae0a74b857:1",
+            "present": false,
+            "scriptHex": "",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 1028455412,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:0",
+            "present": true,
+            "scriptHex": "76c440ce10ad5ace29b6db322a41ed5fd26267f638b55bce1d05e935683a75ea6fd06872645eea63f92c085645ad575f87a6884e06dcb9327fe996779e4a1da4891db888a6",
+            "scriptVersion": 0
+          },
+          {
+            "amount": 999234242306418758,
+            "blockDaaScore": 2787,
+            "isCoinbase": false,
+            "outpoint": "fc8db60eda48426bc97d63b3299b41a473429987791a894c3f58278248406f0a3d81cd64f302766648722b489a9c538e32f17b765318b75180f5dfb1ea8ea687:1",
+            "present": true,
+            "scriptHex": "76c440338b119ab6ace85d369935e6d63d6494ae6f715951db9976547d961cf2bc065172154a61dc3193e92e11ef501fb0611117478434f0e63588f07e28c4fe90542b88a6",
+            "scriptVersion": 0
+          }
+        ],
+        "reserveBalances": [],
+        "sink": "26e4a3ac95893be17cb53977a6c6d930b39385c5c86ab309b45c779c92103e03ff7c6bbbe829e9f9ad61953df88793b6f44534b1e8282a42b10f1cc1dcca2bf8",
+        "virtualDaa": 2788
+      },
+      "node": 4
+    }
+  ],
+  "schema": "retained-native-spent-row-shape-v1",
+  "source": {
+    "path": "/workspace/scratch/794f9d3a1ce3/gc2_audit/fee_recovery_01/checkpoint_shape_v2/after.json",
+    "sha256": "ab18833b92deb959b2d406bc98230e634c46f35b6c80282a1d86f7d483584101"
+  },
+  "sourceCheckpoint": {
+    "block": "26e4a3ac95893be17cb53977a6c6d930b39385c5c86ab309b45c779c92103e03ff7c6bbbe829e9f9ad61953df88793b6f44534b1e8282a42b10f1cc1dcca2bf8",
+    "blue": 5577,
+    "daa": 2788,
+    "genesis": "5ba90a408b1bfecce86ee90759f673397d2f5ddaffe41e99d38e429e7a9f4d0aecb52d7b22b17ee95414bcb55ce411c6127a2721cca50cba95aa1e8a6949d469",
+    "palwCommitment": "cd9fbefc639e0a451b5b9b8d585a629c9a2a5a65a1c07c493c20af63a2390f20792bb23c9c7a5ffad3d30cf28aa13385e9c5915bfca272f4f9a60664b371d32d",
+    "params": "c2acf20471fc1a877bc12613d758d2102fc4a222ec47a01d350a402fdb519373",
+    "parent": "e9dab9176f87019b74a351c87b42d642167356af8924ea94815cc782946a2babce25473399c2005b01b660e0bc208e063dc480ffafe31fefa74bc622500d28c0",
+    "schedule": "63221dda78886c7442a19f6a25ab18832ae2f910fe3b0ebfc05861d0f5fc197f",
+    "utxoCommitment": "86d2ab4c3364e7e9f1771ceae16482c3d0df5f51b2a727ba20e3600a9aa310124b0d9daa920913fada08c8ee8e2b6820210266b1668edb426c84009834149e04"
+  }
+}
