@@ -626,34 +626,51 @@ fn missing_court_or_a_failed_receipt_for_another_offer_never_releases_money() {
 
 #[test]
 fn public_job_contract_row_follows_original_acceptance_and_survives_reload() {
-    use crate::palw_state_v2::gc2_protocol_profile::{
-        MINIMAL_ACTIVATION_KEY, PUBLIC_MINIMAL_KEY, PROFILE_KEY, PUBLIC_ACTIVATION_KEY, ProtocolProfileRow,
-    };
-    let mut f = fixture();
+    use crate::palw_state_v2::gc2_protocol_profile::{PUBLIC_ACTIVATION_KEY, PUBLIC_MINIMAL_KEY};
+    let f = fixture();
     let (public, minimal) = crate::palw_gc2::public_minimal_activation_v1::fixture();
-    let mut receipt = f.parent.fast_cycle_offer(f.offers[0]).unwrap().unwrap();
-    let route = f.parent.kernel_route.as_mut().unwrap();
-    route.aux.remove(&(TABLE, MINIMAL_ACTIVATION_KEY.to_vec()));
-    put(route, PROFILE_KEY.to_vec(), &ProtocolProfileRow { version: 1, manifest: public.manifest });
-    put(route, PUBLIC_ACTIVATION_KEY.to_vec(), &public);
-    put(route, PUBLIC_MINIMAL_KEY.to_vec(), &minimal);
-    // A Job accepted before the public cut has no public contract or new fee.
-    assert!(receipt.accepted.daa_score < minimal.activation_daa);
-    assert_eq!(f.parent.fast_job_public_contract(f.offers[0]).unwrap(), None);
-    receipt.offer.profile = minimal.profile.id();
-    receipt.offer.network = minimal.network;
-    receipt.offer.job.gc2.protocol_profile = minimal.base_profile_id;
-    receipt.reward_reservation = receipt.offer.reward_reservation();
-    receipt.accepted.daa_score = minimal.activation_daa + 1;
-    let id = receipt.id();
-    put(f.parent.kernel_route.as_mut().unwrap(), k(crate::palw_state_v2::fast_jobs::OFFER, id), &receipt);
-    assert!(f.parent.fast_job_public_contract(id).is_err());
-    let contract_key = k(b"FastJob/v1/public-minimal/", id);
-    put(f.parent.kernel_route.as_mut().unwrap(), contract_key.clone(), &h(8_091));
-    assert!(f.parent.fast_job_public_contract(id).is_err());
-    put(f.parent.kernel_route.as_mut().unwrap(), contract_key, &minimal.id().unwrap());
-    let raw = borsh::to_vec(f.parent.kernel_route.as_ref().unwrap()).unwrap();
-    f.parent.kernel_route = Some(borsh::from_slice(&raw).unwrap());
-    assert_eq!(f.parent.fast_job_public_contract(id).unwrap(), Some(minimal.id().unwrap()));
-    assert_eq!(f.parent.fast_job_public_contract(f.offers[0]).unwrap(), None);
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = PalwKernelRouteStateV1::new(
+        crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(40), h(41)), None, Default::default(),
+    );
+    put(&mut route, PUBLIC_ACTIVATION_KEY.to_vec(), &public);
+    // Retain a real Original source for this *same* public P2 manifest, accepted
+    // before the Minimal cut. Snapshot restore must still validate its original terms.
+    let claim = crate::palw_state_v2::gc2_original_receipt::tests::install_funded_fault_source(
+        &mut route, &public.manifest, h(700), 0, h(701), h(702), h(703), public.manifest.activation_daa,
+    );
+    state.kernel_route = Some(route);
+    let original = state.gc2_original_source(claim).unwrap().unwrap();
+    assert!(original.open_daa < minimal.activation_daa);
+
+    // These are row-codec fixtures. Borrow two distinct offer bodies, never
+    // the isolated ledger or its manifest-bound Original and Court rows.
+    let mut ids = Vec::new();
+    for (offer_id, daa) in f.offers.into_iter().zip([minimal.activation_daa - 1, minimal.activation_daa]) {
+        let mut receipt = f.parent.fast_cycle_offer(offer_id).unwrap().unwrap();
+        receipt.offer.profile = minimal.profile.id();
+        receipt.offer.network = minimal.network;
+        receipt.offer.job.gc2.protocol_profile = minimal.base_profile_id;
+        receipt.accepted = point(daa);
+        receipt.phase = JobPhaseV1::Queued;
+        receipt.reward_reservation = receipt.offer.reward_reservation();
+        let id = receipt.id();
+        put(state.kernel_route.as_mut().unwrap(), k(crate::palw_state_v2::fast_jobs::OFFER, id), &receipt);
+        ids.push(id);
+    }
+    let (old, new) = (ids[0], ids[1]);
+    assert_ne!(old, new);
+    put(state.kernel_route.as_mut().unwrap(), PUBLIC_MINIMAL_KEY.to_vec(), &minimal);
+    assert_eq!(state.fast_job_public_contract(old).unwrap(), None);
+    assert!(state.fast_job_public_contract(new).is_err());
+    let contract_key = k(b"FastJob/v1/public-minimal/", new);
+    put(state.kernel_route.as_mut().unwrap(), contract_key.clone(), &h(8_091));
+    assert!(state.fast_job_public_contract(new).is_err());
+    let contract = minimal.id().unwrap();
+    put(state.kernel_route.as_mut().unwrap(), contract_key, &contract);
+    let raw = borsh::to_vec(state.kernel_route.as_ref().unwrap()).unwrap();
+    state.kernel_route = Some(borsh::from_slice(&raw).unwrap());
+    assert_eq!(state.fast_job_public_contract(new).unwrap(), Some(contract));
+    assert_eq!(state.fast_job_public_contract(old).unwrap(), None);
+    assert_eq!(state.gc2_original_source(claim).unwrap(), Some(original));
 }

@@ -1389,8 +1389,16 @@ mod tests {
         route.aux.insert(key(new), borsh::to_vec(&(now,end,1u64,1u64,1u64)).unwrap());
         route.aux.insert((TABLE,service_window_key(cycle + 250,new)), borsh::to_vec(&(end,end,true)).unwrap());
         route.aux.insert((TABLE,marker_turn_key(cycle + 250,new)), borsh::to_vec(&(4u8,1u8,180u64)).unwrap());
+        // Native restore requires each service window to retain its own positive material quantity.
+        let material = |id| (TABLE, crate::palw_state_v2::palw_court_capacity_fold_v1::public_material_key(id).to_vec());
+        route.aux.insert(material(old), borsh::to_vec(&128u64).unwrap());
+        let incomplete = borsh::to_vec(route).unwrap();
+        assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&incomplete).is_err());
+        route.aux.insert(material(new), borsh::to_vec(&256u64).unwrap());
         let raw = borsh::to_vec(route).unwrap();
         let mut restored: PalwKernelRouteStateV1 = borsh::from_slice(&raw).unwrap();
+        assert_eq!(restored.aux_row::<u64>(TABLE, &material(old).1), Some(128));
+        assert_eq!(restored.aux_row::<u64>(TABLE, &material(new).1), Some(256));
         validate_service_vector_snapshot(&restored).unwrap();
         // A nested snapshot check must spend the caller's remaining comparisons.
         let mut exhausted = 0;
