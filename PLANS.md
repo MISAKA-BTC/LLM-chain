@@ -3662,3 +3662,14 @@ check07はCargo未起動で停止済み、source driftの観測receiptと既存�
 GC2 PLAN/DEAL、P2 PanelEnrollmentV2、および既存EXEC public-input test fixtureはcanonical model admissionの3carrier groupではないため、当該3initializerだけにmodel_admission: Noneを明示した。既存serde default/None省略とsubmit_stageのcanonical/metadata一致検査を保持する。ROLEは既存RecoveryPurposeの0/1/2を一度だけchecked u8変換し、同じreference_keyをlookup/entryへ渡す。panic unwrap、wire/authority/768上限の変更はない。
 
 外部root-check09-compile-fixes-application.jsonにpatch/base/proposedとbefore backupを保存。新しいclean sourceをcheck10として固定し、8packageの再型検査、同一freezeの9target native試験、固定node/CLI、同4台の通常世代越えを続ける。これらのコンパイル修正自体を実運転合格には数えない。
+
+
+## 2026-12-10 JST — RDC残作業の継続、回帰fixture修正と4台所有者拒否照合
+
+利用者の「残作業完了まで進めて」を受け、ローカル統合ブランチ `codex/rdc-resident-setup-integration` の既存checkoutを再利用する。既存P2の稼働候補 `a614342e3e1f9f6b894407ab6ae8c76de5f4040a` と新Minimalを含む統合ソースを区別し、公開配備・pre pushは実施しない。必要な対象回帰の修正・再検証を本依頼の残作業として継続する。
+
+固定5b1a53df4の9対象回帰は1,571件中1,543 passed /19 failed /9 ignored。既知の公開180幅と共通10幅の不整合5件を除く14件について、試験fixtureだけを修正した。CCUの正規primitive ID、通常UTXOのstorage mass、複数inputへの実entry、V2予算期間、割当epochとモデル昇格、Courtのcovered-material行、履歴seed後のcensus導出、未採択fast workerの通常open条件を正規入口に合わせる。受理条件、経済値、署名検査、公開設定および元の安全assertは緩和しない。CCU不正graphと不一致policyはそれぞれnative decoderとmeterで拒否する。
+
+同じ過去1257件・追加候補を保持し、既知公開5失敗も通常実行に残す。新たな型検査相当のtest compilationと回帰を一括実行し、未実施を合格としない。checkout外の `../rdc-c462-completion-evidence-20261210/continuation-regression-20261210/` にmanifest、full commit、同じcache/toolchain/flags、native fixture、test artifactと結果を保存する。Python reader・GC2 controllerの独立作業は別のevidence stagingで行い、検証中checkoutを変更しない。
+
+実4台では元owner recoveryが3 childrenを生成後、観測中の `GC2 virtual chain changed during the read` により証跡処理だけ失敗した。元failureを保持し、同じread-only oracleを再実行した結果、blue5568/DAA2783、同一block344ec26f…で全4台PASS。3件のordinary carrier受付、P2状態・新規責任lotが0、既存責任UTXOとsource/liability行の不変を確認。証跡 `../rdc-same-claim-settlement-20261210/continuation-rejected-carrier-readonly-01/result.json` SHA256 d13ed5ce44c320beadcfc0bddbc7150116cb9e1dc05f37bd5e5fe0169d663522。これを元operationの成功へ書換えていない。新しいClaimのFinal/受賞/成熟/MOE3/POSITIONはまだ未確認。

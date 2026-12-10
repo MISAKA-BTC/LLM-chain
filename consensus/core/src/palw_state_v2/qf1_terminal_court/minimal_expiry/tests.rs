@@ -72,8 +72,13 @@ fn fixture() -> Fixture {
     let mut budget=PalwBondBudgetStateV1::new(100,&p);
     let bond=PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(1_000),0));
     let model=h(2);let capital=1_000*UNIT;let mut j=Vec::new();
-    budget.assign(&allocation,bond,&[(model,300*UNIT)],11,capital,110,|_|true,&mut j).unwrap();
+    // Assignment takes an epoch index: epoch 10 plus the next epoch and one
+    // seasoning epoch promotes at epoch 12 (DAA 120), before these reservations.
+    let assigned_epoch=10;
+    assert_eq!(allocation.assignment_promotion_epoch(assigned_epoch),12);
+    budget.assign(&allocation,bond,&[(model,300*UNIT)],11,capital,assigned_epoch,|_|true,&mut j).unwrap();
     budget.roll_epoch(&allocation,12,120,|_|(capital,true),&mut j);
+    assert_eq!(budget.model_row(&model).unwrap().epoch,12);
     budget.accrue(50*UNIT,&mut j);
     let mut route=PalwKernelRouteStateV1::new(
         crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h(40),h(41)),None,Default::default());
@@ -219,6 +224,13 @@ fn fixture() -> Fixture {
         put(&mut route,public_key(SPLIT_FILING_CONTRACT,claim),&activation.profile.court.split);
         put(&mut route,public_key(CLOCKS,claim),&court().deadlines(open,source.deadline,slot.quote.deadline).unwrap());
         put(&mut route,public_key(CLAIM_SERVICE_RATE,claim),&activation.profile.court.per_turn);
+        // Match the native fast-Court admission writer: the rate is paired with
+        // the signed material interval, response tail and unallocated slack.
+        let service=court();
+        let tail=[service.filing,service.adjudication,service.inclusion]
+            .into_iter().try_fold(0u64,u64::checked_add).unwrap();
+        put(&mut route,public_key(COVERED_MATERIAL_SERVICE,claim),
+            &(service.daa_per_service_unit,tail,service.unallocated_service_daa().unwrap()));
         put(&mut route,public_key(POST_FINAL_CONTRACT,claim),&(post,source.work.registration_id));
         put(&mut route,public_key(DEFERRED_AWARD_CONTRACT,claim),&(award.policy_digest,award.last_award_daa,award.economic_depth));
         assert_eq!(crate::palw_state_v2::gc2_original_receipt::read_source(&route,claim).unwrap(),Some(source));
@@ -228,6 +240,10 @@ fn fixture() -> Fixture {
     budget.check_consistency().unwrap();
     let mut parent=PalwChainStateV2::genesis();parent.bond_budget=Some(budget);parent.kernel_route=Some(route);
     parent.last_point=Some(point(due[0]-2));
+    // A seeded historical parent must not retain the complete empty-genesis
+    // census. Initialize its derived view through the native restore boundary
+    // before comparing the unmodified ordered-prefix and replay results.
+    crate::palw_state_v2::palw_claim_local_execution_cohort_census_v15::rebuild_v15(&mut parent,&params).unwrap();
     let extras=PalwTransitionExtrasV1{private_common_admission:true,gc2_protocol_profile:Some(profile),..Default::default()};
     parent.check_gc2_protocol_profile(Some(profile)).unwrap();
     for i in 0..2 {

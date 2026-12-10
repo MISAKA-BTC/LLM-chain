@@ -97,9 +97,11 @@ mod tests {
         let quote = MinimalReviewFeeQuoteV1 { parent: h(1),
             instruction: MinimalReviewFeeInstructionV1 { version: 2, offer: h(2), claim: h(3),
                 allocation: h(4), role: ReviewRoleV1::G14, position: 0, sequence: 0 },
-            input: TransactionOutpoint::new(h(5), 0), input_amount: 100_000_000, payer_key,
-            recipient: h(6), service_sompi: 10_000_000, transaction_fee_sompi: 1_000_000,
-            change_sompi: 89_000_000,
+            // Standard PQ UTXOs have plurality 2. These exact funded values
+            // keep the two-output storage mass below the unchanged 100,000 cap.
+            input: TransactionOutpoint::new(h(5), 0), input_amount: 1_000_000_000, payer_key,
+            recipient: h(6), service_sompi: 100_000_000, transaction_fee_sompi: 1_000_000,
+            change_sompi: 899_000_000,
             envelope: NativeCarrierEnvelopeV22 { max_payload_bytes: PAYLOAD_BYTES as u64,
                 max_inputs: 1, max_outputs: 2, max_signature_script_bytes: 8192,
                 max_output_script_bytes: 69, max_sig_ops: 1, max_storage_mass: 100_000 },

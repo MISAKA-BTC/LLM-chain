@@ -10,7 +10,8 @@ fn fixture() -> (PalwStateParamsV2, PalwChainStateV2, [Hash64; 2], [Hash64; 2]) 
     let params = PalwStateParamsV2::new(100, 10, 10, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
     let policy = PalwBondBudgetPolicyV1 {
         version: PALW_BOND_BUDGET_POLICY_VERSION_V2,
-        window_daa: 50, capital_unit_sompi: 1_000, rho: 1,
+        // V2 requires the canonical ECON window; award expiry below stays 31/41.
+        window_daa: 300, capital_unit_sompi: 1_000, rho: 1,
         claims_per_unit: 2, block_units_per_unit: 2 * PALW_BUDGET_BLOCK_UNIT_V1,
         reward_per_unit_sompi: 2_000, final_weight_per_unit: 1_000,
         max_open_claims_per_bond: 1_000, slice_rights_by_rho: false,

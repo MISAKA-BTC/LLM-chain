@@ -841,7 +841,10 @@ mod tests {
         assert_eq!(quote.verify_transaction(&params, &PopulatedTransaction::new(&tx, vec![coin.clone()])).unwrap(), 1000);
         let check = |mut changed: Transaction, entry: UtxoEntry| {
             changed.finalize();
-            quote.verify_transaction(&params, &PopulatedTransaction::new(&changed, vec![entry])).is_err()
+            // Populate every input so malformed quote shapes reach the native
+            // exact-one-input guard rather than the wrapper's length assertion.
+            let entries = vec![entry; changed.inputs.len()];
+            quote.verify_transaction(&params, &PopulatedTransaction::new(&changed, entries)).is_err()
         };
         let mut changed = tx.clone();
         changed.payload.push(0);

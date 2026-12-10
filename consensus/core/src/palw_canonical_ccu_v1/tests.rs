@@ -160,9 +160,9 @@ mod additional_regressions {
         Hash64::from_bytes([n; 64])
     }
     fn small_program() -> TirProgramV1 {
-        TirProgramV1 {
+        let program = TirProgramV1 {
             version: TIR_PROGRAM_VERSION_V1,
-            prim_set_id: h(71).as_bytes(),
+            prim_set_id: misaka_palw_tir::prim::PRIM_SET_ID_V1,
             token_bound: 16,
             history_bound: HISTORY_BOUND_V1_SMALL,
             params: vec![],
@@ -198,12 +198,15 @@ mod additional_regressions {
             schedule: Schedule { pre: 0, layers: vec![], post: 1 },
             logits: 0,
             logits_scheme_id: crate::palw_step_refute::tiled_logits_scheme_id_v1().as_bytes(),
-        }
+        };
+        // RFC-0013 §10.4 retains the native TIR normal form before metering.
+        misaka_palw_tir::validate::validate(&program).unwrap();
+        program
     }
     pub(super) fn test_policy() -> CanonicalMeterPolicyV1 {
         CanonicalMeterPolicyV1 {
             version: VERSION,
-            primitive_set: h(71),
+            primitive_set: Hash64::from_bytes(misaka_palw_tir::prim::PRIM_SET_ID_V1),
             table: CanonicalCostTableV1 { version: VERSION, matmul_mac: 1, elementwise: 1, transcendental: 4, weight_dtype_priced: true },
             reference: CanonicalJobGeometryV1 { input_tokens: 3, generated_tokens: 2 },
             reference_contract: h(72),
@@ -258,8 +261,12 @@ mod additional_regressions {
     fn unknown_primitive_set_and_unmetered_select_fail_closed() {
         let mut p = small_program();
         let policy = test_policy();
+        let mut mismatched_policy = policy;
+        mismatched_policy.primitive_set = h(99);
+        assert_eq!(CheckedTirMeterV1::compile(&p.encode(), mismatched_policy).err().unwrap().kind(), io::ErrorKind::Unsupported);
+        // An unknown graph primitive set fails canonical TIR decoding first.
         p.prim_set_id = h(99).as_bytes();
-        assert_eq!(CheckedTirMeterV1::compile(&p.encode(), policy).err().unwrap().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(CheckedTirMeterV1::compile(&p.encode(), policy).err().unwrap().kind(), io::ErrorKind::InvalidData);
         p = small_program();
         p.blocks[0].nodes.insert(
             1,

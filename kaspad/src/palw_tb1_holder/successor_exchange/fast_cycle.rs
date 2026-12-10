@@ -492,15 +492,73 @@ mod tests {
     use super::*;
     #[test]
     fn policy_wait_never_loads_a_worker_seed_or_claims_final_gap_acceptance() {
-        let root = tempfile::tempdir().unwrap();
-        let mut worker = Worker {
-            params: kaspa_consensus_core::config::params::palw_t12_shipped_params(),
-            root: root.path().into(),
-            active: None,
-            protected_sources: Vec::new(),
-            last_progress: None,
-            new_payload_allowed: true,
+        use kaspa_consensus_core::{
+            palw_fast_final600::{FastFinalProfileV1, native_activation_ready},
+            palw_tb1::winner_capacity::{
+                LocalEvidencePolicy, ServiceVector, SplitFilingPolicy, fast_court::FastCourtPolicyV1,
+            },
         };
+        let root = tempfile::tempdir().unwrap();
+        let mut params = kaspa_consensus_core::config::params::palw_t12_shipped_params();
+        assert!(params.palw_fast_final600.is_none());
+        assert!(Worker::open(root.path(), &params).unwrap().is_none());
+
+        // Arithmetic fixture only: a configured profile is structurally valid,
+        // but its unadopted economics, meter, target and review keep it waiting.
+        // Shipped T12 intentionally has no fast profile and opens no worker.
+        let profile = FastFinalProfileV1 {
+            network: kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                params.net.to_string().as_bytes(), Some(params.genesis.hash)),
+            activation_daa: 900_001,
+            origin_ms: 1_700_000_000_000,
+            capacity_commitment: Hash64::from_u64_word(2),
+            carrier_policy: Hash64::from_u64_word(3),
+            job_class: Hash64::from_u64_word(4),
+            max_payload_bytes: 1_024,
+            court: FastCourtPolicyV1 {
+                version: 1,
+                service_interval_ms: 1,
+                data_ms: 1_000,
+                reexecution_ms: 180_000,
+                filing_ms: 1_000,
+                adjudication_ms: 1_000,
+                inclusion_ms: 1_000,
+                replay_units_per_ms: 1_000_000,
+                network_stock_bytes: 1 << 30,
+                evidence_bytes: 1 << 20,
+                source_body_bytes: 1 << 16,
+                max_position_tiles: 1_024,
+                local: LocalEvidencePolicy {
+                    from_daa: 1,
+                    concurrent_cases: 1,
+                    openings_per_case: 2,
+                    parameter_pieces_per_case: 1,
+                    parallel_openings: 1,
+                },
+                split: SplitFilingPolicy {
+                    from_daa: 1, cases_per_claim: 1, witness_bytes: 256,
+                    chunk_bytes: 128, min_fee_per_part: 1,
+                },
+                per_turn: ServiceVector {
+                    compute_mass: 1 << 20, transient_mass: 1 << 20, verification_units: 1_000_000,
+                },
+                aggregate_per_interval: ServiceVector {
+                    compute_mass: 1 << 24, transient_mass: 1 << 24, verification_units: 16_000_000,
+                },
+                max_active_claims: 16,
+            },
+            economics: None,
+            meter: None,
+            retarget: None,
+            max_jobs_per_cycle: 1,
+            review: None,
+        };
+        profile.validate().unwrap();
+        assert_eq!(native_activation_ready(&profile),
+            Err("MinimalGC2 activation requires CCU, target and complete review policies"));
+        params.palw_fast_final600 = Some(profile);
+        let mut worker = Worker::open(root.path(), &params).unwrap().unwrap();
+        worker.set_new_payload_admission(true);
         assert!(!worker.ready(Hash64::from_u64_word(211), 7).unwrap());
         assert!(worker.active.is_none());
         let json: serde_json::Value =
