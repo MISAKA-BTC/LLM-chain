@@ -46,6 +46,8 @@ pub mod public_material;
 pub mod pursuit;
 pub mod register;
 pub mod relay;
+#[cfg(unix)]
+pub mod registered_artifact;
 pub mod resubmit;
 pub mod template;
 #[cfg(unix)]

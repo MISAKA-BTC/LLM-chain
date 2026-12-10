@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::{
     error::Error,
     fs::{self, File},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -26,7 +26,7 @@ impl std::fmt::Display for ModelFetchPending {
 }
 impl Error for ModelFetchPending {}
 impl ModelFetchPending {
-    pub(super) fn refresh() -> Self {
+    pub fn refresh() -> Self {
         Self("registered model acquired; refreshing selected chain point".into())
     }
 }
@@ -52,15 +52,38 @@ fn local(path: &Path) -> Result<Option<TirArtifactV1>> {
     }
 }
 
-pub(super) fn open(path: Option<&Path>, network: Hash64, class: Hash64, root: Hash64) -> Result<(TirArtifactV1, bool)> {
+pub fn open(path: Option<&Path>, network: Hash64, class: Hash64, root: Hash64) -> Result<(TirArtifactV1, bool)> {
     if let Some(path) = path
         && let Some(artifact) = local(path)?
     {
         return Ok((artifact, false));
     }
     let config = std::env::var_os(POLICY).ok_or("registered artifact is missing and no operator fetch policy was configured")?;
-    let policy: Policy = serde_json::from_slice(&super::read(Path::new(&config), 64 << 10)?)?;
+    const LIMIT: usize = 64 << 10;
+    let mut bytes = Vec::new();
+    File::open(config)?.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err("registered model fetch policy exceeds byte limit".into());
+    }
+    let policy: Policy = serde_json::from_slice(&bytes)?;
     policy.fetch(network, class, root)
+}
+
+/// A resident worker releases its old chain view after a cold fetch. Its next ordinary poll checks the
+/// current offer or allocation and the original deadline before starting any numerical work.
+pub(crate) fn open_selected(path: &Path, network: Hash64, class: Hash64, root: Hash64) -> io::Result<TirArtifactV1> {
+    let artifact = match open(Some(path), network, class, root) {
+        Ok((artifact, false)) => artifact,
+        Ok((_, true)) => return Err(io::Error::new(ErrorKind::WouldBlock, ModelFetchPending::refresh())),
+        Err(error) if error.is::<ModelFetchPending>() => return Err(io::Error::new(ErrorKind::WouldBlock, error.to_string())),
+        Err(error) => return Err(io::Error::new(ErrorKind::InvalidData, error.to_string())),
+    };
+    if artifact.class().map_err(io::Error::other)?.class_id(&root) != class
+        || artifact.inventory_root().map_err(io::Error::other)?.0 != root
+    {
+        return Err(io::Error::new(ErrorKind::InvalidData, "local model differs from selected class or inventory"));
+    }
+    Ok(artifact)
 }
 
 impl Policy {

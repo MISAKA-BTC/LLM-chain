@@ -4,7 +4,7 @@ use crate::tb1_exposure::{exec_input::material_request::{LocalOriginalBody,LOCAL
     successor_dealer::common::retain_once};
 use kaspa_consensus_core::{Hash64,palw_fast_worker_v1::producer::ProducerWorkV1,
     palw_tb1::{exec_registration::ExecRegistration,material_supplier::{SupplierTerms,SupplierFunding}}};
-use misaka_palw_tir_exec::{TirExecutor,node::{TirArtifactV1,decoder_trace::DecoderPositionTrace,decoder_work::DecoderWork},
+use misaka_palw_tir_exec::{TirExecutor,node::{decoder_trace::DecoderPositionTrace,decoder_work::DecoderWork},
     readout::DecoderReadout};
 use std::{io::{self,Write,Read},fs::{File,OpenOptions},os::unix::fs::OpenOptionsExt,path::Path};
 use libcrux_ml_dsa::ml_dsa_87;
@@ -40,7 +40,7 @@ pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64,
     observation:&crate::tb1_exposure::runtime_events::Observation)->io::Result<Numerical>{
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::signing_id;
     let r=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("invalid producer execution context"))?;
-    let artifact=TirArtifactV1::open(model).map_err(invalid)?;
+    let artifact=crate::registered_artifact::open_selected(model,w.offer.offer.network,r.class_id,r.model_root)?;
     if artifact.header().layout.as_slice()!=w.layout||artifact.class().map_err(invalid)?!=w.class{
         return Err(invalid("producer artifact differs from actual registered TIR"))
     }

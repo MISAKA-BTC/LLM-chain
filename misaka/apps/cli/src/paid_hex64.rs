@@ -5,8 +5,8 @@ use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
 mod canonical_work;
-mod registered_artifact;
-pub use registered_artifact::ModelFetchPending;
+use misaka_palw_remote::registered_artifact;
+pub use misaka_palw_remote::registered_artifact::ModelFetchPending;
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},

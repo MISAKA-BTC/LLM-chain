@@ -88,6 +88,6 @@ python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --r
 
 ## 未配置の採用モデルを取得する
 
-通常のHEX64 Miner・Panelは、ローカルのモデルが未配置の場合、環境変数 `MISAKA_PAID_ARTIFACT_FETCH_CONFIG` が指すオペレーターのJSON設定を読む。設定には同じ候補版の `palw-evidence` の絶対パス（`helper`）、登録済み資料の提供元（`providers`）、キャッシュの絶対パス（`cache_dir`）、正の取得上限（`max_file_bytes`、`max_memory_bytes`、`timeout_seconds`）を指定する。`providers` は `palw-evidence artifact-hook` と同じ書式を使う。モデルに合わせて容量とメモリを設定する。
+通常のHEX64 Miner・Panelと、ノードに常駐するMinimal producer・owner再実行・G14再実行・Gate C再実行は、ローカルのモデルが未配置の場合、環境変数 `MISAKA_PAID_ARTIFACT_FETCH_CONFIG` が指すオペレーターのJSON設定を読む。設定には同じ候補版の `palw-evidence` の絶対パス（`helper`）、登録済み資料の提供元（`providers`）、キャッシュの絶対パス（`cache_dir`）、正の取得上限（`max_file_bytes`、`max_memory_bytes`、`timeout_seconds`）を指定する。`providers` は `palw-evidence artifact-hook` と同じ書式を使う。モデルに合わせて容量とメモリを設定する。
 
 初回取得はnetwork domain・class・inventory rootに結び付け、検証したファイルをキャッシュへ保存する。次回は保存済みファイルを使う。オンライン取得直後は最新の選択先端で実行条件を照合し直す。誤った既存モデルや署名済みの元期限を取得処理で置き換えない。

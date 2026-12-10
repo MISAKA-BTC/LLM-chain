@@ -31,7 +31,7 @@ pub(crate) fn replay_selected_gc2_match(
     context: &kaspa_consensus_core::palw_gc2::WorkContext, subject: &kaspa_consensus_core::palw_gc2::CertificationSubject,
     original_block: Hash64,
 ) -> io::Result<bool> {
-    use misaka_palw_tir_exec::node::{TirArtifactV1, decoder_spec::DecoderSpec};
+    use misaka_palw_tir_exec::node::decoder_spec::DecoderSpec;
     if history.original_block != original_block || history.counts != subject.counts || history.roots != subject.roots
         || history.ticket != subject.ticket || history.descriptor != context.model_descriptor
         || history.decoder.spec.inventory_root != context.model_artifact.as_bytes() {
@@ -40,7 +40,7 @@ pub(crate) fn replay_selected_gc2_match(
     kaspa_consensus_core::palw_gc2::work_weight(&context.ticket_target, &subject.ticket)
         .map_err(|_| invalid("P2 ticket misses original EXEC target"))?;
     let input = history.selected_gc2_replay_tokens(subject.attempt,subject.work_key)?;
-    let artifact = TirArtifactV1::open(model).map_err(invalid)?;
+    let artifact = crate::registered_artifact::open_selected(model, context.network_id, history.decoder.class_id, context.model_artifact)?;
     let spec = DecoderSpec::from_artifact(&artifact,history.limit,history.eos).map_err(invalid)?;
     spec.verify_registered_frame(&artifact, &history.decoder.class_id.to_string(), &context.model_descriptor.as_bytes(), &history.frame)
         .map_err(invalid)?;
@@ -64,7 +64,7 @@ fn replay_minimal_content(model:&Path,history:&kaspa_consensus_core::palw_tb1::q
     context:&kaspa_consensus_core::palw_gc2::WorkContext,subject:&kaspa_consensus_core::palw_gc2::CertificationSubject,
     original_block:Hash64,claim:Hash64,meter_policy:kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalMeterPolicyV1,
 )->io::Result<Option<kaspa_consensus_core::palw_canonical_ccu_v1::CanonicalExecutionFactsV1>>{
-    use misaka_palw_tir_exec::node::{TirArtifactV1,decoder_spec::DecoderSpec};
+    use misaka_palw_tir_exec::node::decoder_spec::DecoderSpec;
     use kaspa_consensus_core::palw_canonical_ccu_v1::CheckedTirMeterV1;
     if history.original_block != original_block || claim != subject.original_id
         || history.counts != subject.counts || history.roots != subject.roots || history.ticket != subject.ticket
@@ -74,7 +74,7 @@ fn replay_minimal_content(model:&Path,history:&kaspa_consensus_core::palw_tb1::q
     kaspa_consensus_core::palw_gc2::work_weight(&context.ticket_target, &subject.ticket)
         .map_err(|_| invalid("minimal replay Ticket misses original frozen target"))?;
     let input = history.selected_gc2_replay_tokens(subject.attempt, subject.work_key)?;
-    let artifact = TirArtifactV1::open(model).map_err(invalid)?;
+    let artifact = crate::registered_artifact::open_selected(model, context.network_id, history.decoder.class_id, context.model_artifact)?;
     let spec = DecoderSpec::from_artifact(&artifact, history.limit, history.eos).map_err(invalid)?;
     spec.verify_registered_frame(&artifact, &history.decoder.class_id.to_string(),
         &context.model_descriptor.as_bytes(), &history.frame).map_err(invalid)?;
