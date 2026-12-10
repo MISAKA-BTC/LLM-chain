@@ -120,6 +120,18 @@ def observe(config, out, commit):
                 plannedRestarts=record["plannedRestartActions"])
 
 
+def worker_timing_summary(diagnostics):
+    phases_by_attempt = {}
+    for row in diagnostics["local_attempt_durations"]:
+        if (row["status"] == "MEASURED_LOCAL_ATTEMPT" and row["outcome"] == "ok"
+                and row.get("identity_complete", True) and row["phase"] in ("job_worker", "inference")):
+            key = (row["node_id"], row["session_id"], row["attempt_id"])
+            phases_by_attempt.setdefault(key, set()).add(row["phase"])
+    paired = sum(len(phases) == 2 for phases in phases_by_attempt.values())
+    return dict(pairedLocalTimings=paired,
+                localTimingComplete=bool(paired and not diagnostics["issues"]))
+
+
 def measure(paths, run_id, out):
     if not paths:
         return dict(status="NOT_OBSERVED", reason="Stable worker event snapshots missing")
@@ -138,7 +150,8 @@ def measure(paths, run_id, out):
     diagnostics = json.loads((target / "local-attempt-diagnostics.json").read_bytes())
     return dict(status="WORKER_LOGS_REDUCED", manifestSha256=digest(target / "manifest.json"),
                 workerInstances=diagnostics["worker_instances"], issues=diagnostics["issues"],
-                diagnosticStatus=diagnostics["status"], nativeAcceptanceClaimed=False)
+                diagnosticStatus=diagnostics["status"], nativeAcceptanceClaimed=False,
+                **worker_timing_summary(diagnostics))
 
 
 def main():
@@ -192,6 +205,8 @@ def main():
         measured = report["workerMeasurement"]["status"]
         if not passed or measured == "REFUSED":
             result = 1
+        elif args.mode == "run" and not report["workerMeasurement"].get("localTimingComplete"):
+            result = 3
         elif status in ("NOT_REQUESTED", "NATIVE_SUCCESSOR_ACCEPTANCE_PASSED") and measured in (
             "NOT_REQUESTED", "WORKER_LOGS_REDUCED"
         ):
