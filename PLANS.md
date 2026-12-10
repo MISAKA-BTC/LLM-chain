@@ -2,6 +2,14 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 04:46 JST 元4台の停止と保存DBの照合
+
+元ノード4台はSIGTERMでRPCを終了し、全DBのopen ownerが0件であることを確認した。シグナルの送信元は不明。各停止DBからRocksDBと識別markerだけを個別に複製し、固定候補 `24291b0b3` のRPCでBlue 5706を読み出した。コピー4個のpost-state rootは `fd6297a506d3a85e1db10c2b7eeb256d747be2dab404ba8e48dc625321740ef1d993b3ee220564cc2e4e51ccabc1f7930c4f2f1d55332d4ab04c4e98da7e7542` で一致。Court 309行、owner0の受理1回、active担保と2 UTXOも一致した。これは元実行版a614がライブで返さなかった値を、実データ4組から候補版で読み出した結果である。Blue 5706自身のヘッダーが確約する親のbond集合にはowner0は未収載。元台帳への後続ブロック送信は未実行。
+
+全コピーの終了後、元DBファイルのdigestを再照合した。readbackの結果は `four-original-5706-readback-j914z07b/result.json`（SHA-256 `c99912197794bfadb87130b434a28f21f20449a4ce688d6075c0541b7a28fc25`）、停止の観測は `original-four-stop-vp7y7pkp/observed.json`。元台帳の再起動手順の実空き下限24,719,239,750バイトに対し、今回の隔離読取中の最低値は20,913,303,552バイト。
+
+固定版 `29df88e8d` のMac回帰は483件成功、スキップ0。G15/TB1初回復旧では、元3席に保存された承認本文と分離署名の全6件を選択取引に照合した。元round自体の失敗終端および後続の再編成を通じた復旧の一回性は未実証。証跡 `g15-tb1-journals-d5Sm0JBW/observation.json`（SHA-256 `5aa8b4dfd325ed44d53857d41b12d6272044381f1b244f439aa4eb9f4cb1d883`）。
+
 ## 12月11日 有償履歴の初回同期・分岐切替と通常売買の収支
 
 固定ノード `24291b0b3` の空のPruned・Archivalで、隔離seedからBlue 5706まで通常IBDを実行した。各6回の自動再試行を経てPrunedは43.97秒、Archivalは42.96秒で完了した。切断・単独再起動後も登録の受理1件、2 UTXO、Court 309行、状態root、決済frontierがseedと一致した。safeFrontierDaaは0、settledはfalse。別の分岐試験では原Blue 5567の受理で代替5566が外れ、原5566と5567が選択された。両モードが141ブロックを受理し、再起動後も選択枝の226取引に重複はなく、未決OriginalのCourt期限167723と責任期限170725が一致した。元4台への接続、新規採掘、署名は0。これらの履歴は公開Minimal発効前の隔離契約に属する。
