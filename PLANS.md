@@ -2,6 +2,10 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 固定版の検証結果
+
+`24291b0b3` の通常・隔離ノードをビルドし、実行ファイルのfull commitとSHA-256を照合した。heartbeatのRust回帰は通常15/15、隔離22/22。元台帳と同じ旧版での固定ブロック受理までを下記に記録する。`ab96b1e4c` の公開Minimal移行回帰は14/14、Mac自動回帰は479/479で、いずれも終了コード0。対象テストの実測範囲は[仕様・試験対応表](docs/devnet/palw-testnet-spec-audit.md)に記録した。ローカル証跡は `native-coinbase-only-nc2ziks0/completed.json`、`native-public-transition-z44_4_hi/completed.json`、`mac-fixed-ab96b1e4c/result.json`。
+
 ## 12月11日 元のBlue 5706までの再生と、隔離コピーでのowner0登録後の状態照合
 
 Macの隔離ノード `24291b0b3e742bd18b65e7cd261ec2c68efd397b`（SHA-256 `febc7f1d10cc44fa473f854e32f3729640d339b82b635c6dce436774bfb24381`）で4台の既確定履歴141ブロック・223取引をBlue 5565から再生した。再起動後も全141ブロックの本体、Blue 5704からの受理履歴、owner0の2 UTXOと担保が元の4台の記録に一致した。履歴RPCの最初の分割継続を既存の有界再読取器で完走した。
