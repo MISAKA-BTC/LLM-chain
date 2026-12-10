@@ -43,6 +43,8 @@
 
 #[cfg(feature = "private-integration-clock")]
 mod private_heartbeat;
+#[cfg(feature = "private-integration-clock")]
+mod historical_permit;
 mod submitted_child;
 mod local_mad2;
 
@@ -59,15 +61,7 @@ use std::sync::Arc;
 pub const PALW_HEARTBEAT: &str = "palw-heartbeat-miner";
 
 #[cfg(feature = "private-integration-clock")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct HistoricalHeartbeatPermit {
-    sink: kaspa_consensus_core::BlockHash,
-    daa: u64,
-    transaction_id: Option<kaspa_consensus_core::TransactionId>,
-    #[serde(default)]
-    require_local_paid_packet: bool,
-}
+use historical_permit::HistoricalHeartbeatPermit;
 
 #[cfg(feature = "private-integration-clock")]
 fn read_historical_heartbeat_permit(path: &std::path::Path) -> Result<HistoricalHeartbeatPermit, String> {
@@ -588,6 +582,9 @@ impl PalwHeartbeatMinerService {
         let permit = if let Some(path) = &self.historical_permit_path {
             match read_historical_heartbeat_permit(path) {
                 Ok(permit) if session.async_get_sink().await == permit.sink && session.get_virtual_daa_score() == permit.daa => {
+                    if permit.coinbase_only && !self.flow_context.config.params.is_paid_devnet() {
+                        return Err("coinbase-only heartbeat permit requires isolated paid Devnet".into());
+                    }
                     if let Some(child) = submitted_child::read(path, permit.sink.as_bytes()).map_err(|err| err.to_string())? {
                         let status = session.async_get_block_status(kaspa_consensus_core::BlockHash::from_bytes(child)).await;
                         if status.is_some_and(|status| status.is_utxo_valid_or_pending()) {
@@ -662,6 +659,12 @@ impl PalwHeartbeatMinerService {
                 (template, earliest, false)
             }
         };
+        #[cfg(feature = "private-integration-clock")]
+        if permit.is_some_and(|p| !p.allows_body(template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload)) {
+            self.say_hold(Some("private heartbeat waiting for a coinbase-only body on its sole permitted parent".into()));
+            self.wait_for_slot(MIN_WAIT_MS).await;
+            return Ok(PassOutcomeV1::Waited);
+        }
         let cursor_governs =
             self.flow_context.config.params.palw_clock_cursor.is_some_and(|fence| fence.is_active(template.block.header.daa_score));
         let now = kaspa_core::time::unix_now();
@@ -836,6 +839,16 @@ impl PalwHeartbeatMinerService {
         // can distinguish a retained body awaiting virtual resolution from a failed submission.
         #[cfg(feature = "private-integration-clock")]
         if let (Some(path), Some(permit)) = (&self.historical_permit_path, permit) {
+            // Recheck the final immutable block after all adaptation, mining and native preflight.
+            // A revoked permit or a nonempty body must never consume the submitted-child journal.
+            if permit.coinbase_only
+                && (session.async_get_sink().await != permit.sink
+                    || session.get_virtual_daa_score() != permit.daa
+                    || read_historical_heartbeat_permit(path).ok() != Some(permit)
+                    || !permit.allows_body(block.header.direct_parents(), &block.transactions, &block.evm_payload))
+            {
+                return Ok(PassOutcomeV1::Superseded);
+            }
             submitted_child::write(path, permit.sink.as_bytes(), hash.as_bytes()).map_err(|err| err.to_string())?;
         }
         // T12-049: a submit past the exit signal waits on a stopped pipeline forever — so it yields to

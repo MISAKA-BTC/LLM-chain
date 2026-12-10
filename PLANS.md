@@ -2,6 +2,12 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 隔離devnetの後続1ブロックの試験条件
+
+元の登録取引を再送せず、次のブロックで登録後の状態を照合するため、隔離ノードの通常heartbeat workerに、指定した親とvirtual DAAでcoinbaseだけを許すローカルpermitを追加する。通常のslot・nonce・合意検査を通し、提出前に親・DAA・permitと完成したブロック本体を再照合する。旧ノードは新書式のpermitを拒否する。
+
+固定版で通常・隔離ノードをビルドし、書式互換、追加取引・余分な親・EVM操作の拒否を検査する。停止済み台帳の独立コピーで後続ブロックとpeer伝播を観測し、親、取引本体、提出journal、両peerの選択枝を照合する。元4台の登録後state root、残りの登録、元Claimの決済はそれぞれ実台帳の証跡を要する。
+
 ## 12月9日 最新：bc45の第5世代PREPAREDまで実行、通常CLIの市場期限検査で署名前停止
 
 現稼働候補は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`。Remote Desktopから既存の隔離4台を操作し、第5世代のKEY06・通常4 Bond・用途別資金・VSSを進めた。**新規Claim、Final、受賞、決済は未成立。** 現在はblue **5,564**／DAA **2,781**の同一状態で保持している。
