@@ -134,6 +134,35 @@ class QualificationTests(unittest.TestCase):
         terminal["kind"] = "ClosedUnresolved"
         self.assertEqual(status(), "NOT_ESTABLISHED")
 
+    def test_actual_cycle_coverage_across_handover_and_window_boundary(self):
+        reducer = q.module("qualification_timing", q.CONTROLLER / "timing/timing_analysis_v3.py")
+        scale = 10**9
+        window = dict(start_monotonic_ns=0, end_monotonic_ns=3600 * scale, monotonic_domain="worker",
+                      start_utc="2026-01-01T00:00:00Z")
+        def check(points):
+            rows = [dict(first_actual_start=dict(timestamp_basis="occurrence", monotonic_domain="worker",
+                                                 monotonic_ns=t * scale)) for t in points]
+            q.check_cycle_window(reducer, window, rows, 1)
+        check([0, 600, 1200, 1800, 2400, 3000])
+        with self.assertRaisesRegex(ValueError, "gap over 600"):
+            check([0, 300, 600, 1800, 2400, 3000])
+        with self.assertRaisesRegex(ValueError, "insufficient"):
+            check([600, 1200, 1800, 2400, 3000, 3600])
+
+    def test_bounded_cycle_start_uses_occurrence_interval(self):
+        reducer = q.module("qualification_timing", q.CONTROLLER / "timing/timing_analysis_v3.py")
+        window = dict(start_monotonic_ns=0, end_monotonic_ns=3600 * 10**9, monotonic_domain="worker",
+                      start_utc="2026-01-01T00:00:00Z")
+        rows = [dict(first_actual_start=dict(timestamp_basis="bounded_occurrence", monotonic_domain="worker",
+                                             monotonic_lower_ns=t*10**9, monotonic_upper_ns=t*10**9))
+                for t in range(0, 3600, 600)]
+        rows[-1]["first_actual_start"] = dict(timestamp_basis="occurrence", monotonic_domain="peer",
+                                               utc="2026-01-01T00:50:00Z")
+        q.check_cycle_window(reducer, window, rows, 1)
+        rows[2]["first_actual_start"]["monotonic_upper_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "gap over 600"):
+            q.check_cycle_window(reducer, window, rows, 1)
+
     def test_missing_or_tampered_evidence(self):
         g = self.group("independence")
         (self.root / g["evidence"]["custodyAndControl"]["path"]).write_text("changed")

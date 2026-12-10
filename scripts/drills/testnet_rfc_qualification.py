@@ -298,6 +298,33 @@ def check_win_positions(reducer, inputs):
                 "natural win position differs from the measured window")
 
 
+def check_cycle_window(reducer, window, rows, hours):
+    """Cover the experiment with actual cycle starts, including transitions between streams."""
+    start, end = window["start_monotonic_ns"], window["end_monotonic_ns"]
+    utc_start = datetime.fromisoformat(window["start_utc"].replace("Z", "+00:00"))
+    intervals = []
+    for row in rows:
+        event = row["first_actual_start"]
+        span = reducer.bounds(event)
+        if span and span[0] == window["monotonic_domain"]:
+            _, low, high = span
+        else:
+            require(event["timestamp_basis"] == "occurrence", "cycle start lacks a comparable occurrence time")
+            stamp = datetime.fromisoformat(event["utc"].replace("Z", "+00:00"))
+            delta = stamp - utc_start
+            low = high = start + (delta.days * 86400 + delta.seconds) * 10**9 + delta.microseconds * 1000
+        require(start <= low <= high <= end, "cycle start outside the worker window")
+        # The closing instant belongs to the next measurement window.
+        if high < end:
+            intervals.append((high, low))
+    require(len(intervals) >= hours * 6, "insufficient cycle starts inside the worker window")
+    covered = start
+    for high, low in sorted(intervals):
+        require(high - covered <= 600 * 10**9, "gap over 600 seconds between actual cycle starts")
+        covered = max(covered, low)
+    require(end - covered <= 600 * 10**9, "cycle starts do not cover the end of the worker window")
+
+
 def check_issuance(state, claim):
     issuance, fees = state["actualIssuance"], state["feeFinalization"]
     quote = issuance["quote"]
@@ -423,11 +450,7 @@ def assess(args, cfg):
                                                 "stage_source_linkage_issues", "cadence_findings")), "timing or linkage gap")
         require(timed["cadence"]["status"] == "NO_OBSERVED_INTERVAL_OVER_600_SECONDS"
                 and len(timed["cadence"]["cycle_rows"]) >= hours * 6, "missing scheduled cycle starts")
-        start_utc, end_utc = utc(window["start_utc"]), utc(window["end_utc"])
-        starts = sorted(utc(r["first_actual_start"]["utc"]) for r in timed["cadence"]["cycle_rows"])
-        require(all(start_utc <= t <= end_utc for t in starts)
-                and starts[0] <= start_utc + 600 and starts[-1] >= end_utc - 600,
-                "cycle starts do not cover both ends of the measured window")
+        check_cycle_window(reducer, window, timed["cadence"]["cycle_rows"], hours)
         require(timed["generation_handovers"] and all(h["status"] == "OBSERVED" for h in timed["generation_handovers"]),
                 "generation transition unobserved")
         require(timed["natural_wins"]["status"] == "MEASURED_WINDOW_RATE", "natural win rate unobserved")
