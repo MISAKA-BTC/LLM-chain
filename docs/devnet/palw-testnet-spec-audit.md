@@ -261,7 +261,7 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 | descriptor・前任（PM01–PM03） | 合成の通常公開T12前任からの正例、前任版/ID、既存cycle・I17それぞれの欠落/不一致の個別拒否、旧設定の不変性 | 候補実測待ち |
 | native選択枝（PM04） | 実際の親block・DAA・blue・state rootとの一致、親違い・別枝・遅着・重複に対する個別の拒否又は同一結果の再生 | 候補実測待ち |
 | 移行前の資金と責任（PM05） | 旧outpoint・額・所有script・予約・未払額・原期限・frontierの前後差分、新規支出の資金源と旧契約の一回決済 | 候補実測待ち |
-| 復元（PM06） | 同じ選択点でのrestart・reorg・redo・Pruned/Archival IBDの各state rootと個別台帳項目、重複決済件数0 | 候補実測待ち |
+| 復元（PM06） | 同じ選択点でのrestart・reorg・redo・Pruned/Archival IBDの各state rootと個別台帳項目、重複決済件数0 | 25d4323c4の合成P2 V2で資金付き旧契約の親・発効子・後続子の復元、undo/redoと重複適用拒否を確認。実網の移行・両IBDは未実証 |
 
 現行の公開P2 V2では、前任のParamsとscheduleの比較でP2と同時のI17のみを変更できる。前任でcycleを有効にするには、当時すでにGC2が導入済みであることを通常の設定検査が要求する。出荷済みpresetにはこの条件を満たす前任がない。PM06の合成fixtureにおける復元試験と、実網の前任を用いた通常ノードの移行試験は別々に記録する。実網の前任・導入値・公開開始は判断待ち。
 
@@ -271,6 +271,6 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 | 受入試験 | 仕様と実行時の観測点 | 検証状況 |
 | --- | --- | --- |
 | G14 MOE3のMEV抑止 | [RFC-0016](../rfc/0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)の通常売買・市場決済から整数quote、約定、reserve、Burn、純損益を照合 | 固定版596a6db65の通常売買対照2件成功。旧隔離genesis市場の買売2件は入金・払出・reserveからBurn合計203,969 sompiを再計算。実市場の必要率、利益上限、元帳のBurn累計は未実証 |
-| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 元隔離4台の先行補充をBlue 5701で選択枝受理。Blue 5704時点で当該DAAの決済RPCは4台とも未決済。7種の障害発生から復旧までの実証は未完了 |
+| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 元隔離4台の先行補充をBlue 5701で選択枝受理。Blue 5704時点で当該DAAの決済RPCは4台とも未決済。旧隔離記録で両slotの自然落選と後続世代の受賞を確認。7種の障害発生から復旧までの実証は未完了 |
 
 合否は[RFC-0020の追加試験](../rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に従う。

@@ -3822,3 +3822,7 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 元のBlue 5704台帳は再観測でも全4台が同じ選択点・同じ署名済みowner0登録を保持した。2026-12-11 01:01 JSTの実空きは17,710,120,960 bytes、運転下限24,719,239,750 bytes。観測原本は `rdc-same-claim-settlement-20261210/mac-stale5704-readonly-11CYUYSC/result.json`。同ディレクトリの親にある `stale_heartbeat_5704_v1.py`（SHA-256 `db3abe09cfbc3b67bac2dc948449a64927426ad234920318063c75e48ef518c0`）と `stale_heartbeat_5704_tail_v1.py`（`cd05971f69819890bcb7374c8f4628709b7f6be4d504e1b6bed03d0d2ec00530`）の隔離回帰は合計17件成功。後者は先頭の復旧子を元の600秒・16子予算に含め、元署名・契約のまま既存のowner0受理判定へ接続する。実台帳での復旧子・登録受理・残9件は未実行。
 
 `2c186c6c0` のNative移行試験は6件成功・新規PM06 1件失敗。親のcarriage復元が `trailing aux212 value bytes` で終了した。通常writerはI17のV2カーソルを82 bytesで保存し、table 212の事前検査は旧8-byte slotだけを読んでいた。`25d4323c4` で旧8-byte形式とV2の読み取りを既存の状態デコーダに揃え、版・slot・bool・端数長の回帰を追加した。修正前の失敗原本は `pm06-2c186c6c0-azMlohJz/pm06.log`。
+
+修正版 `25d4323c4` の9パッケージ型検査は成功。Rustの選択回帰1,599件は1,590成功、0失敗、9 ignored。失敗していた資金付き旧契約の親・発効子・後続子のimport/undo/redoと、旧8-byte/V2 82-byteの読取回帰の両方が成功。Mac回帰は471件成功。証跡は `native-cursor-7kbE88CH/regression-status.json` と `mac-fixed-25d4323c4/result.json`。通常ノード・隔離ノード・CLIのMacビルドは埋込full commitとSHA-256を `native-cursor-7kbE88CH/artifacts.json` に記録した。
+
+同版で保存済みBlue 5565の複製から空のPruned/Archival DBへのnative P2P同期が42.8秒/43.8秒で成立した。peerを外した再起動でも選択点、PALW/UTXO commitment、Court 309行と元の9 UTXOが一致した。原本の保存照合、署名0件、採掘0件を含む `restore-cursor-25d4323c4/run-01/completed.json`。実網の公開P2 V2→Minimalの同期は未実証。
