@@ -3689,3 +3689,46 @@ GC2 PLAN/DEAL、P2 PanelEnrollmentV2、および既存EXEC public-input test fix
 ### setup readerの実import経路を統合（2026-12-10 JST）
 
 5つの通常reader API、native RPCのrate clock key、controllerの正規reader pathを接続した。実controller先行importで再現したmodule owner衝突を修正し、61既存境界と8実import順序/owner境界の計69件が独立検証を含めてPASS。process/networkを禁止した検証であり、lease/setupの実受理ではない。setup02のexact5ファイルを統合し、実checkoutのcontroller.readerからのimport smokeとSHA/diffを確認。staging manifest SHA256 `2a55fd1881e6f8020d94822b33ac7a831194200eac368c61423b90fb3bc6bdca`、repository integration receipt `41420b08e827359bb2a82106c538676a345f78156b3d946a833d22806ba133fd`。元setup01と固定native候補は保存し、追加nativeビルド・fleet切替は行っていない。
+
+### 2026-12-10 600秒先行作業の実行証跡
+
+証跡: /Users/wata/Downloads/palw-testnet-work/rdc-600s-parallel-execution-20261210T021647Z。[実行結果](../rdc-600s-parallel-execution-20261210T021647Z/RDC_600s_parallel_execution_20261210.ja.md)、RDC_600s_parallel_execution_20261210.json、source-integration/result.json。
+
+| 対象 | 通常入口・保持 | 確認 |
+|---|---|---|
+| 既存P2/Claim | native StateProof、CourtState、moe3-award、元Original | 4台一致、16proof確定位置、元期限/locked報酬/資料/署名journal保全。cold-open未実施 |
+| 5 reader | preparation.reader/load_input→setup/minimal_worker_setup_v1.py→native inspect | DutyKeysとACK依存を修正、外部strong owner/cache検査保持、23/61/8成功。source実配置確認 |
+| 候補 | 固定Rust a243b386bと既存build/regression receipts | 1557成功/5公開失敗/9除外、14修正、新規0。今回追加Cargoなし |
+| 計測/再開 | event-schema→timing_analysis_v2.py | 22成功、独立反例5件。実時計・合意時計分離、reorg alias/世代混在/境界欠落を修正 |
+| 役務・枠 | public controller記録、Bond/fee/UTXO/capacity views | 4ノード/Miner/Panel1管理者。169UTXO一致、自由資金扱いなし。採取時ROLE freeze/新resident予約欠如 |
+
+最終読取り12:01:11 JSTは4台同じblue5574/header DAA2786/virtual DAA2787、元PID/引数一致。詳細保全snapshotはblue5568時点なので、実切替前に再固定・再照合する。旧P2進行を600秒候補の実証に流用しない。元Ticket抽出は新しい署名/当選検証と区別する。serialization.rs非存在に関する互換性レビュー訂正別紙を優先する。
+
+正常lease/setup・実推論・G14/Gate C・Final・実世代引継ぎの測定は未実施。N/Tはnull、Final最大600秒保証は撤回済み。実署名/資金使用/公開配備を行っていない。source変更はPython reader1ファイルとこの進捗追記で、固定Rust/binaryを再生成していない。
+
+
+<a id="rfc-capacity-optimization-20261210-plans"></a>
+
+## 2026-12-10 — Court・共有搬送・保持容量の機能同値RFC追記
+
+利用者指示: Courtの並行反証搬送、TB1/GC2/Courtの共有枠、反証資料保持の3課題を、機能を維持したモジュール分離・オフチェーン分離等で最適化する規範を追記する。
+
+対象は既存RFC/ADR-0009・0010・0014・0018・0020と仕様監査表、GOALS/PLANSのみ。資料取得/証拠組立/搬送/裁定の責務、正規bytesを保つ直接配送とchunk再開、共通資源ベクトルと元期限への配置、ホスト別CAS/圧縮/一時領域/pin/GC、OPT01〜OPT14の同値・最大負荷・復旧条件を追記する。6時間は供給開始からの公開反証窓、600秒は開始周期と平均自然当選目標として維持する。
+
+読取り開始HEADはe18882bac1e87caf9a33a008bb740b8afa983bc9。併行作業によりHEADが進んだため、反映直前のHEADと全対象文書のSHA-256を再確認して追記する。原本文字列は保存し、他作業のGOALS/PLANSは現行内容へ追記する。署名済みP2/Minimalの予約・資料・責任、PLAN6の条件付き性、普通枠、元期限を保全し、旧640 MiBを新Minimalの採択値へ流用しない。
+
+静的確認: 既存本文を変更せず追記、相対リンク/明示anchor、OPT01〜OPT14の一意性、本文とADR・監査表の対応、空白差分、反映後SHA-256を照合する。詳細結果と反映時HEADは作業別の文書差分receiptへ記録する。Rust/バイナリ・profile・DB・起動中fleet・実鍵・契約・資金は変更しない。Cargo/実動/帯域測定/公開配備は本追記では未実施であり、容量問題解消済みとは判定しない。
+
+実装側の次の判定は、採択済みprofileの最大仕事・同時反証で、最適化後の自己完結証拠と全義務が元枠・元期限・物理供給へ収まること。独立operator・公開反証・実6時間・24時間/7日間無人運転はTestnetで別に判定し、計測と自動判定機能は開発段階で完成させる。
+
+### 解決判断のADR追記（2026-12-10、利用者追加指示）
+
+「何を満たせば解決と判断できるか」はADRへ記載する、という追加指示を反映した。ADR-0009に複数Claimの全搬送工程・残工程・適法な枠再利用・全許容開始位置、ADR-0014に候補内の一回計数・保護/条件付きの区分・全入口と復元、ADR-0018に旧640 MiBを維持した論理予約とホスト別物理予算・cold取得を、解決判断の根拠として追記した。ADR-0020に3課題の統合判断と、文書整理・設計上の容量成立・実装適合・対象構成での実証の区別を置いた。
+
+RFC-0009には既存carrier群への展開と未完了工程の追跡、RFC-0014には候補内の暫定消費の共有と非連続な適格位置、RFC-0018には保持集合の導出とローカル容量を新しい合意有効性条件にしない処理境界を補足した。RFC-0020と監査表から各ADRの判断条件を参照する。GOALSにも利用者指定の配置を記録した。今回追加した差分は11文書に限定し、既存の13文書の未commit差分を保持した。
+
+追記後の全文を読取り前の本文と予定差分に照合し、対象11文書の一致を確認した。共有ソースのHEADは別作業により進んでおり、静的検査時の観測値は568733c925a281b17ddaa347bb3275c2a4d4cc9aである。この文書編集によるcommit又はソース凍結を意味しない。
+
+静的検査ではgit diff --checkが成功、RFC/ADR各20本と現行参照エラー0件を確認した。check_design_docs.pyは既存のrfc配下ディレクトリ検出1件で変更前後とも失敗。check_docs.pyも既存の欠落参照875件（既知763件、既存baseline未収録112件）で変更前後とも失敗し、今回の増加は0件、正常参照は5400件から5414件へ増えた。全体検査を合格とは報告しない。既存の失敗や過去証跡を修正・削除して帳尻を合わせていない。
+
+文書の整合確認と分担レビューを完了した。最大負荷の数値確定、最適化の実装・型検査・帯域/保持の実測・OPT試験・実6時間/長期実証・公開発効は今回実行しておらず、3課題の実容量が解決済みとは判定していない。

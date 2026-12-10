@@ -707,3 +707,83 @@ MacとLinuxでbinary hashが異なることは当然にあり得る。比較対�
 5. [RFC-0014の難易度調整](0014-exec-schedule-and-capacity.md#最小検証gc2の自然当選と難易度調整)について、target未満と一致の境界、当選0件・1件・複数件の周期、供給の増減、観測窓の境界、reorgを検証する。同じ選択親で4台のtarget snapshotと当選判定が一致し、既登録試行のtargetが変わらないことを確認する。平均当選間隔を600秒目標と照合する。空振り・停止・搬送遅延を含む実測から、当選と正規Finalそれぞれの件数、平均、分位点、最長間隔を記録する。
 
 今回の設計採択はコードの検証合格、公開profileの具体値、Fence、配備を確定しない。
+
+
+<a id="capacity-optimization-acceptance"></a>
+
+## 搬送・共有容量・保持の最適化を判定する条件
+
+本節は2026-12-10の利用者指示による、既存機能を維持した実装最適化の規範とする。対象は[RFC-0009のCourt搬送](0009-court-and-claim-final.md#court-transport-optimization)、[RFC-0010の資料配送](0010-materials-and-funded-delivery.md#material-delivery-optimization)、[RFC-0014の共有資源処理](0014-exec-schedule-and-capacity.md#shared-capacity-optimization)、[RFC-0018の保存会計](0018-storage-pruning-and-ibd.md#storage-capacity-optimization)である。以下の表・試験IDは追跡用であり、新しいwire tag、署名domain、RPC又は合意authorityではない。
+
+### 機能同値と適用境界
+
+モデル・入力・seed・数値規則・四Root・実CCU、Miner/G14/Gate Cの担当と完全再実行、独立性、自然当選、元の公開反証機会、Bond、Slash・報酬・手数料・確認Work・MOE3・POSITION・I17の条件を維持する。600秒の開始周期と平均当選目標を、600秒以内のFinal・Court完了保証へ変更しない。モジュール分離は専任役務、別市場、追加BFT、別台帳、追加の中央schedulerを作らない。
+
+| 差分の種類 | 今回の扱い | 適用条件 |
+| --- | --- | --- |
+| 既存の正規bytesを保持するCAS、可逆圧縮、stream、取得再開、内部キュー・worker分離 | 意味を保存する最適化 | 同じ入力・契約に対する受理結果、状態root、責任、期限、会計が一致すること。cache・並列完了順・ローカル時刻で合意を変えない |
+| 署名対象、wire、予約の計数対象、受付集合、解放述語を変える差分 | 既存契約へ遡及しない | 対応する新規契約版と互換reader、計数規則、必要なprofile/発効境界を確定してから適用。版を付けるだけでは意味変更を認可しない。受理・責任・期限・会計の意味を変える差分は別途採択を要し、本最適化の認可へ含めない |
+| 上限増加、反証件数・期間の削減、担当再実行の省略、担保・料金の変更 | 本最適化の対象外 | 現行上限で成立しない場合は不足軸と量を報告し、別の判断を経ずに採用しない |
+
+先に全入口の計数と実データ経路を追う。実装上の部品を分離する際も、通常Node/CLIのquote、実受付、template、block fold、復元が同じ契約版の計数・判定を呼ぶことを確認する。旧P2の全pool予約を新Minimalへ復活させず、旧P2側の成立済み予約は元のまま保持する。
+
+### 通常経路と実装責務の対応
+
+| 対象 | 再利用・照合する入口 | 最適化の完成条件 |
+| --- | --- | --- |
+| 期限・marker・役務上界 | `consensus/core/src/palw_tb1/winner_capacity/fast_court.rs` | 元の最大事件数・最大断片・全段階の需要と期限を共通計数へ渡す。test用値を公開値へ流用しない |
+| Job受付・Court予約のClaimへの移管 | `consensus/core/src/palw_state_v2/court6h_job_capacity.rs` | 既存負荷、旧義務、未消費stockを同じ選択親で照合し、元offerから一度だけ移管する |
+| 共通carrierの資源判定 | `consensus/core/src/palw_state_v2/gc2_shared_calendar.rs`、`consensus/core/src/palw_gc2/shared_court_schedule.rs` | 保護予約と条件付き役務を区別し、実候補の全資源を共通native判定で照合する |
+| 資料の合意受付・供給開始 | `consensus/core/src/palw_state_v2/court6h_material.rs`、`consensus/core/src/palw_state_v2/minimal_review/supply.rs` | bulk取得は合意処理の外で実行する。供給開始は両承認、元Manifest/四Root/固定座標、認証opening、実支払receipt、元供給義務、実受理clockの現行照合で決定し、ローカル取得完了やcache命中を起点にしない |
+| fault/failureの保存枠 | `consensus/core/src/palw_state_v2/fast_cycle/protected.rs` | 通常行が終端・反証の保護metadataを消費せず、元の解放と復元を維持する |
+| blob・キャッシュ・GC・同期 | RFC-0010/0018に従う既存の資料reader・保存・pruning経路 | 実装時に通常の呼出し元まで対応表へ特定する。新しい外部サービスがあるという仮定で完成扱いにしない |
+
+上記は今回照合した接続対象であり、モジュール分離や性能改善が実装済みであるという記録ではない。数値を埋めたprivate fixtureの成功と、対象公開profileの資格を分ける。
+
+### 事前に固定する容量証跡
+
+対象commit・source差分・binary digest・network/genesis・契約版・profile・selected parentを固定し、同じ仕事集合と負荷について最適化前後を比較する。容量報告は、次の入力と計算結果を機械可読で出力する。
+
+| 証跡 | 必須内容 |
+| --- | --- |
+| 仕事・並行数 | 最大許可モデル/入力/positions/TRACE、現行の同時受付・交代・事件・断片上限、旧契約・準備中Job・未決tail・元料金上限 |
+| 合意資源 | marker、正規carrier bytes、compute/transient/storage Mass、署名と局所検証量、状態read/write、保持予約を元単位で計数 |
+| 時間と割当 | clock種別、最早・最遅位置、先行依存、保護予約/条件付き区分、具体的割当又は実候補条件、通常枠と旧義務の控除、余裕と不成立理由 |
+| 配送 | node/送信元/受信者別の実wire bytes、取得開始/終了、cold/warm、再送・再開、送信集約、peer fan-out、最大chunk・展開量、待ち行列、取得不能 |
+| 保存 | Node合意資料、供給者bulk、共有blob、各Claim参照、未決pin、temp、compaction、復旧領域、hot/cold別の論理量と実物理量 |
+| 時刻 | 実UTCと単調時計・process/boot識別子、合意上の受付時計を分離。ファイルmtime・予定開始を実所要時間の代わりにしない |
+
+`transport_available`等のbytes値には、その値が適用されるcalendar位置・区間・windowと更新条件を併記する。bytesを根拠なくbytes/sへ換算せず、DAA/blue/選択辺/壁時計を同一視しない。`claim_service_interval_ms = service_interval_ms * max_active_claims` を使う版では、現在の実Claim数を代入して保証間隔を短く見積もらない。公開T12のmergeset上界と隔離共有calendarのwidthの対応は対象profileで確認し、旧公開幅不整合の回帰を本最適化で合格に読み替えない。
+
+`21,600 / 600 = 36` は平均流入を仮定した参考であり最大在庫ではない。旧P2の約180 MB/pool、640 MiB stock、試験用service間隔を、新Minimalの必要保持量・採択上限・実効帯域へ自動代入しない。新しい計数でも上限に収まる証跡がなければ、容量問題の解消は未確認とする。
+
+### 必須試験
+
+以下は追加する試験要件であり、この文書更新で実行済みにはしない。各試験は通常の入口と保存・復元まで追跡し、旧契約と新契約を個別に判定する。
+
+| ID | 試験 | 合格条件 |
+| --- | --- | --- |
+| OPT01 | 同じ契約・入力の最適化前後比較 | 正規bytes・四Root・CCU・当選・承認・Court判断・資産差分・root・一回性が一致 |
+| OPT02 | 元profile最大の同時Claimで最遅反証、TB1/ROLE更新、GC2、通常処理が競合 | 元の保護枠と全資源の上限を維持し、予約モードでは依存を満たす具体配置、条件付きモードでは実候補の受理/待機/元期限終端が正しい |
+| OPT03 | 各資源軸の境界と1単位超過 | 超過軸を特定して新規の過大拘束を拒否。余った別軸やモジュール別枠で相殺しない |
+| OPT04 | 異なるpeer到着順・並列完了順・cache状態、同じ選択親 | 4 Nodeが同じ予約commitment・受理結果・状態rootを導出 |
+| OPT05 | 全量TRACEを通常Nodeへ送らず、本人G14/Gate Cと第三者反証を実施 | 両席が元の完全再実行を行い、Nodeは元の自己完結局所証拠から同じ裁定・回収を行う |
+| OPT06 | 最大仕事のcold取得、低速peer・供給者停止・破損・不完全chunk | 有界な取得先切替/再開と元公開要求が機能。取得不能を承認や供給済み、timeoutだけをSlashにしない |
+| OPT07 | 同じblobを複数Claim・異なる期限で参照 | 物理重複は減っても責任・再実行・送受信・元費用は個別に残り、一方の終端で他方の資料を消さない |
+| OPT08 | 圧縮不能・最大展開・過大展開・最大断片 | 正規byte同値を維持し、展開/組立/ハッシュのCPU・RAM・I/O・temp上界を超えない。圧縮率を安全予約の根拠にしない |
+| OPT09 | 6時間境界直前の適格申立てと未履行供給 | 起点と6時間を保持し、窓後も必要な資料・Bond・報酬を元契約の終端まで保全 |
+| OPT10 | 再送、同一証拠を別経路で搬送、二重Finish・二重解放 | 元IDで冪等処理又は正規拒否。追加の権利・料金・Slash報酬を作らない |
+| OPT11 | GCと新規参照/裁定が競合し、restart/reorg/両IBDを実施 | pin・参照・予約・受理・元署名journalが復元。欠損を空行や検証済みと扱わない |
+| OPT12 | 未決tailで容量が埋まる | 新規受付を抑え、元の保護枠・反証権・終端経路と解放可能データのGCを維持。参加・原資・適格条件を満たす処理を進め、条件付き役務は元規則の待機/未成功を許容。期限短縮や成功化で空きを作らない |
+| OPT13 | 旧P2と新Minimal、旧新計数版が同居 | 元署名・旧予約・元期限・会計・復元結果を保全。境界前後と未知版を正しく判定 |
+| OPT14 | 同じモデル以外の最大データ、複数受信者・複数保存ホスト | 共有・圧縮・温cacheがない場合も採択済み上限へ計上。ホスト別コピーと受信者別転送を隠さない |
+
+### 段階別の判定と残る不足
+
+開発段階では、モジュール接続、機能同値、静的な最悪需要検算、元期限の境界・競合・復元試験、複数600秒周期の短時間統合、実測eventと自動判定機構を完成させる。時間境界を合成した試験は期限判定の機能試験として記録し、通常網で実6時間の反証機会を提供した証拠へ流用しない。
+
+独立管理者・公開第三者・分散条件での実供給、実6時間の公開反証、24時間/7日間の無人運転と長期経済循環の実証は、Testnet側の判定として別に記録する。移行は当該試験の省略又は合格認定ではなく、試験を実施する段階の変更である。独立役務者が揃わない開発環境ではその要件を未実証のまま残し、別鍵を独立者として扱わない。
+
+最大仕事の自己完結反証が、最適化後も元のブロック枠・期間・検証・保存・供給上限を超える場合は、不足資源、必要量、供給量、対象profileを報告する。モジュール分離やオフチェーン移設だけで数学的に存在しない余力は作れない。既受理義務を保全し、現行の新規受付制限を維持する。具体的な容量profileの選定、実装・試験の合格、公開有効化はそれぞれ別の記録とする。
+
+3課題を解決と判断する根拠と条件は、利用者指示に従い[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)と同節から参照する各ADRに記す。本節はその判断に用いる実装・計測・試験の契約を定める。

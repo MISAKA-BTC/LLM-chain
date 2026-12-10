@@ -203,3 +203,19 @@
 実行結果はbranch、commit、binary digest、network/genesis、選択親、実行コマンド、終了コードを添える。実testnetの一連の行には、元claim、実行profile、artifact root、TB1 purpose/close/certificate、Panel assignment/承認、Court終端/Final、Ticket/work、一回消費、候補・受理ブロック、4台のPALW rootとUTXO commitment、決済frontier、支払/注文tx、資産の前後差を結び付ける。資料不足・受付拒否・未当選・未成熟・未実行をそれぞれ記録する。
 
 この表で全20組の章節に追跡先を割り当てた。個々の規範文すべての実装適合、旧経路すべての不達、新候補の全回帰、通常testnetでの一連の決済は別途実行・照合が必要である。
+
+
+<a id="capacity-optimization-audit"></a>
+
+## Court搬送・共有枠・資料保持の機能維持最適化（2026-12-10）
+
+この追記は利用者指定の3課題に対する規範と追跡先であり、性能改善や公開容量適合の実測結果ではない。既存の20組のRFC/ADRへ統合し、全量資料の直接取得、自己完結した局所反証、共通容量計数、物理保存と論理責任の分離を具体化した。
+
+| 課題 | 規範 | 通常入口・接続対象 | 解決判断・検証参照 |
+| --- | --- | --- | --- |
+| 複数ClaimのCourt搬送 | [RFC-0009](../rfc/0009-court-and-claim-final.md#court-transport-optimization)、[RFC-0010](../rfc/0010-materials-and-funded-delivery.md#material-delivery-optimization) | `fast_court.rs`、`court6h_material.rs`、`minimal_review/supply.rs`と通常の資料取得worker | [ADR-0009の解決判断](../adr/0009-bounded-court-and-verification-gated-final.md#court-capacity-resolution)。OPT01/02/05/06/08/09/10/14 |
+| TB1・GC2・Courtの共有枠 | [RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#shared-capacity-optimization) | `court6h_job_capacity.rs`、`gc2_shared_calendar.rs`、`shared_court_schedule.rs`、quote/template/native fold | [ADR-0014の解決判断](../adr/0014-exec-capacity-and-consensus-clock.md#shared-capacity-resolution)。OPT02/03/04/10/12/13 |
+| 反証機会と未決義務を含む保持 | [RFC-0018](../rfc/0018-storage-pruning-and-ibd.md#storage-capacity-optimization) | `fast_cycle/protected.rs`、既存資料reader・保存・pruning・IBD。bulk側の実呼出し元は実装時に特定 | [ADR-0018の解決判断](../adr/0018-bounded-storage-pruning-and-ibd.md#retention-capacity-resolution)。OPT01/03/07/08/09/11/12/13/14 |
+| 統合合否・段階 | [RFC-0020](../rfc/0020-devnet-release-and-migration.md#capacity-optimization-acceptance) | 同RFCの接続表と機械可読な容量・実時刻証跡 | [ADR-0020の統合判断](../adr/0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)。OPT01〜OPT14は追加要件、今回未実行 |
+
+照合時の主要ソースパスはRFC-0020の対応表に置く。通常Nodeのオンチェーン資料と供給者bulk、合意上の予約と実物理量を混同しない。旧P2の640 MiB、約180 MB/pool、平均36件、試験用間隔を新Minimalの採択値へ代入しない。実装・最悪容量・実供給・公開発効は未完了のまま追跡し、本追記の静的整合確認を当該試験の合格へ流用しない。
