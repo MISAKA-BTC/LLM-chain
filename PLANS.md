@@ -3653,3 +3653,12 @@ check07はCargo未起動で停止済み、source driftの観測receiptと既存�
 既存checked Original locator/sourceから6 scalarだけを返すprivate-fieldの読取projectionを追加し、RPCをそのgetterへ接続した。元source/issuerの可視性、認証、EXEC slot/reservation照合、pending状態、JSON schemaは保持する。CLIは各値の小さいjson!とMapへ分け、既存出力・値の式・評価順・エラー伝播を保持し、crate-wide recursion limitや新しいunwrapを加えない。変更は3source fileとこの記録のみ。
 
 証跡はcheckout外root-check08-compile-fixes-application.json、patch/base/proposed SHA、before backup、cargo-integrated-check08-20261209T235324Z.*。新しいclean commitと全input freezeでcheck09を再実行する。型検査・native回帰・固定node/CLI・同じ4台の実世代越え/6時間Final/後続確認Workは、この修正の時点では未合格。
+
+
+## 2026-12-10 JST — check09の後続型診断を修正
+
+2ec51b2d1の8package check09は313.07秒・exit101。前batchのRPC visibility/JSON recursionは通過し、SignedStage.model_admissionの初期化漏れ3件とROLE reference keyのu64/u8不整合2件を検出した。source/HEAD/native fixture不変、disk guard未発動を記録した。
+
+GC2 PLAN/DEAL、P2 PanelEnrollmentV2、および既存EXEC public-input test fixtureはcanonical model admissionの3carrier groupではないため、当該3initializerだけにmodel_admission: Noneを明示した。既存serde default/None省略とsubmit_stageのcanonical/metadata一致検査を保持する。ROLEは既存RecoveryPurposeの0/1/2を一度だけchecked u8変換し、同じreference_keyをlookup/entryへ渡す。panic unwrap、wire/authority/768上限の変更はない。
+
+外部root-check09-compile-fixes-application.jsonにpatch/base/proposedとbefore backupを保存。新しいclean sourceをcheck10として固定し、8packageの再型検査、同一freezeの9target native試験、固定node/CLI、同4台の通常世代越えを続ける。これらのコンパイル修正自体を実運転合格には数えない。

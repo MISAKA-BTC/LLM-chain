@@ -564,6 +564,7 @@ async fn pay(
                 common_panel_close: None,
                 g14_approval: None,
                 public_final: None,
+                model_admission: None,
                 transactions: vec![tx],
             };
             check_paid(node, view, plan, &input, &packet, &stage, parent).await?;

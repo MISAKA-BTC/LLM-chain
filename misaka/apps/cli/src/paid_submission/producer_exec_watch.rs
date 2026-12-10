@@ -731,7 +731,7 @@ mod tests {
         // Public-input binding fixture only; empty bodies are never passed to
         // assemble_stages or treated as valid registrations/consensus evidence.
         let stage = SignedStage { genesis:params.genesis.hash, pinned_block:attempt.parent, source_parent:attempt.state_parent,
-            common_panel_close:None, g14_approval:None, public_final:None, transactions:Vec::new() };
+            common_panel_close:None, g14_approval:None, public_final:None, model_admission:None, transactions:Vec::new() };
         let plan = AssemblyPlan { version:1, params:params.consensus_params_id(), consensus_schedule:params.consensus_schedule_id(),
             isolated_profile:params.isolated_gc2_profile().map(|profile| profile.id()), blue:49, daa:29, watch_until_daa:35,
             attempt, stages:vec![stage.clone(), stage] };

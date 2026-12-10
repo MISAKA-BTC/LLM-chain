@@ -44,12 +44,14 @@ impl Exchange {
         if matches!(stage, Publication::Batch) {
             return super::super::release_packets::batch(&self.root, native, (tip, import), epoch, purpose, gate);
         }
+        let reference_key = (epoch.assignment, u8::try_from(purpose.ordinal())
+            .map_err(|_| invalid("native publication purpose ordinal exceeds its byte key"))?);
         let worker = self.duty_keys.as_mut().ok_or_else(|| invalid("finite role authority disappeared"))?;
-        if worker.role_references.len() >= 768 && !worker.role_references.contains_key(&(epoch.assignment, purpose.ordinal())) {
+        if worker.role_references.len() >= 768 && !worker.role_references.contains_key(&reference_key) {
             return Err(invalid("finite native ROLE reference scan exhausted"));
         }
         super::super::release_packets::reference(native, tip, epoch, purpose, gate,
-            worker.role_references.entry((epoch.assignment, purpose.ordinal())).or_default())
+            worker.role_references.entry(reference_key).or_default())
     }
 
     fn funded_duty_key(&mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
