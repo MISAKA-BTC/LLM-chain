@@ -616,6 +616,29 @@ impl Twin<'_> {
                 }
                 Ok(())
             }
+            // A committed node contributes one opened leaf per tile. Each later
+            // lane on that same tile only repeated the placement lookup. Keep
+            // the original per-lane work charge, including for already-open tiles.
+            // Supplied nodes disclose individual indices and use the ordinary path.
+            Ref::Node(j) if !(key == self.target && self.supplied.contains(&j)) => {
+                self.tick(1)?;
+                let (block, _) = self.block_of(key.occurrence)?;
+                let tile_len = self.space.commit_tile_len(block, j)
+                    .ok_or_else(|| format!("node {j} is not a commit point"))? as usize;
+                let mut k = 0;
+                loop {
+                    let index = start + k * stride;
+                    self.leaf_read(key, j, index)?;
+                    let remaining = count - k;
+                    let lanes = if stride == 0 { remaining } else {
+                        remaining.min(1 + (tile_len - 1 - index % tile_len) / stride)
+                    };
+                    if lanes > 1 { self.tick((lanes - 1) as u64)?; }
+                    k += lanes;
+                    if k == count { return Ok(()); }
+                    self.tick(1)?;
+                }
+            }
             Ref::Param(j) if self.input_of(j).is_some() => {
                 let input = self.input_of(j).expect("checked");
                 for k in 0..count {
@@ -2289,3 +2312,7 @@ mod wide_price_arithmetic_tests {
         assert!(wide_step_preimage_bytes(u32::MAX).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "palw_tir_close_size_v1/committed_run_tests.rs"]
+mod committed_run_tests;

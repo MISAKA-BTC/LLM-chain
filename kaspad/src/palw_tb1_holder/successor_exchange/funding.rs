@@ -19,7 +19,7 @@ use kaspa_consensus_core::{
     tx::{Transaction, TransactionOutpoint},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::OpenOptions,
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
@@ -39,6 +39,7 @@ pub(super) struct Fees {
     minimal_miner_policies: HashSet<Hash64>,
     resident_mining_policies: HashSet<Hash64>,
     role_publication_policies: HashSet<Hash64>,
+    v7_role_sources: HashMap<(Hash64, u16), HashSet<TransactionOutpoint>>,
     /// One bounded history scan per authorized fee entry, across role handovers.
     batch_cursors: Vec<Option<Hash64>>,
     next: usize,
@@ -89,6 +90,7 @@ impl Fees {
         let mut minimal_miner_policies = HashSet::new();
         let mut resident_mining_policies = HashSet::new();
         let mut role_publication_policies = HashSet::new();
+        let mut v7_role_sources: HashMap<_, HashSet<_>> = HashMap::new();
         for e in plan.entries {
             if e.outpoint == "ordinary-policy" {
                 let policies = match e.packet.as_str() {
@@ -133,10 +135,26 @@ impl Fees {
             {
                 return Err(invalid("duplicate or invalid common fee input or packet name"));
             }
+            if let Some(generation) = role::fee_generation(&e.packet)? {
+                let source = point.ok_or_else(|| invalid("isolated ROLE reserve requires a real named input"))?;
+                v7_role_sources.entry((e.assignment, generation)).or_default().insert(source);
+                continue;
+            }
             rows.push((e.assignment, e.packet, point));
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
+        if !v7_role_sources.is_empty() {
+            let roots = v7_role_sources.values().flatten().copied().collect();
+            if role_publication_policies.len() != 1 || !v7_role_sources.keys().all(|(id,_)| role_publication_policies.contains(id))
+                || !resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty()
+                || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty()
+                || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty()
+                || policy.as_ref().is_none_or(|p| !p.has_only_sources(&roots))
+            {
+                return Err(invalid("isolated ROLE reserves require one dedicated payer mandate with the exact generation inputs"));
+            }
+        }
         let minimal_payments = minimal_payment::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
         if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty() || !role_publication_policies.is_empty()) && policy.is_none() {
             return Err(invalid("resident fee plan requires signed finite operation authority"));
@@ -156,6 +174,7 @@ impl Fees {
             minimal_miner_policies,
             resident_mining_policies,
             role_publication_policies,
+            v7_role_sources,
             next: 0,
             cap: plan.maximum_fee_sompi,
             payer,

@@ -177,6 +177,26 @@ impl Policy {
         Ok(())
     }
 
+    /// Check the exact fixed-width carrier costs before an owner signs its duty packet.
+    /// The reservation made with the real payload still binds all signed bytes.
+    pub(super) fn check_unsigned_cost(&self, record: &Reservation) -> io::Result<()> {
+        if let Some(prior) = self.reservations.get(&record.action) {
+            if record.admitted_daa > self.terms.drain_until_daa || record.sources != prior.sources
+                || record.source_class != prior.source_class || record.input_sompi != prior.input_sompi
+                || record.fee_sompi != prior.fee_sompi || record.signed_bytes != prior.signed_bytes {
+                return Err(invalid("stored duty carrier costs differ or its drain expired"));
+            }
+            return Ok(());
+        }
+        self.check_new(record)
+    }
+
+    pub(super) fn has_only_sources(&self, expected: &HashSet<TransactionOutpoint>) -> bool {
+        self.terms.service_income.is_none() && self.terms.confirmed_change.is_none()
+            && self.terms.authorized_sources.len() == expected.len()
+            && self.terms.authorized_sources.iter().all(|point| expected.contains(point))
+    }
+
     fn add(&mut self, record: Reservation) -> io::Result<()> {
         self.reserved_fees = self.reserved_fees.checked_add(record.fee_sompi).ok_or_else(|| invalid("fee budget overflow"))?;
         self.reserved_input = self.reserved_input.checked_add(record.input_sompi).ok_or_else(|| invalid("input budget overflow"))?;

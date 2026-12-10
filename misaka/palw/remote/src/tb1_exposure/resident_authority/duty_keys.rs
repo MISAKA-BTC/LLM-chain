@@ -38,7 +38,8 @@ impl DutyKeyPolicyTermsV1 {
     pub fn check_finite(&self) -> io::Result<()> {
         let bytes = (kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN as u64)
             .checked_mul(u64::from(self.maximum_bindings)).ok_or_else(|| bad("duty key budget overflows"))?;
-        if self.version != 1
+        if !matches!(self.version, 1 | 2)
+            || (self.version == 2 && self.profile != self.genesis)
             || [self.genesis, self.profile, self.initial_assignment, self.initial_authority, self.owner, self.worker]
                 .contains(&Hash64::default())
             || self.channels.contains(&Hash64::default())

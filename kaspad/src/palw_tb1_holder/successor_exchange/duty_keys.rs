@@ -27,9 +27,17 @@ impl Intent {
     pub(super) fn action(&self) -> io::Result<Hash64> {
         Ok(Hash64::from_bytes(*blake2b_simd::blake2b(&borsh::to_vec(self)?).as_array()))
     }
+    pub(super) fn wire_format(&self) -> (&'static [u8; 8], usize) {
+        if self.proposal.is_empty() {
+            (common_keys::TAG, common_keys::PAYLOAD_LEN)
+        } else {
+            (common_keys::SCHEDULE_TAG, common_keys::SCHEDULE_PAYLOAD_LEN)
+        }
+    }
     pub(super) fn quote_packet(&self) -> Vec<u8> {
-        let mut out = vec![0; common_keys::SCHEDULE_PAYLOAD_LEN];
-        out[..8].copy_from_slice(common_keys::SCHEDULE_TAG);
+        let (tag, size) = self.wire_format();
+        let mut out = vec![0; size];
+        out[..8].copy_from_slice(tag);
         out
     }
 }
@@ -53,7 +61,11 @@ impl Worker {
         let terms = signed.terms;
         if terms.genesis != params.genesis.hash || terms.consensus_params != params.consensus_params_id()
             || terms.consensus_schedule != params.consensus_schedule_id()
-            || params.palw_fast_final600.is_none_or(|p| p.id() != terms.profile)
+            || match terms.version {
+                1 => params.palw_fast_final600.is_none_or(|p| p.id() != terms.profile),
+                2 => !params.is_paid_rolling_court_v7() || params.palw_fast_final600.is_some() || terms.profile != terms.genesis,
+                _ => true,
+            }
         { return Err(invalid("duty key authority changes its exact native profile")); }
         let id = terms.id()?;
         retain_once(root, "resident-duty-key-authority-v1", id.as_byte_slice())?;
@@ -84,6 +96,7 @@ impl Worker {
         Ok(())
     }
     pub(super) fn id(&self) -> Hash64 { self.id }
+    pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }
     fn time(&self, daa: u64, fresh: bool) -> io::Result<()> {
         let end = if fresh { self.terms.expires_daa } else { self.terms.drain_until_daa };
@@ -109,9 +122,17 @@ impl Worker {
     }
     fn check_shape(&self, intent: &Intent) -> io::Result<()> {
         if intent.seat >= 4 || intent.generation == 0 || intent.generation > self.terms.maximum_successor_generations
-            || [intent.parent_assignment, intent.parent_authority, intent.assignment, intent.terms].contains(&Hash64::default())
-            || intent.proposal.len() != default_schedule::PROPOSAL_BYTES
+            || [intent.parent_assignment, intent.parent_authority, intent.assignment].contains(&Hash64::default())
         { return Err(invalid("duty intent changes its finite native scope")); }
+        if self.terms.version == 2 {
+            if intent.terms != Hash64::default() || !intent.proposal.is_empty() {
+                return Err(invalid("isolated original duty intent cannot contain split terms or a proposal"));
+            }
+            return Ok(());
+        }
+        if intent.terms == Hash64::default() || intent.proposal.len() != default_schedule::PROPOSAL_BYTES {
+            return Err(invalid("duty intent requires its complete authenticated proposal"));
+        }
         let proposal: DefaultScheduleProposal = borsh::from_slice(&intent.proposal)?;
         if proposal.source_parent == Hash64::default() { return Err(invalid("duty intent lacks its selected source")); }
         Ok(())
@@ -133,16 +154,16 @@ impl Worker {
         { return Err(invalid("successor owner, exposure or original duty horizon exceeds its signed authority")); }
         Ok(())
     }
-    pub(super) fn permits_current(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
-        epoch: &CommonVssEpoch) -> io::Result<bool> {
+    pub(super) fn current_generation(&self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+        epoch: &CommonVssEpoch) -> io::Result<Option<u16>> {
         handover_votes::current(native, tip, import)?;
         self.time(native.get_virtual_daa_score(), false)?;
-        let Some(seat) = epoch.keys.iter().position(|k| k == &self.keys[1]) else { return Ok(false); };
+        let Some(seat) = epoch.keys.iter().position(|k| k == &self.keys[1]) else { return Ok(None); };
         let mut permitted = None;
         native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
             if permitted.is_some() { return Err(invalid("duplicate native role publication source")); }
-            let allowed = self.permitted_generation(state, epoch.assignment)?.is_some();
-            if allowed { self.check_duty(state, epoch.assignment, seat, native.get_virtual_daa_score())?; }
+            let allowed = self.permitted_generation(state, epoch.assignment)?;
+            if allowed.is_some() { self.check_duty(state, epoch.assignment, seat, native.get_virtual_daa_score())?; }
             permitted = Some(allowed);
             Ok(())
         })?;
@@ -193,6 +214,12 @@ impl Worker {
             }
             let point = state.last_point().filter(|p| p.block == tip).ok_or(io::ErrorKind::WouldBlock)?;
             self.check_duty(state, assignment, seat, native.get_virtual_daa_score())?;
+            if self.terms.version == 2 {
+                Self::check_original(&self.params, state, assignment, point.daa_score)?;
+                found = Some(Intent { parent_assignment: epoch.assignment, parent_authority, generation: generation + 1,
+                    assignment, seat: seat as u8, terms: Hash64::default(), proposal: Vec::new() });
+                return Ok(());
+            }
             if !default_schedule::required_for_assignment(&self.params, state, assignment, point.daa_score)? {
                 return Err(invalid("resident successor binding requires the adopted TB1KEY06 native schedule"));
             }
@@ -210,8 +237,15 @@ impl Worker {
         if !called { return Err(io::ErrorKind::WouldBlock.into()); }
         Ok(found)
     }
+    fn check_original(params: &Params, state: &PalwChainStateV2, assignment: Hash64, daa: u64) -> io::Result<()> {
+        if !params.is_paid_rolling_court_v7() || common_keys::BindingConsent::requested(params,state,assignment,daa,None)?
+            != common_keys::BindingConsent::Original {
+            return Err(invalid("native duty does not accept the original isolated contract"));
+        }
+        Ok(())
+    }
     fn check_live(&self, native: &dyn ConsensusApi, state: &PalwChainStateV2,
-        intent: &Intent, proposal: &DefaultScheduleProposal, source: &PalwChainStateV2) -> io::Result<()> {
+        intent: &Intent, proposal: Option<&DefaultScheduleProposal>, source: &PalwChainStateV2) -> io::Result<()> {
         self.check_shape(intent)?;
         self.time(native.get_virtual_daa_score(), false)?;
         let Some(epoch) = CommonVssEpoch::from_state(state)? else { return Err(io::ErrorKind::WouldBlock.into()); };
@@ -226,6 +260,7 @@ impl Worker {
             native.get_virtual_daa_score(), |p| native.get_virtual_utxo_entry(*p).map(|u| u.amount)).map_err(invalid)?
         { return Err(io::ErrorKind::WouldBlock.into()); }
         let daa = state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score;
+        let Some(proposal) = proposal else { return Self::check_original(&self.params, state, intent.assignment, daa); };
         if split_contract::proposal_signing_terms(&self.params, state, intent.assignment, daa, proposal, Some(source))? != intent.terms {
             return Err(invalid("successor schedule changed after its original duty intent"));
         }
@@ -259,42 +294,52 @@ impl Worker {
     /// A saved intent owns its proposal after restart or a moving selected tip.
     pub(super) fn sign(&mut self, native: &dyn ConsensusApi, tip: Hash64, import: u64, intent: &Intent) -> io::Result<Vec<u8>> {
         let index = self.reserve_intent(intent, native.get_virtual_daa_score())?;
-        let proposal: DefaultScheduleProposal = borsh::from_slice(&intent.proposal)?;
+        let proposal: Option<DefaultScheduleProposal> = if intent.proposal.is_empty() { None }
+            else { Some(borsh::from_slice(&intent.proposal)?) };
+        let expected = proposal.as_ref().map(|_| intent.terms);
         let saved = bounded_packet(&self.root.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
+        if self.uses_v7_fee_pools() && saved.is_none() {
+            self.time(native.get_virtual_daa_score(), true)?;
+        }
         let mut result = None;
-        native.palw_tb1_read_schedule_state(tip, proposal.source_parent, &mut |source| {
-            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
-                if result.is_some() { return Err(invalid("duplicate duty signing source")); }
-                self.check_live(native, state, intent, &proposal, source)?;
+        let mut sign_at = |state: &PalwChainStateV2, source: &PalwChainStateV2| {
+            if result.is_some() { return Err(invalid("duplicate duty signing source")); }
+            self.check_live(native, state, intent, proposal.as_ref(), source)?;
+            handover_votes::current(native, tip, import)?;
+            let payload = if let Some(payload) = &saved {
+                let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+                    self.params.net.to_string().as_bytes(), Some(self.params.genesis.hash));
+                let checked = CommonDutyKeyBinding::verify_at_with_source(&self.params, payload, state, network,
+                    state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score, proposal.as_ref().map(|_| source)).map_err(invalid)?;
+                let binding = checked.binding();
+                if !payload.starts_with(intent.wire_format().0) || binding.assignment != intent.assignment || binding.seat != intent.seat
+                    || binding.signing_key != self.keys[1] || binding.channels != self.terms.channels
+                { return Err(invalid("saved duty key packet changes its signed intent")); }
+                payload.clone()
+            } else {
+                self.check_local_keys()?;
                 handover_votes::current(native, tip, import)?;
-                let payload = if let Some(payload) = &saved {
-                    let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                        self.params.net.to_string().as_bytes(), Some(self.params.genesis.hash));
-                    let checked = CommonDutyKeyBinding::verify_at_with_source(&self.params, payload, state, network,
-                        state.last_point().ok_or(io::ErrorKind::WouldBlock)?.daa_score, Some(source)).map_err(invalid)?;
-                    let binding = checked.binding();
-                    if binding.assignment != intent.assignment || binding.seat != intent.seat
-                        || binding.signing_key != self.keys[1] || binding.channels != self.terms.channels
-                    { return Err(invalid("saved duty key packet changes its signed intent")); }
-                    payload.clone()
-                } else {
-                    self.check_local_keys()?;
-                    handover_votes::current(native, tip, import)?;
-                    let payload = local_keys::sign_common_role_keys_with_proposal(
-                        &self.params, state, intent.assignment, intent.seat, &self.root.join("resident-duty-owner-87.seed"),
-                        &self.root, Some(intent.terms), Some(&proposal), Some(source)).map_err(invalid)?;
-                    // The existing helper checks actual native Bond ownership;
-                    // the policy also pins all four existing operational keys.
-                    let body: CommonDutyKeyBinding = borsh::from_slice(&payload[8..8 + common_keys::BODY_LEN])?;
-                    if body.signing_key != self.keys[1] || body.channels != self.terms.channels {
-                        return Err(invalid("runtime keyset differs from explicit duty policy"));
-                    }
-                    payload
-                };
-                result = Some(payload);
-                Ok(())
-            })
-        })?;
+                let payload = local_keys::sign_common_role_keys_with_proposal(
+                    &self.params, state, intent.assignment, intent.seat, &self.root.join("resident-duty-owner-87.seed"),
+                    &self.root, expected, proposal.as_ref(), proposal.as_ref().map(|_|source)).map_err(invalid)?;
+                // The existing helper checks actual native Bond ownership;
+                // the policy also pins all four existing operational keys.
+                let body: CommonDutyKeyBinding = borsh::from_slice(&payload[8..8 + common_keys::BODY_LEN])?;
+                if body.signing_key != self.keys[1] || body.channels != self.terms.channels {
+                    return Err(invalid("runtime keyset differs from explicit duty policy"));
+                }
+                payload
+            };
+            result = Some(payload);
+            Ok(())
+        };
+        if let Some(bound) = &proposal {
+            native.palw_tb1_read_schedule_state(tip, bound.source_parent, &mut |source| {
+                native.palw_tb1_read_schedule_state(tip, tip, &mut |state| sign_at(state, source))
+            })?;
+        } else {
+            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| sign_at(state, state))?;
+        }
         let payload = result.ok_or(io::ErrorKind::WouldBlock)?;
         // Persist before checking a changing tip: recover the same signed bytes.
         retain_once(&self.root, &self.name(index, "packet"), &payload)?;

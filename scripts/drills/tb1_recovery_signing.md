@@ -173,6 +173,31 @@ misaka --network testnet-12 --rpc "$WRPC" mining fund-tb1-release \
 
 初回認可の搬送では `approved-{assignment}/recovery-{approvalId}.packet` に旧席の署名を集約したTB1RCV03を置き、そのファイル名を `packet` に指定する。workerは署名済み本文、approval ID、全席の共通Bond、容量、選択枝のanchor、予定受付時計を再照合する。後継席の鍵登録では同じディレクトリに所有者と運用者が署名したTB1KEY02を `duty-key-{seat}.packet` として置く。鍵登録の資金指定は入力ごとに分ける。
 
+### 隔離v7の通常holderによる有限の世代継続
+
+MSKPDV07の元契約で任意の後継者が常駐するには、各管理者が通常CLIの
+`palw resident-authority prepare --kind duty-keys` で内容を確認し、
+`palw resident-authority sign --prepared <準備結果> …` で署名する。この隔離用ローカル権限は `version=2`、
+`profile=genesis` とし、初回の実assignment・authority、consensus params/schedule、
+所有者・worker・3チャネル、世代数、役務・証拠・署名の原期限、支出・記録量を明示する。
+署名済み権限はcustodyの `resident-duty-key-policy-v1.json`。対応する既存Bond所有鍵は
+`resident-duty-owner-87.seed`、稼働済みworker鍵は従来の `common-87-keys/` に置く。
+通常holderの `managed-court-archives-v1.json` で新規資料の受入容量も設定する。
+所有者が選ばれ、元の役務・担保・期限が一致すると、その席だけが既存のTB1KEY02に署名する。
+元契約が異なる席や期限外の席は、新規署名を行わない。
+
+同一fee planに `assignment=<duty authority ID>`、
+`packet=resident-role-publication-v1.packet`、`outpoint=ordinary-policy` の行を入れる。
+各世代の役務専用UTXOを `assignment=<同じID>`、
+`packet=v7-role-fee-<世代>-<連番>.packet`、`outpoint=<txid>:<index>` で事前指定する。
+世代0は初回、世代1は実際に選ばれた直後の後継。後継の鍵登録にも当該後継世代の入力を使う。
+`common-fees` の `prepare` が返すplan IDを `operation-policy` のfee_planに記入し、
+専用payerが `autonomous-operation-policy-v1.json` に署名する。authorized_sourcesは
+世代入力の和集合と一致させ、service_income・confirmed_changeは未指定とする。
+既存の用途別行と未消費の資金を保全する。新しい対象期間のために過去のjournalを初期化しない。
+選出後は同じholderの通常pollが受理済み前任の履歴をたどり、実入力と受賞前の役務を照合し、
+同じ署名journalから再開する。FastFinal向けのversion 1は引き続き既存のKEY06条件を使用する。
+
 ### SCHEDULE 候補profileの独立通信鍵と通常worker
 
 選出済み共通Bondのcustodyで、既存の3用途鍵を準備した後に

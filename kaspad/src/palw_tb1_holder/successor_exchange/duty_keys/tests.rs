@@ -114,3 +114,26 @@ fn duty_key_scope_rejects_unknown_native_authority_and_out_of_range_intents() {
     let mut changed = intent(4, 8, 1); changed.proposal.pop();
     assert!(source.check_shape(&changed).is_err());
 }
+
+#[test]
+fn original_v7_and_schedule_intents_are_disjoint_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = worker(dir.path());
+    let scheduled = intent(4, 8, 1);
+    let original = Intent { terms: Hash64::default(), proposal: Vec::new(), ..scheduled.clone() };
+    assert_eq!(original.wire_format(), (common_keys::TAG, common_keys::PAYLOAD_LEN));
+    assert_eq!(scheduled.wire_format(), (common_keys::SCHEDULE_TAG, common_keys::SCHEDULE_PAYLOAD_LEN));
+    assert!(worker.check_shape(&original).is_err());
+    worker.terms.version = 2;
+    assert!(worker.terms.check_finite().is_err());
+    worker.terms.profile = worker.params.genesis.hash;
+    worker.terms.check_finite().unwrap();
+    assert!(worker.check_shape(&scheduled).is_err());
+    assert!(worker.check_shape(&Intent { terms: h(7), ..original.clone() }).is_err());
+    worker.reserve_intent(&original, 5).unwrap();
+    worker.intents.clear();
+    worker.restore_intents().unwrap();
+    assert_eq!(worker.reserve_intent(&original, 19).unwrap(), 0);
+    assert!(worker.reserve_intent(&Intent { assignment: h(9), ..original.clone() }, 19).is_err());
+    assert!(worker.reserve_intent(&Intent { parent_authority: h(10), assignment: h(11), ..original }, 19).is_err());
+}

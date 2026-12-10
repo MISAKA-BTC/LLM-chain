@@ -273,6 +273,10 @@ impl GenesisManifest {
         [SHORT_COURT_MAGIC, MULTI_CLAIM_SHORT_COURT_MAGIC, GC2_ISOLATED_MAGIC, ROLLING_COURT_MAGIC, GC2_ROLLING_COURT_MAGIC].contains(&self.magic)
     }
 
+    pub(super) fn is_rolling_court_v7(&self) -> bool {
+        self.magic == ROLLING_COURT_MAGIC
+    }
+
     pub(super) fn rolling_court(&self) -> Option<&crate::palw_tb1::common_role::handover::CourtSchedule> {
         self.rolling_court.as_ref()
     }

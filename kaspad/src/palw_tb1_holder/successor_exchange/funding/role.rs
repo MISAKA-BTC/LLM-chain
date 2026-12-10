@@ -1,7 +1,21 @@
 //! Bounded native-lineage publication for the ordinary ROLE worker.
 //! Existing native packet builders and payer journals remain authoritative.
 use super::*;
-use kaspa_consensus_core::palw_tb1::{common_keys, split_windows::Service};
+use kaspa_consensus_core::palw_tb1::split_windows::Service;
+
+/// Explicit initial/successor spending pools in the payer's signed common plan.
+/// Generation zero is the signed initial pair; ordinals distinguish each UTXO.
+pub(super) fn fee_generation(name: &str) -> io::Result<Option<u16>> {
+    let Some(rest) = name.strip_prefix("v7-role-fee-") else { return Ok(None); };
+    let (generation, ordinal) = rest.strip_suffix(".packet").and_then(|s| s.split_once('-'))
+        .ok_or_else(|| invalid("invalid isolated ROLE fee purpose"))?;
+    let g: u16 = generation.parse().map_err(|_| invalid("invalid isolated ROLE generation"))?;
+    let i: u32 = ordinal.parse().map_err(|_| invalid("invalid isolated ROLE fee ordinal"))?;
+    if g >= 256 || g.to_string() != generation || i.to_string() != ordinal {
+        return Err(invalid("non-canonical isolated ROLE fee purpose"));
+    }
+    Ok(Some(g))
+}
 
 fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<String> {
     let mut names = vec!["role-freeze.packet".into(), "epoch-start.packet".into(), "joint-ready.packet".into()];
@@ -61,10 +75,14 @@ impl Exchange {
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
         let Some(intent) = worker.next_intent(native, tip, import, self.new_payload_admission)? else { return Ok(None); };
+        let sources = if worker.uses_v7_fee_pools() {
+            let Some(pool) = fees.v7_role_sources.get(&(worker_policy, intent.generation)) else { return Ok(None); };
+            Some(pool)
+        } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, import,
-            action, &|p| spent(p) || protected.contains(&p))? else { return Ok(None); };
+            action, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
         // the owner or any existing operational key signs a new duty.
         let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
@@ -73,10 +91,16 @@ impl Exchange {
         if spent(point) || native.get_virtual_utxo_entry(point).as_ref() != Some(&entry)
             || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point)
         { return Err(io::ErrorKind::WouldBlock.into()); }
+        if worker.uses_v7_fee_pools() {
+            let placeholder = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+                config, &fees.payer.verification_key, point, &entry, intent.quote_packet(), fees.cap).map_err(io::Error::other)?;
+            policy.check_unsigned_cost(&autonomy_policy::reservation(action, &[], &[(point, entry.clone())],
+                source_class, &placeholder, tip, import, native.get_virtual_daa_score())?)?;
+        }
         let payload = worker.sign(native, tip, import, &intent)?;
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config, &fees.payer.verification_key, point, &entry, payload.clone(), fees.cap).map_err(io::Error::other)?;
-        if payload.len() != common_keys::SCHEDULE_PAYLOAD_LEN
+        if payload.len() != intent.wire_format().1 || !payload.starts_with(intent.wire_format().0)
             || entry.amount.checked_sub(prepared.unsigned_transaction().outputs[0].value) != Some(quote.fee_sompi)
         { return Err(invalid("successor key carrier differs from its unsigned fee preflight")); }
         let binding = borsh::to_vec(&(b"MISAKA/resident-duty-key-funded/v1".as_slice(),
@@ -121,7 +145,8 @@ impl Exchange {
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
         let worker = self.duty_keys.as_ref().ok_or_else(|| invalid("role authority disappeared"))?;
-        if !worker.permits_current(native, tip, import, &epoch)? { return Ok(None); }
+        let Some(generation) = worker.current_generation(native, tip, import, &epoch)? else { return Ok(None); };
+        let v7 = worker.uses_v7_fee_pools();
         if self.current_assignment.is_none_or(|s| s.assignment != epoch.assignment) { return Ok(None); }
         let Some(seat) = self.selected_seat else { return Ok(None); };
         let blue = native.get_header(tip).map_err(io::Error::other)?.blue_score;
@@ -138,10 +163,14 @@ impl Exchange {
             let name = &candidates[index];
             let Some(packet) = self.role_packet(native, tip, import, &epoch, blue, seat, name)? else { continue; };
             let fees = self.fees.as_mut().ok_or_else(|| invalid("role payer disappeared"))?;
+            let sources = if v7 {
+                let Some(pool) = fees.v7_role_sources.get(&(worker_policy, generation)) else { return Ok(None); };
+                Some(pool)
+            } else { None };
             let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
             let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", epoch.assignment))?;
             let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, import,
-                action, &|p| spent(p) || protected.contains(&p))? else { continue; };
+                action, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { continue; };
             let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
             let binding = borsh::to_vec(&(b"MISAKA/resident-role-funded/v1".as_slice(),
@@ -165,5 +194,21 @@ impl Exchange {
             return Ok(Some(tx));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fee_generation;
+
+    #[test]
+    fn isolated_role_fee_rows_have_unambiguous_generation_and_input_ordinals() {
+        assert_eq!(fee_generation("role-freeze.packet").unwrap(), None);
+        assert_eq!(fee_generation("v7-role-fee-0-3.packet").unwrap(), Some(0));
+        assert_eq!(fee_generation("v7-role-fee-1-3.packet").unwrap(), Some(1));
+        for invalid in ["v7-role-fee-00-3.packet", "v7-role-fee-1-01.packet",
+                        "v7-role-fee-256-3.packet", "v7-role-fee-1-.packet"] {
+            assert!(fee_generation(invalid).is_err());
+        }
     }
 }

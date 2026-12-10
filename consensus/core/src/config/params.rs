@@ -5648,6 +5648,14 @@ impl Params {
             && self.genesis.hash == manifest.genesis_hash())
     }
 
+    /// Local holder authority scope for the original isolated v7 rolling-Court contract.
+    pub fn is_paid_rolling_court_v7(&self) -> bool {
+        #[cfg(feature = "private-integration-config")]
+        { self.paid_devnet_manifest().is_some_and(|manifest| manifest.is_rolling_court_v7()) }
+        #[cfg(not(feature = "private-integration-config"))]
+        { false }
+    }
+
     pub fn palw_prospective_court_close_bound(
         &self, state: &crate::palw_state_v2::PalwChainStateV2, blue: u64, daa: u64,
     ) -> std::io::Result<Option<u64>> {
