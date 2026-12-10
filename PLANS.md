@@ -3644,3 +3644,12 @@ check07はCargo未起動で停止済み、source driftの観測receiptと既存�
 型検査は同一固定sourceの8package（consensus-core / consensus / kaspad / misaka-cli / palw-remote / palw-sdk / rpc-service / pq-validator-core）を、既存EVM・paid-devnet・private-integration-clock付きで直列実行する。回帰は1257歴史選択・108supplemental・旧追加140・ignored9を維持し、後発source testsをactual native --listから一意に解決する。public width180/10の既知5失敗は除外・xfail化しない。隔離Minimalの採択width10の適合性とは別に報告する。旧snapshotの合格を新候補へ流用しない。
 
 固定full commit、全input manifest、build.rsの実40桁commit照合、Cargoログ・resource/disk監視、native実行結果と最終node/CLI digestはcheckout外evidenceへ記録する。検査中のsource変更は停止理由とし、原因修正をまとめてから再固定する。具体的な隔離profile/有限運転値は新候補のunsigned meterと実native容量を照合して決める。元期限、自然target、実独立性、旧DB/鍵/journalを推測値や強制成功で置き換えない。
+
+
+## 2026-12-10 JST — check08のコンパイラ診断を修正
+
+固定a7107e629の8package check08は277.74秒・exit101で終了し、source/HEAD/native fixture不変とdisk guard未発動を記録した。実診断はRPCからcore-private Original取得関数を呼ぶE0624とCLIの大きなjson!によるマクロ再帰上限の2種類。旧結果を成功へ読み替えず、元ログとresultを保持する。
+
+既存checked Original locator/sourceから6 scalarだけを返すprivate-fieldの読取projectionを追加し、RPCをそのgetterへ接続した。元source/issuerの可視性、認証、EXEC slot/reservation照合、pending状態、JSON schemaは保持する。CLIは各値の小さいjson!とMapへ分け、既存出力・値の式・評価順・エラー伝播を保持し、crate-wide recursion limitや新しいunwrapを加えない。変更は3source fileとこの記録のみ。
+
+証跡はcheckout外root-check08-compile-fixes-application.json、patch/base/proposed SHA、before backup、cargo-integrated-check08-20261209T235324Z.*。新しいclean commitと全input freezeでcheck09を再実行する。型検査・native回帰・固定node/CLI・同じ4台の実世代越え/6時間Final/後続確認Workは、この修正の時点では未合格。

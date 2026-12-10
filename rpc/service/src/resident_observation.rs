@@ -205,25 +205,26 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     if offer.offer.version != 2 || offer.offer.review.is_none() { return Ok(None); }
     let lease = state.fast_cycle_lease(offer.offer.lease)?.ok_or_else(||bad("minimal Original lost its native lease"))?;
     check_sequence(&lease, offer.offer.cycle_sequence)?;
-    let original = state.gc2_original_source(claim)?.ok_or_else(||bad("minimal Original lost its actual native source"))?;
+    let original = kaspa_consensus_core::palw_fast_worker_v1::minimal_review::original_observation(state, claim)?
+        .ok_or_else(||bad("minimal Original lost its actual native source"))?;
     let reservation_id = match &offer.phase {
         JobPhaseV1::ExecBound { close,slot,reservation }
-            if *close == original.work.execution_anchor && *slot == original.work.exec_slot && *reservation == original.reservation => *reservation,
+            if *close == original.execution_anchor() && *slot == original.exec_slot() && *reservation == original.reservation() => *reservation,
         _ => return Err(bad("minimal Original differs from its exact accepted EXEC slot reservation")),
     };
     let Some(set) = state.minimal_review_candidate_set(claim)? else {
         // A natural Original precedes the owner's actual work-facts admission.
         // Absence at this stage is waiting, not a fabricated or corrupt approval.
         return Ok(Some(json!({"claim":claim,"offer":offer_view(&offer)?,"lease":lease_view(&lease),
-            "original":{"block":original.original_block,"work":original.subject.work_key,
-                "executionAnchor":original.work.execution_anchor,"execSlot":original.work.exec_slot.to_string(),
-                "reservation":reservation_id,"openDaa":original.open_daa.to_string()},
+            "original":{"block":original.original_block(),"work":original.work_key(),
+                "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),
+                "reservation":reservation_id,"openDaa":original.open_daa().to_string()},
             "ownerWorkAdmissionPending":true,"candidateSet":null,"reviews":[],"dualApproval":null,
             "publicWindow":null,"nativeFinal":null,"actualIssuance":null,"retainedSourceConfirmation":null,
             "expiredUnissuedRight":null,"reason":"native Original accepted; awaiting actual owner work-facts admission"})));
     };
     set.validate()?;
-    if set.source.claim != claim || set.source.original_block != original.original_block || set.source.work_key != original.subject.work_key
+    if set.source.claim != claim || set.source.original_block != original.original_block() || set.source.work_key != original.work_key()
         || set.source.profile != offer.offer.profile || set.source.profile != lease.profile.id() {
         return Err(bad("minimal Original crosses its fixed Claim/profile namespace"));
     }
@@ -277,7 +278,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     Ok(Some(json!({"claim":claim,"offer":offer_view(&offer)?,"lease":lease_view(&lease),
         "ownerWorkAdmissionPending":false,
         "original":{"block":source.original_block,"accepted":point(&source.accepted),"admission":source.original_admission,
-            "executionAnchor":original.work.execution_anchor,"execSlot":original.work.exec_slot.to_string(),"reservation":reservation_id,
+            "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),"reservation":reservation_id,
             "work":source.work_key,"model":source.model,"registration":source.registration_id,"minerOperator":source.miner_operator,
             "executionContract":source.execution_contract,"fourRoots":source.four_roots,"resultCommitment":source.result_commitment,
             "ccu":source.work.ccu.to_string(),"jobMaximumCcu":source.work.job_max.to_string()},

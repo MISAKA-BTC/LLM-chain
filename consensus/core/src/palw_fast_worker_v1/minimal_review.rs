@@ -76,6 +76,32 @@ pub fn original_locator(state:&PalwChainStateV2,claim:Hash64)->io::Result<Option
     if source.subject.original_id!=claim||source.work.registration_id==Hash64::default(){return Err(invalid("minimal Original source identity differs"));}
     Ok(Some((source.original_block,source.work.execution_anchor)))
 }
+/// Read-only scalar projection of the existing checked Original source.
+/// This display has no decoder, public constructor, or admission authority.
+pub struct OriginalObservationV1 {
+    original_block: Hash64,
+    work_key: Hash64,
+    execution_anchor: Hash64,
+    exec_slot: u64,
+    reservation: Hash64,
+    open_daa: u64,
+}
+impl OriginalObservationV1 {
+    pub fn original_block(&self) -> Hash64 { self.original_block }
+    pub fn work_key(&self) -> Hash64 { self.work_key }
+    pub fn execution_anchor(&self) -> Hash64 { self.execution_anchor }
+    pub fn exec_slot(&self) -> u64 { self.exec_slot }
+    pub fn reservation(&self) -> Hash64 { self.reservation }
+    pub fn open_daa(&self) -> u64 { self.open_daa }
+}
+/// Remains available before owner work-facts admission and after its deadline;
+/// only the retained Original and its exact accepted v2 offer are read.
+pub fn original_observation(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<OriginalObservationV1>> {
+    let Some((original_block, execution_anchor)) = original_locator(state, claim)? else { return Ok(None); };
+    let source = state.gc2_original_source(claim)?.ok_or_else(|| invalid("minimal observation lost actual native source"))?;
+    Ok(Some(OriginalObservationV1 { original_block, work_key: source.subject.work_key,
+        execution_anchor, exec_slot: source.work.exec_slot, reservation: source.reservation, open_daa: source.open_daa }))
+}
 pub struct OriginalReplayWorkV1{
     pub history:HistoryWork,pub meter:crate::palw_canonical_ccu_v1::CanonicalMeterPolicyV1,
     pub context:WorkContext,pub subject:CertificationSubject,pub original_block:Hash64,pub claim:Hash64,
