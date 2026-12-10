@@ -2,6 +2,16 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 元のBlue 5706までの再生と、隔離コピーでのowner0登録後の状態照合
+
+Macの隔離ノード `24291b0b3e742bd18b65e7cd261ec2c68efd397b`（SHA-256 `febc7f1d10cc44fa473f854e32f3729640d339b82b635c6dce436774bfb24381`）で4台の既確定履歴141ブロック・223取引をBlue 5565から再生した。再起動後も全141ブロックの本体、Blue 5704からの受理履歴、owner0の2 UTXOと担保が元の4台の記録に一致した。履歴RPCの最初の分割継続を既存の有界再読取器で完走した。
+
+再生済みBlue 5706の別コピー2台で通常PoWによる同一の後続Blue 5707を選択した。子の本体はcoinbase 1件で、親から確定した資金取引も0件。子が確約する親の状態rootと、owner0のactive担保58,682,185,848,000 sompiが2台で一致した。時計は元4台のRPCで観測した最小時刻から1倍速で動き、起動後の時刻指示は0回。元4台はこの実験に参加していない。元の有償Claimの決済と元台帳での次ブロックは未確認。
+
+別のBlue 5565コピーでも子の本体はcoinbaseのみだったが、その子で親の既存通常取引3件（合計手数料1,529,661 sompi）が確定した。元4台の当時の実子と受理列が一致する。追加支出の確認では、子の取引本体と、親から子で選択受理された取引の両方を検査する。
+
+ローカル証跡ディレクトリは `mac-candidate-verification-bBMwdB1P`。再生は `historical-replay-pfvz8ntl/result.json`（SHA-256 `b57a6ee7a564bfc9bba59cece2ad6dbf5e5d41527652a5ac9d24f7c22e7dd67e`）、隔離子は `5706-child-loopback-36q9u87u/result.json`（`d7ee8f9f95286a443be8e211df0ab7450a40c4c058e2232778e022cc79a68210`）、親取引の再照合は `coinbase-only-readback-d50bnrfm/result.json`（`0e26837d9d3fa70e21f9fdbd7ecc05d49c7e238e64701b952945de1d9b589711`）に保存した。
+
 ## 12月11日 公開Minimalの前任・境界・会計の固定回帰
 
 PM01–04では、合成の公開P2 V2前任を使い、descriptorの各ID、cycle・I17の欠落と不一致、親の4座標、跨ぎのDAA上限、旧creditの保留・消費済み履歴を個別に検査する。PM05では同一の親と発効子に旧Original、元の予約とsource feeを置き、別bondの新Job予約を通す。元期限の解放、予算への一回の計上、再適用時のroot・journalを照合する。実UTXOへの支払い、新Jobの署名・lease受付、実網前任での移行には別の証跡を要する。
