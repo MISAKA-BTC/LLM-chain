@@ -140,11 +140,36 @@ def review(state, acceptance):
                 observedUnspentAmounts=[v["amount"] for v in expected])
 
 
+def selected_transfer(state, transfer, proof):
+    """Match the accepted transaction against four native selected-chain histories."""
+    require(proof["schema"] == "same-claim-native-worker-acceptance-proof-v1"
+            and eq(proof["selectedCheckpoint"], state["checkpoint"]), "proof checkpoint mismatch")
+    rows = proof["fourNodeAcceptance"]
+    require(eq([row["node"] for row in rows], [1, 2, 3, 4]), "four native histories required")
+    txid = transfer["transfer"]
+    expected = transfer["acceptingBlock"]
+    history = rows[0]["history"]
+    blocks = history["addedChainBlockHashes"]
+    groups = history["acceptedTransactionIds"]
+    require(not history["removedChainBlockHashes"] and blocks and blocks[-1] == state["checkpoint"]["block"]
+            and all(hex_id(block, 128) for block in blocks) and len(set(blocks)) == len(blocks)
+            and blocks == [g["acceptingBlockHash"] for g in groups], "unexpected selected proof path")
+    hits = [g["acceptingBlockHash"] for g in groups for item in g["acceptedTransactionIds"] if item == txid]
+    require(hits == [expected], "ordinary transfer must be accepted exactly once on the selected path")
+    index = blocks.index(expected)
+    require(0 < index < len(blocks) - 1, "selected acceptance lacks inclusion or proof child")
+    receipt = dict(inclusionBlock=blocks[index-1], acceptingBlock=expected, proofChild=blocks[index+1])
+    for row in rows:
+        require(eq(row["history"], history) and eq(row["transactions"][txid], receipt),
+                "native histories disagree on the selected transfer")
+    return dict(transfer=txid, **receipt)
+
+
 CHECKS = ("selected-ledger-agreement", "ordinary-transfer-outputs", "court-inventory-agreement",
-          "adjacent-selected-transition")
+          "adjacent-selected-transition", "selected-transfer-acceptance")
 
 
-def checks_for(state=None, acceptance=None, prior=None):
+def checks_for(state=None, acceptance=None, prior=None, proof=None):
     checks = {}
     if state is not None:
         checks["selected-ledger-agreement"] = checkpoint(state)
@@ -161,6 +186,9 @@ def checks_for(state=None, acceptance=None, prior=None):
     if acceptance is not None:
         require(state is not None, "acceptance requires a selected checkpoint")
         checks["ordinary-transfer-outputs"] = review(state, acceptance)
+    if proof is not None:
+        require(acceptance is not None, "native history requires the ordinary transfer receipt")
+        checks["selected-transfer-acceptance"] = selected_transfer(state, checks["ordinary-transfer-outputs"], proof)
     if prior is not None:
         require(state is not None, "prior requires a current selected checkpoint")
         old = checkpoint(prior)
@@ -182,13 +210,14 @@ def main():
     parser.add_argument("--pacer", nargs=2, metavar=("AFTER_JSON","SHA256"))
     parser.add_argument("--acceptance", nargs=2, metavar=("ACCEPTED_JSON","SHA256"))
     parser.add_argument("--prior", nargs=2, metavar=("PARENT_PACER_JSON","SHA256"))
+    parser.add_argument("--proof", nargs=2, metavar=("TRANSACTION_PROOF_JSON","SHA256"))
     parser.add_argument("--check", choices=CHECKS, help="exit 0 when this individual observation passes")
     args = parser.parse_args()
     try:
-        pairs = [args.pacer, args.acceptance, args.prior]
+        pairs = [args.pacer, args.acceptance, args.prior, args.proof]
         checks = checks_for(*(read_pinned(pair) if pair else None for pair in pairs))
         result = dict(schema="misaka.g15.evidence-inventory.v1", status="NOT_OBSERVED", checks=checks,
-                      inputs={k: p[1] for k,p in zip(("pacer","acceptance","prior"),pairs) if p},
+                      inputs={k: p[1] for k,p in zip(("pacer","acceptance","prior","proof"),pairs) if p},
                       missingForAllCases=COMMON_MISSING,
                       cases={k:dict(status="NOT_OBSERVED", source=source, missing=missing)
                              for k,(source,missing) in CASES.items()})

@@ -213,6 +213,8 @@ def coverage(path, cfg, profile_sha, hours):
     next_slot = 0
     first = previous = last = None
     expected = {n["name"]: n["p2pId"] for n in cfg["nodes"]}
+    first_native = {}
+    latest_native = {}
     with path.open(encoding="utf-8") as source:
         for line in source:
             row = json.loads(line, object_pairs_hook=pairs)
@@ -225,6 +227,10 @@ def coverage(path, cfg, profile_sha, hours):
             for n in row["nodes"]:
                 require(all(valid_id(n[k], 128) for k in ("role", "block", "root"))
                         and n["leases"] and all(valid_id(l, 128) for l in n["leases"]), "missing ROLE, lease or state identity")
+                tip = (n["block"], number(n["blue"]), number(n["daa"]), number(n["nativeMs"]))
+                if next_slot == 0:
+                    first_native[n["node"]] = tip
+                latest_native[n["node"]] = tip
             point = row["monotonicNs"]
             if previous is not None:
                 require(point > previous and utc(row["utc"]) >= utc(last["utc"]), "clock went backwards")
@@ -240,6 +246,10 @@ def coverage(path, cfg, profile_sha, hours):
     require(first is not None and next_slot == (required + period - 1) // period + 2, "incomplete sampling horizon")
     elapsed = (previous - first["monotonicNs"]) / 10**9
     require(elapsed >= required, "native sampling duration too short")
+    for node, (block, blue, daa, clock) in first_native.items():
+        last_block, last_blue, last_daa, last_clock = latest_native[node]
+        require(last_block != block and last_blue > blue and last_daa > daa and last_clock > clock,
+                "selected history or native clock did not advance for " + node)
     return dict(samples=next_slot, seconds=elapsed, startUtc=first["utc"], endUtc=last["utc"])
 
 
@@ -262,6 +272,45 @@ def review(group, keys, base):
     for k in keys:
         pin(base, group["evidence"][k])
     return group["reviewer"]
+
+
+def check_win_positions(reducer, inputs):
+    # Evaluate the same last selected-branch observations as the timing reducer.
+    issues = []
+    events, _ = reducer.select_events(inputs, issues)
+    require(not issues, "unresolved selected-branch observations")
+    window = inputs["window"]
+    for event in events:
+        if event["kind"] != "natural_win":
+            continue
+        require(valid_id(event["claim_id"], 128) and valid_id(event["native_block"], 128),
+                "natural win lacks native Claim or block identity")
+        span = reducer.bounds(event)
+        if span and span[0] == window["monotonic_domain"]:
+            _, low, high = span
+            start, end = window["start_monotonic_ns"], window["end_monotonic_ns"]
+        else:
+            require(event["timestamp_basis"] == "occurrence", "natural win lacks a comparable occurrence time")
+            low = high = utc(event["utc"])
+            start, end = utc(window["start_utc"]), utc(window["end_utc"])
+        require((event["in_window"] is True and start <= low <= high < end)
+                or (event["in_window"] is False and (high < start or low >= end)),
+                "natural win position differs from the measured window")
+
+
+def check_issuance(state, claim):
+    issuance, fees = state["actualIssuance"], state["feeFinalization"]
+    quote = issuance["quote"]
+    proof, final = state["retainedSourceConfirmation"], state["nativeFinal"]
+    require(state["courtTerminal"]["kind"] == "ClosedVerified"
+            and proof["version"] == 1 and proof["complete"] is True and proof["monetaryConsumptionChecked"] is True
+            and state["courtTerminal"]["claim"] == proof["claim"] == final["claim"] == claim
+            and proof["finalId"] == final["id"] and proof["finalBlock"] == final["block"]
+            and proof["finalSubject"] == final["subject"] and proof["selectedParent"] == issuance["source"]
+            and proof["ownWork"] == final["work"] == issuance["work"]
+            and issuance["work"] == state["original"]["work"] and issuance["reservation"] == state["original"]["reservation"]
+            and quote == state["finalizedEconomics"] and quote["claim"] == claim
+            and quote["fee_finalization"] == fees["id"], "issuance or maturity receipt differs")
 
 
 def assess(args, cfg):
@@ -297,30 +346,43 @@ def assess(args, cfg):
         reviewer = review(group, REVIEWS[name], base)
         captured = native(group)
         state = captured["state"]
+        approval = state["dualApproval"]
+        miners = approval["operators"]
+        require(isinstance(miners, list) and len(miners) == 3 and all(valid_id(m, 128) for m in miners)
+                and len(set(miners)) == 3 and miners[0] == state["original"]["minerOperator"]
+                and valid_id(approval["id"], 128) and valid_id(approval["work"], 128)
+                and approval["work"] == state["original"]["work"], "invalid original parties or approval")
+        actors = group["actualControllers" if name == "independence" else "partyControllers"]
+        require(set(actors) == set(miners) and all(isinstance(v, str) and v and v == v.strip()
+                for v in actors.values()), "incomplete or ambiguous controller identity")
         if name == "independence":
-            miners = state["dualApproval"]["operators"]
-            actors = group["actualControllers"]
-            require(len(miners) == len(set(miners)) == 3 and set(actors) == set(miners)
-                    and len(set(actors.values())) == 3 and all(isinstance(v, str) and v.strip() for v in actors.values())
-                    and miners[0] == state["original"]["minerOperator"], "common or missing real operator")
+            require(len(set(actors.values())) == 3, "common or missing real operator")
             rows = sorted(state["reviews"], key=lambda r: r["role"] != "G14")
             require([r["role"] for r in rows] == ["G14", "GateC"]
                     and all(r["acceptedReplayRowPresent"] is True for r in rows)
                     and [r["selectedReviewer"]["operator"] for r in rows] == miners[1:]
+                    and len(approval["allocations"]) == len(approval["approvalIds"]) == 2
+                    and all(len(set(ids)) == 2 and all(valid_id(i, 128) for i in ids)
+                            for ids in (approval["allocations"], approval["approvalIds"]))
+                    and [r["allocation"]["id"] for r in rows] == approval["allocations"]
+                    and all(r["allocation"]["selectedCandidate"] == r["selectedReviewer"]["panel"]
+                            and valid_id(r["selectedReviewer"]["panel"], 128)
+                            and valid_id(r["selectedReviewer"]["controlGroup"], 128) for r in rows)
                     and rows[0]["selectedReviewer"]["controlGroup"] != rows[1]["selectedReviewer"]["controlGroup"],
                     "selected independent reviewer receipts missing")
         else:
             window, terminal = state["publicWindow"], state["courtTerminal"]
             require(window["claim"] == terminal["claim"] == group["claim"]
-                    and window["originalBlock"] == state["original"]["block"]
+                    and window["originalBlock"] == state["original"]["block"] and window["approval"] == approval["id"]
+                    and valid_id(window["supply"], 128) and valid_id(terminal["block"], 128)
+                    and terminal["version"] == 2
                     and number(window["closedMs"]) - number(window["openedMs"]) == 21_600_000
                     and number(terminal["closedMs"]) >= number(window["closedMs"]),
                     "public refutation opportunity differs from original contract")
-            require(terminal["kind"] == "ClosedRefuted" and group["filerController"].strip()
-                    and group["filerController"] not in group["partyControllers"].values(),
+            filer = group["filerController"]
+            require(terminal["kind"] == "ClosedRefuted" and isinstance(filer, str)
+                    and filer and filer == filer.strip() and filer not in actors.values(),
                     "third-party or Court decision review differs")
-            require(set(group["partyControllers"]) == set(state["dualApproval"]["operators"])
-                    and all(isinstance(a, str) and a.strip() for a in group["partyControllers"].values()), "missing party custody review")
         return dict(reviewer=reviewer, claim=group["claim"], block=captured["block"])
 
     for name in ("independence", "publicRefutation"):
@@ -369,6 +431,7 @@ def assess(args, cfg):
         require(timed["generation_handovers"] and all(h["status"] == "OBSERVED" for h in timed["generation_handovers"]),
                 "generation transition unobserved")
         require(timed["natural_wins"]["status"] == "MEASURED_WINDOW_RATE", "natural win rate unobserved")
+        check_win_positions(reducer, inputs)
         return dict(reviewer=reviewer, coverage=observed, opportunities=len(timed["cadence"]["cycle_rows"]),
                     naturalWins=timed["natural_wins"]["complete_count"],
                     secondsPerWin=timed["natural_wins"]["estimated_mean_seconds_per_win"])
@@ -383,11 +446,7 @@ def assess(args, cfg):
         state = native(group)["state"]
         issuance, fees = state["actualIssuance"], state["feeFinalization"]
         quote = issuance["quote"]
-        require(state["courtTerminal"]["kind"] == "ClosedVerified" and state["retainedSourceConfirmation"]["complete"] is True
-                and state["retainedSourceConfirmation"]["finalId"] == state["nativeFinal"]["id"]
-                and issuance["work"] == state["original"]["work"] and issuance["reservation"] == state["original"]["reservation"]
-                and quote == state["finalizedEconomics"] and quote["claim"] == group["claim"]
-                and quote["fee_finalization"] == fees["id"], "issuance or maturity receipt differs")
+        check_issuance(state, group["claim"])
         nominal, panel, paid, reimbursement, unissued, issued = [
             number(quote[k]) for k in ("nominal_sompi", "panel_budget_sompi", "paid_service_sompi",
                                        "reimbursement_sompi", "unissued_sompi", "issued_sompi")]

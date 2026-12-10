@@ -3792,3 +3792,11 @@ MOE3 の `MarketAmounts::buy_atoms` と `sell_atoms` を通す通常売買の整
 元の4台では、許可済みのowner0登録を同一内容で1回だけ再署名・送信した。2026-12-10 23時52分の再観測でBlue 5704 / DAA 2851、各mempoolに同じ署名済み取引が1件あり、全台の選択先端に変化はなく `isSynced=false`。手順は24,719,239,750 bytesの実空きと同期した選択先端を要する。送信証跡は `rdc-same-claim-settlement-20261210/mac-candidate-retired-owner0-register-send-02/submitted.json`、4台の再観測は `native-ebe59c156-5AKPp8kw/owner0-live-observation.json`。登録の選択枝受理、後続役務、元Claimの成熟・決済は未実証。
 
 固定版 `596a6db65a4d902f23448de097fa4fec5cf5b1e1` の上記G14通常売買対照は2件成功、0失敗、0 ignored。証跡は `mac-candidate-verification-bBMwdB1P/g14-596a6db65-9hmIApiO/result.json` と同じディレクトリの `g14.log`。元帳全体の利益上限および実受取人への還流とBurn累計の4台照合は未実証。
+
+### 2026-12-11　Testnet計測の判定とG15通常送金の選択枝照合
+
+Testnetの公開反証では元Claimの3当事者を特定し、承認と元Work・公開窓を照合する。7日・24時間の固定窓は各peerで選択先端・blue・DAA・native時計の進展を確認し、自然当選の発生時刻と集計範囲を照合する。経済循環の判定では同一のFinal・Work・元消費・発行元を要求する。停止状態、別の割当、別Claimの決済、当選の除外、境界時刻を含む判定器の回帰は10件成功。公開網での独立性・反証・連続運転・長期経済・最終認定は未実証。
+
+G15用の通常送金対照では4台のselected-chain履歴を追加照合し、同一の入金が一箇所で受理され、証跡のinclusion/acceptance/childに対応することをBlue 5701で確認した。操作別結果は `mac-candidate-verification-bBMwdB1P/g15-selected-acceptance-5701.json`。この送金はowner0の先行補充。登録取引の選択枝受理は未確認。
+
+固定版ebe59c156の通常回帰でignoredだった `measure_claim_growth_cost` を同一テスト実行ファイルで別途実行し、成功した。Mac debugの合成終端Claim 1万/10万/100万件のcarriageは6,521,167 / 65,201,167 / 652,001,167 bytes。100万件のstate rootは857.4 ms、serializationは302.0 ms。証跡は `native-ebe59c156-5AKPp8kw/manual-claim-growth/result.json`。実台帳の保存量・release性能はこの測定の対象外。

@@ -50,7 +50,9 @@ class TestG15(unittest.TestCase):
         self.accept = transfer(self.now)
 
     def test_all_observations(self):
-        self.assertEqual({c["status"] for c in g15.checks_for(self.now,self.accept,self.old).values()}, {"PASS"})
+        checks = g15.checks_for(self.now, self.accept, self.old)
+        self.assertEqual(checks.pop("selected-transfer-acceptance")["status"], "NOT_OBSERVED")
+        self.assertEqual({c["status"] for c in checks.values()}, {"PASS"})
 
     def test_missing(self):
         self.assertEqual({c["status"] for c in g15.checks_for().values()}, {"NOT_OBSERVED"})
@@ -85,3 +87,25 @@ class TestG15(unittest.TestCase):
         self.now["nodes"][1]["snapshot"]["courtRowsSha256"]="a"*64
         with self.assertRaises(ValueError):
             g15.checks_for(self.now)
+
+    def test_native_selected_transfer(self):
+        txid = self.accept["transactionId"]
+        blocks = ["c"*128, self.now["checkpoint"]["parent"], self.now["checkpoint"]["block"]]
+        groups = [dict(acceptingBlockHash=b, acceptedTransactionIds=[txid] if i == 1 else [])
+                  for i, b in enumerate(blocks)]
+        history = dict(addedChainBlockHashes=blocks, removedChainBlockHashes=[], acceptedTransactionIds=groups)
+        receipt = dict(inclusionBlock=blocks[0], acceptingBlock=blocks[1], proofChild=blocks[2])
+        proof = dict(schema="same-claim-native-worker-acceptance-proof-v1", selectedCheckpoint=self.now["checkpoint"],
+                     fourNodeAcceptance=[dict(node=i, history=copy.deepcopy(history), transactions={txid: receipt})
+                                         for i in range(1, 5)])
+        def check():
+            return g15.checks_for(self.now, self.accept, self.old, proof)["selected-transfer-acceptance"]
+        self.assertEqual(check()["status"], "PASS")
+        proof["fourNodeAcceptance"][3]["history"]["acceptedTransactionIds"][1]["acceptedTransactionIds"].clear()
+        with self.assertRaises(ValueError):
+            check()
+        for row in proof["fourNodeAcceptance"]:
+            row["history"] = copy.deepcopy(history)
+            row["history"]["acceptedTransactionIds"][0]["acceptedTransactionIds"].append(txid)
+        with self.assertRaises(ValueError):
+            check()

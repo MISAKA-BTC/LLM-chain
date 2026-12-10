@@ -46,4 +46,8 @@ q assess --review reviewed.json --review-sha256 "$EXTERNALLY_CONFIRMED_REVIEW_SH
 
 24時間・7日間の3つの監査資料はJSONを使う。いずれにもrun、profile、startUtc、endUtcを記載する。deploymentAndCollectorCoverageにはsourceCommitとnodeSha256ByPeer（P2P ID→実稼働候補の完全SHA-256）、実配備を確認した証跡を含める。interventionJournalとfundingJournalには全窓の記録が揃った場合のcomplete、およびmanualActions配列と、実際の行為履歴を含める。署名・手動資金補充・手動介入の発生や観測漏れはその通り記録する。timingInputは同梱の `isolated-resident-controller/timing/timing_analysis_v3.py` の入力で、観測期間、運転者別に監査したcoverage、予定機会、実worker event、選択枝とreorgを処理した自然当選記録を含む。
 
+各peerについて観測の始点から終点までに選択block、blue score、DAA、native時計が進んだことを照合する。期間途中のreorgは許容する。自然当選は選択枝確定後のClaim・blockの識別子、実発生時刻または同一monotonic domainの計測区間を照合し、測定窓への算入・除外と矛盾する記録は未実証とする。Court・経済の評価では元の承認者、公開窓の承認ID、有償発行に対応する同一Final・Work・selected parentと消費確認を照合する。
+
 assessの結果は標準出力へJSONで返す。終了コード0は全項目に必要な外部審査と観測の照合成立、1は不足または不一致、2は入力エラー。確定済みの認定は証跡として取り込む。Macのfixture、自己申告だけの集計、別世代の短期fixture、手動当選や短縮窓をTestnetの実測に含めない。
+
+自然当選の計測窓は開始時刻を含み、終了時刻を含まない。境界をまたぐ発生時刻の推定区間は未確定として扱う。

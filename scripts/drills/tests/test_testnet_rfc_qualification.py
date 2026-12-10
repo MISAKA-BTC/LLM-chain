@@ -42,7 +42,7 @@ class QualificationTests(unittest.TestCase):
         return dict(decision="accepted", reviewer="offline fixture reviewer", evidence=evidence)
 
     def captured(self, name, state):
-        state.update(claim=self.ident, original=dict(block=self.ident, minerOperator="owner"))
+        state.update(claim=self.ident, original=dict(block=self.ident, minerOperator=self.ident, work=self.ident))
         data = dict(schema="misaka-public-claim-readback-v1", run="fixture", profile=self.profile, claim=self.ident,
                     block=self.ident, observedPoints=[dict(block=self.ident, root=self.ident)] * 4,
                     peers=[n["p2pId"] for n in self.nodes], state=state)
@@ -81,30 +81,50 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(len(result["results"]), 6)
         self.assertTrue(all(r["status"] == "NOT_ESTABLISHED" for r in result["results"].values()))
 
+    def approval(self):
+        return dict(id=self.ident, work=self.ident, operators=[c * 128 for c in "123"],
+                    allocations=[c * 128 for c in "45"], approvalIds=[c * 128 for c in "67"])
+
     def test_reviewed_operators_must_be_distinct_actual_managers(self):
         g = self.group("independence")
-        actors = {"owner": "one", "g14": "two", "gate": "three"}
-        state = dict(dualApproval=dict(operators=list(actors)), reviews=[
-            dict(role=r, acceptedReplayRowPresent=True, selectedReviewer=dict(operator=a, controlGroup=a))
-            for r,a in (("G14", "g14"), ("GateC", "gate"))])
+        approval = self.approval()
+        actors = dict(zip(approval["operators"], ("one", "two", "three")))
+        state = dict(dualApproval=approval, reviews=[
+            dict(role=r, acceptedReplayRowPresent=True, allocation=dict(id=identifier, selectedCandidate=a),
+                 selectedReviewer=dict(operator=a, controlGroup=a, panel=a))
+            for r,a,identifier in zip(("G14","GateC"), approval["operators"][1:], approval["allocations"])])
         g.update(actualControllers=actors, claim=self.ident, claimReadback=self.captured("claim", state))
         self.doc["independence"] = g
         self.assertEqual(self.evaluate()["results"]["independence"]["status"], "PASS")
-        actors["gate"] = "two"
+        state["reviews"][1]["allocation"]["id"] = approval["allocations"][0]
+        g["claimReadback"] = self.captured("claim", state)
+        self.assertEqual(self.evaluate()["results"]["independence"]["status"], "NOT_ESTABLISHED")
+        state["reviews"][1]["allocation"]["id"] = approval["allocations"][1]
+        g["claimReadback"] = self.captured("claim", state)
+        actors[approval["operators"][2]] = "two"
         self.assertEqual(self.evaluate()["results"]["independence"]["status"], "NOT_ESTABLISHED")
 
     def test_refutation_preserves_original_clock_and_third_party(self):
         g = self.group("publicRefutation")
-        actors = {"owner": "one", "g14": "two", "gate": "three"}
-        window = dict(claim=self.ident, openedMs="1", closedMs="21600001", originalBlock=self.ident)
-        terminal = dict(claim=self.ident, closedMs=21600001, kind="ClosedRefuted")
-        state = dict(dualApproval=dict(operators=list(actors)), publicWindow=window, courtTerminal=terminal)
+        approval = self.approval()
+        actors = dict(zip(approval["operators"], ("one", "two", "three")))
+        window = dict(claim=self.ident, openedMs="1", closedMs="21600001", originalBlock=self.ident, approval=self.ident, supply=self.ident)
+        terminal = dict(claim=self.ident, closedMs=21600001, kind="ClosedRefuted", version=2, block=self.ident)
+        state = dict(dualApproval=approval, publicWindow=window, courtTerminal=terminal)
         self.doc["publicRefutation"] = g
         def status():
             g.update(claim=self.ident, claimReadback=self.captured("claim", state), partyControllers=actors)
             return self.evaluate()["results"]["publicRefutation"]["status"]
         g["filerController"] = "external"
         self.assertEqual(status(), "PASS")
+        parties = approval["operators"]
+        approval["operators"], saved = [], dict(actors)
+        actors.clear()
+        self.assertEqual(status(), "NOT_ESTABLISHED")
+        approval["operators"] = parties
+        actors.update(saved)
+        g["filerController"] = " one "
+        self.assertEqual(status(), "NOT_ESTABLISHED")
         g["filerController"] = "one"
         self.assertEqual(status(), "NOT_ESTABLISHED")
         g["filerController"] = "external"
@@ -122,6 +142,22 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "relative evidence"):
             q.pin(self.root, {"path": "../other", "sha256": self.profile})
 
+    def test_win_on_window_boundary_has_one_classification(self):
+        from types import SimpleNamespace
+        win = dict(kind="natural_win", claim_id=self.ident, native_block=self.ident, in_window=True)
+        span = ["clock", 1, 1]
+        reducer = SimpleNamespace(select_events=lambda inputs, issues: ([win], None), bounds=lambda event: span)
+        inputs = dict(window=dict(monotonic_domain="clock", start_monotonic_ns=1, end_monotonic_ns=2))
+        q.check_win_positions(reducer, inputs)
+        win["in_window"] = False
+        with self.assertRaises(ValueError):
+            q.check_win_positions(reducer, inputs)
+        span[1:] = [2, 2]
+        q.check_win_positions(reducer, inputs)
+        win["in_window"] = True
+        with self.assertRaises(ValueError):
+            q.check_win_positions(reducer, inputs)
+
     def test_day_horizon_reduces_full_interval_and_rejects_manual_intervention(self):
         # Exercise the production timing reducer and the collector's scheduling without waiting a day.
         from datetime import timedelta
@@ -134,6 +170,11 @@ class QualificationTests(unittest.TestCase):
         for n, name in zip(self.nodes, fixture.NODES):
             n["name"] = name
         timing["evidence_kind"] = "live"  # exercise the reader under synthetic test custody
+        for e in timing["events"]:
+            if e.get("claim_id"):
+                e["claim_id"] = q.digest(e["claim_id"].encode()) * 2
+            if e.get("native_block"):
+                e["native_block"] = q.digest(e["native_block"].encode()) * 2
         for i in range(4, 144):
             timing["schedule"].append(dict(stream_id="miner", cycle=i, lease_id="lease-g1", generation="g1"))
             for kind, delta in (("job_started", 0), ("inference_started", 1), ("inference_finished", 2)):
@@ -160,16 +201,44 @@ class QualificationTests(unittest.TestCase):
         clock = Clock()
         capture = self.root / "samples"
         args = Namespace(hours=24, output=capture, profile_sha256=self.profile)
-        with patch.object(q, "time", clock), patch.object(q, "datetime", clock), patch.object(q, "connection", return_value=(None,None)), patch.object(q, "sample", return_value=rows):
+        with patch.object(q, "time", clock), patch.object(q, "datetime", clock), patch.object(q, "connection", return_value=(None,None)), patch.object(q, "sample", side_effect=lambda *a: self.progress(rows, clock.t // 10**9)):
             q.collect(args, self.cfg)
         group["samples"] = dict(path=capture.name, sha256=q.file_digest(capture))
         group["timingInput"] = self.store("events",timing)
         output=self.evaluate()["results"]["unattended24"]
         self.assertEqual(output["status"], "PASS", output)
         self.assertEqual(output["observation"]["opportunities"],144)
+        selected = next(e for e in timing["events"] if e["kind"] == "natural_win")
+        for event in timing["events"]:
+            if event["kind"] == "natural_win" and event["claim_id"] == selected["claim_id"]:
+                event["in_window"] = False
+        group["timingInput"] = self.store("out-of-window", timing)
+        self.assertEqual(self.evaluate()["results"]["unattended24"]["status"], "NOT_ESTABLISHED")
+        group["timingInput"] = dict(path="events", sha256=q.file_digest(self.root / "events"))
         receipt["manualActions"] = ["topup"]
         group["evidence"]["fundingJournal"] = self.store("fundingJournal", receipt)
         self.assertEqual(self.evaluate()["results"]["unattended24"]["status"], "NOT_ESTABLISHED")
+
+    def progress(self, rows, point):
+        return [dict(row, block=f"{point+1:0128x}", blue=point, daa=point, nativeMs=point*1000) for row in rows]
+
+    def test_settlement_requires_the_same_final_and_consumed_work(self):
+        x = self.ident
+        quote = dict(claim=x, fee_finalization=x)
+        proof = dict(version=1, complete=True, monetaryConsumptionChecked=True, claim=x, ownWork=x,
+                     finalId=x, finalBlock=x, finalSubject=x, selectedParent=x)
+        state = dict(original=dict(work=x,reservation=x), courtTerminal=dict(kind="ClosedVerified", claim=x),
+                     nativeFinal=dict(id=x,block=x,subject=x,work=x,claim=x), retainedSourceConfirmation=proof,
+                     actualIssuance=dict(quote=quote, source=x, work=x, reservation=x),
+                     finalizedEconomics=quote, feeFinalization=dict(id=x))
+        q.check_issuance(state,x)
+        for field, wrong in (("claim","2"*128),("monetaryConsumptionChecked",False),("selectedParent","3"*128)):
+            with self.subTest(field=field):
+                previous = proof[field]
+                proof[field] = wrong
+                with self.assertRaises(ValueError):
+                    q.check_issuance(state,x)
+                proof[field] = previous
 
     def test_native_coverage_rejects_gaps_errors_and_short_windows(self):
         path = self.root / "samples"
@@ -180,11 +249,18 @@ class QualificationTests(unittest.TestCase):
                          block=self.ident, root=self.ident) for n in self.nodes]
             records.append(dict(hours=24, slot=slot, schema="misaka-testnet-sample-v1", run="fixture", profile=self.profile,
                                 utc=datetime.fromtimestamp(timestamp, timezone.utc).isoformat(), monotonicNs=timestamp*10**9+3,
-                                scheduledNs=timestamp*10**9, elapsedNs=3, nodes=rows))
+                                scheduledNs=timestamp*10**9, elapsedNs=3, nodes=self.progress(rows,timestamp)))
         def check(records):
             path.write_text("".join(json.dumps(r)+"\n" for r in records))
             return q.coverage(path, self.cfg, self.profile, 24)
         self.assertEqual(check(records)["samples"], 146)
+        # Interior reorgs do not invalidate coverage when all four histories advance overall.
+        self.assertEqual(check(records[:8]+[dict(records[8], nodes=records[3]["nodes"])]+records[9:])["samples"],146)
+        for field in ("blue", "daa", "nativeMs", "block"):
+            frozen = [dict(row, nodes=[dict(row["nodes"][0], **{field: records[0]["nodes"][0][field]}),
+                                      *row["nodes"][1:]]) for row in records]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(frozen)
         for rows in (records[:-1], records[:4]+records[5:], [dict(records[0], error="timeout")] + records[1:],
                      [dict(records[0], nodes=records[0]["nodes"][:3])] + records[1:]):
             with self.assertRaises(ValueError):
