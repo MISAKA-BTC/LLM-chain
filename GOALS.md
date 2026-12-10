@@ -168,3 +168,8 @@ RFC/ADR-0018・0019・0020 の隔離検証入口は [4台の起動manifest](docs
 ## 2026-12-10 — RDC集約後の残作業を完了する依頼
 
 ユーザー提示の8e9826cf6から、固定候補回帰、実Node/CLIと4台設定、通常lease/setup、同一Claimの後続Work・MOE3・POSITIONを証跡で接続する。既存P2実運転と新Minimalの採択・独立性・実入力は分けて検証する。通常経路、元契約、期限、責任、実資金を維持し、過去の成功やfixtureだけを4台決済とみなさない。公開配備とpreへのpushは対象外。実行中の同じ4ノードの所有を競合させず、共有運転/検証lockを使用する。詳細と未完了条件はPLANS.md末尾およびRDC残作業記録へ残す。
+
+
+### 2026-12-10 JST — 実管理関係の確認
+
+利用者は今回、4ノード・Miner・Panelの全鍵を1人で管理していると明示した。既存P2の通常処理・同一Claim決済・4台会計一致を実証する。新Minimalのstartup/lease/setupは実descriptor・adoption・権限・installの根拠で確認し、独立候補成立の合格条件は元のまま維持する。4鍵を4つの独立した管理者として宣言しない。事実の宣言だけでnative採択・署名権限を生成しない。固定a243のnative資格結果は [検証記録](docs/devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md) を参照。

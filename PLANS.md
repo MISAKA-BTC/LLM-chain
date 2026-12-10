@@ -3673,3 +3673,19 @@ GC2 PLAN/DEAL、P2 PanelEnrollmentV2、および既存EXEC public-input test fix
 同じ過去1257件・追加候補を保持し、既知公開5失敗も通常実行に残す。新たな型検査相当のtest compilationと回帰を一括実行し、未実施を合格としない。checkout外の `../rdc-c462-completion-evidence-20261210/continuation-regression-20261210/` にmanifest、full commit、同じcache/toolchain/flags、native fixture、test artifactと結果を保存する。Python reader・GC2 controllerの独立作業は別のevidence stagingで行い、検証中checkoutを変更しない。
 
 実4台では元owner recoveryが3 childrenを生成後、観測中の `GC2 virtual chain changed during the read` により証跡処理だけ失敗した。元failureを保持し、同じread-only oracleを再実行した結果、blue5568/DAA2783、同一block344ec26f…で全4台PASS。3件のordinary carrier受付、P2状態・新規責任lotが0、既存責任UTXOとsource/liability行の不変を確認。証跡 `../rdc-same-claim-settlement-20261210/continuation-rejected-carrier-readonly-01/result.json` SHA256 d13ed5ce44c320beadcfc0bddbc7150116cb9e1dc05f37bd5e5fe0169d663522。これを元operationの成功へ書換えていない。新しいClaimのFinal/受賞/成熟/MOE3/POSITIONはまだ未確認。
+
+
+## 2026-12-10 JST — 固定a243のnative検証・候補資格を完了
+
+固定 `a243b386b100a4d3d029e5e0b0182f351bcaacff` の9対象no-run02、8package check11、Node/CLI buildがexit0。実回帰1,571件は1,557 passed /5 failed /9 ignoredで、fixture修正対象14件が通り、新規失敗なし。既知公開5失敗と元runnerの失敗フラグを保持した。元511資料のSHA一致、39Rustパッチの吸収/後続実装への置換を照合した。詳細・全失敗名・証跡hashは [RDC native検証結果](docs/devnet/RDC_NATIVE_QUALIFICATION_20261210.ja.md)。
+
+固定Node SHA256 `d149f44137d8092aa5bca05a377b6617183c5fe7e0e40c8bd83c32f54a332a74`、CLI `accb5a0b52c38921685967c9da66359cfe897ab57fc1591393c714a1e2c89e60`。実埋め込みfull commit、旧P2のidentity、独立inodeの固定copyを確認し、実CLIの所有者拒否12ケースを実行した。秘密/資金input指定0、署名成果物0、submitなし、4台状態不変でPASS。最終candidate.json SHA256 `1a8381e01d3024276825f116818e8f47dde4c79f594ec9e2748ba43c33314cbe`。公開資格・runtime activation・同じ4台の無人循環は未合格。以後のPython/文書変更にnativeバイナリのcommitを付け替えない。
+
+既存P2 a614では元3childrenを再実行せずread-only recoveryを完了し、新operation SHA256 `93a742b1f005a812400bb8fd3dde26815bd492823e550cc7fedff35807568985` を通常runtime readerへ接続した。actual Gen5、blue5568/selectedDAA2783/virtualDAA2784、ROLE準備blue5750/releaseDAA2957、既存61fee routes完備を4台照合。replacement config SHA256 `45bcc19049f455d5f57f6dbef0b2173c16370ff54a04ebd893281158b2cca328` を作成した。
+
+最初の退役手数料float100,000,000 sompi（native fee250,000）は正規walletで1回だけ送信し、4台pendingを保存した。submitted SHA256 `613dae691af57fc49091ea8d817d5c708d2e626d5f8a2921d230bea56d5720d8`。pacerのreviewがRPCのsnake_case `is_orphan`をcamelCase `isOrphan`で参照して停止したため、まだselected childは進めていない。元v6 helper・failure・送信済みtxを保持し、実4台応答 `continuation-float1-mempool-shape-01/readback.json` SHA256 `07275da928345d49d0cc8d81ed9b51cdc9b8ead78f70ec341cc890c0b91e1ef1` に基づく新versionの確認処理で再開する。再署名/再送は行わない。後続Work・Final・受賞・GC2・MOE3・POSITIONは引き続き実受理待ち。
+
+
+### setup readerの実import経路を統合（2026-12-10 JST）
+
+5つの通常reader API、native RPCのrate clock key、controllerの正規reader pathを接続した。実controller先行importで再現したmodule owner衝突を修正し、61既存境界と8実import順序/owner境界の計69件が独立検証を含めてPASS。process/networkを禁止した検証であり、lease/setupの実受理ではない。setup02のexact5ファイルを統合し、実checkoutのcontroller.readerからのimport smokeとSHA/diffを確認。staging manifest SHA256 `2a55fd1881e6f8020d94822b33ac7a831194200eac368c61423b90fb3bc6bdca`、repository integration receipt `41420b08e827359bb2a82106c538676a345f78156b3d946a833d22806ba133fd`。元setup01と固定native候補は保存し、追加nativeビルド・fleet切替は行っていない。

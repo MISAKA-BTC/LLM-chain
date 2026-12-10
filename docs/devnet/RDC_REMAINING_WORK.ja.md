@@ -1,22 +1,22 @@
 # Mac Studio RDC 統合後の残作業
 
-2026-12-10 JST。対象は既存の隔離4ノードDevnet。固定Rust候補は `5b1a53df4`。追加したPython・運用資料はローカル統合ブランチで管理する。
+2026-12-10 JST。対象は既存の隔離4ノードDevnet。固定native候補は `a243b386b100a4d3d029e5e0b0182f351bcaacff`。運転中の既存P2候補は `a614342e3e1f9f6b894407ab6ae8c76de5f4040a`。ローカル統合ブランチ `codex/rdc-resident-setup-integration` で継続する。
 
-## 取り込んだ範囲
+## 完了した検証
 
-- RDCの実装完了・監査・c462補完・同一Claim決済の4作業ディレクトリから、ソース、文書、パッチ候補511ファイルを元の階層で保存し、コピーのSHA-256を照合した。対応は `RDC_SOURCE_MANIFEST.json` を参照。
-- Gitには、前回のlease・setup・時計制御に加えて、起動準備、候補資格確認、4ノード受入observer、同一Claimの後続Work・決済用ツールを追加した。複数版のRust案やパッチは元のままローカル保存した。
-- Git上の文書の行末空白とPython末尾の余分な空行を整えた。原本は保存分を参照。DB、鍵、署名資料、ログ、ビルド成果物は移していない。
+集約511原本のSHA-256は全件一致。Rust候補39件は20件が吸収済み、19件が後続の統合実装・強化修正へ置換済み。原本を保存した。
 
-## 優先順
+固定a243の型検査、9対象test compilation、Node/CLIビルドが成功した。実回帰は一意1,571件中1,557 passed /5 failed /9 ignored。前候補の14失敗をfixtureの正規化で解消し、新規失敗はない。公開設定の既知5失敗を保持し、公開合格にはしていない。実CLIの所有者拒否12ケースはPASS。candidate、full commit、binary SHA、失敗名とログは [native検証結果](RDC_NATIVE_QUALIFICATION_20261210.ja.md) を参照。
 
-| 順序 | 残作業 | 完了の証跡 |
-|---|---|---|
-| 1 | 固定候補の進行中のRust回帰を確認する。同じ試験バイナリを再利用し、既知の公開向け失敗5件も結果に残す。未吸収のRust案は元commit、対象profile、最新実装との重複を照合して採否を確定する。 | `5b1a53df4` の型検査と9対象のno-runは成功。consensus/core基準946件と追加1件は成功済み。全対象の結果、失敗原因、修正後の対象再検査が必要。 |
-| 2 | Node／CLIの実commit・digest、P2設定、既存DB・journalを候補資格記録に結び付ける。activation、再起動、worker導入の各ツールが同じ資格記録を読めるよう接続する。 | 実CLIの結果、実バイナリと構成の対応、4台の起動前・再起動後の一致。 |
-| 3 | ブートストラップleaseとcanonical setupの入力readerを接続する。共通選択親、実プロセス、有限な期限、署名権限、正規packetを照合する。 | 実入力から生成した準備記録、同じ4台でのlease・setupの通常受理、期限切れと古い親の拒否。 |
-| 4 | 既存P2環境の保存済み状態から、対象ClaimのFinal・実受賞・Ticket消費・既受理の義務を再照合する。決済に不足する独立後続EXECアンカーと正規確認Workを通常経路で成立させる。 | 同一選択枝のEXEC、Original、G14、Final、PALW受賞、元Ticket、GC2、確認WorkのIDと4台一致。 |
-| 5 | 成熟とCourt条件を満たした対象ClaimのMOE3決済・POSITION配分を確認する。 | 原資UTXO、支払・POSITION残高、reserve、責任Bond、Ticketの二重消費拒否を4台で照合し、`PLANS.md` に記録。 |
-| 6 | 新MinimalGC2の無人循環は既存P2の決済実証後に検証する。実運営者と同一支配の対応を確認し、通常Job供給・後継役務・決済・実資金の再投入まで通す。 | 実管理関係の根拠、restartをまたぐ連続運転、期限内の資料回収、同一枝の会計。独立性は現在未確認。 |
+## 残りの順序と実証条件
 
-公開T12への配備・発効はこの隔離実証の範囲外。ツールの取り込みは実行許可や実運転の合格を示さない。
+| 順序 | 残作業 | 現在の証跡と完了条件 |
+| --- | --- | --- |
+| 1 | 既存P2で正しい所有者の登録を通常受理する | 元3childrenのread-only recoveryとGen5 calendarを4台照合済み。初回floatは1回送信して4台pending。実RPCの項目名不一致でpacer reviewが停止したため、新helperで同じ取引の通常受理を確認する。旧登録の責任・期限を保ち、420Pの正規置換を進める。 |
+| 2 | 期限内に後続の手数料原資と役務を成立させる | ROLE準備blue5750、releaseDAA2957を実calendarから確認。初回float/retirement後、blue5690未満でcohort6用61実UTXOを準備し、別treasury操作を挟まず4台unspentまで確認する。残り登録、ROLE/KEY06/HCR、正規後続世代へ接続する。 |
+| 3 | 同一Claimと後続確認Workを成立させる | 元モデル・targetによる自然当選、実Original、G14、Final、PALW受賞、元Ticket、GC2、異なるEXECアンカーと必要確認Workを同一選択枝で4台照合する。新たなClaimの実成立はまだ未確認。 |
+| 4 | 同一ClaimのMOE3決済・POSITION配分を確認する | 成熟・Court条件を満たし、元原資UTXO、実支払とPOSITION増分、reserve、責任Bond、一回発行/二重消費拒否を4台で照合する。未実施。 |
+| 5 | 新Minimalの通常lease/canonical setupを実証する | reader、native clock key、通常controllerのimport経路を統合済み。69件のオフライン検証と独立review、実checkoutからのimport照合が成功。実descriptor/adoption、有限authority、install、正規packetから準備し、同じ4台で通常受理、期限切れ、古い親の拒否を確認する。既存P2の決済を先行する。 |
+| 6 | 新Minimalの無人循環と実独立性を確認する | 利用者が全4ノード/Miner/Panel鍵を1人で管理すると明示。実control mappingをこの事実に合わせる。startup/lease/setupと独立候補成立をそれぞれ判定し、元独立性条件を満たさない1管理者構成を独立4者としない。実Job・後継役務・決済・実再投入・restartをまたぐ連続運転は未実証。 |
+
+Node、CLI、reader、controllerのソース統合・単体検証を、正規登録・実決済の完了に読み替えない。旧DB、鍵、署名journal、元契約とfailure記録を保持する。公開T12への配備・Fence発効・pre pushはこの隔離作業の範囲外。

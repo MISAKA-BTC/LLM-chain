@@ -191,7 +191,7 @@ def observe_four(*,require_minimal=False,ancestry=None):
         need(all(x[field]==reports[0][field] for x in reports),'native four-peer '+field+' differs')
     views=[x['nativeView'] for x in reports]
     if views[0] is not None:
-        for key in ('genesis','consensusParamsId','consensusScheduleId','selectedBlock','selectedBlue','selectedDaa','nativePostStateRoot','configuredMinimalActivation','nativeMinimalActivation','clock'):
+        for key in ('genesis','consensusParamsId','consensusScheduleId','selectedBlock','selectedBlue','selectedDaa','nativePostStateRoot','configuredMinimalActivation','nativeMinimalActivation','rateClockElapsedMs','rateClockAbsoluteMs'):
             need(all(v is not None and v[key]==views[0][key] for v in views),'native Minimal '+key+' differs')
     else:need(all(v is None for v in views),'mixed old/new native observations')
     return {'schema':'same-four-minimal-native-capture-v1','checkpoint':reports[0]['checkpoint'],'metadata':reports[0]['metadata'],'reports':reports,'readOnly':True}
