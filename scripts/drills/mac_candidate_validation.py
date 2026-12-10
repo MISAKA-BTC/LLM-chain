@@ -20,7 +20,7 @@ ROOT = DRILLS.parent.parent
 CONTROLLER = DRILLS / "isolated-resident-controller"
 SUCCESSOR_OBSERVER = CONTROLLER / "acceptance" / "observe_successor_four.py"
 SUITES = {
-    "resident-controller": (CONTROLLER, ["test_controller_pure_v1", "test_owner0_reopen_lineage", "test_bounded_selected_history_v1"]),
+    "resident-controller": (CONTROLLER, ["test_controller_pure_v1", "test_owner0_reopen_lineage", "test_bounded_selected_history_v1", "test_remaining_owner_pending_v1"]),
     "testnet-qualification": (DRILLS / "tests", ["test_testnet_rfc_qualification"]),
     "setup": (CONTROLLER / "setup", ["test_minimal_worker_setup_v1"]),
     "activation": (CONTROLLER / "activation", ["test_minimal_borsh_install_v1"]),

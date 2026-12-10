@@ -95,7 +95,7 @@ fn lease_view(r: &FastCycleLeaseReceipt) -> Value {
         "maxJobsPerCycle":r.profile.max_jobs_per_cycle.to_string(),"originMs":r.profile.origin_ms.to_string(),
         "cycleMs":kaspa_consensus_core::palw_fast_final600::EXECUTION_CYCLE_MS.to_string(),"releasedSeats":r.released_seats,"closed":r.closed()})
 }
-fn offer_view(r: &AcceptedJobOfferV1) -> io::Result<Value> {
+fn offer_view(state: &PalwChainStateV2, r: &AcceptedJobOfferV1) -> io::Result<Value> {
     // Display only the exact native signing-message extent and digest. The
     // observer need not parse local Borsh or reconstruct its framing/domain.
     let message = r.offer.message()?;
@@ -107,7 +107,7 @@ fn offer_view(r: &AcceptedJobOfferV1) -> io::Result<Value> {
     };
     Ok(json!({"id":r.id(),"version":r.offer.version,"lease":r.offer.lease,"sequence":r.offer.cycle_sequence.to_string(),
         "signingMessageBytes":message.len().to_string(),"signingMessageSha256":signing_message_sha256,
-        "profile":r.offer.profile,"sourceAnchor":r.offer.source_anchor,"job":r.offer.job.job,
+        "profile":r.offer.profile,"publicMinimalContract":state.fast_job_public_contract(r.id())?,"sourceAnchor":r.offer.source_anchor,"job":r.offer.job.job,
         "model":r.offer.job.accepted_model,"class":r.offer.job.class_id,
         "ownerKeyId":kaspa_consensus_core::mldsa87_primitives::mldsa87_key_id(&r.offer.job.owner),
         "minimalReview":r.offer.review.is_some(),"accepted":point(&r.accepted),"acceptedClockMs":r.accepted_clock_ms.to_string(),
@@ -195,7 +195,7 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
         "parent":e.close.parent,"clockMs":e.clock_ms.to_string(),"slots":originals}));
     Ok(Some(json!({"lease":lease_view(&lease),"sequence":sequence.to_string(),"cycle":cycle_id,
         "cycleStartMs":lease.profile.cycle_start(sequence).map_err(other)?.to_string(),"queue":queue,
-        "offers":offers.iter().map(offer_view).collect::<io::Result<Vec<_>>>()?,"offersComplete":true,"preparation":preparation,
+        "offers":offers.iter().map(|r| offer_view(state, r)).collect::<io::Result<Vec<_>>>()?,"offersComplete":true,"preparation":preparation,
         "ready":ready,"certificates":certificates,"exec":exec,"rowLimit":MAX_ROWS,
         "reviewRandomnessLocation":"the exact Claim view contains independent post-Original G14 and GateC certificates"})))
 }
@@ -215,7 +215,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
     let Some(set) = state.minimal_review_candidate_set(claim)? else {
         // A natural Original precedes the owner's actual work-facts admission.
         // Absence at this stage is waiting, not a fabricated or corrupt approval.
-        return Ok(Some(json!({"claim":claim,"offer":offer_view(&offer)?,"lease":lease_view(&lease),
+        return Ok(Some(json!({"claim":claim,"offer":offer_view(state, &offer)?,"lease":lease_view(&lease),
             "original":{"block":original.original_block(),"work":original.work_key(),
                 "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),
                 "reservation":reservation_id,"openDaa":original.open_daa().to_string()},
@@ -275,7 +275,7 @@ fn claim(state: &PalwChainStateV2, claim: Hash64) -> io::Result<Option<Value>> {
         return Err(bad("certified Work belongs to another Original"));
     }
     let source = &set.source;
-    Ok(Some(json!({"claim":claim,"offer":offer_view(&offer)?,"lease":lease_view(&lease),
+    Ok(Some(json!({"claim":claim,"offer":offer_view(state, &offer)?,"lease":lease_view(&lease),
         "ownerWorkAdmissionPending":false,
         "original":{"block":source.original_block,"accepted":point(&source.accepted),"admission":source.original_admission,
             "executionAnchor":original.execution_anchor(),"execSlot":original.exec_slot().to_string(),"reservation":reservation_id,
@@ -334,8 +334,8 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
         let p = state.last_point().ok_or_else(||bad("resident observation native point is missing"))?;
         if (p.block,p.daa_score,p.blue_score) != (tip,header.daa_score,header.blue_score) { return Err(bad("resident observation state/header owner differs")); }
-        let native_activation = state.gc2_minimal_activation()?;
-        let configured_activation = params.isolated_gc2_profile().and_then(|p|p.minimal_activation());
+        let native_activation = state.gc2_minimal_contract()?;
+        let configured_activation = params.isolated_gc2_profile().and_then(kaspa_consensus_core::palw_state_v2::gc2_protocol_profile::MinimalContract::configured);
         if native_activation.as_ref().is_some_and(|a| Some(*a) != configured_activation
             || params.palw_fast_final600 != Some(a.profile) || params.palw_exec_schedule != Some(a.schedule)) {
             return Err(bad("retained minimal activation differs from actual node configuration"));

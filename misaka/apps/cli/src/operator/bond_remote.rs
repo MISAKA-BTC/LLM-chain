@@ -348,13 +348,15 @@ pub(crate) async fn sign(ctx: &crate::node::Ctx, args: SignArgs) -> CliResult {
         .map(|t| ModeLabelV1::parse(t).ok_or_else(|| err(exit::GENERIC, format!("--accept-unverified-state {t:?} names no class"))))
         .transpose()?;
     signing_gate_v1(mode, accepted).map_err(|g| err(exit::NOT_READY, format!("E-MODE-UNVERIFIED: nothing was signed — {g}")))?;
+    // A self-funded bond uses the already loaded owner for both signatures.
+    // Standard input is a single-use key source.
+    let separate_payer = args.payer_key_file.map(|path| {
+        crate::keys::KeySource { key_file: Some(path), key_stdin: false }.load_key().map(KeySigner)
+    }).transpose()?;
+    let payer = separate_payer.as_ref().unwrap_or(&owner);
     let owner_signed =
         bond_owner_sign_v1(&b, &policy, &owner).map_err(|e| err(exit::NOT_READY, format!("nothing was signed: {e}")))?;
-    let payer = match &args.payer_key_file {
-        Some(f) => KeySigner(crate::keys::KeySource { key_file: Some(f.clone()), key_stdin: false }.load_key()?),
-        None => KeySigner(args.key.load_key()?),
-    };
-    let signed = bond_carrier_sign_v1(&owner_signed, &policy, &payer)
+    let signed = bond_carrier_sign_v1(&owner_signed, &policy, payer)
         .map_err(|e| err(exit::NOT_READY, format!("the carrier was not signed: {e}")))?;
     let out = args.out.clone().unwrap_or_else(|| args.bundle.with_extension("signed.json"));
     if out.exists() {
@@ -501,10 +503,10 @@ mod tests {
         dir
     }
 
-    /// A bundle as `register-export` writes it, for the owner seed `[1; 32]` paying from the payer seed `[2; 32]`.
-    fn bundle(chain: &Chain, collateral: u64) -> BondBundleV1 {
+    /// A bundle as `register-export` writes it, for the owner seed `[1; 32]` and the specified funding key.
+    fn bundle(chain: &Chain, collateral: u64, payer_seed: [u8; 32]) -> BondBundleV1 {
         let owner = ValidatorKey::from_seed([1; 32]);
-        let payer = ValidatorKey::from_seed([2; 32]);
+        let payer = ValidatorKey::from_seed(payer_seed);
         let payer_addr = payer.funding_address(chain.params.prefix());
         let mut b = build_bond_bundle_v1(
             &chain.params.net.to_string(),
@@ -554,13 +556,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn self_funded_register_sign_reads_standard_input_once() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        const CHILD: &str = "MISAKA_TEST_SELF_FUNDED_REGISTER_STDIN";
+        if std::env::var_os(CHILD).is_some() {
+            let chain = chain_of(&ctx()).unwrap();
+            let b = bundle(&chain, chain.floor * 2, [1; 32]);
+            let dir = tempfile::tempdir().unwrap();
+            let mut args = sign_args(dir.path(), &b, Some("UNVERIFIED_REMOTE"));
+            args.key = crate::keys::KeySource { key_file: None, key_stdin: true };
+            args.payer_key_file = None;
+            sign(&ctx(), args).await.unwrap();
+            let raw = std::fs::read_to_string(dir.path().join("bond.signed.json")).unwrap();
+            let signed = SignedBondRegistrationV1::from_json(&raw).unwrap();
+            verify_signed_bond_v1(&signed, chain.domain, b.fee_sompi).unwrap();
+            return;
+        }
+        let name = "self_funded_register_sign_reads_standard_input_once";
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([name, "--nocapture"]).env(CHILD, "1").stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all("01".repeat(32).as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
     /// **`misaka bond register-sign` on files** (H1's NODELESS_BOND_REGISTRATION_ABSENT): an exported bundle is UNVERIFIED_REMOTE, so it
     /// signs only when the user names that class; then the owner and a DIFFERENT payer sign, the file verifies from its bytes and names the
     /// bond `<carrier>:0`; a moved payout or collateral signs nothing; a signed file is never overwritten.
     #[tokio::test]
     async fn register_sign_needs_the_class_named_and_refuses_a_moved_payout_or_collateral() {
         let chain = chain_of(&ctx()).unwrap();
-        let b = bundle(&chain, chain.floor * 2);
+        let b = bundle(&chain, chain.floor * 2, [2; 32]);
         let dir = scratch("gate");
         assert!(sign(&ctx(), sign_args(&dir, &b, None)).await.is_err(), "no class named: nothing signed");
         assert!(!dir.join("bond.signed.json").exists());

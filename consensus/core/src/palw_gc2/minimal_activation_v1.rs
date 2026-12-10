@@ -40,7 +40,7 @@ fn invalid(why: impl std::fmt::Display) -> io::Error {
 
 // Existing shared DTOs retain their original Serde behavior. This new input
 // rejects unknown fields at every nesting level, including shared flow vectors.
-fn known_json_fields(raw: &serde_json::Value, canonical: &serde_json::Value) -> io::Result<()> {
+pub(super) fn known_json_fields(raw: &serde_json::Value, canonical: &serde_json::Value) -> io::Result<()> {
     match (raw, canonical) {
         (serde_json::Value::Object(input), serde_json::Value::Object(expected)) => {
             for (key, value) in input {

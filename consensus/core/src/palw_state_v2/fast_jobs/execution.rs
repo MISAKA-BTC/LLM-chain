@@ -187,6 +187,9 @@ pub fn verify(
             return Err(invalid("native EXEC exceeds its existing material/service reservation"));
         }
         let accepted=state.fast_cycle_offer(entry.offer)?.ok_or_else(||invalid("EXEC lost accepted Job"))?;
+        // Keep pre-boundary Jobs on their original terms, even when the native
+        // close is later. New public Jobs must still own their acceptance row.
+        state.fast_job_public_contract(entry.offer)?;
         let resolved=Moe2ExecSlot{registration:row.key,slot:slot as u64,close:point.block,close_daa:point.daa_score,
             quote:row.quote.ok_or_else(||invalid("EXEC has no signed reward quote"))?};
         if accepted.reserved_reward_sompi!=resolved.quote.limits.max_reward
@@ -389,6 +392,20 @@ pub(in crate::palw_state_v2) fn original_source_offer(
         || offer.accepted.daa_score > source.open_daa
     {
         return Err(invalid("minimal Original changes its accepted Job or bound EXEC reservation"));
+    }
+    let descriptor = super::super::gc2_protocol_profile::read_minimal_contract(route)?;
+    let expected = match descriptor {
+        Some(super::super::gc2_protocol_profile::MinimalContract::Public(v)) if offer.accepted.daa_score >= v.activation_daa => {
+            if offer.offer.profile != v.profile.id() || offer.offer.job.gc2.protocol_profile != v.base_profile_id {
+                return Err(invalid("public Original lost the Job's original cycle or P2"));
+            }
+            Some(v.id()?)
+        }
+        _ => None,
+    };
+    if route.aux.get(&(TABLE, key(super::PUBLIC_CONTRACT, row.offer)))
+        .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()? != expected {
+        return Err(invalid("Original differs from its Job's accepted public Minimal contract"));
     }
     Ok(offer)
 }

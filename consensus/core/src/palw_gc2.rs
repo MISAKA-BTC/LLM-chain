@@ -17,6 +17,7 @@ pub mod panel;
 pub mod panel_v2;
 pub mod profile;
 pub mod public_activation;
+pub mod public_minimal_activation_v1;
 pub mod registration;
 pub mod relay;
 pub mod runtime;

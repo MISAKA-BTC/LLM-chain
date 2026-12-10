@@ -797,3 +797,22 @@ MacとLinuxでbinary hashが異なることは当然にあり得る。比較対�
 通常のprepareではrules JSONの `version: 2` と `adoption_v2`（`calendar`、`prior_params_id`、`adoption_parent`、`funding_calendar_id`）を元manifest、履歴overrideとともに明示する。bootstrap監査は4 DBの合意commitment、元資産・義務と前任の選出・未署名後継の同一性を要求する。実発効の最初の子は、指定された親block・DAA・blue・inner state rootへ直接接続し、同じ未署名後継をnativeに再検査する。bootstrapに記録する合意commitmentと、発効親のinner state rootを別々に固定する。
 
 発効の前後で、通常受付・quote・実投入・KEY06/PLAN6・支払い・RPCが同一calendarと原契約を参照すること、再起動・reorg・両IBDで原期限・全予約・未決資料・残債と決済frontierを再現することを照合する。既知5回帰では、通常T12の前任identity、同時I17、override往復、原子的な置換拒否、fence列挙、native規則変更拒否をV2で検査し、V1/幅10の通常T12への導入拒否を別途検査する。公開値・Fence・配備、独立運営と長期実測は別の判断である。[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#public-t12-calendar-v2)
+
+<a id="public-t12-minimal-transition"></a>
+
+## 公開P2 V2からMinimalへの限定移行（2026-12-10採択、公開未発効）
+
+通常の公開T12の既定は無効とする。初版では、既に発効した公開P2 V2の同じ選択枝上で、前任のnative cycle・I17 scheduleが両方導入済みで、descriptorの継承条件と完全一致するときだけ、正規の発効親から新規契約を開く。前任へのcycle・I17の同時追加、既存値の置換、隔離descriptor経由の導入は拒否する。[限定移行仕様](proposals/RFC-Public-T12-Minimal-GC2-Activation.ja.md)・[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#public-t12-minimal-transition)
+
+| ケース | 入力・操作 | 自動判定に使う期待結果 |
+| --- | --- | --- |
+| PM01 正例 | 公開T12の合成P2 V2前任、完全一致するcycle・I17、対応するdescriptorと発効親 | 設定を往復して正規bytesとdescriptor IDが一致。境界前は旧契約のみ。指定親からの有効な子で一度だけ新規受付可能。前任のcycle・I17の正規値を前後で照合する。 |
+| PM02 前任 | P2なし、公開V1、隔離P2、別network、別genesis、未知版、前任activation/base profile/Params/schedule/identityの各IDを1件ずつ変える | 各入力を個別に拒否。設定・台帳に変更なし。初版のdescriptorを指定しない全presetで新規受付は無効。 |
+| PM03 cycle・I17 | cycle欠落、I17欠落、両方欠落、片方のみ不一致、両方不一致。IDと実体を別々に変える | 各入力を個別に拒否。元clock・周期起点・I17のキュー、credit、消費済み記録を維持。 |
+| PM04 境界 | 親block、DAA、blue、native PALW state rootの各不一致、同じ高さの別枝、遅着、適用済みdescriptorの置換・重複、壊れた符号化 | 各不正入力で新しい受付・二重の初期化・旧資産の変更が発生しない。正規の同一枝の再生では一意の導入結果を再現する。 |
+| PM05 旧残高と元契約 | 旧契約の未使用出力・資金拘束・予約・未決Courtと未払報酬を持つ親に通常の新規契約を追加する | 移行処理単独の前後で旧outpoint、所有script、額、予約先、元Job/Claim ID、原期限、残債と決済frontierが一致。共存する通常取引の増減はtxidと入出力で別に説明する。旧契約は元規則で一度だけ決済し、新Jobの支払いを新Jobに紐付いた実入力から確認する。 |
+| PM06 chain | 同じ入力で親→発効子→後続子を選択し、restart・発効子を外すreorg・同じ枝のredo・Pruned/Archival IBDを行う | 各方式で同じ選択点のblockとnative state rootが参照ノードと一致。親に戻すと新規受付は閉じ、両版の契約・資金・予約・原期限とfrontierを当該選択点の値に復元。redoで再発行・二重決済がない。 |
+
+公開wireのmagicは `MSKT12M1` とし、ID計算の入力は公開専用domainとBorsh bodyとする。PM01では独立に導出した固定bytesとIDを照合する。PM04では、公開P2 V2・cycle・I17が発効済みの指定親に対して `anchor.daa < activation_daa <= child.daa` とchecked減算の `child.daa - anchor.daa <= 180` を検査する。descriptorでは親から発効DAAまでの差も当該網のmergeset上限以内に拘束する。foldのケースを境界直前・ちょうど・許容範囲内の跨ぎ・上限超過・逆順に分けて記録する。
+
+判定器はケース・変異名ごとに入力descriptor、前任ID、合成/実網の区分、実行候補、期待/実際の受付、比較対象の前後記録、終了結果を保存する。PM05・PM06は同じ選択点の個別台帳項目とstate rootを照合する。未実行、裏付けの欠落、拒否理由を確かめられない入力を合格に含めない。

@@ -324,6 +324,9 @@ pub struct OverrideParams {
     /// Explicit public T12 GC2/TB1 activation. Unset preserves all shipped identity bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_public_gc2: Option<crate::palw_gc2::public_activation::PublicActivationV1>,
+    /// Canonical public Minimal successor. Never supplies a missing cycle or I17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_public_minimal_gc2: Option<crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1>,
     /// Explicit prospective capacity; requires the already installed isolated P2 base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_gc2_capacity: Option<crate::palw_gc2::capacity_v1::IsolatedCapacityV1>,
@@ -406,6 +409,7 @@ impl From<Params> for OverrideParams {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
+            palw_public_minimal_gc2: p.palw_public_gc2.and_then(|profile| profile.public_minimal_activation()),
             palw_gc2_capacity: p.isolated_gc2_profile().and_then(|profile| profile.capacity()),
             palw_public_gc2_predecessor: p.public_gc2_predecessor().cloned().map(|prior| Box::new(Self::from(prior))),
             timestamp_deviation_tolerance: Some(p.timestamp_deviation_tolerance),
@@ -5677,11 +5681,11 @@ impl Params {
         predecessor.validate_palw_v2().map_err(|e| format!("invalid GC2 predecessor: {e}"))?;
         let profile = activation.adopt(&predecessor)
             .map_err(|e| format!("public GC2 profile differs from the historical predecessor: {e:?}"))?;
-        if self.palw_public_gc2.is_some_and(|existing| existing != profile) {
+        if self.palw_public_gc2.is_some_and(|existing| existing.without_public_minimal_activation() != profile) {
             return Err("an installed public GC2 activation cannot be replaced".into());
         }
         let mut configured = self.clone();
-        configured.palw_public_gc2 = Some(profile);
+        configured.palw_public_gc2 = self.palw_public_gc2.or(Some(profile));
         configured.palw_public_gc2_predecessor = Some(Box::new(predecessor));
         activation.validate_current(&configured)
             .map_err(|e| format!("public GC2 profile differs from the prospective configuration: {e:?}"))?;
@@ -7005,6 +7009,11 @@ impl Params {
     }
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        let installed_minimal = self.palw_public_gc2.and_then(|p| p.public_minimal_activation());
+        let public_minimal = overrides.palw_public_minimal_gc2.or(installed_minimal);
+        if installed_minimal.is_some() && installed_minimal != public_minimal {
+            return Err("an installed public Minimal descriptor cannot be replaced".into());
+        }
         let prospective_capacity = overrides.palw_gc2_capacity
             .or_else(|| self.isolated_gc2_profile().and_then(|profile| profile.capacity()));
         let public_activation = overrides.palw_public_gc2
@@ -7015,7 +7024,7 @@ impl Params {
         let public_predecessor = if public_activation.is_some() {
             let base = self.public_gc2_predecessor().cloned().unwrap_or_else(|| self.clone());
             Some(if let Some(prior) = &overrides.palw_public_gc2_predecessor {
-                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() {
+                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() || prior.palw_public_minimal_gc2.is_some() {
                     return Err("public GC2 predecessor overlay cannot contain a nested activation".into());
                 }
                 base.override_params(prior.as_ref().clone())?
@@ -7437,6 +7446,9 @@ impl Params {
         };
         if let (Some(activation), Some(predecessor)) = (public_activation, public_predecessor) {
             configured.install_public_gc2_profile(activation, predecessor)?;
+        }
+        if let Some(minimal) = public_minimal {
+            configured.install_public_minimal_activation(minimal)?;
         }
         if let Some(capacity) = prospective_capacity {
             configured.install_gc2_capacity(capacity)?;

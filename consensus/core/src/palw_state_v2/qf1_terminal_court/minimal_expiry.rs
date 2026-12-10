@@ -2,6 +2,7 @@
 //! Old P2 uses its original due namespace and keeps its historical fold.
 //! Every due right is handled at the original DAA, without a delayed batch.
 use super::*;
+use crate::palw_state_v2::gc2_protocol_profile::MinimalContract;
 use crate::palw_bond_budget_v1::PalwBudgetOriginV1;
 use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
 use crate::palw_kernel_route_v1::PalwKernelRouteStateV1;
@@ -20,9 +21,9 @@ fn invalid() -> io::Error {
 }
 fn activation(
     builder: &TransitionBuilder<'_>, parent: &PalwChainStateV2, point: &PalwBlockContextV2,
-) -> Result<Option<IsolatedMinimalActivationV1>, PalwStateV2Error> {
-    let retained = parent.gc2_minimal_activation().map_err(|_| mismatch())?;
-    let expected = builder.extras.gc2_protocol_profile.and_then(|p| p.minimal_activation_at(point.daa_score));
+) -> Result<Option<MinimalContract>, PalwStateV2Error> {
+    let retained = parent.gc2_minimal_contract().map_err(|_| mismatch())?;
+    let expected = builder.extras.gc2_protocol_profile.and_then(|p| MinimalContract::at(p, point.daa_score));
     let Some(value) = expected else {
         if retained.is_some() { return Err(mismatch()); }
         return Ok(None);
@@ -30,7 +31,7 @@ fn activation(
     parent.check_gc2_protocol_profile(builder.extras.gc2_protocol_profile).map_err(|_| mismatch())?;
     match retained {
         Some(old) if old == value => (),
-        None => value.check_adoption_parent(parent).map_err(|_| mismatch())?,
+        None => value.check_parent(parent).map_err(|_| mismatch())?,
         _ => return Err(mismatch()),
     }
     Ok(Some(value))
@@ -75,6 +76,16 @@ fn selected_contract(
     Ok(accepted.id())
 }
 
+/// A pending original belongs to its accepted Job even if EXEC or Original
+/// lands after a public adoption. Keep the historical due namespace for that Job.
+fn preexisting_public_job(
+    route: &PalwKernelRouteStateV1, contract: MinimalContract, source: &OriginalSource,
+) -> io::Result<bool> {
+    let MinimalContract::Public(public) = contract else { return Ok(false); };
+    let accepted = super::super::fast_jobs::execution::original_source_offer(route, source)?;
+    Ok(accepted.accepted.daa_score < public.activation_daa)
+}
+
 /// The sealed input is known at Original creation; select the final due key
 /// directly instead of transiently rekeying a legacy row.
 pub(super) fn initial_due_prefix(
@@ -83,13 +94,14 @@ pub(super) fn initial_due_prefix(
 ) -> Result<&'static [u8; 8], PalwStateV2Error> {
     let Some(source) = source.filter(|s| s.version == crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION)
         else { return Ok(DEFERRED_AWARD_DUE); };
-    let value = builder.extras.gc2_protocol_profile.and_then(|p| p.minimal_activation_at(point.daa_score))
+    let value = builder.extras.gc2_protocol_profile.and_then(|p| MinimalContract::at(p, point.daa_score))
         .ok_or_else(mismatch)?;
     // fold_capacity authenticated the exact parent before Original writes.
-    if builder.state.gc2_minimal_activation().map_err(|_| mismatch())? != Some(value)
+    if builder.state.gc2_minimal_contract().map_err(|_| mismatch())? != Some(value)
         || source.original_block != point.block
     { return Err(mismatch()); }
     let route = builder.state.kernel_route.as_ref().ok_or_else(mismatch)?;
+    if preexisting_public_job(route, value, source).map_err(|_| mismatch())? { return Ok(DEFERRED_AWARD_DUE); }
     source_offer(route, &value, source, claim, reservation,
         last_award_daa.checked_add(1).ok_or_else(mismatch)?).map_err(|_| mismatch())?;
     Ok(MINIMAL_DEFERRED_AWARD_DUE)
@@ -103,7 +115,8 @@ pub(super) fn snapshot_is_minimal(
     let Some(source) = super::super::gc2_original_receipt::read_source(route, claim)?
         else { return Ok(false); };
     if source.version != crate::palw_gc2::registration::MINIMAL_REVIEW_VERSION { return Ok(false); }
-    let value = super::super::gc2_protocol_profile::read_minimal_activation(route)?.ok_or_else(invalid)?;
+    let value = super::super::gc2_protocol_profile::read_minimal_contract(route)?.ok_or_else(invalid)?;
+    if preexisting_public_job(route, value, &source)? { return Ok(false); }
     source_offer(route, &value, &source, claim, reservation, expires_at)?;
     Ok(true)
 }
@@ -263,7 +276,7 @@ fn pinned_for_activation(
 pub(in crate::palw_state_v2) fn pinned_minimal_award_reservations(
     state: &PalwChainStateV2, now: u64,
 ) -> Result<NativeRetainedV1<BTreeSet<Hash64>>, PalwStateV2Error> {
-    let Some(value) = state.gc2_minimal_activation().map_err(|_| mismatch())? else {
+    let Some(value) = state.gc2_minimal_contract().map_err(|_| mismatch())? else {
         return Ok(NativeRetainedV1::from_owner_reserved_v1(BTreeSet::new(), None));
     };
     if now < value.activation_daa { return Err(mismatch()); }

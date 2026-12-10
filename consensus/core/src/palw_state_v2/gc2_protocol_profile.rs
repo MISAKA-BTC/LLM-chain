@@ -19,7 +19,9 @@ pub const PROFILE_KEY: &[u8] = b"gc2/protocol-profile/v1";
 pub const PUBLIC_ACTIVATION_KEY: &[u8] = b"gc2/public-activation/v1";
 pub const CAPACITY_KEY: &[u8] = b"gc2/isolated-capacity/v1";
 pub const MINIMAL_ACTIVATION_KEY: &[u8] = b"gc2/isolated-minimal-activation/v1";
+pub const PUBLIC_MINIMAL_KEY: &[u8] = b"gc2/public-minimal-activation/v1";
 use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
+use crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1;
 use crate::palw_gc2::capacity_v1::IsolatedCapacityV1;
 use crate::palw_gc2::public_activation::PublicActivationV1;
 
@@ -62,19 +64,79 @@ pub(crate) fn read_minimal_activation(
     Ok(Some(value))
 }
 
+/// Runtime scope only. The two consensus rows have distinct keys, canonical
+/// bytes and identity domains. No enum tag is persisted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimalContract {
+    Isolated(IsolatedMinimalActivationV1),
+    Public(PublicMinimalActivationV1),
+}
+
+impl std::ops::Deref for MinimalContract {
+    type Target = IsolatedMinimalActivationV1;
+    fn deref(&self) -> &Self::Target {
+        match self { Self::Isolated(value) => value, Self::Public(value) => &value.common }
+    }
+}
+
+impl MinimalContract {
+    pub fn configured(profile: Gc2Profile) -> Option<Self> {
+        profile.public_minimal_activation().map(Self::Public)
+            .or_else(|| profile.minimal_activation().map(Self::Isolated))
+    }
+
+    pub fn at(profile: Gc2Profile, daa: u64) -> Option<Self> {
+        Self::configured(profile).filter(|value| daa >= value.activation_daa)
+    }
+
+    pub fn id(&self) -> io::Result<Hash64> {
+        match self { Self::Isolated(v) => v.id(), Self::Public(v) => v.id() }
+    }
+
+    pub(super) fn check_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        match self { Self::Isolated(v) => v.check_adoption_parent(state), Self::Public(v) => v.check_adoption_parent(state) }
+    }
+
+    fn decode(key: &[u8], raw: &[u8]) -> io::Result<Self> {
+        if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(invalid()); }
+        match key {
+            MINIMAL_ACTIVATION_KEY => {
+                let value: IsolatedMinimalActivationV1 = borsh::from_slice(raw)?;
+                value.validate()?;
+                Ok(Self::Isolated(value))
+            }
+            PUBLIC_MINIMAL_KEY => {
+                let value: PublicMinimalActivationV1 = borsh::from_slice(raw)?;
+                value.validate()?;
+                Ok(Self::Public(value))
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+pub(crate) fn read_minimal_contract(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<Option<MinimalContract>> {
+    let isolated = read_minimal_activation(route)?;
+    let Some(raw) = route.aux.get(&(TABLE, PUBLIC_MINIMAL_KEY.to_vec())) else { return Ok(isolated.map(MinimalContract::Isolated)); };
+    let Some(public) = read_public_activation(route)? else { return Err(invalid()); };
+    if isolated.is_some() { return Err(invalid()); }
+    let value = MinimalContract::decode(PUBLIC_MINIMAL_KEY, raw)?;
+    let MinimalContract::Public(descriptor) = value else { return Err(invalid()); };
+    descriptor.validate_for_public(&public)?;
+    Ok(Some(value))
+}
+
 /// Both replay directions consume the original forward journal. A reorg may
 /// undo its insertion; it cannot replace or delete an adopted descriptor.
 pub(super) fn check_minimal_activation_journal(
     table: u8, key: &[u8], old: &Option<Vec<u8>>, new: &Option<Vec<u8>>,
 ) -> Result<(), PalwStateV2Error> {
-    if table == TABLE && key == MINIMAL_ACTIVATION_KEY {
+    if table == TABLE && (key == MINIMAL_ACTIVATION_KEY || key == PUBLIC_MINIMAL_KEY) {
         if old.is_some() || new.is_none() {
             return Err(PalwStateV2Error::DeltaMismatch("MinimalGC2 activation journal must be an immutable insertion"));
         }
         let raw = new.as_ref().unwrap();
-        let value: IsolatedMinimalActivationV1 = borsh::from_slice(raw)
-            .map_err(|_| PalwStateV2Error::DeltaMismatch("malformed MinimalGC2 activation journal"))?;
-        value.validate().map_err(|_| PalwStateV2Error::DeltaMismatch("invalid MinimalGC2 activation journal"))?;
+        MinimalContract::decode(key, raw).map_err(|_| PalwStateV2Error::DeltaMismatch("invalid MinimalGC2 activation journal"))?;
     }
     Ok(())
 }
@@ -93,13 +155,13 @@ pub(super) fn check_minimal_activation_replay_boundary(
     let mut adopted = None;
     for entry in &delta.entries {
         if let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
-            && *table == TABLE && key.as_slice() == MINIMAL_ACTIVATION_KEY
+            && *table == TABLE && (key.as_slice() == MINIMAL_ACTIVATION_KEY || key.as_slice() == PUBLIC_MINIMAL_KEY)
         {
             check_minimal_activation_journal(*table, key, old, new)?;
             if adopted.is_some() { return Err(bad()); }
             let raw = new.as_deref().ok_or_else(bad)?;
             if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(bad()); }
-            adopted = Some(borsh::from_slice::<IsolatedMinimalActivationV1>(raw).map_err(|_| bad())?);
+            adopted = Some(MinimalContract::decode(key, raw).map_err(|_| bad())?);
         }
     }
     let Some(value) = adopted else { return Ok(()) };
@@ -107,6 +169,7 @@ pub(super) fn check_minimal_activation_replay_boundary(
         || delta.point.blue_score <= value.adoption_anchor.blue_score
         || delta.point.block == value.adoption_anchor.block
     { return Err(bad()); }
+    if let MinimalContract::Public(v) = value { v.check_child_daa(delta.point.daa_score).map_err(|_| bad())?; }
     let mut saw_point = false;
     for entry in &delta.entries {
         if let PalwDeltaEntryV2::LastPoint { old, new } = entry {
@@ -121,11 +184,11 @@ pub(super) fn check_minimal_activation_replay_boundary(
     if !saw_point { return Err(bad()); }
     if expect_child {
         if state.last_point() != Some(&delta.point)
-            || state.gc2_minimal_activation().map_err(|_| bad())? != Some(value)
+            || state.gc2_minimal_contract().map_err(|_| bad())? != Some(value)
         { return Err(bad()); }
     } else {
-        if state.gc2_minimal_activation().map_err(|_| bad())?.is_some() { return Err(bad()); }
-        value.check_adoption_parent(state).map_err(|_| bad())?;
+        if state.gc2_minimal_contract().map_err(|_| bad())?.is_some() { return Err(bad()); }
+        value.check_parent(state).map_err(|_| bad())?;
     }
     Ok(())
 }
@@ -191,7 +254,7 @@ pub(super) fn validate_snapshot(
     let profile = read(route)?;
     let public = read_public_activation(route)?;
     read_capacity(route)?;
-    read_minimal_activation(route)?;
+    read_minimal_contract(route)?;
     if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
         && public.is_none()
     {
@@ -207,14 +270,14 @@ impl PalwChainStateV2 {
         let retained = self.gc2_protocol_manifest()?;
         let public = self.gc2_public_activation()?;
         let capacity = self.gc2_capacity()?;
-        let minimal = self.gc2_minimal_activation()?;
+        let minimal = self.gc2_minimal_contract()?;
         match expected {
             None if retained.is_none() && public.is_none() && capacity.is_none() && minimal.is_none() => Ok(()),
             None => Err(invalid()),
             Some(profile) => {
                 let active = self.last_point().is_some_and(|point| profile.active_at(point.daa_score));
                 let exact_capacity = self.last_point().and_then(|point| profile.capacity_at(point.daa_score));
-                let exact_minimal = self.last_point().and_then(|point| profile.minimal_activation_at(point.daa_score));
+                let exact_minimal = self.last_point().and_then(|point| MinimalContract::at(profile, point.daa_score));
                 if (active && retained == Some(*profile.manifest()) && public == profile.public_activation()
                     && capacity == exact_capacity && minimal == exact_minimal)
                     || (!active && retained.is_none() && public.is_none() && capacity.is_none() && minimal.is_none()) {
@@ -222,6 +285,10 @@ impl PalwChainStateV2 {
                 } else { Err(invalid()) }
             }
         }
+    }
+
+    pub fn gc2_minimal_contract(&self) -> io::Result<Option<MinimalContract>> {
+        self.kernel_route.as_ref().map_or(Ok(None), read_minimal_contract)
     }
 
     pub fn gc2_minimal_activation(&self) -> io::Result<Option<IsolatedMinimalActivationV1>> {
@@ -274,12 +341,19 @@ pub(super) fn fold_capacity(
         (old, expected) if old == expected => (),
         _ => return Err(mismatch()),
     }
-    let retained = builder.state.gc2_minimal_activation().map_err(|_| mismatch())?;
-    let expected = profile.and_then(|profile| profile.minimal_activation_at(point.daa_score));
+    let retained = builder.state.gc2_minimal_contract().map_err(|_| mismatch())?;
+    let expected = profile.and_then(|profile| MinimalContract::at(profile, point.daa_score));
     match (retained, expected) {
         (None, Some(value)) => {
-            value.check_adoption_parent(parent).map_err(|_| mismatch())?;
-            builder.write_kernel_row_encoded_v1(TABLE, MINIMAL_ACTIVATION_KEY, Some(&value))?;
+            if let MinimalContract::Public(v) = value {
+                v.check_child_daa(point.daa_score).map_err(|_| mismatch())?;
+                if point.blue_score <= v.adoption_anchor.blue_score || point.block == v.adoption_anchor.block { return Err(mismatch()); }
+            }
+            value.check_parent(parent).map_err(|_| mismatch())?;
+            match value {
+                MinimalContract::Isolated(v) => builder.write_kernel_row_encoded_v1(TABLE, MINIMAL_ACTIVATION_KEY, Some(&v))?,
+                MinimalContract::Public(v) => builder.write_kernel_row_encoded_v1(TABLE, PUBLIC_MINIMAL_KEY, Some(&v))?,
+            }
         }
         (old, expected) if old == expected => (),
         _ => return Err(mismatch()),
@@ -316,7 +390,7 @@ pub(super) fn fold(
     let retained_capacity = read_capacity(route).map_err(|_| mismatch())?;
     let expected_capacity = profile.capacity_at(point.daa_score);
     if retained_capacity != expected_capacity { return Err(mismatch()); }
-    if read_minimal_activation(route).map_err(|_| mismatch())? != profile.minimal_activation_at(point.daa_score) {
+    if read_minimal_contract(route).map_err(|_| mismatch())? != MinimalContract::at(profile, point.daa_score) {
         return Err(mismatch());
     }
     if retained.is_some() { return Ok(()) }

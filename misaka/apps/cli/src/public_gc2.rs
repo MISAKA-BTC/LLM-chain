@@ -8,6 +8,7 @@ use kaspa_consensus_core::{
     network::{NetworkId, NetworkType},
     palw_gc2::{
         profile::{IsolatedGc2Manifest, MAX_MANIFEST_BYTES},
+        public_minimal_activation_v1::{PublicMinimalActivationV1, MAX_BYTES as MAX_MINIMAL_BYTES},
         public_activation::{PublicActivationV1, PublicAdoptionV2, PublicServiceRulesV1},
     },
     palw_state_v2::gc2_shared_calendar::SharedSupply,
@@ -37,6 +38,22 @@ pub(crate) enum PublicGc2Cmd {
         #[arg(long)]
         schedule_policy: Option<PathBuf>,
         /// New complete override JSON. Existing files are never overwritten.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Encode explicitly reviewed public Minimal fields as canonical MSKT12M1 bytes.
+    EncodeMinimal {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Append a reviewed public Minimal descriptor to its exact public P2 V2 configuration.
+    PrepareMinimal {
+        /// Canonical MSKT12M1 binary carrying the reviewed pins and original policy.
+        #[arg(long)]
+        descriptor: PathBuf,
+        /// New complete override JSON file.
         #[arg(long)]
         out: PathBuf,
     },
@@ -239,6 +256,7 @@ fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
             "consensusIdentityId":prior.consensus_identity_id(),
         },
         "activation":activation.view().map_err(error)?,
+        "publicMinimalActivation":configured.palw_public_gc2.and_then(|p| p.public_minimal_activation()).map(|v| v.view()).transpose().map_err(error)?,
         "manifest":manifest_view(&activation.manifest)?, "rules":rules,
         "schedulePolicy":configured.palw_exec_schedule,
         "bootstrapAuditPerformed":false, "activationPerformed":false,
@@ -281,6 +299,33 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
                 "manifestInput":{"path":manifest,"sha256":sha256(&manifest_bytes)},
                 "rulesInput":{"path":rules,"sha256":sha256(&rules_bytes)},
                 "schedulePolicyInput":schedule_source,
+            }))?;
+            save_new(&out, &bytes)?;
+            print_report(ctx, output)
+        }
+        PublicGc2Cmd::EncodeMinimal { input, out } => {
+            let fields = read_bounded(&input, MAX_MINIMAL_BYTES as u64)?;
+            let value = PublicMinimalActivationV1::from_fields_json(&fields).map_err(error)?;
+            let bytes = value.to_bytes().map_err(error)?;
+            save_new(&out, &bytes)?;
+            print_report(ctx, json!({"action":"encode-minimal","path":out,"sha256":sha256(&bytes),
+                "input":{"path":input,"sha256":sha256(&fields)},"descriptor":value.view().map_err(error)?,
+                "bootstrapAuditPerformed":false,"activationPerformed":false}))
+        }
+        PublicGc2Cmd::PrepareMinimal { descriptor, out } => {
+            if ctx.override_params_file.is_none() {
+                return Err(error("prepare-minimal requires the exact public P2 V2 configuration via --override-params-file"));
+            }
+            let (mut prior, prior_input) = normal_params(ctx)?;
+            let input = read_bounded(&descriptor, MAX_MINIMAL_BYTES as u64)?;
+            let value = PublicMinimalActivationV1::from_bytes(&input).map_err(error)?;
+            prior.install_public_minimal_activation(value).map_err(error)?;
+            let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(prior.clone())).map_err(error)?;
+            bytes.push(b'\n');
+            if bytes.len() as u64 > OVERRIDE_BYTES { return Err(error("complete override exceeds the CLI output bound")); }
+            let output = report(&prior, json!({
+                "action":"prepare-minimal","path":out,"sha256":sha256(&bytes),"previousConfigInput":prior_input,
+                "descriptorInput":{"path":descriptor,"sha256":sha256(&input)},
             }))?;
             save_new(&out, &bytes)?;
             print_report(ctx, output)

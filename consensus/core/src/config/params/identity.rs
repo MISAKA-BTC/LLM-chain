@@ -1469,7 +1469,7 @@ impl Params {
             palw_public_gc2: _,
             palw_public_gc2_predecessor: _,
         } = self;
-        vec![
+        let mut fences = vec![
             ("palw_bootstrap_activation", *palw_bootstrap_activation),
             ("palw_unavailable_abstains", *palw_unavailable_abstains),
             ("palw_bond_maturity", palw_bond_maturity.map(|f| f.activation)),
@@ -1849,10 +1849,20 @@ impl Params {
             ("palw_gdn_key_heads", *palw_gdn_key_heads),
             // Also advertised to the fork-id gate; absent on every shipped preset.
             ("utxo_commitment_v2", *utxo_commitment_v2),
-        ]
+        ];
+        // A successor adds its fence only when installed. Empty presets keep their
+        // original schedule and legacy iteration order.
+        if let Some(value) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
+            fences.push(("palw_public_minimal_gc2", Some(ForkActivation::new(value.activation_daa))));
+        }
+        fences
     }
 
     fn hash_winner_terms(&self, h: &mut ConsensusParamsId) {
+        if let Some(value) = self.palw_public_gc2.and_then(|profile| profile.public_minimal_activation()) {
+            h.write(b"palw_public_minimal_gc2_activation_v1");
+            h.write(value.id().expect("installed public Minimal descriptor is validated").as_byte_slice());
+        }
         if let Some(value) = self.isolated_gc2_profile().and_then(|profile| profile.minimal_activation()) {
             h.write(b"palw_isolated_minimal_gc2_activation_v1");
             h.write(value.id().expect("installed MinimalGC2 activation is validated").as_byte_slice());

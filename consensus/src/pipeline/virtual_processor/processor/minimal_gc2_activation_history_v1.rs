@@ -6,6 +6,7 @@ use super::*;
 use crate::consensus::reader_store_io_error;
 use kaspa_consensus_core::{
     palw_native_resource_v1::NativeCoverageV1,
+    palw_state_v2::gc2_protocol_profile::MinimalContract,
     palw_state_v2::{PalwChainStateV2, PalwStateV2Error},
 };
 use std::io;
@@ -57,8 +58,8 @@ impl VirtualStateProcessor {
 
     fn minimal_gc2_activation_history_in_capture_v1(&self, state: &PalwChainStateV2, restore: bool) -> io::Result<()> {
         let configured = self.native_redemption_params_v33.isolated_gc2_profile();
-        let retained = state.gc2_minimal_activation().map_err(invalid)?;
-        let expected = state.last_point().and_then(|point| configured.and_then(|profile| profile.minimal_activation_at(point.daa_score)));
+        let retained = state.gc2_minimal_contract().map_err(invalid)?;
+        let expected = state.last_point().and_then(|point| configured.and_then(|profile| MinimalContract::at(profile, point.daa_score)));
         if retained.is_none() && expected.is_none() {
             // Old configurations, old blocks and pre-boundary checkpoints do
             // not gain a history lookup or an import requirement. An active
@@ -70,7 +71,7 @@ impl VirtualStateProcessor {
         let profile = configured.ok_or_else(|| invalid("MinimalGC2 checkpoint has no configured base profile"))?;
         let point = state.last_point().ok_or_else(|| invalid("MinimalGC2 checkpoint has no native point"))?;
         let anchor = value.adoption_anchor;
-        if profile.minimal_activation_at(point.daa_score) != Some(value)
+        if MinimalContract::at(profile, point.daa_score) != Some(value)
             || anchor.block == point.block || anchor.daa_score >= value.activation_daa
         { return Err(invalid("MinimalGC2 checkpoint is not after its exact adoption parent")); }
         let view = self.palw_historical_view_capture_v1()?;
@@ -116,6 +117,7 @@ impl VirtualStateProcessor {
             let actual_anchor = self.gc2_accepted_link_inner_checked_v1(anchor.block)?;
             let actual_child = self.gc2_accepted_link_inner_checked_v1(proof.child().block())?;
             let child_header = self.headers_store.get_header(actual_child.block()).map_err(reader_store_io_error)?;
+            if let MinimalContract::Public(descriptor) = value { descriptor.check_child_daa(child_header.daa_score)?; }
             if child_header.hash != actual_child.block()
                 || kaspa_consensus_core::hashing::header::hash(&child_header) != actual_child.block()
                 || child_header.daa_score < value.activation_daa || child_header.blue_score <= anchor.blue_score

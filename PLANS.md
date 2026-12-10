@@ -3742,3 +3742,9 @@ RFC-0009には既存carrier群への展開と未完了工程の追跡、RFC-0014
 Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、元資金修復の固定資料131件は `scripts/drills/isolated-resident-controller/verify_registration_repair.py` で再実行できる。Testnetで実測する5項目の採録・判定手順は [TestnetでのRFC実証](scripts/drills/testnet_rfc_qualification.md)、条項・試験の対応は[仕様照合表](docs/devnet/palw-testnet-spec-audit.md)に記した。
 
 隔離Macの同一管理者の4台を通常ランチャーで再起動し、blue 5698 / DAA 2848の元選択点、PALW・UTXO commitment、退役bond、元入金を照合した。退役producerを無効にした起動証跡のSHA-256は `378322162d298b7e4fc57a100ea3f57947dcc8e09afa48d4c74e87a26508a9cd`。owner0への通常補充100,000,000 sompi、手数料250,000 sompiの単一送信について、伝播後に同じtxidと署名済み取引を4台で照合した。pending記録のSHA-256は `6d507222f34273af3695dff63b49f044327ac40011f965a540e5c53a2cfbe2cb`。選択枝の受理、後続Work、元Claimの経済成熟・決済は各native証跡で別に判定する。
+
+### 公開Minimalの限定移行と有償登録の再開条件
+
+公開P2 V2に限り、指定親で既設のcycleとI17が一致する場合の限定移行を採択した。通常CLIのencode-minimal・prepare-minimal・inspectから、実親の照合、署名済みJobの受付と元契約の読戻し、RPC観測を接続した。現行の公開presetには必要な既設cycleがない。対象実網の値・発効日は未設定。PM01–PM06の候補回帰と両IBD・4台実証は実行証拠ごとに判定する。
+
+隔離の元owner0では補充をblue 5701 / DAA 2850、2入力による資金統合をblue 5704 / DAA 2851で各4台の選択枝に確認した。資金修復証跡SHA-256は `b01758d1d0351cd370a0a5ea36e42c4166cd36684d5dcfd227d569c4d79ad19f`。登録見積もりのSHA-256は `a052e5fbc5e0943676951fe1bf42c8bc9f155f6207e4949a510eabce60697d5e`。その後、旧CLIが自己資金の支払署名に同じstdinを再読し、所有者署名後に終了コード8で停止した。送信・署名済みファイルなし、4台のmempoolは空。CLIを単回読取りに修正し、同じ内容での1回限りの再署名と新規9操作は別の実行記録で確認する。

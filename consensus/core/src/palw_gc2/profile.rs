@@ -272,6 +272,7 @@ pub struct Gc2Profile {
     public_adoption_v2: Option<super::public_activation::PublicAdoptionV2>,
     prospective_capacity: Option<super::capacity_v1::IsolatedCapacityV1>,
     minimal_activation: Option<super::minimal_activation_v1::IsolatedMinimalActivationV1>,
+    public_minimal: Option<super::public_minimal_activation_v1::PublicMinimalActivationV1>,
 }
 impl Gc2Profile {
     /// Reopen only an already accepted immutable Original under its retained
@@ -294,7 +295,7 @@ impl Gc2Profile {
         if manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash {
             return Err(ProfileError::LegacyRules);
         }
-        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None })
+        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None })
     }
 
     pub fn adopt(params: &Params, manifest: IsolatedGc2Manifest) -> Result<Self, ProfileError> {
@@ -323,7 +324,7 @@ impl Gc2Profile {
         // Dealer grants keep their existing, narrower scope and bytes.
         let dealer_id =
             commitment(b"MISAKA/PALW/GC2/TB1/isolated-dealer-profile/v1", &(manifest.genesis, manifest.network, manifest.dealer))?;
-        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None })
+        Ok(Self { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None })
     }
 
     /// Only a fully checked normal T12 configuration can create this capability.
@@ -333,7 +334,7 @@ impl Gc2Profile {
         activation.validate()?;
         let manifest = activation.manifest;
         Ok(Self { manifest, id: manifest.contract_id()?, dealer_id: manifest.dealer_profile_id()?,
-            public_rules: Some(activation.rules), public_activation_id: Some(activation.id()?), public_adoption_v2: activation.adoption_v2, prospective_capacity: None, minimal_activation: None })
+            public_rules: Some(activation.rules), public_activation_id: Some(activation.id()?), public_adoption_v2: activation.adoption_v2, prospective_capacity: None, minimal_activation: None, public_minimal: None })
     }
 
     /// Computed only by successful public adoption; old profiles have no
@@ -351,6 +352,29 @@ impl Gc2Profile {
     /// Additional supply is independent of the immutable base protocol ID.
     pub fn capacity(self) -> Option<super::capacity_v1::IsolatedCapacityV1> {
         self.prospective_capacity
+    }
+
+    pub fn public_minimal_activation(self) -> Option<super::public_minimal_activation_v1::PublicMinimalActivationV1> {
+        self.public_minimal
+    }
+
+    pub fn public_minimal_activation_at(self, daa: u64) -> Option<super::public_minimal_activation_v1::PublicMinimalActivationV1> {
+        self.public_minimal.filter(|v| daa >= v.activation_daa)
+    }
+
+    pub(crate) fn without_public_minimal_activation(mut self) -> Self {
+        self.public_minimal = None;
+        self
+    }
+
+    pub(crate) fn with_public_minimal_activation(mut self, value: super::public_minimal_activation_v1::PublicMinimalActivationV1) -> io::Result<Self> {
+        let public = self.public_activation().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing public P2 V2"))?;
+        value.validate_for_public(&public)?;
+        if self.public_minimal.is_some_and(|old| old != value) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "existing public Minimal activation cannot be replaced"));
+        }
+        self.public_minimal = Some(value);
+        Ok(self)
     }
 
     pub fn minimal_activation(self) -> Option<super::minimal_activation_v1::IsolatedMinimalActivationV1> {
@@ -417,7 +441,7 @@ impl Gc2Profile {
     }
 }
 
-crate::palw_native_resource_v1::native_struct!(Gc2Profile; manifest, id, dealer_id, public_rules, public_activation_id, public_adoption_v2, prospective_capacity, minimal_activation);
+crate::palw_native_resource_v1::native_struct!(Gc2Profile; manifest, id, dealer_id, public_rules, public_activation_id, public_adoption_v2, prospective_capacity, minimal_activation, public_minimal);
 crate::palw_native_resource_v1::native_struct!(ForfeitureRules; version, from_daa);
 crate::palw_native_resource_v1::native_struct!(MaturityRules; from_daa, max_original_depth, max_custody_bytes, max_progress_bytes);
 crate::palw_native_resource_v1::native_struct!(BootstrapCommitments; block, daa_score, blue_score, palw_state, utxo_state, evm_state,
@@ -480,7 +504,7 @@ pub(crate) fn fixture_profile(bootstrap: Hash64) -> Gc2Profile {
     let id = manifest.contract_id().unwrap();
     let dealer_id =
         commitment(b"MISAKA/PALW/GC2/TB1/isolated-dealer-profile/v1", &(manifest.genesis, manifest.network, manifest.dealer)).unwrap();
-    Gc2Profile { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None }
+    Gc2Profile { manifest, id, dealer_id, public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None }
 }
 
 #[cfg(test)]
@@ -518,7 +542,7 @@ mod tests {
         };
         let manifest = IsolatedGc2Manifest::from_bytes(include_bytes!("fixtures/blue3710-isolated-p2.borsh")).unwrap();
         let profile = Gc2Profile { id: manifest.contract_id().unwrap(), dealer_id: manifest.dealer_profile_id().unwrap(), manifest,
-            public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None };
+            public_rules: None, public_activation_id: None, public_adoption_v2: None, prospective_capacity: None, minimal_activation: None, public_minimal: None };
         let fence = court_schedule::FROM_DAA;
         assert!(!court_schedule::active(profile, fence-1));
         assert!(court_schedule::active(profile, fence));

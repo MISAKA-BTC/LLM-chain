@@ -15,6 +15,10 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
     if let Some(terms) = &offer.review {
         let snapshot = state.minimal_review_candidate_snapshot(terms.candidate_snapshot)
             .map_err(|_| INVALID)?.ok_or(INVALID)?;
+        if let Some(super::super::gc2_protocol_profile::MinimalContract::Public(v)) = state.gc2_minimal_contract().map_err(|_| INVALID)?
+            && row.accepted.daa_score >= v.activation_daa
+            && (snapshot.parent.daa_score < v.activation_daa || snapshot.parent.blue_score <= v.adoption_anchor.blue_score)
+        { return Err(INVALID); }
         if snapshot.network != offer.network || snapshot.profile != offer.profile || snapshot.lease != offer.lease
             || snapshot.parent.block != offer.source_anchor || snapshot.parent.block != terms.snapshot_parent
             || snapshot.parent.blue_score >= row.accepted.blue_score
@@ -42,6 +46,7 @@ fn check_offer(state: &PalwChainStateV2, id: Hash64) -> Result<(), PalwStateV2Er
         || get_id(collection::global_offer_key(offer.profile, offer.cycle_sequence, id))? != Some(id)
         || get_id(collection::collect_key(offer.lease, offer.cycle_sequence, id))? != Some(id)
         || get_id(key(FUNDING, row.reward_reservation))? != Some(id)
+        || get_id(key(PUBLIC_CONTRACT, id))? != public_offer_contract(state, &row).map_err(|_| INVALID)?
         || !global.contains(&id)
         || queue.as_ref().is_some_and(|q| q.inner_offer_ids.binary_search(&id).is_err())
     {
@@ -142,7 +147,7 @@ pub(in crate::palw_state_v2) fn validate_state(state: &PalwChainStateV2) -> Resu
         }
         let id = if let Some(suffix) = k.strip_prefix(OFFER) {
             Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
-        } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
+        } else if let Some(suffix) = k.strip_prefix(ACTIVE).or_else(|| k.strip_prefix(PUBLIC_CONTRACT)) {
             Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?)
         } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
             let id: Hash64 = borsh::from_slice(raw).map_err(|_| INVALID)?;
@@ -226,6 +231,19 @@ pub(in crate::palw_state_v2) fn check_delta(
                 return Err(INVALID);
             }
             touched.insert(id);
+        } else if let Some(suffix) = k.strip_prefix(PUBLIC_CONTRACT) {
+            let id = Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?);
+            let contract: Hash64 = borsh::from_slice(new.as_ref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            let offer_key = key(OFFER, id);
+            let row = delta.entries.iter().find_map(|entry| match entry {
+                PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(raw) }
+                    if *key == offer_key => Some(raw),
+                _ => None,
+            }).ok_or(INVALID)?;
+            let row: AcceptedJobOfferV1 = borsh::from_slice(row).map_err(|_| INVALID)?;
+            if old.is_some() || row.id() != id || row.accepted != delta.point
+                || public_offer_contract(state, &row).map_err(|_| INVALID)? != Some(contract) { return Err(INVALID); }
+            touched.insert(id);
         } else if k.starts_with(QUEUE) {
             if old.is_some() {
                 return Err(INVALID);
@@ -307,7 +325,7 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
         if let PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: k, old, new } = entry {
             if let Some(suffix) = k.strip_prefix(OFFER) {
                 touched.insert(Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?));
-            } else if let Some(suffix) = k.strip_prefix(ACTIVE) {
+            } else if let Some(suffix) = k.strip_prefix(ACTIVE).or_else(|| k.strip_prefix(PUBLIC_CONTRACT)) {
                 touched.insert(Hash64::from_bytes(suffix.try_into().map_err(|_| INVALID)?));
             } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {
                 touched.insert(borsh::from_slice(new.as_ref().or(old.as_ref()).ok_or(INVALID)?).map_err(|_| INVALID)?);
@@ -341,6 +359,9 @@ pub fn retained_bytes(state: &PalwChainStateV2, lease: Hash64) -> io::Result<u64
             borsh::from_slice::<AcceptedJobOfferV1>(raw)?.offer.lease
         } else if k.starts_with(QUEUE) {
             borsh::from_slice::<FrozenCycleQueueV1>(raw)?.lease
+        } else if let Some(suffix) = k.strip_prefix(PUBLIC_CONTRACT) {
+            let id = Hash64::from_bytes(suffix.try_into().map_err(|_| invalid("invalid public Job contract key"))?);
+            state.fast_cycle_offer(id)?.ok_or_else(|| invalid("public contract lost its Job"))?.offer.lease
         } else if k.starts_with(ACTIVE) {
             borsh::from_slice(raw)?
         } else if k.starts_with(GLOBAL) || k.starts_with(COLLECT) || k.starts_with(FUNDING) || k.starts_with(FEE_LOCK) {

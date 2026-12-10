@@ -282,7 +282,10 @@ def client_class(cfg):
         def call(self,method,params=None):
             require(method in READ_METHODS, "non-read-only RPC refused")
             if method == "getPalwFenceSchedule":
-                require(params and params.get("view") in VIEWS, "non-observation op227 view refused")
+                public_profile_read = (cfg["network"]["name"] == "testnet-12"
+                                       and params == {"view": "gc2-profile-v1", "key": ""})
+                require(public_profile_read or (params and params.get("view") in VIEWS),
+                        "non-observation op227 view refused")
             self.deadline = time.monotonic()+bounds["timeoutSeconds"]
             self._remaining()
             rid = self.next_id

@@ -92,7 +92,8 @@ def profile(path, expected):
     require(Path(cfg["source"]["path"]).resolve() == ROOT, "run this tool from the pinned source")
     require(isinstance(cfg["runId"], str) and cfg["runId"].strip(), "run identity required")
     require(type(cfg["sampleSeconds"]) is int and 1 <= cfg["sampleSeconds"] <= 600, "invalid observation cadence")
-    for name, width in (("genesis", 128), ("params", 64), ("schedule", 64), ("minimalActivation", 128)):
+    for name, width in (("genesis", 128), ("params", 64), ("schedule", 64), ("minimalActivation", 128),
+                        ("publicP2Activation", 128)):
         require(valid_id(cfg["network"][name], width), "invalid network identity " + name)
     nodes = cfg["nodes"]
     require(len(nodes) == 4 and all(len({n[k] for n in nodes}) == 4 for k in ("name", "p2pId")),
@@ -104,8 +105,27 @@ def profile(path, expected):
     return cfg
 
 
+def public_migration(cfg, rpc):
+    network = cfg["network"]
+    for client, native in zip(rpc.clients, rpc.states, strict=True):
+        reply = rpc.call(client, "getPalwFenceSchedule", {"view": "gc2-profile-v1", "key": ""})
+        require(reply.get("available") is True and reply.get("found") is True, "public P2 profile unavailable")
+        profile = json.loads(reply["viewJson"], object_pairs_hook=pairs)
+        p2 = profile["publicActivation"]
+        minimal = profile["publicMinimalActivation"]
+        require(profile["genesis"] == p2["genesis"] == network["genesis"]
+                and p2["version"] == 2 and p2["activationId"] == network["publicP2Activation"]
+                and minimal["priorPublicActivationId"] == p2["activationId"],
+                "public Minimal predecessor differs from the reviewed P2 V2")
+        require(minimal["activationId"] == native["nativeMinimalActivation"] == network["minimalActivation"]
+                and native["configuredMinimalActivation"] == minimal["activationId"]
+                and int(native["selectedDaa"]) >= int(minimal["activationDaa"]),
+                "public Minimal descriptor has not been adopted at the selected point")
+
+
 def sample(cfg, observer, client):
     with observer.RpcRound(cfg, client) as rpc:
+        public_migration(cfg, rpc)
         views = rpc.states
         rpc.finish()
         rows = []
@@ -158,6 +178,7 @@ def claim_snapshot(args, cfg):
     observer, client = connection(cfg)
     claim = observer.hash64(args.claim)
     with observer.RpcRound(cfg, client) as rpc:
+        public_migration(cfg, rpc)
         views = rpc.claim(claim)
         for view in views:
             observer.need(view["found"] and view["state"]["claim"] == claim, "Claim unavailable at checked tip")

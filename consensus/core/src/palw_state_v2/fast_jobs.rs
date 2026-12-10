@@ -28,6 +28,7 @@ const QUEUE: &[u8] = b"FastJob/v1/queue/";
 const COLLECT: &[u8] = b"FastJob/v1/collect/";
 const GLOBAL: &[u8] = b"FastJob/v1/global/";
 const FUNDING: &[u8] = b"FastJob/v1/funding/";
+const PUBLIC_CONTRACT: &[u8] = b"FastJob/v1/public-minimal/";
 const ACTIVE: &[u8] = b"FastJob/v1/active/";
 const FEE_LOCK: &[u8] = b"FastJob/v1/fee-lock/";
 const TABLE: u8 = super::qf1_terminal_court::TABLE;
@@ -151,6 +152,19 @@ impl PalwChainStateV2 {
             })
             .collect()
     }
+    /// Immutable acceptance-time public contract. Historical and isolated Jobs
+    /// keep their original receipt, without a synthetic public binding.
+    pub fn fast_job_public_contract(&self, id: Hash64) -> io::Result<Option<Hash64>> {
+        let stored = self.kernel_route.as_ref().and_then(|route| route.aux.get(&(TABLE, key(PUBLIC_CONTRACT, id))))
+            .map(|raw| borsh::from_slice::<Hash64>(raw)).transpose()?;
+        let Some(row) = self.fast_cycle_offer(id)? else {
+            if stored.is_some() { return Err(invalid("public contract lost its accepted Job")); }
+            return Ok(None);
+        };
+        if stored != public_offer_contract(self, &row)? { return Err(invalid("public Job contract differs from its receipt")); }
+        Ok(stored)
+    }
+
     pub fn fast_cycle_offer(&self, id: Hash64) -> io::Result<Option<AcceptedJobOfferV1>> {
         self.kernel_route.as_ref().map(|route| offer_from_route(route, id)).transpose().map(Option::flatten)
     }
@@ -303,6 +317,17 @@ fn project_offer(
     let parent=state.last_point().ok_or_else(||invalid("job queue lacks native parent"))?;
     let profile=params.palw_fast_final600_at(point.daa_score).ok_or_else(||invalid("inactive job offer profile"))?;
     body.validate(&profile)?;
+    let public = if body.version == 2 && params.genesis.hash == crate::config::genesis::PALW_T12_GENESIS.hash {
+        let descriptor = params.isolated_gc2_profile().and_then(|p| p.public_minimal_activation_at(point.daa_score))
+            .ok_or_else(|| invalid("public Minimal Job requires its explicitly activated native contract"))?;
+        if params.palw_exec_schedule != Some(descriptor.schedule) || profile != descriptor.profile
+            || body.job.gc2.protocol_profile != descriptor.base_profile_id
+            || state.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor)) {
+            return Err(invalid("public Minimal Job parent has a different cycle, schedule or adopted contract"));
+        }
+        Some(descriptor)
+    } else { None };
+
     // Revalidate the exact signed source through authenticated selected history.
     // A later tip cannot reprice the offer or replace its candidate snapshot;
     // current eligibility, UTXOs and reservations are checked separately below.
@@ -313,6 +338,12 @@ fn project_offer(
         let at = source.last_point().ok_or(io::ErrorKind::WouldBlock)?;
         if at.block != body.source_anchor || at.blue_score > parent.blue_score || at.daa_score > parent.daa_score {
             return Err(invalid("Job source differs from its signed selected ancestor"));
+        }
+        if let Some(descriptor) = public {
+            if at.daa_score < descriptor.activation_daa
+                || source.gc2_minimal_contract()? != Some(super::gc2_protocol_profile::MinimalContract::Public(descriptor)) {
+                return Err(invalid("signed public Job source does not carry its exact adopted Minimal contract"));
+            }
         }
         if profile.economics.is_some() {
             // Quote validity is evaluated at actual inclusion, just as in
@@ -403,6 +434,17 @@ fn project_offer(
     Ok((receipt,capital,ask,review_snapshot,review_fee))
 }
 
+fn public_offer_contract(state: &PalwChainStateV2, row: &AcceptedJobOfferV1) -> io::Result<Option<Hash64>> {
+    if row.offer.version != 2 { return Ok(None); }
+    let Some(super::gc2_protocol_profile::MinimalContract::Public(value)) = state.gc2_minimal_contract()? else { return Ok(None); };
+    if row.accepted.daa_score < value.activation_daa { return Ok(None); }
+    if row.offer.profile != value.profile.id() || row.offer.network != value.network
+        || row.offer.job.gc2.protocol_profile != value.base_profile_id {
+        return Err(invalid("public Job differs from its original cycle or P2 scope"));
+    }
+    Ok(Some(value.id()?))
+}
+
 /// The unsigned preflight and accepting fold must account for the same
 /// initial rows before any reward or fee reservation is bound.
 fn check_initial_stock(state:&PalwChainStateV2,proof:&VerifiedJobAdmission)->io::Result<()>{
@@ -427,6 +469,7 @@ fn check_initial_stock_parts(state:&PalwChainStateV2,row:&AcceptedJobOfferV1,
     let id=row.id();
     add(frame(key(OFFER,id),borsh::object_length(row)?)?)?;
     let hash_bytes=borsh::object_length(&id)?;
+    if public_offer_contract(state, row)?.is_some() { add(frame(key(PUBLIC_CONTRACT,id),hash_bytes)?)?; }
     for k in [collection::collect_key(offer.lease,offer.cycle_sequence,id),
         collection::global_offer_key(offer.profile,offer.cycle_sequence,id),key(FUNDING,row.reward_reservation),
         fee_key(offer.original_fee.input),key(ACTIVE,id)]{
@@ -520,6 +563,9 @@ pub(super) fn bind(
         .map_err(|why| PalwStateV2Error::BondBudgetRefused(why.to_string()))?;
     if reserved.reward_sompi != row.reserved_reward_sompi {
         return Err(INVALID);
+    }
+    if let Some(contract) = public_offer_contract(&builder.state, row).map_err(|_| INVALID)? {
+        write(builder, offer.lease, key(PUBLIC_CONTRACT, id), Some(&contract))?;
     }
     write(builder, offer.lease, key(OFFER, id), Some(row))?;
     match (&offer.review, &proof.review_fee) {
@@ -643,7 +689,7 @@ pub(crate) fn scan_row<R: io::Read>(k: &[u8], reader: &mut NativeWireReaderV1<R>
     if let Some(shape) = funding::scan_row(k, reader)? {
         return Ok(shape);
     }
-    if k.strip_prefix(ACTIVE).is_some_and(|v| v.len() == 64) {
+    if [ACTIVE, PUBLIC_CONTRACT].iter().any(|&tag| k.strip_prefix(tag).is_some_and(|v| v.len() == 64)) {
         return Hash64::scan_native_wire_v1(reader);
     }
     if k.strip_prefix(OFFER).is_some_and(|v| v.len() == 64) {

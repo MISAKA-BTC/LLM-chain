@@ -45,6 +45,8 @@ wire_struct!(CapacityAnchorV1; Hash64, u64, u64, Hash64);
 wire_struct!(IsolatedCapacityV1; u16, Hash64, Hash64, Hash64, u64, CapacityAnchorV1,
     kaspa_hashes::Hash, kaspa_hashes::Hash, PublicServiceRulesV1, u8, u64, Hash64);
 use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
+use crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1;
+wire_struct!(PublicMinimalActivationV1; IsolatedMinimalActivationV1, Hash64);
 use crate::palw_unified_carrier_and_eligibility_v1::schedule::{SchedulePolicy, NativeRateClockPolicy, meter::CarrierMeter};
 use crate::palw_claim_admission_difficulty_v1::Cad1FlowVectorV1;
 wire_struct!(Cad1FlowVectorV1; u64,u64,u64,u64,u64,u64,u64,u64,u64,u64);
@@ -117,6 +119,7 @@ pub(super) fn scan<R: Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io
     if key == super::gc2_protocol_profile::PROFILE_KEY { return super::gc2_protocol_profile::ProtocolProfileRow::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY { return PublicActivationV1::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::CAPACITY_KEY { return IsolatedCapacityV1::scan_native_wire_v1(frame); }
+    if key == super::gc2_protocol_profile::PUBLIC_MINIMAL_KEY { return PublicMinimalActivationV1::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::MINIMAL_ACTIVATION_KEY { return IsolatedMinimalActivationV1::scan_native_wire_v1(frame); }
     if key == dealer::PROFILE_KEY { return dealer::DealerProfile::scan_native_wire_v1(frame); }
     if key == fold::TRIALS_KEY || key == lifecycle::PLAN_COUNT { return u32::scan_native_wire_v1(frame); }

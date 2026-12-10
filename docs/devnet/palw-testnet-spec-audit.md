@@ -251,3 +251,14 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 自動判定は、試験結果ごとに対象段階と実測区間を返す。機能違反は失敗、資料不足・欠測・未採択の判定条件は未判定、未実行は未実行として残す。Testnet用機構のMac検証では、正常な入力に加えて、証跡欠落・候補違い・介入・同一管理者を含む入力を与え、公開実証済みと判定しないことを確認する。Testnetで行う実証の準備不足はMac側の残件として扱う。
 
 公開GC2の既知5失敗については、幅180の通常T12と既存契約を保全する[公開calendar V2](../rfc/0014-exec-schedule-and-capacity.md#public-t12-calendar-v2)と[導入・復元条件](../rfc/0020-devnet-release-and-migration.md#public-t12-calendar-v2-adoption)を採択した。固定候補で元の5件を含む回帰・実機試験の結果を確認して合否を更新する。
+
+### 公開P2 V2からのMinimal限定移行
+
+初版の方針は採択済み。実網の導入値と公開開始は別途判断する。次の行を同一候補ごとに評価し、個々の試験結果と元証跡を付けて更新する。[RFC-0020 PM01–PM06](../rfc/0020-devnet-release-and-migration.md#public-t12-minimal-transition)・[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#public-t12-minimal-transition)
+
+| 判定対象 | 必須証跡 | 本追記時の判定 |
+| --- | --- | --- |
+| descriptor・前任（PM01–PM03） | 合成の通常公開T12前任からの正例、前任版/ID、既存cycle・I17それぞれの欠落/不一致の個別拒否、旧設定の不変性 | 候補実測待ち |
+| native選択枝（PM04） | 実際の親block・DAA・blue・state rootとの一致、親違い・別枝・遅着・重複に対する個別の拒否又は同一結果の再生 | 候補実測待ち |
+| 移行前の資金と責任（PM05） | 旧outpoint・額・所有script・予約・未払額・原期限・frontierの前後差分、新規支出の資金源と旧契約の一回決済 | 候補実測待ち |
+| 復元（PM06） | 同じ選択点でのrestart・reorg・redo・Pruned/Archival IBDの各state rootと個別台帳項目、重複決済件数0 | 候補実測待ち |

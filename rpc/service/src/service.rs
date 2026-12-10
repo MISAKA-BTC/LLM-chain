@@ -4307,6 +4307,10 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             });
             if request.view == "gc2-profile-v1" {
                 view["publicActivation"] = serde_json::json!(public_activation);
+                if let Some(activation) = profile.and_then(|p| p.public_minimal_activation()) {
+                    view["publicMinimalActivation"] = activation.view()
+                        .map_err(|e| RpcError::General(format!("invalid configured public Minimal activation: {e}")))?;
+                }
             }
             return Ok(GetPalwFenceScheduleResponse {
                 available: true, found: profile.is_some(), now_daa, view_json: view.to_string(),

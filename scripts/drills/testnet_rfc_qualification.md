@@ -2,7 +2,7 @@
 
 このドリルは、実operator・公開第三者・分散運転を得られるTestnetで使う。現在のMacでは入力契約・集計・反例を検証する。根拠は[実装・測定と移行の段階を定めるRFC-0020](../../docs/rfc/0020-devnet-release-and-migration.md)。通常の役務、資金、公開反証窓、回収、受賞、確認Workの受付と期限はnative実装に従う。
 
-現在の実装は `minimal-resident-state-v1` と `minimal-resident-claim-v1` の通常ROLE・lease・Claimを対象にする。公開calendar V2の採択だけではMinimal契約を公開発効できない。testnet-12の正式profile、該当RPCと実際の参加・資金を備えた時点で本運転に進む。API未提供、別の契約、同期不成立ではその理由を残す。
+現在の実装は `minimal-resident-state-v1` と `minimal-resident-claim-v1` の通常ROLE・lease・Claimを対象にする。公開calendar V2の採択だけではMinimal契約を公開発効できない。testnet-12の正式profile（採択済みの公開P2 V2前版・既設cycle・I17と一致する限定移行）、該当RPCと実際の参加・資金を備えた時点で本運転に進む。API未提供、別の契約、同期不成立ではその理由を残す。
 
 ## 観測開始
 
@@ -13,7 +13,7 @@ profile JSONには次の情報を入れる。
 | キー | 内容 |
 | --- | --- |
 | schema, runId | `misaka-testnet-qualification-v1` と今回の実験ID。同じ実験をworker eventのrun_idにも設定する |
-| network | `name` は `testnet-12`。genesis、params、schedule、minimalActivation は通常RPCおよび発効条件と照合した識別子 |
+| network | `name` は `testnet-12`。genesis、params、schedule、publicP2Activation、minimalActivation は通常RPCおよび発効条件と照合した識別子 |
 | source | `path` は実行中の候補checkoutの絶対パス、`fullCommit` は40桁、`wrpcClientSha256` はその `scripts/drills/misaka_wrpc_json.py` のSHA-256 |
 | candidateNodeSha256 | 全台の配備対象バイナリの完全なSHA-256。実配備・稼働時間との照合は運営者が確認した運転記録に残す |
 | sampleSeconds | 1〜600秒の測定間隔。4台の読取時間・ネットワーク負荷に応じて事前に選ぶ |

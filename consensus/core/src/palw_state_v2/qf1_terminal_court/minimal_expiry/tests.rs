@@ -623,3 +623,37 @@ fn missing_court_or_a_failed_receipt_for_another_offer_never_releases_money() {
     put(unrelated.kernel_route.as_mut().unwrap(),k(b"MinimalReview/v2/failed/",claim),&failure);
     assert_rejected_before_any_expiry(&f,&unrelated,&f.extras);
 }
+
+#[test]
+fn public_job_contract_row_follows_original_acceptance_and_survives_reload() {
+    use crate::palw_state_v2::gc2_protocol_profile::{
+        MINIMAL_ACTIVATION_KEY, PUBLIC_MINIMAL_KEY, PROFILE_KEY, PUBLIC_ACTIVATION_KEY, ProtocolProfileRow,
+    };
+    let mut f = fixture();
+    let (public, minimal) = crate::palw_gc2::public_minimal_activation_v1::fixture();
+    let mut receipt = f.parent.fast_cycle_offer(f.offers[0]).unwrap().unwrap();
+    let route = f.parent.kernel_route.as_mut().unwrap();
+    route.aux.remove(&(TABLE, MINIMAL_ACTIVATION_KEY.to_vec()));
+    put(route, PROFILE_KEY.to_vec(), &ProtocolProfileRow { version: 1, manifest: public.manifest });
+    put(route, PUBLIC_ACTIVATION_KEY.to_vec(), &public);
+    put(route, PUBLIC_MINIMAL_KEY.to_vec(), &minimal);
+    // A Job accepted before the public cut has no public contract or new fee.
+    assert!(receipt.accepted.daa_score < minimal.activation_daa);
+    assert_eq!(f.parent.fast_job_public_contract(f.offers[0]).unwrap(), None);
+    receipt.offer.profile = minimal.profile.id();
+    receipt.offer.network = minimal.network;
+    receipt.offer.job.gc2.protocol_profile = minimal.base_profile_id;
+    receipt.reward_reservation = receipt.offer.reward_reservation();
+    receipt.accepted.daa_score = minimal.activation_daa + 1;
+    let id = receipt.id();
+    put(f.parent.kernel_route.as_mut().unwrap(), k(crate::palw_state_v2::fast_jobs::OFFER, id), &receipt);
+    assert!(f.parent.fast_job_public_contract(id).is_err());
+    let contract_key = k(b"FastJob/v1/public-minimal/", id);
+    put(f.parent.kernel_route.as_mut().unwrap(), contract_key.clone(), &h(8_091));
+    assert!(f.parent.fast_job_public_contract(id).is_err());
+    put(f.parent.kernel_route.as_mut().unwrap(), contract_key, &minimal.id().unwrap());
+    let raw = borsh::to_vec(f.parent.kernel_route.as_ref().unwrap()).unwrap();
+    f.parent.kernel_route = Some(borsh::from_slice(&raw).unwrap());
+    assert_eq!(f.parent.fast_job_public_contract(id).unwrap(), Some(minimal.id().unwrap()));
+    assert_eq!(f.parent.fast_job_public_contract(f.offers[0]).unwrap(), None);
+}

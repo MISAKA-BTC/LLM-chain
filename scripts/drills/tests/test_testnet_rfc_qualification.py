@@ -21,7 +21,7 @@ class QualificationTests(unittest.TestCase):
                       for i in range(4)]
         self.cfg = dict(schema="misaka-testnet-qualification-v1", runId="fixture", sampleSeconds=600,
                         network=dict(name="testnet-12", genesis=self.ident, params="a"*64, schedule="b"*64,
-                                     minimalActivation=self.ident),
+                                     minimalActivation=self.ident, publicP2Activation="2"*128),
                         candidateNodeSha256="e"*64, nodes=self.nodes, source=dict(path=str(q.ROOT),
                         fullCommit="f"*40, wrpcClientSha256="a"*64))
         self.profile = self.store("profile.json", self.cfg)["sha256"]
@@ -56,6 +56,24 @@ class QualificationTests(unittest.TestCase):
             for sha in (self.profile, ref["sha256"]):
                 with self.assertRaises(ValueError):
                     q.profile(self.root / "profile.json", sha)
+
+    def test_public_migration_requires_the_reviewed_parent_and_native_activation(self):
+        from types import SimpleNamespace
+        network = self.cfg["network"]
+        predecessor = dict(version=2, genesis=self.ident, activationId=network["publicP2Activation"])
+        minimal = dict(priorPublicActivationId=predecessor["activationId"], activationId=self.ident, activationDaa=12)
+        view = dict(publicActivation=predecessor, publicMinimalActivation=minimal, genesis=self.ident)
+        state = dict(nativeMinimalActivation=self.ident, configuredMinimalActivation=self.ident, selectedDaa="12")
+        rpc = SimpleNamespace(clients=list(range(4)), states=[dict(state) for _ in range(4)],
+                              call=lambda *args: dict(available=True, found=True, viewJson=json.dumps(view)))
+        q.public_migration(self.cfg, rpc)
+        for target, key, wrong in ((predecessor, "version", 1), (minimal, "priorPublicActivationId", self.ident),
+                                   (rpc.states[-1], "selectedDaa", "11"), (rpc.states[0], "nativeMinimalActivation", None)):
+            old = target[key]
+            target[key] = wrong
+            with self.assertRaises(ValueError):
+                q.public_migration(self.cfg, rpc)
+            target[key] = old
 
     def test_empty_dossier_keeps_all_subjects_pending(self):
         result = self.evaluate()

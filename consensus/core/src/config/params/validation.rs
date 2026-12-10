@@ -202,7 +202,7 @@ impl Params {
                 let activation = profile.public_activation().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                     "public GC2 capability lacks its explicit activation",
                 ))?;
-                if activation.adopt(predecessor) != Ok(profile) || activation.validate_current(self).is_err() {
+                if activation.adopt(predecessor) != Ok(profile.without_public_minimal_activation()) || activation.validate_current(self).is_err() {
                     return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                         "public GC2 no longer matches its exact predecessor or prospective rules",
                     ));
@@ -211,6 +211,12 @@ impl Params {
             _ => return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid(
                 "public GC2 requires both the installed profile and exact predecessor",
             )),
+        }
+        if let Some(minimal) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
+            let prior = self.public_minimal_predecessor().ok_or(crate::palw_mode_v2::PalwModeV2Error::Invalid("missing public Minimal predecessor"))?;
+            minimal.validate_against_params(&prior).map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
+                "public Minimal differs from its public P2 V2, original cycle, I17 or exact parent configuration",
+            ))?;
         }
         self.validate_isolated_minimal_activation().map_err(|_| crate::palw_mode_v2::PalwModeV2Error::Invalid(
             "isolated MinimalGC2 differs from its exact predecessor or explicitly adopted native policies",
