@@ -182,7 +182,7 @@ def claim_snapshot(args, cfg):
         views = rpc.claim(claim)
         for view in views:
             observer.need(view["found"] and view["state"]["claim"] == claim, "Claim unavailable at checked tip")
-        fields = ("claim", "original", "reviews", "dualApproval", "publicWindow", "courtTerminal",
+        fields = ("claim", "original", "candidateSet", "reviews", "dualApproval", "publicWindow", "courtTerminal",
                   "actualIssuance", "feeFinalization", "finalizedEconomics", "retainedSourceConfirmation", "nativeFinal")
         stable = observer.same_receipts([{k: v["state"][k] for k in fields} for v in views],
                                         "four peers disagree on immutable Claim receipts")
@@ -397,6 +397,17 @@ def assess(args, cfg):
                             and valid_id(r["selectedReviewer"]["controlGroup"], 128) for r in rows)
                     and rows[0]["selectedReviewer"]["controlGroup"] != rows[1]["selectedReviewer"]["controlGroup"],
                     "selected independent reviewer receipts missing")
+            candidate_set = state["candidateSet"]["id"]
+            draws = [row["randomness"] for row in rows]
+            require(valid_id(candidate_set, 128)
+                    and all(draw["role"] == row["role"]
+                            and draw["candidateSet"] == row["allocation"]["candidateSet"] == candidate_set
+                            and draw == row["allocation"]["randomness"]
+                            and all(valid_id(draw[field], 128) for field in ("round", "certificate", "commitment"))
+                            for row, draw in zip(rows, draws))
+                    and draws[0]["round"] != draws[1]["round"]
+                    and draws[0]["certificate"] != draws[1]["certificate"],
+                    "review allocations lack distinct native draws for the frozen candidate set")
         else:
             window, terminal = state["publicWindow"], state["courtTerminal"]
             require(window["claim"] == terminal["claim"] == group["claim"]

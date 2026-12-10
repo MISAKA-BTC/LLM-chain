@@ -93,6 +93,12 @@ class QualificationTests(unittest.TestCase):
             dict(role=r, acceptedReplayRowPresent=True, allocation=dict(id=identifier, selectedCandidate=a),
                  selectedReviewer=dict(operator=a, controlGroup=a, panel=a))
             for r,a,identifier in zip(("G14","GateC"), approval["operators"][1:], approval["allocations"])])
+        state["candidateSet"] = {"id": self.ident}
+        for row, draw_id in zip(state["reviews"], approval["allocations"]):
+            draw = dict(role=row["role"], candidateSet=self.ident, round=draw_id,
+                        certificate=draw_id, commitment=draw_id)
+            row["randomness"] = draw
+            row["allocation"].update(candidateSet=self.ident, randomness=draw.copy())
         g.update(actualControllers=actors, claim=self.ident, claimReadback=self.captured("claim", state))
         self.doc["independence"] = g
         self.assertEqual(self.evaluate()["results"]["independence"]["status"], "PASS")
@@ -100,6 +106,15 @@ class QualificationTests(unittest.TestCase):
         g["claimReadback"] = self.captured("claim", state)
         self.assertEqual(self.evaluate()["results"]["independence"]["status"], "NOT_ESTABLISHED")
         state["reviews"][1]["allocation"]["id"] = approval["allocations"][1]
+        g["claimReadback"] = self.captured("claim", state)
+        first, second = state["reviews"]
+        for field in ("round", "certificate"):
+            with self.subTest(reused=field):
+                old = second["randomness"][field]
+                second["randomness"][field] = second["allocation"]["randomness"][field] = first["randomness"][field]
+                g["claimReadback"] = self.captured("claim", state)
+                self.assertEqual(self.evaluate()["results"]["independence"]["status"], "NOT_ESTABLISHED")
+                second["randomness"][field] = second["allocation"]["randomness"][field] = old
         g["claimReadback"] = self.captured("claim", state)
         actors[approval["operators"][2]] = "two"
         self.assertEqual(self.evaluate()["results"]["independence"]["status"], "NOT_ESTABLISHED")
