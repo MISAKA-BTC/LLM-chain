@@ -8,6 +8,8 @@ Macの隔離ノード `24291b0b3e742bd18b65e7cd261ec2c68efd397b`（SHA-256 `febc
 
 再生済みBlue 5706の別コピー2台で通常PoWによる同一の後続Blue 5707を選択した。子の本体はcoinbase 1件で、親から確定した資金取引も0件。子が確約する親の状態rootと、owner0のactive担保58,682,185,848,000 sompiが2台で一致した。時計は元4台のRPCで観測した最小時刻から1倍速で動き、起動後の時刻指示は0回。元4台はこの実験に参加していない。元の有償Claimの決済と元台帳での次ブロックは未確認。
 
+元4台と同一の旧版 `a614342e3` でもBlue 5706の停止コピーを開き、隔離2台で既採掘の同一ブロックだけを通常RPCに1回提出した。Blue 5707で受理され、担保・2 UTXO・親状態の確約が候補と一致した。再署名、追加採掘、元ネットワークへの通信は各0件。検証結果は `backward-a614-5707-_doi8cll/result.json`（SHA-256 `29a0eed3bc13b20b3c518f4ebf4057479679d8eb5bef63b10bbf2bdd7010a3fc`）、固定ブロックのsubmitBlockリクエストは同じフォルダの `submit-block-5707.json`（SHA-256 `4cee9413086ca76d3b2c0d4fbe2138a3ad07a2eddc2c6d353de17baa09e1b78b`）に保存した。
+
 別のBlue 5565コピーでも子の本体はcoinbaseのみだったが、その子で親の既存通常取引3件（合計手数料1,529,661 sompi）が確定した。元4台の当時の実子と受理列が一致する。追加支出の確認では、子の取引本体と、親から子で選択受理された取引の両方を検査する。
 
 ローカル証跡ディレクトリは `mac-candidate-verification-bBMwdB1P`。再生は `historical-replay-pfvz8ntl/result.json`（SHA-256 `b57a6ee7a564bfc9bba59cece2ad6dbf5e5d41527652a5ac9d24f7c22e7dd67e`）、隔離子は `5706-child-loopback-36q9u87u/result.json`（`d7ee8f9f95286a443be8e211df0ab7450a40c4c058e2232778e022cc79a68210`）、親取引の再照合は `coinbase-only-readback-d50bnrfm/result.json`（`0e26837d9d3fa70e21f9fdbd7ecc05d49c7e238e64701b952945de1d9b589711`）に保存した。
