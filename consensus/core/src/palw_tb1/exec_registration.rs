@@ -95,24 +95,46 @@ impl DeferredAwardPolicy {
     ) -> Result<(u8, u64), &'static str> {
         // The signed Court clock identifies the prospective calendar. A close
         // after the fence must not reinterpret an earlier opening's old clock.
-        let (period, width) = params.isolated_gc2_profile().and_then(|p| p.capacity())
+        let profile = params.isolated_gc2_profile();
+        let prospective = profile.and_then(|p| p.capacity())
             .filter(|capacity| clock == capacity.rules.court)
-            .map_or((self.court_marker_period, params.mergeset_size_limit_history().upper_bound()),
-                |capacity| (capacity.period, capacity.width));
-        if !(2..=16).contains(&period) { return Err("invalid shared Court marker period"); }
-        // A selected-chain DAA step cannot exceed the ordinary merge-set bound.
-        // Round lane members are excluded from both the bound and the DAA score.
-        if width != params.mergeset_size_limit_history().upper_bound() { return Err("Court marker width differs from native DAA bound"); }
-        let span = width.checked_mul(u64::from(period)).filter(|span| *span > 0)
-            .ok_or("Court marker cycle overflow")?;
-        let delay = params.palw_qf1_supplier_attribution.map_or(0, |terms| terms.inclusion_delay_daa);
-        if clock.daa_per_service_unit < span.checked_add(delay).ok_or("Court marker inclusion margin overflow")?
-            || clock.inclusion < span || clock.filing < span || clock.notice < span
-        {
-            return Err("signed Court stages cannot fit their shared marker windows");
-        }
+            .map(|capacity| (capacity.period, capacity.width))
+            .or_else(|| profile.and_then(|p| p.public_activation())
+                .filter(|a| a.adoption_v2.is_some() && clock == a.rules.court)
+                .map(|a| a.calendar()));
+        let (period, width) = prospective.unwrap_or((self.court_marker_period, params.mergeset_size_limit_history().upper_bound()));
+        check_marker_clock(params, clock, (period, width))?;
         Ok((period, width))
     }
+}
+
+pub(crate) fn check_marker_clock(
+    params: &crate::config::params::Params, clock: super::winner_clock::Policy, (period, width): (u8, u64),
+) -> Result<(), &'static str> {
+    if !(2..=16).contains(&period) { return Err("invalid shared Court marker period"); }
+    // A selected-chain DAA step cannot exceed the ordinary merge-set bound.
+    // Round lane members are excluded from both the bound and the DAA score.
+    if width != params.mergeset_size_limit_history().upper_bound() { return Err("Court marker width differs from native DAA bound"); }
+    let span = width.checked_mul(u64::from(period)).filter(|span| *span > 0)
+        .ok_or("Court marker cycle overflow")?;
+    let delay = params.palw_qf1_supplier_attribution.map_or(0, |terms| terms.inclusion_delay_daa);
+    if clock.daa_per_service_unit < span.checked_add(delay).ok_or("Court marker inclusion margin overflow")?
+        || clock.inclusion < span || clock.filing < span || clock.notice < span
+    {
+        return Err("signed Court stages cannot fit their shared marker windows");
+    }
+    Ok(())
+}
+
+/// Validate the signed public Court grid at adoption, before a configuration
+/// with permanently unreachable filing/decision windows can be installed.
+pub(crate) fn check_public_court_calendar(
+    params: &crate::config::params::Params, clock: super::winner_clock::Policy, grid: (u8, u64),
+) -> Result<(), &'static str> {
+    check_marker_clock(params, clock, grid)?;
+    let local = params.palw_local_evidence_policy_at(clock.from_daa).ok_or("missing public Court evidence bounds")?;
+    let split = params.palw_split_filing_policy_at(clock.from_daa).ok_or("missing public Court filing bounds")?;
+    super::winner_capacity::check_periodic_deadlines(clock, local, split, grid.0, grid.1)
 }
 
 /// Network-adopted bounds for new paid registrations. Existing work retains its signed terms.

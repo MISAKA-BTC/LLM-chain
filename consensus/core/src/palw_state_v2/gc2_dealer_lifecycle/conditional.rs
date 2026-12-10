@@ -62,7 +62,7 @@ impl ConditionalBooking {
             stages: conditional::derive_for_version(params, point.daa_score, &stages, policy.shared.positions, opening.version)? };
         if selected { return Ok((booking, None)); }
         if crate::palw_gc2::shared_court_schedule::is_shared_id_for_state(state, booking.policy)? {
-            super::shared_supply::native_width(params)?;
+            super::shared_supply::native_width(params, point.daa_score)?;
             let planned=super::shared_supply::plan_units_for(state,point.daa_score,pending.grant.exchange_until_blue,policy,&booking.stages,retention,None)?;
             let mut windows:[Vec<[u64;2]>;7]=Default::default();
             for w in planned {windows[usize::from(w.stage)].push([w.first,w.last]);}
@@ -88,7 +88,7 @@ impl ConditionalBooking {
             return Ok(());
         }
         if crate::palw_gc2::shared_court_schedule::is_shared_id(self.policy) {
-            super::shared_supply::native_width(params)?;
+            super::shared_supply::native_width(params, point.daa_score)?;
             let route=state.kernel_route().ok_or_else(||invalid("missing shared dealer state"))?;
             let units=super::shared_units::read(route,self.reservation)?.ok_or_else(||invalid("missing shared dealer units"))?;
             return super::shared_supply::agreed_windows(state,point.daa_score,policy,&self.stages,self.retained_bytes,Some(self.reservation),&units);
@@ -143,7 +143,7 @@ impl PalwChainStateV2 {
     pub fn preview_shared_dealer_plan(&self, params:&Params, policy:&FundingPolicy,
         windows:&[crate::palw_state_v2::gc2_dealer_funding::StageWindow;7], accepted_daa:u64,exchange_until_blue:u64)->io::Result<Vec<(u8,u16,u64,u64)>> {
         if !crate::palw_gc2::shared_court_schedule::selected(params,accepted_daa) {return Err(invalid("shared dealer calendar is inactive"));}
-        super::shared_supply::native_width(params)?;
+        super::shared_supply::native_width(params, accepted_daa)?;
         let (stages,retained)=Self::prospective_dealer_stages(params,policy,windows,accepted_daa)?;
         Ok(super::shared_supply::plan_units_for(self,accepted_daa,exchange_until_blue,policy,&stages,retained,None)?.into_iter()
             .map(|w|(w.stage,w.unit,w.first,w.last)).collect())
@@ -174,14 +174,14 @@ impl PalwChainStateV2 {
         use crate::palw_gc2::shared_court_schedule;
         // The funding policy names the original resource generation, even if
         // a retained pre-activation quote is rechecked after the new boundary.
-        let (period, width) = if policy.id()? == shared_court_schedule::policy_id() {
+        let (period, width) = if self.gc2_public_activation()?.is_none() && policy.id()? == shared_court_schedule::policy_id() {
             (shared_court_schedule::PERIOD, shared_court_schedule::UNIT_WIDTH)
         } else {
             shared_court_schedule::calendar_for_params_at(params, accepted_daa)
         };
         if !crate::palw_gc2::shared_court_schedule::selected(params,accepted_daa) ||
             !crate::palw_gc2::shared_court_schedule::selected(params,close_daa) {return Err(invalid("shared calendar is inactive"));}
-        super::shared_supply::native_width(params)?;
+        super::shared_supply::native_width(params, accepted_daa)?;
         let (stages,retained)=Self::prospective_dealer_stages(params,policy,windows,accepted_daa)?;
         let mut other=super::shared_supply::DealerCalendar::load(self,None)?;
         let slots=[(last_hard,rate,period,width)];

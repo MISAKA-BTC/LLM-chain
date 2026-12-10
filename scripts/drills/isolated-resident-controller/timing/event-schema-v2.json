@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:palw:600s:observations:v1:target-encoding-v2",
+  "title": "PALW 600s observations with native 33-byte Minimal target encoding",
+  "type": "object",
+  "required": [
+    "schema",
+    "run_id",
+    "evidence_kind",
+    "experiment_started",
+    "expected_nodes",
+    "selection_checkpoint",
+    "window",
+    "schedule",
+    "handover_plans",
+    "events"
+  ],
+  "properties": {
+    "schema": {
+      "const": "palw-600s-observations-v1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence_kind": {
+      "enum": [
+        "live",
+        "fixture"
+      ]
+    },
+    "experiment_started": {
+      "type": "boolean"
+    },
+    "expected_nodes": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "selection_checkpoint": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "One independently checked selected-branch checkpoint for the final selection state; no fabricated hash."
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "window": {
+      "$ref": "#/$defs/window"
+    },
+    "schedule": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/opportunity"
+      }
+    },
+    "handover_plans": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/handover"
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 1000000,
+      "items": {
+        "$ref": "#/$defs/event"
+      }
+    }
+  },
+  "$defs": {
+    "nullableUnsigned": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "nullableString": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nullableUtc": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(?:Z|\\+00:00)$"
+        }
+      ]
+    },
+    "window": {
+      "type": "object",
+      "required": [
+        "closed",
+        "clock_continuity_verified",
+        "monotonic_domain",
+        "start_monotonic_ns",
+        "end_monotonic_ns",
+        "start_utc",
+        "end_utc",
+        "native_start_ms",
+        "native_end_ms",
+        "coverage_by_node"
+      ],
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "clock_continuity_verified": {
+          "type": "boolean"
+        },
+        "monotonic_domain": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "start_monotonic_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "end_monotonic_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "start_utc": {
+          "$ref": "#/$defs/nullableUtc"
+        },
+        "end_utc": {
+          "$ref": "#/$defs/nullableUtc"
+        },
+        "native_start_ms": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "native_end_ms": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "coverage_by_node": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "start_checkpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end_checkpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "opportunity": {
+      "type": "object",
+      "required": [
+        "stream_id",
+        "cycle",
+        "lease_id",
+        "generation",
+        "monotonic_domain",
+        "scheduled_monotonic_ns",
+        "scheduled_native_ms"
+      ],
+      "properties": {
+        "stream_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cycle": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lease_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "monotonic_domain": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "scheduled_monotonic_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "scheduled_native_ms": {
+          "$ref": "#/$defs/nullableUnsigned"
+        }
+      }
+    },
+    "handover": {
+      "type": "object",
+      "required": [
+        "stream_id",
+        "from_generation",
+        "to_generation",
+        "boundary_cycle",
+        "scheduled_native_ms",
+        "scheduled_monotonic_ns",
+        "monotonic_domain"
+      ],
+      "properties": {
+        "stream_id": {
+          "type": "string"
+        },
+        "from_generation": {
+          "type": "string"
+        },
+        "to_generation": {
+          "type": "string"
+        },
+        "boundary_cycle": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "monotonic_domain": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "scheduled_monotonic_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "scheduled_native_ms": {
+          "$ref": "#/$defs/nullableUnsigned"
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "node_id",
+        "kind",
+        "event_key",
+        "observation_seq",
+        "job_id",
+        "cycle",
+        "lease_id",
+        "generation",
+        "stream_id",
+        "utc",
+        "monotonic_ns",
+        "monotonic_domain",
+        "native_ms",
+        "scheduled_monotonic_ns",
+        "scheduled_native_ms",
+        "timestamp_basis",
+        "selected_state",
+        "selection_checkpoint",
+        "api_status",
+        "missing_data"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "node_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "api_status",
+            "observation_gap",
+            "node_restart",
+            "job_registered",
+            "job_started",
+            "job_resumed",
+            "tb1_published",
+            "inference_started",
+            "inference_finished",
+            "g14_started",
+            "g14_finished",
+            "gate_c_started",
+            "gate_c_finished",
+            "natural_win",
+            "final_accepted",
+            "handover_certified",
+            "generation_activated",
+            "trial_completed"
+          ]
+        },
+        "event_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observation_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "job_id": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "cycle": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "lease_id": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "generation": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "stream_id": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "utc": {
+          "$ref": "#/$defs/nullableUtc"
+        },
+        "monotonic_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "monotonic_domain": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "monotonic_lower_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "monotonic_upper_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "native_ms": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "scheduled_monotonic_ns": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "scheduled_native_ms": {
+          "$ref": "#/$defs/nullableUnsigned"
+        },
+        "timestamp_basis": {
+          "enum": [
+            "occurrence",
+            "bounded_occurrence",
+            "first_seen",
+            "schedule",
+            "registration",
+            "unavailable"
+          ]
+        },
+        "selected_state": {
+          "enum": [
+            "selected",
+            "removed",
+            "unknown",
+            "not_applicable"
+          ]
+        },
+        "selection_checkpoint": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "api_status": {
+          "enum": [
+            "available",
+            "unsupported",
+            "error",
+            "missing"
+          ]
+        },
+        "missing_data": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "native_receipt_verified": {
+          "type": "boolean",
+          "description": "External collector has authenticated the referenced original native receipt. The reducer never constructs verification authority."
+        },
+        "native_block": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "profile_id": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "claim_id": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "ticket_hex": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{1,64}$"
+        },
+        "target_hex": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-fA-F]{1,64}|00[0-9a-fA-F]{64})$",
+          "description": "Minimal target remains strictly below 2^256; native 33-byte encoding must begin with 00. Existing compact hex inputs remain compatible."
+        },
+        "in_window": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Authenticated acceptance belongs between the run's exact start/end checkpoints; null if unknown."
+        },
+        "resumes_event_key": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "record": {
+                "type": [
+                  "string",
+                  "integer"
+                ]
+              }
+            }
+          }
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

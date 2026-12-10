@@ -253,6 +253,15 @@ pub(super) fn fold_capacity(
     profile: Option<Gc2Profile>,
 ) -> Result<(), PalwStateV2Error> {
     let mismatch = || PalwStateV2Error::DeltaMismatch("GC2 capacity differs from its selected activation parent");
+    if let Some(activation) = profile.filter(|p| p.active_at(point.daa_score)).and_then(Gc2Profile::public_activation)
+        .filter(|a| a.adoption_v2.is_some())
+    {
+        match parent.gc2_public_activation().map_err(|_| mismatch())? {
+            None => activation.check_adoption_parent(parent).map_err(|_| mismatch())?,
+            Some(old) if old == activation => (),
+            Some(_) => return Err(mismatch()),
+        }
+    }
     let retained = builder.state.gc2_capacity().map_err(|_| mismatch())?;
     let expected = profile.and_then(|profile| profile.capacity_at(point.daa_score));
     match (retained, expected) {

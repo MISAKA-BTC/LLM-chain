@@ -42,7 +42,9 @@
 - [Ticket・Finalの最大間隔600秒とCourt資料の6時間上限](proposals/RFC-600s-Final-Court6h.ja.md)
 - [通常経路で無人循環する採掘ネットワーク](proposals/RFC-Autonomous-Mining-Network.ja.md)
 
-両案は提案時点の資料です。9分周期、最大target、Final間隔の固定保証は提案上の条件です。現在の設計は上記の最小検証GC2と該当する番号付きRFCを参照してください。
+上記の両案は提案時点の資料です。9分周期、最大target、Final間隔の固定保証は提案上の条件です。現在の設計は上記の最小検証GC2と該当する番号付きRFCを参照してください。
+
+[公開T12のGC2共有calendar V2](0014-exec-schedule-and-capacity.md#public-t12-calendar-v2)と[導入・復元条件](0020-devnet-release-and-migration.md#public-t12-calendar-v2-adoption)は2026-12-10採択。公開容量の実値・発効は未設定です。
 
 設計採択、実装完了、試験成功、公開有効化は別です。MWA1（RFC-0013）と新しい認証state map（RFC-0018の提案節）は提案のままです。
 

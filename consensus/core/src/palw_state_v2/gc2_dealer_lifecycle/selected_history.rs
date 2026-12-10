@@ -247,6 +247,23 @@ fn verify_capacity_scope(params: &Params, native: &dyn ConsensusApi, state: &Pal
     let Some(profile) = params.isolated_gc2_profile() else {
         return Err(invalid("selected capacity source has no protocol profile"));
     };
+    if let Some(activation) = profile.public_activation() {
+        if let Some(adoption) = activation.adoption_v2 {
+            let Some(RoleSource::Common(epoch)) = RoleSource::selected(state)? else {
+                return Err(invalid("public PLAN6 source has no authenticated successor"));
+            };
+            let rules = activation.rules;
+            if version != super::plan2::EVENT_VERSION || source.daa_score < activation.manifest.activation_daa
+                || epoch.epoch_number <= rules.predecessor_generation
+                || (epoch.epoch_number == rules.predecessor_generation + 1 && epoch.assignment != rules.first_assignment)
+                || policy.id()? != activation.manifest.dealer.capacity_policy
+                || state.gc2_public_activation()? != Some(activation)
+                || !native.palw_gc2_checked_ancestor_v1(adoption.adoption_parent.block, source.block)?
+            {
+                return Err(invalid("public PLAN6 does not bind its adopted calendar, funding or successor source"));
+            }
+        }
+    }
     if profile.capacity().is_none() { return Ok(()); }
     let Some(RoleSource::Common(epoch)) = RoleSource::selected(state)? else {
         return Err(invalid("selected capacity source has no authenticated cohort"));

@@ -17,6 +17,50 @@ use std::io;
 
 pub const MAGIC: &[u8; 8] = b"MSKT12G1";
 pub const VERSION: u16 = 1;
+pub const VERSION_V2: u16 = 2;
+const MAGIC_V2: &[u8; 8] = b"MSKT12G2";
+const DOMAIN_V2: &[u8] = b"MISAKA/testnet-12/TB1-GC2/public-activation/v2";
+
+/// The grid has a separate identity from any adoption parent or funding opening.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicCalendarV2 {
+    pub origin_daa: u64,
+    pub width: u64,
+    pub period: u8,
+    pub max_phase_work: u32,
+    pub max_selected_edges: u32,
+    pub max_positions: u16,
+}
+
+impl PublicCalendarV2 {
+    pub const RULES: Self = Self {
+        origin_daa: 0, width: 180, period: 4,
+        max_phase_work: 65_536, max_selected_edges: 65_536, max_positions: 128,
+    };
+
+    pub fn id(&self) -> Result<Hash64, ProfileError> {
+        if *self != Self::RULES { return Err(ProfileError::Limits); }
+        Ok(commitment(b"MISAKA/testnet-12/GC2/calendar/v2", self)?)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshDeserialize, BorshSerialize, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicAdoptionV2 {
+    pub calendar: PublicCalendarV2,
+    pub prior_params_id: kaspa_hashes::Hash,
+    pub adoption_parent: super::capacity_v1::CapacityAnchorV1,
+    pub funding_calendar_id: Hash64,
+}
+
+impl PublicAdoptionV2 {
+    /// Bind the existing raw funding-policy ID to the named public grid without
+    /// altering the underlying fee, carrier, or retained V1 policy bytes.
+    pub fn funding_calendar_id(calendar: PublicCalendarV2, original_policy: Hash64) -> Result<Hash64, ProfileError> {
+        Ok(commitment(b"MISAKA/testnet-12/GC2/funding-calendar/v2", &(calendar.id()?, original_policy))?)
+    }
+}
 pub const MAX_BYTES: usize = 4096;
 const DOMAIN: &[u8] = b"MISAKA/testnet-12/TB1-GC2/public-activation/v1";
 
@@ -37,11 +81,36 @@ pub struct PublicServiceRulesV1 {
 /// Raw P2 manifest framing and IDs remain compatible with retained Originals.
 /// The additional activation digest binds the public schedule and its first
 /// cohort, and is committed by Params, native state and KEY06 consent.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PublicActivationV1 {
     pub version: u16,
     pub manifest: IsolatedGc2Manifest,
     pub rules: PublicServiceRulesV1,
+    pub adoption_v2: Option<PublicAdoptionV2>,
+}
+
+// V1 has no extension byte, including no Option tag. Select the layout from
+// the version already present in every persisted row and every canonical body.
+impl BorshSerialize for PublicActivationV1 {
+    fn serialize<W: io::Write>(&self, writer: &mut W) -> io::Result<()> {
+        (self.version, self.manifest, self.rules).serialize(writer)?;
+        match (self.version, self.adoption_v2) {
+            (VERSION, None) => Ok(()),
+            (VERSION_V2, Some(adoption)) => adoption.serialize(writer),
+            _ => Err(invalid("version and calendar extension differ")),
+        }
+    }
+}
+
+impl BorshDeserialize for PublicActivationV1 {
+    fn deserialize_reader<R: io::Read>(reader: &mut R) -> io::Result<Self> {
+        let version = u16::deserialize_reader(reader)?;
+        if !matches!(version, VERSION | VERSION_V2) { return Err(invalid("unknown version")); }
+        let manifest = IsolatedGc2Manifest::deserialize_reader(reader)?;
+        let rules = PublicServiceRulesV1::deserialize_reader(reader)?;
+        let adoption_v2 = if version == VERSION_V2 { Some(PublicAdoptionV2::deserialize_reader(reader)?) } else { None };
+        Ok(Self { version, manifest, rules, adoption_v2 })
+    }
 }
 
 fn invalid(why: impl std::fmt::Debug) -> io::Error {
@@ -49,14 +118,39 @@ fn invalid(why: impl std::fmt::Debug) -> io::Error {
 }
 
 impl PublicActivationV1 {
+    pub fn calendar(&self) -> (u8, u64) {
+        match self.adoption_v2 {
+            Some(adoption) => (adoption.calendar.period, adoption.calendar.width),
+            None => (super::shared_court_schedule::PERIOD, super::shared_court_schedule::UNIT_WIDTH),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ProfileError> {
         self.manifest.validate()?;
         let r = &self.rules;
         let s = &r.shared;
-        if self.version != VERSION || r.version != VERSION || self.manifest.version != 2
+        if !matches!(self.version, VERSION | VERSION_V2) || r.version != self.version || self.manifest.version != 2
             || r.default_rules_version != crate::palw_tb1::split_contract::default_schedule::RULES_VERSION
         {
             return Err(ProfileError::Version);
+        }
+        match (self.version, self.adoption_v2) {
+            (VERSION, None) => (),
+            (VERSION_V2, Some(a)) => {
+                let anchor = a.adoption_parent;
+                if a.funding_calendar_id != PublicAdoptionV2::funding_calendar_id(a.calendar, self.manifest.dealer.capacity_policy)?
+                    || s.positions > a.calendar.max_positions
+                {
+                    return Err(ProfileError::Limits);
+                }
+                if a.prior_params_id == kaspa_hashes::Hash::default() || anchor.block == Hash64::default()
+                    || anchor.palw_state == Hash64::default() || anchor.daa_score < self.manifest.bootstrap.daa_score
+                    || anchor.daa_score >= self.manifest.activation_daa || anchor.blue_score < self.manifest.bootstrap.blue_score
+                {
+                    return Err(ProfileError::Bootstrap);
+                }
+            }
+            _ => return Err(ProfileError::Version),
         }
         if self.manifest.genesis != PALW_T12_GENESIS.hash
             || self.manifest.network != crate::palw_attempt_v2::palw_network_domain_v2_for(
@@ -106,7 +200,8 @@ impl PublicActivationV1 {
         {
             return Err(ProfileError::Network);
         }
-        if base.isolated_gc2_profile().is_some()
+        if self.adoption_v2.is_some_and(|a| a.prior_params_id != base.consensus_params_id())
+            || base.isolated_gc2_profile().is_some()
             || base.consensus_identity_id() != self.manifest.bootstrap.legacy_identity
             || base.consensus_schedule_id() != self.manifest.bootstrap.legacy_schedule
         {
@@ -126,6 +221,10 @@ impl PublicActivationV1 {
                 .is_none_or(|n| n > old.material.min(old.liability))
         {
             return Err(ProfileError::Limits);
+        }
+        if self.adoption_v2.is_some() {
+            crate::palw_tb1::exec_registration::check_public_court_calendar(base, new, self.calendar())
+                .map_err(|_| ProfileError::Limits)?;
         }
         Ok(())
     }
@@ -161,7 +260,7 @@ impl PublicActivationV1 {
             || current.palw_winner_court_clock != base.palw_winner_court_clock
             || !current.palw_tb1_common_roles_active_at(at) || !current.palw_common_recovery_active_at(at)
             || current.palw_tb1_stage_capacity_policy().is_none()
-            || current.mergeset_size_limit_history().upper_bound() != super::shared_court_schedule::UNIT_WIDTH
+            || current.mergeset_size_limit_history().upper_bound() != self.calendar().1
             || self.rules.shared.total[2..=4].iter().any(|value| *value > current.max_block_mass)
         {
             return Err(ProfileError::Limits);
@@ -176,23 +275,24 @@ impl PublicActivationV1 {
 
     pub fn id(&self) -> Result<Hash64, ProfileError> {
         self.validate()?;
-        Ok(commitment(DOMAIN, self)?)
+        Ok(commitment(if self.version == VERSION_V2 { DOMAIN_V2 } else { DOMAIN }, self)?)
     }
 
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate().map_err(invalid)?;
-        let mut bytes = MAGIC.to_vec();
+        let mut bytes = if self.version == VERSION_V2 { MAGIC_V2 } else { MAGIC }.to_vec();
         bytes.extend(borsh::to_vec(self)?);
         if bytes.len() > MAX_BYTES { return Err(invalid("activation exceeds its wire bound")); }
         Ok(bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() > MAX_BYTES || !bytes.starts_with(MAGIC) {
+        if bytes.len() > MAX_BYTES || !(bytes.starts_with(MAGIC) || bytes.starts_with(MAGIC_V2)) {
             return Err(invalid("wrong framing or excessive activation bytes"));
         }
         let value: Self = borsh::from_slice(&bytes[MAGIC.len()..])?;
         value.validate().map_err(invalid)?;
+        if (value.version == VERSION_V2) != bytes.starts_with(MAGIC_V2) { return Err(invalid("framing and body version differ")); }
         Ok(value)
     }
 
@@ -207,6 +307,20 @@ impl PublicActivationV1 {
         {
             return Err(invalid("bootstrap point or predecessor protocol differs"));
         }
+        self.check_unsigned_successor(state)
+    }
+
+    pub(crate) fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
+        let a = self.adoption_v2.ok_or_else(|| invalid("missing V2 adoption anchor"))?.adoption_parent;
+        if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((a.block, a.daa_score, a.blue_score))
+            || state.state_root() != a.palw_state || state.gc2_protocol_manifest()?.is_some()
+        {
+            return Err(invalid("selected parent differs from public adoption anchor"));
+        }
+        self.check_unsigned_successor(state)
+    }
+
+    fn check_unsigned_successor(&self, state: &PalwChainStateV2) -> io::Result<()> {
         let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
         let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
         let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
@@ -224,7 +338,7 @@ impl PublicActivationV1 {
 
     pub fn view(&self) -> io::Result<serde_json::Value> {
         let bytes = self.to_bytes()?;
-        Ok(serde_json::json!({
+        let mut view = serde_json::json!({
             "version": self.version,
             "activationId": self.id().map_err(invalid)?,
             "protocolProfile": self.manifest.contract_id().map_err(invalid)?,
@@ -244,7 +358,12 @@ impl PublicActivationV1 {
             },
             "canonicalHex": faster_hex::hex_string(&bytes),
             "scope": "public testnet-12 P2/KEY06/PLAN6; explicit activation; original contracts retain their signed terms",
-        }))
+        });
+        if let Some(adoption) = self.adoption_v2 {
+            view["adoptionV2"] = serde_json::to_value(adoption).map_err(invalid)?;
+            view["calendarId"] = serde_json::json!(adoption.calendar.id().map_err(invalid)?);
+        }
+        Ok(view)
     }
 }
 
@@ -270,12 +389,19 @@ impl<'de> serde::Deserialize<'de> for PublicActivationV1 {
 
 crate::palw_native_resource_v1::native_struct!(PublicServiceRulesV1; version, first_assignment,
     predecessor_assignment, predecessor_generation, default_rules_version, court, shared);
-crate::palw_native_resource_v1::native_struct!(PublicActivationV1; version, manifest, rules);
+crate::palw_native_resource_v1::native_struct!(PublicCalendarV2; origin_daa, width, period, max_phase_work, max_selected_edges, max_positions);
+crate::palw_native_resource_v1::native_struct!(PublicAdoptionV2; calendar, prior_params_id, adoption_parent, funding_calendar_id);
+crate::palw_native_resource_v1::native_struct!(PublicActivationV1; version, manifest, rules, adoption_v2);
 
 /// Synthetic prior configuration and public descriptor for normal-path tests.
 /// These identifiers and coordinates cannot audit a real four-node checkpoint.
 #[cfg(test)]
 pub(crate) fn fixture() -> (Params, PublicActivationV1) {
+    fixture_with_public_clock(false)
+}
+
+#[cfg(test)]
+fn fixture_with_public_clock(public_grid: bool) -> (Params, PublicActivationV1) {
     use crate::config::params::{OverrideParams, palw_t12_shipped_params};
     let shipped = palw_t12_shipped_params();
     let full = shipped.palw_full_protocol_v1_fence().unwrap().daa_score();
@@ -283,6 +409,16 @@ pub(crate) fn fixture() -> (Params, PublicActivationV1) {
     let mut duty = crate::config::params::current_protocol_config_tests::funded_court_fixture(cut);
     duty.court_clock.material = 200;
     duty.court_clock.liability = 201;
+    if public_grid {
+        // Local and split terms reserve 2 acquisition, 4 filing, 2 decision
+        // markers. Each window covers count * 720 + 179, whichever phase wins.
+        duty.court_clock = CourtPolicy {
+            notice: 900, hard: 10_000, material: 10_100, liability: 10_101,
+            data: 1_619, reexecution: 721, filing: 3_059, adjudication: 1_619,
+            inclusion: 720, daa_per_service_unit: 721, ..duty.court_clock
+        };
+        duty.post_final.as_mut().unwrap().notice_width_daa = 720;
+    }
     duty.model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(cut, full));
     let mut overrides = OverrideParams::from(shipped.clone());
     overrides.palw_common_duty = Some(duty);
@@ -299,12 +435,29 @@ pub(crate) fn fixture() -> (Params, PublicActivationV1) {
     manifest.dealer.enroll_until_daa = manifest.activation_daa + 10_000;
     let mut shared = super::shared_court_schedule::SHARED_SUPPLY;
     shared.retained_bytes = duty.court_clock.network_stock_bytes;
-    let activation = PublicActivationV1 { version: VERSION, manifest,
+    let activation = PublicActivationV1 { version: VERSION, manifest, adoption_v2: None,
         rules: PublicServiceRulesV1 { version: VERSION, first_assignment: Hash64::from_u64_word(902),
             predecessor_assignment: Hash64::from_u64_word(901), predecessor_generation: 2,
             default_rules_version: crate::palw_tb1::split_contract::default_schedule::RULES_VERSION,
             court: CourtPolicy { from_daa: manifest.activation_daa, ..duty.court_clock }, shared } };
     activation.validate_against_base(&prior).unwrap();
+    (prior, activation)
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_v2() -> (Params, PublicActivationV1) {
+    let (prior, mut activation) = fixture_with_public_clock(true);
+    activation.version = VERSION_V2;
+    activation.rules.version = VERSION_V2;
+    let bootstrap = activation.manifest.bootstrap;
+    activation.adoption_v2 = Some(PublicAdoptionV2 {
+        calendar: PublicCalendarV2::RULES,
+        prior_params_id: prior.consensus_params_id(),
+        adoption_parent: super::capacity_v1::CapacityAnchorV1 {
+            block: bootstrap.block, daa_score: bootstrap.daa_score, blue_score: bootstrap.blue_score, palw_state: Hash64::from_u64_word(904),
+        },
+        funding_calendar_id: PublicAdoptionV2::funding_calendar_id(PublicCalendarV2::RULES, activation.manifest.dealer.capacity_policy).unwrap(),
+    });
     (prior, activation)
 }
 
@@ -352,8 +505,84 @@ mod tests {
     }
 
     #[test]
+    fn public_activation_v1_bytes_and_id_retain_the_original_layout() {
+        let (prior, legacy) = fixture();
+        let preimage = (VERSION, legacy.manifest, legacy.rules);
+        let original = borsh::to_vec(&preimage).unwrap();
+        let mut framed = b"MSKT12G1".to_vec();
+        framed.extend_from_slice(&original);
+        assert_eq!(legacy.to_bytes().unwrap(), framed);
+        assert_eq!(legacy.id().unwrap(), commitment(b"MISAKA/testnet-12/TB1-GC2/public-activation/v1", &preimage).unwrap());
+        assert_eq!(borsh::from_slice::<PublicActivationV1>(&original).unwrap(), legacy);
+        assert_eq!(legacy.calendar(), (4, 10));
+        let mut current = prior.clone();
+        assert!(current.install_public_gc2_profile(legacy, prior).is_err());
+    }
+
+    #[test]
+    fn public_v2_rejects_the_original_short_court_clock_and_unserviceable_stages() {
+        let (prior, mut activation) = fixture_v2();
+        let grid = activation.calendar();
+        let clock = activation.rules.court;
+        let validate = |clock| crate::palw_tb1::exec_registration::check_public_court_calendar(&prior, clock, grid);
+        assert!(validate(clock).is_ok());
+        for short in [
+            CourtPolicy { notice: 719, ..clock },
+            CourtPolicy { inclusion: 719, ..clock },
+            CourtPolicy { daa_per_service_unit: 720, ..clock },
+            CourtPolicy { filing: 3_058, ..clock },
+            CourtPolicy { data: 1_618, ..clock },
+            CourtPolicy { adjudication: 1_618, ..clock },
+        ] { assert!(validate(short).is_err()); }
+
+        let (old, small) = fixture();
+        activation.manifest = small.manifest;
+        activation.rules.court = small.rules.court;
+        activation.adoption_v2.as_mut().unwrap().prior_params_id = old.consensus_params_id();
+        assert_eq!(activation.validate_against_base(&old), Err(ProfileError::Limits));
+    }
+
+    #[test]
+    fn public_activation_v2_requires_the_bound_grid_and_original_policy() {
+        let (prior, activation) = fixture_v2();
+        // Independent vector: SHA3-512(domain || little-endian QQBIIH).
+        assert_eq!(faster_hex::hex_string(PublicCalendarV2::RULES.id().unwrap().as_byte_slice()),
+            "676ff8c0097d4aaf52a5393bcd7b53688ce321d2c1aefabae1c9f181e83f96d1d6841eff6dd5b0b340a879a310aa1eb3049c7beca93b85496fb282d37604a3ed");
+        let bytes = activation.to_bytes().unwrap();
+        assert!(bytes.starts_with(MAGIC_V2) && bytes.len() <= MAX_BYTES);
+        assert_eq!(PublicActivationV1::from_bytes(&bytes).unwrap(), activation);
+        let raw = borsh::to_vec(&activation).unwrap();
+        assert_eq!(raw, bytes[MAGIC_V2.len()..]);
+        assert_eq!(borsh::from_slice::<PublicActivationV1>(&raw).unwrap(), activation);
+        assert_eq!(activation.adopt(&prior).unwrap().public_activation(), Some(activation));
+        assert_eq!(activation.calendar(), (4, 180));
+        let mut switched = bytes.clone();
+        switched[..MAGIC.len()].copy_from_slice(MAGIC);
+        assert!(PublicActivationV1::from_bytes(&switched).is_err());
+        assert!(PublicActivationV1::from_bytes(&bytes[..bytes.len()-1]).is_err());
+        let mut tail = bytes;
+        tail.push(0);
+        assert!(PublicActivationV1::from_bytes(&tail).is_err());
+
+        for width in [10, 179, 181] {
+            let mut wrong = activation;
+            wrong.adoption_v2.as_mut().unwrap().calendar.width = width;
+            assert_eq!(wrong.validate(), Err(ProfileError::Limits));
+        }
+        let mut wrong = activation;
+        wrong.adoption_v2.as_mut().unwrap().calendar.max_positions += 1;
+        assert_eq!(wrong.validate(), Err(ProfileError::Limits));
+        let mut wrong = activation;
+        wrong.manifest.dealer.capacity_policy = Hash64::from_u64_word(308);
+        assert_eq!(wrong.validate(), Err(ProfileError::Limits));
+        let mut wrong = activation;
+        wrong.adoption_v2.as_mut().unwrap().prior_params_id = kaspa_hashes::Hash::from_bytes([9; 32]);
+        assert_eq!(wrong.validate_against_base(&prior), Err(ProfileError::LegacyRules));
+    }
+
+    #[test]
     fn public_transition_rejects_changes_to_native_and_prior_common_rules() {
-        let (prior, activation) = fixture();
+        let (prior, activation) = fixture_v2();
         let mut current = prior.clone();
         current.install_public_gc2_profile(activation, prior.clone()).unwrap();
         activation.validate_current(&current).unwrap();

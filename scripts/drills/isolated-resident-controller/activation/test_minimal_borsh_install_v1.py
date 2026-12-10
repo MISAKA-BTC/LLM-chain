@@ -412,9 +412,13 @@ class BorshInstallBoundaries(unittest.TestCase):
         self.assertEqual(sha(BASE),'470edc5e5d686a98262d0c1e03618ac66398a5c55130422d29e422507ab39498')
         old={x.name:ast.dump(x,include_attributes=False) for x in ast.parse(BASE.read_text()).body if isinstance(x,(ast.FunctionDef,ast.AsyncFunctionDef))}
         new={x.name:ast.dump(x,include_attributes=False) for x in ast.parse(RUNTIME.read_text()).body if isinstance(x,(ast.FunctionDef,ast.AsyncFunctionDef))}
-        allowed={'review_runtime_plan','validate_install_files','install_public_files','compare_protected'}
+        # The reviewed telemetry integration (4b5247805) also binds startup
+        # readback in execute and its operation receipt. Pin its exact bytes.
+        self.assertEqual(sha(RUNTIME),'04c2055c61e2a5b436c8f35407a971a71d00e49ef1f283a3576cbb41c3e7c76a')
+        allowed={'execute','_operation_records','review_runtime_plan','validate_install_files','install_public_files','compare_protected'}
         self.assertEqual({key for key in old if old[key]!=new[key]},allowed)
-        self.assertEqual(set(new)-set(old),{'job_template_install_context','validate_job_template_install','installed_job_template_stat'})
+        self.assertEqual(set(new)-set(old),{'job_template_install_context','validate_job_template_install','installed_job_template_stat',
+            '_telemetry_object','_telemetry_read_public','validate_telemetry_configs','telemetry_startup_readback'})
 
 
 def main():

@@ -846,6 +846,42 @@ mod tests {
     }
 
     #[test]
+    fn public_v2_adoption_checks_the_exact_parent_and_reopens_the_same_row() {
+        use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, revert_delta_v2, PalwDeltaEntryV2, PalwStateDeltaV2};
+        let mut fixture = schedule_fixture();
+        let (prior, mut activation) = crate::palw_gc2::public_activation::fixture_v2();
+        let bootstrap = activation.manifest.bootstrap;
+        fixture.state.last_point = Some(PalwBlockContextV2 {
+            block: bootstrap.block, daa_score: bootstrap.daa_score, blue_score: bootstrap.blue_score, subsidy: 0,
+        });
+        activation.rules.predecessor_generation = fixture.parent.epoch_number;
+        activation.rules.predecessor_assignment = fixture.parent.assignment;
+        activation.rules.first_assignment = fixture.selected.freeze;
+        activation.adoption_v2.as_mut().unwrap().adoption_parent.palw_state = fixture.state.state_root();
+        let profile = activation.adopt(&prior).unwrap();
+        let point = PalwBlockContextV2 { block: h(950), daa_score: activation.manifest.activation_daa,
+            blue_score: bootstrap.blue_score + 1, subsidy: 0 };
+        let params = state_params();
+        let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
+        let mut builder = TransitionBuilder::new(&fixture.state, &params, false, false, false, false, &extras);
+        let mut wrong = activation;
+        wrong.adoption_v2.as_mut().unwrap().adoption_parent.palw_state = h(986);
+        assert!(gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(wrong.adopt(&prior).unwrap())).is_err());
+        assert!(builder.entries.is_empty());
+        gc2_protocol_profile::fold_capacity(&mut builder, &fixture.state, &point, Some(profile)).unwrap();
+        gc2_protocol_profile::fold(&mut builder, &point, profile).unwrap();
+        builder.entries.push(PalwDeltaEntryV2::LastPoint { old: fixture.state.last_point, new: Some(point) });
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        let child = apply_delta_v2(&fixture.state, &delta, &params).unwrap();
+        let restored = roundtrip(&child);
+        assert_eq!(restored.gc2_public_activation().unwrap(), Some(activation));
+        restored.check_gc2_protocol_profile(Some(profile)).unwrap();
+        let reverted = revert_delta_v2(&child, &delta, &params).unwrap();
+        assert_eq!(reverted.state_root(), fixture.state.state_root());
+        assert_eq!(apply_delta_v2(&reverted, &delta, &params).unwrap().state_root(), child.state_root());
+    }
+
+    #[test]
     fn public_key06_restore_binds_first_generation_and_authenticated_rules() {
         use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, PalwDeltaEntryV2, PalwStateDeltaV2};
         let mut fixture = schedule_fixture();

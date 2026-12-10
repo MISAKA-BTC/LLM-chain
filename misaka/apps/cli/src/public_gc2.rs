@@ -8,7 +8,7 @@ use kaspa_consensus_core::{
     network::{NetworkId, NetworkType},
     palw_gc2::{
         profile::{IsolatedGc2Manifest, MAX_MANIFEST_BYTES},
-        public_activation::{PublicActivationV1, PublicServiceRulesV1, VERSION},
+        public_activation::{PublicActivationV1, PublicAdoptionV2, PublicServiceRulesV1},
     },
     palw_state_v2::gc2_shared_calendar::SharedSupply,
     palw_tb1::winner_clock::Policy as CourtPolicy,
@@ -68,6 +68,8 @@ struct RulesInput {
     default_rules_version: u64,
     court: CourtPolicy,
     shared: SharedInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adoption_v2: Option<PublicAdoptionV2>,
 }
 
 impl From<RulesInput> for PublicServiceRulesV1 {
@@ -91,7 +93,7 @@ impl From<RulesInput> for PublicServiceRulesV1 {
 impl From<PublicServiceRulesV1> for RulesInput {
     fn from(value: PublicServiceRulesV1) -> Self {
         Self {
-            version: value.version, first_assignment: value.first_assignment,
+            version: value.version, adoption_v2: None, first_assignment: value.first_assignment,
             predecessor_assignment: value.predecessor_assignment,
             predecessor_generation: value.predecessor_generation,
             default_rules_version: value.default_rules_version, court: value.court,
@@ -226,6 +228,8 @@ fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
     let activation = configured.palw_public_gc2.and_then(|profile| profile.public_activation())
         .ok_or_else(|| error("configuration has no validated public GC2 activation"))?;
     let prior = configured.public_gc2_predecessor().ok_or_else(|| error("configuration has no explicit historical predecessor"))?;
+    let mut rules = RulesInput::from(activation.rules);
+    rules.adoption_v2 = activation.adoption_v2;
     Ok(json!({
         "ok":true, "scope":"offline-public-testnet-12-configuration", "artifact":artifact,
         "consensusParamsId":configured.consensus_params_id(), "consensusScheduleId":configured.consensus_schedule_id(),
@@ -235,7 +239,7 @@ fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
             "consensusIdentityId":prior.consensus_identity_id(),
         },
         "activation":activation.view().map_err(error)?,
-        "manifest":manifest_view(&activation.manifest)?, "rules":RulesInput::from(activation.rules),
+        "manifest":manifest_view(&activation.manifest)?, "rules":rules,
         "schedulePolicy":configured.palw_exec_schedule,
         "bootstrapAuditPerformed":false, "activationPerformed":false,
         "nodeConnections":0, "privateKeysRead":0, "signaturesCreated":0, "transactionsSubmitted":0,
@@ -267,7 +271,7 @@ pub(crate) fn run(ctx: &Ctx, command: PublicGc2Cmd) -> CliResult {
             let schedule_source = schedule.as_ref().map(|(_, bytes)| json!({
                 "path":schedule_policy, "sha256":sha256(bytes),
             }));
-            let activation = PublicActivationV1 { version:VERSION, manifest:decoded, rules:rules_input.into() };
+            let activation = PublicActivationV1 { version:rules_input.version, manifest:decoded, adoption_v2: rules_input.adoption_v2, rules:rules_input.into() };
             let configured = install(prior, activation, schedule.map(|(policy, _)| policy))?;
             let mut bytes = serde_json::to_vec_pretty(&OverrideParams::from(configured.clone())).map_err(error)?;
             bytes.push(b'\n');

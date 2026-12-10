@@ -6,7 +6,7 @@ use crate::{
     fork_id_v1::fork_id_v1,
     palw_gc2::{
         profile::{ForfeitureRules, MaturityRules},
-        public_activation::{PublicActivationV1, fixture},
+        public_activation::{PublicActivationV1, fixture_v2 as fixture},
     },
     palw_unified_carrier_and_eligibility_v1::schedule::{
         NativeRateClockPolicy, SchedulePolicy, allocation, meter::CarrierMeter,

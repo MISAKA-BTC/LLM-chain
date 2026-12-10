@@ -1,0 +1,177 @@
+"""Synthetic qualification evidence only; these tests do not certify any network."""
+from argparse import Namespace
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import testnet_rfc_qualification as q
+
+
+class QualificationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.ident = "1" * 128
+        self.nodes = [dict(name=f"node{i}", p2pId=f"peer{i}", host="127.0.0.1", port=i+1000, serverVersion="test")
+                      for i in range(4)]
+        self.cfg = dict(schema="misaka-testnet-qualification-v1", runId="fixture", sampleSeconds=600,
+                        network=dict(name="testnet-12", genesis=self.ident, params="a"*64, schedule="b"*64,
+                                     minimalActivation=self.ident),
+                        candidateNodeSha256="e"*64, nodes=self.nodes, source=dict(path=str(q.ROOT),
+                        fullCommit="f"*40, wrpcClientSha256="a"*64))
+        self.profile = self.store("profile.json", self.cfg)["sha256"]
+        self.doc = dict(schema="misaka-testnet-reviewed-evidence-v1", run="fixture", profile=self.profile)
+
+    def store(self, name, data):
+        p = self.root / name
+        p.write_text(json.dumps(data))
+        return dict(path=name, sha256=q.file_digest(p))
+
+    def evaluate(self):
+        ref = self.store("review.json", self.doc)
+        args = Namespace(review=self.root / "review.json", review_sha256=ref["sha256"], profile_sha256=self.profile)
+        return q.assess(args, self.cfg)
+
+    def group(self, name):
+        evidence = {k: self.store(k + ".json", {"synthetic": k}) for k in q.REVIEWS[name]}
+        return dict(decision="accepted", reviewer="offline fixture reviewer", evidence=evidence)
+
+    def captured(self, name, state):
+        state.update(claim=self.ident, original=dict(block=self.ident, minerOperator="owner"))
+        data = dict(schema="misaka-public-claim-readback-v1", run="fixture", profile=self.profile, claim=self.ident,
+                    block=self.ident, observedPoints=[dict(block=self.ident, root=self.ident)] * 4,
+                    peers=[n["p2pId"] for n in self.nodes], state=state)
+        return self.store(name, data)
+
+    def test_profile_pins_network(self):
+        self.assertEqual(q.profile(self.root / "profile.json", self.profile), self.cfg)
+        for wrong_network in ("devnet-1", "testnet-13"):
+            self.cfg["network"]["name"] = wrong_network
+            ref = self.store("profile.json", self.cfg)
+            for sha in (self.profile, ref["sha256"]):
+                with self.assertRaises(ValueError):
+                    q.profile(self.root / "profile.json", sha)
+
+    def test_empty_dossier_keeps_all_subjects_pending(self):
+        result = self.evaluate()
+        self.assertFalse(result["complete"])
+        self.assertEqual(len(result["results"]), 6)
+        self.assertTrue(all(r["status"] == "NOT_ESTABLISHED" for r in result["results"].values()))
+
+    def test_reviewed_operators_must_be_distinct_actual_managers(self):
+        g = self.group("independence")
+        actors = {"owner": "one", "g14": "two", "gate": "three"}
+        state = dict(dualApproval=dict(operators=list(actors)), reviews=[
+            dict(role=r, acceptedReplayRowPresent=True, selectedReviewer=dict(operator=a, controlGroup=a))
+            for r,a in (("G14", "g14"), ("GateC", "gate"))])
+        g.update(actualControllers=actors, claim=self.ident, claimReadback=self.captured("claim", state))
+        self.doc["independence"] = g
+        self.assertEqual(self.evaluate()["results"]["independence"]["status"], "PASS")
+        actors["gate"] = "two"
+        self.assertEqual(self.evaluate()["results"]["independence"]["status"], "NOT_ESTABLISHED")
+
+    def test_refutation_preserves_original_clock_and_third_party(self):
+        g = self.group("publicRefutation")
+        actors = {"owner": "one", "g14": "two", "gate": "three"}
+        window = dict(claim=self.ident, openedMs="1", closedMs="21600001", originalBlock=self.ident)
+        terminal = dict(claim=self.ident, closedMs=21600001, kind="ClosedRefuted")
+        state = dict(dualApproval=dict(operators=list(actors)), publicWindow=window, courtTerminal=terminal)
+        self.doc["publicRefutation"] = g
+        def status():
+            g.update(claim=self.ident, claimReadback=self.captured("claim", state), partyControllers=actors)
+            return self.evaluate()["results"]["publicRefutation"]["status"]
+        g["filerController"] = "external"
+        self.assertEqual(status(), "PASS")
+        g["filerController"] = "one"
+        self.assertEqual(status(), "NOT_ESTABLISHED")
+        g["filerController"] = "external"
+        window["closedMs"] = "2"
+        self.assertEqual(status(), "NOT_ESTABLISHED")
+        window["closedMs"] = "21600001"
+        terminal["kind"] = "ClosedUnresolved"
+        self.assertEqual(status(), "NOT_ESTABLISHED")
+
+    def test_missing_or_tampered_evidence(self):
+        g = self.group("independence")
+        (self.root / g["evidence"]["custodyAndControl"]["path"]).write_text("changed")
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            q.review(g, q.REVIEWS["independence"], self.root)
+        with self.assertRaisesRegex(ValueError, "relative evidence"):
+            q.pin(self.root, {"path": "../other", "sha256": self.profile})
+
+    def test_day_horizon_reduces_full_interval_and_rejects_manual_intervention(self):
+        # Exercise the production timing reducer and the collector's scheduling without waiting a day.
+        from datetime import timedelta
+        from unittest.mock import patch
+        sys.path.insert(0, str(q.CONTROLLER / "timing"))
+        import test_timing_analysis as fixture
+        timing = fixture.fixture()
+        self.cfg["runId"] = timing["run_id"]
+        self.doc["run"] = timing["run_id"]
+        for n, name in zip(self.nodes, fixture.NODES):
+            n["name"] = name
+        timing["evidence_kind"] = "live"  # exercise the reader under synthetic test custody
+        for i in range(4, 144):
+            timing["schedule"].append(dict(stream_id="miner", cycle=i, lease_id="lease-g1", generation="g1"))
+            for kind, delta in (("job_started", 0), ("inference_started", 1), ("inference_finished", 2)):
+                timing["events"].append(fixture.make_event(kind, f"job{i}/{kind}", i*600+delta, i, f"job{i}"))
+        timing["window"].update(end_utc=(fixture.UTC0+timedelta(days=1)).isoformat(), end_monotonic_ns=86400*10**9)
+        group = self.group("unattended24")
+        self.doc["unattended24"] = group
+        for k in group["evidence"]:
+            receipt = dict(run=self.cfg["runId"], profile=self.profile, complete=True, manualActions=[],
+                           startUtc=timing["window"]["start_utc"], endUtc=timing["window"]["end_utc"],
+                           sourceCommit=self.cfg["source"]["fullCommit"],
+                           nodeSha256ByPeer={n["p2pId"]:self.cfg["candidateNodeSha256"] for n in self.nodes})
+            group["evidence"][k] = self.store(k, receipt)
+        rows = [dict(node=n["name"], peer=n["p2pId"], role=self.ident, leases=[self.ident],
+                     root=self.ident, block=self.ident) for n in self.nodes]
+        class Clock:
+            t = 0
+            def sleep(self, seconds):
+                self.t += round(seconds*10**9)
+            def monotonic_ns(self):
+                return self.t
+            def now(self, tz):
+                return fixture.UTC0 + timedelta(seconds=self.t/10**9)
+        clock = Clock()
+        capture = self.root / "samples"
+        args = Namespace(hours=24, output=capture, profile_sha256=self.profile)
+        with patch.object(q, "time", clock), patch.object(q, "datetime", clock), patch.object(q, "connection", return_value=(None,None)), patch.object(q, "sample", return_value=rows):
+            q.collect(args, self.cfg)
+        group["samples"] = dict(path=capture.name, sha256=q.file_digest(capture))
+        group["timingInput"] = self.store("events",timing)
+        output=self.evaluate()["results"]["unattended24"]
+        self.assertEqual(output["status"], "PASS", output)
+        self.assertEqual(output["observation"]["opportunities"],144)
+        receipt["manualActions"] = ["topup"]
+        group["evidence"]["fundingJournal"] = self.store("fundingJournal", receipt)
+        self.assertEqual(self.evaluate()["results"]["unattended24"]["status"], "NOT_ESTABLISHED")
+
+    def test_native_coverage_rejects_gaps_errors_and_short_windows(self):
+        path = self.root / "samples"
+        records = []
+        for slot in range(146):
+            timestamp = slot * 600
+            rows = [dict(node=n["name"], peer=n["p2pId"], role=self.ident, leases=[self.ident],
+                         block=self.ident, root=self.ident) for n in self.nodes]
+            records.append(dict(hours=24, slot=slot, schema="misaka-testnet-sample-v1", run="fixture", profile=self.profile,
+                                utc=datetime.fromtimestamp(timestamp, timezone.utc).isoformat(), monotonicNs=timestamp*10**9+3,
+                                scheduledNs=timestamp*10**9, elapsedNs=3, nodes=rows))
+        def check(records):
+            path.write_text("".join(json.dumps(r)+"\n" for r in records))
+            return q.coverage(path, self.cfg, self.profile, 24)
+        self.assertEqual(check(records)["samples"], 146)
+        for rows in (records[:-1], records[:4]+records[5:], [dict(records[0], error="timeout")] + records[1:],
+                     [dict(records[0], nodes=records[0]["nodes"][:3])] + records[1:]):
+            with self.assertRaises(ValueError):
+                check(rows)
+
+
+if __name__ == "__main__":
+    unittest.main()

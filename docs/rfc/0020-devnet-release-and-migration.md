@@ -787,3 +787,13 @@ MacとLinuxでbinary hashが異なることは当然にあり得る。比較対�
 最大仕事の自己完結反証が、最適化後も元のブロック枠・期間・検証・保存・供給上限を超える場合は、不足資源、必要量、供給量、対象profileを報告する。モジュール分離やオフチェーン移設だけで数学的に存在しない余力は作れない。既受理義務を保全し、現行の新規受付制限を維持する。具体的な容量profileの選定、実装・試験の合格、公開有効化はそれぞれ別の記録とする。
 
 3課題を解決と判断する根拠と条件は、利用者指示に従い[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)と同節から参照する各ADRに記す。本節はその判断に用いる実装・計測・試験の契約を定める。
+
+<a id="public-t12-calendar-v2-adoption"></a>
+
+## 公開T12 calendar V2の導入・復元条件（2026-12-10採択、未発効）
+
+[RFC-0014のV2](0014-exec-schedule-and-capacity.md#public-t12-calendar-v2)を希望する公開T12の将来契約は、前任・資源・初代後継を確定した明示descriptorでのみ導入する。全presetの既定は無効。外部framingは `MSKT12G2`、合計4,096 bytes以下。V2の正規bodyはversion 2、元manifest、version 2のservice rules、V2拡張（calendar、変更前Params ID、発効親のblock/DAA/blue/inner PALW state root、funding-calendar ID）の順である。activation IDは `MISAKA/testnet-12/TB1-GC2/public-activation/v2` と正規bodyのSHA3-512。V1のmagic、外部・台帳のBorsh bytes、各ID、consentは旧版のまま扱う。資料不足・未知値・末尾余分・非正規値は拒否する。
+
+通常のprepareではrules JSONの `version: 2` と `adoption_v2`（`calendar`、`prior_params_id`、`adoption_parent`、`funding_calendar_id`）を元manifest、履歴overrideとともに明示する。bootstrap監査は4 DBの合意commitment、元資産・義務と前任の選出・未署名後継の同一性を要求する。実発効の最初の子は、指定された親block・DAA・blue・inner state rootへ直接接続し、同じ未署名後継をnativeに再検査する。bootstrapに記録する合意commitmentと、発効親のinner state rootを別々に固定する。
+
+発効の前後で、通常受付・quote・実投入・KEY06/PLAN6・支払い・RPCが同一calendarと原契約を参照すること、再起動・reorg・両IBDで原期限・全予約・未決資料・残債と決済frontierを再現することを照合する。既知5回帰では、通常T12の前任identity、同時I17、override往復、原子的な置換拒否、fence列挙、native規則変更拒否をV2で検査し、V1/幅10の通常T12への導入拒否を別途検査する。公開値・Fence・配備、独立運営と長期実測は別の判断である。[ADR-0020](../adr/0020-devnet-activation-and-document-governance.md#public-t12-calendar-v2)

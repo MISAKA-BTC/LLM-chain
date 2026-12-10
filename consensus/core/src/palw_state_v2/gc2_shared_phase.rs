@@ -29,12 +29,15 @@ pub(crate) struct CourtPhaseCalendar {
     parent_daa: u64,
     obligations: Vec<Obligation>,
     remaining_work: usize,
+    public_position_limit: Option<usize>,
 }
 
 impl CourtPhaseCalendar {
     pub(crate) fn from_state(state: &PalwChainStateV2) -> io::Result<Self> {
         let parent_daa = state.last_point().ok_or_else(|| io::Error::other("shared Court calendar has no selected point"))?.daa_score;
-        let mut result = Self { parent_daa, obligations: Vec::new(), remaining_work: planner::MAX_PHASE_WORK };
+        let public = PublicCourtSearch::selected(state).map_err(io::Error::other)?;
+        let remaining_work = public.as_ref().map_or(planner::MAX_PHASE_WORK, |b| b.work);
+        let mut result = Self { parent_daa, obligations: Vec::new(), remaining_work, public_position_limit: public.map(|b| b.positions) };
         let Some(route) = state.kernel_route.as_ref() else { return Ok(result) };
         // The snapshot decoder also examines marker and owner rows. Bound those
         // scans before allocating its validation scratch.
@@ -42,7 +45,7 @@ impl CourtPhaseCalendar {
             let count = rows(route, tag).take(result.remaining_work + 1).count();
             result.charge(count)?;
         }
-        validate_service_vector_snapshot(route).map_err(io::Error::other)?;
+        validate_service_vector_snapshot_with_budget(route, &mut result.remaining_work).map_err(io::Error::other)?;
         for (key, raw) in rows(route, WINNER_SERVICE_VECTOR) {
             let (deadline, id) = identity(key).map_err(io::Error::other)?;
             let (close, hard, compute_mass, transient_mass, verification_units) = read_row(raw, deadline).map_err(io::Error::other)?;
@@ -107,6 +110,22 @@ impl CourtPhaseCalendar {
             return Err(io::Error::other("invalid prospective Court horizon or turn"));
         }
         self.charge(self.obligations.len().max(1))?;
+        if let Some(limit) = self.public_position_limit {
+            if self.obligations.iter().filter(|row| row.from <= last && row.through >= first).count() >= limit {
+                return Ok(0);
+            }
+            let mut mask = calendar::available_in_range(period, width, first, last, &mut self.remaining_work)
+                .map_err(io::Error::other)?;
+            for row in &self.obligations {
+                let lo = first.max(row.from);
+                let hi = last.min(row.through);
+                if lo > hi { continue; }
+                let Some(turn) = row.turn else { return Ok(0) };
+                calendar::subtract_occupied(&mut mask, period, width, turn, lo, hi, &mut self.remaining_work)
+                    .map_err(io::Error::other)?;
+            }
+            return Ok(mask);
+        }
         let mut mask = u16::MAX >> (16 - period);
         for row in &self.obligations {
             if row.through < first || row.from > last {
@@ -231,7 +250,7 @@ mod tests {
         let new_rate = ServiceVector { compute_mass: 4, transient_mass: 6, verification_units: 11 };
         let mut calendar = CourtPhaseCalendar { parent_daa: 4,
             obligations: vec![Obligation { from: 4, through: 200, turn: Some((4, 1, 10)), rate: old_rate }],
-            remaining_work: planner::MAX_PHASE_WORK };
+            remaining_work: planner::MAX_PHASE_WORK, public_position_limit: None };
         assert_eq!(calendar.candidate_mask(4, 200, 8, 10).unwrap(), 0b1101_1101);
         assert!(calendar.include_projected_court(4, 200, (8, 5, 10), new_rate).is_err());
         calendar.include_projected_court(4, 200, (8, 2, 10), new_rate).unwrap();

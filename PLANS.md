@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
+
 ## 12月9日 最新：bc45の第5世代PREPAREDまで実行、通常CLIの市場期限検査で署名前停止
 
 現稼働候補は `bc45dc21e16bc110792a96fb3c28e9d124d7dcfa`。Remote Desktopから既存の隔離4台を操作し、第5世代のKEY06・通常4 Bond・用途別資金・VSSを進めた。**新規Claim、Final、受賞、決済は未成立。** 現在はblue **5,564**／DAA **2,781**の同一状態で保持している。

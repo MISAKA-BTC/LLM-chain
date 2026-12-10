@@ -1,5 +1,7 @@
 # 開発目標
 
+2026-12-10の変更により、開発完了はMacでの実装・回帰・通常経路の統合機能試験、およびTestnet実証を自動実行・計測・判定できることを条件とする。独立運営、第三者反証、長期無人運転、分散環境での経済循環と自然当選率、RFC完全適合の最終認定はTestnetで判定する。[段階別完了条件](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
+
 ## testnet-12 PALW 完成検証
 
 今回の新規採掘登録はRFC-0004の当選候補限定Panelを適用する。実LLMからの元Ticketと同じClaimをG14・Court・Final・PALWブロック・一回消費・MOE3決済まで追跡し、4ノードの同一DAG状態とPOSITION配分・実売買を照合する。旧登録の精算は登録時の規則を維持する。

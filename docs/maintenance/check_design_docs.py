@@ -22,8 +22,13 @@ def main():
     for rel in ['docs/history','docs/archive','docs/maintenance/revisions','docs/rfc-v1','docs/rfc-v2','docs/adr-v1','docs/adr-v2']:
         if (root/rel).exists():errors.append('forbidden old-body/version tree: '+rel)
     for kind in ('rfc', 'adr'):
-        if any(p.is_dir() for p in (d/kind).iterdir()):
-            errors.append('unexpected old attachment/history directory: '+kind)
+        for folder in (p for p in (d/kind).iterdir() if p.is_dir()):
+            if folder == d/'rfc'/'proposals' and not folder.is_symlink():
+                for proposal in folder.iterdir():
+                    if not (proposal.is_file() and not proposal.is_symlink() and proposal.match('RFC-*.md')):
+                        errors.append('unexpected RFC proposal entry: '+proposal.name)
+            else:
+                errors.append('unexpected old attachment/history directory: '+str(folder.relative_to(d)))
     adrs=sorted((d/'adr').glob('[0-9][0-9][0-9][0-9]-*.md'))
     if [p.name[:4] for p in adrs]!=[f'{i:04d}' for i in range(1,21)]:errors.append('expected exactly ADR0001..0020 with no duplicate')
     am=json.loads((d/'maintenance/adr-map.json').read_text())

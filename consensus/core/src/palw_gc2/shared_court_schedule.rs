@@ -87,11 +87,17 @@ pub fn supply_for_params_at(params: &Params, daa: u64) -> crate::palw_state_v2::
         .map_or_else(|| supply_for_params(params), |capacity| capacity.rules.shared)
 }
 pub fn calendar_for_params_at(params: &Params, daa: u64) -> (u8, u64) {
-    params.isolated_gc2_profile().and_then(|profile| profile.capacity_at(daa))
-        .map_or((PERIOD, UNIT_WIDTH), |capacity| (capacity.period, capacity.width))
+    let Some(profile) = params.isolated_gc2_profile_at(daa) else { return (PERIOD, UNIT_WIDTH); };
+    if let Some(capacity) = profile.capacity_at(daa) {
+        return (capacity.period, capacity.width);
+    }
+    profile.public_activation().map_or((PERIOD, UNIT_WIDTH), |activation| activation.calendar())
 }
 pub(crate) fn calendar_for_state(state: &PalwChainStateV2) -> io::Result<(u8, u64)> {
-    Ok(state.gc2_capacity()?.map_or((PERIOD, UNIT_WIDTH), |capacity| (capacity.period, capacity.width)))
+    if let Some(capacity) = state.gc2_capacity()? {
+        return Ok((capacity.period, capacity.width));
+    }
+    Ok(state.gc2_public_activation()?.map_or((PERIOD, UNIT_WIDTH), |activation| activation.calendar()))
 }
 pub(crate) fn supply_for_state(state: &PalwChainStateV2)
     -> io::Result<crate::palw_state_v2::gc2_shared_calendar::SharedSupply> {

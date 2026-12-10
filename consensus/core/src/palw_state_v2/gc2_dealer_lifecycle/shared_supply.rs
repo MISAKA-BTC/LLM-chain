@@ -30,7 +30,7 @@ pub(in crate::palw_state_v2) struct DealerCalendar {
     held: Vec<HeldWindow>,
     retained: u64,
     stock_cap: u64,
-    remaining: usize,
+    pub(in crate::palw_state_v2) remaining: usize,
 }
 
 impl DealerCalendar {
@@ -290,6 +290,9 @@ fn stage_load(s: &ConditionalStage) -> PhaseLoad {
 /// candidate dispatch below uses the active grid and all immutable Court rows.
 fn calendar_for_policy(state: &PalwChainStateV2, policy: &FundingPolicy) -> io::Result<(u8, u64)> {
     use crate::palw_gc2::shared_court_schedule::{policy_id, PERIOD};
+    if let Some(public) = state.gc2_public_activation()? {
+        return Ok(public.calendar());
+    }
     if policy.id()? == policy_id() { return Ok((PERIOD, UNIT_WIDTH)); }
     calendar_for_state(state)
 }
@@ -347,6 +350,9 @@ pub(super) fn plan_with_court(
     let supply = supply_for_state(state)?;
     let (period, width) = calendar_for_policy(state, policy)?;
     check_shared_policy(state, policy, supply)?;
+    if state.gc2_public_activation()?.is_some_and(|a| a.adoption_v2.is_some()) {
+        return Err(selected_calendar::no_capacity("public PLAN6 uses conditional service on actual selected candidates; fixed DAA units are unavailable"));
+    }
     let mut court = CourtPhaseCalendar::from_state(state)?;
     let additional = if let Some((first, last, turn, rate, stock)) = projected {
         court.include_projected_court(first, last, turn, rate)?;
@@ -437,9 +443,10 @@ pub(super) fn agreed_windows(
     }
     Ok(())
 }
-pub(super) fn native_width(params: &Params) -> io::Result<()> {
+pub(super) fn native_width(params: &Params, daa: u64) -> io::Result<()> {
     let supply = supply_for_params(params);
-    if params.mergeset_size_limit_history().upper_bound() != UNIT_WIDTH
+    let (_, width) = crate::palw_gc2::shared_court_schedule::calendar_for_params_at(params, daa);
+    if params.mergeset_size_limit_history().upper_bound() != width
         || supply.total[2..=4].iter().any(|&x| x > params.max_block_mass)
     {
         return Err(invalid("shared funding ceiling differs from native marker or Mass bounds"));
@@ -585,7 +592,7 @@ pub(in crate::palw_state_v2) fn selected_edge_limits(params: &Params, daa: u64) 
     let profile = params.isolated_gc2_profile_at(daa)
         .filter(|_| crate::palw_gc2::shared_court_schedule::selected(params, daa))
         .ok_or_else(|| invalid("selected marker scheduling requires the active isolated profile"))?;
-    native_width(params)?;
+    native_width(params, daa)?;
     let reads = profile.manifest().history.max_parent_reads;
     let edges = reads.min(profile.manifest().history.max_parent_edges).min(selected_calendar::MAX_SELECTED_EDGES as u32);
     if edges == 0 { return Err(invalid("selected marker ancestry budget is empty")); }
@@ -766,9 +773,17 @@ fn selected_stages(
             round.release_from_daa,
             round.deadline_exclusive_daa,
         );
+        // Commit the selected public calendar alongside the original funding offer.
+        // Keep the preimage of every earlier authorization exactly as signed.
+        let mut hasher = Sha3_512::new();
+        if let Some(activation) = state.gc2_public_activation()?.filter(|a| a.adoption_v2.is_some()) {
+            hasher.update(b"MISAKA/testnet-12/GC2/conditional-service-terms/v2");
+            hasher.update(activation.id().map_err(|_| invalid("invalid public GC2 activation"))?.as_byte_slice());
+        } else {
+            hasher.update(b"MISAKA/PALW/GC2/conditional-service-terms/v6");
+        }
         let terms = Hash64::from_bytes(
-            Sha3_512::new()
-                .chain_update(b"MISAKA/PALW/GC2/conditional-service-terms/v6")
+            hasher
                 .chain_update(borsh::to_vec(&(
                     (origin.block, origin.blue_score, origin.daa_score),
                     policy_id,

@@ -90,3 +90,9 @@ Jobの署名時点には実Readyが存在しないため、元source anchorで�
 blue幅、DAA幅、選択親辺数は別であり、payloadの詰込下限や観測上の平均速度だけから、期限前の適格位置数を保証しない。固定blue cutの飛越、同一DAAの後続、保護相との競合、前段受理の遅延を含む証跡が必要になる。全資源の総量が足りても、主要markerや不可分な取引群を元位置へ配置できなければ未解決である。
 
 条件付き役務が元規則に従って待機・未成功で終端したことと、保護義務を期限内に搬送できたことを別に判断する。条件付きの将来成功をCourtや次世代TB1の確定供給へ加えない。既存profileの進行・包含前提でも必要配置が示せない場合は、不足する軸・期間・量を残し、新たな優先順、上限引上げ、保護枠の貸出又は別schedulerで解決済みとしない。統合判断は[ADR-0020](0020-devnet-activation-and-document-governance.md#capacity-resolution-decision)による。
+
+<a id="public-t12-calendar-v2"></a>
+
+## 公開T12の共有calendar（2026-12-10採択）
+
+通常T12で公開P2を構成すると、180のnative mergeset上限と隔離R11の幅10に由来する制約が衝突する。既存網のnative上限や旧契約の時間軸を変更すると前任identityと署名済み義務を損なう。将来の公開契約用に幅180・4相の版を明示し、条件付きquota・元予約・実候補のそれぞれで同じcalendarを照合する。周期の拡大だけでは新たな実搬送能力は生じないため、元枠の有限需要・供給計数を維持する。[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#public-t12-calendar-v2)

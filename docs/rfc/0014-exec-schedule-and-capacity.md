@@ -420,3 +420,17 @@ Courtの最大許可同時case・最遅notice・最大分割証拠を、TB1のRO
 実装の受入れでは、quoteとnative foldの同一結果、各資源軸だけを超過させた拒否、同一親からの4台の割当一致、条件付き役務と保護予約の非混同、最遅反証と世代交代の競合を検証する。restart/reorg/IBD後の予約・消費・解放と元期限も照合する。
 
 最大仕事のCourt搬送は[RFC-0009](0009-court-and-claim-final.md)、資料配送と提供者ごとの実負荷は[RFC-0010](0010-materials-and-funded-delivery.md)、保存stockは[RFC-0018](0018-storage-pruning-and-ibd.md)、段階別の合否は[RFC-0020](0020-devnet-release-and-migration.md)へ結び付ける。
+
+<a id="public-t12-calendar-v2"></a>
+
+## 公開T12のP2・KEY06・PLAN6共有calendar V2（2026-12-10採択、未発効）
+
+通常T12に新規採用する場合の規則は、原点DAA 0、幅180 DAA、4相、phase探索上限65,536、selected edge上限65,536、最大予約位置128とする。既存の契約・各入力が定める下位上限も適用する。通常T12のmergeset上限180、blockrate、native Mass、難易度、確認量、原契約の期限を維持する。既存の隔離版・署名済み予約は各自の元の幅・相・期限を使用する。公開の供給量・費用・容量profile・発効境界には別途採択した実値を要する。
+
+1. 座標 d の相は `(d / 180) % 4`、通算区画 k の範囲は `[180k, 180(k+1))`。整数演算を検査し、元の包含期限と比較する際は両端を含む範囲へ正確に変換する。区画内にDAAが存在するだけで実markerを予約済みにしない。多親時のsemantic parentにはnative mergeset幅から導けない上界があり、全到達座標に対する固定予約の根拠が不足すれば拒否する。PLAN6の条件付きquotaは、選択枝上の先行receiptと実候補でのみ消費する。
+2. 全旧予約を元の時計で解釈して新旧区間の実交差を確認する。同一予約を重複計上しない。1候補blockに最大1 marker。既存Court保護、TB1・dealer、ordinary保護、未決保持を控除し、marker、bytes、compute/transient/storage Mass、検証、I/O、搬送、在庫を対応する区間・単位ごとに照合する。180 DAAの幅は物理予算を18倍にしない。通常取引の実消費・二重予約・再送も完成候補で照合する。共通有限予算超過、時計または元契約不明時に新規役務を受け付けない。
+3. calendar IDは専用domain `MISAKA/testnet-12/GC2/calendar/v2` と、正規Borsh順 `origin_daa:u64, width:u64, period:u8, max_phase_work:u32, max_selected_edges:u32, max_positions:u16` のSHA3-512。資金契約との結合IDはdomain `MISAKA/testnet-12/GC2/funding-calendar/v2`、calendar ID、元のfunding policy IDの順に連結してSHA3-512を取る。元policyの手数料や署名は維持し、新たなKEY06/PLAN6の認可は新契約の規則と選択された世代に束縛する。
+
+V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4×180 DAA以上、`daa_per_service_unit` が4×180＋採択済み供給者搬送遅延以上であることを通常のmarker受付と同じ検査で照合する。局所資料取得・分割filing・裁定の各段階について、元契約の最大機会数 n を使った `n × 4 × 180 + 179` DAAが元の段階窓に収まることを検査する。短い原期限の再解釈で発効させない。
+
+資源の実上限・最悪負荷・旧債務を含む期限内供給は候補ごとに実測し、正の収容例と拒否境界を示す。計算方法の採択によって当該profileの成立を認定しない。[RFC-0020の導入・復元条件](0020-devnet-release-and-migration.md#public-t12-calendar-v2-adoption)・[ADR-0014](../adr/0014-exec-capacity-and-consensus-clock.md#public-t12-calendar-v2)
