@@ -3901,3 +3901,9 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 - Blue 5706の停止台帳にも残るClaim `dfdb2951…` について、Blue 3710で保全した元契約のjournalと343,216,384 Bのtilesを全件読み戻した。連続する98位置のoffset・2,038,400枚のtile・各position root・終端を含むTrace rootを再構築。登録descriptor・固定attemptからTicket `48f44f42…` を再構成し、選択枝の元Originalと一致。読取スクリプトと出力は `mac-candidate-verification-bBMwdB1P/original-tile-readback-VTX4YgOU/`。
 - 同じClaimの元契約4台の過去記録 `mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-four-node-settlement.json` にG14選出者のFinal receipt（DAA 1852）、受賞（Blue 3709 / DAA 1854）および320,084,650,080 sompiの未解放custody UTXOがある。元ClaimのFinalを未確認とする進捗報告を訂正。Courtはpending。経済的満期、役務別UTXOへの解放・資金循環、公開Testnet12のFinalは別の合格項目。
 - 独立した既存のMac CLIテスト実行ファイルで登録SmolLM2を再実行し、基準入力に対する出力・件数・4 root・Ticketを照合。inventoryと資料保存を含む132.926秒。これは固定参照入力での数値回帰で、通常ROLEの実ジョブ間隔に計上しない。証跡は `mac-candidate-verification-bBMwdB1P/registered-smol-replay-y4mlk_c4/`。
+
+### Blue 5706 の元有償Claimの成熟条件と役務出力の決済判定
+
+元4台の停止DBを別々に複製し、外部peerのない候補ノードで同じ選択先端の `moe3-award`、受賞DAAのsettlement、原資outpointを読んだ。4台とも元Claim `dfdb2951…` の元coinbase（320,084,650,080 sompi、DAA 1854）の額・script・outpointが受賞時の記録と一致。Courtの経済条件は成立し、適格後続アンカー0/30、safe frontier Blue/DAA 0/0。役務・市場の引落しはともに0、全額拘束中。原資の内訳6項目の整数和と未使用UTXOも一致した。4台の元DBのファイルdigestを終了後に再照合。証跡 `mac-candidate-verification-bBMwdB1P/four-original-custody-5706-2tovlepk/custody-comparison.json`（SHA256 7186b55448610f51dd14838ec0e1403fefa8aaf111fd0a71fc31959cf5062cc0）。
+
+Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に支払coinbaseを受理した選択ブロックのBlue位置にも照合する。同一DAAの一つ前でfrontierが止まる場合は観測を継続する。固定版 `4f2013f3f` のMac回帰485件成功、skip 0。証跡 `mac-candidate-verification-bBMwdB1P/mac-fixed-4f2013f3f/result.json`。
