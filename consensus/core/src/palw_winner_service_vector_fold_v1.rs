@@ -456,7 +456,8 @@ fn validate_service_vector_snapshot_with_budget(
         }
     }
     let public = crate::palw_state_v2::gc2_protocol_profile::read_public_activation(route)
-        .map_err(|_| "invalid public Court calendar")?.and_then(|a| a.adoption_v2.map(|v2| (a.manifest.activation_daa, v2.calendar)));
+        .map_err(|_| "invalid public Court calendar")?.and_then(|a| a.adoption_v2.map(|v2|
+            (a.manifest.activation_daa, usize::from(a.rules.shared.positions.min(v2.calendar.max_positions)))));
     let mut marker_intervals = Vec::new();
     for (key, raw) in rows(route, WINNER_MARKER_TURN) {
         let (deadline, reservation) = identity(key)?;
@@ -486,8 +487,12 @@ fn validate_service_vector_snapshot_with_budget(
     let mut active: Vec<(u64, MarkerTurn)> = Vec::new();
     for (close, hard, turn) in marker_intervals {
         active.retain(|(end, _)| *end >= close);
+        let positions = public.filter(|(at, _)| close >= *at).map(|(_, limit)| limit);
+        if positions.is_some_and(|limit| active.len() >= limit) {
+            return Err("public Court reservation position limit exceeded");
+        }
         for &(other_hard, other) in &active {
-            if public.is_some_and(|(fence, _)| close >= fence) {
+            if positions.is_some() {
                 if gc2_shared_phase::calendar::overlap_in_range(other, turn, close, hard.min(other_hard), remaining)? {
                     return Err("overlapping Court reservations share a marker turn");
                 }
