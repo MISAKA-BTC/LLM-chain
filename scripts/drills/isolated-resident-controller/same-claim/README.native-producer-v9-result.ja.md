@@ -1,0 +1,19 @@
+# Gen5の実native選択と4台受理の接続結果
+
+この版は採掘前proposalを、受理済みブロックの証拠と取り違えない。4台のparent・次clock・pending本文/fee・公開UTXO・権限を照合し、採掘許可前に承認対象poolを固定する。実際のnative bodyはそのpool内の重複のない部分集合で、permitの対象取引を含まなければならない。新規に到着した未検証取引、変更された本文/fee、別のproducer、既包含の再登場を受理しない。通常NodeのMass・合意・署名・受付規則は変更していない。
+
+Node1だけがnative heartbeat producerであることをargv、native source、実process identityと追加の公開環境設定名の不在から確かめる。4台の生proposalは保存し、同一とは記録しない。Native minerは許可時にtemplateを選び直すため、事前Node1 proposalも実bodyの固定指示にはならない。
+
+## 初回の実証
+
+元のround010の4署名済み取引をそのまま使用した。再署名・再送は0。blue5604から5608/DAA2803へ4childを進め、実bodyの取引数は3、1、0、0。第1childは事前proposalと異なるが、固定済み権限poolと本文/feeが一致した。全取引の包含後の2確認child、全4台のnative選択履歴、唯一の受理、実出力UTXO、空poolを確認し、round010/accepted.jsonを保存した。旧v8の採掘前失敗は保存している。
+
+独立担当を含む65件ずつのoffline検証も原本に結び付いている。これらのGen5 pre-ROLE規則を、未来世代やGC2 workerへ自動的に適用しない。各scopeは別のnative資格・参照整合を検証する。
+
+## 続行処理の範囲
+
+`continue_fee_prefix_v4_bounded.py` は同じ元planを使い、canonical fee4を1roundずつ呼ぶ。未解決intentは停止し、元の65取引/61葉/fee16,250,000/blue5750/DAA2957を維持する。各round前のlocked readbackは直前の受理先端と一致し、後続22操作のためにfee完了blue5670を条件付きで見積もる。3primary/childの見込みは保証でも原子的予約でもない。7200秒はchild呼出し間の上限確認で、実行中childを途中強制終了するtimeoutではない。最後は61全件のnative unspent確認を行う。
+
+初回round010時点のphysical葉は10/61であり、ここからの続行実績はbounded runのactual receiptsを読む。コード取込みやこの初回だけで、61個の完了、同一Claimの決済、POSITION配分、新Minimalの独立正常成立を示したことにはならない。
+
+原本・実証跡とSHAは隣のprovenance JSONを参照する。新しいGit source archiveをE上のruntime ownerとして読み替えない。公開push/deployは行っていない。
