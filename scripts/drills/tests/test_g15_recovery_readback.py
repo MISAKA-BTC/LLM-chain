@@ -161,3 +161,31 @@ class FirstRecoveryReadback(unittest.TestCase):
         for invalid in (rows([0,1]), rows([1,1,3]), rows([0,3,1]), rows([0,1,4]), rows([0,1,3])+b"x"):
             with self.subTest(invalid=len(invalid)), self.assertRaises(ValueError):
                 self.r.signature_rows(invalid)
+
+    def test_preserved_journal_and_exact_selected_signature(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "node-1/journal"
+            target.mkdir(parents=True)
+            assignment = "a" * 128
+            body = b"approved body"
+            signature = b"selected signature"
+            journal = target / "testnet12-rebootstrap-authorization-generation-1"
+            signed = target / f"tb1-generation-1-{assignment}.sig"
+            entries = []
+            for path, value in [(journal, body), (signed, signature)]:
+                path.write_bytes(value)
+                entries.append(dict(path=str(path.relative_to(root)), size=len(value), sha256=hashlib.sha256(value).hexdigest()))
+            def check(rows, votes):
+                return self.r.retained_authorizations(rows, root, body, assignment, votes)
+            self.assertEqual(len(check(entries, {0: signature})), 2)
+            for records, votes in [(entries, {0: b"different message!"}), (entries[:1], {0: signature}),
+                                   (entries * 2, {0: signature}), (entries, {1: signature})]:
+                with self.assertRaises(ValueError):
+                    check(records, votes)
+            journal.write_bytes(b"modified body")
+            entries[0]["sha256"] = hashlib.sha256(journal.read_bytes()).hexdigest()
+            with self.assertRaises(ValueError):
+                check(entries, {0: signature})

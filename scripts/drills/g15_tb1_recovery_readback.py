@@ -69,7 +69,32 @@ def selected(before, after, profile, txid, assignment, duty, commitments, lower,
     return r
 
 
-def verify(files, openssl):
+def retained_authorizations(entries, root, body, assignment, votes):
+    """Compare only the original signers' public journal records and detached signatures."""
+    names = {}
+    for seat, signature in votes.items():
+        prefix = f"node-{seat + 1}/journal/"
+        names[prefix + "testnet12-rebootstrap-authorization-generation-1"] = body
+        names[prefix + f"tb1-generation-1-{assignment}.sig"] = signature
+    records = {}
+    root = Path(root).resolve(strict=True)
+    for entry in entries:
+        name = entry["path"]
+        if name not in names:
+            continue
+        expected = names[name]
+        require(name not in records and eq(entry["size"], len(expected)), "duplicate or wrong journal extent")
+        file = root / name
+        require(file.resolve(strict=True) == file and file.stat().st_size == len(expected), "unexpected journal file")
+        raw = file.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        require(digest == entry["sha256"] and raw == expected, "journal differs from original selected authorization")
+        records[name] = digest
+    require(records.keys() == names.keys(), "missing original signer journal or signature")
+    return records
+
+
+def verify(files, openssl, preservation=None, root=None):
     profile, original, cal = files["profile"],files["predecessor"],files["calendar"]
     require(profile["network"] == "devnet-1" and profile["genesis"] != GENESIS and profile["capacityPolicy"] == SHORT_DEVNET_STAGE_POLICY_ID
             and profile["build"]["privateIntegrationConfig"] is True and profile["build"]["privateIntegrationClock"] is True
@@ -104,27 +129,47 @@ def verify(files, openssl):
     votes=signature_rows(certificate[len(prefix):])
     verified_votes(body,manifest,votes,b"",assignment,openssl)
     review = selected(before,after,profile,txid,assignment,duty,keys,proposal["validFromDaa"],proposal["deadlineExclusiveDaa"])
-    return dict(case="G15/TB1",observation="verified isolated first-recovery certificate and four native selected receipts",
+    result = dict(case="G15/TB1",observation="verified isolated first-recovery certificate and four native selected receipts",
                 sourceCommit=profile["build"]["sourceCommit"],genesis=profile["genesis"],predecessor=original["planId"],
                 oldExecReleaseDaa=old_release,originalWindow=[proposal["validFromDaa"],proposal["deadlineExclusiveDaa"]],
                 seats=list(votes),review=review,certificateSha256=hashlib.sha256(certificate).hexdigest(),
                 source=before["checkpoint"],inclusion=after["checkpoint"],gateComplete=False,
                 unobserved=["original failed-round terminal and freeze/consume/signing journals",
                             "recovery uniqueness across subsequent history and reorg", "safe/settled frontiers and concurrent control transfer"])
+    if preservation is not None:
+        pin = preservation["checkpoint"]["pin"]
+        cp = pin["checkpoint"]
+        identity = {k: before["checkpoint"][k] for k in ("genesis", "params", "schedule")}
+        peers(pin, identity, cp["block"])
+        require(cp["blue"] > after["checkpoint"]["blue"] and cp["daa"] >= proposal["deadlineExclusiveDaa"],
+                "preservation snapshot must follow the original recovery window")
+        result["firstRecoverySigningJournals"] = dict(
+            preservationBlock=cp["block"], blue=cp["blue"], daa=cp["daa"], seats=sorted(votes),
+            records=retained_authorizations(preservation["files"], root, body, assignment, votes))
+        result["unobserved"][0] = "original failed-round terminal, freeze/consume and original round signing journals"
+    return result
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest",type=Path);p.add_argument("--sha256",required=True)
     p.add_argument("--root",type=Path,required=True);p.add_argument("--openssl",default="openssl")
+    p.add_argument("--preservation", type=Path, help="optional stopped-fleet file inventory for the original authorities")
+    p.add_argument("--preservation-sha256")
     args=p.parse_args()
+    if bool(args.preservation) != bool(args.preservation_sha256):
+        p.error("supply both preservation arguments")
+    archive = read_pinned((str(args.preservation), args.preservation_sha256)) if args.preservation else None
     manifest=read_pinned((str(args.manifest),args.sha256))
     require(set(manifest)=={"profile","predecessor","calendar","before","after","packet"},"unexpected evidence set")
     files={}
     for key,item in manifest.items():
         require(set(item)=={"name","sha256"} and Path(item["name"]).name==item["name"],"expected local evidence basename")
         files[key]=read_pinned((str(args.root/item["name"]),item["sha256"]))
-    print(json.dumps(verify(files,args.openssl),sort_keys=True,indent=2))
+    result = verify(files, args.openssl, archive, args.root)
+    if archive is not None:
+        result["firstRecoverySigningJournals"]["preservationSha256"] = args.preservation_sha256
+    print(json.dumps(result,sort_keys=True,indent=2))
 
 
 if __name__ == "__main__":
