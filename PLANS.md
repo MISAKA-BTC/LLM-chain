@@ -3895,3 +3895,9 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 ### Mac 通常workerの一括検証（2026-12-11）
 
 実装版 `e5eb3a172`。通常producerの数値workerとdecoderは同じattemptで開始・終了を記録する。Mac一括検証の `run` は、同一ノード・session・attemptでjobと推論の両方に成功した計測があり、計測器の欠落診断がない場合に限り、このローカル計測項目を合格とする。部分ログも `measure` で診断できる。固定版のMacオフライン回帰484件成功、skip 0。証跡は `mac-candidate-verification-bBMwdB1P/mac-fixed-e5eb3a172/result.json`。通常ROLEでの実ジョブ、600秒間隔、台帳受付は別途実測が必要。
+
+### 元有償Claimの復元資料と実モデル再実行（2026-12-11）
+
+- Blue 5706の停止台帳にも残るClaim `dfdb2951…` について、Blue 3710で保全した元契約のjournalと343,216,384 Bのtilesを全件読み戻した。連続する98位置のoffset・2,038,400枚のtile・各position root・終端を含むTrace rootを再構築。登録descriptor・固定attemptからTicket `48f44f42…` を再構成し、選択枝の元Originalと一致。読取スクリプトと出力は `mac-candidate-verification-bBMwdB1P/original-tile-readback-VTX4YgOU/`。
+- 同じClaimの元契約4台の過去記録 `mac-devnet-short-court-rolling-three/evidence/rdc-g05-dfdb2951-four-node-settlement.json` にG14選出者のFinal receipt（DAA 1852）、受賞（Blue 3709 / DAA 1854）および320,084,650,080 sompiの未解放custody UTXOがある。元ClaimのFinalを未確認とする進捗報告を訂正。Courtはpending。経済的満期、役務別UTXOへの解放・資金循環、公開Testnet12のFinalは別の合格項目。
+- 独立した既存のMac CLIテスト実行ファイルで登録SmolLM2を再実行し、基準入力に対する出力・件数・4 root・Ticketを照合。inventoryと資料保存を含む132.926秒。これは固定参照入力での数値回帰で、通常ROLEの実ジョブ間隔に計上しない。証跡は `mac-candidate-verification-bBMwdB1P/registered-smol-replay-y4mlk_c4/`。
