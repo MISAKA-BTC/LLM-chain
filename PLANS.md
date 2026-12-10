@@ -2,6 +2,21 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 有償履歴の初回同期・分岐切替と通常売買の収支
+
+固定ノード `24291b0b3` の空のPruned・Archivalで、隔離seedからBlue 5706まで通常IBDを実行した。各6回の自動再試行を経てPrunedは43.97秒、Archivalは42.96秒で完了した。切断・単独再起動後も登録の受理1件、2 UTXO、Court 309行、状態root、決済frontierがseedと一致した。safeFrontierDaaは0、settledはfalse。別の分岐試験では原Blue 5567の受理で代替5566が外れ、原5566と5567が選択された。両モードが141ブロックを受理し、再起動後も選択枝の226取引に重複はなく、未決OriginalのCourt期限167723と責任期限170725が一致した。元4台への接続、新規採掘、署名は0。これらの履歴は公開Minimal発効前の隔離契約に属する。
+
+初回の容量停止と再起動用ポート競合の記録を保存した。完了済みビルドのRust中間ライブラリ34件をAPFS圧縮し、再読取りで全件のSHA-256が一致した。これらの割当量は計1,570,897,920バイト減少した。再試験の最低実空きは22,149,087,232バイトだった。
+
+`38c11a82c` のMac回帰481件が合格。経済循環のTestnet判定は元の認証と後続Workの個別受付、重みの和、EXEC基点の数を照合する。旧隔離の通常売買では2件の手数料と実受取額を反映した収支が−703,989 sompi。公開条件での利益上限と必要Burn率は未確定。
+
+| 証跡（mac-candidate-verification-bBMwdB1P内） | result.jsonのSHA-256 |
+|---|---|
+| native-ibd-5706-o4ihpvat | f63203e4b595e882b426d5812376d0e081bde0f8c454f76e33f8479705ee8541 |
+| paid-sibling-reorg-jrijxyx8 | 0ab44285fd841dd8bb9228b5dd45aa83c042d6b792f3073dc4d2e1a2e91cffee |
+| g14-integer-cashflow-8NVqXGU3 | 533edde4c206995c545353a841c6aced058ffffcfdad3e516eab5af906adb0e1 |
+| mac-fixed-38c11a82c | 21c20d9e9afa11db19a3eda3d19708a54fa808ec21421db4a050745fdfb8af9d |
+
 ## 12月11日 固定版の検証結果
 
 `24291b0b3` の通常・隔離ノードをビルドし、実行ファイルのfull commitとSHA-256を照合した。heartbeatのRust回帰は通常15/15、隔離22/22。元台帳と同じ旧版での固定ブロック受理までを下記に記録する。`ab96b1e4c` の公開Minimal移行回帰は14/14、Mac自動回帰は479/479で、いずれも終了コード0。対象テストの実測範囲は[仕様・試験対応表](docs/devnet/palw-testnet-spec-audit.md)に記録した。ローカル証跡は `native-coinbase-only-nc2ziks0/completed.json`、`native-public-transition-z44_4_hi/completed.json`、`mac-fixed-ab96b1e4c/result.json`。

@@ -263,7 +263,7 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 | 移行前の資金と責任（PM05） | 旧outpoint・額・所有script・予約・未払額・原期限・frontierの前後差分、新規支出の資金源と旧契約の一回決済 | ab96b1e4cの同一合成移行で旧Originalの予約・原期限、別bondの新Job予約、期限後の旧予約解放・source feeの一回限りのキュー計上を確認。署名済み新Jobの通常受付、実支払UTXO、決済frontierは未実証 |
 | 復元（PM06） | 同じ選択点でのrestart・reorg・redo・Pruned/Archival IBDの各state rootと個別台帳項目、重複決済件数0 | 25d4323c4の合成P2 V2で資金付き旧契約の親・発効子・後続子の復元、undo/redoと重複適用拒否を確認。実網の移行・両IBDは未実証 |
 
-現行の公開P2 V2では、前任のParamsとscheduleの比較でP2と同時のI17のみを変更できる。前任でcycleを有効にするには、当時すでにGC2が導入済みであることを通常の設定検査が要求する。出荷済みpresetにはこの条件を満たす前任がない。PM06の合成fixtureにおける復元試験と、実網の前任を用いた通常ノードの移行試験は別々に記録する。実網の前任・導入値・公開開始は判断待ち。
+現行の公開P2 V2では、前任のParamsとscheduleの比較でP2と同時のI17のみを変更できる。前任でcycleを有効にするには、当時すでにGC2が導入済みであることを通常の設定検査が要求する。出荷済みpresetにはこの条件を満たす前任がない。PM06の合成fixtureにおける復元試験と、実網の前任を用いた通常ノードの移行試験は別々に記録する。実網の前任・導入値・公開開始は判断待ち。 PM05で署名済みの支出まで検証する際も、公開genesisから続く前任の資産が必要になる。8枚のカードを差し替える既存fixtureは資金の所有script、UTXO commitment、genesis hashを再計算するため、公開P2 V2・公開Minimalの固定genesis検査で拒否される。[カードfixture](../../consensus/src/pipeline/virtual_processor/tests/t12_round_lane_e2e.rs)・[公開P2の検査](../../consensus/core/src/palw_gc2/public_activation.rs)・[公開Minimalの検査](../../consensus/core/src/palw_gc2/public_minimal_activation_v1.rs)
 
 
 ## MOE3のMEV抑止とPALW障害回復
