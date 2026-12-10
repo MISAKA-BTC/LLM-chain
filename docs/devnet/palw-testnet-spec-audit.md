@@ -268,7 +268,7 @@ Macでは、採択済みの各要件について実装・回帰・通常経路�
 
 | 受入試験 | 仕様と実行時の観測点 | 検証状況 |
 | --- | --- | --- |
-| G14 MOE3のMEV抑止 | [RFC-0016](../rfc/0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)の通常売買・市場決済から整数quote、約定、reserve、Burn、純損益を照合 | 近似の検算値を記載。実市場の必要率と上限は未計測 |
-| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 障害別の実行証跡は未取得 |
+| G14 MOE3のMEV抑止 | [RFC-0016](../rfc/0016-position-market-and-rewards.md#moe3-mev-burn-acceptance)の通常売買・市場決済から整数quote、約定、reserve、Burn、純損益を照合 | 固定版596a6db65の通常売買対照2件成功。旧隔離genesis市場の買売2件は入金・払出・reserveからBurn合計203,969 sompiを再計算。実市場の必要率、利益上限、元帳のBurn累計は未実証 |
+| G15 PALW障害回復 | [RFC-0015](../rfc/0015-dag-blocks-and-settlement.md#palw-safe-recovery-acceptance)の通常ブロック・送金経路から4台のfrontier、commitment、責任と再開を照合 | 元隔離4台の先行補充をBlue 5701で選択枝受理。Blue 5704時点で当該DAAの決済RPCは4台とも未決済。7種の障害発生から復旧までの実証は未完了 |
 
 合否は[RFC-0020の追加試験](../rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に従う。

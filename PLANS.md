@@ -3800,3 +3800,7 @@ Testnetの公開反証では元Claimの3当事者を特定し、承認と元Work
 G15用の通常送金対照では4台のselected-chain履歴を追加照合し、同一の入金が一箇所で受理され、証跡のinclusion/acceptance/childに対応することをBlue 5701で確認した。操作別結果は `mac-candidate-verification-bBMwdB1P/g15-selected-acceptance-5701.json`。この送金はowner0の先行補充。登録取引の選択枝受理は未確認。
 
 固定版ebe59c156の通常回帰でignoredだった `measure_claim_growth_cost` を同一テスト実行ファイルで別途実行し、成功した。Mac debugの合成終端Claim 1万/10万/100万件のcarriageは6,521,167 / 65,201,167 / 652,001,167 bytes。100万件のstate rootは857.4 ms、serializationは302.0 ms。証跡は `native-ebe59c156-5AKPp8kw/manual-claim-growth/result.json`。実台帳の保存量・release性能はこの測定の対象外。
+
+通常のgenesis MOE3売買の保存記録は `scripts/drills/moe3_ordinary_trade_readback.py` で再検証できる。入力はprofile・ledger・model・owner・move indexと11証跡を指定するmanifest、別途照合したSHA-256、証跡ディレクトリ。旧隔離G05のBlue 5750–5756で2,092,000 sompiの投入について、売却受取1,888,011、最終reserve 20、取引Burn再構成203,969 sompiの保存則と、同一売却の支払queue key・受取outpoint・queue消費を照合した。支払記録は旧台帳の4peer集計を含む。通常取引Burn累計のnative読取、他の実支配先への還流、今回の元Claimの再投入は未観測。manifestと再検証結果は `g14-596a6db65-9hmIApiO/ordinary-market-readback/` に保存した。
+
+G15の先行補充について、元の4台に対するBlue 5704の決済読取はDAA 2850、全台available=true、settled=false、safe frontier DAA=0で一致した。結果は `g15-topup-settlement-read-5704.json`。3bb4e12bdではMac統合回帰466件成功。別のドリル41モジュールの371件も成功し、結果は `offline-native-drills-3bb4e12bd/result.json` に記録した。両方に含まれる試験は重複計数しない。

@@ -29,7 +29,7 @@ SUITES = {
     "paid-accounting": (DRILLS / "tests", [
         "test_paid_autonomous_four", "test_paid_award_evidence", "test_paid_ordinary_work",
         "test_paid_payment_age", "test_paid_retirement_funding", "test_paid_end_reply",
-        "test_protected_receipt_payout",
+        "test_protected_receipt_payout", "test_moe3_ordinary_trade_readback",
     ]),
     "restart-recovery": (DRILLS / "tests", [
         "test_paid_live_material_cycles", "test_paid_mature_checkpoint",
