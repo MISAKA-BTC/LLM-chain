@@ -29,6 +29,7 @@ pub mod gc2_panel_vote;
 pub mod minimal_review_vote;
 pub mod minimal_miner_vote;
 pub mod minimal_producer;
+mod runtime_events;
 pub mod holder_key;
 pub mod mad2_ballot;
 #[cfg(feature = "tb1-recovery-rpc")]

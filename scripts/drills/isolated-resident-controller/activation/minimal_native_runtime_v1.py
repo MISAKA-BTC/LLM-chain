@@ -19,7 +19,7 @@ F=ROOT/'mac-devnet-short-court-rolling-three';CLOCK=F/'variable-clock'
 REPO=ROOT/'mac-devnet-2b67d21d6';SETTLE=ROOT/'rdc-same-claim-settlement-20261210'
 ACTIVATION={'path':str(HERE/'minimal_activation_context_v1.py'),'sha256':'174895cc009076ac17d8351de809ce0031fcc2ab28c66656de88248b16774727'}
 DRIVER={'path':str(ROOT/'t12-candidate-88501446/rdc-p2-live-blue3710/release-followup-20261209/default-schedule-execution/candidate-transition-prep-20261209T115532Z/switch_gen5_candidate_4a8c8821b579.recovered-prior.DRAFT.py'),'sha256':'4198118d0aad5b74f03a056d66018526be4579e8297b22426813af3ae4fec267'}
-STACK_READER={'path':str(SETTLE/'native_stack_runtime_v2.py'),'sha256':'0fe7478d47aaad9909fe9f6aa3caa09ddcfece75203cb1bd57748d32e7832a5c'}
+STACK_READER={'path':str(Path(__file__).resolve().parent/'native_stack_runtime_v3.py'),'sha256':'6463b1a98925c9dcfa5e629c87d9d6ad7f0dab180cc6789a844c6c70b38bfacc'}
 SHELL={'path':'/bin/zsh','sha256':'1948be8739e754fa56e9e774b393d921d35cb634cd16c3f54c34c2873b8c7d7d'}
 SHELL_PROBE={'path':str(SETTLE/'stack-limit-shell-exec-probes-01.json'),'sha256':'ea898f663e0a74f87ed365d518099822059fb2955756dcb4051f5f2f96a36db7'}
 PACKET_READER={'path':str(ROOT/'rdc-c462-completion-evidence-20261210/pending-autonomous-runtime-controller/resident_permit_v1.py'),'sha256':'dfe2cb6d973303370ed10227802759e040b2d28f1474d12d5c0f2a9d89e92562'}
@@ -149,6 +149,181 @@ def compare_protected(before,after,additions=(),replacements=(),journal_delta=No
                 seen.add(path)
     need(seen==allowed,'declared protected addition differs from actual delta')
     need(generated_seen==set(generated) and diagnostics_seen==set(diagnostics),'declared native journal delta differs from actual inventory')
+
+
+# Public occurrence telemetry is an observation input, never native authority.
+TELEMETRY_ENV='PALW_RUNTIME_EVENTS_CONFIG'
+TELEMETRY_CONFIG_BYTES=16384
+TELEMETRY_LOG_BYTES=8*1024*1024
+TELEMETRY_ROW_BYTES=32768
+
+def _telemetry_object(pairs):
+    value={}
+    for key,item in pairs:
+        need(key not in value,'duplicate telemetry JSON key')
+        value[key]=item
+    return value
+
+def _telemetry_read_public(path,limit,*,identity=None,exact_bytes=None,first_line=False):
+    """Bind bounded bytes to one regular FD; append is allowed, replacement/short read is not."""
+    need(path.is_absolute() and path.resolve(strict=True)==path,'canonical telemetry path required')
+    before=path.lstat()
+    need(stat.S_ISREG(before.st_mode),'regular telemetry file required')
+    expected=(before.st_dev,before.st_ino)
+    need(identity is None or expected==identity,'telemetry public file identity differs')
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as stream:
+        opened=os.fstat(stream.fileno())
+        need(stat.S_ISREG(opened.st_mode) and (opened.st_dev,opened.st_ino)==expected,
+             'telemetry public file was replaced before open')
+        amount=min(opened.st_size,limit) if exact_bytes is None else exact_bytes
+        need(type(amount) is int and 0<=amount<=min(opened.st_size,limit),'bounded saved telemetry prefix required')
+        raw=stream.readline(limit+1) if first_line else stream.read(amount)
+        need(first_line or len(raw)==amount,'short telemetry prefix read')
+        after=os.fstat(stream.fileno());current=path.lstat()
+        need(stat.S_ISREG(current.st_mode) and path.resolve(strict=True)==path
+             and (after.st_dev,after.st_ino)==expected==(current.st_dev,current.st_ino)
+             and after.st_size>=opened.st_size and current.st_size>=opened.st_size,
+             'telemetry public file changed identity or was truncated while read')
+    return raw,opened,after
+
+def validate_telemetry_configs(refs,nodes,source_commit):
+    need(isinstance(refs,list) and len(refs)==4 and all(isinstance(r,dict) for r in refs)
+         and [r.get('node') for r in refs]==[1,2,3,4],
+         'telemetry requires exact ordered four public config refs')
+    need(isinstance(nodes,list) and len(nodes)==4 and all(isinstance(n,dict) for n in nodes)
+         and [n.get('node') for n in nodes]==[1,2,3,4],
+         'telemetry requires exact four native nodes')
+    need(isinstance(source_commit,str) and re.fullmatch('[0-9a-f]{40}',source_commit),
+         'telemetry needs the qualified source identity')
+    paths=set();runs=set();values=[]
+    fields={'version','run_id','node_id','output','maximum_bytes','maximum_sessions',
+            'source_commit','startup_manifest_sha256','manual_audit_manifest_sha256'}
+    for row,node in zip(refs,nodes):
+        need(set(row)=={'node','configRef'} and type(row['node']) is int
+             and type(node['node']) is int,'exact public telemetry node/ref required')
+        item=row['configRef'];path=checked(item)
+        need(path.suffix=='.json' and path.is_relative_to(ROOT)
+             and not {'db','keys','journal'} & set(path.parts),
+             'telemetry configuration must be public JSON outside custody/DB')
+        raw,before,after=_telemetry_read_public(path,TELEMETRY_CONFIG_BYTES)
+        need(before.st_size<=TELEMETRY_CONFIG_BYTES and len(raw)==before.st_size
+             and hashlib.sha256(raw).hexdigest()==item['sha256']
+             and (before.st_size,before.st_mtime_ns)==(after.st_size,after.st_mtime_ns),
+             'telemetry configuration changed while read or exceeds its bound')
+        cfg=json.loads(raw,object_pairs_hook=_telemetry_object)
+        need(isinstance(cfg,dict) and set(cfg)==fields and type(cfg['version']) is int and cfg['version']==1,
+             'exact observation-only telemetry Settings required')
+        label=lambda x:isinstance(x,str) and re.fullmatch('[A-Za-z0-9._-]{1,128}',x) is not None
+        need(label(cfg['run_id']) and cfg['node_id']==f"node-{row['node']}",
+             'telemetry run/node identity differs')
+        need(type(cfg['maximum_bytes']) is int and 65536<=cfg['maximum_bytes']<=1<<30
+             and type(cfg['maximum_sessions']) is int and 1<=cfg['maximum_sessions']<=1024,
+             'telemetry file/session bounds differ from native Settings')
+        need(cfg['source_commit'] in (None,source_commit),'telemetry declared source differs from qualified source')
+        for name in ('startup_manifest_sha256','manual_audit_manifest_sha256'):
+            need(cfg[name] is None or (isinstance(cfg[name],str) and re.fullmatch('[0-9a-f]{64}',cfg[name])),
+                 'telemetry audit reference must be a public digest or null')
+        need(isinstance(cfg['output'],str),'telemetry output prefix must be public absolute path')
+        output=Path(cfg['output'])
+        need(output.is_absolute() and output.parent.is_dir() and output.parent.resolve()==output.parent
+             and output.is_relative_to(ROOT) and not output.is_relative_to(F)
+             and not {'db','keys','journal'} & set(output.parts) and label(output.name)
+             and len(f"{output.name}.{cfg['run_id']}.{cfg['node_id']}.4294967295-{'0'*32}.jsonl")<=240,
+             'telemetry prefix must stay in a canonical dedicated public run directory')
+        need(not output.exists() and not output.is_symlink(),'telemetry prefix cannot overwrite an existing path')
+        need(str(path) not in paths and isinstance(node.get('environment'),dict)
+             and node['environment'].get(TELEMETRY_ENV)==str(path),
+             'telemetry env must name its own exact unique config ref')
+        paths.add(str(path));runs.add(cfg['run_id'])
+        values.append({'node':row['node'],'configRef':item,'settings':cfg,
+                       'protocolAuthority':False,'experimentStarted':False,'coverageEstablished':False})
+    # Recheck after all four reads, so a late change to node 1 cannot escape the set.
+    need(len(runs)==1,'all four telemetry configs must name the same observation run')
+    for row in refs:checked(row['configRef'])
+    return values
+
+def telemetry_startup_readback(refs,processes,logs,source_commit,prior=None):
+    """Reuse exact launcher stderr bindings. Configured does not imply events or coverage.
+    A saved readback is reproduced from its bounded prefix, never from the later log tail.
+    """
+    configs=validate_telemetry_configs(refs,processes['nodes'],source_commit)
+    need(isinstance(logs,list) and all(isinstance(x,dict) for x in logs)
+         and [x.get('seat') for x in logs]==[1,2,3,4],'telemetry needs the normal four stderr bindings')
+    if prior is not None:
+        need(prior.get('schema')=='same-four-telemetry-startup-readback-v1'
+             and [x.get('node') for x in prior.get('nodes',[])]==[1,2,3,4],
+             'exact saved telemetry readback required')
+    results=[]
+    diagnostic_fields={'schema','state','error_kind','pid','observer_session_id','run_id','node_id',
+                       'output_basename','experiment_started','coverage_complete'}
+    for index,(cfg,node,log) in enumerate(zip(configs,processes['nodes'],logs)):
+        need(type(log['pid']) is int and log['pid']==node['pid'] and log['startOffset']==0
+             and log['processStart']==' '.join(node['started'].split()),
+             'telemetry stderr must belong to exact actual startup process')
+        path=Path(log['logPath'])
+        saved=None if prior is None else prior['nodes'][index]
+        raw,st,_=_telemetry_read_public(path,TELEMETRY_LOG_BYTES,identity=(log['device'],log['inode']),
+            exact_bytes=None if saved is None else saved['stderrPrefixBytes'])
+        amount=len(raw);prefix_sha=hashlib.sha256(raw).hexdigest()
+        if saved is not None:need(prefix_sha==saved['stderrPrefixSha256'],'saved telemetry stderr prefix changed')
+        records=[];header_refs=[];state='CONFIGURED_ONLY'
+        complete=raw[:raw.rfind(b'\n')+1] if raw else b''
+        for line in complete.splitlines():
+            prefix=b'PALW_RUNTIME_TELEMETRY_STATUS '
+            if not line.startswith(prefix):continue
+            need(len(line)<=TELEMETRY_ROW_BYTES,'bounded public telemetry diagnostic required')
+            value=json.loads(line[len(prefix):],object_pairs_hook=_telemetry_object)
+            need(isinstance(value,dict) and set(value)==diagnostic_fields
+                 and value['schema']=='palw-runtime-events-status-v1'
+                 and type(value['pid']) is int and value['pid']==node['pid']
+                 and isinstance(value['state'],str) and re.fullmatch('[a-z_]{1,64}',value['state'])
+                 and (value['error_kind'] is None or (isinstance(value['error_kind'],str) and len(value['error_kind'])<=128))
+                 and all(value[k] is None or (isinstance(value[k],str) and len(value[k])<=240)
+                         for k in ('observer_session_id','run_id','node_id','output_basename'))
+                 and value['experiment_started'] is False and value['coverage_complete'] is False,
+                 'telemetry diagnostic has another owner or claims native/window authority')
+            status=value['state']
+            if status=='active_session_started':
+                settings=cfg['settings'];session=value['observer_session_id']
+                need(isinstance(session,str) and re.fullmatch(str(node['pid'])+'-[0-9a-f]{32}',session)
+                     and value['run_id']==settings['run_id'] and value['node_id']==settings['node_id'],
+                     'telemetry startup session differs from exact process/run/node')
+                expected=f"{Path(settings['output']).name}.{settings['run_id']}.{settings['node_id']}.{session}.jsonl"
+                need(value['output_basename']==expected,'telemetry session output differs from exact prefix')
+                event_path=Path(settings['output']).parent/expected
+                header_raw,st0,_=_telemetry_read_public(event_path,TELEMETRY_ROW_BYTES,first_line=True)
+                need(len(header_raw)<=TELEMETRY_ROW_BYTES and header_raw.endswith(b'\n'),
+                     'complete bounded telemetry session header required')
+                header=json.loads(header_raw,object_pairs_hook=_telemetry_object)
+                need(isinstance(header,dict) and header.get('schema')=='palw-runtime-events-v1'
+                     and header.get('kind')=='telemetry_session_started'
+                     and header.get('run_id')==settings['run_id'] and header.get('node_id')==settings['node_id']
+                     and header.get('process_id')==node['pid'] and header.get('observer_session_id')==session
+                     and header.get('output_basename')==expected
+                     and header.get('source_build_sha256')==node['binarySha256']
+                     and header.get('config_sha256')==cfg['configRef']['sha256']
+                     and header.get('experiment_window_authority') is False and header.get('native_ms') is None
+                     and header.get('native_acceptance_block') is None and header.get('selected_state') is None
+                     and header.get('coverage_complete') is False,'telemetry header does not bind actual startup/config/binary')
+                header_refs.append({'path':str(event_path),'device':st0.st_dev,'inode':st0.st_ino,
+                    'headerBytes':len(header_raw),'headerSha256':hashlib.sha256(header_raw).hexdigest(),
+                    'observerSessionId':session})
+                if state=='CONFIGURED_ONLY':state='SESSION_HEADER_BOUND'
+            else:
+                # Optional observation failure must not become native protocol authority.
+                state='TELEMETRY_INCOMPLETE'
+            records.append(value)
+        results.append({'node':node['node'],'pid':node['pid'],'configRef':cfg['configRef'],'status':state,
+            'stderrBinding':log,'stderrPrefixBytes':amount,'stderrPrefixSha256':prefix_sha,
+            'stderrPrefixIsWholeFileAtCapture':amount==st.st_size if saved is None else saved['stderrPrefixIsWholeFileAtCapture'],
+            'sessionHeaders':header_refs,'diagnostics':records,'experimentStarted':False,'coverageEstablished':False})
+    for row in refs:checked(row['configRef'])
+    value={'schema':'same-four-telemetry-startup-readback-v1','nodes':results,
+           'nativeAuthority':False,'experimentStarted':False,'coverageEstablished':False,
+           'fullWindowStderrAuditRequired':True}
+    if prior is not None:need(value==prior,'telemetry readback differs from exact retained startup evidence')
+    return value
 
 def process_tools():return module(DRIVER,'minimal_reused_process_primitives'),module(STACK_READER,'minimal_reused_public_environment')
 def process_set(expected,binary,topology):
@@ -366,7 +541,7 @@ def review_runtime_plan(item):
         env=dict(row['environment']);env['MISAKA_LOCAL_DEVNET_NODES']=p['topologyAfter']['path'];env['RUST_MIN_STACK']=str(THREAD_STACK)
         need(env.get('MISAKA_ISOLATED_RUN_ROOT')==str(F) and env.get('PYTHONDONTWRITEBYTECODE')=='1' and env.get('MISAKA_PAID_DEVNET_CLOCK')==str(CLOCK/'clock.json'),'actual retained isolated environment missing')
         nodes.append({'node':i,'argv':[p['nodeBinary']['path'],*after['node'][i-1]['argv'],*extra],'environment':env,'cwd':row['cwd']})
-    worker=None
+    worker=None;telemetry=None
     if p['workerStartupReview'] is not None:
         need(p['kind']=='minimal-finite-worker-install' and p['workerStartupReader'] is not None,'worker setup is a separate finite-install preparation')
         owner=module(p['workerStartupReader'],'minimal_reviewed_worker_startup')
@@ -375,13 +550,20 @@ def review_runtime_plan(item):
         need(worker['schema']=='same-four-minimal-worker-startup-review-v1' and worker['phase'] in ('lease-setup','resident-install'),'unknown native worker startup phase')
         nodes=worker['nodes']
         need([x['node'] for x in nodes]==[1,2,3,4],'exact reviewed four-node worker config required')
+        need('telemetryConfigs' in worker or not any(TELEMETRY_ENV in x['environment'] for x in nodes),
+             'existing telemetry requires its retained typed config refs')
+        if 'telemetryConfigs' in worker:
+            telemetry=validate_telemetry_configs(worker['telemetryConfigs'],nodes,q['sourceCommit'])
+            need(worker.get('telemetryReview')==telemetry,'typed telemetry review differs')
         producer=worker['producerNode']
         actual_producers=[x['node'] for x in processes['nodes'] if any(a=='--palw-produce' or a.startswith('--palw-produce=') for a in x['argv'])]
         need(producer==1 and actual_producers==[producer],'actual authenticated sole producer differs')
         for row,old in zip(nodes,processes['nodes']):
             need(row['cwd']==old['cwd'] and row['argv']==old['argv'],'finite worker install cannot change native argv')
             diff={k for k in set(row['environment'])|set(old['environment']) if row['environment'].get(k)!=old['environment'].get(k)}
-            need(diff<={'MISAKA_HEARTBEAT_MAD2_PACKET'} and (not diff or row['node']==producer),'unreviewed public environment change')
+            allowed={'MISAKA_HEARTBEAT_MAD2_PACKET'} if row['node']==producer else set()
+            if telemetry is not None:allowed.add(TELEMETRY_ENV)
+            need(diff<=allowed,'unreviewed public environment change')
         validate_install_files(worker['files'],read(h['protectedEvidence']),
             job_template=job_template_install_context(read(worker['plan']),context,worker['initialLease']))
         checked(worker['publicConflictReview'])
@@ -393,7 +575,8 @@ def review_runtime_plan(item):
         'workerStartupReview':p['workerStartupReview'],'workerPhase':None if worker is None else worker['phase'],
         'installFiles':[] if worker is None else worker['files'],
         'clockLineage':read(h['sourcePlan'])['clockLineage'],'allowedProtectedAdditions':additions,
-        'newBlocksRequested':0,'clockWrites':0,'permitWrites':0,'automaticRollback':False}
+        'newBlocksRequested':0,'clockWrites':0,'permitWrites':0,'automaticRollback':False,
+        **({'telemetryConfigs':worker['telemetryConfigs'],'telemetryReview':telemetry} if telemetry is not None else {})}
 
 def validate_review(item):
     v=read(item);need(v==review_runtime_plan(v['plan']),'runtime review is not reproducible');return v
@@ -732,6 +915,10 @@ def execute(review_ref,out):
             need(v['nativeMinimalActivation']==(r['activationId'] if r['kind'] in ('minimal-same-profile-reopen','minimal-finite-worker-install') else None),'retained native activation state differs')
         startup=native_startup_receipts(out,after);after_ref=save(out/'after.json',after)
         launch['nodeLogs']=log_bindings(out,after['processes']);launch_ref=save(out/'launch.json',launch)
+        telemetry_readback=None
+        if 'telemetryConfigs' in r:
+            telemetry_readback=save(out/'telemetry-startup-readback.json',telemetry_startup_readback(
+                r['telemetryConfigs'],after['processes'],launch['nodeLogs'],r['sourceCommit']))
         process_ref=save(out/'processes-after.json',after['processes']);protected_after=save(out/'protected-after.json',after['protected'])
         native_after=save(out/'native-after.json',after['native'])
         result={'schema':'same-four-minimal-native-runtime-operation-v1','status':'PASS_REOPENED_HELD','owner':reference(__file__),
@@ -742,7 +929,8 @@ def execute(review_ref,out):
             'markerTransitions':marker_receipts(out) if r['kind']!='qualified-binary-switch' else [],
             'installedFiles':reference(out/'installed-files.json'),'workerStartupReview':r['workerStartupReview'],
             'newBlocks':0,'helperClockWrites':0,'permitWrites':0,'signatures':0,'submissions':0,'databaseCopies':0,'databaseRestores':0,
-            'poolClears':0,'journalClears':0,'automaticRetry':False,'automaticRollback':False,'forcedWorkerSuppression':False}
+            'poolClears':0,'journalClears':0,'automaticRetry':False,'automaticRollback':False,'forcedWorkerSuppression':False,
+            **({'telemetryStartupReadback':telemetry_readback} if telemetry_readback is not None else {})}
         operation=save(out/'operation.json',result)
         source_capture=save(out/'source-capture.json',{'checkpoint':dict(after['native']['checkpoint'],**after['native']['metadata']),
             'launch':launch,'processes':after['processes'],'protected':after['protected']['keysAndJournals'],'native':after['native'],
@@ -788,6 +976,11 @@ def _operation_records(item):
     need([x['node'] for x in startup['nodes']]==[1,2,3,4] and startup['nativeWitnessConstructedByHelper'] is False and startup['helperClockWrites']==0,'native startup witness display missing')
     for witness,row in zip(startup['nodes'],after['native']['reports']):
         v=row['nativeView'];need(v is not None and witness['acceptedParent']==r['checkpoint']['block'] and witness['daa']==r['checkpoint']['daa'] and witness['nativeStateRoot']==v['nativePostStateRoot'],'actual native startup does not bind accepted post-state')
+    if 'telemetryConfigs' in r:
+        need('telemetryStartupReadback' in op,'actual telemetry startup readback is missing')
+        telemetry_startup_readback(r['telemetryConfigs'],after['processes'],launch['nodeLogs'],
+            r['sourceCommit'],prior=read(op['telemetryStartupReadback']))
+    else:need('telemetryStartupReadback' not in op,'unreviewed telemetry startup receipt')
     installed=read(op['installedFiles']);need(len(installed)==len(r['installFiles']) and op['workerStartupReview']==r['workerStartupReview'],'finite install receipt differs')
     for actual,expected in zip(installed,r['installFiles']):
         need(all(actual[k]==v for k,v in expected.items()) and actual['installed']['path']==expected['targetPath'] and actual['installed']['sha256']==expected['newSha256'],'actual installed public config differs')

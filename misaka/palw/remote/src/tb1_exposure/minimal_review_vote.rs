@@ -115,8 +115,20 @@ impl ReplayWorker{
         if self.running.is_some(){return Ok(None)}
         let Some(work)=native.palw_minimal_review_replay_work_v1(tip,s.source.claim,s.allocation.role,s.allocation.id())?
             else{return Ok(None)};
+        let observation=super::runtime_events::review(native,tip,&work);
         let h=std::thread::Builder::new().name("palw-minimal-replay".into())
-            .spawn(move||replay_selected_minimal_facts(&model,&work))?;
+            .spawn(move||{
+                let(start,end)=match work.role{
+                    ReviewRoleV1::G14=>("g14_started","g14_finished"),
+                    ReviewRoleV1::GateC=>("gate_c_started","gate_c_finished"),
+                };
+                let phase=observation.begin(start,end,
+                    concat!(file!(),"::ReplayWorker::poll::worker"));
+                let result=replay_selected_minimal_facts(&model,&work);
+                let outcome=match &result{Ok(Some(_))=>"ok",Ok(None)=>"mismatch",Err(_)=>"error"};
+                phase.finish(outcome,Some(work.claim),result.as_ref().err().map(|e|e.kind()));
+                result
+            })?;
         self.running=Some((id,h));Ok(None)
     }
 }

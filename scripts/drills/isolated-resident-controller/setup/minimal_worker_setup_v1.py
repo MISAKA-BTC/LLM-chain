@@ -27,7 +27,7 @@ FLEET = ROOT / "mac-devnet-short-court-rolling-three"
 COMPONENT_ROOT = Path(__file__).resolve().parent.parent
 COMPONENTS = {
     "runtime": ("activation/minimal_native_runtime_v1.py",
-        "5c0693074f91b72c6b60d726c09adab52c2d6c6e47848b7188a6e7688bd74a36"),
+        "04c2055c61e2a5b436c8f35407a971a71d00e49ef1f283a3576cbb41c3e7c76a"),
     "packet": ("resident_permit_v1.py",
         "dfe2cb6d973303370ed10227802759e040b2d28f1474d12d5c0f2a9d89e92562"),
     "ack": ("runtime_clock_ack_v1.py",
@@ -676,7 +676,7 @@ def startup_review(plan_ref):
     exact(plan, {"schema", "phase", "runtimeContext", "sourceHandoff", "sourceCheckpoint",
                  "sourceState", "leaseSourceState", "nodes", "files", "retainedPublic", "inspections",
                  "keyIdentities", "leasePreviews", "dutyKeyBindings", "controlDeclaration", "publicConflictReview",
-                 "canonicalPreparation"},
+                 "canonicalPreparation"} | ({"telemetryConfigs"} if isinstance(plan,dict) and "telemetryConfigs" in plan else set()),
           "worker startup plan")
     need(plan["schema"] == "same-four-minimal-worker-startup-plan-v1"
          and plan["phase"] in ("lease-setup", "resident-install"),
@@ -746,12 +746,19 @@ def startup_review(plan_ref):
     nodes = plan["nodes"]
     need(isinstance(nodes, list) and [r.get("node") for r in nodes] == [1, 2, 3, 4],
          "MISSING_FOUR_NODE_SETUP", "ordered actual four-node settings required")
+    telemetry = None
+    need("telemetryConfigs" in plan or not any(runtime.TELEMETRY_ENV in x.get("environment", {}) for x in nodes),
+         "UNBOUND_TELEMETRY_CONFIG", "retained telemetry needs its exact public refs")
+    if "telemetryConfigs" in plan:
+        telemetry = runtime.validate_telemetry_configs(plan["telemetryConfigs"], nodes, read(ctx["candidate"])["head"])
     for row, old in zip(nodes, prior_nodes):
         exact(row, {"node", "argv", "environment", "cwd"}, "startup node")
         need(row["argv"] == old["argv"] and row["cwd"] == old["cwd"],
              "CHANGED_RUNTIME_TOPOLOGY", "setup cannot change node arguments or working directories")
         changes = {k for k in set(row["environment"]) | set(old["environment"])
                    if row["environment"].get(k) != old["environment"].get(k)}
+        if telemetry is not None:
+            changes.discard(runtime.TELEMETRY_ENV)
         need(not changes or (row["node"] == 1
                              and (plan["phase"] == "resident-install" or plan["canonicalPreparation"] is not None)
                              and changes == {"MISAKA_HEARTBEAT_MAD2_PACKET"}),
@@ -784,7 +791,8 @@ def startup_review(plan_ref):
         "nodeBinary": ctx["nodeBinary"], "sourceCheckpoint": plan["sourceCheckpoint"],
         "sameProtocolIdentity": True, "nodes": nodes, "producerNode": 1,
         "files": plan["files"], "publicConflictReview": plan["publicConflictReview"],
-        "initialLease": initial_lease}
+        "initialLease": initial_lease,
+        **({"telemetryConfigs":plan["telemetryConfigs"],"telemetryReview":telemetry} if telemetry is not None else {})}
 
 
 def load_worker_startup_review(item):

@@ -36,7 +36,8 @@ fn retain(file:tempfile::NamedTempFile,root:&Path,name:&str)->io::Result<()>{
     }
     File::open(root)?.sync_all()
 }
-pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64)->io::Result<Numerical>{
+pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64,
+    observation:&crate::tb1_exposure::runtime_events::Observation)->io::Result<Numerical>{
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::signing_id;
     let r=ExecRegistration::inspect_context(&w.context).map_err(|_|invalid("invalid producer execution context"))?;
     let artifact=TirArtifactV1::open(model).map_err(invalid)?;
@@ -58,6 +59,10 @@ pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64)
         "descriptor":descriptor,"attempt":faster_hex::hex_string(&attempt),"inventory":r.model_root,
         "inputTokens":tokens,"decodeLimit":r.decode_tokens,"eos":w.runtime.spec().eos,
         "gc2":{"inputProfile":"gc2-byte64-v1","canonicalAttempt":w.input.canonical_attempt(),"executionContext":w.input.context_id(),"workKey":w.input.work_key()}}))?;
+    // Artifact open/check and archive setup precede this numerical interval.
+    // No spawn-request, join, signing or file mtime is used as an occurrence.
+    let inference=observation.begin("inference_started","inference_finished",
+        concat!(file!(),"::run::decoder"));
     let mut next_inputs=rest.iter().copied();let mut token=first;let mut answer=Vec::new();let mut readout=Vec::new();
     loop{
         let pos=exec.pos();let next=next_inputs.next();let mut trace=DecoderPositionTrace::new(pos);
@@ -83,11 +88,22 @@ pub(super) fn run(root:&Path,scope:Hash64,model:&Path,w:&ProducerWorkV1,cap:u64)
     let body=LocalOriginalBody{counts:result.counts,roots:result.roots,ticket:result.ticket};
     w.runtime.check_work_counts(body.counts).map_err(|e|invalid(format!("producer counts: {e:?}")))?;
     artifact.check_weights_unmodified().map_err(invalid)?;
+    inference.finish("ok",None,None);
     let encoded=borsh::to_vec(&body)?;
     let slot=w.proposal.context().map_err(|e|invalid(format!("{e:?}")))?.exec_slot;
     let claim=signing_id(&w.offer.offer.network.as_bytes(),&r.key,slot,&attempt,encoded.as_slice().try_into().map_err(invalid)?);
     row(journal.as_file_mut(),&mut remaining,&serde_json::json!({"claim":claim,"body":body,"answer":answer}))?;
-    if r.ticket_qualifies(&body.ticket).map_err(invalid)?{
+    // Observe the existing strict comparison, including misses. A computed
+    // winning Ticket is not evidence of native admission or selected ancestry.
+    let qualifies=r.ticket_qualifies(&body.ticket).map_err(invalid)?;
+    observation.event("natural_trial_finished",Some(claim),serde_json::json!({
+        "ticket_hex":faster_hex::hex_string(&body.ticket),
+        "target_hex":faster_hex::hex_string(&r.target),"qualifies":qualifies,
+        "exact_integer_encoding":{"ticket":"unsigned-256-big-endian-32-bytes",
+            "target":"unsigned-257-big-endian-33-bytes","comparison":"Ticket < target"},
+        "native_acceptance_block":serde_json::Value::Null,"selected_state":serde_json::Value::Null}),
+        concat!(file!(),"::run::ticket_qualifies"));
+    if qualifies{
         crate::tb1_exposure::exec_input::opening_journal::payload_retirement::require_available(root,claim)?;
         retain(archive,root,&format!("original-{claim}.tiles"))?;
         retain(journal,root,&format!("original-{claim}.jsonl"))?;

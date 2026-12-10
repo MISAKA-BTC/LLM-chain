@@ -136,8 +136,18 @@ impl Running{
             if id==scope{return Ok(Some(result))}
         }
         if self.job.is_some(){return Ok(None)}
+        let observation=super::runtime_events::producer(&work);
         self.job=Some((scope,std::thread::Builder::new().name("palw-natural-original".into())
-            .spawn(move||execution::run(&root,scope,&model,&work,cap))?));Ok(None)
+            .spawn(move||{
+                // Actual numerical worker entry, after normal authority and EXEC
+                // input checks. Offer registration and the .started marker are earlier.
+                let job=observation.begin("job_started","job_finished",
+                    concat!(file!(),"::Running::poll::worker"));
+                let result=execution::run(&root,scope,&model,&work,cap,&observation);
+                job.finish(if result.is_ok(){"ok"}else{"error"},
+                    result.as_ref().ok().map(|n|n.claim),result.as_ref().err().map(|e|e.kind()));
+                result
+            })?));Ok(None)
     }
 }
 pub fn poll_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
