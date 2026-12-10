@@ -3769,3 +3769,7 @@ Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、
 ## 2026-12-10 MOE3のMEV抑止とPALW障害回復の受入追加
 
 [RFC-0020](docs/rfc/0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)へG14・G15を追加した。G14は実整数会計で対象範囲のMEV上限と必要Burn率を求め、G15は障害ごとの通常送金・PALW仕事の継続、保全停止時の正規再開と4台の収束を確認する。事後責任の抑止評価と合意安全性は別に判定する。GOALS、仕様監査表、更新手順の合格条件を同期した。必要率の実測・採択と隔離4台の試験は未実施。
+
+### G15 の通常送金・復旧観測
+
+`scripts/drills/g15_recovery_readback.py` は固定SHA-256付きのpacer前後記録と既受理の送金記録を照合する。`--check` は指定した個別観測について終了コードを返す。MacのBlue 5700から5701への移行で、同一profileの4台の選択枝・PALW/UTXO commitment、通常送金の2出力、Courtの309行の件数・digest、親子関係を確認した。結果は `mac-candidate-verification-bBMwdB1P/g15-transfer-control-5701.json`。指定した障害と元契約を含む前後記録は未取得で、G15の7種の障害は未実証。欠落・異なるtip・UTXOの相違を含む8件をMacのrestart-recovery回帰に追加した。

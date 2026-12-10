@@ -35,7 +35,7 @@ SUITES = {
         "test_paid_live_material_cycles", "test_paid_mature_checkpoint",
         "test_paid_post_relay_resume", "test_paid_replay_publication_recovery",
         "test_fast_paid_restore", "test_verify_stopped_paid_launch",
-        "test_pruned_retention_cycles",
+        "test_pruned_retention_cycles", "test_g15_recovery_readback",
     ]),
 }
 
