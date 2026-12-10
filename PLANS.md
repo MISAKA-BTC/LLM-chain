@@ -3754,3 +3754,5 @@ Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、
 固定版 `0f3f2d652c23cd39593417f8dc18c8dd348ed350` で8パッケージの型検査と9ターゲットの試験ビルドが成功。実行対象1,594件のうち1,583成功、2失敗、9件ignored。前回失敗した公開GC2の5件と、自己資金登録のstdinを一度だけ読むCLI回帰は成功。Macの証跡は `mac-candidate-verification-bBMwdB1P/native-0f3f2d652-otkryyuw/verified-regression.json`。未実行の9件は合格数に含めない。
 
 失敗した2件の試験入力を修正する。Courtの旧・新予約それぞれに資料保全量を記録し、不足時の復元拒否も検査する。Job試験では同じ公開P2のOriginalを移行前に作り、公開Minimalの境界前後のJobとOriginalを復元後に照合する。修正後の固定コミットで対象回帰と全選択を再実行するまでこの2件は未合格。公開有効化と同一Claimの実決済も未実証。
+
+固定版 `4563a805d114a9ad46ee56c569c3416f9e84951c` のRust選択回帰は1,585成功・0失敗・9 ignored。旧公開GC2の5件、復元2件、owner0のstdinを含む。8パッケージ型検査とMac回帰455件、隔離CLI試験13件が成功。クリーンな同版から隔離ノードとCLIを生成した。証跡は `mac-candidate-verification-bBMwdB1P/native-4563a805d-vvouly5e/` の verified-regression.json、private-artifacts.json、pm-cli-results-02/report.json。通常ノードのEVM構成はrpc/serviceの観測処理が隔離機能内の再exportを参照しE0433。観測処理を同一SHA256関数の共通モジュールへ直接つなぐ。公開構成の受入コマンドは `cargo build --locked --offline -p kaspad --bin kaspad --features kaspad/evm`。修正コミットでの再検証と成果物照合が必要。

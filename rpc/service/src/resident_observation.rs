@@ -99,7 +99,7 @@ fn offer_view(state: &PalwChainStateV2, r: &AcceptedJobOfferV1) -> io::Result<Va
     // Display only the exact native signing-message extent and digest. The
     // observer need not parse local Borsh or reconstruct its framing/domain.
     let message = r.offer.message()?;
-    let signing_message_sha256 = kaspa_consensus_core::config::gc2_isolated::sha256_reader(message.as_slice())?;
+    let signing_message_sha256 = kaspa_consensus_core::config::gc2_input::sha256_reader(message.as_slice())?;
     let phase = match &r.phase {
         JobPhaseV1::Queued => json!({"kind":"queued"}),
         JobPhaseV1::ExecBound { close, slot, reservation } => json!({"kind":"exec-bound","close":close,"slot":slot.to_string(),"reservation":reservation}),
