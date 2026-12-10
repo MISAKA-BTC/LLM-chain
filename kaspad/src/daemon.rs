@@ -2141,6 +2141,7 @@ Do you confirm? (y/n)";
                         key_path: key_path.clone(),
                         bond: bond.clone().unwrap_or_default(),
                         fee_outpoint: fee_outpoint.clone(),
+                        strict_carrier_policy: args.palw_strict_carrier_policy.clone(),
                         state_dir: palw_panel_state_dir(&app_dir, network),
                         court,
                         prompt_ids_form: config_for_palw_panel.params.palw_prompt_ids_form_v1(),

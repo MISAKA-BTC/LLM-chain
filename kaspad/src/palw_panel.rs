@@ -91,6 +91,7 @@ mod material_pool;
 use material_pool::PoolBooksV1;
 
 mod carrier_chain;
+mod strict_carrier;
 use carrier_chain::{CarrierBookMutV1, CarrierChainV1, CarrierInFlightUpdateV1, PreparedCarrierV1};
 
 pub(crate) mod court_outbox;
@@ -4279,6 +4280,7 @@ pub struct PalwPanelConfig {
     /// `<txid>:<index>` of the fee UTXO, paying to the bond key's P2PKH. `None` disables the
     /// submitter: the node still signs and broadcasts receipts, and somebody funded submits.
     pub fee_outpoint: Option<String>,
+    pub strict_carrier_policy: Option<String>,
     /// Where the rolling fee outpoint survives a restart.
     pub state_dir: PathBuf,
     /// The court this network admits classes against — needed to resolve a duty's class the same
@@ -4561,6 +4563,7 @@ struct PendingFullReplayV1 {
 }
 
 pub struct PalwPanelService {
+    strict_carrier: Option<std::sync::Mutex<strict_carrier::Ledger>>,
     worker_running: std::sync::atomic::AtomicBool,
     /// **DRILL ONLY (`--palw-drill-extra-seat`)**: this service's own copy of the node's gossip inbox, fanned out by the daemon when
     /// several seat identities share the process; `None` takes the node's inbox as before.
@@ -5099,7 +5102,11 @@ impl PalwPanelService {
         } else {
             None
         };
+        let strict_carrier = strict_carrier::Ledger::open(&config.state_dir, config.strict_carrier_policy.as_deref(),
+            config.fee_outpoint.as_deref(), consensus_config.params.genesis.hash, keypair.as_deref())
+            .unwrap_or_else(|e| panic!("strict carrier policy: {e}")).map(std::sync::Mutex::new);
         Self {
+            strict_carrier,
             worker_running: std::sync::atomic::AtomicBool::new(false),
             drill_inbox: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -6086,6 +6093,7 @@ impl PalwPanelService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         main: &[TransactionOutpoint],
     ) -> Option<(TransactionOutpoint, UtxoEntry)> {
+        if self.strict_carrier.is_some() { return None; }
         self.config.fee_outpoint.as_ref()?;
         let script = self.fee_script(session)?;
         let pov_daa = session.get_virtual_daa_score();
@@ -6390,6 +6398,12 @@ impl PalwPanelService {
         tx: Transaction,
         guard: Option<kaspa_mining::manager::LocalTransactionSubmissionGuard>,
     ) -> Result<(), String> {
+        if let Some(policy) = &self.strict_carrier {
+            let ledger = policy.lock().map_err(|_| "strict carrier state lock poisoned")?;
+            if !ledger.permits_relay(&tx, session.get_virtual_daa_score())? {
+                return Err("transaction outside retained strict carrier authority".into());
+            }
+        }
         use kaspa_mining::mempool::tx::RbfPolicy;
         // DRILL ONLY (the G14 collusion drill): a colluding seat files nothing against its producer — no accusation, demand,
         // disclosure or filing leaves this node; its receipts, readiness proofs and bond objects do.
@@ -6703,6 +6717,21 @@ impl PalwPanelService {
         };
         // Only ours are off-limits to a wallet (audit3 H12): the reservation exists because this
         // panel might spend the outpoint, and one it cannot sign for it will never spend.
+        if let Some(policy) = &self.strict_carrier {
+            // A crash after signing or a reorg may restore an earlier input. Reoffer only the
+            // original retained packet. Never replace it or charge the grant a second time.
+            let ledger = policy.lock().ok()?;
+            let point = ledger.restored_input(pov_daa, |point| is_free(&point)
+                && session.get_virtual_utxo_entry(point).is_some_and(|entry| usable(&point, &entry)))
+                .or_else(|| ledger.next(pov_daa))?;
+            drop(ledger);
+            let entry = session.get_virtual_utxo_entry(point)?;
+            if !is_free(&point) || !usable(&point, &entry) || entry.amount < minimum || funding_is_foreign(script.as_ref(), &entry.script_public_key) {
+                return None;
+            }
+            self.flow_context.palw_reserve_outpoint(point);
+            return Some((point, entry));
+        }
         let mut foreign: Vec<TransactionOutpoint> = Vec::new();
         for outpoint in candidates.iter() {
             self.flow_context.palw_reserve_outpoint(*outpoint);
@@ -7741,6 +7770,33 @@ impl PalwPanelService {
         let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
         let replaces_feerate = replaces_feerate
             .or_else(|| self.carrier_replacement.lock().unwrap().as_ref().and_then(|opening| opening.floor_for(&funding_outpoint)));
+        if let Some(policy) = &self.strict_carrier {
+            if !extra_outputs.is_empty() || replaces_feerate.is_some() { return Err("strict carrier cannot lock principal or replace a pending payment".into()); }
+            let session = self.consensus_manager.consensus().unguarded_session();
+            let authorize = || {
+                let at = session.get_virtual_daa_score();
+                if session.get_virtual_utxo_entry(funding_outpoint).as_ref() != Some(funding)
+                    || self.flow_context.mining_manager().outpoint_is_spent_in_mempool(&funding_outpoint)
+                    || !palw_fee_funding_usable_v1(&funding_outpoint, funding, at, self.consensus_config.params.coinbase_spend_maturity(),
+                        self.bond, &session.palw_locked_bond_outpoints_checked_v3().map_err(|e| e.to_string())?.into_iter().collect()) {
+                    return Err("strict carrier requires a confirmed unreserved original or its change".to_string());
+                }
+                Ok(at)
+            };
+            let mut ledger = policy.lock().map_err(|_| "strict carrier state lock poisoned")?;
+            let at = authorize()?;
+            let payload = borsh::to_vec(&(PALW_LIFECYCLE_TX_VERSION_V2, object)).map_err(|e| e.to_string())?;
+            let rent = palw_carrier_fees::palw_lifecycle_carrier_rent_v2(&self.consensus_config.params, object, at);
+            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_lifecycle_fee_only(&self.consensus_config, &kp.verification_key,
+                payload, rent, funding_outpoint, funding)?;
+            return ledger.sign(kp, funding, &prepared, || {
+                let now = authorize()?;
+                if palw_carrier_fees::palw_lifecycle_carrier_rent_v2(&self.consensus_config.params, object, now) != rent {
+                    return Err("strict carrier rent changed during preparation".into());
+                }
+                Ok(now)
+            });
+        }
         palw_carrier_fees::build_lifecycle_carrier_v2(
             &self.consensus_config,
             kp,

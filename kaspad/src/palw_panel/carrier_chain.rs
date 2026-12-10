@@ -213,6 +213,7 @@ impl super::PalwPanelService {
     ) -> Result<PreparedCarrierV1, String> {
         let kp = self.keypair.as_ref().ok_or("no signing key")?;
         let daa = self.consensus_manager.consensus().unguarded_session().get_virtual_daa_score();
+        if self.strict_carrier.is_some() { return Err("native payload lane is outside strict lifecycle authority".into()); }
         super::palw_carrier_fees::build_native_payload_carrier_v1(&self.consensus_config, kp, payload.to_vec(), outpoint, entry, None)
             .map(|tx| PreparedCarrierV1::new(tx, 0, daa))
     }

@@ -612,6 +612,7 @@ pub(super) fn panel_config(chain: &Chain, dir: &std::path::Path, bond: PalwBondK
     PalwPanelConfig {
         key_path: key_path.to_string_lossy().into_owned(),
         bond: format!("{}:{}", bond.0.transaction_id, bond.0.index),
+        strict_carrier_policy: None,
         fee_outpoint: Some(format!("{}:{}", funding.0.transaction_id, funding.0.index)),
         state_dir: dir.join("state"),
         court: chain.bundle.court,

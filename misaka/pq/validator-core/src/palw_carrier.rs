@@ -256,6 +256,22 @@ pub fn palw_replacement_fee_v1(relay_floor: u64, replaced_feerate: f64, mass: u6
     relay_floor.max(over.saturating_add(1))
 }
 
+/// Price the single-input lifecycle carrier before the wallet authorizes a fee.
+pub fn prepare_lifecycle_fee_only(config: &Config, key: &ml_dsa_87::MLDSA87VerificationKey,
+    payload: Vec<u8>, rent: u64, point: TransactionOutpoint, entry: &UtxoEntry,
+) -> Result<PreparedFeeCarrier, String> {
+    let (unsigned, _) = unsigned_carrier(config, payload, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        rent, &[], point, entry, None, None, 0)?;
+    Ok(PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(*key.as_ref()) })
+}
+
+/// Authenticate a previously reserved one-input carrier without producing a signature.
+pub fn verify_retained_fee_carrier(unsigned: Transaction, entry: UtxoEntry,
+    key: &ml_dsa_87::MLDSA87VerificationKey, signed: &Transaction) -> Result<(), String> {
+    PreparedFeeCarrier { unsigned: MutableTransaction::with_entries(unsigned, vec![entry]),
+        public_key: ml_dsa_87::MLDSA87VerificationKey::new(*key.as_ref()) }.verify_signed(signed)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn finish_signed_carrier_v1(
     config: &Config,

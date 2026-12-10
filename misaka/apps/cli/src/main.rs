@@ -925,8 +925,11 @@ enum MiningCmd {
         /// Pin the reviewed service terms. Event-linked terms require all four successor seats and predecessor authorization.
         #[arg(long)]
         split_terms: Option<kaspa_consensus_core::Hash64>,
+        #[arg(long, required_unless_present = "pinned_block_file", conflicts_with = "pinned_block_file")]
+        pinned_block: Option<kaspa_consensus_core::Hash64>,
+        /// Read one reviewed 128-digit hex block from a file or FIFO after RPC initialization (60-second limit).
         #[arg(long)]
-        pinned_block: kaspa_consensus_core::Hash64,
+        pinned_block_file: Option<std::path::PathBuf>,
         #[arg(long)]
         assignment: kaspa_consensus_core::Hash64,
         #[arg(long)]
@@ -4531,8 +4534,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::prove_tb1_keys(ctx, pinned_block, assignment, seat, &custody, &output_proofs, split_terms, successor_proposal.as_deref(), funding.as_deref()).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, assignment, seat, owner_seed, custody, proofs_file, owner_journal, funding, output_packet, split_terms, successor_proposal }) => Box::pin(async move {
-            paid_submission::prepare_tb1_binding(ctx, pinned_block, assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), owner_journal.as_deref(), &funding, &output_packet, split_terms, successor_proposal.as_deref()).await
+        Command::Mining(MiningCmd::BindTb1Keys { pinned_block, pinned_block_file, assignment, seat, owner_seed, custody, proofs_file, owner_journal, funding, output_packet, split_terms, successor_proposal }) => Box::pin(async move {
+            paid_submission::prepare_tb1_binding(ctx, pinned_block, pinned_block_file.as_deref(), assignment, seat, &owner_seed, custody.as_deref(), proofs_file.as_deref(), owner_journal.as_deref(), &funding, &output_packet, split_terms, successor_proposal.as_deref()).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::AssemblePaidExec {
@@ -5863,6 +5866,14 @@ mod cli_surface_tests {
             assert!(Cli::try_parse_from(&bind).is_err());
             bind.extend(["--split-terms", &id]);
             assert!(Cli::try_parse_from(&bind).is_ok());
+            let mut deferred = bind.clone();
+            deferred[3] = "--pinned-block-file";
+            deferred[4] = "/tmp/reviewed-block.fifo";
+            assert!(Cli::try_parse_from(&deferred).is_ok());
+            deferred.extend(["--pinned-block", &id]);
+            assert!(Cli::try_parse_from(&deferred).is_err());
+            bind.drain(3..5);
+            assert!(Cli::try_parse_from(&bind).is_err());
             let review = ["misaka", "mining", "review-tb1-key-terms", "--pinned-block", &id,
                 "--assignment", &id, "--output-successor-proposal", "/tmp/proposal.borsh"];
             assert!(Cli::try_parse_from(review).is_ok());

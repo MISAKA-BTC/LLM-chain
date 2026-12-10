@@ -1,5 +1,6 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 pub(crate) mod binding;
+mod reviewed_pin;
 pub(crate) mod capital;
 pub(crate) mod panel_directions;
 pub(crate) mod selected_replay;
@@ -1267,7 +1268,7 @@ pub async fn prove_tb1_keys(
 }
 
 pub async fn prepare_tb1_binding(
-    ctx: &Ctx, pinned: Hash64, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>,
+    ctx: &Ctx, pinned: Option<Hash64>, pin_file: Option<&Path>, assignment: Hash64, seat: u8, owner: &Path, custody: Option<&Path>,
     proofs_file: Option<&Path>, owner_journal: Option<&Path>, funding: &Path, destination: &Path,
     split_terms: Option<Hash64>, proposal_path: Option<&Path>,
 ) -> CliResult {
@@ -1275,13 +1276,14 @@ pub async fn prepare_tb1_binding(
     use misaka_palw_remote::tb1_exposure::common_keys::{COMMON_ROLE_KEY_PROOF_BYTES, SCHEDULE_ROLE_KEY_PROOF_BYTES};
     let requested = proposal_path.map(successor_proposal).transpose()?;
     let node = wallet::connect(ctx).await?;
+    let pinned = reviewed_pin::receive(pinned, pin_file, std::time::Duration::from_secs(60)).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("TB1 key registration requires the current sink"));
+        return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: TB1 key registration requires the current sink"));
     }
     let (view, _) = selected_carriage(&node, pinned).await?;
     let input = spendable_fee_input(&node, funding).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed during TB1 key registration review"));
+        return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: selected tip changed during TB1 key registration review"));
     }
     let default = default_successor_required(&node, &view.state, assignment)?;
     if split_terms.is_some() || default { check_split_binding_origin(&node, pinned).await?; }
@@ -1292,6 +1294,9 @@ pub async fn prepare_tb1_binding(
     } else { None };
     let proposal = reviewed.as_ref().map(|r| &r.proposal);
     let source = reviewed.as_ref().and_then(|r| r.source.as_ref()).map(|s| &s.state);
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: selected tip changed before TB1 key binding"));
+    }
     let packet = match (custody, proofs_file, owner_journal) {
         (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding_with_proposal(
             &node.params, &view.state, assignment, seat, owner, keys, input, split_terms, proposal, source,

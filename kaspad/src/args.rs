@@ -785,6 +785,7 @@ pub struct Args {
     /// the node can say once that it is ignored; nothing reads it to decide whether the panel runs.
     pub palw_panel: Option<bool>,
     pub palw_fee_outpoint: Option<String>,
+    pub palw_strict_carrier_policy: Option<String>,
     /// kaspa-pq EVM Lane v0.4 (§8.2/§16): the miner's EVM coinbase (20-byte hex,
     /// optional 0x) — claims the priority fees of this node's own payload txs.
     pub evm_fee_recipient: Option<String>,
@@ -1152,6 +1153,7 @@ impl Default for Args {
             palw_producer_pay_address: None,
             palw_panel: None,
             palw_fee_outpoint: None,
+            palw_strict_carrier_policy: None,
             evm_fee_recipient: None,
             compute_endpoint: None,
             palw_model_devnet_daa: None,
@@ -3512,6 +3514,10 @@ pub fn cli() -> Command {
                      the duty off.",
                 ),
         )
+        .arg(Arg::new("palw-strict-carrier-policy").long("palw-strict-carrier-policy").value_name("JSON")
+            .requires_all(["palw-fee-outpoint", "palw-produce", "palw-producer-key", "palw-producer-bond"])
+            .conflicts_with_all(["palw-register-class", "palw-register-bond", "palw-drill-extra-seat"])
+            .help("Limit the producer lifecycle carrier to one authorized fee lineage, DAA window, count and fee caps; retain authorization in the panel state directory."))
         .arg(
             Arg::new("palw-fee-outpoint")
                 .long("palw-fee-outpoint")
@@ -4279,6 +4285,7 @@ impl Args {
             ),
             palw_produce: arg_match_unwrap_or::<bool>(&m, "palw-produce", defaults.palw_produce),
             palw_panel: arg_match_named_flag(&m, "palw-panel").or(defaults.palw_panel),
+            palw_strict_carrier_policy: m.get_one::<String>("palw-strict-carrier-policy").cloned(),
             palw_fee_outpoint: m.get_one::<String>("palw-fee-outpoint").cloned().or(defaults.palw_fee_outpoint),
             palw_producer_key: m.get_one::<String>("palw-producer-key").cloned().or(defaults.palw_producer_key),
             palw_public_claim: m

@@ -3945,3 +3945,7 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 旧テスト生成物19本の完了記録・digest・非使用を照合し、物理空きが約4.16 GB増加した。旧ビルド中間ライブラリ30本の透過圧縮では、論理内容のSHA-256・アクセス権・mtimeを照合して元のパスに保存した。圧縮後の実空き25,996,537,856 Bで、`75d4486c3` の4台を別の新規genesis `0f42deac…` 上で起動した。
 
 原資 :40・:41・:42 の4台一致、50 BILIの通常送金のUTXO収載、同一DB再起動後の共通tip・状態rootを確認。採用済みSmolLM2のコンテナ登録はDAA 16で全4台のcontainer rootが一致。初回ROLE復旧は定められた3席の署名・通常の資金入力を使い、DAA 42で取引 `e2278460389e…` が収載され4台で照合された。署名前の古い見積は拒否され、新しい見積で進んだ。先行Blue・後継Greenの異なる入力と、各20,089,560 Bの資料予約見積を準備。証跡は `fresh-functional-clock-t5x76jjE/native-four-container-bound.json`、`four-node-funded-recovery.json`、`two-fresh-job-inputs.json`。
+
+隔離genesis `0f42deac…` の初回資金配賦は、Miner・Panel用40出力とholder用65出力の計105出力を4台で照合した。分割手数料実績は0.2625 BILI。停止直前の4台共通観測はvirtual DAA 205、最後の収載記録はDAA 206・Blue 413。保存した264個のDBファイルから引き継ぐ。証跡は `fresh-functional-clock-t5x76jjE/{worker-fee-outputs-confirmed,holder-fee-outputs-confirmed,stopped-75d-handoff}.json`。
+
+後継世代用には同じgenesisの既存bond 0〜3に限り、各26出力・計104出力、各0.1 BILIを追加承認。分割手数料は1件0.005 BILI・通算0.52 BILI以下、役務手数料は配賦額の内側で通算0.728 BILI以下。各世代の原契約・役割・期限を照合してから使用する。承認記録は `fresh-functional-clock-t5x76jjE/successor-104-authorized-scope.json`。この承認の時点で新規Job・Claim・G14 Final・受賞はいずれも0件、実時間の推論開始間隔は未観測。
