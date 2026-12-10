@@ -338,7 +338,7 @@ fn emit(session:&Session,mut value:Value,kind:&str,stamp:Stamp) {
 }
 
 /// Public identifiers only. No token inputs, seeds, keys, signatures or error body.
-pub(super) struct Observation {
+pub struct Observation {
     session: Option<Arc<Session>>,
     identity: Value,
     attempt: String,
@@ -349,29 +349,43 @@ impl Observation {
         let attempt=ATTEMPTS.fetch_add(1,Ordering::Relaxed).to_string();
         Self{session,identity,attempt}
     }
+    /// Relate the finished inference to a derived candidate, before signing or inclusion.
+    pub fn paid_ticket(&self, claim: Option<Hash64>) {
+        self.event("paid_ticket_evaluated", claim, json!({"qualified":claim.is_some()}),
+            concat!(file!(), "::paid_ticket"));
+    }
     pub(super) fn event(&self,kind:&str,claim:Option<Hash64>,details:Value,callsite:&str) {
         let Some(session)=&self.session else {return;};
         let stamp=session.stamp();
         let mut row=self.identity.clone();
+        if self.identity["worker_path"] == "paid_hex64" {
+            // CLOCK_MONOTONIC shares an origin across processes on this boot.
+            let mut time=std::mem::MaybeUninit::<libc::timespec>::uninit();
+            if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC,time.as_mut_ptr()) } == 0 {
+                let time=unsafe { time.assume_init() };
+                let ns=i128::from(time.tv_sec)*1_000_000_000+i128::from(time.tv_nsec);
+                row["host_monotonic_ns"]=json!(ns.to_string());
+            }
+        }
         row["attempt_id"]=json!(format!("{}:{}",session.id,self.attempt));
         row["source_callsite"]=json!(callsite);
         if let Some(claim)=claim {row["claim_id"]=json!(claim);}
         row["details"]=details;
         emit(session,row,kind,stamp);
     }
-    pub(super) fn begin<'a>(&'a self,start:&str,end:&'static str,callsite:&'static str) -> Phase<'a> {
+    pub fn begin<'a>(&'a self,start:&str,end:&'static str,callsite:&'static str) -> Phase<'a> {
         self.event(start,None,json!({"outcome":"started"}),callsite);
         Phase{observation:self,end,callsite,finished:false}
     }
 }
-pub(super) struct Phase<'a> {
+pub struct Phase<'a> {
     observation:&'a Observation,
     end:&'static str,
     callsite:&'static str,
     finished:bool,
 }
 impl Phase<'_> {
-    pub(super) fn finish(mut self,outcome:&str,claim:Option<Hash64>,error_kind:Option<io::ErrorKind>) {
+    pub fn finish(mut self,outcome:&str,claim:Option<Hash64>,error_kind:Option<io::ErrorKind>) {
         self.finished=true;
         self.observation.event(self.end,claim,json!({"outcome":outcome,
             "error_kind":error_kind.map(|e|format!("{e:?}"))}),self.callsite);
@@ -384,6 +398,17 @@ impl Drop for Phase<'_> {
                 "reason":"scope_exit_without_finish","complete":false}),self.callsite);
         }
     }
+}
+/// The paid HEX64 worker binds work to a signed EXEC slot, including on a Ticket miss.
+pub fn paid_miner(genesis: Hash64, network: Hash64, registration: Hash64, job: Hash64, close: Hash64, slot: u64,
+    descriptor: Hash64, attempt: [u8; 32], gc2_work: Option<(Hash64, Hash64)>) -> Observation {
+    Observation::new(json!({
+        "role":"miner", "genesis":genesis, "worker_path":"paid_hex64", "identity_complete":true,
+        "job_id":job, "job_id_basis":"signed_exec_slot_reservation", "network_id":network,
+        "registration_id":registration, "execution_anchor":close, "exec_slot":slot.to_string(),
+        "descriptor":descriptor, "attempt_label":faster_hex::hex_string(&attempt),
+        "canonical_attempt":gc2_work.map(|(attempt, _)|attempt), "work_key":gc2_work.map(|(_, key)|key)
+    }))
 }
 pub(super) fn producer(work:&ProducerWorkV1) -> Observation {
     let r=ExecRegistration::inspect_context(&work.context).ok();

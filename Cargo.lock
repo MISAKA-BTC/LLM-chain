@@ -6162,6 +6162,7 @@ dependencies = [
  "misaka-palw-sdk",
  "misaka-palw-tir-exec",
  "misaka-palw-tir-lower",
+ "misaka-palw-tir-sketch",
  "misaka-pq-auth",
  "serde",
  "serde_json",

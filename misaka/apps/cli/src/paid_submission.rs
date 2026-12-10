@@ -1960,6 +1960,12 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             let packet = match mine_selected_registration(&node.client, &node.params, &view.state, authorization.clone(), &header, body).await {
                 Ok(packet) => packet,
                 Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue 'selected,
+                Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    last_tip = None;
+                    continue 'selected;
+                }
                 Err(e) => return Err(error(e)),
             };
             save(output, tip, &node.params, &packet)?;

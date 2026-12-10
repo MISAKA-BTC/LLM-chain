@@ -341,6 +341,11 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, r
                 let packet = match auth.prepare(&node.client, &node.params, &view.state, &head, close, intake.original_block).await {
                     Ok(packet) => packet,
                     Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue,
+                    Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                        eprintln!("{e}");
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        continue;
+                    }
                     Err(e) if e.is::<misaka_cli::paid_hex64::CourtHandoff>() => {
                         let filing = e.downcast::<misaka_cli::paid_hex64::CourtHandoff>().map_err(error)?;
                         if (filing.claim, filing.original) != (claim, intake.original_block) {

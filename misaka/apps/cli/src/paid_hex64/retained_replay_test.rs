@@ -50,6 +50,7 @@ fn shortest_registered_job_retains_authenticated_tiles() -> Result<(), Box<dyn s
         decoder.spec.eos,
         Some(&mut rows),
         Some((tiles.as_file_mut(), 20_800)),
+        None,
     )?;
     rows.flush()?;
     drop(rows);

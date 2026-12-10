@@ -5,6 +5,8 @@ use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
 mod canonical_work;
+mod registered_artifact;
+pub use registered_artifact::ModelFetchPending;
 use kaspa_consensus_core::{
     Hash64,
     config::{Config, params::Params},
@@ -62,6 +64,8 @@ impl WorkerInput {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(skip)]
+    online: bool,
     #[serde(default)]
     close_block: SourceBody,
     slot: u64,
@@ -353,6 +357,7 @@ fn infer(
     eos: Option<u32>,
     mut journal: Option<&mut dyn Write>,
     mut archive: Option<(&mut File, u32)>,
+    observation: Option<&misaka_palw_remote::tb1_exposure::runtime_events::Observation>,
 ) -> Result<(LocalOriginalBody, Vec<u32>), Box<dyn std::error::Error>> {
     let (&first, rest) = tokens.split_first().ok_or("empty HEX64 input")?;
     let source = DecoderReadout::resolve(artifact.plan())?;
@@ -364,6 +369,7 @@ fn infer(
     let mut generated = Vec::new();
     let mut row = Vec::new();
     let mut archive_offset = 0u64;
+    let inference = observation.map(|o| o.begin("inference_started", "inference_finished", concat!(file!(), "::infer")));
     loop {
         let pos = exec.pos();
         let next = remaining.next();
@@ -410,6 +416,7 @@ fn infer(
         }
     }
     let result = work.finish(&generated, eos, limit)?;
+    if let Some(phase) = inference { phase.finish("ok", None, None); }
     artifact.check_weights_unmodified()?;
     Ok((LocalOriginalBody { counts: result.counts, roots: result.roots, ticket: result.ticket }, generated))
 }
@@ -935,6 +942,7 @@ async fn prepare_online_request(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, state: &PalwChainStateV2,
     path: &Path, header: &kaspa_rpc_core::RpcHeader, mut request: Request,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    request.online = true;
     request.close_block.resolve_online(client, state).await?;
     if let Operation::Mine { supplier: Some(offer), .. } | Operation::Original { supplier: Some(offer), .. } = &mut request.operation {
         let close = request.close_block.open(state)?;
@@ -1363,7 +1371,6 @@ fn prepare_with_tip(
             "attempt":hex(&attempt),"descriptor":descriptor,"reviewDaa":intake_daa,"result":{"claim":source.reference.claim,"marker":hex(&marker),"publicFinal":terms,"transactions":txs}}));
     }
     let open_execution = || -> Result<_, Box<dyn std::error::Error>> {
-        let artifact_path = request.artifact.as_deref().ok_or("execution requires the registered artifact")?;
         let (layout, base, frame) = kaspa_consensus_core::palw_qf1::certified_hex64_program(&close, descriptor)?;
         for (path, expected) in [(request.base.as_deref(), base), (request.frame.as_deref(), frame)] {
             if let Some(path) = path {
@@ -1372,7 +1379,8 @@ fn prepare_with_tip(
                 }
             }
         }
-        let artifact = TirArtifactV1::open(artifact_path)?;
+        let (artifact, acquired) = registered_artifact::open(request.artifact.as_deref(), Hash64::from_bytes(chain), registration.class_id, registration.model_root)?;
+        if acquired && request.online { return Err(ModelFetchPending::refresh().into()); }
         if artifact.header().layout.as_slice() != layout {
             return Err("local artifact layout differs from the certified EXEC disclosure".into());
         }
@@ -1486,16 +1494,27 @@ fn prepare_with_tip(
                     "close":close.hash(),"slot":request.slot,"descriptor":descriptor,"attempt":hex(&attempt),
                     "inventory":registration.model_root,"inputTokens":input.tokens(),"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos,"gc2":input.gc2_journal()}))?;
             }
+            let observation = (mine && tip_body.is_some()).then(|| {
+                let work = match &input {
+                    WorkerInput::Proposed { input, .. } => Some((input.canonical_attempt(), input.work_key())),
+                    _ => None,
+                };
+                misaka_palw_remote::tb1_exposure::runtime_events::paid_miner(
+                    params.genesis.hash, Hash64::from_bytes(chain), Hash64::from_bytes(registration.key), slot.reservation_key(),
+                    close.hash(), request.slot, descriptor, attempt, work)
+            });
             let (body, answer) = infer(&artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos,
                 journal.as_mut().map(|out| out as &mut dyn Write),
-                tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)))?;
+                tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)), observation.as_ref())?;
             decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts)?;
             if (mine || registration.ticket_qualified_panel) && !registration.ticket_qualifies(&body.ticket)? {
+                if let Some(o) = &observation { o.paid_ticket(None); }
                 break 'candidate serde_json::json!({"outcome":"ticket_misses_target","ticket":hex(&body.ticket),
                     "target":hex(&registration.target),"transactions":[]});
             }
             let encoded = borsh::to_vec(&body)?;
             let claim = signing_id(&chain, &registration.key, request.slot, &attempt, encoded.as_slice().try_into()?);
+            if let Some(o) = &observation { o.paid_ticket(Some(claim)); }
             misaka_palw_remote::tb1_exposure::exec_input::opening_journal::payload_retirement::require_available(directory,claim)?;
             if let Some(out) = journal.as_mut() {
                 write_replay_row(out, &serde_json::json!({"claim":claim,"body":body,"answer":answer}))?;
@@ -1654,7 +1673,7 @@ fn prepare_with_tip(
                 "inventory":registration.model_root,"inputTokens":input.tokens(),"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos,"gc2":input.gc2_journal()}))?;
             let (body, answer) = infer(
                 &artifact, descriptor, attempt, input.tokens(), registration.decode_tokens, decoder.spec.eos, Some(&mut journal),
-                tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)),
+                tiles.as_mut().zip(registration.court_policy).map(|(file, policy)| (file.as_file_mut(), policy.max_position_tiles)), None,
             )?;
             let counts = decoder.check_work_counts(registration.job_tokens, registration.max_leaves, body.counts);
             let outcome = if body != submitted || counts.is_err() {

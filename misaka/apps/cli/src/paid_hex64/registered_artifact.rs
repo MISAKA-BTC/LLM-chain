@@ -1,0 +1,241 @@
+//! Optional cold acquisition for an admitted class. The operator supplies a JSON policy file via
+//! MISAKA_PAID_ARTIFACT_FETCH_CONFIG (helper = absolute palw-evidence binary, providers = provider
+//! list or list file, cache_dir = absolute path, max_file_bytes, max_memory_bytes, timeout_seconds).
+//! The request and the chain cannot select an executable, provider or cache destination.
+use kaspa_consensus_core::Hash64;
+use misaka_palw_tir_exec::node::TirArtifactV1;
+use serde::Deserialize;
+use std::{
+    error::Error,
+    fs::{self, File},
+    io::{self, ErrorKind},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+#[derive(Debug)]
+pub struct ModelFetchPending(String);
+impl std::fmt::Display for ModelFetchPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl Error for ModelFetchPending {}
+impl ModelFetchPending {
+    pub(super) fn refresh() -> Self {
+        Self("registered model acquired; refreshing selected chain point".into())
+    }
+}
+
+const POLICY: &str = "MISAKA_PAID_ARTIFACT_FETCH_CONFIG";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    helper: PathBuf,
+    providers: String,
+    cache_dir: PathBuf,
+    max_file_bytes: u64,
+    max_memory_bytes: u64,
+    timeout_seconds: u64,
+}
+
+fn local(path: &Path) -> Result<Option<TirArtifactV1>> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(Some(TirArtifactV1::open(path)?)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(super) fn open(path: Option<&Path>, network: Hash64, class: Hash64, root: Hash64) -> Result<(TirArtifactV1, bool)> {
+    if let Some(path) = path
+        && let Some(artifact) = local(path)?
+    {
+        return Ok((artifact, false));
+    }
+    let config = std::env::var_os(POLICY).ok_or("registered artifact is missing and no operator fetch policy was configured")?;
+    let policy: Policy = serde_json::from_slice(&super::read(Path::new(&config), 64 << 10)?)?;
+    policy.fetch(network, class, root)
+}
+
+impl Policy {
+    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64) -> Result<(TirArtifactV1, bool)> {
+        if !self.helper.is_absolute()
+            || !self.cache_dir.is_absolute()
+            || self.providers.trim().is_empty()
+            || self.max_file_bytes == 0
+            || self.max_memory_bytes == 0
+            || self.timeout_seconds == 0
+            || self.max_file_bytes >= libc::RLIM_INFINITY
+            || self.max_memory_bytes >= libc::RLIM_INFINITY
+        {
+            return Err("invalid operator policy for registered model acquisition".into());
+        }
+        let deadline = Instant::now().checked_add(Duration::from_secs(self.timeout_seconds)).ok_or("invalid model fetch timeout")?;
+        let dir = self.cache_dir.join(network.to_string()).join(class.to_string());
+        fs::create_dir_all(&dir)?;
+        let name = format!("{root}.palwtir");
+        let target = dir.join(&name);
+        if let Some(artifact) = local(&target)? {
+            return Ok((artifact, false));
+        }
+        let lock =
+            File::options().read(true).write(true).create(true).truncate(false).open(self.cache_dir.join(".acquisition.lock"))?;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(Duration::from_millis(200)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(ModelFetchPending("registered model cache lock is busy".into()).into());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(artifact) = local(&target)? {
+            return Ok((artifact, true));
+        }
+        let dir = dir.canonicalize()?;
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let volume = disks
+            .list()
+            .iter()
+            .filter(|d| dir.starts_with(d.mount_point()))
+            .max_by_key(|d| d.mount_point().components().count())
+            .ok_or("cannot measure registered model cache space")?;
+        let floor = 12_u64 << 30;
+        if volume.available_space().checked_sub(self.max_file_bytes).is_none_or(|remaining| remaining < floor) {
+            return Err("insufficient cache space for the bounded registered model download".into());
+        }
+        let stage = tempfile::tempdir_in(&dir)?;
+        self.run_hook(stage.path(), network, class, root, deadline)?;
+        let staged = stage.path().join(name);
+        let meta = fs::symlink_metadata(&staged)?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > self.max_file_bytes {
+            return Err("registered model hook returned an invalid container file".into());
+        }
+        let artifact = TirArtifactV1::open(&staged)?;
+        if artifact.class()?.class_id(&root) != class || artifact.inventory_root()?.0 != root {
+            return Err("downloaded model differs from registered class or inventory".into());
+        }
+        File::open(&staged)?.sync_all()?;
+        fs::hard_link(&staged, &target)?;
+        File::open(&dir)?.sync_all()?;
+        // Some storage modes reopen tensor ranges by path. Keep the installed path in the returned artifact.
+        drop(artifact);
+        Ok((TirArtifactV1::open(&target)?, true))
+    }
+
+    fn run_hook(&self, dir: &Path, network: Hash64, class: Hash64, root: Hash64, deadline: Instant) -> Result<()> {
+        if Instant::now() >= deadline {
+            return Err("registered model acquisition timed out".into());
+        }
+        let mut cmd = Command::new(&self.helper);
+        let mut drop_arg = std::ffi::OsString::from("drop_dir=");
+        drop_arg.push(dir);
+        cmd.arg("artifact-hook")
+            .arg("--network-domain")
+            .arg(network.to_string())
+            .arg("--providers")
+            .arg(&self.providers)
+            .arg(class.to_string())
+            .arg(root.to_string())
+            .arg(drop_arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .process_group(0);
+        let file = libc::rlimit { rlim_cur: self.max_file_bytes, rlim_max: self.max_file_bytes };
+        #[cfg(not(target_os = "macos"))]
+        let memory = libc::rlimit { rlim_cur: self.max_memory_bytes, rlim_max: self.max_memory_bytes };
+        // SAFETY: only async-signal-safe setrlimit calls and errno access run in the forked process.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &file) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                #[cfg(not(target_os = "macos"))]
+                if libc::setrlimit(libc::RLIMIT_AS, &memory) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn()?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(ModelFetchPending(format!("registered model artifact-hook exited with {status}")).into())
+                };
+            }
+            // Darwin refuses RLIMIT_AS even when the inherited limit is infinite.
+            #[cfg(target_os = "macos")]
+            let over_memory = misaka_palw_tir_exec::node::process_memory::sample_pid(child.id()).is_none_or(|m| {
+                ["resident_bytes", "physical_footprint_bytes", "lifetime_peak_physical_footprint_bytes"]
+                    .iter()
+                    .filter_map(|k| m[*k].as_u64())
+                    .max()
+                    .is_none_or(|bytes| bytes > self.max_memory_bytes)
+            });
+            #[cfg(not(target_os = "macos"))]
+            let over_memory = false;
+            if over_memory || Instant::now() >= deadline {
+                // SAFETY: the hook was spawned in its own process group and has not been reaped.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                if over_memory {
+                    return Err("registered model hook exceeded or could not measure its memory budget".into());
+                }
+                return Err(ModelFetchPending("registered model acquisition timed out".into()).into());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_local_model_and_dangling_link_cannot_trigger_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model");
+        assert!(local(&path).unwrap().is_none());
+        fs::write(&path, b"invalid").unwrap();
+        assert!(local(&path).is_err());
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).unwrap();
+        assert!(local(&dangling).is_err());
+    }
+
+    #[test]
+    fn unbounded_or_relative_acquisition_policy_is_refused_before_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut policy = Policy {
+            helper: PathBuf::from("palw-evidence"),
+            providers: "provider".into(),
+            cache_dir: dir.path().to_owned(),
+            max_file_bytes: 1,
+            max_memory_bytes: 1,
+            timeout_seconds: 1,
+        };
+        let hash = Hash64::from_bytes([9; 64]);
+        assert!(policy.fetch(hash, hash, hash).is_err());
+        policy.helper = dir.path().join("palw-evidence");
+        policy.max_file_bytes = 0;
+        assert!(policy.fetch(hash, hash, hash).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+#[path = "registered_artifact_hook_test.rs"]
+mod hook_test;
