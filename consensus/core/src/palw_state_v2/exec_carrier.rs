@@ -197,8 +197,21 @@ pub(super) struct CarrierClockRow {
 }
 
 pub(super) fn decode_carrier_cursor(bytes: &[u8]) -> std::io::Result<(u64, Option<CarrierClockRow>)> {
-    if bytes.len() == size_of::<u64>() { return borsh::from_slice(bytes).map(|slot| (slot, None)); }
-    let row: CarrierClockRow = borsh::from_slice(bytes)?;
+    read_carrier_cursor(&mut &bytes[..], bytes.len() as u64)
+}
+
+// Both forms have fixed Borsh lengths. Use the same decoder in the row preflight
+// and the selected-state reader, including the version, slot and boolean checks.
+pub(super) fn read_carrier_cursor<R: std::io::Read>(reader: &mut R, length: u64) -> std::io::Result<(u64, Option<CarrierClockRow>)> {
+    use borsh::BorshDeserialize;
+    const CLOCK_BYTES: u64 = 1 + 64 + 8 + 8 + 1;
+    if length == 8 {
+        return u64::deserialize_reader(reader).map(|slot| (slot, None));
+    }
+    if length != CLOCK_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained carrier cursor length"));
+    }
+    let row = CarrierClockRow::deserialize_reader(reader)?;
     if row.version != 2 || row.slot > row.clock_ms / UAI1_CARRIER_SLOT_MS_V1 {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid retained common carrier clock"));
     }
@@ -1077,6 +1090,32 @@ mod schedule_binding_tests {
         for bad in [CarrierClockRow { version: 1, ..clock }, CarrierClockRow { slot: 10, ..clock }] {
             assert!(decode_carrier_cursor(&borsh::to_vec(&bad).unwrap()).is_err());
         }
+    }
+
+    #[test]
+    fn aux212_cursor_preflight_matches_the_retained_codec() {
+        use crate::palw_native_resource_v1::NativeWireReaderV1;
+        let check = |bytes: &[u8], accepted: bool| {
+            let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
+            let scanned = super::super::qf1_terminal_court::scan_row(CURSOR, &mut frame);
+            assert_eq!(scanned.is_ok() && frame.remaining() == 0, accepted);
+            assert_eq!(decode_carrier_cursor(bytes).is_ok(), accepted);
+        };
+        let clock = CarrierClockRow { version: 2, block: Hash64::from_u64_word(2), slot: 9, clock_ms: 9_123, control: true };
+        let legacy = 9u64.to_le_bytes();
+        let current = borsh::to_vec(&clock).unwrap();
+        check(&legacy, true);
+        check(&current, true);
+        check(&legacy[..7], false);
+        check(&[&legacy[..], &[0]].concat(), false);
+        check(&current[..current.len() - 1], false);
+        check(&[&current[..], &[0]].concat(), false);
+        for invalid in [CarrierClockRow { version: 1, ..clock }, CarrierClockRow { slot: 10, ..clock }] {
+            check(&borsh::to_vec(&invalid).unwrap(), false);
+        }
+        let mut invalid_bool = current;
+        *invalid_bool.last_mut().unwrap() = 2;
+        check(&invalid_bool, false);
     }
 
     #[test]

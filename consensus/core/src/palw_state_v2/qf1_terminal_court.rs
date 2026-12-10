@@ -1243,7 +1243,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
             _ => Err(std::io::ErrorKind::InvalidData.into()),
         };
     }
-    if key == CURSOR { return u64::scan_native_wire_v1(frame); }
+    if key == CURSOR {
+        let length = frame.remaining();
+        frame.step()?;
+        super::exec_carrier::read_carrier_cursor(frame, length)?;
+        return Ok(NativeWireShapeV1::default());
+    }
     if key.strip_prefix(HELD).is_some_and(|id| id.len() == 64) {
         return super::exec_carrier::CreditHold::scan_native_wire_v1(frame);
     }
