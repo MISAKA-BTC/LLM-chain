@@ -3756,3 +3756,11 @@ Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、
 失敗した2件の試験入力を修正する。Courtの旧・新予約それぞれに資料保全量を記録し、不足時の復元拒否も検査する。Job試験では同じ公開P2のOriginalを移行前に作り、公開Minimalの境界前後のJobとOriginalを復元後に照合する。修正後の固定コミットで対象回帰と全選択を再実行するまでこの2件は未合格。公開有効化と同一Claimの実決済も未実証。
 
 固定版 `4563a805d114a9ad46ee56c569c3416f9e84951c` のRust選択回帰は1,585成功・0失敗・9 ignored。旧公開GC2の5件、復元2件、owner0のstdinを含む。8パッケージ型検査とMac回帰455件、隔離CLI試験13件が成功。クリーンな同版から隔離ノードとCLIを生成した。証跡は `mac-candidate-verification-bBMwdB1P/native-4563a805d-vvouly5e/` の verified-regression.json、private-artifacts.json、pm-cli-results-02/report.json。通常ノードのEVM構成はrpc/serviceの観測処理が隔離機能内の再exportを参照しE0433。観測処理を同一SHA256関数の共通モジュールへ直接つなぐ。公開構成の受入コマンドは `cargo build --locked --offline -p kaspad --bin kaspad --features kaspad/evm`。修正コミットでの再検証と成果物照合が必要。
+
+### 2026-12-10 固定Mac候補の実P2Pヘッダー同期
+
+`08b3550d49d782afdf9c40b5475208793d7beb95` の通常kaspad（EVM）、隔離ノード、CLIのMac検証用成果物を作成し、埋込full commitとSHA256を照合。8パッケージ型検査、Mac回帰455件、CLIの隔離13件が成功。結果ディレクトリは `mac-candidate-verification-bBMwdB1P/native-08b3550d4-kc8Uucok`。
+
+旧a614送信側から08b受信側への実IBDはヘッダー間のGC2履歴が次の区間へ続くところで切断。さらにBlue 5565/DAA 2782の停止済みArchival台帳の独立複製を08bで開き、元のCourt 309行、PALW/UTXO、4台上の祖先を照合した。08b送信側と08bの空Pruned・Archival受信側でも同じ箇所で拒否した。受信後のオフライン再起動は未到達。両受信側のログとsnapshot/clock保全記録は `restore-readback-08b3550d4-Rfar0x/stopped-5565-summary.json`。同じ台帳の公開Minimal移行と最終公開認定は別項目。
+
+通常RequestHeadersの祖先照合では検証済み履歴の型付き継続だけを同じimport世代とpruning pointで再開する。1区間ずつ同期ロックを解放し、切断・既存応答期限・進捗停止・履歴欠落なら終了する。完了時は元の真偽を用いる。wireと署名済み契約は維持する。対象回帰はconsensusの型照合1件とp2p-flowsの範囲照合2件。修正後の固定版で型検査・全選択回帰と、同版donorから空Pruned/Archivalへの実IBD・オフライン再起動を再検証する。

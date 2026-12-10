@@ -29,6 +29,10 @@ pub(super) struct PalwHistoricalViewV1 {
 }
 
 impl PalwHistoricalViewV1 {
+    pub(super) fn chain_history_scope_v1(&self) -> kaspa_consensus_core::api::ChainHistoryScopeV1 {
+        kaspa_consensus_core::api::ChainHistoryScopeV1 { import_epoch: self.epoch, pruning_point: self.pruning_point }
+    }
+
     /// An incomplete capture grants storage-only activation validation solely
     /// for its exact importing point. It never admits a cached old sink or a
     /// historical request from another active import session.

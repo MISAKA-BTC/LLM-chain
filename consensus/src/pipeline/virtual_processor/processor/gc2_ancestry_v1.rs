@@ -12,7 +12,10 @@ fn invalid(why:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::
 /// A completed bounded route slice, distinct from missing history or local
 /// capacity. Restore callers may drive only this typed, advancing continuation.
 #[derive(Debug)]
-pub(super) struct Gc2RouteContinuationV1 { pub(super) progress: u64 }
+pub(super) struct Gc2RouteContinuationV1 {
+    pub(super) progress: u64,
+    pub(super) scope: kaspa_consensus_core::api::ChainHistoryScopeV1,
+}
 impl std::fmt::Display for Gc2RouteContinuationV1 {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.write_str("GC2 authenticated history continues in the next bounded slice")
@@ -85,9 +88,9 @@ impl VirtualStateProcessor {
         let _=self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
         unavailable("GC2 authenticated history continues in the next bounded slice")
     }
-    fn gc2_route_retry_v1(&self, progress: u64) -> io::Error {
+    fn gc2_route_retry_v1(&self, progress: u64, view: PalwHistoricalViewV1) -> io::Error {
         let _ = self.gc2_resolve_sender.try_send(VirtualStateProcessingMessage::ReevaluateGc2);
-        io::Error::new(io::ErrorKind::WouldBlock, Gc2RouteContinuationV1 { progress })
+        io::Error::new(io::ErrorKind::WouldBlock, Gc2RouteContinuationV1 { progress, scope: view.chain_history_scope_v1() })
     }
     pub(super) fn gc2_route_v1(&self,profile:Gc2Profile,low:BlockHash,high:BlockHash,declared:bool)->io::Result<Relation>{
         let view=self.palw_historical_view_checked_v1()?;
@@ -148,7 +151,7 @@ impl VirtualStateProcessor {
         }
         self.check_palw_historical_capture_v1(&view)?;
         guard.routes.get_mut(&key).expect("route is locked").walk=walk;
-        walk.out.ok_or_else(||self.gc2_route_retry_v1(walk.length))
+        walk.out.ok_or_else(||self.gc2_route_retry_v1(walk.length, view))
     }
 
     pub(crate) fn gc2_checked_child_on_path_v1(&self,anchor:BlockHash,tip:BlockHash)->io::Result<Option<Gc2AcceptedAncestryV1>>{

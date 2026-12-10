@@ -230,6 +230,20 @@ pub struct BlockValidationFutures {
     pub virtual_state_task: BlockValidationFuture,
 }
 
+/// Local progress token for an authenticated history walk. Never transmitted to peers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ChainHistoryScopeV1 {
+    pub import_epoch: u64,
+    pub pruning_point: BlockHash,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum ChainAncestorSliceV1 {
+    Complete(bool),
+    Continue { scope: ChainHistoryScopeV1, authenticated_edges: u64 },
+    LocalUnavailable(String),
+}
+
 /// Abstracts the consensus external API
 #[allow(unused_variables)]
 pub trait ConsensusApi: Send + Sync {
@@ -3832,6 +3846,17 @@ pub trait ConsensusApi: Send + Sync {
             point,
             "pruning proof checkpoint chain inspection unsupported".into(),
         ))
+    }
+
+    /// Authenticate at most one native GC2 route slice. Backends without a
+    /// resumable native reader produce only their original complete verdict.
+    fn chain_ancestor_slice_v1(
+        &self, low: BlockHash, high: BlockHash, expected: Option<ChainHistoryScopeV1>,
+    ) -> ConsensusResult<ChainAncestorSliceV1> {
+        if expected.is_some() {
+            return Ok(ChainAncestorSliceV1::LocalUnavailable("history continuation unsupported".into()));
+        }
+        self.is_chain_ancestor_of(low, high).map(ChainAncestorSliceV1::Complete)
     }
 
     fn is_chain_ancestor_of(&self, low: BlockHash, high: BlockHash) -> ConsensusResult<bool> {

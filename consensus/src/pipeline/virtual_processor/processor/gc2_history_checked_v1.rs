@@ -201,6 +201,27 @@ impl VirtualStateProcessor {
         self.ghostdag_store.get_selected_parent(block).map_err(reader_store_io_error)
     }
 
+    /// All route progress, accepted-link validation and cache reservations
+    /// remain owned by the same bounded native reader. A changed capture
+    /// invalidates the entire request, including a final cached answer.
+    pub(crate) fn p2p_chain_ancestor_slice_v1(
+        &self, low: BlockHash, high: BlockHash, expected: Option<kaspa_consensus_core::api::ChainHistoryScopeV1>,
+    ) -> io::Result<kaspa_consensus_core::api::ChainAncestorSliceV1> {
+        let check_scope = || -> io::Result<()> {
+            if let Some(scope) = expected {
+                let current = self.palw_historical_view_checked_v1()?;
+                if current.chain_history_scope_v1() != scope {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "authenticated history scope changed"));
+                }
+            }
+            Ok(())
+        };
+        check_scope()?;
+        let result = self.gc2_is_chain_ancestor_inner_checked_v1(low, high);
+        check_scope()?;
+        p2p_ancestry_result_v1(result)
+    }
+
     pub(crate) fn gc2_is_chain_ancestor_checked_v1(&self, low: BlockHash, high: BlockHash) -> io::Result<bool> {
         self.gc2_checked_history_read_v1(|| self.gc2_is_chain_ancestor_inner_checked_v1(low, high))
     }
@@ -485,5 +506,45 @@ mod checked_history_tests {
         let cyclic = checked_chain_path_v1(h(4), h(6), h(1), 8,
             |block, _| rows.get(&block).copied().ok_or_else(|| pending("missing intermediate"))).err().unwrap();
         assert_eq!(cyclic.kind(), ErrorKind::InvalidData);
+    }
+}
+
+/// Only the native typed route continuation licenses another service turn.
+fn p2p_ancestry_result_v1(result: io::Result<bool>) -> io::Result<kaspa_consensus_core::api::ChainAncestorSliceV1> {
+    use kaspa_consensus_core::api::ChainAncestorSliceV1;
+    match result {
+        Ok(verdict) => Ok(ChainAncestorSliceV1::Complete(verdict)),
+        Err(err) => {
+            if err.kind() == io::ErrorKind::WouldBlock
+                && let Some(next) = err.get_ref().and_then(|e| e.downcast_ref::<super::gc2_ancestry_v1::Gc2RouteContinuationV1>())
+            {
+                return Ok(ChainAncestorSliceV1::Continue { scope: next.scope, authenticated_edges: next.progress });
+            }
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod p2p_ancestry_slice_tests {
+    use super::*;
+    use kaspa_consensus_core::api::{ChainAncestorSliceV1, ChainHistoryScopeV1};
+    use super::super::gc2_ancestry_v1::Gc2RouteContinuationV1;
+
+    #[test]
+    fn only_typed_authenticated_progress_is_a_header_service_continuation() {
+        let scope = ChainHistoryScopeV1 { import_epoch: 2, pruning_point: BlockHash::default() };
+        let continuation = || Gc2RouteContinuationV1 { scope, progress: 14 };
+        let typed = io::Error::new(io::ErrorKind::WouldBlock, continuation());
+        assert_eq!(p2p_ancestry_result_v1(Err(typed)).unwrap(), ChainAncestorSliceV1::Continue { scope, authenticated_edges: 14 });
+        for error in [
+            io::Error::new(io::ErrorKind::WouldBlock, continuation().to_string()),
+            io::Error::new(io::ErrorKind::InvalidData, continuation()),
+            io::Error::from(io::ErrorKind::NotFound),
+        ] {
+            let kind = error.kind();
+            assert_eq!(p2p_ancestry_result_v1(Err(error)).unwrap_err().kind(), kind);
+        }
+        assert_eq!(p2p_ancestry_result_v1(Ok(false)).unwrap(), ChainAncestorSliceV1::Complete(false));
     }
 }

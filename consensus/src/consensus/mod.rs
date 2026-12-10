@@ -7491,6 +7491,21 @@ impl ConsensusApi for Consensus {
         self.services.pruning_proof_manager.chain_contains_checkpoint(point, checkpoint, daa_score)
     }
 
+    fn chain_ancestor_slice_v1(
+        &self, low: BlockHash, high: BlockHash, expected: Option<kaspa_consensus_core::api::ChainHistoryScopeV1>,
+    ) -> ConsensusResult<kaspa_consensus_core::api::ChainAncestorSliceV1> {
+        use kaspa_consensus_core::api::ChainAncestorSliceV1;
+        let _guard = self.pruning_lock.blocking_read();
+        self.validate_block_exists(low)?;
+        self.validate_block_exists(high)?;
+        match self.virtual_processor.p2p_chain_ancestor_slice_v1(low, high, expected) {
+            Ok(result) => Ok(result),
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::NotFound) =>
+                Ok(ChainAncestorSliceV1::LocalUnavailable(err.to_string())),
+            Err(err) => Err(ConsensusError::GeneralOwned(format!("native semantic chain read: {err}"))),
+        }
+    }
+
     fn is_chain_ancestor_of(&self, low: BlockHash, high: BlockHash) -> ConsensusResult<bool> {
         let _guard = self.pruning_lock.blocking_read();
         self.validate_block_exists(low)?;

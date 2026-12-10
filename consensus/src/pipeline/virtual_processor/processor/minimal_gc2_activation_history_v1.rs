@@ -165,7 +165,9 @@ mod continuation_tests {
     use super::super::gc2_ancestry_v1::Gc2RouteContinuationV1;
 
     fn next(progress: u64) -> io::Error {
-        io::Error::new(io::ErrorKind::WouldBlock, Gc2RouteContinuationV1 { progress })
+        io::Error::new(io::ErrorKind::WouldBlock, Gc2RouteContinuationV1 { progress, scope: kaspa_consensus_core::api::ChainHistoryScopeV1 {
+            import_epoch: 1, pruning_point: kaspa_consensus_core::Hash64::default(),
+        } })
     }
 
     #[test]

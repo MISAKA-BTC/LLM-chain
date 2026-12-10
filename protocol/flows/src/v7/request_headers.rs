@@ -1,10 +1,10 @@
 use std::{cmp::max, sync::Arc};
 
 use kaspa_consensus_core::BlockHash; // PR-9.5e: block hashes are Hash64
-use kaspa_consensus_core::api::ConsensusApi;
+use kaspa_consensus_core::api::{ChainAncestorSliceV1, ChainHistoryScopeV1, ConsensusApi};
 use kaspa_p2p_lib::{
     IncomingRoute, Router,
-    common::ProtocolError,
+    common::{DEFAULT_TIMEOUT, ProtocolError},
     convert::header::HeaderFormat,
     dequeue, dequeue_with_request_id, make_response,
     pb::{self, BlockHeadersMessage, DoneHeadersMessage, kaspad_message::Payload},
@@ -12,6 +12,42 @@ use kaspa_p2p_lib::{
 use log::debug;
 
 use crate::{flow_context::FlowContext, flow_trait::Flow};
+
+/// Each callback owns exactly one consensus session. Only a complete verdict
+/// retains it for the first header page. DEFAULT_TIMEOUT is the receiver's
+/// existing response window, shared by all slices of this ancestry request.
+async fn authenticate_header_range<S, F, Fut>(
+    mut read: F, closed: impl Fn() -> bool,
+) -> Result<(S, bool), ProtocolError>
+where
+    F: FnMut(Option<ChainHistoryScopeV1>) -> Fut,
+    Fut: std::future::Future<Output = Result<(S, ChainAncestorSliceV1), ProtocolError>>,
+{
+    let check = async {
+        let mut scope = None;
+        let mut progress = 0;
+        loop {
+            if closed() { return Err(ProtocolError::ConnectionClosed); }
+            let (session, step) = read(scope).await?;
+            if closed() { return Err(ProtocolError::ConnectionClosed); }
+            match step {
+                ChainAncestorSliceV1::Complete(is_ancestor) => return Ok((session, is_ancestor)),
+                ChainAncestorSliceV1::LocalUnavailable(reason) => return Err(ProtocolError::LocalNativeResourceUnavailable(reason)),
+                ChainAncestorSliceV1::Continue { scope: next_scope, authenticated_edges } => {
+                    if scope.is_some_and(|prior| prior != next_scope) || authenticated_edges <= progress {
+                        return Err(ProtocolError::LocalNativeResourceUnavailable("authenticated ancestry stopped advancing".into()));
+                    }
+                    scope = Some(next_scope);
+                    progress = authenticated_edges;
+                }
+            }
+            drop(session);
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(DEFAULT_TIMEOUT, check).await
+        .map_err(|_| ProtocolError::LocalNativeResourceUnavailable("header ancestry response deadline elapsed".into()))?
+}
 
 pub struct RequestHeadersFlow {
     ctx: FlowContext,
@@ -47,19 +83,22 @@ impl RequestHeadersFlow {
             let (high, mut low) = msg.try_into()?;
 
             let consensus = self.ctx.consensus();
-            let mut session = consensus.session().await;
-
-            match session.async_is_chain_ancestor_of(low, high).await {
-                Ok(is_ancestor) => {
-                    if !is_ancestor {
-                        return Err(ProtocolError::OtherOwned(format!(
-                            "get_hashes_between's low hash {} is not a chain ancestor of {}",
-                            low, high
-                        )));
+            let (mut session, is_ancestor) = authenticate_header_range(
+                |scope| {
+                    let consensus = &consensus;
+                    async move {
+                        let session = consensus.session().await;
+                        let step = session.clone().spawn_blocking(move |c| c.chain_ancestor_slice_v1(low, high, scope)).await?;
+                        Ok((session, step))
                     }
-                }
-                Err(e) => return Err(e.into()),
-            };
+                },
+                || self.incoming_route.is_closed(),
+            ).await?;
+            if !is_ancestor {
+                return Err(ProtocolError::OtherOwned(format!(
+                    "get_hashes_between's low hash {} is not a chain ancestor of {}", low, high
+                )));
+            }
             debug!("Received RequestHeaders: high {}, low {}", high, low);
 
             // max_blocks MUST be > merge_set_size_limit
@@ -98,5 +137,61 @@ impl RequestHeadersFlow {
             block_headers.push(<pb::BlockHeader>::from((header_format, &*consensus.get_header(hash)?)));
         }
         Ok((block_headers, last))
+    }
+}
+
+#[cfg(test)]
+mod ancestry_tests {
+    use super::*;
+    use std::{cell::Cell, future::ready};
+
+    fn scope(epoch: u64) -> ChainHistoryScopeV1 {
+        ChainHistoryScopeV1 { import_epoch: epoch, pruning_point: BlockHash::default() }
+    }
+
+    fn step(epoch: u64, n: u64) -> ChainAncestorSliceV1 {
+        ChainAncestorSliceV1::Continue { scope: scope(epoch), authenticated_edges: n }
+    }
+
+    #[tokio::test]
+    async fn header_range_releases_every_partial_session_and_keeps_the_final_verdict() {
+        struct Lease<'a>(&'a Cell<bool>);
+        impl Drop for Lease<'_> {
+            fn drop(&mut self) { self.0.set(false); }
+        }
+        for final_verdict in [true, false] {
+            let live = Cell::new(false);
+            let mut answers = [step(1, 2), step(1, 4), ChainAncestorSliceV1::Complete(final_verdict)].into_iter();
+            let mut calls = 0;
+            let (lease, verdict) = authenticate_header_range(|prior| {
+                assert!(!live.replace(true));
+                assert_eq!(prior, (calls > 0).then_some(scope(1)));
+                calls += 1;
+                ready(Ok((Lease(&live), answers.next().unwrap())))
+            }, || false).await.unwrap();
+            assert_eq!((calls, verdict, live.get()), (3, final_verdict, true));
+            drop(lease);
+            assert!(!live.get());
+        }
+    }
+
+    #[tokio::test]
+    async fn header_range_rejects_stalled_or_changed_history_and_cancels_closed_routes() {
+        for second in [step(1, 4), step(1, 3), step(2, 8), ChainAncestorSliceV1::LocalUnavailable("missing link".into())] {
+            let mut answers = [step(1, 4), second].into_iter();
+            let err = authenticate_header_range(|_| ready(Ok(((), answers.next().unwrap()))), || false).await.unwrap_err();
+            assert!(matches!(err, ProtocolError::LocalNativeResourceUnavailable(_)));
+        }
+        let called = Cell::new(0);
+        let err = authenticate_header_range(|_| {
+            called.set(called.get() + 1);
+            ready(Ok(((), step(1, 4))))
+        }, || called.get() != 0).await.unwrap_err();
+        assert!(matches!(err, ProtocolError::ConnectionClosed));
+        assert_eq!(called.get(), 1);
+        let invalid = authenticate_header_range::<(), _, _>(
+            |_| ready(Err(ProtocolError::Other("invalid authenticated link"))), || false,
+        ).await.unwrap_err();
+        assert!(matches!(invalid, ProtocolError::Other("invalid authenticated link")));
     }
 }
