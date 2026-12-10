@@ -3891,3 +3891,7 @@ G15の先行補充について、元の4台に対するBlue 5704の決済読取�
 この2番目のedgeではpacer終了時にDarwinがprocess groupへのsignalへEPERMを返し、後片付けが中断した。排他ロック、元親、提出済み子、保存済みpermitと同一inodeであることを確認し、当該permitを撤収した。guardian修正版を含めた隔離回帰38件は成功。旧操作は1回限りで、元600秒の期限は03:02 JSTで終了。4台の原本は `rdc-same-claim-settlement-20261210/mac-owner0-stale-5706-native-readback-01/four-native-observations.json`、部分判定は同所の `reconciled-operation.json`。
 
 次版の受付ドリルは元の公開鍵からCLI validator IDとPALW operator IDを個別に導出する。署名済みwireでowner/operatorの両公開鍵が元owner0と一致し、全4台のBond詳細にあるoperator ID `9e60375b…` はPALWのドメイン付き導出値、CLIのvalidator IDは `3d44c609…` と照合した。別鍵への変更・再登録は不要。既存の署名・旧版installerの原本digestを保った版付き入口、元の受理済み登録の比較、重複operator拒否は `mac-candidate-verification-bBMwdB1P/owner-operator-domain-01/` に記録した。
+
+### Mac 通常workerの一括検証（2026-12-11）
+
+実装版 `e5eb3a172`。通常producerの数値workerとdecoderは同じattemptで開始・終了を記録する。Mac一括検証の `run` は、同一ノード・session・attemptでjobと推論の両方に成功した計測があり、計測器の欠落診断がない場合に限り、このローカル計測項目を合格とする。部分ログも `measure` で診断できる。固定版のMacオフライン回帰484件成功、skip 0。証跡は `mac-candidate-verification-bBMwdB1P/mac-fixed-e5eb3a172/result.json`。通常ROLEでの実ジョブ、600秒間隔、台帳受付は別途実測が必要。
