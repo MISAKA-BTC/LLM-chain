@@ -2,6 +2,12 @@
 
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
+## 12月11日 通常600秒周期と自然当選率の観測範囲
+
+旧隔離4台の保存資料を現行集計器で再計算した。600.009992084秒、各台60回、計240件の記録はすべてAPI状態の観測だった。同一run・ROLE・leaseの実開始2回を特定できず、開始間隔、推論時間、自然当選率は未実証。Blue 5706の完全な有効lease一覧は空で、過去の実開始との対応づけには使えない。照合は `mac-candidate-verification-bBMwdB1P/worker-cadence-IW2cuv/audit.json`（SHA-256 `a59633e2b129d7f612da0649ddbfe366bcc5b45176f92582e62c391ace543c1b`）。
+
+Testnetの無人運転判定で、4台の収集開始がworker計測より1秒遅れても24時間の重なりがあれば合格するケースを再現した。固定版 `8724ac0c6` は当選率を計算するworker窓全体を4台の観測で覆うことを検査する。開始側と終了側の欠落を個別に拒否し、既存の全窓正例も通過。Mac回帰は483件成功・スキップ0件。Testnetでの24時間・7日間の実運転は持ち越し。
+
 ## 12月11日 04:46 JST 元4台の停止と保存DBの照合
 
 元ノード4台はSIGTERMでRPCを終了し、全DBのopen ownerが0件であることを確認した。シグナルの送信元は不明。各停止DBからRocksDBと識別markerだけを個別に複製し、固定候補 `24291b0b3` のRPCでBlue 5706を読み出した。コピー4個のpost-state rootは `fd6297a506d3a85e1db10c2b7eeb256d747be2dab404ba8e48dc625321740ef1d993b3ee220564cc2e4e51ccabc1f7930c4f2f1d55332d4ab04c4e98da7e7542` で一致。Court 309行、owner0の受理1回、active担保と2 UTXOも一致した。これは元実行版a614がライブで返さなかった値を、実データ4組から候補版で読み出した結果である。Blue 5706自身のヘッダーが確約する親のbond集合にはowner0は未収載。元台帳への後続ブロック送信は未実行。
