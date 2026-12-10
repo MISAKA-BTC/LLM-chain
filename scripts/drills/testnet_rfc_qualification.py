@@ -467,14 +467,15 @@ def assess(args, cfg):
                 and set(inputs["expected_nodes"]) == {n["name"] for n in cfg["nodes"]}, "mismatched timing provenance")
         window = inputs["window"]
         # Capture may start before or finish after the worker experiment.
-        # Both sources must cover the required real duration in common.
+        # All cycles and wins in the reported interval need native coverage.
         for evidence_key in REVIEWS["unattended" + str(hours)]:
             journal = read(pin(base, group["evidence"][evidence_key]))
             require(utc(journal["startUtc"]) <= utc(window["start_utc"])
                     and utc(journal["endUtc"]) >= utc(window["end_utc"]), "audit journal does not span experiment")
-        overlap = min(utc(observed["endUtc"]), utc(window["end_utc"])) - max(
-            utc(observed["startUtc"]), utc(window["start_utc"]))
-        require(overlap >= hours * 3600, "insufficient shared wall-time coverage")
+        start, end = utc(window["start_utc"]), utc(window["end_utc"])
+        require(utc(observed["startUtc"]) <= start and end <= utc(observed["endUtc"]),
+                "native observations do not span the full worker measurement window")
+        require(end - start >= hours * 3600, "insufficient worker wall-time coverage")
         timed = reducer.analyze(inputs)
         require(timed["experiment_started"] and timed["window"]["elapsed_seconds"] >= hours * 3600
                 and not any(timed[k] for k in ("observation_issues", "stage_contract_issues",

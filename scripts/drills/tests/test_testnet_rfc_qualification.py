@@ -252,6 +252,21 @@ class QualificationTests(unittest.TestCase):
         output=self.evaluate()["results"]["unattended24"]
         self.assertEqual(output["status"], "PASS", output)
         self.assertEqual(output["observation"]["opportunities"],144)
+        # Workers ran one second before the native collector. The remaining
+        # overlap is a full day, but the reported rate includes that first second.
+        for endpoint, missed in (("start_utc", fixture.UTC0 - timedelta(seconds=1)),
+                                 ("end_utc", fixture.UTC0 + timedelta(days=1, seconds=601))):
+            original = timing["window"][endpoint]
+            timing["window"][endpoint] = missed.isoformat()
+            for key in group["evidence"]:
+                record = dict(receipt, startUtc=timing["window"]["start_utc"], endUtc=timing["window"]["end_utc"])
+                group["evidence"][key] = self.store(key, record)
+            group["timingInput"] = self.store("partly-observed", timing)
+            partial = self.evaluate()["results"]["unattended24"]
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(partial["status"], "NOT_ESTABLISHED")
+                self.assertIn("native observations", partial["reason"])
+            timing["window"][endpoint] = original
         selected = next(e for e in timing["events"] if e["kind"] == "natural_win")
         for event in timing["events"]:
             if event["kind"] == "natural_win" and event["claim_id"] == selected["claim_id"]:
