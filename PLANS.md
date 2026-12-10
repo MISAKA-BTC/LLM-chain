@@ -3939,3 +3939,9 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 保存済みの隔離fleet 7組も照合した。期間内の新しい2件に使える認可と手数料が同時に揃ったものは確認できなかった。旧multi-claimの次世代には元CourtのDAA 2170の予約、short-courtにはDAA 2160の予約がある。rolling v7の保存点はBlue 5756・DAA 2875で、次世代の最早開始はDAA 2990。その後に正規のVSS・EXEC・PANELと新規資金認可が必要になる。
 
 固定版 `75d4486c3` の通常ノード・隔離ノード・CLIのビルドと埋め込みcommitの照合が成功した。通常CLIの有償処理70件、資料転送の再開1件、登録モデルの検査3件、実providerからのcold取得・異なるnetworkの拒否・取得後の再利用1件、推論時刻の帰属1件、Nodeの送信journal 6件、対象Rust回帰は計82件成功した。cold取得は試験用モデルによる実バイナリ・実providerの試験。最初のprovider filterで対象0件だった実行は計上せず、Rustが列挙した正しいモジュール名で実行した。証跡は `mac-candidate-verification-bBMwdB1P/resident-model-loop-iTYSp5aI/`。
+
+#### 固定版4台での新規機能試験
+
+旧テスト生成物19本の完了記録・digest・非使用を照合し、物理空きが約4.16 GB増加した。旧ビルド中間ライブラリ30本の透過圧縮では、論理内容のSHA-256・アクセス権・mtimeを照合して元のパスに保存した。圧縮後の実空き25,996,537,856 Bで、`75d4486c3` の4台を別の新規genesis `0f42deac…` 上で起動した。
+
+原資 :40・:41・:42 の4台一致、50 BILIの通常送金のUTXO収載、同一DB再起動後の共通tip・状態rootを確認。採用済みSmolLM2のコンテナ登録はDAA 16で全4台のcontainer rootが一致。初回ROLE復旧は定められた3席の署名・通常の資金入力を使い、DAA 42で取引 `e2278460389e…` が収載され4台で照合された。署名前の古い見積は拒否され、新しい見積で進んだ。先行Blue・後継Greenの異なる入力と、各20,089,560 Bの資料予約見積を準備。証跡は `fresh-functional-clock-t5x76jjE/native-four-container-bound.json`、`four-node-funded-recovery.json`、`two-fresh-job-inputs.json`。
