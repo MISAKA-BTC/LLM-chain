@@ -158,8 +158,7 @@ fn minimal_activation_journal_rejects_wrong_point_duplicates_and_replacements() 
     }
 }
 
-#[test]
-fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_obligations() {
+fn public_crossing_fixture() -> (PalwStateParamsV2, PalwChainStateV2, Gc2Profile, PublicMinimalActivationV1) {
     let (params, mut parent, _, _, _) = fixture();
     let (public, mut value) = crate::palw_gc2::public_minimal_activation_v1::fixture();
     let base = Gc2Profile::from_public_activation(public).unwrap();
@@ -172,6 +171,14 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
     let cursor = crate::palw_state_v2::exec_carrier::CURSOR;
     route.aux.insert((TABLE, cursor.to_vec()), borsh::to_vec(&(2u8, anchor.block, 0u64, 7u64, false)).unwrap());
     value.common.adoption_anchor.palw_state = parent.state_root();
+    (params, parent, base, value)
+}
+
+#[test]
+fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_obligations() {
+    let (params, parent, base, value) = public_crossing_fixture();
+    let anchor = value.adoption_anchor;
+    let cursor = crate::palw_state_v2::exec_carrier::CURSOR;
     let profile = base.with_public_minimal_activation(value).unwrap();
     let point = PalwBlockContextV2 { block: Hash64::from_u64_word(901), daa_score: value.activation_daa,
         blue_score: anchor.blue_score + 1, subsidy: 0 };
@@ -202,4 +209,82 @@ fn public_minimal_crossing_replays_original_parent_without_rewriting_prior_oblig
     let mut replaced = delta.clone();
     if let PalwDeltaEntryV2::KernelRouteRow { key, .. } = &mut replaced.entries[0] { *key = MINIMAL_ACTIVATION_KEY.to_vec(); }
     assert!(apply_delta_v2(&parent, &replaced, &params).is_err());
+}
+
+#[test]
+fn public_minimal_funded_original_survives_checkpoint_rollback_and_redo() {
+    use crate::palw_state_v2::{PalwStateCarriageV2, gc2_original_receipt::tests::install_funded_fault_source};
+
+    let (params, mut parent, base, mut value) = public_crossing_fixture();
+    let h = Hash64::from_u64_word;
+    let claim = install_funded_fault_source(
+        parent.kernel_route.as_mut().unwrap(), base.manifest(), h(700), 0, h(701), h(702), h(703),
+        base.manifest().activation_daa,
+    );
+    value.common.adoption_anchor.palw_state = parent.state_root();
+    let profile = base.with_public_minimal_activation(value).unwrap();
+    let original = parent.gc2_original_source(claim).unwrap().unwrap();
+    assert!(original.open_daa < value.activation_daa && original.deadline > value.activation_daa);
+    let anchor = value.adoption_anchor;
+    let child_point = PalwBlockContextV2 {
+        block: h(901), daa_score: value.activation_daa, blue_score: anchor.blue_score + 1, subsidy: 0,
+    };
+    let tip_point = PalwBlockContextV2 {
+        block: h(902), daa_score: child_point.daa_score + 1, blue_score: child_point.blue_score + 1, subsidy: 0,
+    };
+
+    // Compare the profile fold's reference state against replay of persisted deltas.
+    let fold_block = |before: &PalwChainStateV2, point: PalwBlockContextV2, crossing: bool| {
+        let extras = PalwTransitionExtrasV1::default();
+        let mut builder = TransitionBuilder::new(before, &params, false, false, false, false, &extras);
+        fold_capacity(&mut builder, before, &point, Some(profile)).unwrap();
+        if crossing {
+            assert!(matches!(builder.entries.as_slice(), [PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old: None, new: Some(_) }]
+                if key.as_slice() == PUBLIC_MINIMAL_KEY));
+        } else {
+            assert!(builder.entries.is_empty());
+        }
+        let elapsed = before.selected_rate_clock_ms().unwrap().unwrap() + 1;
+        builder.write_kernel_row_encoded_v1(TABLE, crate::palw_state_v2::exec_carrier::CURSOR,
+            Some(&(2u8, point.block, 0u64, elapsed, false))).unwrap();
+        builder.entries.push(PalwDeltaEntryV2::LastPoint { old: before.last_point().copied(), new: Some(point) });
+        builder.state.last_point = Some(point);
+        let delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        let encoded = borsh::to_vec(&delta).unwrap();
+        (builder.state, borsh::from_slice::<PalwStateDeltaV2>(&encoded).unwrap())
+    };
+    let (child, crossing) = fold_block(&parent, child_point, true);
+    let (tip, successor) = fold_block(&child, tip_point, false);
+
+    let checkpoint = |state: &PalwChainStateV2| borsh::to_vec(&PalwStateCarriageV2::from_state(state)).unwrap();
+    let verify = |state: &PalwChainStateV2, reference: &PalwChainStateV2, active: bool| {
+        assert_eq!(state.last_point(), reference.last_point());
+        assert_eq!(state.state_root(), reference.state_root());
+        assert_eq!(checkpoint(state), checkpoint(reference));
+        state.check_gc2_protocol_profile(Some(profile)).unwrap();
+        assert_eq!(state.gc2_minimal_contract().unwrap(), active.then_some(MinimalContract::Public(value)));
+        assert_eq!(state.gc2_original_source(claim).unwrap().as_ref(), Some(&original));
+        let elapsed = 7 + reference.last_point().unwrap().blue_score - anchor.blue_score;
+        assert_eq!(state.selected_rate_clock_ms().unwrap(), Some(elapsed));
+        assert_eq!(state.safe_frontier(), parent.safe_frontier());
+        assert!(state.pending_payouts_iter().eq(parent.pending_payouts_iter()));
+    };
+    // Begin at each independently encoded checkpoint, including the state on the far side
+    // of the activation. The node's carriage importer checks its externally supplied root.
+    for (state, active) in [(&parent, false), (&child, true), (&tip, true)] {
+        let decoded = borsh::from_slice::<PalwStateCarriageV2>(&checkpoint(state)).unwrap();
+        let restored = decoded.into_state(&params, Some(state.state_root())).unwrap();
+        verify(&restored, state, active);
+        if state.last_point() == Some(&tip_point) {
+            let undo_child = revert_delta_v2(&restored, &successor, &params).unwrap();
+            verify(&undo_child, &child, true);
+            let undo_parent = revert_delta_v2(&undo_child, &crossing, &params).unwrap();
+            verify(&undo_parent, &parent, false);
+            let redo_child = apply_delta_v2(&undo_parent, &crossing, &params).unwrap();
+            verify(&redo_child, &child, true);
+            let redo_tip = apply_delta_v2(&redo_child, &successor, &params).unwrap();
+            verify(&redo_tip, &tip, true);
+            assert!(apply_delta_v2(&redo_tip, &crossing, &params).is_err());
+        }
+    }
 }
