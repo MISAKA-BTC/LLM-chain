@@ -1,0 +1,83 @@
+{
+  "schema": "same-claim-worker-read-retry-recovery-source-integration-v1",
+  "sources": [
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/pace_to_native_read_retry_v1.py",
+        "sha256": "dd4fe8c13c4e90b3c5b532e13bbfa8edf67996f7d49a1edaf448485c8f538826"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/pace_to_native_read_retry_v1.py",
+      "relativePath": "scripts/drills/isolated-resident-controller/same-claim/pace_to_native_read_retry_v1.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/recover_same_claim_worker_edge_v1.py",
+        "sha256": "5ca945d457accfa256c5bff01d1eb7598b403e253fdeb89a9ef05129cad601fd"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/recover_same_claim_worker_edge_v1.py",
+      "relativePath": "scripts/drills/isolated-resident-controller/same-claim/recover_same_claim_worker_edge_v1.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/advance_same_claim_workers_locks_v8.py",
+        "sha256": "65bde0df18c474acb08f3591eefe4ae9f3c4c61e32dbfc7ec868a6e06762320b"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_locks_v8.py",
+      "relativePath": "scripts/drills/isolated-resident-controller/same-claim/advance_same_claim_workers_locks_v8.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/normal_replacement_batch_locks_v8.py",
+        "sha256": "fec3631321c41980d375949ed42b8c76c131b2e725b0d356479e4433778a666f"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/normal_replacement_batch_locks_v8.py",
+      "relativePath": "scripts/drills/isolated-resident-controller/same-claim/normal_replacement_batch_locks_v8.py"
+    },
+    {
+      "source": {
+        "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary_fee_coordinator_v2.py",
+        "sha256": "eda234fbb44204397e23604bb0ed593f614842a0d786421a051d116984bcd957"
+      },
+      "destination": "/Users/wata/Downloads/palw-testnet-work/rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/same-claim/ordinary_fee_coordinator_v2.py",
+      "relativePath": "scripts/drills/isolated-resident-controller/same-claim/ordinary_fee_coordinator_v2.py"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/WORKER_EDGE_RECOVERY_V1_DELIVERY.json",
+      "sha256": "25c8206c25c5163a9ba9a4d3fc9342f66365847ea08b0d5561b6e7427fa2d85d"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/WORKER_EDGE_RECOVERY_V1_MANIFEST.json",
+      "sha256": "05983a7f9a02cf3a6d00d69600bcac46b592076c8e8ba58f43d976667bdc6fec"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/FEE_CHECKPOINT_V2_MANIFEST.json",
+      "sha256": "d4eb7e1052b3223e695719d8d69122da08a4ecfa43b86af23a8a27222988babd"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-cohort6-fee-round0-recovery-v1-operation-01/operation.json",
+      "sha256": "e9b08c6cf88f3cce367053d78f351a31e4bd02deca3f77af3b9e64241d823862"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/ordinary-fee-coins/runs/cohort-0006-prep-000/round-000/accepted.json",
+      "sha256": "0652ab9c955e6f53c77763c752a322178553aab1f16e51ef519c2be62c332bc5"
+    },
+    {
+      "path": "/Users/wata/Downloads/palw-testnet-work/rdc-same-claim-settlement-20261210/continuation-cohort6-fees-v2-boundary-stop-01.json",
+      "sha256": "b0f2da677e328dcb0998271ff7b293e187e82ccca63e6ff594b72cda16979c46"
+    }
+  ],
+  "purpose": "Versioned local source archive of reviewed exact native-read retry, retained partial-edge recovery, and typed nine/ten-field checkpoint comparison. Original helpers and failure receipts are unchanged.",
+  "tests": {
+    "recoveryOwn": 64,
+    "recoveryIndependent": 64,
+    "checkpointOwn": 66,
+    "checkpointIndependent": 66
+  },
+  "nativeSourceChanged": false,
+  "publicDeployment": false,
+  "sameControllerGroups": 1,
+  "continuationStatus": "Fee original round0 recovered once and accepted; later batch stopped at fully accepted5604 unsigned boundary because single-primary pacing cannot meet fixed5750 window. v2 does not solve batching feasibility.",
+  "replayOfRecordedRecoveryAuthorized": false
+}

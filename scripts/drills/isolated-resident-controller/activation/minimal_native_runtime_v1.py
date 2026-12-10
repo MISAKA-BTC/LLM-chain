@@ -23,7 +23,7 @@ STACK_READER={'path':str(SETTLE/'native_stack_runtime_v2.py'),'sha256':'0fe7478d
 SHELL={'path':'/bin/zsh','sha256':'1948be8739e754fa56e9e774b393d921d35cb634cd16c3f54c34c2873b8c7d7d'}
 SHELL_PROBE={'path':str(SETTLE/'stack-limit-shell-exec-probes-01.json'),'sha256':'ea898f663e0a74f87ed365d518099822059fb2955756dcb4051f5f2f96a36db7'}
 PACKET_READER={'path':str(ROOT/'rdc-c462-completion-evidence-20261210/pending-autonomous-runtime-controller/resident_permit_v1.py'),'sha256':'dfe2cb6d973303370ed10227802759e040b2d28f1474d12d5c0f2a9d89e92562'}
-LAUNCHER_SHA='02c1c0e4dbb1fdc6057c81345f8b4a7b9b533d19c3ba5eaa0b9fabb11b61c3cb'
+LAUNCHER={'path':str(ROOT/'rdc-wip-c462-merge/scripts/drills/isolated-resident-controller/activation/minimal_native_launcher_v2.py'),'sha256':'ce2464e576111e15ebb8331eb8ec9cf6f10197f81fa4df2434a918fc820aff20'}
 MAIN_STACK=67092480;THREAD_STACK=67108864;DISK_FLOOR=24719239750
 SHELL_TEXT='ulimit -S -s 65520 || exit 77\nexec "$@"'
 MODES={'qualified-binary-switch','minimal-activation','minimal-same-profile-reopen','minimal-finite-worker-install'}
@@ -31,6 +31,10 @@ EMPTY_SHA=hashlib.sha256(b'').hexdigest()
 STARTUP_LINE=re.compile(r'\[private-native-startup\] accepted tip=([0-9a-f]{128}) DAA=(\d+) import_epoch=(\d+) state=([0-9a-f]{128}) clock_floor_ms=(\d+)')
 CLOCK_START=re.compile(rb'\[test-clock\] isolated simulated wall clock starts at (\d+);')
 CLOCK_ACK=re.compile(rb'\[private-historical-clock\] requested_ms=(\d+) observed_ms=(\d+)')
+JOB_TEMPLATE_NAME='resident-job-template-v2.borsh'
+JOB_TEMPLATE_TARGET=F/'node-1/journal'/JOB_TEMPLATE_NAME
+PUBLIC_CONFIG_LIMIT=4*1024*1024
+NATIVE_INSPECTION_LIMIT=16*1024*1024
 
 def need(ok,why):
     if not ok:raise RuntimeError(why)
@@ -113,6 +117,12 @@ def compare_protected(before,after,additions=(),replacements=(),journal_delta=No
     generated_seen=set();diagnostics_seen=set()
     for path,row in changes.items():
         if path in fixed:fixed[path]=row['newSha256']
+        if path==str(JOB_TEMPLATE_TARGET):
+            root=str(JOB_TEMPLATE_TARGET.parent);name=JOB_TEMPLATE_NAME
+            actual=after['keysAndJournals'][root].get(name)
+            need(row['beforeSha256'] is None and name not in before['keysAndJournals'][root]
+                 and isinstance(actual,dict) and actual['sha256']==row['newSha256'] and actual['mode']==0o600,
+                 'new original JobTemplate must remain in the actual after inventory')
     need(before['directories']==after['directories'] and fixed==after['retainedInputs'],'retained input or directory identity changed')
     need(set(before['keysAndJournals'])==set(after['keysAndJournals']),'custody scope changed')
     allowed=set(additions);seen=set()
@@ -372,7 +382,8 @@ def review_runtime_plan(item):
             need(row['cwd']==old['cwd'] and row['argv']==old['argv'],'finite worker install cannot change native argv')
             diff={k for k in set(row['environment'])|set(old['environment']) if row['environment'].get(k)!=old['environment'].get(k)}
             need(diff<={'MISAKA_HEARTBEAT_MAD2_PACKET'} and (not diff or row['node']==producer),'unreviewed public environment change')
-        validate_install_files(worker['files'],read(h['protectedEvidence']))
+        validate_install_files(worker['files'],read(h['protectedEvidence']),
+            job_template=job_template_install_context(read(worker['plan']),context,worker['initialLease']))
         checked(worker['publicConflictReview'])
     launch_env=dict(processes['launcher']['environment']);launch_env['RUST_MIN_STACK']=str(THREAD_STACK);launch_env['MISAKA_LOCAL_DEVNET_NODES']=p['topologyAfter']['path']
     return {'schema':'same-four-minimal-native-runtime-review-v1','owner':reference(__file__),'plan':item,'kind':p['kind'],
@@ -407,35 +418,132 @@ def capture_for_review(r,*,processes=None,binary=None,topology=None,installed=Fa
     need(process_set(proc,binary or h['nodeBinary'],topology or h['topology'])==proc,'process identity changed during native capture')
     return {'processes':proc,'native':native,'protected':protected,'clock':clock}
 
-def validate_install_files(rows,protected):
+def job_template_install_context(plan,context,initial_lease):
+    """Bind only the existing native JobTemplate inspection to a first install.
+
+    The caller has already replayed the typed worker startup/adoption review.
+    This does not prepare, sign, decode Borsh, or confer native admission.
+    """
+    need(isinstance(plan,dict) and isinstance(plan.get('files'),list),'worker plan files required')
+    targets=[row for row in plan['files'] if isinstance(row,dict) and row.get('targetPath')==str(JOB_TEMPLATE_TARGET)]
+    if not targets:return None
+    need(len(targets)==1 and type(targets[0].get('node')) is int and targets[0]['node']==1
+         and plan.get('phase')=='resident-install','one producer resident JobTemplate install required')
+    inspections=plan.get('inspections')
+    need(isinstance(inspections,list) and len(inspections)<=128,'finite native inspection inventory required')
+    matches=[row for row in inspections if isinstance(row,dict) and row.get('name')==JOB_TEMPLATE_NAME]
+    need(len(matches)==1 and set(matches[0])=={'node','name','receipt'}
+         and type(matches[0]['node']) is int and matches[0]['node']==1,'one exact producer JobTemplate inspection required')
+    need(isinstance(context,dict) and isinstance(context.get('metadataAfter'),dict),'authenticated Minimal context required')
+    scope={'inspection':matches[0]['receipt'],'cliBinary':context.get('cliBinary'),
+           'genesis':context['metadataAfter'].get('genesis'),'minimalProfileId':context.get('minimalProfileId'),
+           'initialLease':initial_lease}
+    need(all(isinstance(scope[key],str) and re.fullmatch('[0-9a-f]{128}',scope[key])
+             for key in ('genesis','minimalProfileId','initialLease')),'exact native JobTemplate scope required')
+    return scope
+
+def validate_job_template_install(row,source,old,scope):
+    need(type(row['node']) is int and row['node']==1 and Path(row['targetPath'])==JOB_TEMPLATE_TARGET
+         and row['beforeSha256'] is None and old is None,'JobTemplate is one new producer file; retain an existing original')
+    need(source.suffix=='.borsh' and 0<source.stat().st_size<=PUBLIC_CONFIG_LIMIT
+         and type(row['mode']) is int and row['mode']==0o600,'bounded exact JobTemplate bytes/mode required')
+    need(isinstance(scope,dict) and set(scope)=={'inspection','cliBinary','genesis','minimalProfileId','initialLease'}
+         and all(isinstance(scope[key],str) and re.fullmatch('[0-9a-f]{128}',scope[key])
+                 for key in ('genesis','minimalProfileId','initialLease')),'native JobTemplate inspection scope required')
+    checked(scope['cliBinary']);receipt=checked(scope['inspection'])
+    need(receipt.stat().st_size<=NATIVE_INSPECTION_LIMIT,'bounded native inspection receipt required')
+    record=read(scope['inspection'])
+    need(isinstance(record,dict) and set(record)=={'schema','kind','binary','input','publicKeys','argv','exit','stdout','stderr'}
+         and record['schema']=='same-four-native-resident-inspection-v1' and record['kind']=='job-template'
+         and record['binary']==scope['cliBinary'] and record['input']==row['sourceRef']
+         and record['publicKeys']==[],'native inspection must name the exact original signed JobTemplate')
+    argv=[scope['cliBinary']['path'],'palw','resident-authority','inspect','--kind','job-template','--input',str(source),'--json']
+    need(record['argv']==argv and type(record['exit']) is int and record['exit']==0
+         and all(isinstance(record[key],str) and len(record[key].encode())<=NATIVE_INSPECTION_LIMIT
+                 for key in ('stdout','stderr')),'only exact read-only native JobTemplate inspection is allowed')
+    expected=api().decode(record['stdout'])
+    need(isinstance(expected,dict) and set(expected)=={'version','kind','authorityId','genesis','profile','workerPolicy',
+         'initialLease','initialAuthority','maximumSuccessorGenerations','firstSequence','endSequenceExclusive','jobsPerCycle',
+         'maximumRewardSompi','maximumOriginalFeesSompi','maximumReviewFeesSompi','originalInputs','reviewInputs',
+         'signaturesVerified','nativeAdmissionConfirmed'},'exact native JobTemplate inspection output required')
+    need(type(expected['version']) is int and expected['version']==2 and expected['kind']=='job-template'
+         and expected['signaturesVerified'] is True and expected['nativeAdmissionConfirmed'] is False
+         and all(isinstance(expected[key],str) and re.fullmatch('[0-9a-f]{128}',expected[key])
+                 for key in ('authorityId','genesis','profile','workerPolicy','initialLease','initialAuthority')),
+         'native signed JobTemplate identity required; installation is not admission')
+    need(expected['genesis']==scope['genesis'] and expected['profile']==scope['minimalProfileId']
+         and expected['initialLease']==scope['initialLease'],'native JobTemplate belongs to another adopted lease/profile')
+    actual=subprocess.run(argv,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=30,
+                          env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+    need(type(actual.returncode) is int and actual.returncode==0 and all(isinstance(value,str) and len(value.encode())<=NATIVE_INSPECTION_LIMIT
+         for value in (actual.stdout,actual.stderr)),'native JobTemplate inspection rejected or exceeded its output bound')
+    need(json.dumps(api().decode(actual.stdout),sort_keys=True,separators=(',',':'))==json.dumps(expected,sort_keys=True,separators=(',',':'))
+         and actual.stderr==record['stderr'],'replayed native JobTemplate inspection differs')
+    checked(scope['cliBinary']);checked(scope['inspection']);checked(row['sourceRef'])
+    return expected
+
+def validate_install_files(rows,protected,*,job_template=None):
     need(isinstance(rows,list) and rows and len(rows)<=128,'finite reviewed public config changes required')
     names=set()
     for row in rows:
         need(set(row)=={'node','sourceRef','targetPath','beforeSha256','newSha256','mode'} and row['node'] in (1,2,3,4),'exact public config change required')
         source=checked(row['sourceRef']);target=Path(row['targetPath']);root=F/f"node-{row['node']}/journal"
-        need(target.parent==root and target.suffix=='.json' and target.name not in ('private-key.json','seed.json','wallet.json') and str(target) not in names,'public worker configuration target differs')
-        need(source.stat().st_size<=4*1024*1024 and source.suffix=='.json' and row['newSha256']==row['sourceRef']['sha256'] and row['mode'] in (0o600,0o644),'bounded public config bytes/mode required')
-        api().decode(source.read_bytes())
+        is_template=target==JOB_TEMPLATE_TARGET
+        need(target.parent==root and (target.suffix=='.json' or is_template) and target.name not in ('private-key.json','seed.json','wallet.json') and str(target) not in names,'public worker configuration target differs')
+        need(row['newSha256']==row['sourceRef']['sha256'],'reviewed public config digest differs')
         old=protected['keysAndJournals'][str(root)].get(target.name)
+        if is_template:validate_job_template_install(row,source,old,job_template)
+        else:
+            need(source.stat().st_size<=PUBLIC_CONFIG_LIMIT and source.suffix=='.json' and row['mode'] in (0o600,0o644),'bounded public config bytes/mode required')
+            api().decode(source.read_bytes())
         need((None if old is None else old['sha256'])==row['beforeSha256'],'actual prior config bytes differ')
         names.add(str(target))
     return rows
 
+def installed_job_template_stat(target,created,new_sha):
+    actual=target.lstat()
+    need(stat.S_ISREG(actual.st_mode) and not target.is_symlink() and target.resolve()==target
+         and (actual.st_dev,actual.st_ino)==(created.st_dev,created.st_ino)
+         and stat.S_IMODE(actual.st_mode)==0o600 and digest(target)==new_sha,
+         'published JobTemplate must be the exact canonical newly created regular file')
+    return actual
+
 def install_public_files(rows,out):
     result=[]
     for i,row in enumerate(rows):
-        source=checked(row['sourceRef']);target=Path(row['targetPath']);old=None
+        source=checked(row['sourceRef']);target=Path(row['targetPath']);old=None;is_template=target==JOB_TEMPLATE_TARGET
+        if is_template:
+            need(type(row['node']) is int and row['node']==1 and row['beforeSha256'] is None
+                 and type(row['mode']) is int and row['mode']==0o600 and source.suffix=='.borsh',
+                 'only a new producer JobTemplate may be installed')
         if row['beforeSha256'] is None:need(not target.exists() and not target.is_symlink(),'new config already exists')
         else:
             need(target.is_file() and not target.is_symlink() and target.resolve()==target and digest(target)==row['beforeSha256'],'config changed before exact finite install')
             old=save_bytes(out/f'config-{i:03d}-previous.json',target.read_bytes())
-        raw=source.read_bytes();temp=target.with_name('.'+target.name+'.minimal-install-'+str(os.getpid()))
+        raw=source.read_bytes()
+        if is_template:
+            need(type(row['node']) is int and row['node']==1 and row['beforeSha256'] is None
+                 and type(row['mode']) is int and row['mode']==0o600 and source.suffix=='.borsh'
+                 and 0<len(raw)<=PUBLIC_CONFIG_LIMIT and hashlib.sha256(raw).hexdigest()==row['newSha256'],
+                 'only reviewed new original JobTemplate bytes may be installed')
+            need(target.parent.is_dir() and not target.parent.is_symlink() and target.parent.resolve()==target.parent,
+                 'canonical producer journal required')
+        temp=target.with_name('.'+target.name+'.minimal-install-'+str(os.getpid()))
         need(not temp.exists() and not temp.is_symlink(),'native config staging path already exists')
         fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL, row['mode'])
         try:
             os.fchmod(fd,row['mode'])
-            with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
-            os.replace(temp,target)
+            with os.fdopen(fd,'wb') as f:
+                f.write(raw);f.flush();os.fsync(f.fileno())
+                created=os.fstat(f.fileno())
+            if is_template:
+                # Publish the complete signed bytes without replacing a file
+                # created after the absence check. A failed publication leaves
+                # its staging file for explicit review, never a blind retry.
+                os.link(temp,target,follow_symlinks=False)
+                installed_job_template_stat(target,created,row['newSha256'])
+                temp.unlink()
+            else:os.replace(temp,target)
             directory=os.open(target.parent,os.O_RDONLY)
             try:os.fsync(directory)
             finally:os.close(directory)
@@ -443,7 +551,8 @@ def install_public_files(rows,out):
             # Leave any concrete partial staging artifact for inspection; never
             # replace the new config with the old one automatically.
             raise
-        st=target.stat();need(digest(target)==row['newSha256'],'installed config bytes differ')
+        st=installed_job_template_stat(target,created,row['newSha256']) if is_template else target.stat()
+        need(digest(target)==row['newSha256'],'installed config bytes differ')
         record=dict(row,previousArchive=old,installed={'path':str(target),'sha256':row['newSha256'],'bytes':st.st_size,'device':st.st_dev,'inode':st.st_ino,'mode':stat.S_IMODE(st.st_mode)})
         save(out/f'config-{i:03d}-installed.json',record);result.append(record)
     return result
@@ -583,7 +692,7 @@ def execute(review_ref,out):
         installed=install_public_files(r['installFiles'],out)
         save(out/'installed-files.json',installed)
         phase='native-start'
-        launcher={'path':str(HERE/'minimal_native_launcher_v1.py'),'sha256':LAUNCHER_SHA};checked(launcher)
+        launcher=dict(LAUNCHER);checked(launcher)
         spec={'schema':'same-four-minimal-native-launch-spec-v1','owner':reference(__file__),'review':review_ref,'output':str(out),
             'sourceCommit':r['sourceCommit'],'nodeBinary':r['nodeBinary'],'cliBinary':r['cliBinary'],'metadata':r['metadataAfter'],
             'topology':r['topology'],'nodes':r['nodes'],'startupRequirements':r['startupRequirements'],

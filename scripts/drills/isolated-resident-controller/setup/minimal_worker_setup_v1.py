@@ -24,10 +24,10 @@ from types import ModuleType
 sys.dont_write_bytecode = True
 ROOT = Path("/Users/wata/Downloads/palw-testnet-work")
 FLEET = ROOT / "mac-devnet-short-court-rolling-three"
-COMPONENT_ROOT = ROOT / "rdc-wip-c462-merge/scripts/drills/isolated-resident-controller"
+COMPONENT_ROOT = Path(__file__).resolve().parent.parent
 COMPONENTS = {
     "runtime": ("activation/minimal_native_runtime_v1.py",
-        "e252624d2590cc196c89f3363853cdd571964f5443c6f88c3c6cb15235cdd661"),
+        "5c0693074f91b72c6b60d726c09adab52c2d6c6e47848b7188a6e7688bd74a36"),
     "packet": ("resident_permit_v1.py",
         "dfe2cb6d973303370ed10227802759e040b2d28f1474d12d5c0f2a9d89e92562"),
     "ack": ("runtime_clock_ack_v1.py",
@@ -44,6 +44,7 @@ KINDS = {
     "fast-cycle-worker-policy-v1.json": "cycle-worker",
     "fast-review-randomness-policy-v2.json": "review-randomness",
     "resident-cycle-lease-policy-v1.json": "cycle-lease",
+    "resident-duty-key-policy-v1.json": "duty-keys",
     "common-fees.json": "common-fees",
     "common-fees-next.json": "common-fees",
     "autonomous-operation-policy-v1.json": "operation-policy",
@@ -65,7 +66,11 @@ KINDS = {
     "autonomous-minimal-original-template-v3.json": "original-template",
     "managed-court-archives-v1.json": "managed-archives",
 }
-CORE = set(list(KINDS)[:6])
+CORE = {
+    "fast-cycle-worker-policy-v1.json", "fast-review-randomness-policy-v2.json",
+    "resident-cycle-lease-policy-v1.json", "resident-duty-key-policy-v1.json",
+    "common-fees.json", "common-fees-next.json", "autonomous-operation-policy-v1.json",
+}
 REVIEW = {
     "minimal-review-worker.json", "autonomous-minimal-review-policy-v2.json",
     "minimal-review-gateway.json", "minimal-review-collector-v2.json",
@@ -191,9 +196,12 @@ def public_component_owner(module, name, path):
     return module
 
 
+
 def component(name):
     relative, sha = COMPONENTS[name]
     path = checked({"path": str(COMPONENT_ROOT / relative), "sha256": sha})
+    if name == "ack":
+        component("packet")
     public_name = {"packet": "resident_permit_v1", "ack": "runtime_clock_ack_v1"}.get(name)
     if public_name:
         if name in MODULES:
@@ -493,8 +501,84 @@ def _bindings(plan, ctx, inspected):
              "FEE_AUTHORITY_MISMATCH", "ordinary payer authority differs from exact effective fee plan")
     need(all(row == leases[0] for row in leases), "LEASE_PREVIEW_DISAGREEMENT",
          "four owners must consent to the same derived lease and ID")
+    _duty_bindings(plan, ctx, inspected, role)
     _resident_bindings(plan, ctx, inspected, leases[0][0], role)
     return leases[0][0]
+
+
+def _duty_bindings(plan, ctx, inspected, role):
+    """Bind existing public duty keys, never generate keys or infer selection.
+
+    The signed policy's type, exact fields, finite budgets, two domains and
+    signatures are checked by the qualified native inspect command. Saved
+    prepare-tb1-keys output is public provenance, not a fresh custody proof:
+    the ordinary native worker still checks local seeds, the selected Bond
+    owner, successor generation, funds, exposure and original duty deadlines.
+    """
+    rows = plan["dutyKeyBindings"]
+    need(isinstance(rows, list) and len(rows) == 4
+         and all(isinstance(row, dict) and type(row.get("node")) is int
+                 and row["node"] == seat for seat, row in enumerate(rows, 1)),
+         "MISSING_DUTY_PUBLIC_BINDINGS", "ordered four separate duty owners/exports required")
+    source_point = point(read(plan["leaseSourceState"])["point"])
+    for seat, row in enumerate(rows, 1):
+        exact(row, {"node", "owner", "keyExport"}, "existing duty public binding")
+        owner = inspection(row["owner"], ctx["cliBinary"], ctx["metadataAfter"], "key-identity")
+        worker = inspection(plan["keyIdentities"][seat-1]["worker"],
+                            ctx["cliBinary"], ctx["metadataAfter"], "key-identity")
+        duty = inspected[(seat, "resident-duty-key-policy-v1.json")][1]
+        terms = duty["terms"]
+        need(terms["owner"] == owner["mldsa87KeyId"]
+             and terms["worker"] == worker["mldsa87KeyId"]
+             and terms["worker"] == role["operationalKeyIds"][seat-1],
+             "DUTY_OWNER_WORKER_MISMATCH", "duty policy differs from its independently inspected owner or worker")
+        need(terms["initial_assignment"] == role["assignment"]
+             and terms["initial_authority"] == role["authority"],
+             "DUTY_INITIAL_LINEAGE_MISMATCH", "signed duty policy differs from the exact bootstrap lineage")
+        need(uint(terms["not_before_daa"]) and uint(terms["expires_daa"])
+             and terms["not_before_daa"] <= source_point["daa"] < terms["expires_daa"],
+             "EXPIRED_OR_EXTENDED_AUTHORITY", "duty source is outside its signed finite interval")
+        export = read(row["keyExport"])
+        exact(export, {"schema", "binary", "custody", "sourceHandoff", "publicExport",
+                       "argv", "exit", "stdout", "stderr"}, "existing native public key export")
+        custody = str(FLEET / ("node-" + str(seat)) / "journal")
+        argv = [ctx["cliBinary"]["path"], "mining", "prepare-tb1-keys",
+                "--custody", custody, "--existing-only"]
+        need(export["schema"] == "same-four-existing-tb1-public-export-v1"
+             and export["binary"] == ctx["cliBinary"]
+             and export["sourceHandoff"] == plan["sourceHandoff"]
+             and export["custody"] == custody and export["argv"] == argv
+             and type(export["exit"]) is int and export["exit"] == 0
+             and isinstance(export["stdout"], str) and isinstance(export["stderr"], str),
+             "DUTY_PUBLIC_EXPORT_SCOPE_MISMATCH", "saved existing-only native command/custody/source differs")
+        public = read(export["publicExport"])
+        need(decode(export["stdout"]) == public,
+             "DUTY_PUBLIC_EXPORT_RESULT_MISMATCH", "saved stdout differs from exact public export bytes")
+        exact(public, {"algorithm", "signingKeyHex", "endpointKey", "channels"}, "native common-role public export")
+        need(public["algorithm"] == "ML-DSA-87"
+             and isinstance(public["signingKeyHex"], str)
+             and re.fullmatch("[0-9a-fA-F]{5184}", public["signingKeyHex"]) is not None
+             and isinstance(worker["publicKeyHex"], str)
+             and public["signingKeyHex"].lower() == worker["publicKeyHex"].lower()
+             and hash_id(public["endpointKey"])
+             and isinstance(public["channels"], list) and len(public["channels"]) == 3,
+             "DUTY_PUBLIC_CHANNEL_MISMATCH", "native operational key/three channels differ")
+        commitments, keys = [], [public["signingKeyHex"].lower()]
+        for expected, channel in zip(("EXEC", "PANEL", "ROLE"), public["channels"]):
+            exact(channel, {"purpose", "publicKeyHex", "commitment"}, "native public channel")
+            need(channel["purpose"] == expected
+                 and isinstance(channel["publicKeyHex"], str)
+                 and re.fullmatch("[0-9a-fA-F]{5184}", channel["publicKeyHex"]) is not None
+                 and hash_id(channel["commitment"]),
+                 "DUTY_PUBLIC_CHANNEL_MISMATCH", "native EXEC/PANEL/ROLE order or key width differs")
+            commitments.append(channel["commitment"])
+            keys.append(channel["publicKeyHex"].lower())
+        need(len(set(keys)) == 4
+             and len(set([public["endpointKey"]] + commitments)) == 4
+             and terms["channels"] == commitments,
+             "DUTY_PUBLIC_CHANNEL_MISMATCH", "signed channel commitments differ from the saved native public export")
+        # No seed reads or export-command replay: ordinary Worker::check_local_keys
+        # and Worker::check_duty remain mandatory after the real installation.
 
 
 def _resident_bindings(plan, ctx, inspected, lease, role):
@@ -524,6 +608,8 @@ def _resident_bindings(plan, ctx, inspected, lease, role):
             "minimal-randomness-resident-v2.packet": worker["authorityId"],
             "resident-job-v2.packet": worker["authorityId"],
             "resident-cycle-lease-v1.packet": cycle["authorityId"],
+            "resident-role-publication-v1.packet":
+                get(seat, "resident-duty-key-policy-v1.json")["authorityId"],
         }
         if plan["phase"] == "resident-install":
             review = get(seat, "minimal-review-worker.json")
@@ -589,7 +675,7 @@ def startup_review(plan_ref):
     plan = read(plan_ref)
     exact(plan, {"schema", "phase", "runtimeContext", "sourceHandoff", "sourceCheckpoint",
                  "sourceState", "leaseSourceState", "nodes", "files", "retainedPublic", "inspections",
-                 "keyIdentities", "leasePreviews", "controlDeclaration", "publicConflictReview",
+                 "keyIdentities", "leasePreviews", "dutyKeyBindings", "controlDeclaration", "publicConflictReview",
                  "canonicalPreparation"},
           "worker startup plan")
     need(plan["schema"] == "same-four-minimal-worker-startup-plan-v1"
@@ -632,7 +718,8 @@ def startup_review(plan_ref):
         old = protected["keysAndJournals"][str(root)].get(name)
         if old is not None and (KINDS[name] not in UNSIGNED or name == "common-fees.json"):
             need(old["sha256"] == input_ref["sha256"], "ORIGINAL_AUTHORITY_REPLACED", name)
-    runtime.validate_install_files(plan["files"], protected)
+    runtime.validate_install_files(plan["files"], protected,
+        job_template=runtime.job_template_install_context(plan, ctx, initial_lease))
     files = {(r["node"], Path(r["targetPath"]).name): r for r in plan["files"]}
     need(len(files) == len(plan["files"]), "DUPLICATE_INSTALL_TARGET", "unique files required")
     retained = {}

@@ -8,6 +8,7 @@ components load from their exact repository file paths.
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -20,6 +21,8 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 MODULE_PATH = HERE / "minimal_worker_setup_v1.py"
+# Staged runs explicitly supply the existing native source tree; repository runs use their own root.
+NATIVE_SOURCE_ROOT = Path(os.environ.get("MINIMAL_SETUP_NATIVE_SOURCE_ROOT", str(HERE.parents[3])))
 spec = importlib.util.spec_from_file_location("staged_minimal_setup_tests", MODULE_PATH)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -590,14 +593,14 @@ class SourceContractTests(OfflineCase):
         staged = runtime_path.read_text()
         self.assertNotIn("'nativeMinimalActivation','clock'", staged)
         self.assertIn("'nativeMinimalActivation','rateClockElapsedMs','rateClockAbsoluteMs'", staged)
-        actual = (m.COMPONENT_ROOT.parents[2] / "rpc/service/src/resident_observation.rs")
+        actual = (NATIVE_SOURCE_ROOT / "rpc/service/src/resident_observation.rs")
         # COMPONENT_ROOT = repo/scripts/drills/isolated-resident-controller
         text = actual.read_text()
         self.assertIn('"rateClockElapsedMs"', text)
         self.assertIn('"rateClockAbsoluteMs"', text)
 
     def test_native_borsh_framing_source_contracts_remain_exact(self):
-        repo = m.COMPONENT_ROOT.parents[2]
+        repo = NATIVE_SOURCE_ROOT
         review = (repo / "consensus/core/src/palw_minimal_review_v1.rs").read_text()
         self.assertIn("pub const VERSION: u16 = 2;", review)
         terms = (repo / "consensus/core/src/palw_minimal_review_v1/job.rs").read_text()
@@ -651,7 +654,8 @@ class CoreBindingTests(OfflineCase):
         state["state"]["currentRole"] = role
         plan = {"phase": "lease-setup",
                 "leaseSourceState": self.query("lease-source.json", "minimal-resident-state-v1", state),
-                "keyIdentities": [], "leasePreviews": []}
+                "keyIdentities": [], "leasePreviews": [], "dutyKeyBindings": [],
+                "sourceHandoff": self.file("duty-source-handoff.json", {"synthetic": True})}
         inspected, outputs = {}, {}
         common = {"genesis": META["genesis"], "consensus_params": META["params"],
                   "consensus_schedule": META["schedule"], "profile": PROFILE}
@@ -660,11 +664,35 @@ class CoreBindingTests(OfflineCase):
             owner = self.file("owner-" + str(seat) + ".json", {"owner": seat})
             worker_identity = {"addressPayload": hid(130 + seat),
                 "mldsa87KeyId": role["operationalKeyIds"][seat-1],
-                "operationalKeyCommitment": role["operationalKeyCommitments"][seat-1]}
+                "operationalKeyCommitment": role["operationalKeyCommitments"][seat-1],
+                "publicKeyHex": format(seat, "02x") * 2592}
             owner_identity = {"mldsa87KeyId": hid(140 + seat)}
             outputs[identity["sha256"]] = worker_identity
             outputs[owner["sha256"]] = owner_identity
             plan["keyIdentities"].append({"node": seat, "worker": identity, "owner": owner})
+            # Newly mandatory native DutyKeys public contract; this is still an
+            # offline fixture. Native signatures/custody are not authenticated.
+            duty_owner = self.file("duty-owner-" + str(seat) + ".json", {"dutyOwner": seat})
+            outputs[duty_owner["sha256"]] = {"mldsa87KeyId": hid(800 + seat)}
+            channels = [{"purpose": purpose,
+                "publicKeyHex": format(20 + seat * 3 + index, "02x") * 2592,
+                "commitment": hid(900 + seat * 3 + index)}
+                for index, purpose in enumerate(("EXEC", "PANEL", "ROLE"))]
+            public = {"algorithm": "ML-DSA-87", "signingKeyHex": worker_identity["publicKeyHex"],
+                "endpointKey": hid(850 + seat), "channels": channels}
+            custody = str(m.FLEET / ("node-" + str(seat)) / "journal")
+            exported = self.file("duty-public-" + str(seat) + ".json", public)
+            export = self.file("duty-export-" + str(seat) + ".json", {
+                "schema": "same-four-existing-tb1-public-export-v1", "binary": ctx["cliBinary"],
+                "custody": custody, "sourceHandoff": plan["sourceHandoff"], "publicExport": exported,
+                "argv": [ctx["cliBinary"]["path"], "mining", "prepare-tb1-keys", "--custody", custody, "--existing-only"],
+                "exit": 0, "stdout": json.dumps(public), "stderr": ""})
+            plan["dutyKeyBindings"].append({"node": seat, "owner": duty_owner, "keyExport": export})
+            duty = {"authorityId": hid(820 + seat), "terms": dict(common,
+                owner=hid(800 + seat), worker=worker_identity["mldsa87KeyId"],
+                initial_assignment=role["assignment"], initial_authority=role["authority"],
+                not_before_daa=1, expires_daa=200,
+                channels=[row["commitment"] for row in channels])}
             cycle = {"authorityId": hid(150 + seat),
                      "terms": dict(common, holder=worker_identity["addressPayload"])}
             terms = dict(common, worker=worker_identity["mldsa87KeyId"], owner=owner_identity["mldsa87KeyId"],
@@ -685,12 +713,14 @@ class CoreBindingTests(OfflineCase):
             rows = [{"assignment": cycle["authorityId"], "packet": packet, "outpoint": "ordinary-policy"}
                 for packet in ("fast-cycle-resident.packet", "minimal-randomness-resident-v2.packet", "resident-job-v2.packet")]
             rows.append({"assignment": lease["authorityId"], "packet": "resident-cycle-lease-v1.packet", "outpoint": "ordinary-policy"})
+            rows.append({"assignment": duty["authorityId"], "packet": "resident-role-publication-v1.packet", "outpoint": "ordinary-policy"})
             effective = {"authorityId": hid(190 + seat), "terms": dict(original, entries=original["entries"] + rows)}
             operation = {"authorityId": hid(200 + seat), "terms": {"genesis": META["genesis"], "fee_plan": effective["authorityId"]}}
             for name, output in [
                 ("fast-cycle-worker-policy-v1.json", cycle), ("resident-cycle-lease-policy-v1.json", lease),
                 ("fast-review-randomness-policy-v2.json", randomness), ("common-fees.json", {"terms": original}),
-                ("common-fees-next.json", effective), ("autonomous-operation-policy-v1.json", operation)]:
+                ("common-fees-next.json", effective), ("autonomous-operation-policy-v1.json", operation),
+                ("resident-duty-key-policy-v1.json", duty)]:
                 inspected[(seat, name)] = ({}, output, {})
         guard = patch.object(m, "inspection", side_effect=lambda ref, cli, meta, kind: outputs[ref["sha256"]])
         guard.start()
@@ -746,6 +776,7 @@ class StartupPreservationTests(OfflineCase):
             "runtimeContext": self.file("context.json", {}), "sourceHandoff": source_handoff_ref,
             "sourceCheckpoint": PARENT, "sourceState": source_state, "leaseSourceState": source_state,
             "nodes": [], "files": [], "retainedPublic": [], "inspections": [], "keyIdentities": [], "leasePreviews": [],
+            "dutyKeyBindings": [],
             "controlDeclaration": self.file("control.json", {}), "publicConflictReview": self.file("conflicts.json", {}),
             "canonicalPreparation": None}
         records = {(1, name): ({}, {}, {"sha256": "2" * 64})}
@@ -847,6 +878,137 @@ class ImportOwnershipTests(OfflineCase):
     def test_explicitly_blocked_public_import_is_not_overridden(self):
         sys.modules["resident_permit_v1"] = None
         self.blocked("CHANGED_IMPORT_OWNER", m.component, "packet")
+
+
+
+
+class DutyKeyBoundaryTests(OfflineCase):
+    """Saved public provenance cannot replace typed native authority or custody."""
+    fixture = CoreBindingTests.fixture
+
+    def change_export(self, plan, **changes):
+        row = plan["dutyKeyBindings"][0]
+        value = m.read(row["keyExport"])
+        value.update(changes)
+        row["keyExport"] = self.file("mutated-duty-export.json", value)
+        return value
+
+    def change_public(self, plan, **changes):
+        row = plan["dutyKeyBindings"][0]
+        export = m.read(row["keyExport"])
+        value = m.read(export["publicExport"])
+        value.update(changes)
+        export["publicExport"] = self.file("mutated-duty-public.json", value)
+        export["stdout"] = json.dumps(value)
+        row["keyExport"] = self.file("mutated-duty-export.json", export)
+
+    def test_boolean_node_is_not_seat_one(self):
+        plan, ctx, records, _ = self.fixture()
+        plan["dutyKeyBindings"][0]["node"] = True
+        self.blocked("MISSING_DUTY_PUBLIC_BINDINGS", m._bindings, plan, ctx, records)
+
+    def test_float_node_is_not_seat_one(self):
+        plan, ctx, records, _ = self.fixture()
+        plan["dutyKeyBindings"][0]["node"] = 1.0
+        self.blocked("MISSING_DUTY_PUBLIC_BINDINGS", m._bindings, plan, ctx, records)
+
+    def test_non_mapping_duty_binding_is_a_typed_refusal(self):
+        plan, ctx, records, _ = self.fixture()
+        plan["dutyKeyBindings"][0] = None
+        self.blocked("MISSING_DUTY_PUBLIC_BINDINGS", m._bindings, plan, ctx, records)
+
+    def test_duty_bindings_are_ordered_and_complete(self):
+        plan, ctx, records, _ = self.fixture()
+        plan["dutyKeyBindings"][1:3] = reversed(plan["dutyKeyBindings"][1:3])
+        self.blocked("MISSING_DUTY_PUBLIC_BINDINGS", m._bindings, plan, ctx, records)
+
+    def test_boolean_signing_key_is_a_typed_refusal(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_public(plan, signingKeyHex=True)
+        self.blocked("DUTY_PUBLIC_CHANNEL_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_wrong_width_public_signing_key_is_refused(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_public(plan, signingKeyHex="01" * 2591)
+        self.blocked("DUTY_PUBLIC_CHANNEL_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_boolean_stdout_is_a_typed_refusal(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_export(plan, stdout=True)
+        self.blocked("DUTY_PUBLIC_EXPORT_SCOPE_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_export_exit_boolean_is_not_success(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_export(plan, exit=False)
+        self.blocked("DUTY_PUBLIC_EXPORT_SCOPE_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_duty_owner_must_match_separately_inspected_identity(self):
+        plan, ctx, records, _ = self.fixture()
+        records[(1, "resident-duty-key-policy-v1.json")][1]["terms"]["owner"] = hid(991)
+        self.blocked("DUTY_OWNER_WORKER_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_duty_worker_must_match_native_role_operational_identity(self):
+        plan, ctx, records, _ = self.fixture()
+        records[(1, "resident-duty-key-policy-v1.json")][1]["terms"]["worker"] = hid(992)
+        self.blocked("DUTY_OWNER_WORKER_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_duty_initial_authority_cannot_be_replaced(self):
+        plan, ctx, records, _ = self.fixture()
+        records[(1, "resident-duty-key-policy-v1.json")][1]["terms"]["initial_authority"] = hid(993)
+        self.blocked("DUTY_INITIAL_LINEAGE_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_duty_interval_must_cover_exact_source(self):
+        plan, ctx, records, _ = self.fixture()
+        records[(1, "resident-duty-key-policy-v1.json")][1]["terms"]["expires_daa"] = PARENT["daa"]
+        self.blocked("EXPIRED_OR_EXTENDED_AUTHORITY", m._bindings, plan, ctx, records)
+
+    def test_export_must_be_existing_only(self):
+        plan, ctx, records, _ = self.fixture()
+        export = m.read(plan["dutyKeyBindings"][0]["keyExport"])
+        self.change_export(plan, argv=export["argv"][:-1])
+        self.blocked("DUTY_PUBLIC_EXPORT_SCOPE_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_export_cannot_rebind_custody(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_export(plan, custody=str(m.FLEET / "node-2/journal"))
+        self.blocked("DUTY_PUBLIC_EXPORT_SCOPE_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_export_cannot_rebind_source_handoff(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_export(plan, sourceHandoff=plan["leaseSourceState"])
+        self.blocked("DUTY_PUBLIC_EXPORT_SCOPE_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_export_stdout_must_equal_exact_public_bytes(self):
+        plan, ctx, records, _ = self.fixture()
+        self.change_export(plan, stdout="{}")
+        self.blocked("DUTY_PUBLIC_EXPORT_RESULT_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_signed_channels_must_equal_public_export(self):
+        plan, ctx, records, _ = self.fixture()
+        records[(1, "resident-duty-key-policy-v1.json")][1]["terms"]["channels"][0] = hid(994)
+        self.blocked("DUTY_PUBLIC_CHANNEL_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_duplicate_channel_keys_are_refused(self):
+        plan, ctx, records, _ = self.fixture()
+        export = m.read(plan["dutyKeyBindings"][0]["keyExport"])
+        public = m.read(export["publicExport"])
+        public["channels"][1]["publicKeyHex"] = public["channels"][0]["publicKeyHex"]
+        self.change_public(plan, channels=public["channels"])
+        self.blocked("DUTY_PUBLIC_CHANNEL_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_channel_purpose_order_is_exact(self):
+        plan, ctx, records, _ = self.fixture()
+        export = m.read(plan["dutyKeyBindings"][0]["keyExport"])
+        public = m.read(export["publicExport"])
+        self.change_public(plan, channels=list(reversed(public["channels"])))
+        self.blocked("DUTY_PUBLIC_CHANNEL_MISMATCH", m._bindings, plan, ctx, records)
+
+    def test_role_publication_fee_uses_exact_duty_authority(self):
+        plan, ctx, records, _ = self.fixture()
+        for row in records[(1, "common-fees-next.json")][1]["terms"]["entries"]:
+            if row["packet"] == "resident-role-publication-v1.packet":
+                row["assignment"] = hid(995)
+        self.blocked("ORDINARY_FEE_ASSIGNMENT_MISMATCH", m._bindings, plan, ctx, records)
 
 
 if __name__ == "__main__":
