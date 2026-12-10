@@ -14,6 +14,7 @@ import time
 
 from misaka_wrpc_json import WsRpc
 from paid_rpc_delay import BuilderRpcDelay
+from paid_inference_timing import PaidInferenceTiming
 from protected_claim_observation import hash64, require
 from rfc12_acceptance_observe import sha256_file
 
@@ -441,7 +442,7 @@ class MinerRestart:
         self.genesis = genesis
         self.record = None
 
-    def inject_if_ready(self, workers, roles):
+    def inject_if_ready(self, workers, roles, timing=None):
         if self.record is not None:
             return
         process = roles[self.index]
@@ -462,7 +463,8 @@ class MinerRestart:
         process.kill()
         require(process.wait() == -signal.SIGKILL, 'miner did not stop at the injected crash')
         require(not self.original.exists() and not self.miss.exists(), 'miner published while crash was being injected')
-        replacement = subprocess.Popen(workers[self.index])
+        replacement = (timing.start(self.index, workers[self.index], subprocess.Popen) if timing
+                       else subprocess.Popen(workers[self.index]))
         roles[self.index] = replacement
         self.record = dict(worker=self.index, stoppedPid=process.pid, resumedPid=replacement.pid, binding=binding,
                            registrationSha256=signed, attemptSha256=attempt_digest, attemptFile=path.name)
@@ -484,7 +486,7 @@ class MinerRestart:
         return dict(record, claim=matches[0]['claim'], originalSha256=digest)
 
 
-def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False):
+def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None):
     children = []
     roles = []
     observed = {}
@@ -576,13 +578,16 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             if report is not None and index in award_workers:
                 capture = resources.enter_context(tempfile.TemporaryFile())
                 observed[index] = capture
-            roles.append(subprocess.Popen(command, stdout=capture))
+            if timing and index in timing.configs:
+                roles.append(timing.start(index, command, subprocess.Popen))
+            else:
+                roles.append(subprocess.Popen(command, stdout=capture))
         while True:
             healthy()
             if reorg is not None:
                 reorg.sample()
             if restart is not None:
-                restart.inject_if_ready(workers, roles)
+                restart.inject_if_ready(workers, roles, timing)
             for role in roles:
                 require(role.poll() in (None, 0), f'paid worker {role.pid} exited with {role.returncode}')
             for index in tuple(observed):
@@ -630,7 +635,11 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                                     and int(selected['header']['blueScore']) < min(pair[0].close_blue, pair[1].close_blue),
                                     'fresh awards lost the common worker-start checkpoint')
                         result['workerStartBlock'] = baseline
+                    if timing:
+                        result['paidInferenceTiming'] = timing.report(evidence)
                     publish_review(report, result)
+                    if timing:
+                        require(result['paidInferenceTiming']['within600Seconds'], 'observed inference interval exceeds 600 seconds')
                     return
                 require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
                 verifier = None
@@ -684,6 +693,8 @@ if __name__ == '__main__':
     parser.add_argument('mode', choices=('inspect', 'run'))
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--award-report', type=Path, help='finish run after the first verified pair and save the four-node evidence')
+    parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
+                        help='measure two fresh awarded jobs on the local monotonic clock and require an interval at most 600s')
     parser.add_argument('--fresh-awards', action='store_true',
                         help='require both EXEC registrations and Originals after the common worker-start block')
     parser.add_argument('--restart-miner', type=int, metavar='WORKER_INDEX',
@@ -695,6 +706,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.award_report and args.mode != 'run':
         parser.error('--award-report requires run')
+    if args.inference_timing:
+        args.fresh_awards = True
     if args.fresh_awards and not args.award_report:
         parser.error('--fresh-awards requires --award-report')
     if args.restart_miner is not None and not args.award_report:
@@ -712,4 +725,5 @@ if __name__ == '__main__':
             parser.error('--delay-builder must name an award worker')
         delay = BuilderRpcDelay(*args.delay_builder, workers) if args.delay_builder else None
         reorg = BranchChanges(args.require_reorg, nodes) if args.require_reorg is not None else None
-        supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards)
+        timing = PaidInferenceTiming(args.inference_timing, workers) if args.inference_timing else None
+        supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing)

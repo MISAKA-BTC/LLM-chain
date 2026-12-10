@@ -1,0 +1,114 @@
+"""Measure ordinary local paid-miner inference against the four-node award review."""
+from collections import defaultdict
+import json
+import os
+import time
+
+from protected_claim_observation import require
+from rfc12_acceptance_observe import sha256_file
+
+
+class PaidInferenceTiming:
+    def __init__(self, directory, workers):
+        directory.mkdir(mode=0o700)
+        self.directory = directory.resolve()
+        self.configs = {}
+        self.pids = {}
+        self.binary = sha256_file(workers[0][0])
+        for index, command in enumerate(workers):
+            if 'mine-paid-series' not in command:
+                continue
+            node = f'miner-{index}'
+            config = self.directory / f'{node}.json'
+            config.write_text(json.dumps(dict(version=1, run_id='local-paid', node_id=node,
+                output=str(self.directory / 'events'), maximum_bytes=4 << 20, maximum_sessions=16)))
+            self.configs[index] = config
+            self.pids[node] = set()
+
+    def start(self, index, command, popen):
+        config = self.configs[index]
+        proc = popen(command, env=dict(os.environ, PALW_RUNTIME_EVENTS_CONFIG=str(config)))
+        self.pids[config.stem].add(proc.pid)
+        return proc
+
+    def report(self, evidence):
+        rows = []
+        files = []
+        for path in sorted(self.directory.glob('events.*.jsonl')):
+            status_path = path.with_name(path.name + '.status.json')
+            for retry in range(4):
+                try:
+                    status = json.loads(status_path.read_bytes())
+                    break
+                except json.JSONDecodeError:
+                    if retry == 3:
+                        raise
+                    time.sleep(.02)
+
+            require(status['state'] == 'active' and status['dropped_events'] == '0', 'miner telemetry lost events')
+            size = int(status['written_bytes'])
+            require(0 < size <= 4 << 20, 'invalid telemetry size')
+            with path.open('rb') as stream:
+                data = stream.read(size)
+            require(len(data) == size, 'short telemetry snapshot')
+            events = [json.loads(line) for line in data.splitlines()]
+            require(events and len(events) == int(status['last_written_sequence']), 'incomplete miner telemetry')
+            for n, row in enumerate(events, 1):
+                require(row['schema'] == 'palw-runtime-events-v1' and row.get('_fixture') is None
+                        and row['run_id'] == 'local-paid' and row['observer_session_id'] == status['observer_session_id']
+                        and row['process_id'] in self.pids.get(row['node_id'], ()) and row['source_build_sha256'] == self.binary
+                        and row['output_basename'] == path.name and int(row['observation_seq']) == n
+                        and row['dropped_before'] == '0', 'unexpected miner occurrence source')
+                if row.get('worker_path') == 'paid_hex64':
+                    rows.append(row)
+            files.append(dict(path=str(path), observedBytes=len(data), lastSequence=len(events)))
+        result = match_paid_starts(rows, evidence)
+        result['telemetryFiles'] = files
+        return result
+
+
+def match_paid_starts(rows, evidence):
+    starts = defaultdict(list)
+    attempts = defaultdict(dict)
+    boots = set()
+    for row in rows:
+        require(row['genesis'] == evidence['genesis'] and row['timestamp_basis'] == 'occurrence'
+                and row['role'] == 'miner' and row['boot_id'], 'invalid paid inference occurrence')
+        kind = row['kind']
+        if kind not in ('inference_started', 'inference_finished', 'paid_ticket_evaluated'):
+            continue
+        boots.add(row['boot_id'])
+        phases = attempts[row['attempt_id']]
+        require(kind not in phases, 'duplicate paid attempt phase')
+        phases[kind] = row
+        if kind == 'inference_started':
+            starts[row['job_id']].append(int(row['host_monotonic_ns']))
+    require(len(boots) == 1, 'missing or incompatible local boot clocks')
+    jobs = []
+    for name in ('first', 'second'):
+        award = evidence[name]
+        hits = [p for p in attempts.values() if p.get('paid_ticket_evaluated', {}).get('claim_id') == award['claim']]
+        require(hits and award['finalMarker'] and award['award'], 'awarded Claim lacks a new miner Ticket')
+        for phases in hits:
+            require(all(k in phases for k in ('inference_started', 'inference_finished', 'paid_ticket_evaluated')),
+                    'awarded Claim lacks a complete observed inference')
+            begin, end, ticket = (phases[k] for k in ('inference_started', 'inference_finished', 'paid_ticket_evaluated'))
+            require(all(r['job_id'] == award['reservation'] and r['execution_anchor'] == award['execClose']
+                        and int(r['exec_slot']) == award['slot']
+                        and r['attempt_label'] == (award['containerAttempt'] if 'canonicalAttempt' in award else award['attempt'])
+                        and r['canonical_attempt'] == award.get('canonicalAttempt') for r in (begin, end, ticket))
+                    and end['details']['outcome'] == 'ok' and ticket['details']['qualified'] is True
+                    and int(begin['host_monotonic_ns']) <= int(end['host_monotonic_ns']) <= int(ticket['host_monotonic_ns']),
+                    'miner occurrence differs from the reviewed job')
+        job = award['reservation']
+        jobs.append(dict(job=job, claim=award['claim'], finalMarker=award['finalMarker'], award=award['award'],
+                         firstInferenceStartNs=min(starts[job]), qualifiedAttempts=[p['inference_started']['attempt_id'] for p in hits]))
+    first, second = jobs
+    began, ended = (j['firstInferenceStartNs'] for j in jobs)
+    require(first['job'] != second['job'] and first['claim'] != second['claim'] and began < ended,
+            'expected two distinct newly inferred jobs in order')
+    require(not any(began <= min(times) <= ended for job, times in starts.items()
+                    if job not in (first['job'], second['job'])), 'another job started between the reviewed pair')
+    elapsed = ended - began
+    return dict(clock='CLOCK_MONOTONIC', bootId=boots.pop(), jobs=jobs, intervalNs=elapsed,
+                targetSeconds=600, within600Seconds=elapsed <= 600_000_000_000)
