@@ -1,0 +1,65 @@
+{
+  "schema": "native-replacement-before-signature-reserve-delivery-v1",
+  "source": {
+    "relative": "batch_reserve_v10/normal_replacement_batch_locks_v10.py",
+    "sha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2"
+  },
+  "files": [
+    {
+      "relative": "batch_reserve_v10/INDEPENDENT_REVIEW_01.ja.md",
+      "sha256": "045ea5f26ad1696aa7d0b17766bdd4197f3c5b5a7495d5172e34c5bc3201992f"
+    },
+    {
+      "relative": "batch_reserve_v10/NATIVE_REPLACEMENT_RESERVE_V10.ja.md",
+      "sha256": "112e82c657ebae6bb39b0681814cc7cdf0da5fde3623a722eaca65b2230f13f1"
+    },
+    {
+      "relative": "batch_reserve_v10/author-review.json",
+      "sha256": "2d38d8a4971a6cc7f66e99318cd86214987d26e36a6957c827a304cfda018865"
+    },
+    {
+      "relative": "batch_reserve_v10/build.py",
+      "sha256": "561d4fcc2be1d35974cfd29410ba011666f635f3ba751872cb45d401a3eb2fc4"
+    },
+    {
+      "relative": "batch_reserve_v10/change-fragments.json",
+      "sha256": "656ce7db1265ad7db5208455ac257cc32eb35a6a7a83c425d03cbb25904208b5"
+    },
+    {
+      "relative": "batch_reserve_v10/harness-failure-01.json",
+      "sha256": "c55da10ff4205decd00b198f0ed0fba2e50cd328642e2b7c21e8c7b0dbfd852a"
+    },
+    {
+      "relative": "batch_reserve_v10/independent-review-01-guard.json",
+      "sha256": "1eb52d5e580ac923a78d3af2ac0437753b1860882b4403af08b77038e4c48e23"
+    },
+    {
+      "relative": "batch_reserve_v10/independent-review-01.json",
+      "sha256": "2d38d8a4971a6cc7f66e99318cd86214987d26e36a6957c827a304cfda018865"
+    },
+    {
+      "relative": "batch_reserve_v10/normal_replacement_batch_locks_v10.py",
+      "sha256": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2"
+    },
+    {
+      "relative": "batch_reserve_v10/review.harness-before-fix-01.py.txt",
+      "sha256": "6edb3a1513631977638e5cfed5fe4c44a0c432ae65aadec60dc55834c40074a3"
+    },
+    {
+      "relative": "batch_reserve_v10/review.py",
+      "sha256": "ca61a0aad7a30bb3e3d860970a4d02c8d5aa6e0e27f5e348b4b8ec45b2af1d65"
+    },
+    {
+      "relative": "gc2_audit/producer_template_01/normal_replacement_batch_locks_v9.py",
+      "sha256": "3e302ff282c14cafde25ebff9ab4f61a017080f284dfe4a28d0a6bdf7404b484"
+    }
+  ],
+  "authorCasesPassed": 24,
+  "independentCasesPassed": 24,
+  "nativeActions": 0,
+  "actualExecutionNotClaimed": true,
+  "scope": "existing Gen5 finite replacement only",
+  "originalBlueExclusive": 5750,
+  "actualDaaMustMatchOriginalCalendar": true,
+  "previousHelpersAndReceiptsPreserved": true
+}

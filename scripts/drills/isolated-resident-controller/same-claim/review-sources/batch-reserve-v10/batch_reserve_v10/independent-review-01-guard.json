@@ -1,0 +1,27 @@
+{
+  "schema": "independent-batch-v10-guard-v1",
+  "status": "PASS",
+  "inputPins": {
+    "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/normal_replacement_batch_locks_v10.py": "d30e90be6513f966a9f5ec5109c402bbeb757638bf774870a5d8c64400ca04f2",
+    "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/review.py": "ca61a0aad7a30bb3e3d860970a4d02c8d5aa6e0e27f5e348b4b8ec45b2af1d65",
+    "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/change-fragments.json": "656ce7db1265ad7db5208455ac257cc32eb35a6a7a83c425d03cbb25904208b5",
+    "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/author-review.json": "2d38d8a4971a6cc7f66e99318cd86214987d26e36a6957c827a304cfda018865",
+    "/workspace/scratch/794f9d3a1ce3/gc2_audit/producer_template_01/normal_replacement_batch_locks_v9.py": "3e302ff282c14cafde25ebff9ab4f61a017080f284dfe4a28d0a6bdf7404b484"
+  },
+  "inputPinsUnchanged": true,
+  "forbiddenAttempts": [],
+  "onlyHarnessOutputRedirect": [
+    {
+      "from": "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/author-review.json",
+      "to": "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/independent-review-01.json"
+    }
+  ],
+  "realReviewScriptRunUnchanged": true,
+  "report": {
+    "path": "/workspace/scratch/794f9d3a1ce3/batch_reserve_v10/independent-review-01.json",
+    "sha256": "2d38d8a4971a6cc7f66e99318cd86214987d26e36a6957c827a304cfda018865"
+  },
+  "nativeCalls": 0,
+  "signatures": 0,
+  "submissions": 0
+}
