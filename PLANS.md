@@ -3777,3 +3777,18 @@ Macでの回帰入口は `scripts/drills/mac_candidate_validation.py regress`、
 ### G14 の通常売買対照
 
 MOE3 の `MarketAmounts::buy_atoms` と `sell_atoms` を通す通常売買の整数会計対照を `consensus/core/tests/moe3_ordinary_trade_accounting.rs` に用意した。genesis・登録モデルで購入額19/20/21、99/100/101、10001 sompiを照合し、Burn・登録者分のfloorと還流先別の手取り、実準備金・POSITION残高を検査する。引出可能額0と1 sompiの売却境界も対象。実行入口は `cargo test --locked -p kaspa-consensus-core --test moe3_ordinary_trade_accounting`。固定版別の許可・実行を要する。対象市場入力の上限、同一取引の実支払とBurn累計の4台照合、G14の利益上限は未実証。通常売買のBurn率は現行5%。
+
+### 2026-12-11　Mac一括検証・停止台帳の実同期
+
+| 固定ソース | 型検査 | Rust選択回帰 | 実行ファイル |
+| --- | --- | --- | --- |
+| `08b3550d49d782afdf9c40b5475208793d7beb95` | 8パッケージ成功 | 1,585成功、0失敗、9 ignored | 通常・隔離ノード、CLI |
+| `ebe59c156cdd7f5175148e27c4fd34ee22d24eda` | 9パッケージ成功 | 1,588成功、0失敗、9 ignored | 通常・隔離ノード、CLI |
+
+両版で旧公開GC2回帰5件が成功し、修正版で追加の認証済み履歴・ヘッダー同期3件も成功した。Mac検証用ビルドの埋込full commitとSHA-256は各 `artifacts.json` に記録した。選択回帰は `mac-candidate-verification-bBMwdB1P/native-08b3550d4-kc8Uucok/verified-regression.json` と `native-ebe59c156-5AKPp8kw/verified-regression.json`。ignoredのモデル実行・長周期・計測等9件は合格数に含めていない。修正版のMac回帰455件、公開Minimal合成CLI13件、RFC/ADR各20本の構造・参照検査も成功した。
+
+修正版では元台帳の空Pruned・Archivalへの同期とオフライン再起動に成功。実測値は[Macでの停止台帳からの初回同期と復旧](docs/devnet/palw-release-readiness.md)に記録した。G15観測追加後の `9eb73e253` でMac回帰は463件成功。
+
+元の4台では、許可済みのowner0登録を同一内容で1回だけ再署名・送信した。2026-12-10 23時52分の再観測でBlue 5704 / DAA 2851、各mempoolに同じ署名済み取引が1件あり、全台の選択先端に変化はなく `isSynced=false`。手順は24,719,239,750 bytesの実空きと同期した選択先端を要する。送信証跡は `rdc-same-claim-settlement-20261210/mac-candidate-retired-owner0-register-send-02/submitted.json`、4台の再観測は `native-ebe59c156-5AKPp8kw/owner0-live-observation.json`。登録の選択枝受理、後続役務、元Claimの成熟・決済は未実証。
+
+固定版 `596a6db65a4d902f23448de097fa4fec5cf5b1e1` の上記G14通常売買対照は2件成功、0失敗、0 ignored。証跡は `mac-candidate-verification-bBMwdB1P/g14-596a6db65-9hmIApiO/result.json` と同じディレクトリの `g14.log`。元帳全体の利益上限および実受取人への還流とBurn累計の4台照合は未実証。

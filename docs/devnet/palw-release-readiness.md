@@ -2974,3 +2974,16 @@ IBM試験ノードは本文の途中まで保存して再開可能だが、そ�
   - Params fingerprint: `4d2b4faf3ba1bfd740e374c7d6f9620bbd6a672ed87baad4700acb6d6fe14d9e`
   - Schedule ID: `150dfc19b6ba278259e6b672bf91e0d9d275a1ac08372ad1dd10c9f3dac43b8d` (`750, ..., 18640, 22649, 22760, 22850`)
   - `misakascan.com` 公開 `/api/v1/health` 正常追従確認済み。
+
+### 2026-12-10　Macでの停止台帳からの初回同期と復旧
+
+固定版 `ebe59c156cdd7f5175148e27c4fd34ee22d24eda` のMac用隔離ノードで、Blue 5565 / DAA 2782の停止済みArchival台帳の複製から、空のPrunedとArchivalへ同期した。
+
+| 受信側 | IBD完了まで | ローカル一時保留後の再試行 | ピアなし再起動 |
+| --- | ---: | ---: | --- |
+| Pruned | 42.79秒 | 6回 | 元状態と一致 |
+| Archival | 43.79秒 | 7回 | 元状態と一致 |
+
+両側で選択点、PALW/UTXO commitment、Court 309行、搬送資料546,505 bytes、元の9 outpointを照合。元snapshotと時計の保全、試験DBの終了を確認した。現行fleetへのRPC・採掘・署名は0件。実測ファイルは `mac-candidate-verification-bBMwdB1P/restore-readback-ebe59c156-jNVeR3/run-01/verified.json`、SHA-256は `df12f06d639748947932bb9366968c5fde33291957c9875d696bf4ac4fc53329`。旧版 `08b3550d4` の両モードの失敗を保存している。
+
+この測定の対象は元の隔離P2台帳である。公開Minimalの実網移行、有償Claimの決済、独立operator・公開反証・長期運転の判定にはそれぞれ所定の証跡を要する。Mac統合試験の版別結果は[PLANS.md](../../PLANS.md)に記録する。
