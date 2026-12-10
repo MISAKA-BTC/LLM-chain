@@ -35,7 +35,7 @@ SUITES = {
         "test_paid_live_material_cycles", "test_paid_mature_checkpoint",
         "test_paid_post_relay_resume", "test_paid_replay_publication_recovery",
         "test_fast_paid_restore", "test_verify_stopped_paid_launch",
-        "test_pruned_retention_cycles", "test_g15_recovery_readback",
+        "test_pruned_retention_cycles", "test_g15_recovery_readback", "test_mac_candidate_validation",
     ]),
 }
 
@@ -49,6 +49,24 @@ def source_commit():
     return subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=10
     ).strip()
+
+
+def source_clean():
+    return not subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, timeout=30
+    )
+
+
+def suite_result(log_text, exit_code):
+    # Bind the verdict to unittest's own run count. Output from test bodies
+    # can also contain a line reading "OK".
+    summaries = re.findall(r"^Ran (\d+) tests? in [^\n]+\n\s*\n(OK|FAILED)(?: \(([^\n]*)\))?$",
+                           log_text, re.MULTILINE)
+    if len(summaries) != 1:
+        return 0, None, False
+    count, verdict, details = summaries[0]
+    skipped = re.search(r"(?:^|, )skipped=(\d+)(?:,|$)", details)
+    return int(count), int(skipped[1]) if skipped else 0, exit_code == 0 and int(count) > 0 and verdict == "OK" and not details
 
 
 def regress(suite, out):
@@ -66,10 +84,8 @@ def regress(suite, out):
         except subprocess.TimeoutExpired:
             code = 124
     result = log.read_text(errors="replace")
-    counts = re.findall(r"^Ran (\d+) tests? in ", result, re.MULTILINE)
-    count = int(counts[0]) if len(counts) == 1 else 0
-    passed = code == 0 and count > 0 and re.search(r"^OK$", result, re.MULTILINE) is not None
-    return dict(suite=suite, modules=modules, testsRun=count, exitCode=code, passed=passed,
+    count, skipped, passed = suite_result(result, code)
+    return dict(suite=suite, modules=modules, testsRun=count, testsSkipped=skipped, exitCode=code, passed=passed,
                 log=log.name, logSha256=digest(log))
 
 
@@ -149,8 +165,8 @@ def main():
                 parser.error("evidence path would write to custody or node storage")
     out.mkdir(mode=0o700)
     head = source_commit()
-    dirty = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT)
-    report = dict(mode=args.mode, sourceCommit=head, sourceTreeClean=not dirty, candidateQualified=False,
+    clean_start = source_clean()
+    report = dict(mode=args.mode, sourceCommit=head, sourceTreeClean=clean_start, candidateQualified=False,
                   regressions=[], nativeObserver=dict(status="NOT_REQUESTED"),
                   workerMeasurement=dict(status="NOT_REQUESTED"))
     result = 1
@@ -165,6 +181,10 @@ def main():
             report["regressions"] = [job.result() for job in offline]
             if measurement:
                 report["workerMeasurement"] = measurement.result()
+        clean_end = source_clean()
+        report["sourceTreeClean"] = clean_start and clean_end
+        if clean_start and not clean_end:
+            raise ValueError("candidate checkout acquired changes during verification")
         if source_commit() != head:
             raise ValueError("candidate commit changed during verification")
         passed = all(row["passed"] for row in report["regressions"])
