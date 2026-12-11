@@ -27,7 +27,7 @@ SUITES = {
     "successor-recovery": (SUCCESSOR_OBSERVER.parent, ["test_observe_successor_four"]),
     "runtime-measurement": (CONTROLLER / "timing", ["test_occurrence_adapter", "test_timing_analysis"]),
     "paid-accounting": (DRILLS / "tests", [
-        "test_paid_autonomous_four", "test_paid_award_evidence", "test_paid_ordinary_work",
+        "test_paid_autonomous_four", "test_paid_inference_timing", "test_paid_award_evidence", "test_paid_ordinary_work",
         "test_paid_payment_age", "test_paid_retirement_funding", "test_paid_end_reply",
         "test_protected_receipt_payout", "test_moe3_ordinary_trade_readback",
     ]),
