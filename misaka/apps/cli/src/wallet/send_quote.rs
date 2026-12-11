@@ -12,6 +12,9 @@ use kaspa_rpc_core::RpcUtxoEntry;
 use kaspa_txscript::{MLDSA87_PK_LEN, MLDSA87_SIG_LEN, script_builder::ScriptBuilder};
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
+pub(super) mod journal;
+
 const QUOTE_BYTES: u64 = 256 << 10;
 
 fn error(e: impl std::fmt::Display) -> CliError {

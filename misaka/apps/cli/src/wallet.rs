@@ -1065,14 +1065,19 @@ impl SendPayment {
 
 pub async fn send(
     ctx: &Ctx, ks: &KeySource, to: &str, payment: SendPayment, dry_run: bool,
-    yes: bool, coinbase_only: bool, quote: Option<&std::path::Path>,
+    yes: bool, coinbase_only: bool, quote: Option<&std::path::Path>, signing_journal: Option<&std::path::Path>,
 ) -> CliResult {
     if matches!(payment, SendPayment::Amount(0) | SendPayment::Outpoint { amount: Some(0), .. }) {
         return Err(CliError::new(exit::GENERIC, "--amount must be > 0 (sompi)"));
     }
-    if matches!(payment, SendPayment::Outpoint { .. }) && quote.is_none() {
-        return Err(CliError::new(exit::GENERIC, "--outpoint requires a reviewed --quote"));
+    if matches!(payment, SendPayment::Outpoint { .. }) {
+        #[cfg(unix)]
+        if let (Some(quote), Some(directory), true) = (quote, signing_journal, yes && !dry_run) {
+            return send_quote::journal::send(ctx, ks, to, payment, coinbase_only, quote, directory).await;
+        }
+        return Err(CliError::new(exit::GENERIC, "exact-input send requires --yes, --quote and --signing-journal on a supported host"));
     }
+    if signing_journal.is_some() { return Err(CliError::new(exit::GENERIC, "--signing-journal requires --outpoint")); }
     let nv = connect(ctx).await?;
     // A supplied unsigned quote is rechecked before opening a key, then again
     // immediately before signing. It is a spending limit, never an authorization.

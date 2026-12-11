@@ -39,7 +39,7 @@ struct Completed {
     payload_digest: Hash64,
 }
 
-pub(super) fn digest<T: Serialize>(value: &T) -> Result<Hash64, CliError> {
+pub(crate) fn digest<T: Serialize>(value: &T) -> Result<Hash64, CliError> {
     let bytes = serde_json::to_vec(value).map_err(error)?;
     let mut hash = blake2b_simd::State::new();
     hash.update(b"MISAKA/local-signing-journal/v1");
@@ -106,19 +106,19 @@ fn private_directory(path: &Path) -> CliResult {
 }
 
 #[derive(Clone)]
-pub(super) struct Journal {
+pub(crate) struct Journal {
     directory: PathBuf,
     binding: Hash64,
 }
 
-pub(super) enum Step<T> {
+pub(crate) enum Step<T> {
     Saved(T),
     Fresh(Pending),
 }
 
 /// Not Clone: a successful reservation gives one in-process signing opportunity.
 /// Dropping it, including on error or panic, leaves the durable intent in place.
-pub(super) struct Pending {
+pub(crate) struct Pending {
     intent_path: PathBuf,
     result_path: PathBuf,
     intent: Intent,
@@ -141,7 +141,7 @@ impl Journal {
         Ok(Self { directory:directory.to_path_buf(), binding })
     }
 
-    pub(super) fn open(directory: &Path, binding: Hash64) -> Result<Self, CliError> {
+    pub(crate) fn open(directory: &Path, binding: Hash64) -> Result<Self, CliError> {
         private_directory(directory)?;
         let scope = Scope { version: 1, binding };
         let path = directory.join("scope.json");
@@ -154,7 +154,7 @@ impl Journal {
         Ok(Self { directory: directory.to_path_buf(), binding })
     }
 
-    pub(super) fn inspect<T: DeserializeOwned>(
+    pub(crate) fn inspect<T: DeserializeOwned>(
         &self, name: &str, request: &impl Serialize, limit: usize,
     ) -> Result<Option<T>, CliError> {
         if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -194,7 +194,7 @@ impl Journal {
         self.inspect::<serde_json::Value>(name, request, limit).map(|_| ())
     }
 
-    pub(super) fn begin<T: DeserializeOwned>(
+    pub(crate) fn begin<T: DeserializeOwned>(
         &self, name: &str, request: &impl Serialize, limit: usize,
     ) -> Result<Step<T>, CliError> {
         if let Some(value) = self.inspect(name, request, limit)? { return Ok(Step::Saved(value)); }
@@ -209,7 +209,7 @@ impl Journal {
 }
 
 impl Pending {
-    pub(super) fn complete(self, value: &impl Serialize) -> CliResult {
+    pub(crate) fn complete(self, value: &impl Serialize) -> CliResult {
         if read::<Intent>(&self.intent_path, MAX_INTENT_BYTES)?.as_ref() != Some(&self.intent) {
             return Err(error("signing intent changed before completion; retain the original result"));
         }

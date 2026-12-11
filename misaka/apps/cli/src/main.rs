@@ -1910,6 +1910,9 @@ enum WalletCmd {
         /// Actually broadcast (otherwise a dry-run preview).
         #[arg(long)]
         yes: bool,
+        /// Private durable directory for this exact-input send, including its signed bytes.
+        #[arg(long, requires_all = ["outpoint", "yes"])]
+        signing_journal: Option<std::path::PathBuf>,
         /// Bind the send to a fresh unsigned quote, including exact inputs and fee limit.
         #[arg(long)]
         quote: Option<std::path::PathBuf>,
@@ -5580,9 +5583,9 @@ async fn run_cli() -> std::process::ExitCode {
             let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
             wallet::quote_send(ctx, &from, &to, payment, maximum_fee_sompi, coinbase_only, &out).await
         }),
-        Command::Wallet(WalletCmd::Send { to, amount, outpoint, yes, coinbase_only, quote, key }) => Box::pin(async move {
+        Command::Wallet(WalletCmd::Send { to, amount, outpoint, yes, coinbase_only, quote, signing_journal, key }) => Box::pin(async move {
             let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
-            wallet::send(ctx, &key.source(), &to, payment, !yes, yes, coinbase_only, quote.as_deref()).await
+            wallet::send(ctx, &key.source(), &to, payment, !yes, yes, coinbase_only, quote.as_deref(), signing_journal.as_deref()).await
         }),
         Command::Key(KeyCmd::Gen { out }) => Box::pin(async move { key_gen(ctx, &out) }),
         Command::Key(KeyCmd::Address { key }) => Box::pin(async move { key_address(ctx, &key.source()) }),

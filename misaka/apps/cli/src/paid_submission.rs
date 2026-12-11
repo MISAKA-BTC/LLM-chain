@@ -8,7 +8,7 @@ pub(crate) mod selected_replay;
 mod selected_award;
 pub(crate) mod continuous_awards;
 mod registration_resume;
-mod signing_journal;
+pub(crate) mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
 pub(crate) mod miner_series;
