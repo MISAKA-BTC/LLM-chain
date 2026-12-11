@@ -52,10 +52,18 @@ pub(super) fn restored_cut(root: &Path) -> io::Result<Option<Cut>> {
 }
 impl Pending {
     pub(in crate::palw_tb1_holder) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
-        let configured = std::env::var_os(PIN);
-        let raw = bounded_packet(&root.join(SCOPE), 1 << 20)?;
+        Self::open_pinned(root, root, std::env::var_os(PIN).as_deref(), params)
+    }
+
+    fn open_pinned(
+        root: &Path,
+        activation_journal: &Path,
+        configured: Option<&std::ffi::OsStr>,
+        params: &Params,
+    ) -> io::Result<Option<Self>> {
+        let raw = bounded_packet(&activation_journal.join(SCOPE), 1 << 20)?;
         let (raw, pin) = match (raw, configured) {
-            (None, None) if !root.join(INTENT).try_exists()? && !root.join(SIGNED).try_exists()? => return Ok(None),
+            (None, None) if !activation_journal.join(INTENT).try_exists()? && !activation_journal.join(SIGNED).try_exists()? => return Ok(None),
             (Some(raw), Some(pin)) => (raw, pin),
             _ => return Err(invalid("deferred successor scope and its operator pin are required together")),
         };
@@ -107,7 +115,7 @@ impl Pending {
         };
         worker.check_local_keys()?;
         // The original single-generation configuration keeps its on-disk layout.
-        let me = Self { scope, digest, worker, activation_journal: root.into() };
+        let me = Self { scope, digest, worker, activation_journal: activation_journal.into() };
         me.check_plan()?;
         if let Some(bundle) = load::<Bundle>(&me.activation_journal, SIGNED)? {
             me.restore(&bundle)?;
