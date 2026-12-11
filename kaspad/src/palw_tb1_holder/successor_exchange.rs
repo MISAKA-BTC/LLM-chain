@@ -115,6 +115,24 @@ impl TransferHistory {
     }
 }
 
+struct AdditionalSuccessor {
+    journal: PathBuf,
+    pending: Option<duty_keys::deferred::Pending>,
+    active: Option<(duty_keys::Worker, funding::Fees)>,
+}
+
+impl AdditionalSuccessor {
+    fn restore(&mut self, root: &Path, params: &Params) -> io::Result<()> {
+        let worker = duty_keys::Worker::open_in(root, &self.journal, params)?
+            .ok_or_else(|| io::Error::other("additional successor duty record is missing"))?;
+        let fees = funding::Fees::open_in(root, &self.journal, params.genesis.hash, false, Some(worker.initial_fee_scope()))?
+            .ok_or_else(|| io::Error::other("additional successor fee mandate is missing"))?;
+        self.active = Some((worker, fees));
+        self.pending = None;
+        Ok(())
+    }
+}
+
 pub(super) struct Exchange {
     settings: Settings,
     fees: Option<funding::Fees>,
@@ -125,6 +143,7 @@ pub(super) struct Exchange {
     resident_mining: Option<resident_mining::Worker>,
     duty_keys: Option<duty_keys::Worker>,
     deferred_duty: Option<duty_keys::deferred::Pending>,
+    additional_successor: Option<AdditionalSuccessor>,
     new_payload_admission: bool,
     root: PathBuf,
     listener: TcpListener,
@@ -203,6 +222,14 @@ impl Exchange {
         let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
         let deferred_duty = duty_keys::deferred::Pending::open(root, params)?;
+        let additional_successor = duty_keys::deferred::Pending::open_additional(root, params)?
+            .map(|(journal, pending)| -> io::Result<_> {
+                let mut additional = AdditionalSuccessor { journal, pending, active: None };
+                if additional.pending.is_none() {
+                    additional.restore(root, params)?;
+                }
+                Ok(additional)
+            }).transpose()?;
         let duty_keys = duty_keys::Worker::open(root, params)?;
         let v7 = duty_keys.as_ref().filter(|worker| worker.uses_v7_fee_pools()).map(|worker| worker.initial_fee_scope());
         Ok(Some(Self {
@@ -214,6 +241,7 @@ impl Exchange {
             resident_mining: resident_mining::Worker::open(root, params)?,
             duty_keys,
             deferred_duty,
+            additional_successor,
             new_payload_admission: false,
             fees: funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())

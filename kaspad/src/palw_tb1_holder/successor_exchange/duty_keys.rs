@@ -60,7 +60,7 @@ impl Worker {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
         Self::open_in(root, root, params)
     }
-    fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
+    pub(super) fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
         let Some(raw) = bounded_packet(&journal.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;

@@ -157,7 +157,7 @@ impl Exchange {
         result
     }
 
-    fn funded_role_with(&mut self, worker: &mut duty_keys::Worker, fees: &mut Fees, native: &dyn ConsensusApi,
+    pub(super) fn funded_role_with(&mut self, worker: &mut duty_keys::Worker, fees: &mut Fees, native: &dyn ConsensusApi,
         config: &Config, tip: Hash64, import: u64, spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();

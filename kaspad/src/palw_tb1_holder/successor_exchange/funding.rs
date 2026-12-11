@@ -88,7 +88,7 @@ impl Fees {
         Self::open_in(root, root, genesis, allow_extension, v7)
     }
 
-    fn open_in(
+    pub(super) fn open_in(
         custody: &Path,
         journal: &Path,
         genesis: Hash64,
@@ -1076,6 +1076,29 @@ impl Exchange {
                     self.fees = Some(fees);
                     self.duty_keys = Some(worker);
                     self.deferred_duty = None;
+                }
+            }
+        }
+        if let Some(mut additional) = self.additional_successor.take() {
+            let result = (|| -> io::Result<Option<Transaction>> {
+                if self.new_payload_admission
+                    && let Some(pending) = &mut additional.pending
+                    && pending.activate(native, config, tip, status.epoch, &spent)?
+                {
+                    additional.restore(&self.root, &config.params)?;
+                }
+                let Some((worker, fees)) = &mut additional.active else { return Ok(None); };
+                self.funded_role_with(worker, fees, native, config, tip, status.epoch, &spent)
+            })();
+            self.additional_successor = Some(additional);
+            match result {
+                Ok(Some(tx)) => return Ok(Some((tip, status.epoch, tx))),
+                Ok(None) => (),
+                Err(error) => {
+                    if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                        kaspa_core::warn!("[palw-tb1-holder] additional successor: {error}");
+                        self.last_warning = Some(std::time::Instant::now());
+                    }
                 }
             }
         }

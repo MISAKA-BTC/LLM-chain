@@ -55,6 +55,27 @@ impl Pending {
         Self::open_pinned(root, root, std::env::var_os(PIN).as_deref(), params)
     }
 
+    pub(in crate::palw_tb1_holder) fn open_additional(root: &Path, params: &Params) -> io::Result<Option<(PathBuf, Option<Self>)>> {
+        let journal = root.join("additional-successor-v1");
+        let pin = std::env::var_os("MISAKA_HOLDER_ADDITIONAL_SUCCESSOR_SCOPE_BLAKE2B");
+        if !journal.try_exists()? && pin.is_none() {
+            return Ok(None);
+        }
+        if !std::fs::symlink_metadata(&journal)?.file_type().is_dir() || pin.is_none() {
+            return Err(invalid("additional successor requires its own directory and operator pin"));
+        }
+        let previous = load::<Scope>(root, SCOPE)?.ok_or_else(|| invalid("additional successor requires the original scope"))?;
+        let next = load::<Scope>(&journal, SCOPE)?.ok_or_else(|| invalid("additional successor scope is missing"))?;
+        if previous.duty.initial_assignment == next.duty.initial_assignment
+            || previous.duty.initial_authority == next.duty.initial_authority
+            || previous.payer.authorized_sources.iter().any(|point| next.payer.authorized_sources.contains(point))
+        {
+            return Err(invalid("additional successor reuses the original predecessor or payer inputs"));
+        }
+        let pending = Self::open_pinned(root, &journal, pin.as_deref(), params)?;
+        Ok(Some((journal, pending)))
+    }
+
     fn open_pinned(
         root: &Path,
         activation_journal: &Path,
