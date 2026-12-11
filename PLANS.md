@@ -3973,3 +3973,14 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 ### 全工程のPreflightと無人運転の判定（2026-12-11）
 
 以後の進捗は[統合試験計画・残件・段階別合格条件](docs/devnet/testnet12-integration-readiness.md)および[全体状態遷移・依存関係](docs/devnet/testnet12-lifecycle-contracts.md)で管理する。隔離台帳ではSmolLM2のBFT YES、採掘許可、市場生成、資本配賦のpendingまでを4台で確認した。元の選択枝での実効化はDAA 1452が必要。経済的成熟、次回Jobの成立、無人連続合格は各々の証跡で判定する。
+
+### 2026-12-11 通常Minerの容量検査と無人起動判定
+
+隔離v7の固定ソースは `1cda7eff514d55eec72b1e1e2cd63c6c384661bf`。通常CLIの2 Job見積もり、事前資金検査、選択親と元契約の確認を[統合試験計画](docs/devnet/testnet12-integration-readiness.md)に従って検査する。実行記録のディレクトリは `native-lifecycle-preflight-v5mhs3gh`。
+
+|段階|確認済みの証跡|判定|
+|---|---|---|
+|ビルド元の固定|commit-fixture 終了0、生成した40桁commitが固定値と一致|合格|
+|Pythonドリル回帰|固定checkoutの scripts/drills/tests を全件実行、639件、11.008秒、終了0。python-drill-regression.log|合格|
+|Rust候補と通常CLI→Pythonの接続|固定checkoutで一括ビルド開始。実出力の接続試験を同じ候補に含めた|結果待ち|
+|2件の新規Claimから自然受賞まで|資本発効、起動前検査、同一ランでの4台Final・報酬拘束を照合する|未実証|
