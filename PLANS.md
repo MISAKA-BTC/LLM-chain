@@ -3992,3 +3992,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 修正版の隔離ノード、CLI、証跡helperのビルドは終了0。遷移profile出力は埋め込みbuild情報を除き基準と一致した。成果物SHAは修正版記録先の `artifacts.json`。そのCLIで現時点の入力を先行検査した結果は7検査成功・エラー0・保留7。保留は選択枝に依存する登録・Miner・資料提供・seriesと後続役務の運転入力。証跡は `schema-preflight/fixed-06b-native-input-review/report.json`。Rust回帰、通常ノードのビルド、実台帳Preflightは未判定。
 
 公開条件をユーザー改訂に従って更新。固定版の一括検証、4台の起動条件照合、新規2件以上の無人Final・自然受賞・報酬拘束と次Jobの実証を公開前に完了する。障害復旧と経済処理の統合実証は公開Testnetで実施する。[段階別の合格条件](docs/devnet/testnet12-integration-readiness.md#合格の単位)
+
+隔離v7で元の発効DAA 1452を経過し、DAA 1453の同一選択枝を4台で照合した。登録bondはactive、モデル実効資本は20,165,333,013 sompi、pendingなし。証跡は `model-bootstrap-preparation/execution/four-node-effective-model-capital.json`。初回Job開始前に閉じたDBの証跡は `stopped-after-model-operations.json`。これはPreflightの資本条件の証跡であり、再開後の全資源・署名・原期限の照合と2件連続の実績は別途判定する。
