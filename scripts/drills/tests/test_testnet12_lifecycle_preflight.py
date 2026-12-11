@@ -132,6 +132,175 @@ class Lifecycle(unittest.TestCase):
             preflight.quoted_series(value,cut,2)
 
 
+
+class CandidateFleet(unittest.TestCase):
+    def nodes(self, root, count, pairs=1):
+        nodes=[]
+        for index in range(count):
+            db=root/f'db-{index}'
+            custody=root/f'holder-{index}'
+            db.mkdir();custody.mkdir()
+            (db/'data').write_bytes(b'x'*(index+1))
+            node=dict(argv=[f'--appdir={db}',f'--palw-tb1-custody-dir={custody}'],ports=dict(json=20000+index))
+            archives=dict(genesis='01'*64,maximum_live_claims=2,maximum_total_claims=2,
+                          maximum_payload_bytes_per_claim=7,pairs=[dict(directory=str(root/f'archive-{index}-{j}'),
+                          backup=str(root/f'backup-{index}-{j}')) for j in range(pairs)])
+            (custody/'managed-court-archives-v1.json').write_text(json.dumps(archives))
+            nodes.append(node)
+        return nodes
+
+    def test_all_candidate_connections_are_required_but_four_observers_stay_distinct(self):
+        from unittest.mock import patch
+        candidate=dict(genesis='g',params='p',schedule='s')
+        class Peer:
+            def __init__(self,index,count):
+                self.index=index
+                self.adjacent=[str(i) for i in range(count) if i!=index]
+                self.daa=3
+                self.ip='127.0.0.1'
+            def call(self,name):
+                if name=='getConnectedPeerInfo':return dict(peerInfo=[dict(id=i,address=dict(ip=self.ip,port=30000+n))
+                    for n,i in enumerate(self.adjacent)])
+                if name=='getBlockDagInfo':return dict(virtualDaaScore=self.daa)
+                raise AssertionError(name)
+        with patch.object(preflight,'identity',side_effect=lambda p:dict(candidate,peer=str(p.index),importEpoch=1)):
+            for count in (4,8):
+                peers=[Peer(i,count) for i in range(count)]
+                result=preflight.candidate_connections(peers,candidate,4)
+                self.assertEqual(result['candidates'],count)
+                self.assertTrue(result['fullMesh'])
+                selected=preflight.observation_indices({'observation_nodes':[0,2,4,7]},count) if count==8 else range(4)
+                self.assertEqual(len(preflight.peer_map([peers[i] for i in selected],lambda p:p.index)),4)
+                peers[-1].ip='203.0.113.1'
+                with self.assertRaisesRegex(ValueError,'isolated loopback endpoint'):
+                    preflight.candidate_connections(peers,candidate,4)
+                peers[-1].ip='127.0.0.1'
+                peers[-1].daa=4
+                with self.assertRaisesRegex(ValueError,'original EXEC window elapsed'):
+                    preflight.candidate_connections(peers,candidate,4)
+                peers[-1].daa=3
+                peers[-1].adjacent.pop()
+                if count==8:
+                    with self.assertRaisesRegex(ValueError,'full mesh'):
+                        preflight.candidate_connections(peers,candidate,4)
+                peers[-1].adjacent=['external']
+                with self.assertRaisesRegex(ValueError,'outside the isolated fleet'):
+                    preflight.candidate_connections(peers,candidate,4)
+
+    def test_archive_paths_and_database_observation_cover_four_and_eight_nodes(self):
+        for count,pairs in ((4,2),(8,1)):
+            with self.subTest(count=count),tempfile.TemporaryDirectory() as t:
+                root=Path(t);nodes=self.nodes(root,count,pairs)
+                (root/'local-nodes.json').write_text(json.dumps(dict(node=nodes)))
+                self.assertEqual(preflight.configured_nodes(root),nodes)
+                jobs=[dict(reservedBytes=5),dict(reservedBytes=7)]
+                budget=preflight.managed_archive_budget(nodes,'01'*64,jobs)
+                self.assertEqual(len(budget),16)
+                self.assertEqual(sum(budget.values()),112)
+                measured=preflight.database_usage(nodes)
+                self.assertEqual(len(measured),count)
+                self.assertEqual(measured[-1]['logicalBytes'],count)
+                file=preflight.node_path(nodes[-1],'palw-tb1-custody-dir')/'managed-court-archives-v1.json'
+                bad=json.loads(file.read_text())
+                if count==4:
+                    incomplete=dict(bad,pairs=bad['pairs'][:1])
+                    file.write_text(json.dumps(incomplete))
+                    with self.assertRaisesRegex(ValueError,'scope is too small'):
+                        preflight.managed_archive_budget(nodes,'01'*64,jobs)
+                    file.write_text(json.dumps(bad))
+                bad['pairs'][0]['directory']=str(next(iter(budget)))
+                file.write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError,'alias or overlap'):
+                    preflight.managed_archive_budget(nodes,'01'*64,jobs)
+                file.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    preflight.managed_archive_budget(nodes,'01'*64,jobs)
+
+    def test_aliasing_database_custody_and_nested_backups_are_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);nodes=self.nodes(root,8)
+            nodes[-1]['argv'][0]=nodes[0]['argv'][0]
+            (root/'local-nodes.json').write_text(json.dumps(dict(node=nodes)))
+            with self.assertRaisesRegex(ValueError,'node database paths alias'):
+                preflight.configured_nodes(root)
+            with self.assertRaisesRegex(ValueError,'Court paths alias or overlap'):
+                preflight.distinct_paths([root/'archive',root/'archive/backup'],'Court')
+
+    def test_eighth_candidate_storage_must_fit_the_same_physical_floor(self):
+        from collections import namedtuple
+        from unittest.mock import patch
+        usage=namedtuple('usage','total used free')
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t);nodes=self.nodes(root,8)
+            artifact=root/'model';artifact.write_bytes(b'model')
+            (root/'two-fresh-job-inputs.json').write_text(json.dumps(dict(genesis='01'*64,artifact=str(artifact),
+                sha256=preflight.sha256_file(artifact))))
+            (root/'smol-devnet-candidate.json').write_text(json.dumps(dict(classId='class',inventoryRoot='inventory')))
+            acq=root/'model-acquisition-preparation';acq.mkdir()
+            (acq/'policy.json').write_text(json.dumps(dict(whole_container=True,max_file_bytes=5,cache_dir=str(root/'cache'))))
+            (root/'functional-clock-settings.json').write_text(json.dumps(dict(freeFloorBytes=preflight.FLOOR)))
+            inputs=dict(jobs=[dict(reservedBytes=5),dict(reservedBytes=7)])
+            need=preflight.FLOOR+112+10
+            with patch.object(preflight.shutil,'disk_usage',return_value=usage(need,0,need)):
+                report=preflight.disk_report(root,inputs,nodes)
+                self.assertEqual(len(report['candidateDatabases']),8)
+                self.assertEqual(sum(row['projectedBytes'] for row in report['volumes'].values()),122)
+            with patch.object(preflight.shutil,'disk_usage',return_value=usage(need,1,need-1)):
+                with self.assertRaisesRegex(ValueError,'insufficient model/Court/retention space'):
+                    preflight.disk_report(root,inputs,nodes)
+
+    def holder_fixture(self, root, count):
+        import hashlib
+        nodes=self.nodes(root,count)
+        candidate=dict(genesis='01'*64,params='params',schedule='schedule')
+        pins={};sources={};scopes=[]
+        for index,node in enumerate(nodes):
+            custody=preflight.node_path(node,'palw-tb1-custody-dir')
+            point=dict(transactionId=f'{8000+index:0128x}',index=0)
+            duty=dict(genesis=candidate['genesis'],profile=candidate['genesis'],consensus_params='params',consensus_schedule='schedule',
+                owner=f'{100+index*2:0128x}',worker=f'{101+index*2:0128x}',channels=[f'{1000+index*3+j:0128x}' for j in range(3)],
+                maximum_bindings=1,maximum_successor_generations=1,not_before_daa=1,expires_daa=2,drain_until_daa=3)
+            payer=dict(genesis=candidate['genesis'],authorized_sources=[point],not_before_daa=1,expires_daa=2,drain_until_daa=3,
+                maximum_fee_per_action_sompi=1,maximum_total_fees_sompi=2,maximum_reserved_input_sompi=10,
+                service_income=None,confirmed_change=None)
+            scope=dict(bond=dict(transactionId=f'{9000+index:0128x}',index=0),input_sompi=10,duty=duty,payer=payer)
+            path=custody/'pending-successor-scope-v1.json';path.write_text(json.dumps(scope))
+            pins[str(index+1)]={'MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B':hashlib.blake2b(path.read_bytes()).hexdigest()}
+            sources[(point['transactionId'],0)]=dict(label=f'holder2.node{index+1}.action',amountSompi=10)
+            for name in ['resident-duty-owner-87.seed','ready-fee.seed','common-87-keys/common-signing-87.seed',
+                         *('common-87-keys/common-channel-'+p+'-87.seed' for p in ('EXEC','PANEL','ROLE'))]:
+                file=custody/name;file.parent.mkdir(exist_ok=True);file.write_bytes(b'0'*32)
+            scopes.append(scope)
+        endpoints={channel:f'127.0.0.1:{50000+i}' for i,scope in enumerate(scopes) for channel in scope['duty']['channels']}
+        for index,node in enumerate(nodes):
+            (preflight.node_path(node,'palw-tb1-custody-dir')/'successor-peers.json').write_text(json.dumps(
+                dict(listen=f'127.0.0.1:{50000+index}',endpoints=endpoints)))
+        pinfile=root/'holder-worker-preparation/successor/deferred-node-environment.json'
+        pinfile.parent.mkdir(parents=True);pinfile.write_text(json.dumps(pins))
+        return nodes,candidate,sources,pinfile
+
+    def test_all_candidate_scopes_keys_and_routes_are_required(self):
+        for count in (4,8):
+            with self.subTest(count=count),tempfile.TemporaryDirectory() as t:
+                root=Path(t);nodes,candidate,sources,pinfile=self.holder_fixture(root,count)
+                result=preflight.holder_scopes(root,candidate,sources,nodes)
+                self.assertEqual(result['candidates'],count)
+                self.assertEqual(result['holderInputs'],count)
+                last=preflight.node_path(nodes[-1],'palw-tb1-custody-dir')
+                missing=last/'common-87-keys/common-channel-ROLE-87.seed';missing.unlink()
+                with self.assertRaisesRegex(ValueError,'key material is incomplete'):
+                    preflight.holder_scopes(root,candidate,sources,nodes)
+                missing.write_bytes(b'0'*32)
+                routefile=preflight.node_path(nodes[0],'palw-tb1-custody-dir')/'successor-peers.json'
+                route=json.loads(routefile.read_text());route['endpoints'].pop(f'{1000+(count-1)*3:0128x}')
+                routefile.write_text(json.dumps(route))
+                with self.assertRaisesRegex(ValueError,'every selectable peer channel'):
+                    preflight.holder_scopes(root,candidate,sources,nodes)
+                pins=json.loads(pinfile.read_text());pins.pop(str(count));pinfile.write_text(json.dumps(pins))
+                with self.assertRaisesRegex(ValueError,'every configured candidate'):
+                    preflight.holder_scopes(root,candidate,sources,nodes)
+
+
 def native_ordinary_boundary():
     """Rust's normal serializer feeds its real report to this cross-language boundary."""
     envelope=json.load(sys.stdin)

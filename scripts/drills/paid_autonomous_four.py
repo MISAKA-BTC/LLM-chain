@@ -1,4 +1,4 @@
-"""Check or start four isolated paid nodes from pinned operator inputs (see docs/devnet/palw-autonomous-four.md)."""
+"""Check or start isolated paid nodes and review four pinned observers (see docs/devnet/palw-autonomous-four.md)."""
 import argparse
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
@@ -83,6 +83,15 @@ def independent_worker_funding(grants, reserved):
     return len(grants) >= 2
 
 
+def observation_indices(manifest, count):
+    require(count in (4, 8), 'expected four or eight isolated nodes')
+    indices = manifest.get('observation_nodes', list(range(4)))
+    require(isinstance(indices, list) and len(indices) == 4
+            and all(type(index) is int and 0 <= index < count for index in indices)
+            and len(set(indices)) == 4, 'expected four distinct observation node indices')
+    return indices
+
+
 def prepare(manifest):
     exe = checked_file(manifest['nodeBinary'])
     topology = read(checked_file(manifest['topology']))
@@ -123,7 +132,8 @@ def prepare(manifest):
     require(directory.is_dir(), 'builder source directory is missing')
     nodes = topology['node']
     producer = manifest['sourceProducer']
-    require(len(nodes) == 4 and type(producer) is int and 0 <= producer < 4, 'expected four nodes and a source producer')
+    observers = observation_indices(manifest, len(nodes))
+    require(type(producer) is int and 0 <= producer < len(nodes), 'source producer is outside the topology')
     ports, stores = set(), set()
     specs = []
     for index, node in enumerate(nodes):
@@ -160,7 +170,7 @@ def prepare(manifest):
     outputs = set()
     for worker in manifest['workers']:
         seat = worker['node']
-        require(type(seat) is int and 0 <= seat < 4, 'worker needs a local node index')
+        require(type(seat) is int and 0 <= seat < len(nodes), 'worker needs a local node index')
         command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
                    '--paid-devnet-profile', *profile[1:], 'mining']
         if worker['command'] == 'mine-paid-series':
@@ -241,9 +251,10 @@ def prepare(manifest):
             tx, index = arg.split('=', 1)[1].split(':')
             reserved.add((hash64(tx), int(index)))
     require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
-    review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[0]['ports']['borsh']}",
+    review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
               '--paid-devnet-profile', *profile[1:], 'mining', 'review-continuous-awards', '--peers',
-              *(f"127.0.0.1:{node['ports']['borsh']}" for node in nodes[1:])]
+              *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
+    pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
     return pin, nodes, specs, workers, award_workers, review
 
@@ -488,6 +499,8 @@ class MinerRestart:
 
 
 def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None):
+    observer_indices = observation_indices({'observation_nodes': pin.get('observationNodes', list(range(4)))}, len(nodes))
+    observers = [nodes[index] for index in observer_indices]
     children = []
     roles = []
     observed = {}
@@ -551,8 +564,9 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             verify_source_fee([nodes[i] for i in initial], fee['tip'], fee['entry'])
             start(fee['producer'])
             await_identity(fee['producer'])
-        for node in nodes[1:]:
-            rpc(node, 'addPeer', {'peerAddress': {'ip': '127.0.0.1', 'port': nodes[0]['ports']['p2p']}, 'isPermanent': True})
+        for index, node in enumerate(nodes):
+            for peer in nodes[index + 1:]:
+                rpc(node, 'addPeer', {'peerAddress': {'ip': '127.0.0.1', 'port': peer['ports']['p2p']}, 'isPermanent': True})
         deadline = time.monotonic() + 300
         while not all(rpc(node, 'getServerInfo')['isSynced'] for node in nodes):
             healthy()
@@ -563,7 +577,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             deadline = time.monotonic() + 300
             while True:
                 healthy()
-                tips = {hash64(rpc(node, 'getBlockDagInfo')['sink']) for node in nodes}
+                tips = {hash64(rpc(node, 'getBlockDagInfo')['sink']) for node in observers}
                 if len(tips) == 1:
                     baseline = tips.pop()
                     break
@@ -628,9 +642,11 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                                 'four-node award did not confirm the packet retained during the requested delay')
                         result['builderRpcDelay'] = dict(record, claim=delayed_claim, worker=delay.index, pid=roles[delay.index].pid)
                     if reorg is not None:
-                        result['selectedBranchRecovery'] = reorg.verify(nodes, pair, result)
+                        result['selectedBranchRecovery'] = reorg.verify(observers, pair, result)
+                    result['observationNodes'] = observer_indices
+                    result['topologyNodeCount'] = len(nodes)
                     if fresh:
-                        for node in nodes:
+                        for node in observers:
                             selected = rpc(node, 'getBlock', {'hash': baseline, 'includeTransactions': False})['block']
                             require(selected['header']['hash'] == baseline and selected['verboseData']['isChainBlock']
                                     and int(selected['header']['blueScore']) < min(pair[0].close_blue, pair[1].close_blue),
@@ -646,22 +662,22 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 verifier = None
                 retry_after = time.monotonic() + 10
             if report is not None and verifier is None and (delay is None or delayed_claim is not None) and len({r['claim'] for r in receipts}) >= 2:
-                tips = {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes}
+                tips = {rpc(node, 'getBlockDagInfo')['sink'] for node in observers}
                 if len(tips) == 1 and (tips != last_review_tip or time.monotonic() >= retry_after):
                     if restart is not None and restart.record is None:
                         require(observed, 'all award workers ended before the requested miner restart')
                         time.sleep(.05)
                         continue
                     try:
-                        pair = award_pair(nodes[0], receipts, restart.record['binding'] if restart else None, delayed_claim, reorg, baseline)
+                        pair = award_pair(observers[0], receipts, restart.record['binding'] if restart else None, delayed_claim, reorg, baseline)
                     except (ValueError, RuntimeError):
-                        if {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes} != tips:
+                        if {rpc(node, 'getBlockDagInfo')['sink'] for node in observers} != tips:
                             continue
                         raise
                     last_review_tip = tips
                     retry_after = time.monotonic() + 10
                     if pair is None:
-                        if not observed and {rpc(node, 'getBlockDagInfo')['sink'] for node in nodes} == tips:
+                        if not observed and {rpc(node, 'getBlockDagInfo')['sink'] for node in observers} == tips:
                             if reorg is not None:
                                 raise ValueError('no verified award pair spans an observed selected branch replacement')
                             raise ValueError('authorized builders ended without a selected pair within the first liability window')

@@ -113,6 +113,61 @@ class PaidFourFixture(unittest.TestCase):
         self.assertEqual(len(roles), 7)
         self.assertTrue(all('127.0.0.1:38013' in cmd for cmd in roles[1:]))
 
+    def extend_to_eight_nodes(self):
+        topology = launch.read(self.manifest['topology']['path'])
+        for seat in range(4, 8):
+            original = topology['node'][0]
+            node = json.loads(json.dumps(original))
+            node['ports'] = {key: port + seat * 10 for key, port in original['ports'].items()}
+            node['argv'] = [arg.replace(str(self.root / '0'), str(self.root / str(seat)))
+                            if arg.startswith('--appdir=') else arg for arg in node['argv']]
+            for key, old_port in original['ports'].items():
+                node['argv'] = [arg.replace('127.0.0.1:' + str(old_port),
+                                            '127.0.0.1:' + str(node['ports'][key])) for arg in node['argv']]
+            topology['node'].append(node)
+        self.manifest['topology'] = self.file('nodes', topology)
+        return topology
+
+    def test_eight_nodes_start_with_four_default_award_observers(self):
+        self.extend_to_eight_nodes()
+        self.manifest['workers'][0]['node'] = 7
+        pin, nodes, specs, workers, _, review = self.prepare()
+        self.assertEqual((len(nodes), len(specs)), (8, 8))
+        self.assertEqual(pin['observationNodes'], [0, 1, 2, 3])
+        self.assertIn('127.0.0.1:38073', workers[0])
+        self.assertEqual(review[review.index('--rpc') + 1], '127.0.0.1:38003')
+        self.assertEqual(review[review.index('--peers') + 1:],
+                         ['127.0.0.1:38013', '127.0.0.1:38023', '127.0.0.1:38033'])
+
+    def test_eight_node_observation_selection_reaches_native_review_in_order(self):
+        self.extend_to_eight_nodes()
+        self.manifest['observation_nodes'] = [7, 1, 5, 3]
+        pin, _, _, _, _, review = self.prepare()
+        self.assertEqual(pin['observationNodes'], [7, 1, 5, 3])
+        self.assertEqual(review[review.index('--rpc') + 1], '127.0.0.1:38073')
+        self.assertEqual(review[review.index('--peers') + 1:],
+                         ['127.0.0.1:38013', '127.0.0.1:38053', '127.0.0.1:38033'])
+
+    def test_invalid_observers_fail_before_any_node_start(self):
+        self.extend_to_eight_nodes()
+        for indices in ([0, 1, 2], [0, 1, 2, 2], [0, 1, 2, 8],
+                        [0, 1, 2, -1], [False, 1, 2, 3], [0, 1, 2, '3'], None):
+            with self.subTest(indices=indices):
+                self.manifest['observation_nodes'] = indices
+                with self.assertRaisesRegex(ValueError, 'four distinct observation'):
+                    self.prepare()
+        with self.assertRaisesRegex(ValueError, 'four or eight'):
+            launch.observation_indices({}, 5)
+
+    def test_eighth_node_store_is_checked_even_when_not_an_observer(self):
+        topology = self.extend_to_eight_nodes()
+        topology['node'][7]['argv'] = [arg.replace(str(self.root / '7'), str(self.root / '0'))
+                                       if arg.startswith('--appdir=') else arg
+                                       for arg in topology['node'][7]['argv']]
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'share one store'):
+            self.prepare()
+
     def test_source_producer_starts_with_only_the_selected_fee_input(self):
         tip = '8' * 128
         point = dict(transactionId='a' * 128, index=4)
@@ -269,9 +324,16 @@ class PaidFourFixture(unittest.TestCase):
             self.assertIsNone(observer.between(Mock(award_blue=11), pair[1]))
             review = dict(peers=[dict(node=str(n)) for n in range(4)], evidence=dict(tip=tip, tipRoot=h(99)))
             self.assertEqual(observer.verify(list(range(4)), pair, review)['replacement'], replacement)
+            chosen = [7, 1, 5, 3]
+            selected_review = dict(review, peers=[dict(node=str(n)) for n in chosen])
+            self.assertEqual(observer.verify(chosen, pair, selected_review)['peerIds'], ['7', '1', '5', '3'])
+            with self.assertRaisesRegex(ValueError, 'differs from the award reviewer'):
+                observer.verify(chosen, pair, review)
             mismatch = True
             with self.assertRaisesRegex(ValueError, 'four nodes'):
                 observer.verify(list(range(4)), pair, review)
+            with self.assertRaisesRegex(ValueError, 'four nodes'):
+                observer.verify(chosen, pair, selected_review)
 
     def test_delay_preserves_frame_bytes_and_records_only_a_post_packet_binary_frame(self):
         packet = self.root / 'builder-packet.json'

@@ -304,7 +304,11 @@ impl Exchange {
         if let Some(worker) = &mut self.resident_mining { worker.set_new_payload_admission(allowed); }
     }
 
-    pub(super) fn has_funding(&self) -> bool { self.fees.is_some() }
+    // The resident service must poll unsigned successor scopes before fees exist.
+    // Selection, original deadlines and dedicated inputs remain checked by funded.
+    pub(super) fn has_funding(&self) -> bool {
+        self.fees.is_some() || self.deferred_duty.is_some() || self.additional_successor.is_some()
+    }
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
         if let Err(e) = self.tick(native) {

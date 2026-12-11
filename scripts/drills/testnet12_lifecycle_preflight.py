@@ -1,4 +1,4 @@
-"""Read-only four-node paid lifecycle preflight. Use --run-directory with an existing
+"""Read-only four-observer paid lifecycle preflight for four or eight candidates. Use --run-directory with an existing
 isolated run, --candidate with its fixed binary manifest, and --launch-manifest with
 the ordinary paid_autonomous_four manifest. Without live RPC, static findings remain
 available. Exit 2 means a prerequisite is missing, refused, or currently unobservable.
@@ -15,7 +15,7 @@ import shutil
 import subprocess
 
 from misaka_wrpc_json import WsRpc
-from paid_autonomous_four import checked_file, prepare, read
+from paid_autonomous_four import checked_file, observation_indices, prepare, read
 from palw_devnet_live import native_view
 from palw_fleet_pin import identity, selected as selected_header
 from protected_claim_observation import hash64
@@ -106,7 +106,7 @@ def inventory(run, candidate):
     labels = {}
     for name in ('worker','holder','successor-holder'):
         receipt = read(run/f'{name}-fee-outputs-confirmed.json')
-        require(receipt['genesis'] == candidate['genesis'] and len(receipt['nodes']) == 4, 'wrong fee allocation provenance')
+        require(receipt['genesis'] == candidate['genesis'] and len(receipt['nodes']) in (4,8), 'wrong fee allocation provenance')
         for row in receipt['outputs']:
             key = point(row)
             label = row['label']
@@ -233,9 +233,95 @@ def check_capacity(capacity, checkpoint, count):
     return dict(result,conditional=False,fullSeriesAdmissionProven=True)
 
 
-def disk_report(run, inputs):
+def node_path(node, flag):
+    values=[Path(v.split('=',1)[1]) for v in node['argv'] if v.startswith('--'+flag+'=')]
+    require(len(values)==1 and values[0].is_absolute(), f'node needs one absolute {flag}')
+    return values[0].resolve()
+
+
+def distinct_paths(paths, label):
+    resolved=[]
+    for raw in paths:
+        path=Path(raw)
+        require(path.is_absolute(), f'{label} path must be absolute')
+        path=path.resolve()
+        require(all(path!=other and path not in other.parents and other not in path.parents for other in resolved),
+                f'{label} paths alias or overlap')
+        resolved.append(path)
+    return resolved
+
+
+def configured_nodes(run):
+    nodes=read(run/'local-nodes.json')['node']
+    require(isinstance(nodes,list) and len(nodes) in (4,8), 'expected four or eight configured candidate nodes')
+    ports=[integer(node['ports']['json'],'RPC port',1) for node in nodes]
+    require(len(set(ports))==len(nodes) and all(p<65536 for p in ports),'candidate RPC ports repeat or are invalid')
+    distinct_paths([node_path(n,'appdir') for n in nodes], 'node database')
+    distinct_paths([node_path(n,'palw-tb1-custody-dir') for n in nodes], 'holder custody')
+    return nodes
+
+
+def managed_archive_budget(nodes, genesis, job_rows):
+    require(job_rows and len(nodes) in (4,8), 'archive budget requires the original jobs and candidate layout')
+    require(len(nodes)==4 or len(job_rows)==2, 'eight-candidate archive layout requires the two original jobs')
+    expected_pairs=len(job_rows) if len(nodes)==4 else 1
+    largest=max(integer(row['reservedBytes'],'job archive bytes',1) for row in job_rows)
+    projected={}
+    all_paths=[]
+    for node in nodes:
+        archives=read(node_path(node,'palw-tb1-custody-dir')/'managed-court-archives-v1.json')
+        require(archives['genesis']==genesis and
+                integer(archives['maximum_live_claims'],'live claim limit',1)>=len(job_rows) and
+                integer(archives['maximum_total_claims'],'total claim limit',1)>=len(job_rows) and
+                isinstance(archives['pairs'],list) and len(archives['pairs'])==expected_pairs,
+                'managed Court archive scope is too small for this finite run')
+        require(largest<=integer(archives['maximum_payload_bytes_per_claim'],'archive payload limit',1),
+                'managed archive cannot hold an original job')
+        # A four-node holder can host two writers; the eight-candidate layout uses
+        # one writer per holder. Every declared primary and backup is a real copy.
+        for pair in archives['pairs']:
+            paths=[pair[name] for name in ('directory','backup')]
+            all_paths.extend(paths)
+            for path in paths:
+                projected[Path(path).resolve()]=largest
+    distinct_paths(all_paths,'Court primary/backup')
+    return projected
+
+
+def database_usage(nodes):
+    import os
+    seen=set()
+    rows=[]
+    for index,node in enumerate(nodes):
+        root=node_path(node,'appdir')
+        require(root.is_dir(),'configured candidate database directory missing')
+        logical=physical=files=0
+        for parent,dirs,names in os.walk(root):
+            require(not any((Path(parent)/d).is_symlink() for d in dirs),'database directory contains a symlink')
+            for name in names:
+                path=Path(parent)/name
+                require(not path.is_symlink(),'database file contains a symlink')
+                try:
+                    stat=path.stat()
+                except FileNotFoundError:
+                    # A live RocksDB compaction can retire a file during observation.
+                    # Volume free space remains the admission bound.
+                    continue
+                identity=(stat.st_dev,stat.st_ino)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                logical+=stat.st_size
+                physical+=stat.st_blocks*512
+                files+=1
+        rows.append(dict(node=index,path=str(root),logicalBytes=logical,physicalBytes=physical,files=files))
+    return rows
+
+
+def disk_report(run, inputs, nodes=None):
     import hashlib
     import os
+    nodes=configured_nodes(run) if nodes is None else nodes
     posted=read(run/'two-fresh-job-inputs.json')
     model=read(run/'smol-devnet-candidate.json')
     acq=run/'model-acquisition-preparation'
@@ -252,22 +338,15 @@ def disk_report(run, inputs):
             require(path.stat().st_size==size and sha256_file(path)==posted['sha256'],'retained model differs')
         else:
             projected[path]=size
-    job_rows=inputs['jobs']
-    for i in range(1,5):
-        archives=read(run/f'holder-worker-preparation/successor/node-{i}/managed-court-archives-v1.json')
-        require(archives['genesis']==posted['genesis'] and archives['maximum_live_claims']>=len(job_rows) and
-                archives['maximum_total_claims']>=len(job_rows) and len(archives['pairs'])==len(job_rows),
-                'managed Court archive scope is too small for this finite run')
-        for row,pair in zip(job_rows,archives['pairs']):
-            require(row['reservedBytes']<=archives['maximum_payload_bytes_per_claim'] and
-                    pair['directory']!=pair['backup'],'managed archive cannot hold the original and backup')
-            for name in ('directory','backup'):
-                target=Path(pair[name]).resolve()
-                projected[target]=max(projected.get(target,0),row['reservedBytes'])
+    archives=managed_archive_budget(nodes,posted['genesis'],inputs['jobs'])
+    require(set(projected).isdisjoint(archives),'model and Court storage alias')
+    projected.update(archives)
+    databases=database_usage(nodes)
     volumes={}
     configured_floor=integer(read(run/'functional-clock-settings.json')['freeFloorBytes'],'local disk floor',1)
     require(configured_floor>=FLOOR,'configured disk reserve below project floor')
-    for path,amount in [(run,0),*projected.items()]:
+    paths=[(run,0),*((Path(row['path']),0) for row in databases),*projected.items()]
+    for path,amount in paths:
         existing=path
         while not existing.exists():
             existing=existing.parent
@@ -277,8 +356,9 @@ def disk_report(run, inputs):
         slot['projectedBytes']+=amount
     for row in volumes.values():
         require(row['freeBytes']>=row['projectedBytes']+row['floorBytes'],f'insufficient model/Court/retention space: {row}')
-    return dict(volumes=volumes,uniqueMaterialPaths=len(projected),
-                scope='configured floor, model cache and serving copies, distinct declared Court primary/backup paths; runtime RSS measured separately')
+    return dict(volumes=volumes,uniqueMaterialPaths=len(projected),candidateDatabases=databases,
+                existingDatabasePhysicalBytes=sum(row['physicalBytes'] for row in databases),
+                scope='configured floor, all candidate databases, model copies and distinct Court primary/backup paths; existing bytes are already charged to measured free space; runtime RSS measured separately')
 
 
 class CutMoved(ValueError):
@@ -294,6 +374,47 @@ def peer_map(peers, read_one):
     require(len(peers) == 4 and len({id(p) for p in peers}) == 4, 'four distinct connections required')
     with ThreadPoolExecutor(max_workers=4) as pool:
         return list(pool.map(read_one, peers))
+
+
+def candidate_connections(peers, candidate, deadline=None):
+    import ipaddress
+    require(len(peers) in (4,8) and len({id(peer) for peer in peers})==len(peers),
+            'four or eight distinct candidate connections required')
+    def inspect(peer):
+        before=identity(peer)
+        connected=peer.call('getConnectedPeerInfo')['peerInfo']
+        dag=peer.call('getBlockDagInfo')
+        after=identity(peer)
+        same_cut(before==after,'candidate identity or import generation changed')
+        require((before['genesis'],before['params'],before['schedule'])==
+                (candidate['genesis'],candidate['params'],candidate['schedule']),'candidate fleet profile mismatch')
+        if deadline is not None:
+            require(integer(dag['virtualDaaScore'],'candidate virtual DAA')<deadline,'original EXEC window elapsed')
+        for row in connected:
+            address=row['address']
+            require(isinstance(address['ip'],str) and ipaddress.ip_address(address['ip']).is_loopback
+                    and integer(address['port'],'connected peer port',1)<65536,
+                    'candidate peer address is not an isolated loopback endpoint')
+        adjacent=[row['id'] for row in connected]
+        require(adjacent and len(set(adjacent))==len(adjacent),'candidate has no peers or duplicate connections')
+        return dict(before,connectedPeers=sorted(adjacent),connectedAddresses=[row['address'] for row in connected],
+                    virtualDaa=dag['virtualDaaScore'])
+    with ThreadPoolExecutor(max_workers=len(peers)) as pool:
+        rows=list(pool.map(inspect,peers))
+    ids={row['peer'] for row in rows}
+    require(len(ids)==len(peers),'candidate peer identities repeat')
+    for row in rows:
+        adjacent=set(row['connectedPeers'])
+        require(adjacent<=ids-{row['peer']},'candidate connects outside the isolated fleet')
+        if len(peers)==8:
+            require(adjacent==ids-{row['peer']},'eight-candidate full mesh is incomplete')
+    reached={rows[0]['peer']}
+    while True:
+        expanded=reached|{peer for row in rows if row['peer'] in reached for peer in row['connectedPeers']}
+        if expanded==reached:break
+        reached=expanded
+    require(reached==ids,'candidate fleet is disconnected')
+    return dict(candidates=len(rows),nodes=rows,fullMesh=all(len(row['connectedPeers'])==len(peers)-1 for row in rows))
 
 
 def selected(peers, candidate, deadline=None, expected_tip=None):
@@ -416,28 +537,71 @@ def economic_views(peers, checkpoint, model, bond, amount):
     return dict(model=model,bond=bond,marketOpened=True,effective=rows[0][1]['effective'])
 
 
-def holder_and_producer(run,candidate,sources):
+def holder_scopes(run, candidate, sources, nodes):
     import hashlib
+    import ipaddress
     pins=read(run/'holder-worker-preparation/successor/deferred-node-environment.json')
-    require(set(pins)=={'1','2','3','4'},'four distinct holder pins required')
+    require(set(pins)=={str(i+1) for i in range(len(nodes))},'every configured candidate needs a distinct holder pin')
     checked=set()
-    for n in range(1,5):
-        base=run/'holder-worker-preparation/successor'/f'node-{n}'
+    identities=set()
+    bonds=set()
+    channels=set()
+    scopes=[]
+    routes=[]
+    for n,node in enumerate(nodes,1):
+        base=node_path(node,'palw-tb1-custody-dir')
         scope_file=base/'pending-successor-scope-v1.json'
-        require(hashlib.blake2b(scope_file.read_bytes()).hexdigest()==pins[str(n)]['MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B'],
+        require(set(pins[str(n)])=={'MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B'} and
+                hashlib.blake2b(scope_file.read_bytes()).hexdigest()==pins[str(n)]['MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B'],
                 'pending holder scope has a different operator digest')
         scope=read(scope_file)
-        d,p=scope['duty'],scope['payer']
+        d,payer=scope['duty'],scope['payer']
         original={(k,v['amountSompi']) for k,v in sources.items() if v['label'].startswith(f'holder2.node{n}.')}
-        allowed={point(v) for v in p['authorized_sources']}
-        require(allowed and len(allowed)==len(p['authorized_sources']) and checked.isdisjoint(allowed)
+        allowed={point(v) for v in payer['authorized_sources']}
+        require(allowed and len(allowed)==len(payer['authorized_sources']) and checked.isdisjoint(allowed)
                 and {(key,scope['input_sompi']) for key in allowed}==original, 'holder generation source mismatch')
-        require(d['genesis']==p['genesis']==candidate['genesis'] and d['maximum_bindings']==d['maximum_successor_generations']==1
+        require(d['genesis']==payer['genesis']==candidate['genesis'] and
+                d['consensus_params']==candidate['params'] and d['consensus_schedule']==candidate['schedule'] and
+                d['profile']==candidate['genesis'] and d['maximum_bindings']==d['maximum_successor_generations']==1
                 and d['expires_daa']>d['not_before_daa'] and d['drain_until_daa']>=d['expires_daa']
-                and all(p[k]==d[k] for k in ('not_before_daa','expires_daa','drain_until_daa'))
-                and 0<p['maximum_fee_per_action_sompi']<=p['maximum_total_fees_sompi']<=p['maximum_reserved_input_sompi']
-                and p['service_income'] is None and p['confirmed_change'] is None,'unbounded duty authorization')
-        checked.update(allowed)
+                and all(payer[k]==d[k] for k in ('not_before_daa','expires_daa','drain_until_daa'))
+                and 0<payer['maximum_fee_per_action_sompi']<=payer['maximum_total_fees_sompi']<=payer['maximum_reserved_input_sompi']
+                and payer['service_income'] is None and payer['confirmed_change'] is None,'unbounded duty authorization')
+        bond=point(scope['bond'])
+        ids={hash64(d[k]) for k in ('owner','worker')}
+        channel_ids={hash64(v) for v in d['channels']}
+        require(bond not in bonds and bond not in allowed and len(ids)==2 and identities.isdisjoint(ids)
+                and len(channel_ids)==3 and channels.isdisjoint(channel_ids),'candidate bond or role keys repeat')
+        bonds.add(bond);identities.update(ids);channels.update(channel_ids)
+        # Native holder startup derives the public keys and checks them against
+        # this pinned scope. The Python preflight never prints or signs with seeds.
+        keys=['resident-duty-owner-87.seed','ready-fee.seed','common-87-keys/common-signing-87.seed',
+              *('common-87-keys/common-channel-'+purpose+'-87.seed' for purpose in ('EXEC','PANEL','ROLE'))]
+        require(all((base/key).is_file() and 0<(base/key).stat().st_size<=8192 for key in keys),
+                'candidate holder key material is incomplete')
+        route=read(base/'successor-peers.json')
+        host,port=route['listen'].rsplit(':',1)
+        require(ipaddress.ip_address(host).is_loopback and port.isascii() and port.isdecimal() and 0<int(port)<65536,
+                'holder listener is not an isolated valid endpoint')
+        require(isinstance(route['endpoints'],dict),'candidate holder routes are missing')
+        scopes.append(d);routes.append(route);checked.update(allowed)
+    listeners={r['listen'] for r in routes}
+    node_ports={integer(port,'node listener port',1) for node in nodes for port in node['ports'].values()}
+    require(len(listeners)==len(nodes) and all(int(r['listen'].rsplit(':',1)[1]) not in node_ports for r in routes),
+            'holder listeners collide with another holder or node service')
+    for index,route in enumerate(routes):
+        for other,(d,target) in enumerate(zip(scopes,routes)):
+            if other==index: continue
+            require(all(route['endpoints'].get(channel)==target['listen'] for channel in d['channels']),
+                    'candidate holder cannot reach every selectable peer channel')
+    return dict(holderInputs=len(checked),candidates=len(nodes),candidateBonds=len(bonds),
+                distinctDutyKeys=len(identities),distinctChannels=len(channels),holderListeners=len(listeners),
+                keyCheck='local files present; native holder startup checks keys against the pinned scope')
+
+
+def holder_and_producer(run,candidate,sources,nodes=None):
+    nodes=configured_nodes(run) if nodes is None else nodes
+    holders=holder_scopes(run,candidate,sources,nodes)
     producer=read(run/'claim-worker-launch/source-producer.json')
     policy=read(run/'claim-worker-launch/strict-source.json')
     require(producer['genesis']==policy['genesis']==candidate['genesis'] and point(policy['original'])==point(producer['sourceOutpoint'])
@@ -445,7 +609,7 @@ def holder_and_producer(run,candidate,sources):
             'source producer overlaps another lane or genesis')
     require(policy['purpose']=='source_requests_only' and all(integer(policy[k],k)==0 for k in ('maximum_transactions','maximum_fee_sompi','maximum_total_fee_sompi')) and policy['not_before_daa']<policy['expires_daa'],
             'source producer purpose, count, horizon or fee policy invalid')
-    return dict(holderInputs=len(checked),permittedLifecycleSpends=policy['maximum_transactions'],
+    return dict(holders,permittedLifecycleSpends=policy['maximum_transactions'],
                 applies='prepared local configuration; actual process environment and selected ROLE must be verified')
 
 
@@ -483,7 +647,7 @@ def runtime_binding(run, candidate, launch, nodes):
                     f"MISAKA_MOE3_SOURCE_REQUEST={launch['sourceDirectory']}" in raw,
                     'source producer lacks its strict policy or finite request directory')
         result.append(dict(node=i,pid=pid,port=port))
-    require(len({r['pid'] for r in result})==4,'RPC listeners alias one process')
+    require(len({r['pid'] for r in result})==len(nodes),'RPC listeners alias one process')
     return dict(nodeBinarySha256=candidate['nodeBinary']['sha256'],processes=result)
 
 
@@ -542,6 +706,14 @@ def audit(run,candidate_path,launch_path=None,offline=False):
     run=Path(run).resolve(strict=True)
     checks=Checks()
     candidate=read(candidate_path)
+    allnodes=[]
+    observers=[]
+    def topology():
+        allnodes.extend(configured_nodes(run))
+        manifest=read(launch_path) if launch_path else {}
+        observers.extend(observation_indices(manifest,len(allnodes)))
+        return dict(candidates=len(allnodes),observationNodes=observers)
+    checks.check('candidate-fleet-and-observation-topology','static',topology)
     checked=checks.check('candidate-and-product-entrypoints','static',lambda:inspect_candidate(candidate))
     openings=checks.check('two-original-inputs-and-windows','static',lambda:jobs(run,candidate))
     inventory_rows={}
@@ -550,25 +722,26 @@ def audit(run,candidate_path,launch_path=None,offline=False):
         return dict(namedDistinctInputs=len(inventory_rows))
     funds_ok=checks.check('retained-worker-and-holder-allocations','static',funds)
     if funds_ok:
-        checks.check('finite-successor-and-source-grants','static',lambda:holder_and_producer(run,candidate,inventory_rows))
+        checks.check('finite-successor-and-source-grants','static',lambda:holder_and_producer(run,candidate,inventory_rows,allnodes))
     if not funds_ok:
         checks.block('finite-successor-and-source-grants','static','verified source inventory required')
     if not openings:
         checks.block('physical-volume-lower-bound','static','missing job geometry')
     if openings:
-        checks.check('physical-volume-lower-bound','static',lambda:disk_report(run,openings))
+        checks.check('physical-volume-lower-bound','static',lambda:disk_report(run,openings,allnodes))
     launch_data=[]
     def sealed():
         require(checked is not None,'candidate binaries and source not verified')
         launch_data.extend(inspect_launch(launch_path,candidate))
-        return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']))
+        require(allnodes==launch_data[1] and observers==observation_indices(launch_data[0],len(allnodes)),
+                'running candidate topology differs from the pinned launch manifest')
+        return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']),
+                    candidates=len(allnodes),observationNodes=observers)
     checks.check('normal-miner-panel-final-award-authority','static',sealed)
     def connect(stack):
-        nodes=read(run/'local-nodes.json')['node']
-        ports=[integer(n['ports']['json'],'RPC port',1) for n in nodes]
-        require(len(ports)==len(set(ports))==4 and all(p<65536 for p in ports),'four independent RPC ports required')
+        require(len(allnodes) in (4,8) and len(observers)==4,'verified candidate topology and four observers required')
         require(not offline,'offline invocation: no live state is certified')
-        peers=[stack.enter_context(closing(WsRpc(port=p,timeout=5))) for p in ports]
+        peers=[stack.enter_context(closing(WsRpc(port=n['ports']['json'],timeout=5))) for n in allnodes]
         return peers
     if launch_data and not offline:
         checks.check('operator-runtime-binding','ledger',lambda:runtime_binding(run,candidate,launch_data[0],launch_data[1]))
@@ -579,12 +752,19 @@ def audit(run,candidate_path,launch_path=None,offline=False):
         with ExitStack() as stack:
             raw_quote=None
             peers=None
+            allpeers=None
             connection_error='unavailable RPC connections'
             try:
-                peers=connect(stack)
+                allpeers=connect(stack)
+                peers=[allpeers[index] for index in observers]
             except (OSError,ValueError,RuntimeError,KeyError) as error:
                 connection_error=str(error)
             deadline=min((job['window']['latestExecCloseDaa'] for job in openings['jobs']), default=None) if openings else None
+            if allpeers:
+                checks.check('all-candidate-identities-and-connections','ledger',
+                             lambda:candidate_connections(allpeers,candidate,deadline))
+            else:
+                checks.block('all-candidate-identities-and-connections','ledger',connection_error)
             quote_error=None
             if peers and launch_data and openings:
                 def get_quote():

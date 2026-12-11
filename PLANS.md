@@ -4026,3 +4026,18 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 新隔離devnetの署名なし準備試験を固定版 `06b1345c8` で実施した。8台すべて同一genesis・DAA 0、各7ピア、計28接続、全mempool空、全台終了0。79.54秒で最大合計RSS 1,327,087,616 B、メモリ圧力観測の空き指標は最小77%、停止後DBの物理量は計2,490,368 B。8候補の公開routingを4席の全70組で照合し、照合対象の用途・運用鍵に重複なし。署名・送金・採掘・Jobは0。連続2 Job用の見積もり26,907,363,846 Bに対し実空き最小26,352,431,104 Bで554,932,742 B不足。候補版の通常holder接続、資金配賦、連続運転は未判定。証跡 `fresh-eight-preparation-0KpJ9ybS/probe-1796969901095504000`。
 
 8ノードの停止後に新台帳176ファイルのSHA-256を封印し、旧台帳451ファイルを再照合して一致を確認した。証跡 `fresh-eight-preparation-0KpJ9ybS/passive-eight-closed.json`。旧試験の生成済み実行ファイル5点は、既存マニフェストのSHA-256・署名・属性を照合して同じパスでAPFS圧縮した。作業終了時に実空き28,215,992,320 Bを観測。証跡 `verified-retired-eight-node-reclaim-VxsDwv3W/audit.json`。次回実走直前に実空きを再計測する。
+
+
+### 2026-12-11 — Remote Desktopで公開前の残作業を再開
+
+対象は `docs/devnet/testnet12-release-remaining.md` の3条件。新genesis `07f13d25…` の既承認321出力・2 Jobの範囲を維持する。公開有効化・VPS配備・QF1解除と公開後の長期・独立実証は別判定。無人連続運転の合格件数は引き続き0件。
+
+8候補の静的・実動Preflightを拡張し、全候補のprofile、起動PID、完全接続、有限holder scope、channel routing、独立DB・custody・Court保存先・実空きを検査する。通常起動補助は4/8台を起動し、`observation_nodes`で固定した4台を同じ順序で選択状態・受賞照合に渡す。旧4台の構成を保全し、新8台は各7ピアと各1組のprimary/backupを要求する。
+
+全Python回帰はML-DSA-87対応OpenSSL 3.6.3を明示して650件成功、スキップ0、終了0（12.271秒）。証跡は `mac-candidate-verification-bBMwdB1P/eight-node-python-final-1796971661129076000/{result.json,regression.log,python-changes.diff}`。入力欠落、8番目の鍵・接続不足、4台保存組の部分欠落、外部IP、容量1 byte不足、非既定4観測台の照合拒否を含む。これは実台帳Preflightの合格ではない。
+
+通常holderの監査で、初代費用を持たない後継専用候補が `HolderService → has_funding → publish_funded → funded → Pending.activate` の入口に到達しない欠落を発見した。serviceとfundedのdispatch述語を共通化し、未署名のdeferred/additional scopeも既存の選出確認へ到達させる。実選出・元期限・原資・archive admission・非巻戻しjournalの検査は維持する。未選出、archive保留、古いcut、scopeなしを対象とする3件のRust回帰を追加。根拠はRFC-0006の候補資格・選出後義務、RFC-0019の認証済み後継待機、RFC-0020の通常経路による連続受賞。
+
+この修正前の `b846d4be8` 一括buildと追加core回帰は、どちらも子プロセス・compile未開始の待機状態で停止した。証跡は `native-eight-candidate-U6QrQO47/superseded-before-build.json`。先行 `a0a896583` は通常nodeまで終了0、4成果物を `native-successive-roles-0s2PYtix/completed.json` に保持。旧候補の成功を後継専用8候補の合格へ流用しない。次の固定候補で通常node・隔離node・CLI・helper、通常Miner/Preflight接続、holder、既知公開GC2と旧契約を一括検証する。Mac検証用dev profileと最終配布releaseは別に記録する。
+
+新runの初回setupでは、通常の初代復旧generatorに従いgenesis bond0〜3を新operatorのcanonical順 `[3,1,2,0]` に固定する。初回recovery previewは候補を抽選するのではなく、前任3/4が承認する4席の資格・計画・容量を検査する。承認plan原本を変更せず、この解釈と新authorityを `initial-setup/initial-cohort-interpretation.json` に記録した。後継は全8候補からの正規ROLE選出を維持する。新genesisの321用途・5本の元原資chain・元窓を無署名で具体化したが、固定候補と同一選択枝の実UTXO確認を終えるまで送金・署名・Job開始を許可しない。

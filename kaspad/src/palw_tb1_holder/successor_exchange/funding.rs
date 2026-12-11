@@ -1055,7 +1055,7 @@ impl Exchange {
         config: &Config,
         spent: impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(Hash64, u64, Transaction)>> {
-        if self.fees.is_none() && self.deferred_duty.is_none() && self.additional_successor.is_none() {
+        if !self.has_funding() {
             return Ok(None);
         }
         let tip = native.get_sink();

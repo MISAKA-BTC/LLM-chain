@@ -439,3 +439,6 @@ mod tests {
         assert!(sign(&cut, true).is_err());
     }
 }
+
+#[cfg(test)]
+mod dispatch_tests;

@@ -1,6 +1,6 @@
-# 隔離4台の自律採掘を起動する
+# 隔離ノードの自律採掘を起動して4台で照合する
 
-対象は manifest 固定の devnet-1。通常の Miner、G14、Final、受賞 builder と4台のノードを、同じ初期設定で起動する。使用する入口は `scripts/drills/paid_autonomous_four.py`。公開有効化や実走合格の記録は別途管理する。
+対象は manifest 固定の devnet-1。通常の Miner、G14、Final、受賞 builder と4台または8台のノードを、同じ初期設定で起動する。受賞の照合には事前指定した4台を使用する。使用する入口は `scripts/drills/paid_autonomous_four.py`。公開有効化や実走合格の記録は別途管理する。
 
 ## 起動manifest
 
@@ -13,9 +13,10 @@
 | `genesis`, `manifestSha256`, `consensusParamsId`, `consensusScheduleId`, `releaseProfileSha256` | 隔離genesis hash、genesis manifestのSHA256、paramsとscheduleのID、economics JSONのSHA256。 |
 | `clock` | 通常時間は `{"mode":"wall"}`。高速時計は `{"mode":"accelerated","command":"絶対パス","originMs":整数}`。後者はnodeの `private-integration-clock` が必要。既存の時計制御でpermitを使う場合、同じobjectに `heartbeatPermit` と `heartbeatNonceDirectory` を指定する。 |
 | `sourceProducer`, `sourceDirectory` | 0始まりのproducer番号と共有ディレクトリの絶対パス。producerのargvには `--palw-produce` を設定し、支出認可と費用入力は事前に固定する。各builderの `operation.source_authority.directory` は同じディレクトリを指す。 |
+| `observation_nodes` | 任意の4要素配列。topology内の0始まりのノード番号を重複なく指定する。省略時は `[0,1,2,3]`。この順序で共通選択点と受賞を照合する。 |
 | `workers` | 下記の初期認可を並べる。全workerを起動した後の進行条件は選択台帳に従う。 |
 
-topologyは既存の `local-nodes.json` 形式を使用する。`profile` はnetwork・manifestファイル・SHA256・economicsファイルの順。`node` の4行には各ノードの `argv` と `ports` を置く。DBは4つに分け、P2P・gRPC・JSON/Borsh wRPC・EVMは4台で異なるloopbackポートを指定する。初期鍵、custody、Court holder、model、producer、fee等のノード設定はこのargvに含める。
+topologyは既存の `local-nodes.json` 形式を使用する。`profile` はnetwork・manifestファイル・SHA256・economicsファイルの順。`node` の4行または8行には各ノードの `argv` と `ports` を置く。DBは全ノードで分け、P2P・gRPC・JSON/Borsh wRPC・EVMには全台で異なるloopbackポートを指定する。初期鍵、custody、Court holder、model、producer、fee等のノード設定はこのargvに含める。
 
 - Minerの行には `node`、`command: "mine-paid-series"`、`manifest`（pathとsha256）、`outbox`（既存ディレクトリ）を指定する。seriesには初回・後続の割当と各登録・採掘認可を与える。
 - 各担当の行には `node`、`command: "follow-paid-claim"`、`assignment`、`request`（pathとsha256）、`outputPacket`、`watchUntilDaa` を指定する。割当IDまたは `successor-of:<先行authority>` が使える。対象slotごとに各Panel候補のreplay認可、正規Final提出者、受賞builderを事前設定する。署名済みpacketの出力先は各workerで分ける。
@@ -29,7 +30,7 @@ python3 scripts/drills/paid_autonomous_four.py inspect /absolute/run/launch.json
 python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json
 ```
 
-inspectはnodeのgenesis照会モードを実行し、埋め込みcommit、隔離feature、CLIのrevision・paid-devnetオプション、供給先、Minerと各担当の割当・slotを照合する。runは同じ検査を行い、4ノードのRPC identityを照合し、loopbackで接続する。同期後、各workerを起動する。builderの親別要求をproducerが同じ場所から読む。署名済み入力・鍵・元期限は各workerが検査する。
+inspectはnodeのgenesis照会モードを実行し、埋め込みcommit、隔離feature、CLIのrevision・paid-devnetオプション、供給先、Minerと各担当の割当・slotを照合する。runは同じ検査を行い、全ノードのRPC identityを照合し、loopbackのフルメッシュで接続する。同期後、各workerを起動する。builderの親別要求をproducerが同じ場所から読む。署名済み入力・鍵・元期限は各workerが検査する。
 
 ノードまたは異常終了したworkerを検知すると、起動した子プロセスを停止する。復旧時には同じmanifest、台帳とoutboxを使う。途中のworkerの終了コード0には自然落選や非選出も含まれる。連続受賞の確認には `mining review-continuous-awards` で同じ4台と異なる2件のClaimを照合する。時計・ノード間P2Pの遅延・reorgの注入は外部で行う。builderのRPC遅延は下記の起動オプションで注入できる。
 
@@ -57,7 +58,7 @@ python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --a
 
 起動前には各workerの実引数に `--inspect-authority` を付けてローカル認可を読み込む。Minerは系列内の全登録について、登録と採掘のslot・owner、手数料出力の支払鍵、登録・PANEL支払・Original・供給応答間の入力重複を確認する。replay・Final・awardは自身の手数料認可を読む。登録とMiner・replayのjob本文、tokenizerとtoken ID列のcommitmentを照合する。Final・awardが既存のtoken ID列で開示する場合は、その列から同じrootを再計算する。この検査は取引に署名せず、台帳の残高・bond・当選席は通常workerが選択状態から検査する。
 
-既存の受賞用topologyに `producerFeeCandidates` がある場合は、初期認可で1件に固定し、同じファイルに `producerPinnedTip` を指定する。runは他の3台を先に起動し、各台のgenesis・params・scheduleと指定tipを確認する。3台のUTXO照会でaddress、outpoint、金額、script、受理DAA等が認可済み行と一致し、照会後も同じtipなら、その入力を付けてproducerを起動する。保存済みcheckpointと現在のDB先端が異なる場合はそこで停止する。
+既存の受賞用topologyに `producerFeeCandidates` がある場合は、初期認可で1件に固定し、同じファイルに `producerPinnedTip` を指定する。runはproducer以外の全台を先に起動し、各台のgenesis・params・scheduleと指定tipを確認する。各台のUTXO照会でaddress、outpoint、金額、script、受理DAA等が認可済み行と一致し、照会後も同じtipなら、その入力を付けてproducerを起動する。保存済みcheckpointと現在のDB先端が異なる場合はそこで停止する。
 
 各workerの認可から支出予定outpointを取得し、起動する全割当の登録・Original、replay、Final、受賞、producer手数料の間で入力を分離する。自然落選でも登録費用は消費される。隔離genesisのPANEL候補から各Minerのexecutorとproducerを除き、残る各actorにreplay認可を要求する。同一割当で別の席が選ばれた場合には同じreplay費用を使える。他の割当や工程の費用との重複は起動前に検出する。実際の当選席・bond・UTXOの存在と残高は選択台帳で照合する。
 
