@@ -31,6 +31,10 @@ struct Selected {
 }
 
 impl ConsensusApi for Selected {
+    fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+        // This selected-chain fixture serves its fully imported virtual UTXO set.
+        false
+    }
     fn get_virtual_daa_score(&self) -> u64 {
         self.blocks.last().unwrap().header.daa_score
     }
@@ -85,6 +89,15 @@ impl ConsensusApi for Selected {
             return Ok(None);
         }
         Ok(kaspa_consensus_core::palw_tb1::panel_material::OriginalMaterial::from_accepted(&self.blocks[0], block).unwrap())
+    }
+    fn palw_qf1_deadlines(
+        &self,
+        tip: Hash64,
+        claim: Hash64,
+    ) -> io::Result<Option<kaspa_consensus_core::palw_tb1::winner_clock::Deadlines>> {
+        assert_eq!((tip, claim), (self.get_sink(), self.draw.original));
+        // The fixture admits the original draw deadline without a separate winner clock.
+        Ok(None)
     }
     fn palw_qf1_original_block(&self, tip: Hash64, original: Hash64) -> io::Result<Option<Hash64>> {
         assert_eq!((tip, original), (self.get_sink(), self.reference.claim));

@@ -1440,8 +1440,12 @@ mod tests {
             point: TransactionOutpoint,
             coin: UtxoEntry,
             locked: bool,
+            transitional: bool,
         }
         impl ConsensusApi for FundingReader {
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+                self.transitional
+            }
             fn get_sink(&self) -> Hash64 {
                 Hash64::from_u64_word(500)
             }
@@ -1465,7 +1469,11 @@ mod tests {
                 Ok(if self.locked { vec![self.point] } else { Vec::new() })
             }
         }
-        let mut reader = FundingReader { point, coin: coin.clone(), locked: true };
+        let mut reader = FundingReader { point, coin: coin.clone(), locked: false, transitional: true };
+        let wait = fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).unwrap_err();
+        assert_eq!(wait.kind(), io::ErrorKind::WouldBlock);
+        reader.transitional = false;
+        reader.locked = true;
         assert!(fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).is_err());
         reader.locked = false;
         let tx = fees.fund_unbonded(&reader, &config, reader.get_sink(), point, &coin, payload.clone()).unwrap();
