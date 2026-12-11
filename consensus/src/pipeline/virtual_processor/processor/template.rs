@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod common_role;
+
 pub(super) fn template_parent_fault_v1(why: PalwWeighFaultV2) -> RuleError {
     use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as F;
     RuleError::LocalNativeStateContextUnavailable(match why {
@@ -611,6 +613,11 @@ impl VirtualStateProcessor {
             self.native_redemption_params_v33.palw_split_filing_policy_at(marker_daa).is_some(),
         );
         let mut primary_kept = false;
+        // Common ROLE keys and their handover are singletons even beside
+        // non-primary lifecycle rows. Preserve selection across refills.
+        let mut role_selection = common_role::RoleSelection::new(
+            self.native_redemption_params_v33.palw_tb1_common_roles_active_at(marker_daa),
+        );
         let mut marker_deferred_ids = std::collections::HashSet::new();
         let minimal_active = self.native_redemption_params_v33.palw_fast_final600_at(marker_daa).is_some();
         let primary_tag = |tx: &kaspa_consensus_core::tx::Transaction| -> Option<[u8; 8]> {
@@ -860,6 +867,7 @@ impl VirtualStateProcessor {
                 Ok(fee) => {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
+                        || role_selection.conflicts(tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                         || (primary && primary_kept) || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
                         marker_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
@@ -883,6 +891,7 @@ impl VirtualStateProcessor {
                     ) {
                         if tokenizer_room_for(tx) {
                             if primary { primary_kept = true; }
+                            role_selection.kept(tx);
                             calculated_fees.push(fee);
                         } else {
                             tokenizer_deferred_ids.insert(tx.id());
@@ -922,7 +931,7 @@ impl VirtualStateProcessor {
             let next_batch_results =
                 self.validate_block_template_transactions_in_parallel(&next_batch, &virtual_state, &virtual_utxo_view);
             let defer_court_refill = court_off_turn(&txs, &next_batch);
-            if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept {
+            if booked_reply.is_none() && original_packet.is_none() && exec_packet.is_none() && marker_gate && !primary_kept && !role_selection.has_exclusive() {
                 booked_reply = prepared.state.as_ref().and_then(|(_, state)| {
                     let valid = next_batch.iter().zip(next_batch_results.iter()).filter_map(|(tx, result)| result.is_ok().then_some(tx));
                     let pair = kaspa_consensus_core::palw_tb1::panel_material::scheduled_supplier_reply(
@@ -941,6 +950,7 @@ impl VirtualStateProcessor {
                     Ok(fee) => {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
+                            || role_selection.conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
                             || (primary && primary_kept) || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
@@ -965,6 +975,7 @@ impl VirtualStateProcessor {
                         ) {
                             if tokenizer_room_for(&tx) {
                                 if primary { primary_kept = true; }
+                                role_selection.kept(&tx);
                                 txs.push(tx);
                                 calculated_fees.push(fee);
                             } else {

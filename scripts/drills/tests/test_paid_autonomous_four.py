@@ -61,7 +61,7 @@ class PaidFourFixture(unittest.TestCase):
         path.write_text(json.dumps(value))
         return dict(path=str(path), sha256=launch.sha256_file(path))
 
-    def prepare(self):
+    def prepare(self, **options):
         opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
         def output(cmd, **_):
             if '--print-paid-devnet-genesis' in cmd:
@@ -81,7 +81,34 @@ class PaidFourFixture(unittest.TestCase):
             return json.dumps(dict(assignment=cmd[cmd.index('--assignment') + 1], slot=auth['slot'],
                                    stage=auth['operation']['stage'], jobOpening=auth.get('fixtureOpening', opening), actor=auth.get('fixtureActor', 'c'*128), fundingInputs=[dict(transactionId='b'*128, index=int(request.stem))]))
         with patch.object(launch.subprocess, 'check_output', side_effect=output):
-            return launch.prepare(self.manifest)
+            return launch.prepare(self.manifest, **options)
+
+    def test_inspection_results_are_output_only_and_not_published_on_failure(self):
+        reports = []
+        prepared = self.prepare(authority_inspections=reports)
+        self.assertEqual(len(prepared), 6)
+        self.assertEqual(len(reports), len(self.manifest['workers']))
+        self.assertEqual(reports[0]['genesis'], self.pin['genesis'])
+        self.assertEqual([r['stage'] for r in reports[1:]],
+                         ['award', 'final', 'replay', 'award', 'final', 'replay'])
+        with self.assertRaisesRegex(ValueError, 'empty list'):
+            self.prepare(authority_inspections=reports)
+        worker = self.manifest['workers'][-1]
+        path = Path(worker['request']['path'])
+        changed = dict(launch.read(path), fixtureOpening=dict(
+            tokenRoot='d'*128, source='b'*128, tokenizer='c'*128))
+        worker['request'] = self.file(path.name, changed)
+        failed = []
+        with self.assertRaisesRegex(ValueError, 'job opening'):
+            self.prepare(authority_inspections=failed)
+        self.assertEqual(failed, [])
+
+    def test_report_collection_preserves_binary_digest_refusal(self):
+        self.manifest['workerBinary']['sha256'] = '0'*64
+        reports = []
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            self.prepare(authority_inspections=reports)
+        self.assertEqual(reports, [])
 
     def test_two_awards_require_independent_spends_but_allow_alternate_role_authority(self):
         grants = {j: {stage: [{(j, stage)}] for stage in ('mine', 'replay', 'final', 'award')} for j in (1, 2)}

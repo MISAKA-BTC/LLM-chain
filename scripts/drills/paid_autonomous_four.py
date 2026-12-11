@@ -92,7 +92,12 @@ def observation_indices(manifest, count):
     return indices
 
 
-def prepare(manifest):
+def prepare(manifest, *, authority_inspections=None):
+    # Output only: never accept cached authority or skip native validation.
+    if authority_inspections is not None:
+        require(type(authority_inspections) is list and not authority_inspections,
+                'authority inspection output must be an empty list')
+    inspected_authorities = []
     exe = checked_file(manifest['nodeBinary'])
     topology = read(checked_file(manifest['topology']))
     profile = topology['profile']
@@ -214,6 +219,7 @@ def prepare(manifest):
     openings = {}
     for worker, command in zip(manifest['workers'], workers):
         inspected = json.loads(subprocess.check_output([*command, '--inspect-authority'], timeout=60))
+        inspected_authorities.append(inspected)
         if worker['command'] == 'mine-paid-series':
             require(inspected['genesis'] == pin['genesis'], 'inspected miner genesis differs')
             stage, records = 'mine', inspected['jobs']
@@ -256,6 +262,8 @@ def prepare(manifest):
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
+    if authority_inspections is not None:
+        authority_inspections.extend(inspected_authorities)
     return pin, nodes, specs, workers, award_workers, review
 
 

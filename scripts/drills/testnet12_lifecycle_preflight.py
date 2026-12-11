@@ -705,12 +705,14 @@ def inspect_launch(manifest_path,candidate):
     launch=read(manifest_path)
     require(launch['sourceCommit']==candidate['sourceCommit'] and launch['nodeBinary']==candidate['nodeBinary']
             and launch['workerBinary']==candidate['cliBinary'],'worker and node differ from candidate')
-    pin,nodes,specs,workers,_,_=prepare(launch)
+    inspections=[]
+    pin,nodes,specs,workers,_,_=prepare(launch,authority_inspections=inspections)
+    require(len(inspections)==len(workers),'validated native authority inspection count differs')
     require(pin['genesis']==candidate['genesis'],'launch genesis mismatch')
     miners=[(w,argv) for w,argv in zip(launch['workers'],workers) if w['command']=='mine-paid-series']
     require(len(miners)==1,'one native series must cover the complete shared prospective job set')
-    details = [json.loads(subprocess.check_output([*argv, '--inspect-authority'], timeout=60))
-               if worker['command']=='follow-paid-claim' else None for worker,argv in zip(launch['workers'],workers)]
+    details = [report if worker['command']=='follow-paid-claim' else None
+               for worker,report in zip(launch['workers'],inspections)]
     return launch,nodes,miners[0][1],workers,details
 
 

@@ -9,6 +9,27 @@ import testnet12_lifecycle_preflight as preflight
 
 
 class Lifecycle(unittest.TestCase):
+    def test_launch_reuses_reports_from_the_same_validated_prepare(self):
+        from unittest.mock import patch
+        workers = [{'command': 'mine-paid-series'}, {'command': 'follow-paid-claim'}]
+        candidate = dict(sourceCommit='e'*40, nodeBinary={'path':'node'},
+                         cliBinary={'path':'cli'}, genesis='g')
+        manifest = dict(sourceCommit=candidate['sourceCommit'], nodeBinary=candidate['nodeBinary'],
+                        workerBinary=candidate['cliBinary'], workers=workers)
+        report = dict(stage='award', fundingInputs=['same validated native report'])
+        def prepared(value, *, authority_inspections):
+            self.assertIs(value, manifest)
+            self.assertEqual(authority_inspections, [])
+            authority_inspections.extend([{'genesis':'g'}, report])
+            return {'genesis':'g'}, [], [], [['miner'], ['follower']], set(), []
+        with patch.object(preflight, 'read', return_value=manifest), \
+             patch.object(preflight, 'prepare', side_effect=prepared), \
+             patch.object(preflight.subprocess, 'check_output',
+                          side_effect=AssertionError('duplicate native inspection')):
+            result = preflight.inspect_launch('fixture-manifest', candidate)
+        self.assertEqual(result[2], ['miner'])
+        self.assertEqual(result[4], [None, report])
+
     def test_four_peer_cut_retries_only_whole_observations_on_branch_race(self):
         import threading
         from unittest.mock import patch
