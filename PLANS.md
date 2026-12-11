@@ -3988,3 +3988,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 `1cda7eff5` の隔離ビルドは終了101。既存P2の登録見積もりの呼び出しが、変更後の引数型に未対応だった（isolated.log E0308）。候補を `06b1345c8` に更新し、P2の元署名資料を明示的に渡す変更1行で一括ビルドを再開した。記録先は `native-lifecycle-retry-aCDxVqvA`。旧版のPython回帰639件と修正版のRust結果は別の結果として扱う。
 
 修正版 `06b1345c8` の固定checkoutでもPythonドリル全639件を再実行し、終了0。証跡は新記録先の `python-drill-regression.log`。Rustと実台帳の判定は別に記録する。
+
+修正版の隔離ノード、CLI、証跡helperのビルドは終了0。遷移profile出力は埋め込みbuild情報を除き基準と一致した。成果物SHAは修正版記録先の `artifacts.json`。そのCLIで現時点の入力を先行検査した結果は7検査成功・エラー0・保留7。保留は選択枝に依存する登録・Miner・資料提供・seriesと後続役務の運転入力。証跡は `schema-preflight/fixed-06b-native-input-review/report.json`。Rust回帰、通常ノードのビルド、実台帳Preflightは未判定。
