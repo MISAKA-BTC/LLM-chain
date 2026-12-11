@@ -84,14 +84,24 @@ fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entr
 
 impl Fees {
     pub fn open(root: &Path, genesis: Hash64, allow_extension: bool, v7: Option<(Hash64, Hash64, Hash64)>) -> io::Result<Option<Self>> {
-        let Some(mut plan) = read_fee_plan(&root.join("common-fees.json"))? else { return Ok(None) };
+        Self::open_in(root, root, genesis, allow_extension, v7)
+    }
+
+    fn open_in(
+        custody: &Path,
+        journal: &Path,
+        genesis: Hash64,
+        allow_extension: bool,
+        v7: Option<(Hash64, Hash64, Hash64)>,
+    ) -> io::Result<Option<Self>> {
+        let Some(mut plan) = read_fee_plan(&journal.join("common-fees.json"))? else { return Ok(None) };
         if plan.genesis != genesis || plan.maximum_fee_sompi == 0 || plan.entries.is_empty() {
             return Err(invalid("invalid common TB1 fee authority"));
         }
         // The selected custodian keeps its original key, configuration and signed outbox.
         // Each added packet goes through the same input and packet uniqueness checks below.
         let mut original_v7_inputs = HashMap::new();
-        if (allow_extension || v7.is_some()) && let Some(next) = read_fee_plan(&root.join("common-fees-next.json"))? {
+        if (allow_extension || v7.is_some()) && let Some(next) = read_fee_plan(&journal.join("common-fees-next.json"))? {
             if next.genesis != plan.genesis
                 || next.maximum_fee_sompi != plan.maximum_fee_sompi
                 || next.entries.len() <= plan.entries.len()
@@ -180,8 +190,8 @@ impl Fees {
             }
             rows.push((e.assignment, e.packet, point));
         }
-        let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?);
-        let policy = autonomy_policy::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
+        let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&custody.join("ready-fee.seed"))?);
+        let policy = autonomy_policy::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
         if !original_v7_inputs.is_empty() && v7_role_sources.is_empty() {
             return Err(invalid("appended v7 publication has no dedicated generation inputs"));
         }
@@ -196,7 +206,7 @@ impl Fees {
                 return Err(invalid("isolated ROLE reserves require one dedicated payer mandate with the exact generation inputs"));
             }
         }
-        let minimal_payments = minimal_payment::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
+        let minimal_payments = minimal_payment::Policy::open(journal, genesis, plan_id, &payer.verification_key)?;
         if (!resident_lease_policies.is_empty() || !resident_job_policies.is_empty() || !resident_policies.is_empty() || !minimal_randomness_policies.is_empty() || !minimal_review_policies.is_empty() || !minimal_miner_policies.is_empty() || !resident_mining_policies.is_empty() || !role_publication_policies.is_empty()) && policy.is_none() {
             return Err(invalid("resident fee plan requires signed finite operation authority"));
         }
