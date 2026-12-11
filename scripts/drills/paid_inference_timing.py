@@ -31,7 +31,7 @@ class PaidInferenceTiming:
         self.pids[config.stem].add(proc.pid)
         return proc
 
-    def report(self, evidence):
+    def report(self, evidence, chain_clock_mode):
         rows = []
         files = []
         for path in sorted(self.directory.glob('events.*.jsonl')):
@@ -62,12 +62,13 @@ class PaidInferenceTiming:
                 if row.get('worker_path') == 'paid_hex64':
                     rows.append(row)
             files.append(dict(path=str(path), observedBytes=len(data), lastSequence=len(events)))
-        result = match_paid_starts(rows, evidence)
+        result = match_paid_starts(rows, evidence, chain_clock_mode)
         result['telemetryFiles'] = files
         return result
 
 
-def match_paid_starts(rows, evidence):
+def match_paid_starts(rows, evidence, chain_clock_mode):
+    require(chain_clock_mode in ('wall', 'accelerated'), 'missing or unknown chain clock')
     starts = defaultdict(list)
     attempts = defaultdict(dict)
     boots = set()
@@ -110,5 +111,7 @@ def match_paid_starts(rows, evidence):
     require(not any(began <= min(times) <= ended for job, times in starts.items()
                     if job not in (first['job'], second['job'])), 'another job started between the reviewed pair')
     elapsed = ended - began
-    return dict(clock='CLOCK_MONOTONIC', bootId=boots.pop(), jobs=jobs, intervalNs=elapsed,
-                targetSeconds=600, within600Seconds=elapsed <= 600_000_000_000)
+    within_target = elapsed <= 600_000_000_000
+    return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall' and within_target,
+                clock='CLOCK_MONOTONIC', bootId=boots.pop(), jobs=jobs, intervalNs=elapsed,
+                targetSeconds=600, within600Seconds=within_target)

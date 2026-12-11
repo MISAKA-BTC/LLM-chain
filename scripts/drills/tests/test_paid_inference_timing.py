@@ -21,15 +21,24 @@ class PaidCadence(unittest.TestCase):
                     details=dict(outcome='ok', qualified=True)))
 
     def test_interval_at_target_and_one_nanosecond_over(self):
-        self.assertTrue(match_paid_starts(self.rows, self.evidence)['within600Seconds'])
+        self.assertTrue(match_paid_starts(self.rows, self.evidence, 'wall')['within600Seconds'])
         for r in self.rows[3:]:
             r['host_monotonic_ns'] = str(int(r['host_monotonic_ns']) + 1)
-        self.assertFalse(match_paid_starts(self.rows, self.evidence)['within600Seconds'])
+        self.assertFalse(match_paid_starts(self.rows, self.evidence, 'wall')['within600Seconds'])
+
+    def test_accelerated_chain_only_qualifies_functional_run(self):
+        observed = match_paid_starts(self.rows, self.evidence, 'accelerated')
+        self.assertTrue(observed['within600Seconds'])
+        self.assertFalse(observed['wallClockQualification'])
+        self.assertEqual(observed['chainClockMode'], 'accelerated')
+        self.assertTrue(match_paid_starts(self.rows, self.evidence, 'wall')['wallClockQualification'])
+        with self.assertRaises(ValueError):
+            match_paid_starts(self.rows, self.evidence, 'unknown')
 
     def test_receipts_without_new_actual_work_do_not_pass(self):
         for rows in ([], self.rows[3:], self.rows[1:], self.rows[:-1]):
             with self.subTest(rows=len(rows)), self.assertRaises(ValueError):
-                match_paid_starts(rows, self.evidence)
+                match_paid_starts(rows, self.evidence, 'wall')
 
     def test_mismatched_claim_clock_retry_and_intervening_job_are_rejected(self):
         for index, diff in [(5, dict(claim_id='other')), (5, dict(boot_id='other')),
@@ -37,7 +46,7 @@ class PaidCadence(unittest.TestCase):
             rows = self.rows.copy()
             rows[index] = dict(rows[index], **diff)
             with self.subTest(diff=diff), self.assertRaises(ValueError):
-                match_paid_starts(rows, self.evidence)
+                match_paid_starts(rows, self.evidence, 'wall')
         other = dict(self.rows[0], attempt_id='other', job_id='intervening', host_monotonic_ns='10')
         with self.assertRaises(ValueError):
-            match_paid_starts([*self.rows, other], self.evidence)
+            match_paid_starts([*self.rows, other], self.evidence, 'wall')

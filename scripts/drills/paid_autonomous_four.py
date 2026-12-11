@@ -244,6 +244,7 @@ def prepare(manifest):
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[0]['ports']['borsh']}",
               '--paid-devnet-profile', *profile[1:], 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{node['ports']['borsh']}" for node in nodes[1:])]
+    pin['chainClockMode'] = clock['mode']
     return pin, nodes, specs, workers, award_workers, review
 
 
@@ -636,7 +637,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                                     'fresh awards lost the common worker-start checkpoint')
                         result['workerStartBlock'] = baseline
                     if timing:
-                        result['paidInferenceTiming'] = timing.report(evidence)
+                        result['paidInferenceTiming'] = timing.report(evidence, pin['chainClockMode'])
                     publish_review(report, result)
                     if timing:
                         require(result['paidInferenceTiming']['within600Seconds'], 'observed inference interval exceeds 600 seconds')
