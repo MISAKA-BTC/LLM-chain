@@ -128,3 +128,35 @@ fn whole_container_cold_fetch_preserves_bytes_and_rejects_mismatched_or_corrupt_
     assert!(publish(&source, &dir, net, class, root, len).is_err());
     assert_eq!(fs::read_dir(&refused).unwrap().count(), 0);
 }
+
+// The operator supplies a disposable cold cache and a separately pinned model inventory.
+// Exercise the same entry point and policy document as the resident Miner and Panel.
+#[test]
+#[ignore = "requires an operator-supplied model, running provider and empty test cache"]
+fn operator_model_cold_fetch_and_cache_hit_match_the_pinned_container() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Expected {
+        network: Hash64,
+        class: Hash64,
+        inventory: Hash64,
+        file_digest: Hash64,
+        bytes: u64,
+    }
+    let input = std::env::var_os("MISAKA_TEST_REGISTERED_MODEL").expect("separately pinned model record");
+    let expected: Expected = serde_json::from_reader(File::open(input).unwrap()).unwrap();
+    let config = std::env::var_os(POLICY).expect("worker acquisition policy");
+    let policy: Policy = serde_json::from_reader(File::open(config).unwrap()).unwrap();
+    assert!(policy.whole_container);
+    let path = policy.cache_dir.join(expected.network.to_string()).join(expected.class.to_string())
+        .join(format!("{}.palwtir", expected.inventory));
+    assert!(!path.try_exists().unwrap(), "expected a new cold cache");
+    for should_fetch in [true, false] {
+        let (model, fetched) = open(None, expected.network, expected.class, expected.inventory).unwrap();
+        assert_eq!(fetched, should_fetch);
+        assert_eq!(model.class().unwrap().class_id(&expected.inventory), expected.class);
+        assert_eq!(model.inventory_root().unwrap().0, expected.inventory);
+    }
+    assert_eq!(fs::metadata(&path).unwrap().len(), expected.bytes);
+    assert_eq!(Hash64::from_bytes(misaka_palw_tir_artifact::file_digest_v1(&path).unwrap()), expected.file_digest);
+}
