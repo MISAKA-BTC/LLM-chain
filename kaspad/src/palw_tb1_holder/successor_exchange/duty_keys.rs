@@ -45,6 +45,7 @@ impl Intent {
 
 pub(super) struct Worker {
     root: PathBuf,
+    journal: PathBuf,
     params: Params,
     terms: DutyKeyPolicyTermsV1,
     id: Hash64,
@@ -57,7 +58,10 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn open(root: &Path, params: &Params) -> io::Result<Option<Self>> {
-        let Some(raw) = bounded_packet(&root.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
+        Self::open_in(root, root, params)
+    }
+    fn open_in(root: &Path, journal: &Path, params: &Params) -> io::Result<Option<Self>> {
+        let Some(raw) = bounded_packet(&journal.join(DUTY_KEY_POLICY_FILE), 65536)? else { return Ok(None); };
         let signed: SignedDutyKeyPolicyV1 = serde_json::from_slice(&raw)?;
         let keys = signed.verify()?;
         let terms = signed.terms;
@@ -70,14 +74,14 @@ impl Worker {
             }
         { return Err(invalid("duty key authority changes its exact native profile")); }
         let id = terms.id()?;
-        retain_once(root, "resident-duty-key-authority-v1", id.as_byte_slice())?;
-        let mut me = Self { root: root.into(), params: params.clone(), terms, id, keys,
-            activation: deferred::restored_cut(root)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
+        retain_once(journal, "resident-duty-key-authority-v1", id.as_byte_slice())?;
+        let mut me = Self { root: root.into(), journal: journal.into(), params: params.clone(), terms, id, keys,
+            activation: deferred::restored_cut(journal)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
         me.restore_intents()?;
         Ok(Some(me))
     }
     fn restore_intents(&mut self) -> io::Result<()> {
-        let root = &self.root;
+        let root = &self.journal;
         let mut gap = false;
         for index in 0..self.terms.maximum_bindings {
             let Some(bytes) = bounded_packet(&root.join(self.name(usize::from(index), "intent")), 2048)? else {
@@ -296,7 +300,7 @@ impl Worker {
             || count.checked_mul(2 * width).is_none_or(|n| n > self.terms.maximum_retained_bytes)
         { return Err(invalid("finite duty key signature or retained-byte allowance exhausted")); }
         let index = self.intents.len();
-        retain_once(&self.root, &self.name(index, "intent"), &borsh::to_vec(intent)?)?;
+        retain_once(&self.journal, &self.name(index, "intent"), &borsh::to_vec(intent)?)?;
         self.intents.push(intent.clone());
         Ok(index)
     }
@@ -307,7 +311,7 @@ impl Worker {
         let proposal: Option<DefaultScheduleProposal> = if intent.proposal.is_empty() { None }
             else { Some(borsh::from_slice(&intent.proposal)?) };
         let expected = proposal.as_ref().map(|_| intent.terms);
-        let saved = bounded_packet(&self.root.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
+        let saved = bounded_packet(&self.journal.join(self.name(index, "packet")), common_keys::SCHEDULE_PAYLOAD_LEN)?;
         if self.uses_v7_fee_pools() && saved.is_none() {
             self.time(native.get_virtual_daa_score(), true)?;
         }
@@ -352,7 +356,7 @@ impl Worker {
         }
         let payload = result.ok_or(io::ErrorKind::WouldBlock)?;
         // Persist before checking a changing tip: recover the same signed bytes.
-        retain_once(&self.root, &self.name(index, "packet"), &payload)?;
+        retain_once(&self.journal, &self.name(index, "packet"), &payload)?;
         handover_votes::current(native, tip, import)?;
         if !native.palw_tb1_check_duty_key_packet(tip, intent.assignment, intent.seat, &payload)? {
             return Err(io::ErrorKind::WouldBlock.into());

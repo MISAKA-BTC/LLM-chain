@@ -104,6 +104,7 @@ impl Pending {
         }
         let worker = Worker {
             root: root.into(),
+            journal: activation_journal.into(),
             params: params.clone(),
             terms: terms.clone(),
             id: terms.id()?,
@@ -121,7 +122,7 @@ impl Pending {
             me.restore(&bundle)?;
             return Ok(None);
         }
-        if root.join(DUTY_KEY_POLICY_FILE).try_exists()? || root.join(OP).try_exists()? {
+        if activation_journal.join(DUTY_KEY_POLICY_FILE).try_exists()? || activation_journal.join(OP).try_exists()? {
             return Err(invalid("deferred successor conflicts with pre-existing signed policies"));
         }
         Ok(Some(me))
@@ -202,8 +203,8 @@ impl Pending {
             &ml_dsa_87::MLDSA87Signature::new(proof),
         )
         .map_err(|_| invalid("invalid deferred payer signature"))?;
-        retain_once(root, DUTY_KEY_POLICY_FILE, &serde_json::to_vec(&bundle.duty)?)?;
-        retain_once(root, OP, &serde_json::to_vec(&bundle.payer)?)?;
+        retain_once(&self.activation_journal, DUTY_KEY_POLICY_FILE, &serde_json::to_vec(&bundle.duty)?)?;
+        retain_once(&self.activation_journal, OP, &serde_json::to_vec(&bundle.payer)?)?;
         Ok(())
     }
     fn live_cut(
