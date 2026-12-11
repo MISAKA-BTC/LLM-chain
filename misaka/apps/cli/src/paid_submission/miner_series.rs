@@ -156,7 +156,7 @@ pub(crate) async fn run(
         if target.is_some() && let Some(role)=&job.role_inputs {
             role_funding_files.extend(role.funding_files(base).into_iter().map(|path|(index,path)));
         }
-        if target.is_some() {
+        if target.is_some() || quote_only {
             capacity_jobs.push(follow_on::CapacityJob::new(job.assignment,root.join(job.assignment.directory_name()),
                 request.clone(),miner.clone(),signers.clone(),&inputs)?);
         }
@@ -183,7 +183,8 @@ pub(crate) async fn run(
             if let Some(guard)=guard {guard.bind_series_funding(funding.clone());}
         }
     }
-    let series_capacity=target.as_ref().map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs));
+    let mut capacity_jobs=Some(capacity_jobs);
+    let series_capacity=target.as_ref().map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs.take().unwrap_or_default()));
     if let Some(capacity)=&series_capacity {
         for (_,_,_,_,guard) in &mut pending {
             if let Some(guard)=guard { guard.bind_series_capacity(capacity.clone()); }
@@ -196,6 +197,9 @@ pub(crate) async fn run(
         let anchor=match checkpoint {Some(pin)=>Some(pin.open(&node).await?),None=>None};
         let tip=super::worker_sink(&node).await?;
         let (view,head)=super::selected_carriage(&node,tip).await?;
+        let series_capacity=series_capacity.or_else(|| node.params.isolated_gc2_profile_at(head.daa_score)
+            .filter(|profile|profile.manifest().version==2)
+            .map(|_|follow_on::SeriesCapacity::new(series.genesis,capacity_jobs.take().unwrap_or_default())));
         let mut ordinary=series_capacity.is_none().then(super::ordinary_capacity::Review::new);
         let mut jobs=Vec::new();let mut prior=Vec::new();
         for (index,(selector,_,inputs,_,guard)) in pending.iter().enumerate() {
@@ -219,7 +223,7 @@ pub(crate) async fn run(
         }
         let capacity=match series_capacity {
             Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
-            None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(),
+            None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(&node,&view,&head)?,
         };
         let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
