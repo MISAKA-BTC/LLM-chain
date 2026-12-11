@@ -3949,3 +3949,9 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 隔離genesis `0f42deac…` の初回資金配賦は、Miner・Panel用40出力とholder用65出力の計105出力を4台で照合した。分割手数料実績は0.2625 BILI。停止直前の4台共通観測はvirtual DAA 205、最後の収載記録はDAA 206・Blue 413。保存した264個のDBファイルから引き継ぐ。証跡は `fresh-functional-clock-t5x76jjE/{worker-fee-outputs-confirmed,holder-fee-outputs-confirmed,stopped-75d-handoff}.json`。
 
 後継世代用には同じgenesisの既存bond 0〜3に限り、各26出力・計104出力、各0.1 BILIを追加承認。分割手数料は1件0.005 BILI・通算0.52 BILI以下、役務手数料は配賦額の内側で通算0.728 BILI以下。各世代の原契約・役割・期限を照合してから使用する。承認記録は `fresh-functional-clock-t5x76jjE/successor-104-authorized-scope.json`。この承認の時点で新規Job・Claim・G14 Final・受賞はいずれも0件、実時間の推論開始間隔は未観測。
+
+後継104出力の配賦が完了した。DAA 260・Blue 521の同一選択ブロック `e0b314f7…e8ee76b` で、4台それぞれのUTXOから各席26出力と初回105出力を照合した。合計209出力は非重複・未使用。後継配賦10.4 BILI、分割実費0.26 BILI、役務費支出0。中断後は署名済みの同一取引を再送した。全台正常停止。証跡は `fresh-functional-clock-t5x76jjE/successor-holder-fee-outputs-confirmed.json`。
+
+4台の全4モデル（BASE、Qwen 8K、Qwen 2M、SmolLM2）を同一tipで照合した。いずれも採掘許可・市場・選択epoch配分・委員登録が未成立。SmolLM2には実コンテナがある。既存契約で新規Jobに使える採択済みモデルはこの台帳で0件。証跡は `fresh-functional-clock-t5x76jjE/four-node-selected-class-inventory-1796947397729934000.json`。source要求はcoinbaseに記録し、source専用のlifecycle費用は0。
+
+通常経路の障害処理は、CLIが通信切断時に同一profileへ再接続し、署名済みjournalから同一packetを再送する。予約不足はselected parentで再見積りし、EXEC期限切れは記録後に次のJobへ進む。資料取得は認証済みoffsetで再開し、Panel遅延は元の期限まで待機する。未承認・未解決Court・原本不一致時は成功として進めない。今回の4台実走で確認した復元・再送は初期役務と資金配賦の段階まで。新規Claimの実行中に各障害を起こして次のJobまで進む検証は未完了。
