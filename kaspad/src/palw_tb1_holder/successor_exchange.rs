@@ -232,6 +232,17 @@ impl Exchange {
             }).transpose()?;
         let duty_keys = duty_keys::Worker::open(root, params)?;
         let v7 = duty_keys.as_ref().filter(|worker| worker.uses_v7_fee_pools()).map(|worker| worker.initial_fee_scope());
+        let initial_fees = match &deferred_duty {
+            Some(pending) => pending.has_initial_fee_entries()?,
+            None => true,
+        };
+        let fees = if initial_fees {
+            funding::Fees::open(root, params.genesis.hash,
+                params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
+                    || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?
+        } else {
+            None
+        };
         Ok(Some(Self {
             settings,
             schedule: schedule::Worker::new(params.palw_winner_schedule_policy()),
@@ -243,9 +254,7 @@ impl Exchange {
             deferred_duty,
             additional_successor,
             new_payload_admission: false,
-            fees: funding::Fees::open(root, params.genesis.hash,
-                params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())
-                    || params.isolated_court_schedule_active_at(kaspa_consensus_core::palw_gc2::court_schedule::FROM_DAA), v7)?,
+            fees,
             root: root.into(),
             listener,
             current_assignment: None,

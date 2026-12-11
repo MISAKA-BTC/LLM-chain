@@ -96,7 +96,7 @@ impl Fees {
         v7: Option<(Hash64, Hash64, Hash64)>,
     ) -> io::Result<Option<Self>> {
         let Some(mut plan) = read_fee_plan(&journal.join("common-fees.json"))? else { return Ok(None) };
-        if plan.genesis != genesis || plan.maximum_fee_sompi == 0 || plan.entries.is_empty() {
+        if plan.genesis != genesis || plan.maximum_fee_sompi == 0 || (plan.entries.is_empty() && v7.is_none()) {
             return Err(invalid("invalid common TB1 fee authority"));
         }
         // The selected custodian keeps its original key, configuration and signed outbox.
@@ -124,6 +124,9 @@ impl Fees {
                 }
             }
             plan = next;
+        }
+        if plan.entries.is_empty() {
+            return Err(invalid("successor-only funding requires dedicated extension inputs"));
         }
         let plan_bytes = borsh::to_vec(&plan)?;
         let plan_id = autonomy_policy::plan_id(&plan_bytes);
@@ -1052,7 +1055,7 @@ impl Exchange {
         config: &Config,
         spent: impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(Hash64, u64, Transaction)>> {
-        if self.fees.is_none() {
+        if self.fees.is_none() && self.deferred_duty.is_none() && self.additional_successor.is_none() {
             return Ok(None);
         }
         let tip = native.get_sink();
@@ -1103,6 +1106,9 @@ impl Exchange {
                     }
                 }
             }
+        }
+        if self.fees.is_none() {
+            return Ok(None);
         }
         match self.funded_role(native, config, tip, status.epoch, &spent) {
             Ok(Some(tx)) => return Ok(Some((tip, status.epoch, tx))),

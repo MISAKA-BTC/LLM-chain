@@ -157,14 +157,19 @@ impl Pending {
         }
         Ok(Some(me))
     }
+    pub(in crate::palw_tb1_holder) fn has_initial_fee_entries(&self) -> io::Result<bool> {
+        let base: CommonFeePlanV1 = load(&self.activation_journal, "common-fees.json")?
+            .ok_or_else(|| invalid("missing initial fee plan"))?;
+        Ok(!base.entries.is_empty())
+    }
+
     fn check_plan(&self) -> io::Result<()> {
         let base: CommonFeePlanV1 = load(&self.activation_journal, "common-fees.json")?
             .ok_or_else(|| invalid("missing original plan for this successor authorization"))?;
         let next: CommonFeePlanV1 = load(&self.activation_journal, "common-fees-next.json")?
             .ok_or_else(|| invalid("missing appended plan for this successor authorization"))?;
         let payer = &self.scope.payer;
-        if base.entries.is_empty()
-            || base.genesis != self.worker.terms.genesis
+        if base.genesis != self.worker.terms.genesis
             || next.genesis != base.genesis
             || base.maximum_fee_sompi != next.maximum_fee_sompi
             || next.maximum_fee_sompi != payer.maximum_fee_per_action_sompi
