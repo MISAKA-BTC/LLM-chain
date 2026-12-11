@@ -14,6 +14,14 @@ use tokio::task::{JoinError, JoinHandle};
 #[derive(Default, Clone)]
 pub(super) struct Refresh(Arc<AtomicBool>);
 impl Refresh {
+    #[cfg(feature = "private-integration-clock")]
+    pub(super) fn final_reply(&self, current: impl Fn() -> bool, verified: impl FnOnce() -> Option<u64>) -> Option<u64> {
+        if !self.requested() || !current() {
+            return None;
+        }
+        verified().filter(|_| current())
+    }
+
     pub(super) fn requested(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -63,6 +71,29 @@ pub(super) async fn on_admission<F: Future<Output = bool>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "private-integration-clock")]
+    #[test]
+    fn final_window_keeps_only_verified_replies_for_the_original_parent() {
+        let refresh = Refresh::default();
+        assert_eq!(refresh.final_reply(|| true, || panic!("no refresh")), None);
+        refresh.0.store(true, Ordering::Release);
+        assert_eq!(refresh.final_reply(|| false, || panic!("parent moved")), None);
+        assert_eq!(refresh.final_reply(|| true, || None), None);
+        assert_eq!(refresh.final_reply(|| true, || Some(37)), Some(37));
+        let checks = std::cell::Cell::new(0);
+        assert_eq!(
+            refresh.final_reply(
+                || {
+                    checks.set(checks.get() + 1);
+                    checks.get() == 1
+                },
+                || Some(17)
+            ),
+            None
+        );
+    }
+
     use std::sync::atomic::AtomicUsize;
     #[tokio::test]
     async fn completed_solution_and_disabled_watch_never_discard_a_nonce() {

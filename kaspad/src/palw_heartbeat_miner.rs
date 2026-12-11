@@ -790,7 +790,7 @@ impl PalwHeartbeatMinerService {
                 let auxiliary = private_heartbeat::PrivateNonceSource::for_header(&header0, &network_id, heartbeat_work_log2);
                 // A local accelerator can finish well before a full CPU search window.
                 let window = if auxiliary.is_some() { 256 } else { NONCES_PER_CHECK };
-                return grind_nonce_windows_v1(
+                let outcome = grind_nonce_windows_v1(
                     NONCES_PER_TEMPLATE,
                     window,
                     |range| {
@@ -801,6 +801,18 @@ impl PalwHeartbeatMinerService {
                     shutting_down,
                     superseded,
                 );
+                // An accelerator may have published its reply during the CPU
+                // window. Before refreshing an unchanged parent, check that
+                // reply against the original header with the native verifier.
+                if outcome == GrindOutcomeV1::Superseded
+                    && let Some(nonce) = signal.final_reply(
+                        || !shutting_down() && watcher.get_virtual_parents() == parents,
+                        || auxiliary.as_ref().and_then(|source| source.verified(&solves)),
+                    )
+                {
+                    return GrindOutcomeV1::Found(nonce);
+                }
+                return outcome;
             }
             grind_nonces_v1(NONCES_PER_TEMPLATE, NONCES_PER_CHECK, solves, shutting_down, superseded)
         });
