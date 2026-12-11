@@ -1619,6 +1619,7 @@ async fn mine_authorized_assignment(
         None => None,
     };
     let mut series = series;
+    let mut model_checked = false;
     let mut journal = None;
     let mut last_tip = None;
     let mut prepared = None;
@@ -1687,6 +1688,19 @@ async fn mine_authorized_assignment(
             if worker_sink(&node).await? != tip { continue; }
             return Err(expired_mining_window("registration", serde_json::json!(assignment), &head, view.parent, None, Some(intent.deadline())));
         }
+        if !model_checked {
+            match intent.warm_model(&node.params, &view.state, head.daa_score) {
+                Ok(checked) => model_checked = checked,
+                Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    last_tip = None;
+                    continue;
+                }
+                Err(e) => return Err(error(e)),
+            }
+            if worker_sink(&node).await? != tip { continue; }
+        }
         let Some(ready) = view.state.tb1_common_joint_ready(assignment).map_err(error)? else { prepared = None; continue };
         if view.state.tb1_common_preparation_assignment(ready.block) != Some(assignment) {
             return Err(error("joint Ready differs from the selected common PREPARED assignment"));
@@ -1726,6 +1740,12 @@ async fn mine_authorized_assignment(
                 .quote(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), opening);
             let unsigned = match unsigned {
                 Ok(quote) => quote,
+                Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    last_tip = None;
+                    continue;
+                }
                 Err(refusal) => {
                     if let Some(capacity) = refusal.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() {
                         println!("{}", serde_json::json!({
@@ -1750,6 +1770,12 @@ async fn mine_authorized_assignment(
         }
         let mut packet = match request.sign(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot, opening.as_ref()) {
             Ok(packet) => packet,
+            Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
+                eprintln!("{e}");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                last_tip = None;
+                continue;
+            }
             Err(refusal) => {
                 let Some(capacity) = refusal.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() else {
                     return Err(error(refusal));

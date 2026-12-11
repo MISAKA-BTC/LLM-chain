@@ -23,6 +23,8 @@ use misaka_palw_remote::tb1_exposure::{
     qf1::{Qf1Prompt, Qf1Use},
 };
 use serde::Deserialize;
+use misaka_palw_remote::registered_artifact::{self, FetchStage};
+use kaspa_consensus_core::palw_artifact_identity_v1::palw_registered_inventory_root_v1;
 pub mod p2_opening;
 use p2_opening::{Phase, SignedOpening};
 use std::path::PathBuf;
@@ -89,7 +91,7 @@ struct Hex64Opening {
 #[serde(deny_unknown_fields)]
 pub struct RegistrationRequest<P = Hash64> {
     hex64: Option<Hex64Opening>,
-    artifact: PathBuf,
+    artifact: Option<PathBuf>,
     pub tokenizer: PathBuf,
     pub job: PathBuf,
     #[serde(alias = "quote_borsh")]
@@ -123,6 +125,36 @@ enum Quote {
         limits: kaspa_consensus_core::palw_model_market_v1::moe2::Moe2QuantityLimits,
         price_limits: kaspa_consensus_core::palw_model_market_v1::moe2::Moe2PriceLimits,
     },
+}
+
+fn selected_registration_inventory(state: &PalwChainStateV2, class: Hash64, root: Hash64) -> bool {
+    palw_registered_inventory_root_v1(state, &class).is_some_and(|inventory| inventory.hash() == root)
+        && state.tir_class_v1(&class).is_some_and(|record| record.class_id(&root) == class)
+}
+
+impl<P> RegistrationRequest<P> {
+    /// Before the narrow close window, acquire only a model actually admitted at this
+    /// selected point. The full quote, funding and admission checks still run at close.
+    fn warm_model(&self, params: &Params, state: &PalwChainStateV2, daa: u64) -> Result<bool, Box<dyn std::error::Error>> {
+        if self.hex64.is_none() || self.artifact.as_ref().is_some_and(|path| path.exists()) {
+            return Ok(true);
+        }
+        let Some(decision) = state.common_admission_decision(self.accepted) else { return Ok(false) };
+        let class = decision.proposal.model;
+        let inventory = decision.proposal.artifact_root;
+        let cut = params.palw_current_protocol_cut();
+        if daa >= self.deadline_exclusive || !decision.yes
+            || !kaspa_consensus_core::palw_tb1::mad2_admission::registration::registered_hex64_active(params, daa)
+            || state.effective_admission_receipt_at_cut(class, daa, cut) != Some((self.accepted, decision))
+            || !state.model_mining_authorized_at_cut(class, daa, cut)
+            || !selected_registration_inventory(state, class, inventory)
+        {
+            return Ok(false);
+        }
+        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        registered_artifact::open_for_stage(self.artifact.as_deref(), network, class, inventory, FetchStage::PaidRegistration)?;
+        Ok(true)
+    }
 }
 
 /// The preparation header commits to its selected parent's ledger. A vote or
@@ -177,10 +209,18 @@ pub async fn prepare_online(
     preparation: Hash64, rounds: &QualifiedExecPanel, tip: &kaspa_rpc_core::RpcHeader, path: &std::path::Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let request: RegistrationRequest = serde_json::from_slice(&read(path, 64 << 10)?)?;
-    let (blue, daa) = crate::paid_hex64::candidate_clock(client, params, tip, &request.close_funding).await?;
+    let (mut blue, mut daa) = crate::paid_hex64::candidate_clock(client, params, tip, &request.close_funding).await?;
     if !rounds.exec().accepts_exec_close_at(blue, daa) {
         return Err(format!("candidate blue {blue}, DAA {daa} cannot carry EXEC close at blue {} before release DAA {}",
             rounds.exec().close_blue_score, rounds.exec().release_from_daa).into());
+    }
+    if request.hex64.is_some() && !request.artifact.as_ref().is_some_and(|path| path.exists()) {
+        if request.parent != tip.hash || daa >= request.deadline_exclusive || rounds.panel().release_from_daa >= request.deadline_exclusive {
+            return Err("registration source or deadline does not permit acquisition at this candidate".into());
+        }
+        request.warm_model(params, state, daa)?;
+        (blue, daa) = crate::paid_hex64::candidate_clock(client, params, tip, &request.close_funding).await?;
+        if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("EXEC close window changed during model acquisition".into()); }
     }
     let opening = p2_opening::selected(client, params, rounds, request.p2_opening.as_deref()).await?;
     prepare_at_clock(params, state, preparation, rounds, tip.hash, blue, daa, request, None, Phase::AtClose(opening.as_ref()))
@@ -213,6 +253,10 @@ impl RegistrationIntent {
         seed(self.0.funder_seed.as_deref().ok_or("paid close requires funder authorization")?)?;
         let owner = ml_dsa_87::generate_key_pair(seed(&self.0.owner_seed)?);
         Ok(kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner.verification_key))
+    }
+
+    pub fn warm_model(&self, params: &Params, state: &PalwChainStateV2, daa: u64) -> Result<bool, Box<dyn std::error::Error>> {
+        self.0.warm_model(params, state, daa)
     }
 
     pub fn slot(&self) -> u64 { self.0.slot }
@@ -471,6 +515,19 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         preview["roomBeforeRegistration"] = serde_json::json!(room);
         Some(preview)
     } else { None };
+    let artifact = if request.hex64.is_some() {
+        if !selected_registration_inventory(state, class, inventory) {
+            return Err("selected registration class differs from its inventory".into());
+        }
+        let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
+        let (model, acquired) = registered_artifact::open_for_stage(request.artifact.as_deref(), network, class, inventory, FetchStage::PaidRegistration)?;
+        // A P2 Review is unsigned; its caller reopens its exact selected header before sealing.
+        // An actual close or close quote must restart from a fresh candidate after remote I/O.
+        if acquired && !matches!(phase, Phase::Review(_)) { return Err(crate::paid_hex64::ModelFetchPending::refresh().into()); }
+        model
+    } else {
+        misaka_palw_tir_exec::node::TirArtifactV1::open(request.artifact.as_deref().ok_or("private QF1 fixture requires its artifact")?)?
+    };
     let funder = match phase {
         Phase::Review(_) | Phase::Inspect(_) => None,
         Phase::AtClose(_) => Some(ml_dsa_87::generate_key_pair(seed(
@@ -481,7 +538,6 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     if funder.as_ref().is_some_and(|f| bond.pubkey.as_slice() != f.verification_key.as_slice()) {
         return Err("funding bond key differs".into());
     }
-    let artifact = misaka_palw_tir_exec::node::TirArtifactV1::open(&request.artifact)?;
     let input = read(&request.job, 32 << 10)?;
     let tokenizer_bytes = read(&request.tokenizer, 32 << 20)?;
     let mut panel_directions = Vec::new();
@@ -945,7 +1001,14 @@ mod assignment_intent_tests {
         assert_eq!(discovered.parent, None);
         input["parent"] = serde_json::json!(id);
         assert_eq!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().parent, id);
-        assert_eq!(serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input).unwrap().parent, Some(id));
+        assert_eq!(serde_json::from_value::<RegistrationRequest<Option<Hash64>>>(input.clone()).unwrap().parent, Some(id));
+        assert_eq!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().artifact, Some("model".into()));
+        input.as_object_mut().unwrap().remove("artifact");
+        assert!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().artifact.is_none());
+        let intent = RegistrationIntent::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert!(intent.0.artifact.is_none());
+        // Without a selected MAD2 decision there is no network acquisition or payer-key read.
+        assert!(!intent.warm_model(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &PalwChainStateV2::genesis(), 10).unwrap());
     }
 
     #[test]

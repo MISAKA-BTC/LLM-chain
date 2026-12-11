@@ -704,6 +704,8 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
             let extra=panel_fee_quotes(node,view,inputs)?;check_quote_group_mass(&node.params,&quote,&extra)?;
             quote["panelDirectionFeeQuotes"]=json!(extra);quote["status"]=json!("native-unsigned-admission-quote");Ok(quote)
         }
+        Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() =>
+            Ok(json!({"status":"awaiting-selected-model","reason":e.to_string(),"signatures":0,"privateKeyReads":0})),
         Err(e)=>match e.downcast_ref::<misaka_cli::paid_registration::CourtCapacityRefusal>() {
             Some(capacity)=>Ok(json!({"status":"court-capacity-refused","reason":capacity.reason(),"nativeCapacity":capacity.details(),
                 "stateParent":view.parent,"candidateBlue":blue,"candidateDaa":daa,"signatures":0,"privateKeyReads":0,

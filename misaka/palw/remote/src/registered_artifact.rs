@@ -54,7 +54,32 @@ fn local(path: &Path) -> Result<Option<TirArtifactV1>> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum FetchStage {
+    PaidRegistration,
+    RegisteredExecution,
+}
+
+impl FetchStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PaidRegistration => "paid_registration",
+            Self::RegisteredExecution => "registered_execution",
+        }
+    }
+}
+
 pub fn open(path: Option<&Path>, network: Hash64, class: Hash64, root: Hash64) -> Result<(TirArtifactV1, bool)> {
+    open_for_stage(path, network, class, root, FetchStage::RegisteredExecution)
+}
+
+pub fn open_for_stage(
+    path: Option<&Path>,
+    network: Hash64,
+    class: Hash64,
+    root: Hash64,
+    stage: FetchStage,
+) -> Result<(TirArtifactV1, bool)> {
     if let Some(path) = path
         && let Some(artifact) = local(path)?
     {
@@ -68,7 +93,7 @@ pub fn open(path: Option<&Path>, network: Hash64, class: Hash64, root: Hash64) -
         return Err("registered model fetch policy exceeds byte limit".into());
     }
     let policy: Policy = serde_json::from_slice(&bytes)?;
-    policy.fetch(network, class, root)
+    policy.fetch(network, class, root, stage)
 }
 
 /// A resident worker releases its old chain view after a cold fetch. Its next ordinary poll checks the
@@ -89,7 +114,7 @@ pub(crate) fn open_selected(path: &Path, network: Hash64, class: Hash64, root: H
 }
 
 impl Policy {
-    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64) -> Result<(TirArtifactV1, bool)> {
+    fn fetch(&self, network: Hash64, class: Hash64, root: Hash64, stage_kind: FetchStage) -> Result<(TirArtifactV1, bool)> {
         if !self.helper.is_absolute()
             || !self.cache_dir.is_absolute()
             || self.providers.trim().is_empty()
@@ -137,7 +162,7 @@ impl Policy {
             return Err("insufficient cache space for the bounded registered model download".into());
         }
         let stage = tempfile::tempdir_in(&dir)?;
-        self.run_hook(stage.path(), network, class, root, deadline)?;
+        self.run_hook(stage.path(), network, class, root, deadline, stage_kind)?;
         let staged = stage.path().join(name);
         let meta = fs::symlink_metadata(&staged)?;
         if !meta.is_file() || meta.len() == 0 || meta.len() > self.max_file_bytes {
@@ -155,11 +180,12 @@ impl Policy {
         Ok((TirArtifactV1::open(&target)?, true))
     }
 
-    fn run_hook(&self, dir: &Path, network: Hash64, class: Hash64, root: Hash64, deadline: Instant) -> Result<()> {
+    fn run_hook(&self, dir: &Path, network: Hash64, class: Hash64, root: Hash64, deadline: Instant, stage: FetchStage) -> Result<()> {
         if Instant::now() >= deadline {
             return Err("registered model acquisition timed out".into());
         }
         let mut cmd = Command::new(&self.helper);
+        cmd.env("MISAKA_ARTIFACT_FETCH_STAGE", stage.label());
         let mut drop_arg = std::ffi::OsString::from("drop_dir=");
         drop_arg.push(dir);
         cmd.arg("artifact-hook").arg("--network-domain").arg(network.to_string()).arg("--providers").arg(&self.providers);
@@ -236,6 +262,40 @@ mod tests {
     }
 
     #[test]
+    fn cold_hook_observes_its_callers_registration_or_execution_stage() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("stage-helper");
+        fs::write(
+            &helper,
+            r#"#!/bin/sh
+for arg do
+    case "$arg" in drop_dir=*) dest=${arg#drop_dir=} ;; esac
+done
+printf '%s' "$MISAKA_ARTIFACT_FETCH_STAGE" > "$dest/observed"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = Policy {
+            helper,
+            providers: "test-provider".into(),
+            cache_dir: dir.path().into(),
+            max_file_bytes: 1 << 20,
+            whole_container: true,
+            max_memory_bytes: 1 << 30,
+            timeout_seconds: 10,
+        };
+        let id = Hash64::from_bytes([1; 64]);
+        for (stage, expected) in
+            [(FetchStage::PaidRegistration, "paid_registration"), (FetchStage::RegisteredExecution, "registered_execution")]
+        {
+            policy.run_hook(dir.path(), id, id, id, Instant::now() + Duration::from_secs(10), stage).unwrap();
+            assert_eq!(fs::read_to_string(dir.path().join("observed")).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn unbounded_or_relative_acquisition_policy_is_refused_before_launch() {
         let dir = tempfile::tempdir().unwrap();
         let mut policy = Policy {
@@ -248,10 +308,10 @@ mod tests {
             timeout_seconds: 1,
         };
         let hash = Hash64::from_bytes([9; 64]);
-        assert!(policy.fetch(hash, hash, hash).is_err());
+        assert!(policy.fetch(hash, hash, hash, FetchStage::RegisteredExecution).is_err());
         policy.helper = dir.path().join("palw-evidence");
         policy.max_file_bytes = 0;
-        assert!(policy.fetch(hash, hash, hash).is_err());
+        assert!(policy.fetch(hash, hash, hash, FetchStage::RegisteredExecution).is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

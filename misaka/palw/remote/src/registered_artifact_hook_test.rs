@@ -76,13 +76,13 @@ fn registered_model_cold_hook_rejects_wrong_network_and_reuses_verified_cache() 
     };
     let wrong = Hash64::from_bytes([8; 64]);
     let class = manifest.v2_class();
-    assert!(policy.fetch(wrong, class, root).is_err());
+    assert!(policy.fetch(wrong, class, root, FetchStage::RegisteredExecution).is_err());
     assert!(!policy.cache_dir.join(wrong.to_string()).join(class.to_string()).join(format!("{root}.palwtir")).exists());
-    let (artifact, cold) = policy.fetch(network, class, root).unwrap();
+    let (artifact, cold) = policy.fetch(network, class, root, FetchStage::RegisteredExecution).unwrap();
     assert!(cold);
     assert_eq!(artifact.inventory_root().unwrap(), (root, manifest.leaf_hashes.len() as u32));
     policy.helper = dir.path().join("now-unavailable");
-    assert!(!policy.fetch(network, class, root).unwrap().1);
+    assert!(!policy.fetch(network, class, root, FetchStage::RegisteredExecution).unwrap().1);
 }
 
 #[test]
