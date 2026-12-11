@@ -3969,3 +3969,7 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 `03c6a519d` で通常ノード、隔離ノード、CLI、資料供給helperの4成果物を固定し、SHA-256を記録した。通常登録のモデル指定を省略する回帰と取得段階の識別、holder 64件、通常Miner 71件が成功した。同じ固定版のモデル1,866,691,136 Bを空のキャッシュへHTTP取得し、元ファイルのSHA-256と再利用を照合した（37.70秒）。証跡は `mac-candidate-verification-bBMwdB1P/registration-checked-XoDeOut2/` と `checked-registration-model/result.json`。
 
 同版でgenesis `0f42deac…` の元4台を再開し、承認された委員登録・資本・Panel用の8出力（各4.16625 BILI）を収載。分割料合計0.02 BILI、通常ROLEの初代4件のKEY登録を4台で確認した。MAD2委員4席の同意を署名・保存し、同意取引を作成した。続くモデル登録は、配賦先worker0の鍵がgenesisの指定registrantと異なり、署名前の照合で停止した。停止時DAA 276、Blue 553。同意取引は未送信で、委員登録・BFT投票・モデル資本配賦・現台帳の新規Finalは未成立。保存先は `fresh-functional-clock-t5x76jjE/{stopped-after-model-operations.json,model-bootstrap-preparation/execution}`。承認済みの元8本と原署名を保存し、登録料1本を指定registrantに移す訂正取引を別に扱う。
+
+### 全工程のPreflightと無人運転の判定（2026-12-11）
+
+以後の進捗は[統合試験計画・残件・段階別合格条件](docs/devnet/testnet12-integration-readiness.md)および[全体状態遷移・依存関係](docs/devnet/testnet12-lifecycle-contracts.md)で管理する。隔離台帳ではSmolLM2のBFT YES、採掘許可、市場生成、資本配賦のpendingまでを4台で確認した。元の選択枝での実効化はDAA 1452が必要。経済的成熟、次回Jobの成立、無人連続合格は各々の証跡で判定する。
