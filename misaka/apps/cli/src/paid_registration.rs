@@ -129,7 +129,7 @@ enum Quote {
 
 fn selected_registration_inventory(state: &PalwChainStateV2, class: Hash64, root: Hash64) -> bool {
     palw_registered_inventory_root_v1(state, &class).is_some_and(|inventory| inventory.hash() == root)
-        && state.tir_class_v1(&class).is_some_and(|record| record.class_id(&root) == class)
+        && state.tir_class_v1(&class).is_some_and(|record| record.facts.class_id == class)
 }
 
 impl<P> RegistrationRequest<P> {
