@@ -11,6 +11,8 @@
 //!
 //!   (DA16, the public artifact — every leaf checked against the CHAIN's roots: the class id and artifact root you pass. NON-CONSENSUS,
 //!   optional off-chain tooling since ADR-0177: no court or lease backs it, and the chain never reads its result)
+//!   palw-evidence container-publish --file <PALWTIR1> --root <provider-dir> --network-domain <hex> --class <hex> --artifact-root <hex> --max-container-bytes <bytes>
+//!   palw-evidence artifact-hook --max-container-bytes <bytes> --network-domain <hex> --providers <list> <class> <root> drop_dir=<dir>
 //!   palw-evidence artifact-fetch  --network-domain <hex> --class <hex> --artifact-root <hex> [--kernel-root <hex>] --providers <list> --into <dir>
 //!   palw-evidence artifact-verify --network-domain <hex> --class <hex> --artifact-root <hex> --kernel-root <hex> --providers <list>
 //!   palw-evidence artifact-status --network-domain <hex> --class <hex> --artifact-root <hex> --providers <list>
@@ -190,18 +192,45 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_else(|| die("usage: palw-evidence <serve|publish|status|fetch|repair|artifact-…> …"));
     // `artifact-hook` is called by kaspad's root-fetch hook: flags, then `<class> <root> [key=value…] drop_dir=<dir>`.
+    let mut max_container_bytes = None::<u64>;
+    let byte_limit = |v: String| {
+        v.parse::<u64>().ok().filter(|n| *n > 0 && *n <= i64::MAX as u64).unwrap_or_else(|| die("invalid --max-container-bytes"))
+    };
     if command == "artifact-hook" {
         let (mut network_domain, mut providers, mut positional, mut drop_dir) = (None, None, Vec::new(), None);
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--network-domain" => network_domain = args.next(),
                 "--providers" => providers = args.next(),
+                "--max-container-bytes" => {
+                    max_container_bytes = Some(byte_limit(args.next().unwrap_or_else(|| die("missing byte limit"))))
+                }
                 kv if kv.starts_with("drop_dir=") => drop_dir = Some(PathBuf::from(&kv["drop_dir=".len()..])),
                 kv if kv.contains('=') => {}
                 other => positional.push(other.to_string()),
             }
         }
         let [class, root] = positional.as_slice() else { die("artifact-hook needs <class> <root>") };
+        if let Some(limit) = max_container_bytes {
+            #[cfg(unix)]
+            {
+                let network = hex_arg("--network-domain", &network_domain.unwrap_or_else(|| die("--network-domain is required")));
+                let specs = providers_of(&providers.unwrap_or_else(|| die("--providers is required")));
+                let path = misaka_palw_remote::registered_container::fetch(
+                    &specs,
+                    &drop_dir.unwrap_or_else(|| die("drop_dir= is required")),
+                    network,
+                    hex_arg("class", class),
+                    hex_arg("root", root),
+                    limit,
+                )
+                .unwrap_or_else(|e| die(e));
+                println!("{}", serde_json::json!({"container":path}));
+                return;
+            }
+            #[cfg(not(unix))]
+            die(format!("whole-container acquisition with byte limit {limit} requires a Unix host"));
+        }
         artifact_command(
             "artifact-hook",
             hex_arg("--network-domain", &network_domain.unwrap_or_else(|| die("--network-domain is required"))),
@@ -232,6 +261,7 @@ fn main() {
             }
             "--min-copies" => min_copies = value("--min-copies").parse().unwrap_or_else(|_| die("--min-copies is not a number")),
             "--now-daa" => now_daa = Some(value("--now-daa").parse().unwrap_or_else(|_| die("--now-daa is not a number"))),
+            "--max-container-bytes" => max_container_bytes = Some(byte_limit(value("--max-container-bytes"))),
             "--file" => file = Some(PathBuf::from(value("--file"))),
             "--into" => into = Some(PathBuf::from(value("--into"))),
             "--network-domain" => network_domain = Some(value("--network-domain")),
@@ -245,6 +275,23 @@ fn main() {
         }
     }
     let need = |v: &Option<String>, name: &str| v.clone().unwrap_or_else(|| die(format!("{name} is required")));
+    #[cfg(unix)]
+    if command == "container-publish" {
+        let target = misaka_palw_remote::registered_container::publish(
+            &file.unwrap_or_else(|| die("--file is required")),
+            &root.unwrap_or_else(|| die("--root is required")),
+            hex_arg("--network-domain", &need(&network_domain, "--network-domain")),
+            hex_arg("--class", &need(&class, "--class")),
+            hex_arg("--artifact-root", &need(&artifact_root, "--artifact-root")),
+            max_container_bytes.unwrap_or_else(|| die("--max-container-bytes is required")),
+        )
+        .unwrap_or_else(|e| die(e));
+        println!("{}", serde_json::json!({"provider_directory":target}));
+        return;
+    }
+    if max_container_bytes.is_some() {
+        die("--max-container-bytes requires artifact-hook or container-publish");
+    }
     if command.starts_with("artifact-") {
         if command == "artifact-verify" && kernel_root.is_none() {
             die("artifact-verify needs --kernel-root (the binding's)");

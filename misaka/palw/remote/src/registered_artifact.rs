@@ -40,6 +40,8 @@ struct Policy {
     providers: String,
     cache_dir: PathBuf,
     max_file_bytes: u64,
+    #[serde(default)]
+    whole_container: bool,
     max_memory_bytes: u64,
     timeout_seconds: u64,
 }
@@ -160,17 +162,11 @@ impl Policy {
         let mut cmd = Command::new(&self.helper);
         let mut drop_arg = std::ffi::OsString::from("drop_dir=");
         drop_arg.push(dir);
-        cmd.arg("artifact-hook")
-            .arg("--network-domain")
-            .arg(network.to_string())
-            .arg("--providers")
-            .arg(&self.providers)
-            .arg(class.to_string())
-            .arg(root.to_string())
-            .arg(drop_arg)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .process_group(0);
+        cmd.arg("artifact-hook").arg("--network-domain").arg(network.to_string()).arg("--providers").arg(&self.providers);
+        if self.whole_container {
+            cmd.arg("--max-container-bytes").arg(self.max_file_bytes.to_string());
+        }
+        cmd.arg(class.to_string()).arg(root.to_string()).arg(drop_arg).stdin(Stdio::null()).stdout(Stdio::null()).process_group(0);
         let file = libc::rlimit { rlim_cur: self.max_file_bytes, rlim_max: self.max_file_bytes };
         #[cfg(not(target_os = "macos"))]
         let memory = libc::rlimit { rlim_cur: self.max_memory_bytes, rlim_max: self.max_memory_bytes };
@@ -247,6 +243,7 @@ mod tests {
             providers: "provider".into(),
             cache_dir: dir.path().to_owned(),
             max_file_bytes: 1,
+            whole_container: false,
             max_memory_bytes: 1,
             timeout_seconds: 1,
         };

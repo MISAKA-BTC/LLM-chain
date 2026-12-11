@@ -70,6 +70,7 @@ fn registered_model_cold_hook_rejects_wrong_network_and_reuses_verified_cache() 
         cache_dir: dir.path().join("cache"),
         providers: format!("dir:{}", provider_path.display()),
         max_file_bytes: 16 << 20,
+        whole_container: false,
         max_memory_bytes: 1 << 30,
         timeout_seconds: 30,
     };
@@ -82,4 +83,48 @@ fn registered_model_cold_hook_rejects_wrong_network_and_reuses_verified_cache() 
     assert_eq!(artifact.inventory_root().unwrap(), (root, manifest.leaf_hashes.len() as u32));
     policy.helper = dir.path().join("now-unavailable");
     assert!(!policy.fetch(network, class, root).unwrap().1);
+}
+
+#[test]
+fn whole_container_cold_fetch_preserves_bytes_and_rejects_mismatched_or_corrupt_sources() {
+    use crate::{
+        public_material::{fetch_artifact_v1, write_container_v1},
+        registered_container::{fetch, publish},
+        transport::{ProviderSpecV1, server},
+    };
+    let work = tempfile::tempdir().unwrap();
+    let (legacy, manifest) = fixture(work.path());
+    let (net, class, root) = (manifest.network_domain, manifest.v2_class(), manifest.artifact_root);
+    let fetched = fetch_artifact_v1(&[&legacy], net, class, root, None, class).unwrap();
+    let source = work.path().join("original.palwtir");
+    write_container_v1(&source, &fetched).unwrap();
+    let len = fs::metadata(&source).unwrap().len();
+    let dir = work.path().join("provider");
+    let source_specs = [ProviderSpecV1::Dir(dir.clone())];
+    let wrong = Hash64::from_bytes([8; 64]);
+    assert!(publish(&source, &dir, net, wrong, root, len).is_err());
+    assert!(publish(&source, &dir, net, class, root, len - 1).is_err());
+    let published = publish(&source, &dir, net, class, root, len).unwrap();
+    assert_eq!(publish(&source, &dir, net, class, root, len).unwrap(), published);
+    let refused = work.path().join("refused");
+    assert!(fetch(&source_specs, &refused, net, class, root, len - 1).is_err());
+
+    // A mirror serves a different network's binding under the requested network's URL.
+    let aliased = dir.join("containers").join(wrong.to_string()).join(class.to_string()).join(root.to_string());
+    fs::create_dir_all(&aliased).unwrap();
+    fs::copy(published.join("binding.json"), aliased.join("binding.json")).unwrap();
+    assert!(fetch(&source_specs, &refused, wrong, class, root, len).is_err());
+    assert_eq!(fs::read_dir(&refused).unwrap().count(), 0);
+
+    let endpoint = server::start("127.0.0.1:0", dir.clone(), server::ServerConfig::default()).unwrap();
+    let via_http = fetch(&[ProviderSpecV1::Http(endpoint.url())], &work.path().join("http"), net, class, root, len).unwrap();
+    endpoint.stop();
+    assert_eq!(fs::read(&via_http).unwrap(), fs::read(&source).unwrap());
+    let installed = fetch(&source_specs, &work.path().join("local"), net, class, root, len).unwrap();
+    assert_eq!(fs::read(&installed).unwrap(), fs::read(&source).unwrap());
+
+    fs::write(published.join("model.palwtir"), b"truncated").unwrap();
+    assert!(fetch(&source_specs, &refused, net, class, root, len).is_err());
+    assert!(publish(&source, &dir, net, class, root, len).is_err());
+    assert_eq!(fs::read_dir(&refused).unwrap().count(), 0);
 }

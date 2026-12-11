@@ -48,6 +48,8 @@ pub mod register;
 pub mod relay;
 #[cfg(unix)]
 pub mod registered_artifact;
+#[cfg(unix)]
+pub mod registered_container;
 pub mod resubmit;
 pub mod template;
 #[cfg(unix)]

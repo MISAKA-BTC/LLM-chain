@@ -91,3 +91,12 @@ python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --r
 通常のHEX64 Miner・Panelと、ノードに常駐するMinimal producer・owner再実行・G14再実行・Gate C再実行は、ローカルのモデルが未配置の場合、環境変数 `MISAKA_PAID_ARTIFACT_FETCH_CONFIG` が指すオペレーターのJSON設定を読む。設定には同じ候補版の `palw-evidence` の絶対パス（`helper`）、登録済み資料の提供元（`providers`）、キャッシュの絶対パス（`cache_dir`）、正の取得上限（`max_file_bytes`、`max_memory_bytes`、`timeout_seconds`）を指定する。`providers` は `palw-evidence artifact-hook` と同じ書式を使う。モデルに合わせて容量とメモリを設定する。
 
 初回取得はnetwork domain・class・inventory rootに結び付け、検証したファイルをキャッシュへ保存する。次回は保存済みファイルを使う。オンライン取得直後は最新の選択先端で実行条件を照合し直す。誤った既存モデルや署名済みの元期限を取得処理で置き換えない。
+
+大きいPALWTIR1を元のファイルのまま共有する場合は、供給元のUnixホストで次を実行する。`NETWORK`、`CLASS`、`INVENTORY` は対象ネットワークの選択台帳で確認した値を使う。`LIMIT` は元ファイルのサイズ以上の有限バイト数とする。
+
+```sh
+palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
+  --network-domain "$NETWORK" --class "$CLASS" --artifact-root "$INVENTORY" --max-container-bytes "$LIMIT"
+```
+
+取得側の設定に `"whole_container": true` を追加し、`providers` に `dir:<供給ディレクトリ>` またはそのディレクトリを配信するHTTP(S)のURLを指定する。`palw-evidence serve --root "$PROVIDER" --listen 127.0.0.1:8088` でもローカルHTTPから配信できる。標準HTTP提供元からは4 MiBずつRange取得し、先頭のRange要求に全体を返す静的HTTP提供元にも対応する。取得側は元ファイルの長さ・digest・class・inventoryを確認する。HTTPの取得全体に600秒の上限があり、workerの取得期限が短い場合はその期限で停止する。従来のDA16提供元には `whole_container` の既定値 `false` を使用する。
