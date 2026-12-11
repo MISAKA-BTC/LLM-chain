@@ -1884,6 +1884,9 @@ enum WalletCmd {
         /// Amount in BILI (decimal).
         #[arg(long)]
         amount: String,
+        /// Spend only this wallet outpoint (txid:index). Use --amount all for zero change.
+        #[arg(long)]
+        outpoint: Option<String>,
         /// Previously reviewed fee limit; the quote does not authorize a spend.
         #[arg(long)]
         maximum_fee_sompi: u64,
@@ -1901,6 +1904,9 @@ enum WalletCmd {
         /// Amount in BILI (decimal, e.g. 10.5).
         #[arg(long)]
         amount: String,
+        /// Use the single input in the reviewed quote. Use --amount all for zero change.
+        #[arg(long, requires = "quote")]
+        outpoint: Option<String>,
         /// Actually broadcast (otherwise a dry-run preview).
         #[arg(long)]
         yes: bool,
@@ -5570,15 +5576,13 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Wallet(WalletCmd::Utxo(UtxoCmd::Consolidate { max_inputs, max_txs_per_run, sleep_ms, yes, key })) => {
             Box::pin(async move { wallet::consolidate(ctx, &key.source(), max_inputs, !yes, yes, max_txs_per_run, sleep_ms).await })
         }
-        Command::Wallet(WalletCmd::QuoteSend { from, to, amount, maximum_fee_sompi, coinbase_only, out }) => Box::pin(async move {
-            let sompi = parse_msk_to_sompi(&amount)?;
-            wallet::quote_send(ctx, &from, &to, sompi, maximum_fee_sompi, coinbase_only, &out).await
+        Command::Wallet(WalletCmd::QuoteSend { from, to, amount, outpoint, maximum_fee_sompi, coinbase_only, out }) => Box::pin(async move {
+            let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
+            wallet::quote_send(ctx, &from, &to, payment, maximum_fee_sompi, coinbase_only, &out).await
         }),
-        Command::Wallet(WalletCmd::Send { to, amount, yes, coinbase_only, quote, key }) => Box::pin(async move {
-            match parse_msk_to_sompi(&amount) {
-                Ok(sompi) => wallet::send(ctx, &key.source(), &to, sompi, !yes, yes, coinbase_only, quote.as_deref()).await,
-                Err(e) => Err(e),
-            }
+        Command::Wallet(WalletCmd::Send { to, amount, outpoint, yes, coinbase_only, quote, key }) => Box::pin(async move {
+            let payment = wallet::SendPayment::parse(&amount, outpoint.as_deref())?;
+            wallet::send(ctx, &key.source(), &to, payment, !yes, yes, coinbase_only, quote.as_deref()).await
         }),
         Command::Key(KeyCmd::Gen { out }) => Box::pin(async move { key_gen(ctx, &out) }),
         Command::Key(KeyCmd::Address { key }) => Box::pin(async move { key_address(ctx, &key.source()) }),

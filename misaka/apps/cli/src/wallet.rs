@@ -1045,19 +1045,40 @@ pub async fn consolidate(
 // wallet send — to an arbitrary recipient
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+pub(crate) enum SendPayment {
+    Amount(u64),
+    Outpoint { point: TransactionOutpoint, amount: Option<u64> },
+}
+
+impl SendPayment {
+    pub(crate) fn parse(amount: &str, outpoint: Option<&str>) -> Result<Self, CliError> {
+        match outpoint {
+            Some(value) => Ok(Self::Outpoint {
+                point: crate::bond::parse_outpoint(value)?,
+                amount: if amount == "all" { None } else { Some(crate::parse_msk_to_sompi(amount)?) },
+            }),
+            None => Ok(Self::Amount(crate::parse_msk_to_sompi(amount)?)),
+        }
+    }
+}
+
 pub async fn send(
-    ctx: &Ctx, ks: &KeySource, to: &str, amount_sompi: u64, dry_run: bool,
+    ctx: &Ctx, ks: &KeySource, to: &str, payment: SendPayment, dry_run: bool,
     yes: bool, coinbase_only: bool, quote: Option<&std::path::Path>,
 ) -> CliResult {
-    if amount_sompi == 0 {
-        return Err(CliError::new(exit::GENERIC, "--amount must be > 0 (sompi)".to_string()));
+    if matches!(payment, SendPayment::Amount(0) | SendPayment::Outpoint { amount: Some(0), .. }) {
+        return Err(CliError::new(exit::GENERIC, "--amount must be > 0 (sompi)"));
+    }
+    if matches!(payment, SendPayment::Outpoint { .. }) && quote.is_none() {
+        return Err(CliError::new(exit::GENERIC, "--outpoint requires a reviewed --quote"));
     }
     let nv = connect(ctx).await?;
     // A supplied unsigned quote is rechecked before opening a key, then again
     // immediately before signing. It is a spending limit, never an authorization.
     let reviewed = if let Some(path) = quote {
         let expected = send_quote::Quote::load(path)?;
-        let fresh = send_quote::prepare(&nv, &expected.from, to, amount_sompi,
+        let fresh = send_quote::prepare(&nv, &expected.from, to, payment,
             expected.maximum_fee_sompi, coinbase_only).await?;
         expected.require_same(&fresh.quote)?;
         Some(expected)
@@ -1069,20 +1090,23 @@ pub async fn send(
         return Err(CliError::new(exit::GENERIC, format!("--to is a {:?} address but --network is {}", to_addr.prefix, ctx.network)));
     }
     let recipient_spk = pay_to_address_script(&to_addr);
-    let (fundings, fee, change) = if let Some(expected) = reviewed {
+    let (fundings, fee, change, amount_sompi) = if let Some(expected) = reviewed {
         if from_addr.to_string() != expected.from {
             return Err(CliError::new(exit::GENERIC, "signing key differs from the reviewed send payer"));
         }
-        let fresh = send_quote::prepare(&nv, &expected.from, to, amount_sompi,
+        let fresh = send_quote::prepare(&nv, &expected.from, to, payment,
             expected.maximum_fee_sompi, coinbase_only).await?;
         expected.require_same(&fresh.quote)?;
-        (fresh.funding, fresh.quote.fee_sompi, fresh.quote.change_sompi)
+        (fresh.funding, fresh.quote.fee_sompi, fresh.quote.change_sompi, fresh.quote.amount_sompi)
     } else {
+        let SendPayment::Amount(amount_sompi) = payment else {
+            return Err(CliError::new(exit::GENERIC, "an exact input requires a reviewed quote"));
+        };
         let (fundings, fee, sum) = send_quote::select(&nv.params, &from_addr,
             page_all(&nv, &from_addr).await?, amount_sompi, coinbase_only)?;
         let change = sum.checked_sub(amount_sompi).and_then(|n| n.checked_sub(fee))
             .ok_or_else(|| CliError::new(exit::GENERIC, "send amount and fee overflow"))?;
-        (fundings, fee, change)
+        (fundings, fee, change, amount_sompi)
     };
     let tx = key
         .build_funded_send_tx(recipient_spk, amount_sompi, &fundings, fee, nv.params.storage_mass_parameter)
@@ -1112,7 +1136,7 @@ pub async fn send(
 }
 
 pub async fn quote_send(
-    ctx: &Ctx, from: &str, to: &str, amount: u64, maximum_fee: u64,
+    ctx: &Ctx, from: &str, to: &str, amount: SendPayment, maximum_fee: u64,
     coinbase_only: bool, out: &std::path::Path,
 ) -> CliResult {
     send_quote::run(ctx, from, to, amount, maximum_fee, coinbase_only, out).await

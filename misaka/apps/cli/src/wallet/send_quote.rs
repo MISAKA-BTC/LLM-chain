@@ -37,7 +37,9 @@ pub(super) struct Quote {
     virtual_daa_score: u64,
     pub(super) from: String,
     to: String,
-    amount_sompi: u64,
+    pub(super) amount_sompi: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exact_outpoint: Option<TransactionOutpoint>,
     pub(super) maximum_fee_sompi: u64,
     coinbase_only: bool,
     inputs: Vec<QuotedInput>,
@@ -136,6 +138,34 @@ pub(super) fn select(
     Ok((funding, fee, sum))
 }
 
+fn exact_input(
+    p: &Params, from: &Address, to: &Address, available: Vec<Funding>,
+    point: TransactionOutpoint, amount: Option<u64>, coinbase_only: bool,
+) -> Result<(Vec<(TransactionOutpoint, UtxoEntry)>, u64, u64, u64), CliError> {
+    let mut matches = available.into_iter().filter(|coin| coin.outpoint == point);
+    let coin = matches.next().ok_or_else(|| error("requested wallet outpoint is absent or pending spend"))?;
+    if matches.next().is_some() || !coin.selectable() || (coinbase_only && !coin.entry.is_coinbase)
+        || coin.amount != coin.entry.amount || coin.entry.script_public_key != pay_to_address_script(from)
+        || p.max_tx_inputs == 0 {
+        return Err(error("requested wallet outpoint is ambiguous or unspendable"));
+    }
+    let total = coin.amount;
+    if let Some(amount) = amount {
+        let (funding, fee, total) = select(p, from, vec![coin], amount, coinbase_only)?;
+        return Ok((funding, fee, total, amount));
+    }
+
+    // The amount is fixed-width. Compute the native fee for the actual one-output script.
+    let shape = Transaction::new(TX_VERSION,
+        vec![TransactionInput::new(point, signature_size_only()?, MAX_TX_IN_SEQUENCE_NUM, 1)],
+        vec![TransactionOutput::new(total, pay_to_address_script(to))],
+        0, SUBNETWORK_ID_NATIVE, 0, vec![]);
+    let fee = relay_fee_for_compute_mass(checked_masses(p, &shape)?.compute_mass);
+    let amount = total.checked_sub(fee).filter(|n| *n > 0)
+        .ok_or_else(|| error("requested wallet outpoint cannot cover its native send fee"))?;
+    Ok((vec![(point, coin.entry)], fee, total, amount))
+}
+
 fn address(value: &str, p: &Params) -> Result<Address, CliError> {
     let result = Address::try_from(value).map_err(error)?;
     if result.prefix != p.prefix() || result.version != Version::PubKeyHashMlDsa87 {
@@ -145,7 +175,7 @@ fn address(value: &str, p: &Params) -> Result<Address, CliError> {
 }
 
 pub(super) async fn prepare(
-    nv: &NodeView, from: &str, to: &str, amount: u64, maximum_fee: u64, coinbase_only: bool,
+    nv: &NodeView, from: &str, to: &str, payment: SendPayment, maximum_fee: u64, coinbase_only: bool,
 ) -> Result<Plan, CliError> {
     if maximum_fee == 0 { return Err(error("an explicit positive maximum fee is required")); }
     let from = address(from, &nv.params)?;
@@ -169,7 +199,16 @@ pub(super) async fn prepare(
         .flat_map(|entry| &entry.transaction.inputs)
         .map(|input| input.previous_outpoint.clone().into()).collect();
     let available = available.into_iter().filter(|u| !spent.contains(&u.outpoint)).collect();
-    let (funding, fee, total) = select(&nv.params, &from, available, amount, coinbase_only)?;
+    let (funding, fee, total, amount, exact_outpoint) = match payment {
+        SendPayment::Amount(amount) => {
+            let (funding, fee, total) = select(&nv.params, &from, available, amount, coinbase_only)?;
+            (funding, fee, total, amount, None)
+        }
+        SendPayment::Outpoint { point, amount } => {
+            let (funding, fee, total, amount) = exact_input(&nv.params, &from, &to, available, point, amount, coinbase_only)?;
+            (funding, fee, total, amount, Some(point))
+        }
+    };
     let change = total.checked_sub(amount).and_then(|n| n.checked_sub(fee)).ok_or_else(|| error("send arithmetic overflow"))?;
     let script = signature_size_only()?;
     let mut outputs = vec![TransactionOutput::new(amount, pay_to_address_script(&to))];
@@ -199,7 +238,7 @@ pub(super) async fn prepare(
         consensus_schedule_id: nv.params.consensus_schedule_id().to_string(),
         checkpoint: before, virtual_daa_score: nv.virtual_daa,
         from: from.to_string(), to: to.to_string(), amount_sompi: amount,
-        maximum_fee_sompi: maximum_fee, coinbase_only,
+        maximum_fee_sompi: maximum_fee, coinbase_only, exact_outpoint,
         inputs: funding.iter().map(|(point, entry)| QuotedInput {
             outpoint: *point, utxo_entry: entry.clone().into(),
         }).collect(),
@@ -241,11 +280,11 @@ impl Quote {
 }
 
 pub(super) async fn run(
-    ctx: &Ctx, from: &str, to: &str, amount: u64, maximum_fee: u64, coinbase_only: bool, out: &Path,
+    ctx: &Ctx, from: &str, to: &str, payment: SendPayment, maximum_fee: u64, coinbase_only: bool, out: &Path,
 ) -> CliResult {
     let nv = connect(ctx).await?;
     let result = async {
-        let plan = prepare(&nv, from, to, amount, maximum_fee, coinbase_only).await?;
+        let plan = prepare(&nv, from, to, payment, maximum_fee, coinbase_only).await?;
         plan.quote.save(out)?;
         match ctx.output {
             OutputFormat::Json => println!("{}", json!({
@@ -256,7 +295,7 @@ pub(super) async fn run(
             OutputFormat::Human => {
                 println!("Unsigned quote: {} -> {}", plan.quote.from, plan.quote.to);
                 println!("Amount: {} sompi; fee: {} sompi; change: {} sompi",
-                    amount, plan.quote.fee_sompi, plan.quote.change_sompi);
+                    plan.quote.amount_sompi, plan.quote.fee_sompi, plan.quote.change_sompi);
                 println!("Inputs: {}; within fee/mass caps: {}", plan.funding.len(), plan.quote.permitted());
                 println!("Quote: {}", out.display());
             }

@@ -1856,7 +1856,7 @@ impl<'a> Wizard<'a> {
             palw_drill_genesis_salt: self.ctx.palw_drill_genesis_salt.clone(),
             paid_devnet: self.ctx.paid_devnet.clone(),
         };
-        crate::wallet::send(&ctx, &self.key_source(), &address, amount, false, true, false, None)
+        crate::wallet::send(&ctx, &self.key_source(), &address, crate::wallet::SendPayment::Amount(amount), false, true, false, None)
             .await
             .map_err(|e| Halt::Blocked(Finding::error("E-SETUP-SEND", exit::FUNDS, "The self-send was refused").current(e.msg)))?;
         let deadline = Instant::now() + Duration::from_secs(600);

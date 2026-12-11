@@ -82,7 +82,7 @@ fn receipt() -> Quote {
         genesis: Hash64::from_u64_word(1), consensus_params_id: "params".into(),
         consensus_schedule_id: "schedule".into(), checkpoint: Hash64::from_u64_word(2),
         virtual_daa_score: 10, from: from.to_string(), to: from.to_string(),
-        amount_sompi: 10_000, maximum_fee_sompi: 300_000, coinbase_only: false,
+        amount_sompi: 10_000, exact_outpoint: None, maximum_fee_sompi: 300_000, coinbase_only: false,
         inputs: vec![QuotedInput { outpoint: entry.outpoint, utxo_entry: entry.entry.into() }],
         fee_sompi: 250_000, change_sompi: 740_000,
         compute_mass: 20_000, transient_mass: 20_000, storage_mass: 1, max_block_mass: 500_000,
@@ -101,6 +101,7 @@ fn stale_identity_inputs_amount_or_caps_cannot_authorize_signing() {
         |q| q.inputs[0].utxo_entry.amount += 1,
         |q| q.inputs[0].outpoint.index += 1,
         |q| q.amount_sompi += 1,
+        |q| q.exact_outpoint = Some(q.inputs[0].outpoint),
         |q| q.maximum_fee_sompi += 1,
         |q| q.coinbase_only = true,
         |q| q.version += 1,
@@ -130,4 +131,40 @@ fn paged_wallet_reads_reject_empty_continuations_and_cursor_cycles() {
     assert!(wallet_page_next("second", "third", 0, &mut cursors).is_err());
     assert!(wallet_page_next("second", "second", 2, &mut cursors).is_err());
     assert_eq!(wallet_page_next("second", "", 0, &mut cursors).unwrap(), None);
+}
+
+#[test]
+fn exact_sweep_uses_only_requested_coin_and_signed_one_output_fee() {
+    let (params, key, from, script) = sample();
+    let to = ValidatorKey::from_seed([8; 32]).funding_address(params.prefix());
+    let source = coin(1, 416_625_000, &script);
+    let point = source.outpoint;
+    let coins = vec![coin(2, 900_000_000, &script), source];
+    let (inputs, fee, total, amount) = exact_input(&params, &from, &to, coins, point, None, false).unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].0, point);
+    assert_eq!(amount + fee, total);
+    let signed = key.build_funded_send_tx(pay_to_address_script(&to), amount, &inputs, fee, params.storage_mass_parameter).unwrap();
+    assert_eq!(signed.outputs, vec![TransactionOutput::new(amount, pay_to_address_script(&to))]);
+    assert_eq!(relay_fee_for_compute_mass(checked_masses(&params, &signed).unwrap().compute_mass), fee);
+}
+
+#[test]
+fn exact_payment_never_replaces_missing_small_pending_or_protected_input() {
+    let (params, _, from, script) = sample();
+    let point = coin(1, 1, &script).outpoint;
+    let other = || coin(2, 900_000_000, &script);
+    let target = || coin(1, 5_000_000, &script);
+    let check = |coins, amount, coinbase| exact_input(&params, &from, &from, coins, point, amount, coinbase).is_err();
+    assert!(check(vec![other()], None, false));
+    assert!(check(vec![target(), other()], Some(6_000_000), false));
+    assert!(check(vec![target(), target(), other()], None, false));
+    assert!(check(vec![target(), other()], None, true));
+    let mut reserved = target(); reserved.reserved = true;
+    assert!(check(vec![reserved, other()], None, false));
+    let mut immature = target(); immature.mature = false;
+    assert!(check(vec![immature, other()], None, false));
+    let mut bonded = target(); bonded.bonded = true;
+    assert!(check(vec![bonded, other()], None, false));
+    assert!(check(vec![coin(1, 1, &script), other()], None, false));
 }
