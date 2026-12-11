@@ -7,7 +7,7 @@ use misaka_palw_remote::tb1_exposure::resident_authority::{
     legacy::{AutonomousOperationPolicyV1, CommonFeePlanV1, SignedAutonomousOperationPolicyV1},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::{collections::HashSet, path::PathBuf};
 
 const PIN: &str = "MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B";
 const SCOPE: &str = "pending-successor-scope-v1.json";
@@ -42,6 +42,7 @@ pub(in crate::palw_tb1_holder) struct Pending {
     scope: Scope,
     digest: Hash64,
     worker: Worker,
+    activation_journal: PathBuf,
 }
 fn load<T: serde::de::DeserializeOwned>(root: &Path, name: &str) -> io::Result<Option<T>> {
     bounded_packet(&root.join(name), 1 << 20)?.map(|raw| serde_json::from_slice(&raw).map_err(invalid)).transpose()
@@ -105,9 +106,10 @@ impl Pending {
             role_references: BTreeMap::new(),
         };
         worker.check_local_keys()?;
-        let me = Self { scope, digest, worker };
+        // The original single-generation configuration keeps its on-disk layout.
+        let me = Self { scope, digest, worker, activation_journal: root.into() };
         me.check_plan()?;
-        if let Some(bundle) = load::<Bundle>(root, SIGNED)? {
+        if let Some(bundle) = load::<Bundle>(&me.activation_journal, SIGNED)? {
             me.restore(&bundle)?;
             return Ok(None);
         }
@@ -174,7 +176,7 @@ impl Pending {
             || bundle.cut.seat >= 4
             || bundle.duty.terms != self.scope.duty
             || borsh::to_vec(&bundle.payer.terms)? != borsh::to_vec(&self.scope.payer)?
-            || load::<Cut>(root, INTENT)?.as_ref() != Some(&bundle.cut)
+            || load::<Cut>(&self.activation_journal, INTENT)?.as_ref() != Some(&bundle.cut)
         {
             return Err(invalid("deferred signed record differs from original scope/intent"));
         }
@@ -259,11 +261,11 @@ impl Pending {
             return Ok(false);
         };
         self.check_plan()?;
-        if let Some(bundle) = load::<Bundle>(root, SIGNED)? {
+        if let Some(bundle) = load::<Bundle>(&self.activation_journal, SIGNED)? {
             self.restore(&bundle)?;
             return Ok(true);
         }
-        if let Some(original) = load::<Cut>(root, INTENT)? {
+        if let Some(original) = load::<Cut>(&self.activation_journal, INTENT)? {
             if original != cut {
                 return Err(invalid("selected successor conflicts with the reserved activation"));
             }
@@ -279,7 +281,7 @@ impl Pending {
             return Err(invalid("deferred signing key changed before activation"));
         }
         let sign = |k: &ml_dsa_87::MLDSA87KeyPair, msg: &[u8], domain: &[u8], kind: &str| {
-            signature_once(root, &cut, k, msg, domain, kind, || {
+            signature_once(&self.activation_journal, &cut, k, msg, domain, kind, || {
                 if self.live_cut(native, tip, import, spent)?.as_ref() != Some(&cut) {
                     return Err(io::ErrorKind::WouldBlock.into());
                 }
@@ -288,7 +290,7 @@ impl Pending {
         };
         let d = borsh::to_vec(&self.scope.duty)?;
         let p = borsh::to_vec(&self.scope.payer)?;
-        retain_once(root, INTENT, &serde_json::to_vec(&cut)?)?;
+        retain_once(&self.activation_journal, INTENT, &serde_json::to_vec(&cut)?)?;
         let duty = SignedDutyKeyPolicyV1 {
             terms: self.scope.duty.clone(),
             owner_key_hex: faster_hex::hex_string(owner.verification_key.as_slice()),
@@ -302,7 +304,7 @@ impl Pending {
             signature_hex: sign(&payer, &p, b"MISAKA/autonomous-operation-policy/v1", "payer")?,
         };
         let bundle = Bundle { cut, duty, payer };
-        retain_once(root, SIGNED, &serde_json::to_vec(&bundle)?)?;
+        retain_once(&self.activation_journal, SIGNED, &serde_json::to_vec(&bundle)?)?;
         self.restore(&bundle)?;
         Ok(true)
     }
