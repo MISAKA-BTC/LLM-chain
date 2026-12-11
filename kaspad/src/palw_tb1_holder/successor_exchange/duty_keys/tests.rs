@@ -22,7 +22,7 @@ fn worker(root: &Path) -> Worker {
         maximum_successor_generations: 2, not_before_daa: 5, expires_daa: 10, drain_until_daa: 20,
         maximum_bindings: 2, maximum_signed_bytes: 2 * width, maximum_retained_bytes: 4 * width,
         maximum_role_exposure_sompi: 100, maximum_service_until_daa: 900, maximum_evidence_until_daa: 1000 };
-    Worker { root: root.into(), params, id: terms.id().unwrap(), terms, keys, intents: Vec::new(),
+    Worker { root: root.into(), params, id: terms.id().unwrap(), terms, keys, activation: None, intents: Vec::new(),
         role_cursor: 0, role_references: BTreeMap::new() }
 }
 fn intent(parent: u64, assignment: u64, generation: u16) -> Intent {

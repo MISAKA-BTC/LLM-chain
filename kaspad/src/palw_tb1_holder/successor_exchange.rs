@@ -124,6 +124,7 @@ pub(super) struct Exchange {
     minimal_review: Option<minimal_review::Worker>,
     resident_mining: Option<resident_mining::Worker>,
     duty_keys: Option<duty_keys::Worker>,
+    deferred_duty: Option<duty_keys::deferred::Pending>,
     new_payload_admission: bool,
     root: PathBuf,
     listener: TcpListener,
@@ -201,6 +202,7 @@ impl Exchange {
         };
         let listener = TcpListener::bind(listen)?;
         listener.set_nonblocking(true)?;
+        let deferred_duty = duty_keys::deferred::Pending::open(root, params)?;
         let duty_keys = duty_keys::Worker::open(root, params)?;
         let v7 = duty_keys.as_ref().filter(|worker| worker.uses_v7_fee_pools()).map(|worker| worker.initial_fee_scope());
         Ok(Some(Self {
@@ -211,6 +213,7 @@ impl Exchange {
             minimal_review: minimal_review::Worker::open(root, params)?,
             resident_mining: resident_mining::Worker::open(root, params)?,
             duty_keys,
+            deferred_duty,
             new_payload_admission: false,
             fees: funding::Fees::open(root, params.genesis.hash,
                 params.isolated_gc2_profile().is_some_and(|p| p.public_activation_id().is_some())

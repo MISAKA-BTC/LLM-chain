@@ -2,7 +2,7 @@
 pub(in crate::palw_tb1_holder) mod action_journal;
 pub(in crate::palw_tb1_holder) mod autonomy_policy;
 mod minimal_payment;
-mod role;
+pub(super) mod role;
 use super::{Exchange, handover_votes, read_key};
 pub(in crate::palw_tb1_holder) use action_journal::SendPermit;
 use kaspa_consensus_core::{
@@ -1044,6 +1044,29 @@ impl Exchange {
         let tip = native.get_sink();
         let (status, _) = native.pruning_import_status().map_err(io::Error::other)?;
         handover_votes::current(native, tip, status.epoch)?;
+        if self.duty_keys.is_none() && self.new_payload_admission {
+            if let Some(pending) = &mut self.deferred_duty {
+                let activated = match pending.activate(native, config, tip, status.epoch, &spent) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        if self.last_warning.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30)) {
+                            kaspa_core::warn!("[palw-tb1-holder] pending selected successor: {error}");
+                            self.last_warning = Some(std::time::Instant::now());
+                        }
+                        false
+                    }
+                };
+                if activated {
+                    let worker = super::duty_keys::Worker::open(&self.root, &config.params)?
+                        .ok_or_else(|| invalid("activated holder authority is missing"))?;
+                    let fees = Fees::open(&self.root, config.params.genesis.hash, false, Some(worker.initial_fee_scope()))?
+                        .ok_or_else(|| invalid("activated holder fee authority is missing"))?;
+                    self.fees = Some(fees);
+                    self.duty_keys = Some(worker);
+                    self.deferred_duty = None;
+                }
+            }
+        }
         match self.funded_role(native, config, tip, status.epoch, &spent) {
             Ok(Some(tx)) => return Ok(Some((tip, status.epoch, tx))),
             Ok(None) => (),

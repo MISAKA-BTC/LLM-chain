@@ -5,7 +5,7 @@ use kaspa_consensus_core::palw_tb1::split_windows::Service;
 
 /// Explicit initial/successor spending pools in the payer's signed common plan.
 /// Generation zero is the signed initial pair; ordinals distinguish each UTXO.
-pub(super) fn fee_generation(name: &str) -> io::Result<Option<u16>> {
+pub(in crate::palw_tb1_holder) fn fee_generation(name: &str) -> io::Result<Option<u16>> {
     let Some(rest) = name.strip_prefix("v7-role-fee-") else { return Ok(None); };
     let (generation, ordinal) = rest.strip_suffix(".packet").and_then(|s| s.split_once('-'))
         .ok_or_else(|| invalid("invalid isolated ROLE fee purpose"))?;
@@ -17,7 +17,7 @@ pub(super) fn fee_generation(name: &str) -> io::Result<Option<u16>> {
     Ok(Some(g))
 }
 
-pub(super) fn is_v7_extension(policy: Hash64, row: &Entry) -> io::Result<bool> {
+pub(in crate::palw_tb1_holder) fn is_v7_extension(policy: Hash64, row: &Entry) -> io::Result<bool> {
     use misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN;
     Ok(row.assignment == policy && ((row.packet == DUTY_KEY_FEE_TOKEN && row.outpoint == "ordinary-policy")
         || fee_generation(&row.packet)?.is_some() && crate::palw_producer::parse_outpoint(&row.outpoint).is_ok()))
@@ -25,7 +25,7 @@ pub(super) fn is_v7_extension(policy: Hash64, row: &Entry) -> io::Result<bool> {
 
 /// Only pre-existing, individually assigned principal-free publications can retain their
 /// original spending mandate when a signed v7 generation fee pool is appended.
-pub(super) fn original_fee_input(row: &Entry, assignment: Hash64, authority: Hash64) -> io::Result<TransactionOutpoint> {
+pub(in crate::palw_tb1_holder) fn original_fee_input(row: &Entry, assignment: Hash64, authority: Hash64) -> io::Result<TransactionOutpoint> {
     let hash = |text: &str| RecoveryPurpose::ORDERED.into_iter().any(|purpose| {
         kaspa_consensus_core::palw_tb1::vss_public::successor_ready::common_round_ref(assignment, purpose).to_string() == text
     });

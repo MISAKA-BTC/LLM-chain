@@ -1,5 +1,6 @@
 //! Native ROLE-selected key bindings using an explicit, finite two-owner policy.
 //! Only existing operator keys are opened; no recovery or key generation runs here.
+pub(super) mod deferred;
 use super::{funding::bounded_packet, handover_votes, retain_once};
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
     palw_state_v2::PalwChainStateV2,
@@ -48,6 +49,7 @@ pub(super) struct Worker {
     terms: DutyKeyPolicyTermsV1,
     id: Hash64,
     keys: [[u8; 2592]; 2],
+    activation: Option<deferred::Cut>,
     intents: Vec<Intent>,
     pub(super) role_cursor: usize,
     pub(super) role_references: BTreeMap<(Hash64, u8), Option<Hash64>>,
@@ -70,7 +72,7 @@ impl Worker {
         let id = terms.id()?;
         retain_once(root, "resident-duty-key-authority-v1", id.as_byte_slice())?;
         let mut me = Self { root: root.into(), params: params.clone(), terms, id, keys,
-            intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
+            activation: deferred::restored_cut(root)?, intents: Vec::new(), role_cursor: 0, role_references: BTreeMap::new() };
         me.restore_intents()?;
         Ok(Some(me))
     }
@@ -149,6 +151,11 @@ impl Worker {
             .ok_or_else(|| invalid("successor has no native funded service duty"))?;
         let (operator, bond) = duty.seats.get(seat).ok_or_else(|| invalid("invalid successor seat"))?;
         let owner = state.bond(bond).ok_or_else(|| invalid("successor duty owner Bond unavailable"))?;
+        if let Some(cut) = &self.activation {
+            if cut.assignment != assignment || usize::from(cut.seat) != seat || cut.bond != bond.0 {
+                return Err(invalid("selected duty differs from the retained activation"));
+            }
+        }
         if owner.operator_id != *operator || owner.pubkey.as_slice() != self.keys[0]
             || duty.exposure_sompi == 0 || duty.exposure_sompi > self.terms.maximum_role_exposure_sompi
             || duty.service_until_exclusive > self.terms.maximum_service_until_daa
