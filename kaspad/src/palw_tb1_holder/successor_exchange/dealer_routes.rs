@@ -1,0 +1,137 @@
+//! Local scheduling of the existing successor VSS routes. A turn is one
+//! outbound connection attempt. It never grants a transfer or marks it done.
+use std::cmp::Reverse;
+
+type Cut = (u64, u64);
+type Windows = [Option<Cut>; 3];
+
+pub(crate) fn open_deadlines(cuts: [Cut; 3], blue: u64, daa: u64) -> Windows {
+    cuts.map(|cut| (blue < cut.0 && daa < cut.1).then_some(cut))
+}
+
+#[derive(Default)]
+pub(crate) struct Outbound {
+    cursor: [usize; 3],
+    waited: [u8; 3],
+    turn: u8,
+}
+
+impl Outbound {
+    pub(crate) fn next(&mut self, seat: usize, done: &[bool; 120], open: Windows) -> Option<usize> {
+        // Each purpose has five phases of eight directed slots. Visit dealer
+        // distribution before cross-checks. A failed attempt advances just this
+        // cursor, so no route retries until its other pending peers had a turn.
+        let choices: [Option<usize>; 3] = std::array::from_fn(|p| {
+            open[p]?;
+            (0..40)
+                .map(|step| (self.cursor[p] + step) % 40)
+                .map(|slot| slot / 8 * 24 + p * 8 + slot % 8)
+                .find(|&i| i % 4 > seat && !done[i])
+        });
+        // The first Blue cut orders eligible purposes. Use DAA to break ties,
+        // never compare units across clocks. Reserve every fifth attempt for
+        // the longest waiting purpose, even when the earliest peer is down.
+        let pending = (0..3).filter(|&p| choices[p].is_some());
+        let p = if self.turn == 4 {
+            pending.min_by_key(|&p| (Reverse(self.waited[p]), open[p]))?
+        } else {
+            pending.min_by_key(|&p| (open[p], Reverse(self.waited[p])))?
+        };
+        let i = choices[p]?;
+        self.turn = (self.turn + 1) % 5;
+        for (q, wait) in self.waited.iter_mut().enumerate() {
+            *wait = if q == p || choices[q].is_none() { 0 } else { wait.saturating_add(1) };
+        }
+        self.cursor[p] = (i / 24 * 8 + i % 8 + 1) % 40;
+        Some(i)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CUTS: [Cut; 3] = [(3482, 1800), (3330, 1850), (3694, 1900)];
+
+    #[test]
+    fn earliest_blue_first_and_both_bounds_are_exclusive() {
+        let mut routes = Outbound::default();
+        let done = [false; 120];
+        let mut pick = |blue, daa| routes.next(0, &done, open_deadlines(CUTS, blue, daa)).map(|i| i % 24 / 8);
+        assert_eq!(pick(3329, 1799), Some(1));
+        assert_eq!(pick(3330, 1799), Some(0));
+        assert_eq!(pick(3330, 1800), Some(2));
+        assert_eq!(pick(3330, 1900), None);
+        assert_eq!(pick(3694, 1799), None);
+    }
+
+    #[test]
+    fn tied_blue_uses_daa_then_rotates_equal_deadlines() {
+        let open = open_deadlines([(100, 90), (100, 80), (100, 80)], 0, 0);
+        let mut routes = Outbound::default();
+        let mut pick = || routes.next(0, &[false; 120], open).unwrap() % 24 / 8;
+        assert_eq!([pick(), pick(), pick(), pick(), pick()], [1, 2, 1, 2, 0]);
+    }
+
+    #[test]
+    fn repeated_failures_cannot_starve_later_purposes_or_peers() {
+        let open = open_deadlines(CUTS, 3270, 1630);
+        let mut routes = Outbound::default();
+        let mut visits = [0; 120];
+        for _ in 0..30 {
+            let mut turns = [0; 3];
+            for _ in 0..10 {
+                let i = routes.next(0, &[false; 120], open).unwrap();
+                turns[i % 24 / 8] += 1;
+                visits[i] += 1;
+            }
+            assert_eq!(turns, [1, 8, 1]);
+        }
+        for (i, n) in visits.into_iter().enumerate() {
+            assert_eq!(
+                n,
+                if i % 4 == 0 {
+                    0
+                } else if i % 24 / 8 == 1 {
+                    8
+                } else {
+                    1
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn retries_follow_the_full_sweep_and_stop_at_completion_or_cut() {
+        let open = [None, Some(CUTS[1]), None];
+        let mut routes = Outbound::default();
+        let mut done = [false; 120];
+        let first = routes.next(0, &done, open).unwrap();
+        assert_eq!(first, 9);
+        for n in 1..30 {
+            let i = routes.next(0, &done, open).unwrap();
+            assert_eq!(i / 24, n / 6);
+            assert!(!done[i] && i != first);
+            done[i] = true;
+        }
+        assert_eq!(routes.next(0, &done, [None; 3]), None);
+        assert_eq!(routes.next(0, &done, open), Some(first));
+        done[first] = true;
+        assert_eq!(routes.next(0, &done, open), None);
+    }
+
+    #[test]
+    fn every_seat_initiates_only_its_own_outbound_pairs() {
+        let open = open_deadlines(CUTS, 3270, 1630);
+        for seat in 0..4 {
+            let mut routes = Outbound::default();
+            let mut done = [false; 120];
+            for _ in 0..30 * (3 - seat) {
+                let i = routes.next(seat, &done, open).unwrap();
+                assert!(i % 4 > seat && !done[i]);
+                done[i] = true;
+            }
+            assert_eq!(routes.next(seat, &done, open), None);
+        }
+    }
+}

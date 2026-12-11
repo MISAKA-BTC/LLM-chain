@@ -230,30 +230,49 @@ pub(crate) async fn mad2_intake_carriage(
     check_paid_profile(node).await?;
     let carriage = selected_carriage(node, pinned).await?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("MAD2 packet preparation requires the current selected sink"));
+        return Err(error(MAD2_CURRENT_SINK));
     }
     Ok(carriage)
 }
 
-/// Resolve each signed service bond at the same sink as the selected carriage.
-async fn check_enrollment_at_sink(
-    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
-    sink: Hash64, daa: u64, transactions: &[Transaction],
-) -> CliResult {
+type CommitteeValues = std::collections::HashMap<kaspa_consensus_core::tx::TransactionOutpoint, u64>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommitteeRead {
+    BeforeFeeSignature,
+    SignedPacket,
+}
+
+const MAD2_CURRENT_SINK: &str = "MAD2 packet preparation requires the current selected sink";
+
+fn check_committee_read(phase: CommitteeRead, available: bool, same_sink: bool, complete: bool) -> CliResult {
+    // Only a well-formed response from a different sink before the fee signer
+    // can use the setup worker's existing bounded, unsigned retry path.
+    if !available || !complete || !same_sink {
+        if available && complete && !same_sink && phase == CommitteeRead::BeforeFeeSignature {
+            return Err(error(MAD2_CURRENT_SINK));
+        }
+        return Err(error("unavailable committee bond view at selected sink"));
+    }
+    Ok(())
+}
+
+/// Fetch the exact roster's collateral at the reviewed sink. Keep these
+/// amounts local to this invocation and still verify the actual signed packet.
+async fn committee_values_at_sink(
+    node: &wallet::NodeView, sink: Hash64, daa: u64, consent: Option<&[u8]>, phase: CommitteeRead,
+) -> Result<CommitteeValues, CliError> {
     use kaspa_consensus_core::palw_tb1::mad2_authority;
     let mut values = std::collections::HashMap::new();
     if node.params.public_model_profile_at(daa).is_some() {
-        let payload = transactions.iter().find(|tx| tx.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
-            .ok_or_else(|| error("missing signed committee bond consents"))?;
-        let points = mad2_authority::consent_outpoints(&payload.payload).ok_or_else(|| error("malformed committee bond consents"))?;
+        let payload = consent.ok_or_else(|| error("missing signed committee bond consents"))?;
+        let points = mad2_authority::consent_outpoints(payload).ok_or_else(|| error("malformed committee bond consents"))?;
         for batch in points.chunks(64) {
             let outpoints: Vec<_> = batch.iter().map(|point| format!("{}:{}", point.transaction_id, point.index)).collect();
             let read = node.client.get_palw_acceptance_reads(kaspa_rpc_core::GetPalwAcceptanceReadsRequest {
                 reserve_blocks: Vec::new(), outpoints: outpoints.clone(),
             }).await.map_err(error)?;
-            if !read.available || read.sink != sink.to_string() || read.outpoints.len() != outpoints.len() {
-                return Err(error("unavailable committee bond view at selected sink"));
-            }
+            check_committee_read(phase, read.available, read.sink == sink.to_string(), read.outpoints.len() == outpoints.len())?;
             for ((point, expected), entry) in batch.iter().zip(outpoints).zip(read.outpoints) {
                 if entry.outpoint != expected || !entry.present || values.insert(*point, entry.amount).is_some() {
                     return Err(error("missing or duplicate committee bond UTXO"));
@@ -261,6 +280,22 @@ async fn check_enrollment_at_sink(
             }
         }
     }
+    if phase == CommitteeRead::BeforeFeeSignature && node.client.get_block_dag_info().await.map_err(error)?.sink != sink {
+        return Err(error(MAD2_CURRENT_SINK));
+    }
+    Ok(values)
+}
+
+// Submission independently reopens the signed packet and its live collateral.
+// It must never report a pre-signature retry after a packet exists.
+async fn check_enrollment_at_sink(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    sink: Hash64, daa: u64, transactions: &[Transaction],
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::mad2_authority;
+    let consent = transactions.iter().find(|tx| tx.payload.starts_with(mad2_authority::BOND_CONSENT_TAG))
+        .map(|tx| tx.payload.as_ref());
+    let values = committee_values_at_sink(node, sink, daa, consent, CommitteeRead::SignedPacket).await?;
     misaka_cli::mad2_enrollment::check_signed_enrollment(&node.params, state, daa, transactions, |point| values.get(point).copied())
         .map_err(error)
 }
@@ -277,12 +312,15 @@ pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest:
     let input = spendable_fee_input(&node, funding).await?;
     misaka_cli::paid_hex64::check_fee_inputs(&view.state, std::slice::from_ref(&input)).map_err(error)?;
     let amount = input.output.value;
+    let values = committee_values_at_sink(&node, pinned, head.daa_score, Some(&payload), CommitteeRead::BeforeFeeSignature).await?;
     let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, payload).map_err(error)?;
     let native = Transaction::try_from(transaction.clone()).map_err(error)?;
     // The enrollment body here identifies the roster for validation. Only the real registrant-funded
     // transaction will be included in the enrollment packet.
     let enrollment = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, enrollment);
-    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &[enrollment, native.clone()]).await?;
+    misaka_cli::mad2_enrollment::check_signed_enrollment(
+        &node.params, &view.state, head.daa_score, &[enrollment, native.clone()], |point| values.get(point).copied(),
+    ).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("committee tip changed")); }
     let fee = amount.checked_sub(native.outputs.first().ok_or_else(|| error("missing change"))?.value)
         .ok_or_else(|| error("invalid service bond carrier change"))?;
@@ -327,10 +365,11 @@ pub async fn fund_mad2_enrollment(
     };
     let address = kaspa_addresses::Address::new(node.params.prefix(), kaspa_addresses::Version::PubKeyHashMlDsa87,
         &kaspa_hashes::blake2b_512_address_payload(payer).as_bytes());
-    if kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)? != address
-        || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+    if kaspa_txscript::extract_script_pub_key_address(&input.output.script_public_key, node.params.prefix()).map_err(error)? != address {
         return Err(error("registrant fee address or selected tip differs"));
     }
+    let consent = review.bond_consent.as_ref().map(|tx| tx.payload.as_slice());
+    let values = committee_values_at_sink(&node, pinned, head.daa_score, consent, CommitteeRead::BeforeFeeSignature).await?;
     let amount = input.output.value;
     let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, review.payload).map_err(error)?;
     let change = tx.outputs.first().ok_or_else(|| error("missing enrollment change"))?.value;
@@ -339,7 +378,9 @@ pub async fn fund_mad2_enrollment(
     let mut transactions = vec![tx];
     transactions.extend(review.bond_consent);
     let native = transactions.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
-    check_enrollment_at_sink(&node, &view.state, pinned, head.daa_score, &native).await?;
+    mad2_enrollment::check_signed_enrollment(
+        &node.params, &view.state, head.daa_score, &native, |point| values.get(point).copied(),
+    ).map_err(error)?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("selected tip changed during committee enrollment review"));
     }
@@ -2890,6 +2931,22 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn committee_retry_is_only_for_a_stale_complete_read_before_fee_signing() {
+        for phase in [CommitteeRead::BeforeFeeSignature, CommitteeRead::SignedPacket] {
+            for available in [false, true] {
+                for same in [false, true] {
+                    for complete in [false, true] {
+                        let result = check_committee_read(phase, available, same, complete);
+                        assert_eq!(result.is_ok(), available && same && complete);
+                        let retry = result.is_err_and(|err| err.code == exit::GENERIC && err.msg == MAD2_CURRENT_SINK);
+                        assert_eq!(retry, phase == CommitteeRead::BeforeFeeSignature && available && !same && complete);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn missing_joint_ready_stops_the_series_at_either_original_exec_limit() {

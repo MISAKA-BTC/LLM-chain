@@ -1,5 +1,6 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
+mod dealer_routes;
 mod freeze_votes;
 pub(in crate::palw_tb1_holder) mod funding;
 pub(super) use funding::SendPermit;
@@ -162,7 +163,7 @@ pub(super) struct Exchange {
     short_freeze_policy: Option<Hash64>,
     authenticated_policy: Option<Hash64>,
     written_mining: std::collections::BTreeSet<(Hash64, Hash64)>,
-    cursor: usize,
+    routes: dealer_routes::Outbound,
     done: [bool; 120],
     transfer_history: [TransferHistory; 3],
     accept_first: bool,
@@ -272,7 +273,7 @@ impl Exchange {
             capacity_policy: params.palw_tb1_stage_capacity_policy().map(|p| p.id()),
             short_freeze_policy: params.palw_tb1_stage_capacity_policy().filter(|p| p.short_freeze).map(|p| p.id()),
             written_mining: Default::default(),
-            cursor: 0,
+            routes: Default::default(),
             done: [false; 120],
             transfer_history: Default::default(),
             accept_first: true,
@@ -290,7 +291,7 @@ impl Exchange {
         self.current_assignment = Some(AssignmentStart { assignment, tip, import_epoch, observed: Instant::now() });
         self.last_ballot_tip = None;
         self.ballot = None;
-        self.cursor = 0;
+        self.routes = Default::default();
         self.done.fill(false);
         self.transfer_history = Default::default();
         self.ready_cuts = [[None; 4]; 3];
@@ -675,8 +676,8 @@ impl Exchange {
             retain_once(&directory, &name, &packet)?;
             self.released[index] = Some(close);
         }
-        let eligible = |p: usize| head.blue_score < epoch.plan.rounds[p].vss_and_freeze_blue[0]
-            && head.daa_score < epoch.plan.rounds[p].release_from_daa;
+        let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
+        let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
         let current = || handover_votes::current(native, tip, status.epoch);
         let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, &current);
         let mut result = result.and(freeze);
@@ -685,9 +686,8 @@ impl Exchange {
         }
         let closes = self.relay_closes(native, tip, epoch, false)?;
         result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
-        // First try all dealer routes, then the same directed pairs for each of four dealers.
-        let total = self.done.len();
-        let next = (0..total).map(|n| (self.cursor + n) % total).find(|&i| i % 4 > slot && !self.done[i] && eligible((i % 24) / 8));
+        // A pending incoming exchange takes this poll without charging an outbound turn.
+        let next = if incoming.is_none() { self.routes.next(slot, &self.done, open) } else { None };
         let socket = if incoming.is_none() && next.is_none() && !self.accept_first && !self.schedule.enabled() && !self.gc2.active() {
             match self.listener.accept() {
                 Ok((s, _)) => Some(s),
@@ -706,7 +706,6 @@ impl Exchange {
             stream.read_exact(&mut h)?;
             (stream, h, None)
         } else if let Some(i) = next {
-            self.cursor = (i + 1) % total;
             let peer = i % 4;
             let (sender, recipient) = if i % 8 < 4 { (slot, peer) } else { (peer, slot) };
             let h = [((i % 24) / 8) as u8, sender as u8, recipient as u8, (i / 24) as u8];
@@ -757,7 +756,7 @@ impl Exchange {
             || sender == r
             || (sender != slot && r != slot)
             || (index.is_none() && sender.min(r) >= slot)
-            || !eligible(p)
+            || open[p].is_none()
         {
             return Err(io::Error::other("invalid or closed successor dealer route"));
         }
