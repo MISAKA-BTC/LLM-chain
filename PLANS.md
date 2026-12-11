@@ -3963,3 +3963,9 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 固定版 `8a6e3f320` の隔離profileで使うSmolLM2（1,866,691,136 B）を、製品版の `palw-evidence` がloopback HTTPで配信した。通常workerと共通の登録モデル取得関数を空のキャッシュで起動し、HTTP 206、network・class・inventory、取得後のファイル全体のSHA-256、2回目のキャッシュヒットを照合。配信準備6.97秒、workerの初回取得とキャッシュ照合を合わせて38.69秒。証跡は `mac-candidate-verification-bBMwdB1P/ordinary-smol-cold-UVxlElOZ/result.json`。同版のholder回帰64件はすべて合格し、前回の試験readerに起因する3件を含む。ログは `v7-native-full-model-ol7f85vn/all-holder.log`。
 
 `bd905c37d` で通常Minerの登録要求からローカルモデルパスを省略できるようにした。採択、登録class、inventoryとgenesis由来のnetworkを照合して事前取得し、選択先端とEXEC窓を再確認して署名に進む。モデル取得時の登録と推論を計測で識別できる。`fe8500fe5` で配信用helperも完全なsource commitを表示する。両版のMacオフライン回帰は各490件成功、skip 0。空キャッシュからの実モデル試験は、取引・新規Claim・Final・受賞を生成しない。実台帳における新規2件の連続処理、選出Panelの再実行、4台Final、原契約の報酬拘束、600秒周期は未実証。
+
+#### 隔離devnetの委員登録と原資（2026-12-11）
+
+`03c6a519d` で通常ノード、隔離ノード、CLI、資料供給helperの4成果物を固定し、SHA-256を記録した。通常登録のモデル指定を省略する回帰と取得段階の識別、holder 64件、通常Miner 71件が成功した。同じ固定版のモデル1,866,691,136 Bを空のキャッシュへHTTP取得し、元ファイルのSHA-256と再利用を照合した（37.70秒）。証跡は `mac-candidate-verification-bBMwdB1P/registration-checked-XoDeOut2/` と `checked-registration-model/result.json`。
+
+同版でgenesis `0f42deac…` の元4台を再開し、承認された委員登録・資本・Panel用の8出力（各4.16625 BILI）を収載。分割料合計0.02 BILI、通常ROLEの初代4件のKEY登録を4台で確認した。MAD2委員4席の同意を署名・保存し、同意取引を作成した。続くモデル登録は、配賦先worker0の鍵がgenesisの指定registrantと異なり、署名前の照合で停止した。停止時DAA 276、Blue 553。同意取引は未送信で、委員登録・BFT投票・モデル資本配賦・現台帳の新規Finalは未成立。保存先は `fresh-functional-clock-t5x76jjE/{stopped-after-model-operations.json,model-bootstrap-preparation/execution}`。承認済みの元8本と原署名を保存し、登録料1本を指定registrantに移す訂正取引を別に扱う。
