@@ -3984,3 +3984,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 |Pythonドリル回帰|固定checkoutの scripts/drills/tests を全件実行、639件、11.008秒、終了0。python-drill-regression.log|合格|
 |Rust候補と通常CLI→Pythonの接続|固定checkoutで一括ビルド開始。実出力の接続試験を同じ候補に含めた|結果待ち|
 |2件の新規Claimから自然受賞まで|資本発効、起動前検査、同一ランでの4台Final・報酬拘束を照合する|未実証|
+
+`1cda7eff5` の隔離ビルドは終了101。既存P2の登録見積もりの呼び出しが、変更後の引数型に未対応だった（isolated.log E0308）。候補を `06b1345c8` に更新し、P2の元署名資料を明示的に渡す変更1行で一括ビルドを再開した。記録先は `native-lifecycle-retry-aCDxVqvA`。旧版のPython回帰639件と修正版のRust結果は別の結果として扱う。
