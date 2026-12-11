@@ -420,6 +420,102 @@ mod tests {
     }
 
     #[test]
+    fn v7_mixed_generation_reserve_sign_and_send_preserves_both_authorities_on_restart() {
+        use super::super::{Fees, Plan, action_journal, check_role_source, uses_original_source};
+        use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
+        use std::os::unix::fs::PermissionsExt;
+        struct Ledger {
+            coins: Vec<TransactionOutpoint>,
+            entry: UtxoEntry,
+            locked: Vec<TransactionOutpoint>,
+        }
+        impl ConsensusApi for Ledger {
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                self.coins.contains(&point).then(|| self.entry.clone())
+            }
+            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+                Ok(self.locked.clone())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (config, key, mut terms) = fixture();
+        let id = Hash64::from_u64_word;
+        let (worker, initial, authority) = (id(51), id(52), id(53));
+        let genesis = terms.genesis;
+        let original = point(1);
+        let successor = point(2);
+        let row = |id, name: &str, outpoint: String| serde_json::json!({"assignment":id,"packet":name,"outpoint":outpoint});
+        let named = |p: TransactionOutpoint| format!("{}:{}", p.transaction_id, p.index);
+        let base = serde_json::json!({"genesis":genesis, "maximum_fee_sompi":1_000_000,
+            "entries":[row(initial, "epoch-start.packet", named(original))]});
+        let mut next = base.clone();
+        let rows = next["entries"].as_array_mut().unwrap();
+        rows.push(row(worker, misaka_palw_remote::tb1_exposure::resident_authority::duty_keys::DUTY_KEY_FEE_TOKEN, "ordinary-policy".into()));
+        rows.push(row(worker, "v7-role-fee-1-0.packet", named(successor)));
+        let write = |name: &str, value: &serde_json::Value| std::fs::write(root.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+        write("common-fees.json", &base);
+        write("common-fees-next.json", &next);
+        terms.fee_plan = plan_id(&borsh::to_vec(&serde_json::from_value::<Plan>(next.clone()).unwrap()).unwrap());
+        terms.maximum_fee_per_action_sompi = 1_000_000;
+        terms.maximum_total_fees_sompi = 1_000_000;
+        terms.maximum_reserved_input_sompi = 10_000_000;
+        terms.maximum_signed_bytes = 100_000;
+        terms.maximum_retry_bytes = 500_000;
+        terms.maximum_actions = 1;
+        terms.authorized_sources = vec![successor];
+        let seed = root.join("ready-fee.seed");
+        std::fs::write(&seed, [68; 32]).unwrap();
+        std::fs::set_permissions(seed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save(root, &key, &terms);
+        let open = || Fees::open(root, genesis, false, Some((worker, initial, authority)));
+        let entry = UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
+        let mut ledger = Ledger { coins: vec![original, successor], entry: entry.clone(), locked: vec![] };
+        for (point, assignment, packet, action) in [(original, initial, "epoch-start.packet", id(60)), (successor, id(54), "joint-ready.packet", id(61))] {
+            let mut fees = open().unwrap().unwrap();
+            let named_fee = uses_original_source(&fees.original_v7_inputs, point, assignment, packet).unwrap();
+            assert_eq!(named_fee, point == original);
+            let pool = &fees.v7_role_sources[&(worker, 1)];
+            assert_eq!(pool.contains(&point), !named_fee);
+            assert!(uses_original_source(&fees.original_v7_inputs, original, id(99), packet).is_err());
+            assert!(uses_original_source(&fees.original_v7_inputs, original, initial, "joint-ready.packet").is_err());
+            assert!(check_role_source(&ledger, point, &entry, &|_| true).is_err());
+            ledger.locked.push(point);
+            assert!(check_role_source(&ledger, point, &entry, &|_| false).is_err());
+            ledger.locked.clear();
+            ledger.coins.retain(|p| *p != point);
+            assert!(check_role_source(&ledger, point, &entry, &|_| false).is_err());
+            ledger.coins.push(point);
+            let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(&config, &fees.payer.verification_key,
+                point, &entry, packet.as_bytes().to_vec(), fees.cap).unwrap();
+            let binding = borsh::to_vec(&(assignment, packet, point, prepared.unsigned_transaction())).unwrap();
+            let record = reservation(action, &binding, &[(point, entry.clone())], SourceClass::SpendableNative,
+                &prepared, id(70), 0, 10).unwrap();
+            let policy = fees.policy.as_mut().unwrap();
+            if named_fee {
+                assert!(policy.reserve(root, &config, record).is_err());
+            } else {
+                policy.reserve(root, &config, record).unwrap();
+            }
+            let file = format!("mixed-fee-{action}.borsh");
+            let sign = || action_journal::sign_once(root, action, &binding, &file, false, &prepared, &fees.payer,
+                || check_role_source(&ledger, point, &entry, &|_| false)).unwrap();
+            let tx = sign();
+            if !named_fee { policy.note_signed_change(root, action, &tx).unwrap(); }
+            assert_eq!(tx.inputs[0].previous_outpoint, point);
+            assert_eq!(action_journal::reserve_send(root, &tx, 1000).unwrap(), action_journal::SendPermit::Ready);
+            let recovered = sign();
+            assert_eq!(borsh::to_vec(&recovered).unwrap(), borsh::to_vec(&tx).unwrap());
+            assert_eq!(action_journal::reserve_send(root, &recovered, 1001).unwrap(), action_journal::SendPermit::Backoff);
+        }
+        assert_eq!(open().unwrap().unwrap().policy.unwrap().reservations.len(), 1);
+        next["entries"][2]["outpoint"] = named(original).into();
+        write("common-fees-next.json", &next);
+        assert!(open().is_err());
+    }
+
+    #[test]
     fn policy_signature_binds_genesis_plan_owner_and_finite_limits() {
         let root = tempfile::tempdir().unwrap();
         let (_, key, terms) = fixture();

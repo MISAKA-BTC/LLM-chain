@@ -96,6 +96,9 @@ impl Worker {
         Ok(())
     }
     pub(super) fn id(&self) -> Hash64 { self.id }
+    pub(super) fn initial_fee_scope(&self) -> (Hash64, Hash64, Hash64) {
+        (self.id(), self.terms.initial_assignment, self.terms.initial_authority)
+    }
     pub(super) fn uses_v7_fee_pools(&self) -> bool { self.terms.version == 2 }
     fn name(&self, index: usize, suffix: &str) -> String { format!("resident-duty-key-{}-{index}.{suffix}", self.id) }
     fn time(&self, daa: u64, fresh: bool) -> io::Result<()> {

@@ -254,7 +254,8 @@ impl CommonVssEpoch {
     }
 }
 
-pub(crate) fn common_round_ref(assignment: Hash64, purpose: RecoveryPurpose) -> Hash64 {
+/// The native common-duty round identifier for an accepted assignment and purpose.
+pub fn common_round_ref(assignment: Hash64, purpose: RecoveryPurpose) -> Hash64 {
     Hash64::from_bytes(
         Sha3_512::new()
             .chain_update(b"MISAKA/TB1/testnet12/common-duty-round/v2")

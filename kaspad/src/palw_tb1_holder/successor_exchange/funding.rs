@@ -30,6 +30,8 @@ use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{CommonFeePlan
 
 pub(super) struct Fees {
     rows: Vec<(Hash64, String, Option<TransactionOutpoint>)>,
+    // Static, original-generation packet/input entries in an authenticated two-generation plan.
+    original_v7_inputs: HashMap<TransactionOutpoint, (Hash64, String)>,
     income_rows: HashSet<usize>,
     resident_policies: HashSet<Hash64>,
     resident_job_policies: HashSet<Hash64>,
@@ -58,21 +60,57 @@ fn read_fee_plan(path: &Path) -> io::Result<Option<Plan>> {
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
+/// A named original action has no authority over an appended generation's roots.
+fn uses_original_source(
+    original: &HashMap<TransactionOutpoint, (Hash64, String)>,
+    point: TransactionOutpoint, assignment: Hash64, packet: &str,
+) -> io::Result<bool> {
+    match original.get(&point) {
+        None => Ok(false),
+        Some((id, name)) if *id == assignment && name == packet => Ok(true),
+        Some(_) => Err(invalid("original ROLE fee input cannot fund another assignment or packet")),
+    }
+}
+
+/// Both generations recheck their chosen coin at the journal's signature boundary.
+fn check_role_source(native: &dyn ConsensusApi, point: TransactionOutpoint, entry: &kaspa_consensus_core::tx::UtxoEntry,
+    spent: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<()> {
+    if native.is_consensus_in_transitional_ibd_state() || spent(point) || native.get_virtual_utxo_entry(point).as_ref() != Some(entry)
+        || native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
+}
+
 impl Fees {
-    pub fn open(root: &Path, genesis: Hash64, allow_extension: bool) -> io::Result<Option<Self>> {
+    pub fn open(root: &Path, genesis: Hash64, allow_extension: bool, v7: Option<(Hash64, Hash64, Hash64)>) -> io::Result<Option<Self>> {
         let Some(mut plan) = read_fee_plan(&root.join("common-fees.json"))? else { return Ok(None) };
         if plan.genesis != genesis || plan.maximum_fee_sompi == 0 || plan.entries.is_empty() {
             return Err(invalid("invalid common TB1 fee authority"));
         }
         // The selected custodian keeps its original key, configuration and signed outbox.
         // Each added packet goes through the same input and packet uniqueness checks below.
-        if allow_extension && let Some(next) = read_fee_plan(&root.join("common-fees-next.json"))? {
+        let mut original_v7_inputs = HashMap::new();
+        if (allow_extension || v7.is_some()) && let Some(next) = read_fee_plan(&root.join("common-fees-next.json"))? {
             if next.genesis != plan.genesis
                 || next.maximum_fee_sompi != plan.maximum_fee_sompi
                 || next.entries.len() <= plan.entries.len()
                 || !next.entries.starts_with(&plan.entries)
             {
                 return Err(invalid("isolated TB1 fee extension changes the original authority"));
+            }
+            if let Some((policy, initial_assignment, initial_authority)) = v7 {
+                for row in &plan.entries {
+                    let point = role::original_fee_input(row, initial_assignment, initial_authority)?;
+                    if original_v7_inputs.insert(point, (row.assignment, row.packet.clone())).is_some() {
+                        return Err(invalid("duplicate original ROLE fee input"));
+                    }
+                }
+                for row in &next.entries[plan.entries.len()..] {
+                    if !role::is_v7_extension(policy, row)? {
+                        return Err(invalid("isolated v7 extension changes a different holder authority"));
+                    }
+                }
             }
             plan = next;
         }
@@ -144,6 +182,9 @@ impl Fees {
         }
         let payer = libcrux_ml_dsa::ml_dsa_87::generate_key_pair(read_key(&root.join("ready-fee.seed"))?);
         let policy = autonomy_policy::Policy::open(root, genesis, plan_id, &payer.verification_key)?;
+        if !original_v7_inputs.is_empty() && v7_role_sources.is_empty() {
+            return Err(invalid("appended v7 publication has no dedicated generation inputs"));
+        }
         if !v7_role_sources.is_empty() {
             let roots = v7_role_sources.values().flatten().copied().collect();
             if role_publication_policies.len() != 1 || !v7_role_sources.keys().all(|(id,_)| role_publication_policies.contains(id))
@@ -175,6 +216,7 @@ impl Fees {
             resident_mining_policies,
             role_publication_policies,
             v7_role_sources,
+            original_v7_inputs,
             next: 0,
             cap: plan.maximum_fee_sompi,
             payer,
@@ -1335,7 +1377,10 @@ impl Exchange {
                 prepared.unsigned_transaction(),
             ))?;
             let legacy = format!("common-fee-{}-{}.borsh", point.transaction_id, point.index);
-            if let Some(policy) = fees.policy.as_mut() {
+            let is_original_named_fee = uses_original_source(&fees.original_v7_inputs, point, assignment, &name)?;
+            if is_original_named_fee { check_role_source(native, point, &entry, &spent)?; }
+            let mut fee_policy = fees.policy.as_mut().filter(|_| !is_original_named_fee);
+            if let Some(policy) = fee_policy.as_deref_mut() {
                 policy.authorize_change_sources(&self.root, native, config, tip, status.epoch, &[(point, entry.clone())])?;
                 let class = if earned_income {
                     autonomy_policy::SourceClass::EarnedServiceIncome
@@ -1358,6 +1403,7 @@ impl Exchange {
             }
             let tx = action_journal::sign_once(&self.root, action, &binding, &legacy, reserved, &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, status.epoch)?;
+                if is_original_named_fee { check_role_source(native, point, &entry, &spent)?; }
                 super::retain_once(&self.root, &lock, packet_digest.as_bytes())?;
                 handover_votes::current(native, tip, status.epoch)
             })?;
@@ -1366,7 +1412,7 @@ impl Exchange {
                 quote.verify_transaction(&config.params, &carrier)?;
             }
             handover_votes::current(native, tip, status.epoch)?;
-            if let Some(policy) = fees.policy.as_mut() {
+            if let Some(policy) = fee_policy {
                 policy.note_signed_change(&self.root, action, &tx)?;
             }
             if !common_publication_ready(native, tip, &name, &tx)? {
@@ -1426,14 +1472,14 @@ mod tests {
             {"assignment":slot,"packet":super::super::gc2::c1::FEE_NAME,"outpoint":point}]})
         };
         std::fs::write(root.path().join("common-fees.json"), serde_json::to_vec(&plan("gc2-reservation")).unwrap()).unwrap();
-        assert!(matches!(Fees::open(root.path(),h(8),false),Err(e) if e.kind()==io::ErrorKind::InvalidData));
+        assert!(matches!(Fees::open(root.path(),h(8),false,None),Err(e) if e.kind()==io::ErrorKind::InvalidData));
         use std::os::unix::fs::PermissionsExt;
         let seed = root.path().join("ready-fee.seed");
         std::fs::write(&seed, [95; 32]).unwrap();
         std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).unwrap();
         let named = format!("{}:{}", point.transaction_id, point.index);
         std::fs::write(root.path().join("common-fees.json"), serde_json::to_vec(&plan(&named)).unwrap()).unwrap();
-        let plan = Fees::open(root.path(), h(8), false).unwrap().unwrap();
+        let plan = Fees::open(root.path(), h(8), false, None).unwrap().unwrap();
         assert_eq!(plan.rows, vec![(slot, super::super::gc2::c1::FEE_NAME.to_string(), Some(point))]);
         let payer = plan.payer;
         let script = p2pkh_mldsa87_spk(&kaspa_hashes::blake2b_512_address_payload(payer.verification_key.as_ref()).as_bytes());
@@ -1507,8 +1553,8 @@ mod tests {
         std::fs::write(&seed, [91; 32]).unwrap();
         std::fs::set_permissions(&seed, std::fs::Permissions::from_mode(0o600)).unwrap();
         store(&next, plan(hash(1), 50, vec![original.clone(), additional.clone()]));
-        let initial = Fees::open(root, hash(1), false).unwrap().unwrap();
-        let extended = Fees::open(root, hash(1), true).unwrap().unwrap();
+        let initial = Fees::open(root, hash(1), false, None).unwrap().unwrap();
+        let extended = Fees::open(root, hash(1), true, None).unwrap().unwrap();
         assert_eq!((initial.rows.len(), extended.rows.len()), (1, 2));
         assert_eq!(initial.rows, extended.rows[..1]);
         assert_eq!(initial.payer.verification_key.as_ref(), extended.payer.verification_key.as_ref());
@@ -1521,7 +1567,7 @@ mod tests {
             (hash(1), 50, vec![original.clone(), entry("ready-a", 1)]),
         ] {
             store(&next, plan(genesis, cap, entries));
-            assert!(matches!(Fees::open(root, hash(1), true), Err(e) if e.kind()==io::ErrorKind::InvalidData));
+            assert!(matches!(Fees::open(root, hash(1), true, None), Err(e) if e.kind()==io::ErrorKind::InvalidData));
         }
         assert_eq!(pinned, std::fs::read(old).unwrap());
     }
@@ -1530,13 +1576,13 @@ mod tests {
     fn missing_authority_is_idle_and_ambiguous_inputs_fail_before_loading_payer() {
         let dir = tempfile::tempdir().unwrap();
         let id = Hash64::from_u64_word;
-        assert!(Fees::open(dir.path(), id(1), false).unwrap().is_none());
+        assert!(Fees::open(dir.path(), id(1), false, None).unwrap().is_none());
         let point = format!("{}:1", id(3));
         for (first, second) in [("ready-a", "ready-b"), ("ready-a", "ready-a"), ("../key", "ready-a")] {
             let entries = [first, second].map(|packet| serde_json::json!({"assignment":id(2), "packet":packet, "outpoint":point}));
             let plan = serde_json::json!({"genesis":id(1),"maximum_fee_sompi":1000,"entries":entries});
             std::fs::write(dir.path().join("common-fees.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
-            assert!(matches!(Fees::open(dir.path(), id(1), false),Err(e) if e.kind()==io::ErrorKind::InvalidData));
+            assert!(matches!(Fees::open(dir.path(), id(1), false, None),Err(e) if e.kind()==io::ErrorKind::InvalidData));
         }
     }
 }
