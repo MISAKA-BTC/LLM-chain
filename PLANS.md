@@ -3996,3 +3996,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 隔離v7で元の発効DAA 1452を経過し、DAA 1453の同一選択枝を4台で照合した。登録bondはactive、モデル実効資本は20,165,333,013 sompi、pendingなし。証跡は `model-bootstrap-preparation/execution/four-node-effective-model-capital.json`。初回Job開始前に閉じたDBの証跡は `stopped-after-model-operations.json`。これはPreflightの資本条件の証跡であり、再開後の全資源・署名・原期限の照合と2件連続の実績は別途判定する。
 
 固定版 `06b1345c8` の一括検証runnerは終了0。通常ノードを含む4成果物のcommit/SHAを `native-lifecycle-retry-aCDxVqvA/completed.json` に記録。Rust回帰26グループが成功し、通常Minerの76件にRustの2 Job見積出力をPython Preflightへ直接渡す接続試験を含む。公開前条件1の証跡とする。4ノードの起動前検査と無人実走はこれに含めない。
+
+4台再起動の初回はnode 4がTB1 holderのbindでEADDRINUSEとなり、Job起動前に停止した。既存のRPC/P2Pに加え、実operator設定からVSSのroster別listenとsuccessorのlistenを列挙し、全ポートの重複と占有を起動前に検出する。今回の起動を無人運転の合格に含めない。
