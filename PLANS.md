@@ -4014,3 +4014,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 受入確認は、元の単一世代設定と既署名journalを新実装で復元できること、後続承認を別の親・役務・資金へ転用できないこと、2世代の資金根が重複しないこと、両世代に未決状態があり再起動した場合も元の署名を再送できることを含む。固定候補の通常workerと台帳の実選出で検証してから運転に使う。
 
 世代番号は承認の実親に対する相対値として扱う。通常holderの `permitted_generation` は `initial_assignment` と `initial_authority` を起点に正規の子をたどるため、実ネットの第2世代も、実第1世代を親にした独立承認では相対世代1となる。したがって `maximum_successor_generations=1` と相対世代1の費用行制約を維持する。Minerは実第1世代をExact指定し、第2世代にはその実authorityの `successor_of` を利用できる。実行記録の名前空間を新しいシリーズにし、旧source-only契約の有効期間は延長しない。
+
+隔離v7の第1後継ROLE候補はDAA 1601で自然選出。元の席順はbond 0・7・3・4。現holder授権はbond 0〜3のため、選出された中で既存授権に該当するのは0と3。2席のローカルscope署名は台帳のKEY登録ではなく、原deadlineExclusive 1629経過後のDAA 1631でKEY 0/4・HCR 0。証跡 `next-window-recovery-review/selected-generations/{first-role-seats,end-1631}.json`。4台正常終了、新規Job・追加配賦0。DAA 1822/2162枠の起点である引き継ぎは不成立と記録し、現台帳の正規回復可否を確認する。
