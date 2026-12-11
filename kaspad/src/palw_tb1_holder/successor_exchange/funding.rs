@@ -29,6 +29,7 @@ use std::{
 use misaka_palw_remote::tb1_exposure::resident_authority::legacy::{CommonFeePlanV1 as Plan, CommonFeeEntryV1 as Entry};
 
 pub(super) struct Fees {
+    journal: std::path::PathBuf,
     rows: Vec<(Hash64, String, Option<TransactionOutpoint>)>,
     // Static, original-generation packet/input entries in an authenticated two-generation plan.
     original_v7_inputs: HashMap<TransactionOutpoint, (Hash64, String)>,
@@ -214,6 +215,7 @@ impl Fees {
             return Err(invalid("service-income fee rows require signed finite income authority"));
         }
         Ok(Some(Self {
+            journal: journal.into(),
             batch_cursors: vec![None; rows.len()],
             rows,
             income_rows,

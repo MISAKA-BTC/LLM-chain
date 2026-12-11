@@ -108,7 +108,7 @@ impl Exchange {
         } else { None };
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
-        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, import,
+        let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
             action, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
         // the owner or any existing operational key signs a new duty.
@@ -131,9 +131,9 @@ impl Exchange {
         let binding = borsh::to_vec(&(b"MISAKA/resident-duty-key-funded/v1".as_slice(),
             config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
             worker_policy, &intent, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
-        policy.reserve(&self.root, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
+        policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
             source_class, &prepared, tip, import, native.get_virtual_daa_score())?)?;
-        let tx = action_journal::sign_once(&self.root, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
+        let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-duty-key-funded-{action}.borsh"),
             false, &prepared, &fees.payer, || {
                 handover_votes::current(native, tip, import)?;
                 check_role_source(native, point, &entry, spent)?;
@@ -141,7 +141,7 @@ impl Exchange {
                 { return Err(io::ErrorKind::WouldBlock.into()); }
                 Ok(())
             })?;
-        policy.note_signed_change(&self.root, action, &tx)?;
+        policy.note_signed_change(&fees.journal, action, &tx)?;
         handover_votes::current(native, tip, import)?;
         Ok(Some(tx))
     }
@@ -193,7 +193,7 @@ impl Exchange {
             } else { None };
             let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
             let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", epoch.assignment))?;
-            let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, import,
+            let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
                 action, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { continue; };
             let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
@@ -201,9 +201,9 @@ impl Exchange {
                 config.params.genesis.hash, config.params.consensus_params_id(), config.params.consensus_schedule_id(),
                 worker_policy, epoch.assignment, name, &packet, point, &entry, fees.cap, prepared.unsigned_transaction()))?;
             let daa = native.get_virtual_daa_score();
-            policy.reserve(&self.root, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
+            policy.reserve(&fees.journal, config, autonomy_policy::reservation(action, &binding, &[(point, entry.clone())],
                 source_class, &prepared, tip, import, daa)?)?;
-            let tx = action_journal::sign_once(&self.root, action, &binding, &format!("resident-role-funded-{action}.borsh"),
+            let tx = action_journal::sign_once(&fees.journal, action, &binding, &format!("resident-role-funded-{action}.borsh"),
                 false, &prepared, &fees.payer, || {
                     handover_votes::current(native, tip, import)?;
                     check_role_source(native, point, &entry, spent)?;
@@ -211,7 +211,7 @@ impl Exchange {
                     { return Err(io::ErrorKind::WouldBlock.into()); }
                     Ok(())
                 })?;
-            policy.note_signed_change(&self.root, action, &tx)?;
+            policy.note_signed_change(&fees.journal, action, &tx)?;
             if !common_publication_ready(native, tip, name, &tx)? { continue; }
             handover_votes::current(native, tip, import)?;
             return Ok(Some(tx));
