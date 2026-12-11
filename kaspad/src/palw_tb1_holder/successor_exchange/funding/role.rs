@@ -1,6 +1,7 @@
 //! Bounded native-lineage publication for the ordinary ROLE worker.
 //! Existing native packet builders and payer journals remain authoritative.
 use super::*;
+use super::super::duty_keys;
 use kaspa_consensus_core::palw_tb1::split_windows::Service;
 
 /// Explicit initial/successor spending pools in the payer's signed common plan.

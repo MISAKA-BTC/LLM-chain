@@ -924,6 +924,8 @@ impl Exchange {
         Ok(())
     }
 
+    // Dispatch is throttled by complete transaction bytes across all ROLE
+    // scopes. Restarting or selecting another scope cannot reset this budget.
     pub(in crate::palw_tb1_holder) fn reserve_funded_send(&self, tx: &Transaction, now_ms: u64) -> io::Result<SendPermit> {
         action_journal::reserve_send(&self.root, tx, now_ms)
     }
