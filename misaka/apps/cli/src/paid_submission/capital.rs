@@ -88,7 +88,7 @@ fn check_tip(
 
 pub(crate) async fn prepare(
     ctx: &Ctx,
-    pinned: Hash64,
+    review: crate::paid_submission::ReviewedBlock,
     terms: &Path,
     descriptor: Hash64,
     object: &Path,
@@ -100,6 +100,7 @@ pub(crate) async fn prepare(
         return Err(error("capital assignment proposal differs from the public network"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     let state = &view.state;
     let model = terms.model_class;

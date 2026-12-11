@@ -720,6 +720,7 @@ pub async fn assign_capital(
     class: &str,
     amount: u64,
     out: &std::path::Path,
+    #[cfg(unix)] review: Option<crate::paid_submission::ReviewedBlock>,
 ) -> CliResult {
     use kaspa_consensus_core::palw_bond_budget_v1::{PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1, palw_capital_assignment_message_v1};
     use std::io::Write;
@@ -729,6 +730,8 @@ pub async fn assign_capital(
     let bond_text = kaspa_consensus_core::palw_user_views_v1::palw_bond_key_text_v1(&bond);
     let class = kaspa_consensus_core::Hash64::from_str(class).map_err(|e| error(e.to_string()))?;
     let node = connect(ctx).await?;
+    #[cfg(unix)]
+    let reviewed = match review { Some(pin) => Some(pin.resolve().await?), None => None };
     let facts = node.client.get_palw_producer_facts(class.to_string(), point.transaction_id.to_string(), point.index, true)
         .await.map_err(|e| error(e.to_string()))?;
     if !facts.available || !facts.bond_known || facts.class_id != class.to_string() || amount == 0 || amount > facts.bond_collateral {
@@ -742,6 +745,10 @@ pub async fn assign_capital(
     }
     let row: serde_json::Value = serde_json::from_str(&result.view_json).map_err(|e| error(e.to_string()))?;
     let sink = node.client.get_sink().await.map_err(|e| error(e.to_string()))?.sink;
+    #[cfg(unix)]
+    if reviewed.is_some_and(|expected| expected != sink) {
+        return Err(CliError::generic("MAD2_PIN_STALE_BEFORE_SIGNING: reviewed capital assignment block differs from current selected sink"));
+    }
     if facts.chain_point != sink.to_string() || row["tipBlock"].as_str() != Some(facts.chain_point.as_str())
         || row["bond"].as_str() != Some(bond_text.as_str()) || row["bondActive"] != true
         || row["assigned"] != false || row["fence"]["status"] != "active"

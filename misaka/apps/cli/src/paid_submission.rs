@@ -1,6 +1,7 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 pub(crate) mod binding;
 mod reviewed_pin;
+pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
 pub(crate) mod panel_directions;
 pub(crate) mod selected_replay;
@@ -259,10 +260,11 @@ async fn check_enrollment_at_sink(
         .map_err(error)
 }
 
-pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path, signatures: &Path,
+pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest: &Path, signatures: &Path,
     funding: &Path, output: &Path) -> CliResult {
     use kaspa_consensus_core::{config::Config, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     let (enrollment, payload) = misaka_cli::mad2_enrollment::service::payload(
         &node.params, &view.state, head.daa_score, manifest, signatures,
@@ -285,7 +287,7 @@ pub async fn fund_mad2_service_bonds(ctx: &Ctx, pinned: Hash64, manifest: &Path,
 }
 
 pub async fn fund_mad2_enrollment(
-    ctx: &Ctx, pinned: Hash64, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
+    ctx: &Ctx, review: ReviewedBlock, manifest: &Path, class: Hash64, expected_container_root: Hash64, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_tir_container_v1::palw_tir_container_registrant_v1};
     use misaka_cli::{mad2_enrollment, paid_hex64};
@@ -293,6 +295,7 @@ pub async fn fund_mad2_enrollment(
         return Err(error("MAD2 enrollment requires a public network profile"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     if !node.params.palw_current_protocol_active_at(head.daa_score) || !node.params.palw_common_admission_active_at(head.daa_score) {
         return Err(error("market migration and common admission must be active before funding"));

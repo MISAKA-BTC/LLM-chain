@@ -184,10 +184,9 @@ fn quote_from_state(
 }
 
 pub(crate) async fn run(
-    ctx: &Ctx, pinned: Hash64, candidate_path: &Path, meter_path: &Path,
+    ctx: &Ctx, review: crate::paid_submission::ReviewedBlock, candidate_path: &Path, meter_path: &Path,
     maximum_input_tokens: u32, maximum_generated_tokens: u32, json: bool,
 ) -> CliResult {
-    if pinned == Hash64::default() { return Err(fail("nonzero pinned selected header is required")); }
     let candidate_raw = crate::natural_target::read_bounded(candidate_path, 1 << 20)?;
     let policy_raw = crate::natural_target::read_bounded(meter_path, 64 << 10)?;
     let candidate: Candidate = serde_json::from_slice(&candidate_raw).map_err(fail)?;
@@ -196,6 +195,8 @@ pub(crate) async fn run(
     let maximum = CanonicalJobGeometryV1 { input_tokens: maximum_input_tokens, generated_tokens: maximum_generated_tokens };
     maximum.positions().map_err(fail)?;
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
+    if pinned == Hash64::default() { return Err(fail("nonzero pinned selected header is required")); }
     let result = async {
         let before = node.client.get_block_dag_info().await.map_err(fail)?;
         if before.sink != pinned { return Err(fail("meter quote requires the pinned current selected sink")); }

@@ -11,7 +11,7 @@ use std::path::Path;
 pub(crate) async fn sign(
     ctx: &Ctx,
     keys: &KeySource,
-    pinned: Hash64,
+    review: crate::paid_submission::ReviewedBlock,
     class: Hash64,
     root: Hash64,
     opening: &Path,
@@ -21,6 +21,7 @@ pub(crate) async fn sign(
         return Err(error("expected public network profile"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = review.resolve_at(&node).await?;
     let (view, head) = mad2_intake_carriage(&node, pinned).await?;
     if !node.params.palw_tir_container_identity_v1_fence().is_some_and(|f| f.is_active(head.daa_score)) {
         return Err(error("container binding is inactive at the pinned tip"));
