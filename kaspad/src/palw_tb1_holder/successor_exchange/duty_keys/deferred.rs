@@ -47,6 +47,13 @@ pub(in crate::palw_tb1_holder) struct Pending {
 fn load<T: serde::de::DeserializeOwned>(root: &Path, name: &str) -> io::Result<Option<T>> {
     bounded_packet(&root.join(name), 1 << 20)?.map(|raw| serde_json::from_slice(&raw).map_err(invalid)).transpose()
 }
+fn checked_scope(raw: &[u8], pin: &std::ffi::OsStr) -> io::Result<(Scope, Hash64)> {
+    let digest = Hash64::from_bytes(*blake2b_simd::blake2b(raw).as_array());
+    if pin.to_str() != Some(digest.to_string().as_str()) {
+        return Err(invalid("deferred successor operator scope pin mismatch"));
+    }
+    Ok((serde_json::from_slice(raw)?, digest))
+}
 pub(super) fn restored_cut(root: &Path) -> io::Result<Option<Cut>> {
     Ok(load::<Bundle>(root, SIGNED)?.map(|record| record.cut))
 }
@@ -64,15 +71,21 @@ impl Pending {
         if !std::fs::symlink_metadata(&journal)?.file_type().is_dir() || pin.is_none() {
             return Err(invalid("additional successor requires its own directory and operator pin"));
         }
-        let previous = load::<Scope>(root, SCOPE)?.ok_or_else(|| invalid("additional successor requires the original scope"))?;
-        let next = load::<Scope>(&journal, SCOPE)?.ok_or_else(|| invalid("additional successor scope is missing"))?;
+        let previous_pin = std::env::var_os(PIN).ok_or_else(|| invalid("additional successor requires the original operator pin"))?;
+        let previous_bytes = bounded_packet(&root.join(SCOPE), 1 << 20)?
+            .ok_or_else(|| invalid("additional successor requires the original scope"))?;
+        let next_bytes = bounded_packet(&journal.join(SCOPE), 1 << 20)?
+            .ok_or_else(|| invalid("additional successor scope is missing"))?;
+        let (previous, _) = checked_scope(&previous_bytes, &previous_pin)?;
+        let pin = pin.ok_or_else(|| invalid("additional successor requires an operator pin"))?;
+        let (next, _) = checked_scope(&next_bytes, &pin)?;
         if previous.duty.initial_assignment == next.duty.initial_assignment
             || previous.duty.initial_authority == next.duty.initial_authority
             || previous.payer.authorized_sources.iter().any(|point| next.payer.authorized_sources.contains(point))
         {
             return Err(invalid("additional successor reuses the original predecessor or payer inputs"));
         }
-        let pending = Self::open_pinned(root, &journal, pin.as_deref(), params)?;
+        let pending = Self::open_pinned(root, &journal, Some(&pin), params)?;
         Ok(Some((journal, pending)))
     }
 
@@ -88,11 +101,7 @@ impl Pending {
             (Some(raw), Some(pin)) => (raw, pin),
             _ => return Err(invalid("deferred successor scope and its operator pin are required together")),
         };
-        let digest = Hash64::from_bytes(*blake2b_simd::blake2b(&raw).as_array());
-        if pin.to_str() != Some(digest.to_string().as_str()) {
-            return Err(invalid("deferred successor operator scope pin mismatch"));
-        }
-        let scope: Scope = serde_json::from_slice(&raw)?;
+        let (scope, digest) = checked_scope(&raw, pin)?;
         let terms = &scope.duty;
         terms.check_finite()?;
         scope.payer.validate()?;
