@@ -469,6 +469,23 @@ mod tests {
         std::fs::write(&seed, [68; 32]).unwrap();
         std::fs::set_permissions(seed, std::fs::Permissions::from_mode(0o600)).unwrap();
         save(root, &key, &terms);
+        let successor_journal = tempfile::tempdir().unwrap();
+        let only = successor_journal.path();
+        let mut empty_base = base.clone();
+        empty_base["entries"] = serde_json::json!([]);
+        let mut dedicated = next.clone();
+        dedicated["entries"].as_array_mut().unwrap().remove(0);
+        for (name, value) in [("common-fees.json", &empty_base), ("common-fees-next.json", &dedicated)] {
+            std::fs::write(only.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+        }
+        assert!(Fees::open_in(root, only, genesis, false, None).is_err());
+        let mut dedicated_terms = terms.clone();
+        dedicated_terms.fee_plan = plan_id(&borsh::to_vec(&serde_json::from_value::<Plan>(dedicated).unwrap()).unwrap());
+        save(only, &key, &dedicated_terms);
+        let later = Fees::open_in(root, only, genesis, false, Some((worker, initial, authority))).unwrap().unwrap();
+        assert!(later.original_v7_inputs.is_empty());
+        assert_eq!(later.v7_role_sources[&(worker, 1)], std::collections::HashSet::from([successor]));
+
         let open = || Fees::open(root, genesis, false, Some((worker, initial, authority)));
         let entry = UtxoEntry::new(10_000_000, kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes()), 1, false);
         let mut ledger = Ledger { coins: vec![original, successor], entry: entry.clone(), locked: vec![] };
