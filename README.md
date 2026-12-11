@@ -1,16 +1,18 @@
-<h1>LLMarket coin (LMC) — post-quantum (PQ-only) Kaspa with proof of AI work</h1>
+<h1>LLMarket coin (LMC) — post-quantum native authorization and proof of AI work</h1>
 
 > **LLMarket coin の設計前提(すべての ADR・RFC・Spec の上位): [不可侵原則](docs/PRINCIPLES.md)** — 確率的に検出し、公開証拠で局所化し、決定論的に裁き、経済的に不正を抑止する。 *Probabilistic Detection. Public Localization. Deterministic Adjudication. Economic Deterrence.*
 
-**LLMarket coin** is a post-quantum, **PQ-only** fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa). It replaces Kaspa's
-secp256k1/Schnorr transaction authorization with **ML-DSA-87** (FIPS 204, NIST category 5) and makes every non-PQ path
-unrepresentable at the consensus, mempool and wallet layers. Bonded producers run registered models. The FOW1 execution profile binds the work and its Ticket. A selected G14 verifier re-executes the claim independently. Public challenges go to deterministic Court, and a node verifies Final, the winning Ticket and single consumption before accepting an award block. The verification assumptions and permanent exclusion of cryptographic proofs of model computation are in the [design principles](docs/PRINCIPLES.md).
+**LLMarket coin** is a fork of [rusty-kaspa](https://github.com/kaspanet/rusty-kaspa) that uses **ML-DSA-87** (FIPS 204, NIST category 5) for current native transaction authorization. The full EVM PQ-only migration is specified for testnet-13 and requires profile activation.
+
+Bonded producers run registered models. FOW1 binds the work and its Ticket. A selected G14 verifier re-executes the claim independently, and public challenges go to deterministic Court. Nodes apply the claim's admission profile to Final, the winning Ticket and single consumption before accepting an award block. [Design principles](docs/PRINCIPLES.md)
 
 The native token is **LLMarket coin**, ticker **LMC**.
 Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest…` testnet, `misakadev…` devnet). The node binary is named
 `kaspad` and upstream crates keep their `kaspa-*` names.
 
-## Current network: testnet-12 (full RFC-0001..0020 prospective fences)
+## Testnet-12
+
+The commands below build and run the source checkout. For a public node, use the approved binary and profile for the running fleet. [Current release checklist](docs/devnet/testnet12-release-remaining.md)
 
 ```bash
 cargo build --release --locked -p kaspad --features evm --bin kaspad
@@ -22,7 +24,7 @@ cargo build --release --locked -p kaspad --features evm --bin kaspad
 - MAD2 admits a compatible model through a signed decision of its frozen roster. For `n = 3f + 1`, the quorum is `2f + 1` distinct members. DAG selection and individual claim approval have separate rules. [Model admission](docs/rfc/0007-bft-model-admission.md)
 - G14 assigns one eligible verifier other than the producer. The verifier checks the entire execution and signs the assignment. Public challengers can submit direct evidence. A prior claim keeps its original deadlines and liabilities. [G14](docs/rfc/0008-g14-panel-and-verification.md) · [Consensus credit](docs/rfc/0011-gate-c-and-consensus-credit.md)
 - Each admitted model has coefficient 1.0 and one MOE3 market. The issuance budget funds miner POSITION purchases (50%), permanent LP POSITION purchases (20%), LP cash (20%), Panel service (5%) and BFT service (5%). Use the RFC's integer formulas and eight-decimal POSITION units for reconciliation. [Markets and rewards](docs/rfc/0016-position-market-and-rewards.md)
-- Match the network, release binary and schedule to the [release manifest](release.json). For testnet-12, use the [current validation plan](PLANS.md) to distinguish scheduled rules, observed transitions and outstanding checks. [Award blocks and settlement](docs/rfc/0015-dag-blocks-and-settlement.md)
+- For deployments, match the running network profile, schedule and binary digest to the approved rollout. The [release manifest](release.json) records a release configuration. The [Testnet12 release checklist](docs/devnet/testnet12-release-remaining.md) records the observed fleet and candidate validation status. [Award blocks and settlement](docs/rfc/0015-dag-blocks-and-settlement.md)
 
 ## Quick start
 

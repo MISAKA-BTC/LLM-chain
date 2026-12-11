@@ -1,12 +1,14 @@
 # MISAKA Testnet 公開準備 実行計画書（2026-11-28 高速化・短窓隔離 genesis 改訂版）
 
-- **対象ブランチ**: `codex/public-one-honest-vertical`（`t12-main-recovery`）
+> **履歴資料（2026-11-28）**。以下は当時のブランチ・profile・5段階試験の計画。現在のTestnet12公開候補は[公開までの残作業](testnet12-release-remaining.md)の3条件で判定する。適用されるGate Cと合意条件は受付profileごとに確認する。[状態遷移・契約対応表](testnet12-lifecycle-contracts.md)
+
+- **対象ブランチ（当時）**: `codex/public-one-honest-vertical`（`t12-main-recovery`）
 - **準拠正本**: 本リポジトリ現行 `docs/`（`docs/PRINCIPLES.md` および現行 RFC `0001`〜`0020` / ADR `0001`〜`0020`、`LLM-chain` `pre` 統合版 + 2026-11-27 G14 公開検証移行を反映）。`AGENTS.md`・`CLAUDE.md`・本計画書と `docs/` 本文に差分がある場合は常に `docs/` を正とする。
 - **適用ルール**: [AGENTS.md](../../AGENTS.md)（2026-11-27 並行実装・一括検証改訂および 2026-11-28 高速化・スコープ確定改訂）
 
 ---
 
-## 0. 新しい Codex Goal 設定テキスト（Goal UI 入力用）
+## 0. 当時の Codex Goal 設定テキスト
 
 ```text
 現行 docs/（RFC-0001〜0020・ADR-0001〜0020）および docs/devnet/testnet-launch-execution-plan.md（2026-11-28 改訂版）に従い、Step 1〜Step 5 の全合格条件（5/5）を満たして Testnet 公開候補判定（RELEASE_CANDIDATE_VERIFIED）を完了する。

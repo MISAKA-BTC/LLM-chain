@@ -5,6 +5,7 @@ PALWの実行・検証・合意・経済・運用を、**RFC20本の設計**と*
 ## 読み始める場所
 
 - [設計原則](PRINCIPLES.md)
+- [Testnet12の公開までの残作業と検証状況](devnet/testnet12-release-remaining.md)
 - [RFC — 何をどう実装するか](rfc/README.md)
 - [ADR — なぜその設計を選んだか](adr/README.md)
 - [目的別入口](INDEX.md)
