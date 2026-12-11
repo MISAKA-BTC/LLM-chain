@@ -128,9 +128,10 @@ impl Pending {
         Ok(Some(me))
     }
     fn check_plan(&self) -> io::Result<()> {
-        let root = &self.worker.root;
-        let base: CommonFeePlanV1 = load(root, "common-fees.json")?.ok_or_else(|| invalid("missing original plan"))?;
-        let next: CommonFeePlanV1 = load(root, "common-fees-next.json")?.ok_or_else(|| invalid("missing appended plan"))?;
+        let base: CommonFeePlanV1 = load(&self.activation_journal, "common-fees.json")?
+            .ok_or_else(|| invalid("missing original plan for this successor authorization"))?;
+        let next: CommonFeePlanV1 = load(&self.activation_journal, "common-fees-next.json")?
+            .ok_or_else(|| invalid("missing appended plan for this successor authorization"))?;
         let payer = &self.scope.payer;
         if base.entries.is_empty()
             || base.genesis != self.worker.terms.genesis
