@@ -5,7 +5,9 @@ available. Exit 2 means a prerequisite is missing, refused, or currently unobser
 No node startup, wallet signing, inference, reservation, or submission is requested.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -15,7 +17,8 @@ import subprocess
 from misaka_wrpc_json import WsRpc
 from paid_autonomous_four import checked_file, prepare, read
 from palw_devnet_live import native_view
-from palw_fleet_pin import observe
+from palw_fleet_pin import identity, selected as selected_header
+from protected_claim_observation import hash64
 from rfc12_acceptance_observe import sha256_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,8 +128,10 @@ def inventory(run, candidate):
 def quoted_series(report, checkpoint, expected_jobs):
     require(report['outcome'] == 'finite_series_unsigned_preflight' and report['signatures'] == 0
             and report['privateKeyReads'] == 0 and report['submitted'] is False, 'not a native unsigned quote')
-    require((report['sink'], report['stateParent'],report['genesis']) ==
-            (checkpoint['block'],checkpoint['parent'],checkpoint['genesis']), 'quote covers a different selected state')
+    require(report['genesis']==checkpoint['genesis'], 'quote covers a different genesis')
+    same_cut((report['sink'], report['stateParent'])==(checkpoint['block'],checkpoint['parent']), 'native quote cut changed')
+    require(report['capacity']['stateRoot']==checkpoint['parentStateRoot'] and
+            report['capacity']['stateParent']==checkpoint['parent'], 'native quote capacity root differs')
     jobs = report['jobs']
     require(len(jobs) == expected_jobs and len({(json.dumps(j['assignment'],sort_keys=True),j['slot']) for j in jobs}) == len(jobs)
             and [j['job'] for j in jobs] == list(range(len(jobs))), 'native quote omits/repeats a job')
@@ -276,20 +281,59 @@ def disk_report(run, inputs):
                 scope='configured floor, model cache and serving copies, distinct declared Court primary/backup paths; runtime RSS measured separately')
 
 
-def selected(peers, candidate):
-    tips = [p.call('getBlockDagInfo')['sink'] for p in peers]
-    require(len(set(tips)) == 1,'four selected tips differ')
-    pin = observe(peers,tips[0])
-    require(all(n['sink']==tips[0] for n in pin['nodes']) and
-            (pin['checkpoint']['genesis'],pin['checkpoint']['params'],pin['checkpoint']['schedule']) ==
-            (candidate['genesis'],candidate['params'],candidate['schedule']), 'four-peer checkpoint differs')
-    return pin
+class CutMoved(ValueError):
+    """Discard all ledger observations from this attempt and re-read the fleet."""
+
+
+def same_cut(ok, message):
+    if not ok:
+        raise CutMoved(message)
+
+
+def peer_map(peers, read_one):
+    require(len(peers) == 4 and len({id(p) for p in peers}) == 4, 'four distinct connections required')
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return list(pool.map(read_one, peers))
+
+
+def selected(peers, candidate, deadline=None, expected_tip=None):
+    def snapshot(peer):
+        before = identity(peer)
+        dag = peer.call('getBlockDagInfo')
+        tip = hash64(dag['sink'])
+        if deadline is not None:
+            require(integer(dag['virtualDaaScore'], 'virtual DAA') < deadline, 'original EXEC window elapsed')
+        same_cut(expected_tip is None or tip == expected_tip, 'selected tip changed')
+        try:
+            header = selected_header(peer, tip)
+        except ValueError:
+            same_cut(peer.call('getBlockDagInfo')['sink'] == tip, 'block moved off the selected branch')
+            raise
+        page = peer.call('getPalwStateCarriage', dict(blockHash=tip, offset=0, limitBytes=1024))
+        require(page['available'] and page['offset'] == 0 and page['totalBytes'] > 0, 'selected state carriage unavailable')
+        require(page['header']['hash'] == tip and page['parentHeader']['hash'] == header['parent'], 'invalid state carriage')
+        after = identity(peer)
+        end = peer.call('getBlockDagInfo')
+        same_cut(end['sink'] == tip and before == after, 'selected tip or import generation changed')
+        if deadline is not None:
+            require(integer(end['virtualDaaScore'], 'virtual DAA') < deadline, 'original EXEC window elapsed')
+        at = dict(header, genesis=before['genesis'], params=before['params'], schedule=before['schedule'],
+                  parentStateRoot=hash64(page['stateRoot']))
+        return at, dict(before, sink=tip, virtualDaa=end['virtualDaaScore'])
+
+    observations = peer_map(peers, snapshot)
+    checkpoint, nodes = observations[0][0], [node for _, node in observations]
+    require(len({n['peer'] for n in nodes}) == 4, 'duplicate peer identity')
+    require(all((n['genesis'], n['params'], n['schedule']) ==
+                (candidate['genesis'], candidate['params'], candidate['schedule']) for n in nodes), 'fleet profile mismatch')
+    same_cut(all(n['sink'] == nodes[0]['sink'] for n in nodes), 'four selected tips differ')
+    require(all(cp == checkpoint for cp, _ in observations), 'different state roots or headers for one block')
+    return dict(checkpoint=checkpoint, nodes=nodes, observedAt=datetime.now(timezone.utc).isoformat())
 
 
 def fresh_ledgers(peers, pin, sources, requested):
     addresses = sorted({r['address'] for r in sources.values()})
-    observations=[]
-    for peer in peers:
+    def read_one(peer):
         utxos = peer.call('getUtxosByAddresses',{'addresses':addresses}).get('entries',[])
         found = {}
         for r in utxos:
@@ -302,18 +346,18 @@ def fresh_ledgers(peers, pin, sources, requested):
                         and coin['scriptPublicKey']==fee['scriptPublicKey'], 'quoted payer script, value, or accepting DAA differs')
                 found[key]=row['label']
         require(len(found)==len(requested),'required fee inputs missing, consumed, or not allocated')
-        observations.append(found)
+        return found
+    observations=peer_map(peers,read_one)
     require(all(v==observations[0] for v in observations),'ledger funding disagreement')
     return dict(selectedQuoteInputs=len(requested),block=pin['checkpoint']['block'])
 
 
 def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
-    launch,nodes,_,commands=launch_data
+    launch,nodes,_,_,all_details=launch_data
     required=set()
-    for item,argv in zip(launch['workers'],commands):
+    for item,details in zip(launch['workers'],all_details):
         if item['command']!='follow-paid-claim':
             continue
-        details=json.loads(subprocess.check_output([*argv,'--inspect-authority'],timeout=60))
         require(details['stage'] in ('replay','final','award') and details['fundingInputs'],'missing inspected role funding')
         required.update(point(p) for p in details['fundingInputs'])
         output=Path(item['outputPacket'])
@@ -324,7 +368,7 @@ def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
     required.update(holder_roots)
     require(required<=candidates.keys(),'inspected roles require unallocated sources')
     addresses=sorted({candidates[k]['address'] for k in required})
-    for peer in peers:
+    def check_fees(peer):
         found=set()
         for row in peer.call('getUtxosByAddresses',{'addresses':addresses}).get('entries',[]):
             k=point(row['outpoint'])
@@ -334,6 +378,7 @@ def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
                     and row['address']==approved['address'],'role payer or source changed')
             found.add(k)
         require(found==required,'role or successor fee source absent from selected ledger')
+    peer_map(peers,check_fees)
     producer=read(run/'claim-worker-launch/source-producer.json')
     index=launch['sourceProducer']
     require(index==producer['node'],'source producer index differs')
@@ -341,32 +386,32 @@ def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
     require(len(payout)==1,'source producer lacks its unique tracked payout')
     strict=read(Path(producer['strictPolicy']))
     require(strict['not_before_daa']<=checkpoint['daa']<strict['expires_daa'],'source authority outside original DAA interval')
-    before=[]
-    for peer in peers:
+    def source_entry(peer):
         coins=peer.call('getUtxosByAddresses',{'addresses':payout}).get('entries',[])
         entries=[r for r in coins if point(r['outpoint'])==point(strict['original'])]
         require(len(entries)==1 and entries[0]['address']==payout[0] and entries[0]['utxoEntry']['amount']>0 and
                 entries[0]['utxoEntry']['isCoinbase'] is False,'strict source producer original not confirmed')
-        before.append(entries[0])
+        return entries[0]
+    before=peer_map(peers,source_entry)
     require(all(row==before[0] for row in before),'source producer UTXO differs between peers')
     return dict(followerInputs=len(required)-len(holder_roots),successorRootInputs=len(holder_roots),
                 confirmedOnPeers=len(peers),policy='independent confirmed funding for both jobs; runtime rechecks each use')
 
 
 def economic_views(peers, checkpoint, model, bond, amount):
-    rows=[]
-    for p in peers:
+    def read_one(p):
         admission=native_view(p,'mad2-admission',model)
         capital=native_view(p,'capital-assignment',bond)
         market=native_view(p,'moe3-market',model)
-        require(admission['selectedBlock']==capital['tipBlock']==market['selectedBlock']==checkpoint['block'],'economic view moved')
+        same_cut(admission['selectedBlock']==capital['tipBlock']==market['selectedBlock']==checkpoint['block'],'economic view moved')
         row=admission['model']
         require(row and row['miningAuthorized'] is True and row['containerBinding'] and row['selectedEpochAllocation'] is not None,
                 'native model adoption, binding or selected epoch allocation missing')
         require(capital['bondActive'] is True and any(a['model']==model and a['amountSompi']==amount and amount>0 for a in capital['effective']),
                 'original registrant capital is inactive or not effective for class')
         require(market['market'] is not None,'native market not opened')
-        rows.append((row,capital,market))
+        return row,capital,market
+    rows=peer_map(peers,read_one)
     require(all(x==rows[0] for x in rows),'economic views differ across peers')
     return dict(model=model,bond=bond,marketOpened=True,effective=rows[0][1]['effective'])
 
@@ -445,6 +490,7 @@ def runtime_binding(run, candidate, launch, nodes):
 class Checks:
     def __init__(self):
         self.rows=[]
+        self.raced=False
 
     def check(self, name, stage, fn):
         try:
@@ -453,11 +499,29 @@ class Checks:
             self.rows.append(dict(check=name,phase=stage,status=status,evidence=value))
             return value
         except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,AssertionError,subprocess.SubprocessError) as exc:
+            if isinstance(exc,CutMoved):
+                self.raced=True
             self.block(name,stage,str(exc))
             return None
 
     def block(self,name,stage,reason):
         self.rows.append(dict(check=name,phase=stage,status='blocked',reason=reason))
+
+
+def retry_cut(attempt, limit):
+    """Rows are owned by their attempt. Never reuse a passing row from a raced cut."""
+    for index in range(1,limit+1):
+        checks=Checks()
+        attempt(checks)
+        if not checks.raced:
+            return checks.rows,index
+        if any('original EXEC window elapsed' in row.get('reason','') for row in checks.rows):
+            break
+    for row in checks.rows:
+        if row['status'] in ('passed','conditional'):
+            row.pop('evidence',None)
+            row.update(status='blocked',reason='discarded unconfirmed observation from a moving cut')
+    return checks.rows,index
 
 
 def inspect_launch(manifest_path,candidate):
@@ -469,7 +533,9 @@ def inspect_launch(manifest_path,candidate):
     require(pin['genesis']==candidate['genesis'],'launch genesis mismatch')
     miners=[(w,argv) for w,argv in zip(launch['workers'],workers) if w['command']=='mine-paid-series']
     require(len(miners)==1,'one native series must cover the complete shared prospective job set')
-    return launch,nodes,miners[0][1],workers
+    details = [json.loads(subprocess.check_output([*argv, '--inspect-authority'], timeout=60))
+               if worker['command']=='follow-paid-claim' else None for worker,argv in zip(launch['workers'],workers)]
+    return launch,nodes,miners[0][1],workers,details
 
 
 def audit(run,candidate_path,launch_path=None,offline=False):
@@ -503,77 +569,105 @@ def audit(run,candidate_path,launch_path=None,offline=False):
         require(len(ports)==len(set(ports))==4 and all(p<65536 for p in ports),'four independent RPC ports required')
         require(not offline,'offline invocation: no live state is certified')
         peers=[stack.enter_context(closing(WsRpc(port=p,timeout=5))) for p in ports]
-        return peers,selected(peers,candidate)
+        return peers
     if launch_data and not offline:
         checks.check('operator-runtime-binding','ledger',lambda:runtime_binding(run,candidate,launch_data[0],launch_data[1]))
     else:
         checks.block('operator-runtime-binding','ledger','requires running nodes and verified launch manifest')
-    pools=[]
-    with ExitStack() as stack:
-        def fleet():
-            peers,pin=connect(stack)
-            pools.extend((peers,pin))
-            return pin
-        pin=checks.check('selected-four-node-cut','ledger',fleet)
-        quote=None
-        if pin and openings:
-            checkpoint=pin['checkpoint'];peers=pools[0]
-            def usable_windows():
-                clocks=[node['virtualDaa'] for node in pin['nodes']]
-                require(all(integer(daa,'DAA')<job['window']['latestExecCloseDaa'] for daa in clocks for job in openings['jobs']),
-                        'original planned EXEC window elapsed on the selected fleet')
-                return dict(maxVirtualDaa=max(clocks),originalPlannedWindows=[j['window'] for j in openings['jobs']],
-                            scope='retained original window precheck; runtime quotes recheck native selected clocks')
-            checks.check('two-original-windows-at-cut','ledger',usable_windows)
-            def economics():
-                capital=read(run/'model-bootstrap-preparation/execution/capital-terms.json')
-                models={j['model'] for j in openings['jobs']}
-                require(models=={capital['modelClass']},'capital terms differ from original model class')
-                return economic_views(peers,checkpoint,capital['modelClass'],capital['registrantBond'],capital['assignmentSompi'])
-            checks.check('selected-admission-capital-and-market','ledger',economics)
-            if launch_data and funds_ok:
-                checks.check('all-role-live-fee-and-resume-budget','ledger',lambda:
-                             role_funding_at_cut(peers,checkpoint,run,inventory_rows,launch_data))
-            else:
-                checks.block('all-role-live-fee-and-resume-budget','ledger','normal follower grants and funded outputs required')
-            if launch_data:
-                def native_quote():
-                    quoted=json.loads(subprocess.check_output([*launch_data[2],'--quote'], timeout=180))
-                    quoted_series(quoted,checkpoint,len(openings['jobs']))
-                    return quoted
-                quote=checks.check('normal-unsigned-two-job-quote','ledger',native_quote)
-            if quote:
-                checks.check('aggregate-service-mass-verification-and-stock','ledger',
-                             lambda:check_capacity(quote['capacity'],checkpoint,len(quote['jobs'])))
-                def funding():
-                    requested={point(f['outpoint']):f for j in quote['jobs'] for f in j['funding']}
-                    require(requested.keys()<=inventory_rows.keys(),'native quote uses an untracked allocated source')
-                    return fresh_ledgers(peers,pin,inventory_rows,requested)
-                checks.check('selected-named-inputs-and-actual-payers','ledger',funding)
-            def closing_cut():
-                end=selected(peers,candidate)
-                require(checkpoint==end['checkpoint'] and [(n['peer'],n['importEpoch']) for n in pin['nodes']]==
-                        [(n['peer'],n['importEpoch']) for n in end['nodes']],'selected branch or import changed during preflight')
-                return checkpoint['block']
-            checks.check('unchanged-cut-after-all-reads','ledger',closing_cut)
-        if quote is None and not any(r['check']=='normal-unsigned-two-job-quote' for r in checks.rows):
-            checks.block('normal-unsigned-two-job-quote','ledger','normal launch and live selected cut required')
-        if quote is None:
-            for name in ('aggregate-service-mass-verification-and-stock','selected-named-inputs-and-actual-payers'):
-                checks.block(name,'ledger','fresh native finite-series quote at the same four-node cut unavailable')
+    def attempt(checks):
+        pools=[]
+        with ExitStack() as stack:
+            raw_quote=None
+            peers=None
+            connection_error='unavailable RPC connections'
+            try:
+                peers=connect(stack)
+            except (OSError,ValueError,RuntimeError,KeyError) as error:
+                connection_error=str(error)
+            deadline=min((job['window']['latestExecCloseDaa'] for job in openings['jobs']), default=None) if openings else None
+            quote_error=None
+            if peers and launch_data and openings:
+                def get_quote():
+                    dags=peer_map(peers,lambda p:p.call('getBlockDagInfo'))
+                    require(all(integer(d['virtualDaaScore'],'virtual DAA')<deadline for d in dags), 'original EXEC window elapsed')
+                    try:
+                        return json.loads(subprocess.check_output([*launch_data[2],'--quote'],stderr=subprocess.PIPE,timeout=180))
+                    except subprocess.CalledProcessError as e:
+                        if b'selected tip changed during finite-series quote' in (e.stderr or b''):
+                            raise CutMoved('native selected tip changed during quote') from e
+                        raise
+                try:
+                    raw_quote=get_quote()
+                except (ValueError,OSError,subprocess.SubprocessError) as error:
+                    quote_error=error
+            def fleet():
+                require(peers is not None,connection_error)
+                pin=selected(peers,candidate,deadline,raw_quote['sink'] if raw_quote else None)
+                pools.extend((peers,pin))
+                return pin
+            pin=checks.check('selected-four-node-cut','ledger',fleet)
+            quote=None
+            if pin and openings:
+                checkpoint=pin['checkpoint'];peers=pools[0]
+                def usable_windows():
+                    clocks=[node['virtualDaa'] for node in pin['nodes']]
+                    require(all(integer(daa,'DAA')<job['window']['latestExecCloseDaa'] for daa in clocks for job in openings['jobs']),
+                            'original planned EXEC window elapsed on the selected fleet')
+                    return dict(maxVirtualDaa=max(clocks),originalPlannedWindows=[j['window'] for j in openings['jobs']],
+                                scope='retained original window precheck; runtime quotes recheck native selected clocks')
+                checks.check('two-original-windows-at-cut','ledger',usable_windows)
+                def economics():
+                    capital=read(run/'model-bootstrap-preparation/execution/capital-terms.json')
+                    models={j['model'] for j in openings['jobs']}
+                    require(models=={capital['modelClass']},'capital terms differ from original model class')
+                    return economic_views(peers,checkpoint,capital['modelClass'],capital['registrantBond'],capital['assignmentSompi'])
+                checks.check('selected-admission-capital-and-market','ledger',economics)
+                if launch_data and funds_ok:
+                    checks.check('all-role-live-fee-and-resume-budget','ledger',lambda:
+                                 role_funding_at_cut(peers,checkpoint,run,inventory_rows,launch_data))
+                else:
+                    checks.block('all-role-live-fee-and-resume-budget','ledger','normal follower grants and funded outputs required')
+                if launch_data:
+                    def native_quote():
+                        if quote_error is not None: raise quote_error
+                        quoted=raw_quote
+                        quoted_series(quoted,checkpoint,len(openings['jobs']))
+                        return quoted
+                    quote=checks.check('normal-unsigned-two-job-quote','ledger',native_quote)
+                if quote:
+                    checks.check('aggregate-service-mass-verification-and-stock','ledger',
+                                 lambda:check_capacity(quote['capacity'],checkpoint,len(quote['jobs'])))
+                    def funding():
+                        requested={point(f['outpoint']):f for j in quote['jobs'] for f in j['funding']}
+                        require(requested.keys()<=inventory_rows.keys(),'native quote uses an untracked allocated source')
+                        return fresh_ledgers(peers,pin,inventory_rows,requested)
+                    checks.check('selected-named-inputs-and-actual-payers','ledger',funding)
+                def closing_cut():
+                    end=selected(peers,candidate,deadline,checkpoint['block'])
+                    same_cut(checkpoint==end['checkpoint'] and [(n['peer'],n['importEpoch']) for n in pin['nodes']]==
+                            [(n['peer'],n['importEpoch']) for n in end['nodes']],'selected branch or import changed during preflight')
+                    return checkpoint['block']
+                checks.check('unchanged-cut-after-all-reads','ledger',closing_cut)
+            if quote is None and not any(r['check']=='normal-unsigned-two-job-quote' for r in checks.rows):
+                checks.block('normal-unsigned-two-job-quote','ledger','normal launch and live selected cut required')
+            if quote is None:
+                for name in ('aggregate-service-mass-verification-and-stock','selected-named-inputs-and-actual-payers'):
+                    checks.block(name,'ledger','fresh native finite-series quote at the same four-node cut unavailable')
+            if not pin or not openings:
+                checks.block('two-original-windows-at-cut','ledger','current common cut and both original windows required')
+                checks.block('selected-admission-capital-and-market','ledger','live checkpoint and both model openings required')
+        if not any(r['check']=='unchanged-cut-after-all-reads' for r in checks.rows):
+            checks.block('unchanged-cut-after-all-reads','ledger','no complete live cut')
         if not pin or not openings:
-            checks.block('two-original-windows-at-cut','ledger','current common cut and both original windows required')
-            checks.block('selected-admission-capital-and-market','ledger','live checkpoint and both model openings required')
-    if not any(r['check']=='unchanged-cut-after-all-reads' for r in checks.rows):
-        checks.block('unchanged-cut-after-all-reads','ledger','no complete live cut')
-    if not pin or not openings:
-        checks.block('all-role-live-fee-and-resume-budget','ledger','unable to inspect all native roles on a live cut')
+            checks.block('all-role-live-fee-and-resume-budget','ledger','unable to inspect all native roles on a live cut')
+    rows,tries=retry_cut(attempt,1 if offline or not openings else 3)
+    checks.rows.extend(rows)
     for name in ('runtime-rss-db-growth-and-retention-watermark','fresh-inference-start-interval','actual-panel-and-successor-election','replay-final-four-node-agreement',
                  'natural-award-and-locked-reward','court-maturity-position-settlement','mature-source-actual-reinvestment','fault-recovery-and-next-job'):
         checks.rows.append(dict(check=name,phase='live-result',status='deferred',reason='requires native selected events from the actual run'))
     import time
     return dict(schemaVersion=1,sourceCommit=candidate['sourceCommit'],genesis=candidate['genesis'],runDirectory=str(run),
-                finishedAtUnixNs=time.time_ns(),candidateLockSha256=sha256_file(Path(candidate_path)),
+                ledgerAttempts=tries,finishedAtUnixNs=time.time_ns(),candidateLockSha256=sha256_file(Path(candidate_path)),
                 launchManifestSha256=sha256_file(Path(launch_path)) if launch_path and Path(launch_path).is_file() else None,
                 signing=False,submission=False,startAuthorized=not any(r['status']=='blocked' for r in checks.rows),
                 checks=checks.rows)

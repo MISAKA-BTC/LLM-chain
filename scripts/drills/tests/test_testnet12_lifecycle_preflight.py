@@ -9,6 +9,59 @@ import testnet12_lifecycle_preflight as preflight
 
 
 class Lifecycle(unittest.TestCase):
+    def test_four_peer_cut_retries_only_whole_observations_on_branch_race(self):
+        import threading
+        from unittest.mock import patch
+        tip1,tip2,root,parent=(str(i)*128 for i in range(1,5))
+        barrier=threading.Barrier(4,timeout=3)
+        class Peer:
+            def __init__(self,index):
+                self.index=index
+                self.attempt=0
+                self.lock=threading.Lock()
+
+            def call(self,name,params=None):
+                # A single connection must never receive overlapping calls.
+                if not self.lock.acquire(False):
+                    raise AssertionError('concurrent calls on a single connection')
+                try:
+                    tip=tip1 if self.attempt==1 and self.index==0 else tip2
+                    if name=='getBlockDagInfo':
+                        barrier.wait()
+                        return dict(sink=tip,virtualDaaScore=10)
+                    if name=='getPalwStateCarriage':
+                        return dict(available=True,offset=0,totalBytes=3,header={'hash':tip},
+                                    parentHeader={'hash':parent},stateRoot=root)
+                    raise AssertionError(name)
+                finally:
+                    self.lock.release()
+        peers=[Peer(i) for i in range(4)]
+        candidate=dict(genesis='g',params='p',schedule='s')
+        def attempt(checks):
+            for peer in peers:
+                peer.attempt+=1
+            checks.check('before','ledger',lambda:peers[0].attempt)
+            checks.check('cut','ledger',lambda:preflight.selected(peers,candidate,11))
+        with patch.object(preflight,'identity',side_effect=lambda p:dict(candidate,peer=str(p.index),importEpoch=1)), \
+             patch.object(preflight,'selected_header',side_effect=lambda p,t:dict(block=t,parent=parent)):
+            rows,n=preflight.retry_cut(attempt,3)
+            self.assertEqual(n,2)
+            self.assertEqual(rows[0]['evidence'],2)
+            self.assertEqual(rows[1]['evidence']['checkpoint']['block'],tip2)
+            rows,n=preflight.retry_cut(lambda c:c.check('cut','ledger',lambda:preflight.selected(peers,candidate,10)),3)
+            self.assertEqual(n,1)
+            self.assertEqual(rows[0]['status'],'blocked')
+
+    def test_exhausted_cut_discards_passes_and_persistent_errors_do_not_retry(self):
+        def race(checks):
+            checks.check('old-view','ledger',lambda:'stale')
+            checks.check('tip','ledger',lambda:preflight.same_cut(False,'cut moved'))
+        rows,n=preflight.retry_cut(race,3)
+        self.assertEqual(n,3)
+        self.assertTrue(all(r['status']=='blocked' and 'evidence' not in r for r in rows))
+        rows,n=preflight.retry_cut(lambda c:c.check('contract','ledger',lambda:preflight.require(False,'wrong scope')),3)
+        self.assertEqual(n,1)
+
     def test_negative_stock_cannot_offset_existing_reservations(self):
         row = dict(job=0, status='selected-state-lower-bound', selectedCapacityVerified=False,
                    currentNativeAdmissionStillRequired=True, minimum={'stockBytes':5}, stockLimitBytes=10,
@@ -64,13 +117,13 @@ class Lifecycle(unittest.TestCase):
                 preflight.check_capacity(dict(data,**change),cut,2)
 
     def test_native_quote_refuses_a_shared_payer_source_or_stale_cut(self):
-        cut=dict(block='b',parent='p',genesis='g')
+        cut=dict(block='b',parent='p',parentStateRoot='root',genesis='g')
         def job(n):
             fee=dict(outpoint=dict(transactionId='23'*64,index=n),coinSelection='exact-authorized-input',
                      inputSompi=500,maximumFeeSompi=5)
             return dict(job=n,slot=n,assignment='a',funding=[fee])
         value=dict(outcome='finite_series_unsigned_preflight',genesis='g',sink='b',stateParent='p',
-                   signatures=0,privateKeyReads=0,submitted=False,jobs=[job(0),job(1)])
+                   signatures=0,privateKeyReads=0,submitted=False,jobs=[job(0),job(1)],capacity=dict(stateRoot='root',stateParent='p'))
         self.assertEqual(len(preflight.quoted_series(value,cut,2)),2)
         with self.assertRaises(ValueError):
             preflight.quoted_series(dict(value,sink='prior'),cut,2)
