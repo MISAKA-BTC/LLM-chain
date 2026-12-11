@@ -97,6 +97,8 @@ pub struct RegistrationRequest<P = Hash64> {
     #[serde(alias = "quote_borsh")]
     quote: Quote,
     pub owner_seed: PathBuf,
+    /// Public ML-DSA-87 key used by unsigned admission on a non-P2 contract.
+    pub owner_verification_key: Option<String>,
     funder_seed: Option<PathBuf>,
     pub accepted: Hash64,
     pub parent: P,
@@ -133,6 +135,16 @@ fn selected_registration_inventory(state: &PalwChainStateV2, class: Hash64, root
 }
 
 impl<P> RegistrationRequest<P> {
+    fn declared_owner(&self) -> Result<Option<ml_dsa_87::MLDSA87VerificationKey>, Box<dyn std::error::Error>> {
+        self.owner_verification_key.as_deref().map(|hex| {
+            let mut key = [0u8; 2592];
+            if hex.len() != 2 * key.len() { return Err("invalid registration owner verification key length".into()); }
+            faster_hex::hex_decode(hex.as_bytes(), &mut key)?;
+            Ok(ml_dsa_87::MLDSA87VerificationKey::new(key))
+        }).transpose()
+    }
+
+
     /// Before the narrow close window, acquire only a model actually admitted at this
     /// selected point. The full quote, funding and admission checks still run at close.
     fn warm_model(&self, params: &Params, state: &PalwChainStateV2, daa: u64) -> Result<bool, Box<dyn std::error::Error>> {
@@ -237,6 +249,7 @@ impl RegistrationIntent {
         if opening.preparation_rpc_block.is_some() || opening.preparation_parent_carriage.is_some() {
             return Err("automatic registration obtains the PREPARED ledger from the selected node".into());
         }
+        request.declared_owner()?;
         Ok(Self(request))
     }
 
@@ -252,6 +265,9 @@ impl RegistrationIntent {
         }
         seed(self.0.funder_seed.as_deref().ok_or("paid close requires funder authorization")?)?;
         let owner = ml_dsa_87::generate_key_pair(seed(&self.0.owner_seed)?);
+        if self.0.declared_owner()?.is_some_and(|key| key.as_slice() != owner.verification_key.as_slice()) {
+            return Err("registration public owner differs from its signing authority".into());
+        }
         Ok(kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner.verification_key))
     }
 
@@ -261,6 +277,16 @@ impl RegistrationIntent {
 
     pub fn slot(&self) -> u64 { self.0.slot }
     pub fn deadline(&self) -> u64 { self.0.deadline_exclusive }
+    /// Check profile-specific public inputs even while the assignment is pending.
+    pub fn check_quote_authority(&self, p2: bool) -> Result<(), Box<dyn std::error::Error>> {
+        match (p2, self.opening_path()) {
+            (true, None) => Err("P2 quote requires an owner opening output path".into()),
+            (false, Some(_)) => Err("ordinary registration cannot use a P2 opening".into()),
+            (false, None) if self.0.owner_verification_key.is_none() => Err("ordinary unsigned quote requires owner_verification_key".into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn opening_path(&self) -> Option<&std::path::Path> { self.0.p2_opening.as_deref() }
     pub fn close_fee(&self) -> &Funding { &self.0.close_funding }
 
@@ -275,13 +301,21 @@ impl RegistrationIntent {
     }
 
     /// Run the same admission and exact carrier-mass checks as signing, on the
-    /// actual close candidate. The already signed P2 opening supplies only its
-    /// public owner key; no owner, funder or fee-payer key is opened here.
+    /// actual close candidate. P2 uses its signed owner opening. Other contracts use the declared public
+    /// verification key. Neither path opens an owner, funder or fee-payer seed.
     pub fn quote(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
-        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: &SignedOpening,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("unsigned registration quote requires the actual EXEC close candidate".into()); }
-        prepare_at_clock(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::Inspect(opening))
+        let public_key;
+        let phase = match opening {
+            Some(opening) => Phase::Inspect(opening),
+            None => {
+                public_key = self.0.declared_owner()?.ok_or("ordinary unsigned quote requires owner_verification_key")?;
+                Phase::InspectOrdinary(&public_key)
+            }
+        };
+        prepare_at_clock(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase)
     }
 
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
@@ -365,6 +399,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let declared_owner = request.declared_owner()?;
     let p2 = params.isolated_gc2_profile_at(close_daa).filter(|p| p.manifest().version == 2);
     let open_daa = phase.open_daa(p2, preparation, request.slot, close_daa)?;
     if let Some(capacity) = p2.and_then(|profile|profile.capacity_at(open_daa)) {
@@ -529,7 +564,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         misaka_palw_tir_exec::node::TirArtifactV1::open(request.artifact.as_deref().ok_or("private QF1 fixture requires its artifact")?)?
     };
     let funder = match phase {
-        Phase::Review(_) | Phase::Inspect(_) => None,
+        Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => None,
         Phase::AtClose(_) => Some(ml_dsa_87::generate_key_pair(seed(
             request.funder_seed.as_deref().ok_or("paid close requires funder authorization")?,
         )?)),
@@ -657,10 +692,11 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         }
     };
     let owner = match phase {
-        Phase::Inspect(_) => None,
+        Phase::Inspect(_) | Phase::InspectOrdinary(_) => None,
         _ => Some(ml_dsa_87::generate_key_pair(seed(&request.owner_seed)?)),
     };
     let owner_public = match phase {
+        Phase::InspectOrdinary(key) => key.clone(),
         Phase::Inspect(opening) => {
             let (context, _, _) = opening.parts()?;
             let row = kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration::inspect_context(&context)
@@ -669,6 +705,9 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         }
         _ => owner.as_ref().ok_or("missing registration owner")?.verification_key.clone(),
     };
+    if declared_owner.is_some_and(|expected| expected.as_slice() != owner_public.as_slice()) {
+        return Err("registration public owner differs from its original authority".into());
+    }
     let terms = ExecInputTerms {
         qf1: Some(mode),
         registration_anchor: phase.registration_anchor(preparation),
@@ -877,7 +916,7 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
     let mut report = serde_json::json!({"point":point.block,"freezeParent":parent,"freeze":Hash64::from_bytes(closure.commitment(parent)),
         "registrationKey":Hash64::from_bytes(key),"fundingConsent":Hash64::from_bytes(funding_ref),"slot":request.slot,
         "class":class,"descriptor":descriptor,"candidateBlue":close_blue,"candidateDaa":close_daa,
-        "feeQuotes":fee_quotes,"signatures":0,"privateKeyReads":if matches!(phase,Phase::Inspect(_)){Some(0u8)}else{None},
+        "feeQuotes":fee_quotes,"signatures":0,"privateKeyReads":if matches!(phase,Phase::Inspect(_) | Phase::InspectOrdinary(_)){Some(0u8)}else{None},
         "fundsCommitted":false,"difficultySnapshot":difficulty,"targetHex":faster_hex::hex_string(&target),
         "executorActor":kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id(&owner_public),
         "requiresPanelPayees":requires_panel_payees,"ticketQualifiedPanel":ticket_qualified_panel});
@@ -898,12 +937,13 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         report["workMaterialAtParent"] = serde_json::json!({"block":point.block,"daa":point.daa_score,"evaluatedAtDaa":close_daa,
             "unassignedBytes":unassigned.to_string(),"assignedBytes":assigned.to_string()});
     }
+    if matches!(phase, Phase::InspectOrdinary(_)) { return Ok(report); }
     if let Phase::Inspect(opening) = phase {
         report["p2OpeningDigest"] = serde_json::json!(blake2b_simd::blake2b(&serde_json::to_vec(opening)?).to_hex().to_string());
         return Ok(report);
     }
     let signature = match phase {
-        Phase::Review(_) | Phase::Inspect(_) => unreachable!("unsigned phases returned before signing"),
+        Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => unreachable!("unsigned phases returned before signing"),
         Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,
         Phase::AtClose(None) => ml_dsa_87::sign(&owner.as_ref().ok_or("missing registration owner")?.signing_key, &key, owner_domain, randomness()?)
             .map_err(|_| "owner signature")?,
@@ -1007,6 +1047,17 @@ mod assignment_intent_tests {
         assert!(serde_json::from_value::<RegistrationRequest>(input.clone()).unwrap().artifact.is_none());
         let intent = RegistrationIntent::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
         assert!(intent.0.artifact.is_none());
+        assert!(intent.check_quote_authority(false).is_err());
+        assert!(intent.check_quote_authority(true).is_err());
+        input["owner_verification_key"] = serde_json::json!("ff".repeat(2592));
+        let public = RegistrationIntent::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert!(public.check_quote_authority(false).is_ok());
+        input["p2_opening"] = serde_json::json!("future-opening.json");
+        let p2 = RegistrationIntent::from_bytes(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert!(p2.check_quote_authority(false).is_err());
+        assert!(p2.check_quote_authority(true).is_ok());
+        input["owner_verification_key"] = serde_json::json!("ff");
+        assert!(RegistrationIntent::from_bytes(&serde_json::to_vec(&input).unwrap()).is_err());
         // Without a selected MAD2 decision there is no network acquisition or payer-key read.
         assert!(!intent.warm_model(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &PalwChainStateV2::genesis(), 10).unwrap());
     }

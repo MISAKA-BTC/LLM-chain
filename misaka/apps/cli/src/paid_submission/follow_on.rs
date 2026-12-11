@@ -692,14 +692,18 @@ pub(super) async fn registration_quote(node:&wallet::NodeView,view:&PalwStateCar
         return Ok(json!({"status":"awaiting-actual-close-candidate","candidateBlue":blue,"candidateDaa":daa,
             "closeBlue":rounds.exec().close_blue_score,"releaseDaa":rounds.exec().release_from_daa,"projectedDaa":null}));
     }
-    let Some(path)=inputs.intent.opening_path() else{return Ok(json!({"status":"missing-owner-opening-output-path"}))};
-    if !path.try_exists().map_err(error)? {return Ok(json!({"status":"awaiting-original-owner-opening","path":path}));}
-    let opening=misaka_cli::paid_registration::p2_opening::selected(&node.client,&node.params,&rounds,Some(path)).await.map_err(error)?
-        .ok_or_else(||error("missing selected P2 opening"))?;
+    let p2 = node.params.isolated_gc2_profile_at(daa).is_some_and(|profile| profile.manifest().version == 2);
+    inputs.intent.check_quote_authority(p2).map_err(error)?;
+    let path = inputs.intent.opening_path();
+    if p2 {
+        let Some(path) = path else {return Ok(json!({"status":"missing-owner-opening-output-path"}))};
+        if !path.try_exists().map_err(error)? {return Ok(json!({"status":"awaiting-original-owner-opening","path":path}));}
+    }
+    let opening = misaka_cli::paid_registration::p2_opening::selected(&node.client,&node.params,&rounds,path).await.map_err(error)?;
     let (snapshot,prep)=super::selected_carriage(node,ready.block).await?;
     if snapshot.parent!=ready.parent {return Err(error("PREPARED parent differs from its native receipt"));}
     let intent=misaka_cli::paid_registration::RegistrationIntent::from_bytes(&inputs.registration_bytes).map_err(error)?;
-    match intent.quote(&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),&opening) {
+    match intent.quote(&node.params,&view.state,ready.block,&rounds,head.hash,blue,daa,(snapshot.state,prep.daa_score),opening.as_ref()) {
         Ok(mut quote)=>{
             let extra=panel_fee_quotes(node,view,inputs)?;check_quote_group_mass(&node.params,&quote,&extra)?;
             quote["panelDirectionFeeQuotes"]=json!(extra);quote["status"]=json!("native-unsigned-admission-quote");Ok(quote)

@@ -79,20 +79,22 @@ pub(super) enum Phase<'a> {
     /// Inspect the actual candidate using the retained public owner opening.
     /// This phase cannot read a signing key or return a funded transaction.
     Inspect(&'a SignedOpening),
+    /// Read-only admission on contracts with no pre-EXEC owner opening.
+    InspectOrdinary(&'a ml_dsa_87::MLDSA87VerificationKey),
 }
 impl Phase<'_> {
     pub(super) fn registration_anchor(self, preparation: Hash64) -> Hash64 {
         match self {
             Self::Review(source) => source.header,
             Self::AtClose(Some(opening)) | Self::Inspect(opening) => opening.review.source.header,
-            Self::AtClose(None) => preparation,
+            Self::AtClose(None) | Self::InspectOrdinary(_) => preparation,
         }
     }
 
     pub(super) fn open_daa(self, p2: Option<Gc2Profile>, preparation: Hash64, slot: u64, now: u64) -> Result<u64, ErrBox> {
         let source = match self {
-            Self::AtClose(None) if p2.is_none() => return Ok(now),
-            Self::AtClose(None) => return Err("P2 close requires the retained original from pre-EXEC enrollment".into()),
+            Self::AtClose(None) | Self::InspectOrdinary(_) if p2.is_none() => return Ok(now),
+            Self::AtClose(None) | Self::InspectOrdinary(_) => return Err("P2 close requires the retained original from pre-EXEC enrollment".into()),
             Self::AtClose(Some(opening)) | Self::Inspect(opening) => opening.review.source,
             Self::Review(source) => source,
         };
@@ -238,6 +240,17 @@ mod tests {
         let original = SignedOpening { review: reviewed, owner_signature: faster_hex::hex_string(owner_signature.as_slice()) };
         let program = [vec![0; 72], vec![17, 23]].concat();
         (original, context, program)
+    }
+
+    #[test]
+    fn ordinary_quote_uses_the_public_owner_and_original_clock() {
+        let vk = ml_dsa_87::generate_key_pair([7; 32]).verification_key;
+        let phase = Phase::InspectOrdinary(&vk);
+        let prep = Hash64::from_u64_word(7);
+        assert_eq!(phase.registration_anchor(prep), prep);
+        assert_eq!(phase.open_daa(None, prep, 2, 900).unwrap(), 900);
+        let (opening, _, _) = owner_opening();
+        assert!(Phase::Inspect(&opening).open_daa(None, prep, 2, 900).is_err());
     }
 
     #[test]
