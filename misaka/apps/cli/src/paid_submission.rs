@@ -1739,7 +1739,7 @@ async fn mine_authorized_assignment(
             let opening = opening.as_ref().ok_or_else(|| error("follow-on requires its retained original P2 opening"))?;
             let unsigned = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes)
                 .map_err(error)?
-                .quote(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), opening);
+                .quote(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening));
             let unsigned = match unsigned {
                 Ok(quote) => quote,
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
