@@ -353,6 +353,30 @@ fn signature_once(
 mod tests {
     use super::*;
     #[test]
+    fn successor_journals_preserve_independent_activation_intents() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let key = ml_dsa_87::generate_key_pair([74; 32]);
+        let id = Hash64::from_u64_word;
+        let original = Cut { assignment: id(31), seat: 2, bond: TransactionOutpoint::new(id(33), 1), scope: id(34) };
+        let successor = Cut { assignment: id(35), scope: id(36), ..original.clone() };
+        let sign = |journal: &Path, cut: &Cut, eligible: bool| {
+            let message = cut.scope.as_bytes();
+            signature_once(journal, cut, &key, &message, DUTY_KEY_OWNER_DOMAIN, "owner", || {
+                if eligible { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+            })
+        };
+        let first_signature = sign(first.path(), &original, true).unwrap();
+        assert!(sign(first.path(), &successor, true).is_err());
+        assert_eq!(sign(second.path(), &successor, false).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(std::fs::read_dir(second.path()).unwrap().count(), 0);
+        let second_signature = sign(second.path(), &successor, true).unwrap();
+        assert_ne!(first_signature, second_signature);
+        assert_eq!(sign(first.path(), &original, false).unwrap(), first_signature);
+        assert_eq!(sign(second.path(), &successor, false).unwrap(), second_signature);
+    }
+
+    #[test]
     fn selected_deferred_signature_waits_for_eligibility_and_resumes_only_its_original_cut() {
         let root = tempfile::tempdir().unwrap();
         let key = ml_dsa_87::generate_key_pair([73; 32]);
