@@ -3998,3 +3998,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 固定版 `06b1345c8` の一括検証runnerは終了0。通常ノードを含む4成果物のcommit/SHAを `native-lifecycle-retry-aCDxVqvA/completed.json` に記録。Rust回帰26グループが成功し、通常Minerの76件にRustの2 Job見積出力をPython Preflightへ直接渡す接続試験を含む。公開前条件1の証跡とする。4ノードの起動前検査と無人実走はこれに含めない。
 
 4台再起動の初回はnode 4がTB1 holderのbindでEADDRINUSEとなり、Job起動前に停止した。既存のRPC/P2Pに加え、実operator設定からVSSのroster別listenとsuccessorのlistenを列挙し、全ポートの重複と占有を起動前に検出する。今回の起動を無人運転の合格に含めない。
+
+競合元は同じ隔離runのモデルHTTPとnode 4のsuccessor（両者127.0.0.1:32253）。holderを維持し、モデルHTTPとそのクライアント設定を32280に変更した。旧台帳一覧388件と失敗起動後の一覧400件は `preflight-port-recovery/` に保全し、元の署名journalとJob未開始を確認。全待受の事前bindを通過したため、同じ06b固定候補で再起動後の元資本と40用途の現物を再検査する。
