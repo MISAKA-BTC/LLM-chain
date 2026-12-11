@@ -64,7 +64,7 @@ fn names(epoch: &CommonVssEpoch, seat: usize, ballot: Option<Hash64>) -> Vec<Str
 }
 
 impl Exchange {
-    fn role_packet(&mut self, native: &dyn ConsensusApi, tip: Hash64, import: u64,
+    fn role_packet(&mut self, worker: &mut duty_keys::Worker, native: &dyn ConsensusApi, tip: Hash64, import: u64,
         epoch: &CommonVssEpoch, blue: u64, seat: usize, name: &str) -> io::Result<Option<Vec<u8>>> {
         let Some((stage, round)) = Publication::from_name(name) else {
             return self.authorized_packet(native, tip, import, blue, epoch, name, seat);
@@ -87,7 +87,6 @@ impl Exchange {
         }
         let reference_key = (epoch.assignment, u8::try_from(purpose.ordinal())
             .map_err(|_| invalid("native publication purpose ordinal exceeds its byte key"))?);
-        let worker = self.duty_keys.as_mut().ok_or_else(|| invalid("finite role authority disappeared"))?;
         if worker.role_references.len() >= 768 && !worker.role_references.contains_key(&reference_key) {
             return Err(invalid("finite native ROLE reference scan exhausted"));
         }
@@ -95,13 +94,11 @@ impl Exchange {
             worker.role_references.entry(reference_key).or_default())
     }
 
-    fn funded_duty_key(&mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
+    fn funded_duty_key(worker: &mut duty_keys::Worker, fees: &mut Fees, new_payload_admission: bool, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool, protected: &[TransactionOutpoint]) -> io::Result<Option<Transaction>> {
-        let Some(worker) = &mut self.duty_keys else { return Ok(None); };
-        let Some(fees) = &mut self.fees else { return Ok(None); };
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
-        let Some(intent) = worker.next_intent(native, tip, import, self.new_payload_admission)? else { return Ok(None); };
+        let Some(intent) = worker.next_intent(native, tip, import, new_payload_admission)? else { return Ok(None); };
         let sources = if worker.uses_v7_fee_pools() {
             let Some(pool) = fees.v7_role_sources.get(&(worker_policy, intent.generation)) else { return Ok(None); };
             Some(pool)
@@ -148,15 +145,28 @@ impl Exchange {
 
     pub(super) fn funded_role(&mut self, native: &dyn ConsensusApi, config: &Config, tip: Hash64, import: u64,
         spent: &impl Fn(TransactionOutpoint) -> bool) -> io::Result<Option<Transaction>> {
-        let Some(worker) = &self.duty_keys else { return Ok(None); };
-        let Some(fees) = &self.fees else { return Ok(None); };
+        let Some(mut worker) = self.duty_keys.take() else { return Ok(None); };
+        let result = if let Some(mut fees) = self.fees.take() {
+            let result = self.funded_role_with(&mut worker, &mut fees, native, config, tip, import, spent);
+            self.fees = Some(fees);
+            result
+        } else {
+            Ok(None)
+        };
+        self.duty_keys = Some(worker);
+        result
+    }
+
+    fn funded_role_with(&mut self, worker: &mut duty_keys::Worker, fees: &mut Fees, native: &dyn ConsensusApi,
+        config: &Config, tip: Hash64, import: u64, spent: &impl Fn(TransactionOutpoint) -> bool,
+    ) -> io::Result<Option<Transaction>> {
         let worker_policy = worker.id();
         if !fees.role_publication_policies.contains(&worker_policy) { return Ok(None); }
         let mut protected = self.fast_cycle.as_ref().map(|w| w.protected_job_sources()).unwrap_or_default();
         protected.extend(misaka_palw_remote::tb1_exposure::minimal_producer::template::protected_sources(&self.root)?);
         // A selected newcomer may bind its new duty before it owns a seat in
         // the predecessor epoch. Its own intent checks the native lineage.
-        match self.funded_duty_key(native, config, tip, import, spent, &protected) {
+        match Self::funded_duty_key(worker, fees, self.new_payload_admission, native, config, tip, import, spent, &protected) {
             Ok(Some(tx)) => return Ok(Some(tx)),
             Ok(None) => (),
             Err(error) => {
@@ -168,7 +178,6 @@ impl Exchange {
         }
         handover_votes::current(native, tip, import)?;
         let Some(RoleSource::Common(epoch)) = native.palw_tb1_role_source(tip)? else { return Ok(None); };
-        let worker = self.duty_keys.as_ref().ok_or_else(|| invalid("role authority disappeared"))?;
         let Some(generation) = worker.current_generation(native, tip, import, &epoch)? else { return Ok(None); };
         let v7 = worker.uses_v7_fee_pools();
         if self.current_assignment.is_none_or(|s| s.assignment != epoch.assignment) { return Ok(None); }
@@ -177,16 +186,15 @@ impl Exchange {
         let ballot = self.ballot.as_ref().filter(|_| self.last_ballot_tip == Some((tip, import)))
             .map(|b| b.statement.parent_authority);
         let candidates = names(&epoch, seat, ballot);
-        let cursor = self.duty_keys.as_ref().ok_or_else(|| invalid("role authority disappeared"))?.role_cursor;
+        let cursor = worker.role_cursor;
         // The native ROLE freeze has one exact blue position. Try it before
         // rotating through otherwise equivalent carrier obligations.
         let mut order = vec![0];
         order.extend((0..candidates.len()).map(|n| (cursor + n) % candidates.len()).filter(|i| *i != 0));
         for index in order {
-            self.duty_keys.as_mut().ok_or_else(|| invalid("role authority disappeared"))?.role_cursor = index + 1;
+            worker.role_cursor = index + 1;
             let name = &candidates[index];
-            let Some(packet) = self.role_packet(native, tip, import, &epoch, blue, seat, name)? else { continue; };
-            let fees = self.fees.as_mut().ok_or_else(|| invalid("role payer disappeared"))?;
+            let Some(packet) = self.role_packet(worker, native, tip, import, &epoch, blue, seat, name)? else { continue; };
             let sources = if v7 {
                 let Some(pool) = fees.v7_role_sources.get(&(worker_policy, generation)) else { return Ok(None); };
                 Some(pool)
