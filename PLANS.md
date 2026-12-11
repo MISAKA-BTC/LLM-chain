@@ -3957,3 +3957,9 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 通常経路の障害処理は、CLIが通信切断時に同一profileへ再接続し、署名済みjournalから同一packetを再送する。予約不足はselected parentで再見積りし、EXEC期限切れは記録後に次のJobへ進む。資料取得は認証済みoffsetで再開し、Panel遅延は元の期限まで待機する。未承認・未解決Court・原本不一致時は成功として進めない。今回の4台実走で確認した復元・再送は初期役務と資金配賦の段階まで。新規Claimの実行中に各障害を起こして次のJobまで進む検証は未完了。
 
 2026-12-11、追加の署名を行う前に `b7090dcf8` の隔離ノード・CLIでMAD2委員の元条件を実照合した。停止済み台帳を4台分複製し、各ノードが他の3台と接続し、全台同期・同じ選択tip・virtual DAA 261を確認。通常CLIの委員レビューで、直接指定とRPC接続後に渡す照合済みtipの出力が一致し、異なるtipは署名前に拒否された。slot 0〜3のbondは4〜7、各201.65333013 BILI、役務期限DAA 4136（排他）、証拠窓64 DAA。台帳への登録・投票は行っていない。4台を正常終了後、元DB292ファイルのSHA-256を照合した。証跡は `mac-candidate-verification-bBMwdB1P/four-peer-mad2-review-og2TVGRK/{mesh,public-review,observation}.json`。
+
+#### 通常workerの実モデル取得と登録入口
+
+固定版 `8a6e3f320` の隔離profileで使うSmolLM2（1,866,691,136 B）を、製品版の `palw-evidence` がloopback HTTPで配信した。通常workerと共通の登録モデル取得関数を空のキャッシュで起動し、HTTP 206、network・class・inventory、取得後のファイル全体のSHA-256、2回目のキャッシュヒットを照合。配信準備6.97秒、workerの初回取得とキャッシュ照合を合わせて38.69秒。証跡は `mac-candidate-verification-bBMwdB1P/ordinary-smol-cold-UVxlElOZ/result.json`。同版のholder回帰64件はすべて合格し、前回の試験readerに起因する3件を含む。ログは `v7-native-full-model-ol7f85vn/all-holder.log`。
+
+`bd905c37d` で通常Minerの登録要求からローカルモデルパスを省略できるようにした。採択、登録class、inventoryとgenesis由来のnetworkを照合して事前取得し、選択先端とEXEC窓を再確認して署名に進む。モデル取得時の登録と推論を計測で識別できる。`fe8500fe5` で配信用helperも完全なsource commitを表示する。両版のMacオフライン回帰は各490件成功、skip 0。空キャッシュからの実モデル試験は、取引・新規Claim・Final・受賞を生成しない。実台帳における新規2件の連続処理、選出Panelの再実行、4台Final、原契約の報酬拘束、600秒周期は未実証。
