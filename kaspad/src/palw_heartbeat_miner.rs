@@ -47,6 +47,7 @@ mod private_heartbeat;
 mod historical_permit;
 mod submitted_child;
 mod local_mad2;
+mod template_refresh;
 
 use kaspa_consensus_core::coinbase::MinerData;
 use kaspa_consensus_core::network::NetworkId;
@@ -209,7 +210,7 @@ pub(crate) enum GrindOutcomeV1 {
     Found(u64),
     /// All the template's nonces were tried.
     Exhausted,
-    /// The virtual moved under the template (H1): abandon it and build on the new one.
+    /// Parents moved (H1) or the normal builder found work for an empty template.
     Superseded,
     /// The node is shutting down.
     Shutdown,
@@ -431,6 +432,7 @@ impl PalwHeartbeatMinerService {
         };
         info!("[{PALW_HEARTBEAT}] starting — bondless heartbeat lane (ADR-0060), fee-only, one thread");
         let mut mined = 0u64;
+        let mut last_admission = (0, 0);
         let (mut stepped, mut holding, mut not_granted) = (0u64, 0u64, 0u64);
         // A pass that waited has already rested, and one whose template went stale or that just
         // minted should look again at once: the two-second rest between passes is the `a` of the
@@ -472,7 +474,7 @@ impl PalwHeartbeatMinerService {
                 }
                 continue;
             }
-            match self.mine_one(&session, miner_data.clone()).await {
+            match self.mine_one(&session, miner_data.clone(), &mut last_admission).await {
                 Ok(PassOutcomeV1::Minted { hash, role, carriers }) => {
                     mined += 1;
                     self.say_hold(None);
@@ -532,12 +534,13 @@ impl PalwHeartbeatMinerService {
         }
     }
 
-    /// One template, one adapt, at most one slot wait, one yield wait, one bounded nonce search —
+    /// One mining attempt, at most one slot wait, one yield wait, one bounded nonce search —
     /// and, past the clock cursor, no template at all while the slot is taken (H1).
     async fn mine_one(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
         miner_data: MinerData,
+        last_admission: &mut (u64, u64),
     ) -> Result<PassOutcomeV1, String> {
         // ADR-0105 Decision 2: read the chain's state for the yield before the template, and let a
         // bonded selected parent refill the budget even on a pass the slot rule is about to hold.
@@ -604,6 +607,21 @@ impl PalwHeartbeatMinerService {
             None
         };
         let mining = self.mining_manager.clone();
+        let sample = || {
+            let counters = mining.snapshot();
+            (counters.high_priority_tx_counts, counters.low_priority_tx_counts)
+        };
+        let admitted = sample();
+        #[cfg(feature = "private-integration-clock")]
+        let ordinary = permit.is_none();
+        #[cfg(not(feature = "private-integration-clock"))]
+        let ordinary = true;
+        // A worker can have requested a template for this parent immediately
+        // before its carriers arrived. Do not reuse that stale cache entry.
+        if ordinary && *last_admission != admitted {
+            mining.clear_cached_template();
+            *last_admission = admitted;
+        }
         #[cfg(feature = "private-integration-clock")]
         if permit.is_some_and(|permit| permit.transaction_id.is_some()) {
             mining.clear_cached_template();
@@ -639,7 +657,7 @@ impl PalwHeartbeatMinerService {
         #[cfg(not(feature = "private-integration-clock"))]
         let allow_local_packet = true;
         let local_candidate = if allow_local_packet {
-            self.local_mad2_heartbeat(session, &template, miner_data).await?
+            self.local_mad2_heartbeat(session, &template, miner_data.clone()).await?
         } else {
             None
         };
@@ -755,12 +773,16 @@ impl PalwHeartbeatMinerService {
         let shutdown = self.shutdown.listener.clone();
         #[cfg(feature = "private-integration-clock")]
         let historical_grind = self.historical_grind.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
+        let watch_empty = ordinary && !local_packet && template.block.transactions.len() == 1
+            && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty();
+        let refresh = template_refresh::Refresh::default();
+        let signal = refresh.clone();
+        let grind = tokio::task::spawn_blocking(move || {
             let network_id = network_id.to_string();
             let state = kaspa_pow::StateLayer0::with_heartbeat_work(&header0, network_id.as_bytes(), heartbeat_work_log2);
             let solves = |nonce| state.check_pow_layer0(nonce).map(|(ok, _)| ok).unwrap_or(false);
             let shutting_down = || shutdown.is_triggered();
-            let superseded = || watcher.get_virtual_parents() != parents;
+            let superseded = || signal.requested() || watcher.get_virtual_parents() != parents;
             #[cfg(feature = "private-integration-clock")]
             if let Some(pool) = historical_grind {
                 use rayon::prelude::*;
@@ -781,9 +803,18 @@ impl PalwHeartbeatMinerService {
                 );
             }
             grind_nonces_v1(NONCES_PER_TEMPLATE, NONCES_PER_CHECK, solves, shutting_down, superseded)
-        })
-        .await
-        .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
+        });
+        let parent = template.selected_parent_hash;
+        let better = template_refresh::on_admission(admitted, sample, || async {
+            mining.clear_cached_template();
+            let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
+            if fresh.selected_parent_hash != parent { return false; }
+            let Ok((adapted, earliest)) = session.heartbeat_adapt_block_template(fresh) else { return false };
+            adapted.selected_parent_hash == parent && adapted.block.transactions.len() > 1
+                && earliest <= kaspa_core::time::unix_now()
+        });
+        let outcome = refresh.join(grind, watch_empty, better).await
+            .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
         let nonce = match outcome {
             GrindOutcomeV1::Found(nonce) => nonce,
             GrindOutcomeV1::Exhausted => {
@@ -791,7 +822,7 @@ impl PalwHeartbeatMinerService {
                 return Ok(PassOutcomeV1::Idle);
             }
             GrindOutcomeV1::Superseded => {
-                trace!("[{PALW_HEARTBEAT}] the virtual moved during the grind — rebuilding on it");
+                trace!("[{PALW_HEARTBEAT}] the virtual or eligible template changed during the grind — rebuilding");
                 return Ok(PassOutcomeV1::Superseded);
             }
             GrindOutcomeV1::Shutdown => return Ok(PassOutcomeV1::Idle),

@@ -524,8 +524,8 @@ enum MiningCmd {
     /// Verify a quorum-authorized TB1 recovery and prepare its funded packet at the selected sink.
     #[cfg(unix)]
     FundTb1Recovery {
-        #[arg(long)]
-        pinned_block: kaspa_consensus_core::Hash64,
+        #[command(flatten)]
+        reviewed: paid_submission::ReviewedBlock,
         /// JSON wRPC port on the operator's local verification node.
         #[arg(long)]
         local_rpc_port: u16,
@@ -4361,9 +4361,9 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::FundTb1Recovery {
-            pinned_block, local_rpc_port, approved_assignment, certificate, funding, output_packet,
+            reviewed, local_rpc_port, approved_assignment, certificate, funding, output_packet,
         }) => Box::pin(async move {
-            paid_submission::fund_tb1_recovery(ctx, pinned_block, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
+            paid_submission::fund_tb1_recovery(ctx, reviewed, local_rpc_port, approved_assignment, &certificate, &funding, &output_packet).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::SignModelContainerBinding { key, reviewed, class, expected_container_root, opening, out }) => Box::pin(async move {

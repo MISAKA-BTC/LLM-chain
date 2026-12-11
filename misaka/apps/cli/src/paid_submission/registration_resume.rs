@@ -1,6 +1,6 @@
 //! Keep the first signed packet for an initial miner authorization across
 //! restart. The public outbox remains in the existing SignedStage format.
-use super::{PaidCheckpoint, SignedStage, check_new_miner_output, error, follow_registration_stage, selected_carriage, worker_sink, submit_saved_stage};
+use super::{PaidCheckpoint, SignedStage, check_new_miner_output, error, follow_registration_stage, selected_carriage, worker_sink, submit_saved_using};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64,
@@ -215,7 +215,7 @@ pub(super) async fn drive(
         miner.check_registration_funding(&view.state, transactions.iter().flat_map(|tx| tx.inputs.iter().map(|i| i.previous_outpoint)))
             .map_err(error)?;
         let result = match route {
-            super::ExecDraftRoute::Individual => submit_saved_stage(ctx, &stage).await,
+            super::ExecDraftRoute::Individual => submit_saved_using(ctx, &stage, Some(node)).await,
             super::ExecDraftRoute::ConnectedNode => send_exec_draft(node, node, &stage, &transactions, tx, &header, &close, miner.slot()).await,
             super::ExecDraftRoute::Producer(endpoint) => {
                 let producer_ctx = Ctx { rpc: Some(endpoint.clone()), ..ctx.clone() };

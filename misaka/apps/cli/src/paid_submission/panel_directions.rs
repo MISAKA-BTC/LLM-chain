@@ -1,6 +1,6 @@
 //! A payee authorizes its own on-chain destination for one EXEC freeze.
 //! Only the public request and signed TB1PAY01 payload cross the signer boundary.
-use super::{check_paid_profile, error, selected_carriage, signing_journal};
+use super::{check_paid_profile, error, payee_session, selected_carriage, signing_journal};
 use crate::{CliError, CliResult, node::Ctx, wallet};
 use kaspa_consensus_core::{
     Hash64,
@@ -20,13 +20,13 @@ use std::{
     collections::HashSet,
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::Stdio,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Signer {
+    #[serde(skip)]
+    session: Option<tokio::process::Child>,
     program: PathBuf,
     #[serde(default)]
     args: Vec<String>,
@@ -74,9 +74,24 @@ pub(super) fn from_bytes(bytes: &[u8]) -> Result<Vec<Signer>, CliError> {
 }
 
 pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
-    let local: Authority = serde_json::from_slice(&read(authority, 64 << 10).map_err(error)?).map_err(error)?;
-    let mut bytes = Vec::new();
-    std::io::stdin().lock().take(8193).read_to_end(&mut bytes).map_err(error)?;
+    let authority_bytes = read(authority, 64 << 10).map_err(error)?;
+    let local: Authority = serde_json::from_slice(&authority_bytes).map_err(error)?;
+    // The native child may establish RPC early. Recheck authority and live
+    // profile after receiving the actual request, before opening either seed.
+    let early = if payee_session::warming() {
+        let node = wallet::connect(ctx).await?;
+        check_paid_profile(&node).await?;
+        if node.params.genesis.hash != local.genesis { return Err(error("PANEL warmup genesis mismatch")); }
+        payee_session::announce()?;
+        Some(node)
+    } else { None };
+    // The CLI runtime is single threaded. Keep the wRPC connection alive
+    // while this child waits for the originally authorized request.
+    let bytes = tokio::task::spawn_blocking(|| {
+        let mut bytes = Vec::new();
+        std::io::stdin().lock().take(8193).read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    }).await.map_err(error)?.map_err(error)?;
     if bytes.len() > 8192 {
         return Err(error("PANEL payee request exceeds input limit"));
     }
@@ -84,10 +99,20 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
     if (request.genesis, request.bond) != (local.genesis, local.bond) {
         return Err(error("PANEL request differs from local assignment or bond authority"));
     }
-    let node = wallet::connect(ctx).await?;
+    let node = match early {
+        Some(node) => {
+            if read(authority, 64 << 10).map_err(error)? != authority_bytes {
+                return Err(error("PANEL authority changed during warmup"));
+            }
+            node
+        }
+        None => wallet::connect(ctx).await?,
+    };
     check_paid_profile(&node).await?;
-    if node.params.genesis.hash != local.genesis || node.client.get_block_dag_info().await.map_err(error)?.sink != request.parent {
-        return Err(error("PANEL direction requires the authorized genesis and selected tip"));
+    if node.params.genesis.hash != local.genesis { return Err(error("PANEL direction genesis differs from local authority")); }
+    let sink = node.client.get_block_dag_info().await.map_err(error)?.sink;
+    if sink != request.parent {
+        return Err(error(format!("PANEL before signing: requested parent {}, selected tip {sink}", request.parent)));
     }
     let (view, head) = selected_carriage(&node, request.parent).await?;
     let epoch = view
@@ -126,64 +151,51 @@ pub(crate) async fn sign(ctx: &Ctx, authority: &Path) -> CliResult {
     if local.assignment.resolve(&view.state, local.genesis, authority)? != Some(request.assignment) {
         return Err(error("PANEL request is outside the selected assignment authority"));
     }
+    let sink = super::worker_sink(&node).await?;
+    if sink != request.parent {
+        return Err(error(format!("PANEL immediately before signing: requested parent {}, selected tip {sink}", request.parent)));
+    }
     let digest = panel_payee::message(&closure.round.chain_id, &closure.commitment(request.parent), id, bond, record.payout_payload);
     let consent = |key| {
         ml_dsa_87::sign(key, &digest, panel_payee::DOMAIN, randomness().map_err(error)?)
             .map_err(|_| error("PANEL payee signature failed"))
     };
-    let payload = panel_payee::payload(
+    let payload = payee_session::sign_once(&request, || Ok(panel_payee::payload(
         &actor.verification_key,
         bond,
         record.payout_payload,
         &consent(&actor.signing_key)?,
         &consent(&owner.signing_key)?,
-    );
-    if node.client.get_block_dag_info().await.map_err(error)?.sink != request.parent {
-        return Err(error("selected tip changed during PANEL authorization"));
+    ).to_vec()))?;
+    let sink = super::worker_sink(&node).await?;
+    if sink != request.parent {
+        return Err(error(format!("PANEL after signing: requested parent {}, selected tip {sink}; preserve the pending intent", request.parent)));
     }
     std::io::stdout().lock().write_all(&payload).map_err(error)
 }
 
-async fn call(signer: &Signer, request: &Request) -> Result<Vec<u8>, CliError> {
-    let mut child = tokio::process::Command::new(&signer.program)
-        .args(&signer.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(error)?;
-    let mut stdin = child.stdin.take().ok_or_else(|| error("PANEL signer stdin unavailable"))?;
-    stdin.write_all(&serde_json::to_vec(request).map_err(error)?).await.map_err(error)?;
-    drop(stdin);
-    let mut reply = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or_else(|| error("PANEL signer stdout unavailable"))?
-        .take(16385)
-        .read_to_end(&mut reply)
-        .await
-        .map_err(error)?;
-    if reply.len() > 16384 || !child.wait().await.map_err(error)?.success() {
-        return Err(error("invalid or unsuccessful PANEL payee response"));
+pub(super) async fn warm(signers: &mut [Signer], registration: &Path) -> CliResult {
+    for (index, signer) in signers.iter_mut().enumerate() {
+        let directory = registration.with_extension("stages").join(format!("native-payee-{index}"));
+        signer.session = payee_session::start(&signer.program, &signer.args, &directory)?;
     }
-    Ok(reply)
+    for child in signers.iter_mut().filter_map(|s| s.session.as_mut()) {
+        payee_session::ready(child).await?;
+    }
+    Ok(())
 }
 
-pub(super) async fn attach(
-    node: &wallet::NodeView,
-    state: &PalwChainStateV2,
-    assignment: Hash64,
-    parent: Hash64,
-    daa: u64,
-    packet: &mut serde_json::Value,
-    signers: Vec<Signer>,
-) -> CliResult {
-    attach_journaled(node, state, assignment, parent, daa, packet, signers, None).await
+pub(super) fn check_sessions(signers: &mut [Signer]) -> CliResult {
+    for child in signers.iter_mut().filter_map(|s| s.session.as_mut()) {
+        payee_session::alive(child)?;
+    }
+    Ok(())
 }
 
-/// The resident EXEC assembler pins each request and saves every returned
-/// signature before proceeding. Other callers retain the existing one-shot API.
+async fn call(signer: Signer, request: &Request) -> Result<Vec<u8>, CliError> {
+    payee_session::exchange(&signer.program, &signer.args, signer.session, serde_json::to_vec(request).map_err(error)?).await
+}
+
 pub(super) async fn attach_journaled(
     node: &wallet::NodeView,
     state: &PalwChainStateV2,
@@ -250,7 +262,7 @@ pub(super) async fn attach_journaled(
                 match journal.begin(&format!("payee-{index}-reply"), &request, 128 << 10)? {
                     signing_journal::Step::Saved(reply) => reply,
                     signing_journal::Step::Fresh(stage) => {
-                        let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call(&signer, &request))
+                        let reply = tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request))
                             .await.map_err(error)??;
                         // Persist inside this task; another signer failing must not
                         // discard responses that this signer has already completed.
@@ -259,26 +271,34 @@ pub(super) async fn attach_journaled(
                     }
                 }
             } else {
-                tokio::time::timeout(std::time::Duration::from_secs(15), call(&signer, &request)).await.map_err(error)??
+                tokio::time::timeout(std::time::Duration::from_secs(15), call(signer, &request)).await.map_err(error)??
             };
             Ok::<_, CliError>((index, expected, fee, fee_digest, reply))
         });
     }
-    let mut replies = Vec::new();
-    while let Some(result) = pending.join_next().await {
-        replies.push(result.map_err(error)??);
-    }
+    let mut replies = payee_session::collect(pending).await?;
     replies.sort_by_key(|(_, expected, _, _, _)| expected.0);
+    // A slow or invalid last reply must not leave the first payer signed.
+    let mut validated = Vec::with_capacity(replies.len());
     for (index, expected, fee, fee_digest, reply) in replies {
         let verified =
             panel_payee::verify_payloads(state, &closure.round.chain_id, &freeze, daa, [reply.as_slice()]).map_err(error)?;
         if verified.as_slice() != [expected] {
             return Err(error("signed PANEL direction differs from authorized payee"));
         }
+        let request = serde_json::json!({"actor":expected.0,"bond":expected.1.0,"payout":expected.2,
+            "fee":fee.point,"funding":fee_digest,"reply":signing_journal::digest(&reply)?});
+        let name = format!("payee-{index}-fee");
+        if let Some(journal) = journal { journal.check(&name, &request, 512 << 10)?; }
+        validated.push((name, request, fee, reply));
+    }
+    for (name, request, fee, reply) in validated {
+        let sink = super::worker_sink(node).await?;
+        if sink != parent {
+            return Err(error(format!("PANEL before funding {name}: requested parent {parent}, selected tip {sink}")));
+        }
         let tx = if let Some(journal) = journal {
-            let request = serde_json::json!({"actor":expected.0,"bond":expected.1.0,"payout":expected.2,
-                "fee":fee.point,"funding":fee_digest,"reply":signing_journal::digest(&reply)?});
-            match journal.begin(&format!("payee-{index}-fee"), &request, 512 << 10)? {
+            match journal.begin(&name, &request, 512 << 10)? {
                 signing_journal::Step::Saved(tx) => tx,
                 signing_journal::Step::Fresh(stage) => {
                     let tx = fund(&config, fee, reply).map_err(error)?;

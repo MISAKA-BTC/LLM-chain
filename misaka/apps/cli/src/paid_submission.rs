@@ -1,14 +1,17 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 pub(crate) mod binding;
 mod reviewed_pin;
+mod tb1_binding_journal;
 pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
 pub(crate) mod input_inspection;
 pub(crate) mod panel_directions;
+mod payee_session;
 pub(crate) mod selected_replay;
 mod selected_award;
 pub(crate) mod continuous_awards;
 mod registration_resume;
+mod miner_signing;
 pub(crate) mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
@@ -395,7 +398,7 @@ pub async fn review_tb1_recovery(ctx: &Ctx, pinned: Hash64, approved: Hash64, ex
 }
 
 pub async fn fund_tb1_recovery(
-    ctx: &Ctx, pinned: Hash64, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
+    ctx: &Ctx, reviewed: ReviewedBlock, port: u16, approved: Hash64, certificate: &Path, funding: &Path, output: &Path,
 ) -> CliResult {
     use kaspa_consensus_core::{config::Config, palw_state_v2::PalwBondKeyV2, palw_tb1::common_rebootstrap};
     use misaka_cli::paid_hex64;
@@ -403,6 +406,10 @@ pub async fn fund_tb1_recovery(
         return Err(error("initial TB1 recovery funding requires a paid network"));
     }
     let node = wallet::connect(ctx).await?;
+    let pinned = reviewed_pin::receive(reviewed.pinned_block, reviewed.pinned_block_file.as_deref(), std::time::Duration::from_secs(60)).await?;
+    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
+        return Err(error("funding tip or header clock changed"));
+    }
     let (view, header) = selected_carriage(&node, pinned).await?;
     let input = spendable_fee_input(&node, funding).await?;
     if view.state.bond(&PalwBondKeyV2(input.point)).is_some() {
@@ -1302,21 +1309,36 @@ pub async fn prepare_tb1_binding(
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("TB1_PIN_STALE_BEFORE_SIGNING: selected tip changed before TB1 key binding"));
     }
-    let packet = match (custody, proofs_file, owner_journal) {
-        (Some(keys), None, None) => paid_hex64::prepare_tb1_key_binding_with_proposal(
-            &node.params, &view.state, assignment, seat, owner, keys, input, split_terms, proposal, source,
-        ),
+    // Pin the immutable request before authorizing either the duty or the fee.
+    // A moved sink must leave the signed transaction recoverable without a second signature.
+    let (directory, proofs) = match (custody, proofs_file, owner_journal) {
+        (Some(keys), None, None) => (keys, None),
         (None, Some(path), Some(journal)) => {
             let limit = if proposal.is_some() { SCHEDULE_ROLE_KEY_PROOF_BYTES } else { COMMON_ROLE_KEY_PROOF_BYTES };
-            let proofs = paid_hex64::read(path, limit).map_err(error)?;
-            paid_hex64::prepare_tb1_key_binding_from_proofs_with_proposal(
-                &node.params, &view.state, assignment, seat, owner, journal, &proofs, input, split_terms, proposal, source,
-            )
+            (journal, Some(paid_hex64::read(path, limit).map_err(error)?))
         }
         _ => return Err(error("supply --custody or both --proofs-file and --owner-journal")),
-    }.map_err(error)?;
+    };
+    let stage = directory.join(format!("funded-tb1-key-{assignment}-{seat}"));
+    let request = serde_json::json!({
+        "version": 1, "genesis": node.params.genesis.hash, "block": pinned, "parent": view.parent,
+        "assignment": assignment, "seat": seat, "owner": owner, "terms": split_terms,
+        "proposal": proposal.map(|p| p.opening.commitment()),
+        "proofs": proofs.as_ref().map(signing_journal::digest).transpose()?,
+        "input": input.point, "output": input.output, "daa": input.accepting_daa, "cap": input.approved_fee_cap()
+    });
+    let packet = tb1_binding_journal::retain(&stage, &request, || {
+        match proofs {
+            None => paid_hex64::prepare_tb1_key_binding_with_proposal(
+                &node.params, &view.state, assignment, seat, owner, directory, input, split_terms, proposal, source,
+            ),
+            Some(bytes) => paid_hex64::prepare_tb1_key_binding_from_proofs_with_proposal(
+                &node.params, &view.state, assignment, seat, owner, directory, &bytes, input, split_terms, proposal, source,
+            ),
+        }.map_err(error)
+    })?;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error("selected tip changed while preparing the signed TB1 binding"));
+        return Err(error("selected tip changed after TB1 signing; funded binding retained in its signing journal; no submission"));
     }
     save(destination, pinned, &node.params, &packet)?;
     println!("{packet}");
@@ -1611,7 +1633,7 @@ async fn mine_authorized_assignment(
 ) -> CliResult {
     use misaka_cli::paid_hex64::candidate_clock;
     if registration_output == original_output { return Err(error("registration and Original require distinct packet paths")); }
-    let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, signers, route } = inputs;
+    let MinerInputs { registration_bytes, miner_bytes, signer_bytes, intent, miner, mut signers, route } = inputs;
     let shared_exec = route.shared();
     let node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
@@ -1621,14 +1643,16 @@ async fn mine_authorized_assignment(
         None => None,
     };
     let mut series = series;
-    let mut model_checked = false;
+    let mut model = None;
+    let mut poll_ms = 500;
+    let started = std::time::Instant::now();
     let mut journal = None;
     let mut last_tip = None;
     let mut prepared = None;
     loop {
         let tip = worker_sink(&node).await?;
         if last_tip == Some(tip) {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
             continue;
         }
         let (view, head) = selected_carriage(&node, tip).await?;
@@ -1685,14 +1709,34 @@ async fn mine_authorized_assignment(
         if first_attempt {
             check_new_miner_output(original_output)?;
             checked_miner_job(&intent, &miner)?;
+            if head.daa_score < intent.deadline() && let Some(ref mut group) = signers {
+                panel_directions::warm(group, journal).await?;
+                eprintln!("miner native payee setup finished after {} ms", started.elapsed().as_millis());
+            }
         }
         if head.daa_score >= intent.deadline() {
             if worker_sink(&node).await? != tip { continue; }
             return Err(expired_mining_window("registration", serde_json::json!(assignment), &head, view.parent, None, Some(intent.deadline())));
         }
-        if !model_checked {
-            match intent.warm_model(&node.params, &view.state, head.daa_score) {
-                Ok(checked) => model_checked = checked,
+        if model.is_none() {
+            match intent.preload(&node.params, &view.state, head.daa_score) {
+                Ok(Some(checked)) => {
+                    model = Some(checked);
+                    eprintln!("miner inventory verified after {} ms", started.elapsed().as_millis());
+                }
+                Ok(None) => {
+                    // The current admission may still be pending. Do not open
+                    // keys or the model after the only eligible EXEC parent.
+                    if let Some(ready) = view.state.tb1_common_joint_ready(assignment).map_err(error)?
+                        && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                        && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
+                    {
+                        if worker_sink(&node).await? != tip { continue; }
+                        return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                            Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+                    }
+                    continue;
+                }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -1714,6 +1758,9 @@ async fn mine_authorized_assignment(
             return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
                 Some(rounds.exec().close_blue_score), Some(rounds.exec().release_from_daa)));
         }
+        // A single block can be shorter than the normal 500 ms poll. Only
+        // accelerate near this assignment's close; never predict the candidate clock.
+        poll_ms = if rounds.exec().close_blue_score.saturating_sub(head.blue_score) <= 4 { 20 } else { 500 };
         if fresh_admission == follow_on::Decision::Wait { continue; }
         if prepared.as_ref().map(|(block, _)| *block) != Some(ready.block) {
             let (snapshot, header) = selected_carriage(&node, ready.block).await?;
@@ -1730,6 +1777,8 @@ async fn mine_authorized_assignment(
             anchor.check(&node).await?;
             if worker_sink(&node).await? != tip { continue; }
         }
+        let accepted_clock = std::time::Instant::now();
+        eprintln!("EXEC candidate parent={tip} blue={blue} daa={daa} after {} ms", started.elapsed().as_millis());
         let (_, snapshot) = prepared.take().ok_or_else(|| error("missing PREPARED ledger"))?;
         let request = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes).map_err(error)?;
         let opening = misaka_cli::paid_registration::p2_opening::selected(
@@ -1739,7 +1788,7 @@ async fn mine_authorized_assignment(
             let opening = opening.as_ref().ok_or_else(|| error("follow-on requires its retained original P2 opening"))?;
             let unsigned = misaka_cli::paid_registration::RegistrationIntent::from_bytes(&registration_bytes)
                 .map_err(error)?
-                .quote(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening));
+                .quote_preloaded(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot.clone(), Some(opening), model.as_ref());
             let unsigned = match unsigned {
                 Ok(quote) => quote,
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
@@ -1770,7 +1819,18 @@ async fn mine_authorized_assignment(
             }
             if worker_sink(&node).await? != tip { continue; }
         }
-        let mut packet = match request.sign(&node.params, &view.state, ready.block, &rounds, tip, blue, daa, snapshot, opening.as_ref()) {
+        if let Some(ref mut group) = signers { panel_directions::check_sessions(group)?; }
+        let pin = serde_json::json!({"genesis":node.params.genesis.hash, "assignment":assignment, "preparation":ready.block,
+            "parent":tip, "stateAt":view.parent, "root":view.committed_root, "blue":blue, "daa":daa,
+            "slot":intent.slot(), "opening":signing_journal::digest(&opening)?});
+        if worker_sink(&node).await? != tip { continue; }
+        let mut reserved = None;
+        let mut packet = match request.sign_reserved(&node.params, &view.state, ready.block, &rounds, tip, blue, daa,
+            snapshot, opening.as_ref(), model.as_ref(), |report| {
+                let (stage, saved) = miner_signing::Registration::reserve(journal, &pin, report).map_err(|e| e.msg)?;
+                reserved = Some(stage);
+                Ok(saved)
+            }) {
             Ok(packet) => packet,
             Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                 eprintln!("{e}");
@@ -1794,8 +1854,13 @@ async fn mine_authorized_assignment(
                 continue;
             }
         };
+        let stages = reserved.ok_or_else(|| error("missing miner signing reservation"))?.complete(&packet)?;
+        eprintln!("EXEC registration retained {} ms after candidate", accepted_clock.elapsed().as_millis());
         if let Some(signers) = signers {
-            panel_directions::attach(&node, &view.state, assignment, tip, daa, &mut packet, signers).await?;
+            let sink = worker_sink(&node).await?;
+            if sink != tip { return Err(error(format!("EXEC retained before PANEL: requested parent {tip}, selected tip {sink}"))); }
+            panel_directions::attach_journaled(&node, &view.state, assignment, tip, daa, &mut packet, signers, Some(&stages)).await?;
+            eprintln!("EXEC payee group retained {} ms after candidate", accepted_clock.elapsed().as_millis());
         }
         check_miner_registration_packet(&node.params, &view.state, &miner, &packet)?;
         if !shared_exec && packet["requiresPanelPayees"].as_bool() == Some(true) {
@@ -2209,9 +2274,19 @@ async fn submit_selected_claim(ctx: &Ctx, stage: &SignedStage, tip: Hash64, pare
 }
 
 async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
+    submit_saved_using(ctx, stage, None).await
+}
+
+async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>) -> CliResult {
     let mut delays = [250, 500, 1000].into_iter();
     loop {
-        match submit_stage(ctx, stage.clone(), true).await {
+        // First send may share the authenticated connection. Transport retries
+        // still reconnect, revalidate the profile and submit exactly the saved bytes.
+        let result = match first.take() {
+            Some(node) => submit_connected(node, stage.clone(), true).await,
+            None => submit_stage(ctx, stage.clone(), true).await,
+        };
+        match result {
             Err(e) if e.code == exit::PAID_SUBMISSION_UNCONFIRMED => {
                 let Some(ms) = delays.next() else { return Err(e) };
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
@@ -2223,7 +2298,11 @@ async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
 
 async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
     let node = wallet::connect(ctx).await?;
-    check_paid_profile(&node).await?;
+    submit_connected(&node, stage, require_pinned_tip).await
+}
+
+async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
+    check_paid_profile(node).await?;
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
     }
@@ -2338,7 +2417,8 @@ async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -
         }
     }
     use kaspa_consensus_core::palw_tb1::{exec_close_carrier::{ExecCloseCarrier, EXEC_CLOSE_CARRIER_TAG}, panel_payee};
-    let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+    let mut closes = native.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)).peekable();
+    let exec_group = closes.peek().is_some();
     if let Some(tx) = closes.next() {
         if closes.next().is_some() {
             return Err(error("signed stage contains multiple EXEC closes"));
@@ -2726,6 +2806,12 @@ async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -
     }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
+        if exec_group {
+            let sink = worker_sink(node).await?;
+            if sink != stage.pinned_block {
+                return Err(error(format!("EXEC parent {} moved to {sink} before carrier {id}; preserve the signed group", stage.pinned_block)));
+            }
+        }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),

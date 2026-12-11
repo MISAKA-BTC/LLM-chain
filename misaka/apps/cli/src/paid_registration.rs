@@ -151,7 +151,13 @@ impl<P> RegistrationRequest<P> {
         if self.hex64.is_none() || self.artifact.as_ref().is_some_and(|path| path.exists()) {
             return Ok(true);
         }
-        let Some(decision) = state.common_admission_decision(self.accepted) else { return Ok(false) };
+        Ok(self.open_selected_model(params, state, daa)?.is_some())
+    }
+
+    fn open_selected_model(&self, params: &Params, state: &PalwChainStateV2, daa: u64)
+        -> Result<Option<(misaka_palw_tir_exec::node::TirArtifactV1, Hash64, Hash64)>, Box<dyn std::error::Error>>
+    {
+        let Some(decision) = state.common_admission_decision(self.accepted) else { return Ok(None) };
         let class = decision.proposal.model;
         let inventory = decision.proposal.artifact_root;
         let cut = params.palw_current_protocol_cut();
@@ -161,11 +167,11 @@ impl<P> RegistrationRequest<P> {
             || !state.model_mining_authorized_at_cut(class, daa, cut)
             || !selected_registration_inventory(state, class, inventory)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
-        registered_artifact::open_for_stage(self.artifact.as_deref(), network, class, inventory, FetchStage::PaidRegistration)?;
-        Ok(true)
+        let (artifact, _) = registered_artifact::open_for_stage(self.artifact.as_deref(), network, class, inventory, FetchStage::PaidRegistration)?;
+        Ok(Some((artifact, class, inventory)))
     }
 }
 
@@ -241,7 +247,53 @@ pub async fn prepare_online(
 /// Initial authority fixes the assignment at the CLI and preserves all economic limits.
 pub struct RegistrationIntent(RegistrationRequest<Option<Hash64>>);
 
+/// Scoped to one worker and one authorized job. No global cache or file-name-only hits.
+pub struct CloseModel {
+    genesis: Hash64,
+    decision: Hash64,
+    path: Option<PathBuf>,
+    artifact: misaka_palw_tir_exec::node::TirArtifactV1,
+    input: Vec<u8>,
+    tokenizer: Vec<u8>,
+    tokens: Vec<u32>,
+}
+
+impl CloseModel {
+    fn check_file(&self) -> Result<(), Box<dyn std::error::Error>> {
+        self.artifact.check_weights_unmodified()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let container = self.artifact.container();
+            let current = container.path.metadata()?;
+            let held = container.tensor_file().descriptor().metadata()?;
+            if (current.dev(), current.ino()) != (held.dev(), held.ino()) {
+                return Err("registered model file replaced after preloading".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 impl RegistrationIntent {
+    pub fn preload(&self, params: &Params, state: &PalwChainStateV2, daa: u64)
+        -> Result<Option<CloseModel>, Box<dyn std::error::Error>>
+    {
+        let Some((artifact, class, inventory)) = self.0.open_selected_model(params, state, daa)? else { return Ok(None) };
+        artifact.check_weights_unmodified()?;
+        if artifact.inventory_root()?.0 != inventory || artifact.class()?.class_id(&inventory) != class {
+            return Err("preloaded artifact differs from the selected model".into());
+        }
+        let input = read(&self.0.job, 32 << 10)?;
+        let tokenizer = read(&self.0.tokenizer, 32 << 20)?;
+        let tokens = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer)?
+            .encode_without_specials(std::str::from_utf8(&input)?)?;
+        let retained = CloseModel { genesis:params.genesis.hash, decision:self.0.accepted, path:self.0.artifact.clone(),
+            artifact, input, tokenizer, tokens };
+        retained.check_file()?;
+        Ok(Some(retained))
+    }
+
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
         let request: RegistrationRequest<Option<Hash64>> = serde_json::from_slice(bytes)?;
         if request.funder_seed.is_none() { return Err("automatic close requires funder authorization".into()); }
@@ -306,6 +358,13 @@ impl RegistrationIntent {
     pub fn quote(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        self.quote_preloaded(params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None)
+    }
+
+    pub fn quote_preloaded(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
+        preloaded: Option<&CloseModel>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("unsigned registration quote requires the actual EXEC close candidate".into()); }
         let public_key;
         let phase = match opening {
@@ -315,14 +374,24 @@ impl RegistrationIntent {
                 Phase::InspectOrdinary(&public_key)
             }
         };
-        prepare_at_clock(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase)
+        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), phase, preloaded, |_| Ok(None))
     }
 
     pub fn sign(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
         parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
     ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        self.sign_reserved(params, state, preparation, rounds, parent, blue, daa, snapshot, opening, None, |_| Ok(None))
+    }
+
+    /// Invoked only after unsigned admission, immediately before the first signature.
+    /// A retained result must still pass the caller's normal packet validation.
+    pub fn sign_reserved(self, params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+        parent: Hash64, blue: u64, daa: u64, snapshot: (PalwChainStateV2, u64), opening: Option<&SignedOpening>,
+        preloaded: Option<&CloseModel>,
+        reserve: impl FnOnce(&serde_json::Value) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
+    ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         if !rounds.exec().accepts_exec_close_at(blue, daa) { return Err("candidate outside signed EXEC close".into()); }
-        prepare_at_clock(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening))
+        prepare_reserved(params, state, preparation, rounds, parent, blue, daa, self.0, Some(snapshot), Phase::AtClose(opening), preloaded, reserve)
     }
 }
 
@@ -398,6 +467,15 @@ fn post_final_quote_bounds(
 fn prepare_at_clock<P: Into<Option<Hash64>>>(
     params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
     close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    prepare_reserved(params, state, preparation, rounds, close_parent, close_blue, close_daa, request, snapshot, phase, None, |_| Ok(None))
+}
+
+fn prepare_reserved<P: Into<Option<Hash64>>>(
+    params: &Params, state: &PalwChainStateV2, preparation: Hash64, rounds: &QualifiedExecPanel,
+    close_parent: Hash64, close_blue: u64, close_daa: u64, request: RegistrationRequest<P>, snapshot: Option<(PalwChainStateV2, u64)>, phase: Phase,
+    preloaded: Option<&CloseModel>,
+    reserve: impl FnOnce(&serde_json::Value) -> Result<Option<serde_json::Value>, Box<dyn std::error::Error>>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let declared_owner = request.declared_owner()?;
     let p2 = params.isolated_gc2_profile_at(close_daa).filter(|p| p.manifest().version == 2);
@@ -550,7 +628,15 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         preview["roomBeforeRegistration"] = serde_json::json!(room);
         Some(preview)
     } else { None };
-    let artifact = if request.hex64.is_some() {
+    let cold;
+    let artifact = if let Some(model) = preloaded {
+        if request.hex64.is_none() || model.genesis != params.genesis.hash || model.decision != request.accepted
+            || model.path != request.artifact || !selected_registration_inventory(state, class, inventory) {
+            return Err("preloaded model differs from selected registration".into());
+        }
+        model.check_file()?;
+        &model.artifact
+    } else if request.hex64.is_some() {
         if !selected_registration_inventory(state, class, inventory) {
             return Err("selected registration class differs from its inventory".into());
         }
@@ -559,9 +645,11 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         // A P2 Review is unsigned; its caller reopens its exact selected header before sealing.
         // An actual close or close quote must restart from a fresh candidate after remote I/O.
         if acquired && !matches!(phase, Phase::Review(_)) { return Err(crate::paid_hex64::ModelFetchPending::refresh().into()); }
-        model
+        cold = model;
+        &cold
     } else {
-        misaka_palw_tir_exec::node::TirArtifactV1::open(request.artifact.as_deref().ok_or("private QF1 fixture requires its artifact")?)?
+        cold = misaka_palw_tir_exec::node::TirArtifactV1::open(request.artifact.as_deref().ok_or("private QF1 fixture requires its artifact")?)?;
+        &cold
     };
     let funder = match phase {
         Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => None,
@@ -663,7 +751,14 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         if artifact.inventory_root()? != (inventory, decoder.spec.inventory_leaves)
             || artifact.class()?.class_id(&inventory) != class { return Err("artifact differs from the registered model".into()); }
         artifact.check_weights_unmodified()?;
-        ids = misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?;
+        ids = if let Some(model) = preloaded {
+            if model.input != input || model.tokenizer != tokenizer_bytes {
+                return Err("job or tokenizer changed after model warmup".into());
+            }
+            model.tokens.clone()
+        } else {
+            misaka_palw_base0::tokenizer::QwenTokenizer::from_json(&tokenizer_bytes)?.encode_without_specials(std::str::from_utf8(&input)?)?
+        };
         if ticket_qualified_panel {
             let registered = state.tir_class_v1(&class).ok_or("missing registered winner program")?;
             winner_material = Some(kaspa_consensus_core::palw_tb1::winner_capacity::check_registered_winner(
@@ -942,6 +1037,8 @@ fn prepare_at_clock<P: Into<Option<Hash64>>>(
         report["p2OpeningDigest"] = serde_json::json!(blake2b_simd::blake2b(&serde_json::to_vec(opening)?).to_hex().to_string());
         return Ok(report);
     }
+    if let Some(model) = preloaded { model.check_file()?; }
+    if let Some(saved) = reserve(&report)? { return Ok(saved); }
     let signature = match phase {
         Phase::Review(_) | Phase::Inspect(_) | Phase::InspectOrdinary(_) => unreachable!("unsigned phases returned before signing"),
         Phase::AtClose(Some(opening)) => opening.verified_signature(&context, &program)?,
@@ -1060,6 +1157,7 @@ mod assignment_intent_tests {
         assert!(RegistrationIntent::from_bytes(&serde_json::to_vec(&input).unwrap()).is_err());
         // Without a selected MAD2 decision there is no network acquisition or payer-key read.
         assert!(!intent.warm_model(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &PalwChainStateV2::genesis(), 10).unwrap());
+        assert!(intent.preload(&kaspa_consensus_core::config::params::DEVNET_PARAMS, &PalwChainStateV2::genesis(), 10).unwrap().is_none());
     }
 
     #[test]
