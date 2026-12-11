@@ -18,6 +18,7 @@ misaka-endpoints.workspace = true
 kaspa-addresses.workspace = true
 kaspa-consensus-core.workspace = true
 kaspa-hashes.workspace = true
+kaspa-utils.workspace = true
 kaspa-txscript.workspace = true
 # Read-only: the shared onboarding lifecycle codes the registration status is shown in (Registered is not Active).
 misaka-palw-challenge.workspace = true
@@ -50,7 +51,7 @@ misaka-palw-tir-exec = { path = "../tir/exec", optional = true }
 tb1-recovery-rpc = ["dep:kaspa-wrpc-client", "dep:kaspa-rpc-core", "dep:tokio"]
 qf1-archive = ["misaka-palw-tir-exec/node"]
 # Local traced inference from a frozen private TB1 consumer.
-private-tb1-tir = ["misaka-palw-tir-exec/node", "dep:misaka-palw-base0", "dep:kaspa-utils"]
+private-tb1-tir = ["misaka-palw-tir-exec/node", "dep:misaka-palw-base0"]
 # Private process adapter only; no native tag, activation height or credit.
 positive-miner = ["dep:misaka-palw-positive-contract", "dep:misaka-palw-tir-exec"]
 # Dedicated local spent-I/O anchors. No chain rollback or native activation.
@@ -86,7 +87,6 @@ workspace = true
 sysinfo.workspace = true
 misaka-palw-tir-exec = { path = "../tir/exec", features = ["node"] }
 tempfile.workspace = true
-kaspa-utils = { workspace = true, optional = true }
 zeroize.workspace = true
 misaka-palw-tb1-channel = { path = "../tb1-channel" }
 ring = "0.17"

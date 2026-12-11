@@ -191,6 +191,10 @@ fn hex_arg(what: &str, v: &str) -> Hash64 {
 fn main() {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_else(|| die("usage: palw-evidence <serve|publish|status|fetch|repair|artifact-…> …"));
+    if command == "--version" || command == "-V" {
+        println!("palw-evidence {}", kaspa_utils::git::version_with_commit());
+        return;
+    }
     // `artifact-hook` is called by kaspad's root-fetch hook: flags, then `<class> <root> [key=value…] drop_dir=<dir>`.
     let mut max_container_bytes = None::<u64>;
     let byte_limit = |v: String| {
