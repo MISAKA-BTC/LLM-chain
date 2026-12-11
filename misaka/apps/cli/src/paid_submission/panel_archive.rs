@@ -1,5 +1,6 @@
 //! Archive handoff for a remote paid miner and the selected PANEL provider.
 mod follow;
+pub(super) fn inspect_authority(path: &Path, genesis: Hash64) -> CliResult { follow::inspect_authority(path, genesis) }
 use super::{
     PaidCheckpointPin, SignedStage, accepted_panel_policy_context, check_paid_profile, error,
     qf1_source_body, selected_carriage, worker_sink,

@@ -7,7 +7,7 @@ use kaspa_pq_validator_core::palw_carrier::{PreparedFeeCarrier, verify_retained_
 use libcrux_ml_dsa::ml_dsa_87;
 #[cfg(unix)]
 use misaka_palw_remote::tb1_exposure::successor_dealer::common::retain_once;
-use serde::{Deserialize, Serialize};
+use misaka_palw_remote::strict_carrier_policy::{Policy, Purpose};
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -19,30 +19,8 @@ fn retain_once(_: &Path, _: &str, _: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "strict carrier requires durable Unix journal support"))
 }
 
-/// Source selection is coinbase metadata. A source-only producer has no lifecycle debit authority.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Purpose {
-    SourceRequestsOnly,
-    /// Keyed BLAKE2b-512 of the complete Borsh lifecycle payload (version and object).
-    LifecyclePayloads(Vec<Hash64>),
-}
-
 fn payload_hash(payload: &[u8]) -> Hash64 {
     kaspa_hashes::blake2b_512_keyed(b"PALW-STRICT-LIFECYCLE-01", payload)
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Policy {
-    purpose: Purpose,
-    genesis: Hash64,
-    original: TransactionOutpoint,
-    not_before_daa: u64,
-    expires_daa: u64,
-    maximum_transactions: u32,
-    maximum_fee_sompi: u64,
-    maximum_total_fee_sompi: u64,
 }
 
 fn read(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
@@ -111,27 +89,9 @@ impl Ledger {
         };
         let policy: Policy = serde_json::from_slice(&read(Path::new(path), 8192)?.ok_or("missing strict carrier policy")?)
             .map_err(|e| e.to_string())?;
-        let permitted_limits = match &policy.purpose {
-            Purpose::SourceRequestsOnly => {
-                policy.maximum_transactions == 0 && policy.maximum_fee_sompi == 0 && policy.maximum_total_fee_sompi == 0
-            }
-            Purpose::LifecyclePayloads(payloads) => {
-                !payloads.is_empty()
-                    && (1..=4096).contains(&policy.maximum_transactions)
-                    && policy.maximum_fee_sompi > 0
-                    && policy.maximum_total_fee_sompi >= policy.maximum_fee_sompi
-                    && policy.maximum_total_fee_sompi < u64::MAX
-            }
-        };
         let key = key.ok_or("strict carrier requires its payer key")?;
-        if super::super::palw_producer::parse_outpoint(original.ok_or("missing original strict fee outpoint")?)? != policy.original
-            || policy.genesis != genesis
-            || policy.not_before_daa >= policy.expires_daa
-            || policy.expires_daa == u64::MAX
-            || !permitted_limits
-        {
-            return Err("invalid finite carrier policy or different configured genesis/original".into());
-        }
+        let original = super::super::palw_producer::parse_outpoint(original.ok_or("missing original strict fee outpoint")?)?;
+        policy.validate(genesis, original)?;
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         File::open(state).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
         let pinned = serde_json::to_vec(&policy).map_err(|e| e.to_string())?;

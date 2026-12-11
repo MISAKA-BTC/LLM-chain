@@ -53,6 +53,71 @@ struct Candidate {
     program_disclosure_hex: String,
 }
 
+/// Use the same native input types as ordinary vote signing and quorum assembly.
+pub fn inspect_candidate(bytes: &[u8], network: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let value: Candidate = serde_json::from_slice(bytes)?;
+    if value.network != network { return Err("ballot candidate network mismatch".into()); }
+    if decode(&value.program_disclosure_hex)?.is_empty() { return Err("empty MAD2 candidate disclosure".into()); }
+    Ok(())
+}
+
+fn roster_witness(terms: &[u8]) -> Result<Witness<'_>, Box<dyn std::error::Error>> {
+    let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
+    if !witness.quorum.is_empty() { return Err("MAD2 roster contains trailing vote bytes".into()); }
+    Ok(witness)
+}
+
+fn manifest_terms(bytes: &[u8], network: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let manifest: Manifest = serde_json::from_slice(bytes)?;
+    if manifest.network != network { return Err("ballot manifest network mismatch".into()); }
+    let terms = decode(&manifest.mad2_terms_hex)?;
+    roster_witness(&terms)?;
+    Ok(terms)
+}
+
+pub fn inspect_manifest(bytes: &[u8], network: &str) -> Result<(), Box<dyn std::error::Error>> {
+    manifest_terms(bytes, network).map(|_| ())
+}
+
+impl SignedVote {
+    fn signature(&self) -> Result<MLDSA87Signature, Box<dyn std::error::Error>> {
+        let bytes = decode(&self.signature_hex)?;
+        Ok(MLDSA87Signature::new(bytes.try_into().map_err(|_| "invalid MAD2 signature length")?))
+    }
+}
+
+pub fn inspect_vote(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    serde_json::from_slice::<SignedVote>(bytes)?.signature().map(|_| ())
+}
+
+/// Authenticate the collected signatures against the submitted roster and ballot.
+/// The ordinary worker separately verifies both against the current selected parent.
+pub fn inspect_quorum(bytes: &[u8], network: &str, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let request: Request = serde_json::from_slice(bytes)?;
+    let Operation::Assemble { mut votes, funding } = request.operation else { return Err("expected collected quorum votes".into()); };
+    inspect_candidate(&read(&request.candidate, 1 << 20)?, network)?;
+    let terms = manifest_terms(manifest, network)?;
+    let roster = roster_witness(&terms)?;
+    check_collected_votes(&mut votes, &roster, request.expected_commitment, request.anchor, request.yes)?;
+    funding.inspect_payer(&mut std::collections::HashSet::new())?;
+    Ok(())
+}
+
+fn check_collected_votes(votes: &mut [SignedVote], roster: &Witness<'_>, commitment: Hash64, anchor: Hash64, yes: bool)
+    -> Result<(), Box<dyn std::error::Error>> {
+    use kaspa_consensus_core::palw_tb1::{mad2_admission, mad2_quorum};
+    let key_bytes = MLDSA87VerificationKey::len();
+    votes.sort_by_key(|vote| vote.slot);
+    let signatures = votes.iter().map(SignedVote::signature).collect::<Result<Vec<_>, _>>()?;
+    let ballot = mad2_admission::ballot(commitment.as_bytes(), anchor, yes);
+    mad2_quorum::verify_ordered_signatures(roster.keys.len()/key_bytes,
+        |slot| roster.keys.get(slot.checked_mul(key_bytes)?..)?.first_chunk(),
+        votes.iter().zip(&signatures).map(|(vote, sig)| (vote.slot, &sig.as_slice()[..])),
+        ballot, mad2_admission::SIGN_DOMAIN, mad2_admission::QUORUM_DOMAIN,
+    ).ok_or("invalid collected MAD2 quorum for the supplied roster and ballot")?;
+    Ok(())
+}
+
 fn decode(encoded: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     if !encoded.len().is_multiple_of(2) {
         return Err("odd hexadecimal field length".into());
@@ -128,10 +193,9 @@ fn prepare_request(
     }
     // Assignment terms begin with policy and version, then the canonical epoch, f and ordered keys.
     let terms = decode(&manifest.mad2_terms_hex)?;
-    let witness = Witness::decode(terms.get(72..).ok_or("short MAD2 assignment")?).ok_or("invalid MAD2 roster")?;
+    let witness = roster_witness(&terms)?;
     if terms[..64] != proposal.policy.as_bytes()
         || terms[64..72] != proposal.policy_version.to_be_bytes()
-        || !witness.quorum.is_empty()
     {
         return Err("manifest differs from the proposal policy or contains trailing vote bytes".into());
     }
@@ -160,11 +224,7 @@ fn prepare_request(
         Operation::Assemble { mut votes, funding } => {
             check_fee_inputs(state, std::slice::from_ref(&funding))?;
             votes.sort_by_key(|row| row.slot);
-            let mut signatures = Vec::with_capacity(votes.len());
-            for row in &votes {
-                let bytes = decode(&row.signature_hex)?;
-                signatures.push(MLDSA87Signature::new(bytes.try_into().map_err(|_| "invalid MAD2 signature length")?));
-            }
+            let signatures = votes.iter().map(SignedVote::signature).collect::<Result<Vec<_>, _>>()?;
             let rows = votes
                 .iter()
                 .zip(&signatures)
@@ -188,5 +248,37 @@ fn prepare_request(
             }
             Ok(serde_json::json!({"transactionId":id,"anchor":request.anchor,"commitment":request.expected_commitment,"yes":request.yes,"selectedParent":point.block,"reviewDaa":intake_daa,"decisionMarker":Hash64::from_bytes(marker),"deadlineExclusive":proposal.deadline_exclusive,"transaction":tx}))
         }
+    }
+}
+
+
+#[cfg(test)]
+mod inspection_tests {
+    use super::*;
+    use kaspa_consensus_core::palw_tb1::mad2_admission;
+    use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn collected_votes_bind_the_common_ballot_original_roster_and_distinct_seats() {
+        let anchor = Hash64::from_u64_word(5);
+        let commitment = Hash64::from_u64_word(7);
+        let ballot = mad2_admission::ballot(commitment.as_bytes(), anchor, true);
+        let mut keys = Vec::new();
+        let mut votes = Vec::new();
+        for slot in 0..4u8 {
+            let pair = ml_dsa_87::generate_key_pair([slot; 32]);
+            keys.extend_from_slice(pair.verification_key.as_slice());
+            if slot < 3 {
+                let signature = ml_dsa_87::sign(&pair.signing_key, &ballot, mad2_admission::SIGN_DOMAIN, [1; 32]).unwrap();
+                votes.push(SignedVote { slot: u32::from(slot), signature_hex: faster_hex::hex_string(signature.as_slice()) });
+            }
+        }
+        let roster = Witness { epoch: 8, f: 1, keys: &keys, quorum: &[] };
+        votes.reverse();
+        check_collected_votes(&mut votes, &roster, commitment, anchor, true).unwrap();
+        assert!(check_collected_votes(&mut votes, &roster, commitment, anchor, false).is_err());
+        assert!(check_collected_votes(&mut votes[..2], &roster, commitment, anchor, true).is_err());
+        votes[1].slot = votes[0].slot;
+        assert!(check_collected_votes(&mut votes, &roster, commitment, anchor, true).is_err());
     }
 }

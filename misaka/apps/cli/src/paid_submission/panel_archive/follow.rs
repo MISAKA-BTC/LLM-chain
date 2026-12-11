@@ -253,23 +253,32 @@ pub(super) struct Worker {
     _lease: File,
 }
 
+fn prepared_grants(path: &Path, genesis: Hash64) -> Result<Vec<(Grant, PathBuf, Hash64, TransactionOutpoint)>, CliError> {
+    let authority: Authority = read_json(path, 64 << 10)?
+        .ok_or_else(|| error("missing PANEL provider close authority"))?;
+    authority.validate(genesis)?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    // Validate every fee before opening any output or starting the listener.
+    let mut spent = HashSet::new();
+    let mut prepared = Vec::new();
+    for grant in authority.entries {
+        let funding = base.join(&grant.funding);
+        let bytes = regular_bytes(&funding, 64 << 10)?
+            .ok_or_else(|| error("missing authorized PANEL fee"))?;
+        let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
+        fee.inspect_payer(&mut spent).map_err(error)?;
+        prepared.push((grant, funding, digest(&bytes), fee.point));
+    }
+    Ok(prepared)
+}
+
+pub(super) fn inspect_authority(path: &Path, genesis: Hash64) -> CliResult {
+    prepared_grants(path, genesis).map(|_| ())
+}
+
 impl Worker {
     pub(super) fn open(path: &Path, root: &Path, genesis: Hash64) -> Result<Self, CliError> {
-        let authority: Authority = read_json(path, 64 << 10)?
-            .ok_or_else(|| error("missing PANEL provider close authority"))?;
-        authority.validate(genesis)?;
-        let base = path.parent().unwrap_or(Path::new("."));
-        // Validate every fee before opening any output or starting the listener.
-        let mut spent = HashSet::new();
-        let mut prepared = Vec::new();
-        for grant in authority.entries {
-            let funding = base.join(&grant.funding);
-            let bytes = regular_bytes(&funding, 64 << 10)?
-                .ok_or_else(|| error("missing authorized PANEL fee"))?;
-            let fee: Funding = serde_json::from_slice(&bytes).map_err(error)?;
-            fee.inspect_payer(&mut spent).map_err(error)?;
-            prepared.push((grant, funding, digest(&bytes), fee.point));
-        }
+        let prepared = prepared_grants(path, genesis)?;
         let directory = root.join(".panel-close");
         private_directory(&directory)?;
         let guard = lease(&directory)?;

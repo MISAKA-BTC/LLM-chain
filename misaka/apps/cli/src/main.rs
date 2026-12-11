@@ -486,6 +486,12 @@ enum CreditTerminalAction { Release, Cancel }
 
 #[derive(Subcommand, Debug)]
 enum MiningCmd {
+    /// Read ordinary paid input files without connecting to a node or signing.
+    #[cfg(unix)]
+    InspectPaidInputs {
+        #[arg(long)]
+        manifest: std::path::PathBuf,
+    },
     /// Authorize the reviewed testnet-12 generation-one recovery with one predecessor seat.
     #[cfg(unix)]
     AuthorizeTb1Recovery {
@@ -4361,6 +4367,10 @@ async fn run_cli() -> std::process::ExitCode {
         }) => Box::pin(async move {
             canonical_meter_quote::run(ctx, reviewed, &candidate, &meter,
                 maximum_input_tokens, maximum_generated_tokens, json).await
+        }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::InspectPaidInputs { manifest }) => Box::pin(async move {
+            paid_submission::input_inspection::run(ctx, &manifest)
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareMad2ModelProposal { reviewed, candidate, request, output_packet }) => Box::pin(async move {

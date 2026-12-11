@@ -127,6 +127,10 @@ pub struct JobOpening {
 }
 
 impl JobOpening {
+    pub fn matches_token_ids(&self, ids: &[u32]) -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(self.token_root == prompt_token_ids_root_v1(ids)?)
+    }
+
     pub fn from_files(job: &Path, tokenizer: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let job = read(job, 32 << 10)?;
         let tokenizer = read(tokenizer, 32 << 20)?;
@@ -703,7 +707,7 @@ impl MinerAuthorization {
 
     pub fn inspect_funding(&self, registration_owner: Hash64, spent: &mut std::collections::HashSet<TransactionOutpoint>)
         -> Result<Hash64, Box<dyn std::error::Error>> {
-        let Operation::Mine { owner_seed, producer_seed, producer_bond, supplier, fees } = &self.request.operation else {
+        let Operation::Mine { owner_seed, producer_seed, supplier, fees, .. } = &self.request.operation else {
             return Err("expected miner authorization".into());
         };
         let owner = ml_dsa_87::generate_key_pair(seed(owner_seed)?);
@@ -716,10 +720,16 @@ impl MinerAuthorization {
             for input in offer.response_inputs {
                 if !spent.insert(input) { return Err("supplier response input overlaps initial fee authority".into()); }
             }
-            if spent.contains(&offer.bond) { return Err("supplier bond used for carrier fees".into()); }
         }
-        if spent.contains(producer_bond) { return Err("producer bond used for carrier fees".into()); }
+        self.check_protected_bonds(spent)?;
         Ok(actor_id(&producer.verification_key))
+    }
+
+    pub fn check_protected_bonds(&self, funds: &std::collections::HashSet<TransactionOutpoint>) -> Result<(), Box<dyn std::error::Error>> {
+        let Operation::Mine { producer_bond, supplier, .. } = &self.request.operation else { return Err("expected miner authorization".into()); };
+        if funds.contains(producer_bond) { return Err("producer bond used for carrier fees".into()); }
+        if supplier.as_ref().is_some_and(|offer| funds.contains(&offer.bond)) { return Err("supplier bond used for carrier fees".into()); }
+        Ok(())
     }
 
     pub fn archive_owner_seed(&self) -> Result<[u8; 32], Box<dyn std::error::Error>> {
@@ -1823,6 +1833,43 @@ pub(crate) fn check_candidate_disclosure(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProposalCandidate {
+    network: String,
+    class_id: Hash64,
+    inventory_root: Hash64,
+    tokenizer_id: Option<Hash64>,
+    descriptor: Hash64,
+    program_disclosure_hex: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProposalRequest {
+    proposal_id: Hash64,
+    deadline_exclusive: u64,
+    measurement_ref: Option<Hash64>,
+    fees: [Funding; 2],
+    #[serde(default)]
+    canonical_work: Option<canonical_work::Request>,
+}
+
+
+pub fn inspect_proposal_candidate(bytes: &[u8], network: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let candidate: ProposalCandidate = serde_json::from_slice(bytes)?;
+    if candidate.network != network { return Err("model candidate network differs from input plan".into()); }
+    Ok(())
+}
+
+pub fn inspect_proposal_request(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let request: ProposalRequest = serde_json::from_slice(bytes)?;
+    let mut inputs = std::collections::HashSet::new();
+    for fee in request.fees.iter().chain(request.canonical_work.as_ref().map(|work| &work.disclosure_fee)) {
+        fee.inspect_payer(&mut inputs)?;
+    }
+    Ok(())
+}
+
 pub fn prepare_proposal_at(
     params: &Params, state: &PalwChainStateV2, intake_daa: u64, candidate_path: &Path, request_path: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
@@ -1835,29 +1882,8 @@ pub fn prepare_proposal_at(
         tx::Transaction,
     };
 
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Candidate {
-        network: String,
-        class_id: Hash64,
-        inventory_root: Hash64,
-        tokenizer_id: Option<Hash64>,
-        descriptor: Hash64,
-        program_disclosure_hex: String,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct ProposalRequest {
-        proposal_id: Hash64,
-        deadline_exclusive: u64,
-        measurement_ref: Option<Hash64>,
-        fees: [Funding; 2],
-        #[serde(default)]
-        canonical_work: Option<canonical_work::Request>,
-    }
-
     let point = state.last_point().ok_or("missing selected parent")?;
-    let candidate: Candidate = serde_json::from_slice(&read(candidate_path, 1 << 20)?)?;
+    let candidate: ProposalCandidate = serde_json::from_slice(&read(candidate_path, 1 << 20)?)?;
     let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
     let mut fees = Vec::from(request.fees);
     if let Some(work) = &request.canonical_work { fees.push(work.disclosure_fee.clone()); }

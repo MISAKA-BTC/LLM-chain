@@ -3,6 +3,7 @@ pub(crate) mod binding;
 mod reviewed_pin;
 pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
+pub(crate) mod input_inspection;
 pub(crate) mod panel_directions;
 pub(crate) mod selected_replay;
 mod selected_award;
@@ -12,6 +13,7 @@ pub(crate) mod signing_journal;
 pub(crate) mod producer_exec;
 pub(crate) mod assignment;
 pub(crate) mod miner_series;
+mod ordinary_capacity;
 mod follow_on;
 pub(crate) mod panel_archive;
 #[cfg(unix)]

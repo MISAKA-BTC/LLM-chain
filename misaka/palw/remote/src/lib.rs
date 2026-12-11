@@ -26,6 +26,7 @@
 
 #![cfg_attr(test, allow(warnings))]
 pub mod attempt;
+pub mod strict_carrier_policy;
 pub mod bondreg;
 pub mod bundle;
 pub mod checkpoint;

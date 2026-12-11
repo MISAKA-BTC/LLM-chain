@@ -1,7 +1,7 @@
 //! One miner's finite authorizations. Other participants follow selected state independently.
 use super::{assignment::Assignment, follow_on::{self, AssignmentPin, JobGuard, RoleInputs, Target}, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment, signing_journal};
 use crate::{CliResult, node::Ctx};
-use kaspa_consensus_core::Hash64;
+use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -103,6 +103,16 @@ fn archive_outcome(path: &Path, binding: &serde_json::Value) -> Result<Option<se
     Ok(Some(saved))
 }
 
+fn reserve_job_inputs(
+    series: &mut HashSet<TransactionOutpoint>, job: HashSet<TransactionOutpoint>,
+) -> Result<Vec<TransactionOutpoint>, crate::CliError> {
+    if !series.is_disjoint(&job) { return Err(error("finite series reuses a funding input across jobs")); }
+    let mut points: Vec<_> = job.into_iter().collect();
+    points.sort_by_key(|p| (p.transaction_id, p.index));
+    series.extend(points.iter().copied());
+    Ok(points)
+}
+
 #[path = "series_award_receipts.rs"]
 mod award_receipts;
 
@@ -186,6 +196,7 @@ pub(crate) async fn run(
         let anchor=match checkpoint {Some(pin)=>Some(pin.open(&node).await?),None=>None};
         let tip=super::worker_sink(&node).await?;
         let (view,head)=super::selected_carriage(&node,tip).await?;
+        let mut ordinary=series_capacity.is_none().then(super::ordinary_capacity::Review::new);
         let mut jobs=Vec::new();let mut prior=Vec::new();
         for (index,(selector,_,inputs,_,guard)) in pending.iter().enumerate() {
             let directory=root.join(selector.directory_name());
@@ -199,6 +210,7 @@ pub(crate) async fn run(
             let registration_quote=if directory.join("registration.json").try_exists().map_err(error)? {
                 serde_json::json!({"status":"retained-registration-requires-normal-resume","freshSignatureAllowed":false})
             } else {follow_on::registration_quote(&node,&view,&head,resolved,inputs).await?};
+            if let Some(review)=&mut ordinary {review.observe(&node,&view,&head,inputs,&registration_quote).await?;}
             jobs.push(serde_json::json!({"job":index,"assignment":selector,"selectedAssignment":resolved,
                 "retainedAssignment":retained.as_ref().map(|pin|pin.assignment),"prerequisites":prerequisites,"slot":inputs.intent.slot(),
                 "funding":follow_on::public_fees(inputs)?.iter().map(|(p,f)|follow_on::fee_description(p,f)).collect::<Vec<_>>(),
@@ -206,7 +218,8 @@ pub(crate) async fn run(
             prior.push(retained);
         }
         let capacity=match series_capacity {
-            Some(capacity)=>Some(capacity.evaluate(&node,&view,&head,None).await?.report),None=>None,
+            Some(capacity)=>capacity.evaluate(&node,&view,&head,None).await?.report,
+            None=>ordinary.ok_or_else(||error("missing ordinary series capacity inspection"))?.finish(),
         };
         let target=match target {Some(t)=>Some(t.observe(&node,&view,false).await?.report),None=>None};
         if let Some(anchor)=anchor {anchor.check(&node).await?;}
@@ -220,22 +233,15 @@ pub(crate) async fn run(
     // Reserve all named fee inputs as one finite authority before any job can
     // sign. A duplicate in a later job must fail before the first job starts.
     let mut all_sources = HashSet::new();
-    for (_, _, inputs, _, _) in &pending {
-        let owner = inputs.intent.inspect_funding(&mut all_sources).map_err(error)?;
-        for signer in inputs.signers.iter().flatten() { signer.inspect_funding(&mut all_sources)?; }
-        inputs.miner.inspect_funding(owner, &mut all_sources).map_err(error)?;
-        super::checked_miner_job(&inputs.intent, &inputs.miner)?;
-    }
-    if inspect_authority {
-        let mut jobs = Vec::new();
+    let mut jobs = Vec::new();
+    for (assignment, _, inputs, _, _) in &pending {
         let mut spent = HashSet::new();
-        for (assignment, _, inputs, _, _) in &pending {
-            let owner = inputs.intent.inspect_funding(&mut spent).map_err(error)?;
-            for signer in inputs.signers.iter().flatten() { signer.inspect_funding(&mut spent)?; }
-            let opening = super::checked_miner_job(&inputs.intent, &inputs.miner)?;
-            let producer = inputs.miner.inspect_funding(owner, &mut spent).map_err(error)?;
-            let mut points: Vec<_> = spent.iter().copied().collect();
-            points.sort_by_key(|p| (p.transaction_id, p.index));
+        let owner = inputs.intent.inspect_funding(&mut spent).map_err(error)?;
+        for signer in inputs.signers.iter().flatten() { signer.inspect_funding(&mut spent)?; }
+        let producer = inputs.miner.inspect_funding(owner, &mut spent).map_err(error)?;
+        let opening = super::checked_miner_job(&inputs.intent, &inputs.miner)?;
+        let points = reserve_job_inputs(&mut all_sources, spent)?;
+        if inspect_authority {
             #[cfg(feature = "paid-devnet")]
             let eligible_replay_actors = ctx.paid_devnet.as_ref().map(|params| -> Result<Vec<Hash64>, crate::CliError> {
                 if params.genesis.hash != series.genesis { return Err(error("miner series differs from the configured genesis")); }
@@ -249,6 +255,11 @@ pub(crate) async fn run(
                 "jobOpening":opening,"executorActor":owner,"producerActor":producer,"eligibleReplayActors":eligible_replay_actors});
             jobs.push(job);
         }
+    }
+    for (_, _, inputs, _, _) in &pending {
+        inputs.miner.check_protected_bonds(&all_sources).map_err(error)?;
+    }
+    if inspect_authority {
         println!("{}", serde_json::json!({"genesis":series.genesis,"authorizedJobs":pending.len(),"jobs":jobs}));
         return Ok(());
     }
@@ -384,6 +395,16 @@ mod tests {
         assert!(!valid(true, "192.0.2.1:38130", true));
         assert!(!valid(true, "127.0.0.1:0", true));
         assert!(valid(true, "192.0.2.1:38130", false));
+    }
+
+    #[test]
+    fn inspection_lists_only_each_jobs_inputs_and_rejects_cross_job_reuse() {
+        let point = |i| TransactionOutpoint::new(Hash64::from_u64_word(i), 0);
+        let mut series = HashSet::new();
+        assert_eq!(reserve_job_inputs(&mut series, [point(2), point(1)].into()).unwrap(), vec![point(1), point(2)]);
+        assert_eq!(reserve_job_inputs(&mut series, [point(3)].into()).unwrap(), vec![point(3)]);
+        assert!(reserve_job_inputs(&mut series, [point(2), point(4)].into()).is_err());
+        assert_eq!(series, HashSet::from([point(1), point(2), point(3)]));
     }
 
     #[test]

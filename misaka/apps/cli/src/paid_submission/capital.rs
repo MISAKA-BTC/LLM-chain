@@ -30,6 +30,14 @@ struct Terms {
     change_address: String,
 }
 
+pub(super) fn inspect_terms(bytes: &[u8], network: &str) -> CliResult {
+    let terms: Terms = serde_json::from_slice(bytes).map_err(error)?;
+    if terms.network != network { return Err(error("capital terms network mismatch")); }
+    crate::bond::parse_outpoint(&terms.registrant_bond)?;
+    crate::bond::parse_outpoint(&terms.input)?;
+    Ok(())
+}
+
 pub(super) fn is_assignment_payload(payload: &[u8]) -> bool {
     payload.get(..2) == Some(PALW_LIFECYCLE_TX_VERSION_V2.to_le_bytes().as_slice()) && payload.get(2) == Some(&140)
 }
