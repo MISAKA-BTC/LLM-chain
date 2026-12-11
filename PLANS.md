@@ -4016,3 +4016,5 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 世代番号は承認の実親に対する相対値として扱う。通常holderの `permitted_generation` は `initial_assignment` と `initial_authority` を起点に正規の子をたどるため、実ネットの第2世代も、実第1世代を親にした独立承認では相対世代1となる。したがって `maximum_successor_generations=1` と相対世代1の費用行制約を維持する。Minerは実第1世代をExact指定し、第2世代にはその実authorityの `successor_of` を利用できる。実行記録の名前空間を新しいシリーズにし、旧source-only契約の有効期間は延長しない。
 
 隔離v7の第1後継ROLE候補はDAA 1601で自然選出。元の席順はbond 0・7・3・4。現holder授権はbond 0〜3のため、選出された中で既存授権に該当するのは0と3。2席のローカルscope署名は台帳のKEY登録ではなく、原deadlineExclusive 1629経過後のDAA 1631でKEY 0/4・HCR 0。証跡 `next-window-recovery-review/selected-generations/{first-role-seats,end-1631}.json`。4台正常終了、新規Job・追加配賦0。DAA 1822/2162枠の起点である引き継ぎは不成立と記録し、現台帳の正規回復可否を確認する。
+
+次回隔離運転の準備条件に、正規ROLE候補全員の鍵・役務原資・通常workerが起動可能なことを追加する。元genesisのDAA1631の台帳・資産・履歴・署名は保全する。期限外の補充や再投票は採択済み経路として扱わない。次回案の費用は初回4席65本6.5 BILI、候補8人の後継役務208本20.8 BILI、Job40本349.985 BILI、モデル・資本・資料提供準備8本33.33 BILI。暫定上限321出力410.615 BILI、分割料1.605 BILI。配置と初期送付の要否を確定するまでは支払計画として使用しない。Preflightは4台の読み取りを並行化し、実選択点が動いた観測は全体を再取得する。同一接続上で同時問い合わせをせず、異なる選択点を合算しない。
