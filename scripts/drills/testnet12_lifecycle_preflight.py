@@ -325,22 +325,33 @@ def disk_report(run, inputs, nodes=None):
     posted=read(run/'two-fresh-job-inputs.json')
     model=read(run/'smol-devnet-candidate.json')
     acq=run/'model-acquisition-preparation'
-    fetch=read(acq/'policy.json')
     size=Path(posted['artifact']).stat().st_size
-    require(fetch['whole_container'] is True and size==fetch['max_file_bytes'] and size>0,'model storage budget differs')
-    domain=hashlib.blake2b((8).to_bytes(8,'little')+b'devnet-1'+bytes.fromhex(posted['genesis']),
-                           key=b'misaka-palw/attempt-v2/network-domain/v1').hexdigest()
-    cached=Path(fetch['cache_dir'])/domain/model['classId']/(model['inventoryRoot']+'.palwtir')
-    served=acq/'provider/containers'/domain/model['classId']/model['inventoryRoot']/'model.palwtir'
+    require(size>0 and sha256_file(Path(posted['artifact']))==posted['sha256'], 'fixed model artifact differs')
     projected={}
-    for path in (cached,served):
-        if path.is_file():
-            require(path.stat().st_size==size and sha256_file(path)==posted['sha256'],'retained model differs')
-        else:
-            projected[path]=size
+    if (acq/'policy.json').is_file():
+        fetch=read(acq/'policy.json')
+        require(fetch['whole_container'] is True and size==fetch['max_file_bytes'],'model storage budget differs')
+        domain=hashlib.blake2b((8).to_bytes(8,'little')+b'devnet-1'+bytes.fromhex(posted['genesis']),
+                               key=b'misaka-palw/attempt-v2/network-domain/v1').hexdigest()
+        cached=Path(fetch['cache_dir'])/domain/model['classId']/(model['inventoryRoot']+'.palwtir')
+        served=acq/'provider/containers'/domain/model['classId']/model['inventoryRoot']/'model.palwtir'
+        for path in (cached,served):
+            if path.is_file():
+                require(path.stat().st_size==size and sha256_file(path)==posted['sha256'],'retained model differs')
+            else:
+                projected[path.resolve()]=size
     archives=managed_archive_budget(nodes,posted['genesis'],inputs['jobs'])
-    require(set(projected).isdisjoint(archives),'model and Court storage alias')
+    provider=(run/'panel-worker-preparation/provider/received-material').resolve()
+    launch=run/'panel-worker-preparation/provider/panel-provider-launch.json'
+    if launch.is_file():
+        argv=read(launch)['argv']
+        options=[argv[i+1] for i,value in enumerate(argv[:-1]) if value=='--received-material-dir']
+        require(len(options)==1 and Path(options[0]).is_absolute() and Path(options[0]).resolve()==provider,
+                'Panel provider archive storage differs from the reviewed run')
+    distinct_paths([*projected,*archives,provider],'model/Court/provider storage')
     projected.update(archives)
+    provider_bytes=sum(integer(row['reservedBytes'],'Panel provider archive bytes',1) for row in inputs['jobs'])
+    projected[provider]=provider_bytes
     databases=database_usage(nodes)
     volumes={}
     configured_floor=integer(read(run/'functional-clock-settings.json')['freeFloorBytes'],'local disk floor',1)
@@ -358,7 +369,8 @@ def disk_report(run, inputs, nodes=None):
         require(row['freeBytes']>=row['projectedBytes']+row['floorBytes'],f'insufficient model/Court/retention space: {row}')
     return dict(volumes=volumes,uniqueMaterialPaths=len(projected),candidateDatabases=databases,
                 existingDatabasePhysicalBytes=sum(row['physicalBytes'] for row in databases),
-                scope='configured floor, all candidate databases, model copies and distinct Court primary/backup paths; existing bytes are already charged to measured free space; runtime RSS measured separately')
+                panelProviderArchive=dict(path=str(provider),projectedBytes=provider_bytes),
+                scope='configured floor, all candidate databases, model copies, distinct Court primary/backup paths and the separate Panel provider archive; existing bytes are already charged to measured free space; runtime RSS measured separately')
 
 
 class CutMoved(ValueError):

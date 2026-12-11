@@ -2500,7 +2500,7 @@ enum PalwCmd {
     /// Submit a PALW lifecycle object written by `palw-certify` — the ADR-0075 certification
     /// objects `FamilyCertified` (a family's drill evidence, graded on chain) and
     /// `ClassLaneCertified` (a class bound to a chain-certified family) — funded from this key.
-    /// Nothing signs: the court grades the evidence and the fee is the rent. Dry-run unless --yes.
+    /// Prepares a signed fee carrier; --yes broadcasts it. Use --signing-journal to retain its original bytes.
     SubmitObject {
         #[command(flatten)]
         key: KeyArgs,
@@ -2525,9 +2525,17 @@ enum PalwCmd {
         /// Require the rebuilt single carrier to have the reserved dry-run transaction ID.
         #[arg(long, requires = "fee_outpoint")]
         expected_carrier_txid: Option<kaspa_consensus_core::TransactionId>,
-        /// Recheck this externally reviewed selected tip before funding and immediately before broadcast.
-        #[arg(long, requires = "fee_outpoint")]
+        /// Pin the initial funding review. Journal recovery requires this original checkpoint
+        /// to remain on the selected chain, even when the selected tip advances.
+        #[arg(long, requires = "fee_outpoint", conflicts_with = "reviewed_tip_file", group = "carrier_reviewed_tip")]
         reviewed_tip: Option<kaspa_consensus_core::Hash64>,
+        /// Receive the review after profile/RPC/key startup (MAD2_PIN_INPUT_READY, 60 seconds).
+        #[arg(long, requires = "signing_journal", conflicts_with = "reviewed_tip", group = "carrier_reviewed_tip")]
+        reviewed_tip_file: Option<std::path::PathBuf>,
+        /// Private durable directory for one exact-input carrier. Preview signs once and saves
+        /// its bytes; --yes reuses them. An incomplete intent never permits another signature.
+        #[arg(long, requires_all = ["fee_outpoint", "carrier_reviewed_tip", "maximum_total_fee_sompi"])]
+        signing_journal: Option<std::path::PathBuf>,
     },
     /// Sign and fund a reserved Batch Open using the accepted notice's bond.
     BatchOpen {
@@ -5205,9 +5213,9 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Palw(PalwCmd::FpSubmit { tx, yes, material_out, capture, dsl_payload }) => Box::pin(async move {
             palw_fp::submit(ctx, &tx, yes, material_out.as_deref(), capture.as_deref(), dsl_payload.as_deref()).await
         }),
-        Command::Palw(PalwCmd::SubmitObject { key, object, yes, allow_duplicate, maximum_total_fee_sompi, fee_outpoint, expected_carrier_txid, reviewed_tip }) => Box::pin(async move {
+        Command::Palw(PalwCmd::SubmitObject { key, object, yes, allow_duplicate, maximum_total_fee_sompi, fee_outpoint, expected_carrier_txid, reviewed_tip, reviewed_tip_file, signing_journal }) => Box::pin(async move {
             let point = fee_outpoint.as_deref().map(bond::parse_outpoint).transpose()?;
-            palw_fp::submit_objects_with_funding(ctx, &key.source(), &object, yes, allow_duplicate, maximum_total_fee_sompi, point, expected_carrier_txid, reviewed_tip)
+            palw_fp::submit_objects_with_funding_and_journal(ctx, &key.source(), &object, yes, allow_duplicate, maximum_total_fee_sompi, point, expected_carrier_txid, reviewed_tip, reviewed_tip_file.as_deref(), signing_journal.as_deref())
                 .await
                 .map(|_| ())
         }),

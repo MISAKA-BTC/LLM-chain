@@ -25,6 +25,9 @@ use kaspa_consensus_core::tx::Transaction;
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
 use std::path::Path;
 
+#[cfg(unix)]
+mod object_journal;
+
 /// Submit the rail's `*.commitment-tx.borsh`.
 pub async fn submit(
     ctx: &Ctx,
@@ -429,9 +432,37 @@ pub async fn submit_objects_with_funding(
     expected_carrier_txid: Option<kaspa_consensus_core::TransactionId>,
     reviewed_tip: Option<kaspa_consensus_core::Hash64>,
 ) -> Result<Vec<String>, CliError> {
+    submit_objects_with_funding_and_journal(
+        ctx, ks, paths, yes, allow_duplicate, maximum_total_fee_sompi,
+        fee_outpoint, expected_carrier_txid, reviewed_tip, None, None,
+    ).await
+}
+
+/// A journal explicitly prepares one signed carrier before preview and retains
+/// those same bytes for transport. Existing multi-object callers keep their API.
+pub async fn submit_objects_with_funding_and_journal(
+    ctx: &Ctx,
+    ks: &crate::keys::KeySource,
+    paths: &[std::path::PathBuf],
+    yes: bool,
+    allow_duplicate: bool,
+    maximum_total_fee_sompi: Option<u64>,
+    fee_outpoint: Option<kaspa_consensus_core::tx::TransactionOutpoint>,
+    expected_carrier_txid: Option<kaspa_consensus_core::TransactionId>,
+    reviewed_tip: Option<kaspa_consensus_core::Hash64>,
+    reviewed_tip_file: Option<&Path>,
+    signing_journal: Option<&Path>,
+) -> Result<Vec<String>, CliError> {
     use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
     use kaspa_consensus_core::tx::UtxoEntry;
 
+    if signing_journal.is_some() && (paths.len() != 1 || fee_outpoint.is_none()
+        || (reviewed_tip.is_some() == reviewed_tip_file.is_some()) || maximum_total_fee_sompi.is_none()) {
+        return Err(CliError::generic("--signing-journal requires one object, --fee-outpoint, one reviewed-tip source and --maximum-total-fee-sompi"));
+    }
+    if reviewed_tip_file.is_some() && signing_journal.is_none() {
+        return Err(CliError::generic("--reviewed-tip-file requires --signing-journal"));
+    }
     let mut objects = Vec::with_capacity(paths.len());
     for path in paths {
         let bytes = std::fs::read(path).map_err(|e| CliError::new(exit::GENERIC, format!("{}: {e}", path.display())))?;
@@ -506,6 +537,23 @@ pub async fn submit_objects_with_funding(
             other => format!("{other:?}"),
         };
         objects.push((path.clone(), object, summary));
+    }
+
+    if let Some(directory) = signing_journal {
+        #[cfg(unix)]
+        {
+            let (path, object, summary) = &objects[0];
+            return object_journal::submit(
+                ctx, ks, path, object, summary, yes, allow_duplicate,
+                maximum_total_fee_sompi.unwrap(), fee_outpoint.unwrap(),
+                expected_carrier_txid, reviewed_tip, reviewed_tip_file, directory,
+            ).await;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = directory;
+            return Err(CliError::generic("lifecycle signing journals require a supported Unix host"));
+        }
     }
 
     let nv = connect(ctx).await?;
@@ -834,7 +882,7 @@ pub(crate) fn carrier_rent_v1(object: &kaspa_consensus_core::palw_state_v2::Palw
 
 /// **Build one lifecycle carrier and price it from its own mass** — the fee rule, once.
 ///
-/// Size the fee from the carrier itself: build once at the floor, read its mass, rebuild. A
+/// Size the fee from an unsigned carrier with the real signature length, then sign once. A
 /// send-sized flat fee is refused by the mempool as insufficient on a hundred-kilobyte chunk, and
 /// a flat default has already cost this repository a lane.
 pub(crate) fn build_carrier_priced_v1(
@@ -854,6 +902,19 @@ fn build_carrier_priced_for_params_v1(
     funding_outpoint: kaspa_consensus_core::tx::TransactionOutpoint,
     funding_entry: &kaspa_consensus_core::tx::UtxoEntry,
 ) -> Result<(Transaction, u64, u64), String> {
+    let (compute_mass, fee) = price_carrier_for_params_v1(params, object, funding_outpoint, funding_entry)?;
+    let tx =
+        key.build_palw_lifecycle_tx(object, funding_outpoint, funding_entry, fee).map_err(|e| format!("build the carrier: {e}"))?;
+    Ok((tx, compute_mass, fee))
+}
+
+/// Measure the real signature length without invoking a signer.
+fn price_carrier_for_params_v1(
+    params: &kaspa_consensus_core::config::params::Params,
+    object: &kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2,
+    funding_outpoint: kaspa_consensus_core::tx::TransactionOutpoint,
+    funding_entry: &kaspa_consensus_core::tx::UtxoEntry,
+) -> Result<(u64, u64), String> {
     use kaspa_consensus_core::mass::MassCalculator;
     let floor = kaspa_pq_validator_core::PALW_TX_FEE_FLOOR_SOMPI;
     let calc = MassCalculator::new(
@@ -862,16 +923,16 @@ fn build_carrier_priced_for_params_v1(
         params.mass_per_sig_op,
         params.storage_mass_parameter,
     );
-    let probe =
-        key.build_palw_lifecycle_tx(object, funding_outpoint, funding_entry, floor).map_err(|e| format!("build the carrier: {e}"))?;
+    let probe = misaka_palw_remote::bundle::carrier_body_v1(
+        object, funding_outpoint, funding_entry.amount, floor, &funding_entry.script_public_key,
+        misaka_palw_remote::bundle::placeholder_funding_script_v1(),
+    ).map_err(|e| format!("build the carrier: {e}"))?;
     let compute_mass = calc.calc_non_contextual_masses(&probe).compute_mass;
     let fee = kaspa_pq_validator_core::relay_fee_for_compute_mass(compute_mass).max(floor).max(carrier_rent_v1(object));
     if funding_entry.amount <= fee {
         return Err(format!("the funding holds {} sompi, under its {fee} sompi fee", funding_entry.amount));
     }
-    let tx =
-        key.build_palw_lifecycle_tx(object, funding_outpoint, funding_entry, fee).map_err(|e| format!("build the carrier: {e}"))?;
-    Ok((tx, compute_mass, fee))
+    Ok((compute_mass, fee))
 }
 
 /// [`build_carrier_priced_v1`] without the mass, for a caller that only reports the fee.

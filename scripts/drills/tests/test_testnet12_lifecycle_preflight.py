@@ -240,11 +240,19 @@ class CandidateFleet(unittest.TestCase):
             (acq/'policy.json').write_text(json.dumps(dict(whole_container=True,max_file_bytes=5,cache_dir=str(root/'cache'))))
             (root/'functional-clock-settings.json').write_text(json.dumps(dict(freeFloorBytes=preflight.FLOOR)))
             inputs=dict(jobs=[dict(reservedBytes=5),dict(reservedBytes=7)])
-            need=preflight.FLOOR+112+10
+            need=preflight.FLOOR+112+10+12
             with patch.object(preflight.shutil,'disk_usage',return_value=usage(need,0,need)):
                 report=preflight.disk_report(root,inputs,nodes)
                 self.assertEqual(len(report['candidateDatabases']),8)
-                self.assertEqual(sum(row['projectedBytes'] for row in report['volumes'].values()),122)
+                self.assertEqual(sum(row['projectedBytes'] for row in report['volumes'].values()),134)
+                self.assertEqual(report['panelProviderArchive']['projectedBytes'],12)
+            (acq/'policy.json').unlink()
+            fixed_need=preflight.FLOOR+112+12
+            with patch.object(preflight.shutil,'disk_usage',return_value=usage(fixed_need,0,fixed_need)):
+                report=preflight.disk_report(root,inputs,nodes)
+                self.assertEqual(sum(row['projectedBytes'] for row in report['volumes'].values()),124)
+                self.assertEqual(report['panelProviderArchive']['projectedBytes'],12)
+            (acq/'policy.json').write_text(json.dumps(dict(whole_container=True,max_file_bytes=5,cache_dir=str(root/'cache'))))
             with patch.object(preflight.shutil,'disk_usage',return_value=usage(need,1,need-1)):
                 with self.assertRaisesRegex(ValueError,'insufficient model/Court/retention space'):
                     preflight.disk_report(root,inputs,nodes)
