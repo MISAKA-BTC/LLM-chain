@@ -42,6 +42,8 @@
 #[cfg(feature = "private-integration-config")]
 #[path = "palw_producer/private_source.rs"]
 mod private_source;
+#[path = "palw_producer/local_publish.rs"]
+pub(crate) mod local_publish;
 #[path = "palw_producer/source_request.rs"]
 mod source_request;
 #[path = "palw_producer/projection_retry.rs"]
@@ -376,6 +378,7 @@ pub struct PalwProducerConfig {
 }
 
 pub struct PalwProducerService {
+    pub(crate) local_publish: Option<local_publish::LocalPublish>,
     config: PalwProducerConfig,
     /// Fired by `signal_exit` so this service's `start` future can finish — the panel's fix
     /// (`PalwPanelService::shutdown`), copied to the lane that never got it. The ADR-0068 drill
@@ -1035,6 +1038,17 @@ pub(crate) fn palw_class_eligible_stake_at_floor_v1(
     None
 }
 
+/// Check both the selected parent and the complete direct parent set. An
+/// incoming peer block can change the latter without moving the sink.
+pub(crate) async fn local_template_current(
+    session: &kaspa_consensusmanager::ConsensusProxy,
+    selected: Hash64,
+    direct: &[Hash64],
+) -> bool {
+    session.async_get_sink().await == selected
+        && session.get_virtual_parents() == direct.iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
+}
+
 impl PalwProducerService {
     pub fn new(
         config: PalwProducerConfig,
@@ -1145,6 +1159,7 @@ impl PalwProducerService {
             None
         };
         Self {
+            local_publish: None,
             config,
             shutdown: kaspa_utils::triggers::SingleTrigger::default(),
             consensus_manager,
@@ -3004,6 +3019,23 @@ impl PalwProducerService {
         // (a class win) against what the forward cost (every draw, its time, its storage reads).
         self.config.telemetry.producer_draw(facts.class_id, class_won, search.is_some(), draw_millis, storage_read_mib.unwrap_or(0));
         if let Some((nonce, won)) = search {
+            // Only a local floor winner needs the short publication turn. Keep
+            // model work, external award handoff and the draw outside the lock.
+            #[cfg(feature = "private-integration-config")]
+            let local_turn = if let Some(gate) = &self.local_publish
+                && facts.is_base_class && award_export.is_none()
+            {
+                let current = local_template_current(session, facts.chain_point, template.block.header.direct_parents());
+                let turn = palw_until_exit_v1(&self.shutdown.listener, gate.enter(current)).await
+                    .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: waiting for local publication"))?;
+                if turn.is_none() {
+                    trace!("[{PALW_PRODUCER}] floor template superseded before signing");
+                    return Ok(None);
+                }
+                turn
+            } else {
+                None
+            };
             #[cfg(feature = "private-integration-config")]
             let floor_finish = if params.private_paid_qf1() || params.is_paid_devnet() {
                 private_source::reserve_floor_finish(facts.chain_point)?
@@ -3202,10 +3234,16 @@ impl PalwProducerService {
                     template_at.elapsed().as_secs()
                 );
             }
+            #[cfg(feature = "private-integration-config")]
+            if local_turn.is_some() && !local_template_current(session, facts.chain_point, block.header.direct_parents()).await {
+                return Err("floor template superseded before local submission".into());
+            }
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
                 .await
                 .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: block {hash} was not submitted"))?
                 .map_err(|e| format!("the chain refused a block this node produced: {e}"))?;
+            #[cfg(feature = "private-integration-config")]
+            drop(local_turn);
             // DRILL (`--palw-drill-answer-only`): the answer envelope, never the capture.
             let announced = palw_attempt_announcement_v1(material, envelope);
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;

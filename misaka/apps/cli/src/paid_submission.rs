@@ -1553,6 +1553,44 @@ impl MinerInputs {
     }
 }
 
+/// Joint Ready is not the source of the EXEC deadline. Use only the accepted
+/// schedule for this assignment, even if another cohort is already current.
+fn selected_unready_exec(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    parent: Hash64,
+    assignment: Hash64,
+) -> Result<Option<kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound>, CliError> {
+    use kaspa_consensus_core::palw_tb1::{rebootstrap::RecoveryPurpose, vss_public::successor_ready::common_round_ref};
+    let role = common_round_ref(assignment, RecoveryPurpose::Role);
+    let plan = if let Some(handover) = state.tb1_common_handover(role).map_err(error)? {
+        if handover.assignment != assignment || handover.round() != role {
+            return Err(error("unprepared EXEC handover differs from the selected assignment"));
+        }
+        handover.plan
+    } else if let Some(initial) = state.tb1_common_initial_recovery().map_err(error)?
+        .filter(|receipt| receipt.terms.assignment() == assignment)
+    {
+        initial.terms.plan
+    } else {
+        return Ok(None);
+    };
+    if state.last_point().map(|p| p.block) != Some(parent) {
+        return Err(error("unprepared EXEC state differs from the selected parent"));
+    }
+    let [exec, _, _] = plan.rounds;
+    Ok(Some(exec))
+}
+
+fn check_unready_exec_window(exec: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound, blue: u64, daa: u64) -> CliResult {
+    // Match Tb1MiningRound::registration_open_at without inventing a qualified pair.
+    // PAID_WINDOW_EXPIRED advances miner_series to the next job. Missing
+    // Joint Ready at the original close must instead stop the whole series.
+    if blue >= exec.vss_and_freeze_blue[5] || daa >= exec.release_from_daa {
+        return Err(error("selected EXEC registration window closed without joint Ready"));
+    }
+    Ok(())
+}
+
 fn expired_mining_window(stage: &str, source: serde_json::Value, header: &kaspa_rpc_core::RpcHeader,
                          state_at: Hash64, blue_limit: Option<u64>, daa_limit: Option<u64>) -> CliError {
     println!("{}", serde_json::json!({"outcome":"paid_window_expired","stage":stage,"source":source,
@@ -1647,6 +1685,7 @@ async fn mine_authorized_assignment(
     let mut poll_ms = 500;
     let started = std::time::Instant::now();
     let mut journal = None;
+    let mut inputs_checked = false;
     let mut last_tip = None;
     let mut prepared = None;
     loop {
@@ -1687,8 +1726,7 @@ async fn mine_authorized_assignment(
             prepared = None;
             continue;
         };
-        let first_attempt = journal.is_none();
-        if first_attempt {
+        if journal.is_none() {
             if let Some((_, seen, _)) = series.take() && !seen.insert(assignment) {
                 return Err(error("two miner series entries resolve to the same certified assignment"));
             }
@@ -1699,6 +1737,17 @@ async fn mine_authorized_assignment(
         if let Some(stage) = registration_resume::restore(journal, registration_output)? {
             return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
         }
+        let ready = view.state.tb1_common_joint_ready(assignment).map_err(error)?;
+        if ready.is_none()
+            && let Some(exec) = selected_unready_exec(&view.state, view.parent, assignment)?
+            && let Err(expired) = check_unready_exec_window(&exec, head.blue_score, head.daa_score)
+        {
+            if worker_sink(&node).await? != tip { continue; }
+            println!("{}", serde_json::json!({"outcome":"paid_window_expired","stage":"joint_ready","source":assignment,
+                "sink":tip,"stateAt":view.parent,"headerBlue":head.blue_score,"headerDaa":head.daa_score,
+                "blueLimit":exec.vss_and_freeze_blue[5],"daaLimit":exec.release_from_daa,"nextAction":"stop"}));
+            return Err(expired);
+        }
         let fresh_admission = if let Some(guard) = guard {
             guard.record_assignment(&view.state, assignment)?;
             guard.at_parent(&node, &view, &head, Some(assignment), true).await?
@@ -1706,13 +1755,15 @@ async fn mine_authorized_assignment(
             follow_on::Decision::Admit
         };
         if fresh_admission == follow_on::Decision::Stop { return Ok(()); }
-        if first_attempt {
+        // A tip change while confirming expiry can precede the first input check.
+        if !inputs_checked {
             check_new_miner_output(original_output)?;
             checked_miner_job(&intent, &miner)?;
             if head.daa_score < intent.deadline() && let Some(ref mut group) = signers {
                 panel_directions::warm(group, journal).await?;
                 eprintln!("miner native payee setup finished after {} ms", started.elapsed().as_millis());
             }
+            inputs_checked = true;
         }
         if head.daa_score >= intent.deadline() {
             if worker_sink(&node).await? != tip { continue; }
@@ -1727,7 +1778,7 @@ async fn mine_authorized_assignment(
                 Ok(None) => {
                     // The current admission may still be pending. Do not open
                     // keys or the model after the only eligible EXEC parent.
-                    if let Some(ready) = view.state.tb1_common_joint_ready(assignment).map_err(error)?
+                    if let Some(ready) = &ready
                         && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
                         && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
                     {
@@ -1747,7 +1798,7 @@ async fn mine_authorized_assignment(
             }
             if worker_sink(&node).await? != tip { continue; }
         }
-        let Some(ready) = view.state.tb1_common_joint_ready(assignment).map_err(error)? else { prepared = None; continue };
+        let Some(ready) = ready else { prepared = None; continue };
         if view.state.tb1_common_preparation_assignment(ready.block) != Some(assignment) {
             return Err(error("joint Ready differs from the selected common PREPARED assignment"));
         }
@@ -2839,6 +2890,23 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn missing_joint_ready_stops_the_series_at_either_original_exec_limit() {
+        use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound;
+        let exec = RecoveryRound {
+            vss_and_freeze_blue: [2650, 2700, 2750, 2800, 2850, 2962],
+            release_from_daa: 1483,
+            deadline_exclusive_daa: 1510,
+            freeze_policy: Hash64::default(),
+        };
+        assert!(check_unready_exec_window(&exec, 2961, 1482).is_ok());
+        for (blue, daa) in [(2962, 1482), (2961, 1483), (2962, 1483), (2963, 1484)] {
+            let refusal = check_unready_exec_window(&exec, blue, daa).unwrap_err();
+            assert_eq!(refusal.code, exit::GENERIC);
+            assert_ne!(refusal.code, exit::PAID_WINDOW_EXPIRED);
+        }
+    }
 
     #[test]
     fn exec_publication_expiry_uses_the_committed_parent_and_preserves_late_discovery() {

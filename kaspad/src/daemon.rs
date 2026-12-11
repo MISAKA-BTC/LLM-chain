@@ -1630,7 +1630,7 @@ Do you confirm? (y/n)";
         }
         match (base_class_id, &args.palw_producer_key, &producer_bond, &palw_producer_pay_address) {
             (Some(class_id), Some(key_path), Some(bond), Some(pay_address)) => {
-                Some(Arc::new(crate::palw_producer::PalwProducerService::new(
+                let mut producer = crate::palw_producer::PalwProducerService::new(
                     crate::palw_producer::PalwProducerConfig {
                         telemetry: palw_telemetry.clone(),
                         key_path: key_path.clone(),
@@ -1805,7 +1805,13 @@ Do you confirm? (y/n)";
                     mining_manager.clone(),
                     flow_context.clone(),
                     config.clone(),
-                )))
+                );
+                if config.params.is_paid_devnet() && args.palw_heartbeat_miner_address.is_some()
+                    && config.params.palw_heartbeat_lane_fence().is_some()
+                {
+                    producer.local_publish = Some(Default::default());
+                }
+                Some(Arc::new(producer))
             }
             (None, _, _, _) => {
                 warn!(
@@ -1844,7 +1850,7 @@ Do you confirm? (y/n)";
                     config.params.net
                 );
             }
-            Some(Arc::new(crate::palw_heartbeat_miner::PalwHeartbeatMinerService::new(
+            let mut heartbeat = crate::palw_heartbeat_miner::PalwHeartbeatMinerService::new(
                 crate::palw_heartbeat_miner::PalwHeartbeatMinerConfig {
                     heartbeat_work_log2: config.params.heartbeat_work_log2_for_genesis(),
                     pay_address: pay_address.clone(),
@@ -1854,7 +1860,9 @@ Do you confirm? (y/n)";
                 consensus_manager.clone(),
                 mining_manager.clone(),
                 flow_context.clone(),
-            )))
+            );
+            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone());
+            Some(Arc::new(heartbeat))
         }
         (Some(_), None) => {
             warn!(

@@ -464,6 +464,55 @@ def selected(peers, candidate, deadline=None, expected_tip=None):
     return dict(checkpoint=checkpoint, nodes=nodes, observedAt=datetime.now(timezone.utc).isoformat())
 
 
+def initial_vss_history(peers, checkpoint, run, openings):
+    """Check elapsed EXEC and PANEL cuts for the initial duty on the selected parent chain."""
+    first, second = openings['jobs'][:2]
+    selector = second['selector']
+    if not isinstance(selector, dict) or 'successor_of_initial_duty' not in selector:
+        return None
+    calendar = read(run/'initial-setup/recovery-calendar-court-and-two-payments.json')
+    receipt = read(run/'four-node-funded-recovery.json')
+    duty = hash64(first['selector'])
+    require(calendar['genesis'] == receipt['genesis'] == checkpoint['genesis']
+            and calendar['dutyAssignment'] == selector['successor_of_initial_duty'] == duty
+            and len(receipt['reviews']) == 4
+            and all(r == receipt['reviews'][0] and r['approvedAssignment'] == calendar['assignment']
+                    and r['dutyAssignment'] == duty for r in receipt['reviews']),
+            'initial VSS calendar differs from the four-node funded recovery')
+    rounds = calendar['proposal']['rounds']
+    required = {}
+    for purpose in ('PANEL', 'EXEC'):
+        scores = rounds[purpose]['vssAndFreezeBlue']
+        require(isinstance(scores, list) and len(scores) == 6
+                and all(integer(v, 'VSS Blue', 1) for v in scores) and scores == sorted(set(scores)),
+                'invalid initial VSS schedule')
+        # Four phase boundaries and the Ready cutoff must actually be present.
+        for blue in scores[:5]:
+            required.setdefault(blue, []).append(purpose)
+    tip_blue = integer(checkpoint['blue'], 'selected Blue')
+    require(tip_blue < rounds['EXEC']['vssAndFreezeBlue'][5]
+            and integer(checkpoint['daa'], 'selected DAA') < integer(rounds['EXEC']['releaseFromDaa'], 'EXEC release'),
+            'initial EXEC close elapsed on the selected fleet')
+    elapsed = sorted(b for b in required if b <= tip_blue)
+    pending = sorted(b for b in required if b > tip_blue)
+    def trace(peer):
+        current = checkpoint
+        found = {}
+        for wanted in reversed(elapsed):
+            while current['blue'] > wanted:
+                previous = selected_header(peer, hash64(current['parent']))
+                require(integer(previous['blue'], 'parent Blue') < current['blue'],
+                        'non-decreasing selected VSS history')
+                current = previous
+            require(current['blue'] == wanted,
+                    f"missing selected {'/'.join(required[wanted])} VSS cut at Blue {wanted}")
+            found[str(wanted)] = hash64(current['block'])
+        return found
+    views = peer_map(peers, trace)
+    require(all(v == views[0] for v in views), 'different selected VSS cuts across observers')
+    return dict(assignment=duty, selectedBlocks=views[0], futureBlue=pending)
+
+
 def fresh_ledgers(peers, pin, sources, requested):
     addresses = sorted({r['address'] for r in sources.values()})
     def read_one(peer):
@@ -807,7 +856,8 @@ def audit(run,candidate_path,launch_path=None,offline=False):
                     clocks=[node['virtualDaa'] for node in pin['nodes']]
                     require(all(integer(daa,'DAA')<job['window']['latestExecCloseDaa'] for daa in clocks for job in openings['jobs']),
                             'original planned EXEC window elapsed on the selected fleet')
-                    return dict(maxVirtualDaa=max(clocks),originalPlannedWindows=[j['window'] for j in openings['jobs']],
+                    return dict(initialVss=initial_vss_history(peers,checkpoint,run,openings),
+                                maxVirtualDaa=max(clocks),originalPlannedWindows=[j['window'] for j in openings['jobs']],
                                 scope='retained original window precheck; runtime quotes recheck native selected clocks')
                 checks.check('two-original-windows-at-cut','ledger',usable_windows)
                 def economics():

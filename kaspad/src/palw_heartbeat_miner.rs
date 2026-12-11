@@ -284,6 +284,7 @@ pub struct PalwHeartbeatMinerConfig {
 }
 
 pub struct PalwHeartbeatMinerService {
+    pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwHeartbeatMinerConfig,
     local_mad2_path: Option<std::path::PathBuf>,
     consensus_manager: Arc<ConsensusManager>,
@@ -361,6 +362,7 @@ impl PalwHeartbeatMinerService {
             None
         };
         Self {
+            local_publish: None,
             local_mad2_path,
             config,
             consensus_manager,
@@ -845,6 +847,18 @@ impl PalwHeartbeatMinerService {
                 return Ok(PassOutcomeV1::Superseded);
             }
         }
+        // No turn is held while waiting for a slot, building or grinding.
+        // Serialize only the final local publication, before any child journal.
+        let local_turn = if let Some(gate) = &self.local_publish {
+            let current = crate::palw_producer::local_template_current(session, parent, template.block.header.direct_parents());
+            match crate::palw_producer::palw_until_exit_v1(&self.shutdown.listener, gate.enter(current)).await {
+                Some(Some(turn)) => Some(turn),
+                Some(None) => return Ok(PassOutcomeV1::Superseded),
+                None => return Ok(PassOutcomeV1::Idle),
+            }
+        } else {
+            None
+        };
         template.block.header.nonce = nonce;
         template.block.header.finalize();
         if local_packet {
@@ -878,6 +892,13 @@ impl PalwHeartbeatMinerService {
         } else {
             0
         };
+        // Peer blocks do not participate in the local turn. Recheck the
+        // immutable ordinary heartbeat after native preflight as well.
+        if local_turn.is_some() && ordinary && !local_packet
+            && !crate::palw_producer::local_template_current(session, carrier_parent, block.header.direct_parents()).await
+        {
+            return Ok(PassOutcomeV1::Superseded);
+        }
         // Journal before submission so reopening the same private clock after a process exit
         // can distinguish a retained body awaiting virtual resolution from a failed submission.
         #[cfg(feature = "private-integration-clock")]

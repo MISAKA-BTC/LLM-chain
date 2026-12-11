@@ -8,6 +8,64 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import testnet12_lifecycle_preflight as preflight
 
 
+class InitialVssHistory(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.run_dir = Path(temporary.name)
+        (self.run_dir/'initial-setup').mkdir()
+        self.checkpoint = dict(genesis='g', block=f'{2942:0128x}', parent=f'{2941:0128x}', blue=2942, daa=1466)
+        self.jobs = dict(jobs=[dict(selector='a'*128), dict(selector=dict(successor_of_initial_duty='a'*128))])
+        rounds = dict(PANEL=dict(vssAndFreezeBlue=[2650,2698,2722,2746,2770,3010]),
+                      EXEC=dict(vssAndFreezeBlue=[2802,2850,2874,2898,2922,2962],releaseFromDaa=1483))
+        calendar = dict(genesis='g', dutyAssignment='a'*128, assignment='b'*128, proposal=dict(rounds=rounds))
+        self.calendar_path = self.run_dir/'initial-setup/recovery-calendar-court-and-two-payments.json'
+        self.calendar_path.write_text(json.dumps(calendar))
+        reviews = [dict(dutyAssignment='a'*128,approvedAssignment='b'*128)]*4
+        (self.run_dir/'four-node-funded-recovery.json').write_text(json.dumps(dict(genesis='g',reviews=reviews)))
+
+    def history(self, gap=None, divergent=False):
+        from unittest.mock import patch
+        peers = [object() for _ in range(4)]
+        def selected(peer, block):
+            blue = int(block,16)
+            if divergent and peer is peers[-1] and blue == 2698:
+                block = 'c'*128
+            parent = blue-2 if blue-1 == gap else blue-1
+            return dict(blue=blue,block=block,parent=f'{parent:0128x}')
+        with patch.object(preflight,'selected_header',side_effect=selected):
+            return preflight.initial_vss_history(peers,self.checkpoint,self.run_dir,self.jobs)
+
+    def test_selected_2697_to_2699_blocks_before_miner(self):
+        with self.assertRaisesRegex(ValueError,'PANEL VSS cut at Blue 2698'):
+            self.history(gap=2698)
+
+    def test_exec_ready_deadline_is_also_a_cut(self):
+        with self.assertRaisesRegex(ValueError,'EXEC VSS cut at Blue 2922'):
+            self.history(gap=2922)
+
+    def test_unrelated_skip_and_future_scores(self):
+        self.assertEqual(len(self.history(gap=2700)['selectedBlocks']),10)
+        self.checkpoint.update(blue=2898,block=f'{2898:0128x}',parent=f'{2897:0128x}')
+        report = self.history()
+        self.assertEqual(report['futureBlue'],[2922])
+        self.assertEqual(len(report['selectedBlocks']),9)
+
+    def test_even_one_observer_with_different_cut_blocks(self):
+        with self.assertRaisesRegex(ValueError,'different selected VSS'):
+            self.history(divergent=True)
+
+    def test_reject_calendar_for_another_assignment(self):
+        self.jobs['jobs'][1]['selector']['successor_of_initial_duty']='d'*128
+        with self.assertRaisesRegex(ValueError,'funded recovery'):
+            self.history()
+
+    def test_exec_close_is_exclusive_even_before_daa_deadline(self):
+        self.checkpoint['blue']=2962
+        with self.assertRaisesRegex(ValueError,'close elapsed'):
+            self.history()
+
+
 class Lifecycle(unittest.TestCase):
     def test_launch_reuses_reports_from_the_same_validated_prepare(self):
         from unittest.mock import patch
