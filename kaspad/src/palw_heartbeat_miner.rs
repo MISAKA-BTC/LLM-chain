@@ -47,6 +47,8 @@ mod private_heartbeat;
 mod historical_permit;
 mod submitted_child;
 mod local_mad2;
+#[cfg(feature = "private-integration-clock")]
+mod exec_close_wait;
 mod template_refresh;
 
 use kaspa_consensus_core::coinbase::MinerData;
@@ -286,6 +288,8 @@ pub struct PalwHeartbeatMinerConfig {
 pub struct PalwHeartbeatMinerService {
     pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwHeartbeatMinerConfig,
+    #[cfg(feature = "private-integration-clock")]
+    exec_wait: exec_close_wait::ExecWait,
     local_mad2_path: Option<std::path::PathBuf>,
     consensus_manager: Arc<ConsensusManager>,
     mining_manager: MiningManagerProxy,
@@ -362,6 +366,8 @@ impl PalwHeartbeatMinerService {
             None
         };
         Self {
+            #[cfg(feature = "private-integration-clock")]
+            exec_wait: Default::default(),
             local_publish: None,
             local_mad2_path,
             config,
@@ -777,6 +783,51 @@ impl PalwHeartbeatMinerService {
         let historical_grind = self.historical_grind.clone();
         let watch_empty = ordinary && !local_packet && template.block.transactions.len() == 1
             && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty();
+        let parent = template.selected_parent_hash;
+        let better = template_refresh::on_admission(admitted, sample, || async {
+            mining.clear_cached_template();
+            let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
+            if fresh.selected_parent_hash != parent { return false; }
+            let Ok((adapted, earliest)) = session.heartbeat_adapt_block_template(fresh) else { return false };
+            adapted.selected_parent_hash == parent && adapted.block.transactions.len() > 1
+                && earliest <= kaspa_core::time::unix_now()
+        });
+        // Only the isolated paid worker competes with this local empty
+        // heartbeat. Do not hold the submit lock, advance the clock or
+        // change the template. Re-enter the normal builder after one wait.
+        #[cfg(feature = "private-integration-clock")]
+        if watch_empty && kaspa_core::time::test_clock::active() && self.flow_context.config.params.is_paid_devnet() {
+            let tip = template.selected_parent_hash;
+            let blue = header0.blue_score;
+            let daa = header0.daa_score;
+            let expected = parents.clone();
+            let prepared = session.clone().spawn_blocking(move |api| {
+                use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
+                let ready = api.palw_tb1_joint_ready(tip).ok()??;
+                let epoch = api.palw_tb1_prepared_mining_epoch(tip, ready.plan).ok()??;
+                let exec = &epoch.plan.rounds[RecoveryPurpose::Exec.ordinal() as usize];
+                (ready.matches_common(&epoch) && api.get_sink() == tip && api.get_virtual_parents() == expected)
+                    .then_some((exec.vss_and_freeze_blue[5], exec.release_from_daa, exec.deadline_exclusive_daa))
+            }).await;
+            if self.exec_wait.take(blue, daa, prepared) {
+                info!("[{PALW_HEARTBEAT}] waiting once for paid EXEC at parent={tip} blue={blue} daa={daa}");
+                let reason = tokio::select! {
+                    live = self.tick(exec_close_wait::MAX_WAIT) => {
+                        if !live { return Ok(PassOutcomeV1::Idle); }
+                        "bounded wait elapsed"
+                    },
+                    () = better => "eligible pool template",
+                    () = async {
+                        while session.get_virtual_parents() == parents {
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        }
+                    } => "virtual parents moved",
+                };
+                info!("[{PALW_HEARTBEAT}] EXEC wait ended at parent={tip} blue={blue}: {reason}");
+                mining.clear_cached_template();
+                return Ok(PassOutcomeV1::Waited);
+            }
+        }
         let refresh = template_refresh::Refresh::default();
         let signal = refresh.clone();
         let grind = tokio::task::spawn_blocking(move || {
@@ -817,15 +868,6 @@ impl PalwHeartbeatMinerService {
                 return outcome;
             }
             grind_nonces_v1(NONCES_PER_TEMPLATE, NONCES_PER_CHECK, solves, shutting_down, superseded)
-        });
-        let parent = template.selected_parent_hash;
-        let better = template_refresh::on_admission(admitted, sample, || async {
-            mining.clear_cached_template();
-            let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
-            if fresh.selected_parent_hash != parent { return false; }
-            let Ok((adapted, earliest)) = session.heartbeat_adapt_block_template(fresh) else { return false };
-            adapted.selected_parent_hash == parent && adapted.block.transactions.len() > 1
-                && earliest <= kaspa_core::time::unix_now()
         });
         let outcome = refresh.join(grind, watch_empty, better).await
             .map_err(|e| format!("the nonce search task did not finish: {e}"))?;
