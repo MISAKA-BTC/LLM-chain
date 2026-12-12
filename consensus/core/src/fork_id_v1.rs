@@ -731,9 +731,18 @@ mod tests {
                         from_daa: at.daa_score(), max_original_depth: 30,
                         max_custody_bytes: 6986, max_progress_bytes: 6630,
                     }),
-                    "palw_public_gc2_forfeiture" => activation.manifest.forfeiture = Some(ForfeitureRules {
-                        version: 1, from_daa: at.daa_score(),
-                    }),
+                    "palw_public_gc2_forfeiture" => {
+                        // A stand-alone forfeiture probe still requires maturity.
+                        // Keep it fixed in the early/late pair and preserve any
+                        // distinct height already set by the all-fences probe.
+                        activation.manifest.maturity.get_or_insert(MaturityRules {
+                            from_daa: activation.manifest.activation_daa, max_original_depth: 30,
+                            max_custody_bytes: 6986, max_progress_bytes: 6630,
+                        });
+                        activation.manifest.forfeiture = Some(ForfeitureRules {
+                            version: 1, from_daa: at.daa_score(),
+                        });
+                    }
                     _ => unreachable!(),
                 }
                 // Only this fingerprint probe carries a validated T12 capability
