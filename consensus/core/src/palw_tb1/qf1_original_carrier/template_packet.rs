@@ -39,6 +39,31 @@ pub fn original_template_role(tx: &Transaction) -> Option<OriginalTemplateRole> 
     }
 }
 
+/// Keep the historical classifier used by the signed physical quota
+/// unchanged. Local selection and pre-submission review also see the
+/// six-hour duty envelopes emitted by the resident producer.
+pub fn local_original_template_role(tx: &Transaction) -> Option<OriginalTemplateRole> {
+    use crate::palw_tb1::fast_court_consent::{self, DutyRoleV1};
+    if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+        return None;
+    }
+    match fast_court_consent::role(&tx.payload) {
+        Some(DutyRoleV1::Miner) => Some(OriginalTemplateRole::Producer),
+        Some(DutyRoleV1::Supplier) => Some(OriginalTemplateRole::Supplier),
+        Some(DutyRoleV1::Panel) => None,
+        None => original_template_role(tx),
+    }
+}
+
+fn belongs_to_original(tx: &Transaction, fast: bool, registration: Hash64, claim: Hash64) -> bool {
+    use crate::palw_tb1::fast_court_consent;
+    if !fast {
+        return fast_court_consent::role(&tx.payload).is_none();
+    }
+    fast_court_consent::original_template_terms(&tx.payload)
+        .is_some_and(|terms| terms.registration == registration && terms.claim == claim)
+}
+
 /// A unique group whose existing Original and supplier authorities were
 /// checked together against this template's selected view.
 pub struct FundedOriginalTemplatePacket {
@@ -69,7 +94,7 @@ impl FundedOriginalTemplatePacket {
 
     pub fn complete(&self, txs: &[Transaction]) -> bool {
         let mut seen = HashSet::new();
-        for tx in txs.iter().filter(|tx| original_template_role(tx).is_some()) {
+        for tx in txs.iter().filter(|tx| local_original_template_role(tx).is_some()) {
             let id = hash(tx);
             if !self.members.contains(&id) || !seen.insert(id) {
                 return false;
@@ -103,7 +128,7 @@ impl FundedOriginalTemplatePacket {
     /// no Original owns this template. Producer/supplier rows never ride
     /// separately in this funded Original producer lane.
     pub fn permits(selection: Option<&Self>, tx: &Transaction) -> bool {
-        match (selection, original_template_role(tx)) {
+        match (selection, local_original_template_role(tx)) {
             (Some(packet), Some(_)) => packet.contains(tx),
             (None, Some(OriginalTemplateRole::Original | OriginalTemplateRole::Producer | OriginalTemplateRole::Supplier)) => false,
             _ => selection.is_none_or(|packet| !tx.inputs.iter().any(|input| packet.response.contains(&input.previous_outpoint))),
@@ -120,11 +145,11 @@ pub fn has_legacy_original_contract(
 ) -> bool {
     let chain = crate::palw_attempt_v2::palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash));
     let original =
-        transactions.iter().find(|tx| original_template_role(tx) == Some(OriginalTemplateRole::Original)).and_then(|tx| Qf1OriginalCarrier::decode(&tx.payload).ok());
+        transactions.iter().find(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Original)).and_then(|tx| Qf1OriginalCarrier::decode(&tx.payload).ok());
     let Some(original) = original else {
         return false;
     };
-    transactions.iter().filter(|tx| original_template_role(tx) == Some(OriginalTemplateRole::Reference)).take(MAX_ROWS_PER_ROLE).any(|tx| {
+    transactions.iter().filter(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Reference)).take(MAX_ROWS_PER_ROLE).any(|tx| {
         let Ok(source) = Moe2AwardSource::from_transactions([*tx]) else {
             return false;
         };
@@ -191,7 +216,7 @@ pub fn select_funded_original_packet_with_gc2<'a>(
 ) -> Option<FundedOriginalTemplatePacket> {
     let mut groups: [Vec<&Transaction>; 4] = std::array::from_fn(|_| Vec::new());
     for tx in transactions {
-        if let Some(kind) = original_template_role(tx) {
+        if let Some(kind) = local_original_template_role(tx) {
             let candidate = &mut groups[kind as usize];
             if candidate.len() == MAX_ROWS_PER_ROLE {
                 return None;
@@ -237,12 +262,20 @@ pub fn select_funded_original_packet_with_gc2<'a>(
             let message = super::super::exec_registration::producer_consent_message(
                 &chain.as_bytes(), &registration.key, reference.slot,
             );
+            // Filter by the original signed coordinates before spending
+            // limited verification turns on unrelated simultaneous winners.
+            let belongs = |tx: &&Transaction| belongs_to_original(
+                tx, registration.fast_final.is_some(), Hash64::from_bytes(registration.key), reference.claim,
+            );
+            let producers: Vec<_> = producers.iter().copied().filter(belongs).collect();
+            let suppliers: Vec<_> = suppliers.iter().copied().filter(belongs).collect();
+            if producers.is_empty() || suppliers.is_empty() { continue; }
             let qualified_producers = if registration.ticket_qualified_panel {
                 authenticate_producer_candidates(
                     &producers, state, registration.beneficiary, &message, &mut checks,
                 )?
             } else {
-                producers.clone()
+                producers
             };
             for producer in qualified_producers {
                 for supplier in &suppliers {
@@ -289,6 +322,48 @@ pub fn select_funded_original_packet_with_gc2<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dag_original_template_separates_wrapped_winners_and_keeps_physical_contract() {
+        use crate::palw_tb1::fast_court_consent::{DutyRoleV1, DutyTermsV1, native_terms};
+        use crate::palw_state_v2::PalwBondKeyV2;
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87Signature;
+        let id = Hash64::from_u64_word;
+        for (role, expected, tag, size) in [
+            (DutyRoleV1::Miner, OriginalTemplateRole::Producer, PRODUCER_TAG, 8 + 68 + 4627),
+            (DutyRoleV1::Supplier, OriginalTemplateRole::Supplier, FUNDED_TAG, crate::palw_tb1::material_supplier::FUNDED_PAYLOAD_BYTES),
+        ] {
+            let mut legacy = tag.to_vec();
+            legacy.resize(size, 1);
+            let terms = DutyTermsV1 {
+                version: 1, network: id(1), profile: id(2), cycle_terms: id(3), registration: id(4),
+                claim: id(5), role, actor: id(6), bond: PalwBondKeyV2(TransactionOutpoint::new(id(7), 0)),
+                lot: 1, principal: 2, native_terms: native_terms(&legacy), public_window_ms: 21_600_000,
+                preserve_unresolved: true,
+            };
+            let make = |payload| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload);
+            let payload = terms.wrap(&legacy, &[&MLDSA87Signature::new([0; 4627])]).unwrap();
+            let mut tx = make(payload);
+            assert_eq!(local_original_template_role(&tx), Some(expected));
+            assert_eq!(original_template_role(&tx), None);
+            assert!(!FundedOriginalTemplatePacket::permits(None, &tx));
+            assert!(belongs_to_original(&tx, true, id(4), id(5)));
+            assert!(!belongs_to_original(&tx, false, id(4), id(5)));
+            assert!(!belongs_to_original(&tx, true, id(4), id(8)));
+            assert!(!belongs_to_original(&tx, true, id(8), id(5)));
+            // The unsigned routing hint cannot substitute for a verified duty.
+            assert!(crate::palw_tb1::fast_court_consent::verify(&PalwChainStateV2::genesis(), &tx.payload, None).is_err());
+            tx.payload[24] ^= 1;
+            assert!(!belongs_to_original(&tx, true, id(4), id(5)));
+            tx.payload[24] ^= 1;
+            tx.payload.pop();
+            assert!(!belongs_to_original(&tx, true, id(4), id(5)));
+            let old = make(legacy);
+            assert_eq!(local_original_template_role(&old), Some(expected));
+            assert!(!belongs_to_original(&old, true, id(4), id(5)));
+            assert!(belongs_to_original(&old, false, id(4), id(5)));
+        }
+    }
 
     #[test]
     fn producer_shortlist_authenticates_slot_without_exhausting_supplier_search() {

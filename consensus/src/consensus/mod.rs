@@ -1975,6 +1975,31 @@ impl ConsensusApi for Consensus {
         }))
     }
 
+    fn palw_gc2_dag_selection_v1(&self, tip: BlockHash) -> std::io::Result<(u64, String)> {
+        use std::io::{Error, ErrorKind};
+        let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        let profile = self.config.params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
+        let row = sidecar.ok_or(ErrorKind::WouldBlock)?;
+        if row.ledger_tip != tip { return Err(ErrorKind::WouldBlock.into()); }
+        row.check_view(profile, &state).map_err(Error::other)?;
+        let header = self.get_header(tip).map_err(Error::other)?;
+        if header.gc2_extension.contract_id != profile.id() {
+            return Err(Error::new(ErrorKind::InvalidData, "tip has no matching GC2 history"));
+        }
+        // The header commits the accepted past. The virtual sidecar's order
+        // belongs to the next template and may differ between peers.
+        let view = serde_json::json!({
+            "version": 1, "readOnly": true, "genesis": row.genesis, "profile": profile.id(),
+            "tip": tip, "daa": header.daa_score, "effectiveOrderRoot": header.gc2_extension.ordered_acceptance_root,
+            "certifiedIndexRoot": row.certified_index, "secureHead": row.secure_head,
+            "confirmedHead": row.confirmed_head(), "publication": row.generation.to_string(),
+        });
+        if self.lkg_virtual_state.load_gc2_versioned().0 != generation {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok((header.daa_score, view.to_string()))
+    }
+
     fn palw_gc2_conditional_status(&self, tip: BlockHash, reservation: BlockHash, blue: u64, daa: u64)
         -> std::io::Result<(u64, Option<String>)> {
         self.read_holder_state(tip, |state, _| {

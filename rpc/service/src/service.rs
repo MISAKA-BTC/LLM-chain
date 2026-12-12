@@ -4694,6 +4694,18 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 "open":row.map(|r|r.1),"free":row.map(|r|r.2)}).to_string();
             return Ok(GetPalwFenceScheduleResponse { available: true, found: row.is_some(), now_daa, view_json });
         }
+        if request.view == "gc2-dag-selection-v1" {
+            let tip = parse_hash64(&request.key, "selected GC2 tip")?;
+            static SELECTION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = SELECTION.try_acquire().map_err(|_| RpcError::General("GC2 selection busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, view_json) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_gc2_dag_selection_v1(tip)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa, view_json });
+        }
         if request.view == "gc2-conditional-status-v6" {
             let bad = || RpcError::General("expected TIP/RESERVATION/CANDIDATE_BLUE/CANDIDATE_DAA".into());
             if request.key.len() > 299 { return Err(bad()); }

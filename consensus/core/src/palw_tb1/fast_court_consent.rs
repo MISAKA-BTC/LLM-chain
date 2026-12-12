@@ -166,6 +166,22 @@ fn parts(payload: &[u8]) -> Result<Option<(DutyRoleV1, &[u8], &[u8])>, &'static 
     }
     Ok(Some((role, legacy, tail)))
 }
+/// Untrusted routing hints for a bounded local template search. Admission
+/// still authenticates both owner signatures and the nested native consents.
+pub(crate) fn original_template_terms(payload: &[u8]) -> Option<DutyTermsV1> {
+    let (role, legacy, mut tail) = parts(payload).ok()??;
+    let expected = match role {
+        DutyRoleV1::Miner => 8 + 68 + crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN,
+        DutyRoleV1::Supplier => super::material_supplier::FUNDED_PAYLOAD_BYTES,
+        DutyRoleV1::Panel => return None,
+    };
+    if legacy.len() != expected { return None; }
+    let terms = DutyTermsV1::deserialize(&mut tail).ok()?;
+    (tail.len() == crate::mldsa87_primitives::MLDSA87_SIGNATURE_LEN
+        && terms.version == 1 && terms.role == role && terms.native_terms == native_terms(legacy))
+        .then_some(terms)
+}
+
 pub(crate) fn legacy_payload(payload: &[u8]) -> Result<&[u8], &'static str> {
     Ok(parts(payload)?.map_or(payload, |(_, legacy, _)| legacy))
 }

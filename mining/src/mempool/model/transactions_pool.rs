@@ -27,7 +27,7 @@ use crate::{
 use kaspa_consensus_core::{
     block::TemplateTransactionSelector,
     palw_native_carrier_index_v22::{NativeCarriageSnapshotV22, NativeCarrierCandidateV22},
-    palw_tb1::qf1_original_carrier::template_packet::{FundedOriginalTemplatePacket, MAX_ROWS_PER_ROLE, original_template_role},
+    palw_tb1::qf1_original_carrier::template_packet::{FundedOriginalTemplatePacket, MAX_ROWS_PER_ROLE, local_original_template_role},
     palw_tb1::exec_close_carrier::template_packet::{PaidExecTemplatePacket, MAX_ROWS_PER_ROLE as MAX_EXEC_ROWS_PER_ROLE, exec_template_role},
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutpoint},
 };
@@ -264,7 +264,7 @@ impl TransactionsPool {
             self.palw_market_carriers.insert(id);
         }
 
-        if let Some(role) = original_template_role(&transaction.mtx.tx) {
+        if let Some(role) = local_original_template_role(&transaction.mtx.tx) {
             self.funded_original_rows[role as usize].insert((transaction.added_at_daa_score, id));
         }
         if let Some(role) = exec_template_role(&transaction.mtx.tx) {
@@ -305,7 +305,7 @@ impl TransactionsPool {
         let removed_tx = self.all_transactions.remove(transaction_id).ok_or(RuleError::RejectMissingTransaction(*transaction_id))?;
 
         self.ready_transactions.remove(&(&removed_tx).into());
-        if let Some(role) = original_template_role(&removed_tx.mtx.tx) {
+        if let Some(role) = local_original_template_role(&removed_tx.mtx.tx) {
             self.funded_original_rows[role as usize].remove(&(removed_tx.added_at_daa_score, *transaction_id));
         }
 
@@ -1664,6 +1664,30 @@ mod palw_carrier_lane_tests {
         let (size, id) = (mtx.mempool_estimated_bytes(), mtx.id());
         pool.add_transaction(mtx, 0, Priority::Low, size).unwrap();
         id
+    }
+
+    #[test]
+    fn dag_original_pool_indexes_wrapped_duties_and_retires_the_right_owner() {
+        let mut pool = pool(false);
+        // The shortlist is an untrusted role index. Only native review may
+        // authenticate a complete packet, never these routing tags alone.
+        let tags = [b"TB1ORG01", b"MOE2REF2", b"FCMSMIN1", b"FCMSSUP1"];
+        let mut ids = Vec::new();
+        for n in 0..2u64 {
+            for (i, tag) in tags.iter().enumerate() {
+                let nonce = 1 + n * 4 + i as u64;
+                ids.push(add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, tag.to_vec(), nonce, 100, 1)));
+            }
+        }
+        let offered = pool.funded_original_candidates();
+        assert_eq!(offered.len(), 8);
+        assert!(ids.iter().all(|id| offered.iter().any(|tx| tx.id() == *id)));
+        pool.remove_transaction(&ids[3]).unwrap();
+        let remaining = pool.funded_original_candidates();
+        assert_eq!(remaining.len(), 7);
+        assert!(remaining.iter().all(|tx| tx.id() != ids[3]));
+        pool.remove_transaction(&ids[7]).unwrap();
+        assert!(pool.funded_original_candidates().is_empty());
     }
 
     #[test]

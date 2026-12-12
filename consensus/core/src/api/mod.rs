@@ -622,6 +622,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "conditional GC2 claim service unavailable"))
     }
 
+    /// Read-only view of a single published GC2 ledger selection.
+    fn palw_gc2_dag_selection_v1(&self, _tip: BlockHash) -> std::io::Result<(u64, String)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "GC2 selection unavailable"))
+    }
+
     fn palw_gc2_conditional_status(&self, _tip: BlockHash, _reservation: BlockHash, _blue: u64, _daa: u64)
         -> std::io::Result<(u64, Option<String>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "conditional GC2 status unavailable"))

@@ -676,12 +676,15 @@ fn check_original_submission_with_packet(
     }
     Qf1OriginalAdmission::check_certified_slot_open(parent, reference.close, reference.slot, blue)?;
     let mut funded_local = None;
+    let mut supplier_owner = None;
+    let mut producer_owner = None;
     if let Some(policy) = registration.court_policy {
         let funded_until = registration.quote.ok_or("missing Court funding quote")?.deadline;
         let clocks = policy.deadlines(daa, registration.deadline_exclusive_daa, funded_until)
             .ok_or("Original too late for signed Court horizons")?;
         let supplier = super::material_supplier::consent(parent, txs, &chain, &reference, &registration.key,
             original.body, policy, clocks.liability_until)?;
+        supplier_owner = supplier.map(|(terms, _)| terms);
         if let Some(local) = registration.local_evidence_policy {
             let (terms, Some(funding)) = supplier.ok_or("missing local material supplier")?
                 else { return Err("missing signed response funding") };
@@ -719,9 +722,14 @@ fn check_original_submission_with_packet(
             .ok_or("winner requires registered producer consent")?;
         check_winner_intake_authority(parent, &bundle.state, params.palw_current_protocol_cut(), daa,
             (registration.class_id, accepted, descriptor), producer)?;
+        producer_owner = Some(producer);
     } else {
         reference.check_parent_reservation(parent, daa)?;
     }
+    // Match the candidate's owner verification before offering a local
+    // packet. Nested legacy consent alone cannot authorize a fast duty.
+    super::fast_court_consent::original(parent, txs, registration.fast_final,
+        Hash64::from_bytes(registration.key), reference.claim, producer_owner, supplier_owner)?;
     Ok(funded_local)
 }
 

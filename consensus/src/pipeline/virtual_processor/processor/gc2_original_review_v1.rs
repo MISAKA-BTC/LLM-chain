@@ -10,7 +10,7 @@ use kaspa_consensus_core::{
         reserve_native_pending_requests_v1,
     },
     palw_tb1::qf1_original_carrier::{
-        self, Qf1OriginalCarrier, template_packet::{original_template_role, OriginalTemplateRole},
+        self, Qf1OriginalCarrier, template_packet::{local_original_template_role, OriginalTemplateRole},
     },
     tx::{ScriptPublicKey, TransactionInput, TransactionOutput, TransactionOutpoint},
 };
@@ -87,7 +87,7 @@ impl VirtualStateProcessor {
         for tx in &mut txs { tx.finalize(); }
         let mut roles = [false; 4];
         for tx in &txs {
-            let role = match original_template_role(tx) {
+            let role = match local_original_template_role(tx) {
                 Some(OriginalTemplateRole::Original) => 0,
                 Some(OriginalTemplateRole::Reference) => 1,
                 Some(OriginalTemplateRole::Producer) => 2,
@@ -114,7 +114,7 @@ impl VirtualStateProcessor {
         }
         let reference = Moe2AwardSource::from_transactions(&txs).map_err(|e| invalid(e.reason()))?.reference;
         let close = self.qf1_source_block_at(&parent, reference.close).map_err(pending)?;
-        let original = txs.iter().find(|tx| original_template_role(tx) == Some(OriginalTemplateRole::Original))
+        let original = txs.iter().find(|tx| local_original_template_role(tx) == Some(OriginalTemplateRole::Original))
             .ok_or_else(|| invalid("missing Original"))?;
         let original = Qf1OriginalCarrier::decode(&original.payload).map_err(|_| invalid("invalid Original"))?;
         let verified = self.gc2_original_packet_v1(&parent, tip, &close, reference, &original)
