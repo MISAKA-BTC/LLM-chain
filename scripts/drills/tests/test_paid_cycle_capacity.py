@@ -16,7 +16,10 @@ class CycleBounds(unittest.TestCase):
     def test_exclusive_release_and_held_tail(self):
         self.assertEqual(self.measure('stock', 10, 360, hold=21600, cycles=37)['peakUnderScenario'], 360)
         self.assertEqual(self.measure('stock', 10, 360, hold=21601, cycles=37)['status'], 'exceeds')
-        self.assertEqual(self.measure('stock', 10, 360, cycles=37)['status'], 'exceeds-if-tail-persists')
+        tail = self.measure('stock', 10, 360, cycles=37)
+        self.assertEqual(tail['status'], 'exceeds-if-tail-persists')
+        self.assertEqual(tail['firstStockExcessCycleUnderScenario'], 37)
+        self.assertEqual(self.measure('stock', 0, 10, prior=11)['firstStockExcessCycleUnderScenario'], 0)
 
     def test_initial_debt_drains_and_deficit_accumulates(self):
         self.assertEqual(self.measure('service', 9, 10, prior=15, cycles=30)['endServiceBacklogUnderScenario'], 0)

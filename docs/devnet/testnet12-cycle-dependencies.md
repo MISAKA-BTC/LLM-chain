@@ -18,3 +18,18 @@
 回帰 `a_pending_archive_does_not_block_the_next_miner_job` は、Minerのスレッドを意図的にブロックして、配送の開始通知、キューの明示上限、先行配送を保留したままの2件目投入、先行配送の失敗後の2件目配送と最終失敗報告を検査する。 `pending_archive_is_restored_from_its_immutable_job_binding` は、配送予定の永続化後の再開、固定provider、元Original SHA-256、結果未作成を検査する。既存の `resumed_archive_outcome_binds_the_original_and_provider` は、保存済み結果を同一Originalとproviderに束縛する。固定候補でこれらのCLI回帰を実行する。Rustビルドと実網検証は未実施。
 
 隔離統合では先行Original、実配送開始から終了までの記録、後続の正規EXEC registration・実推論開始、先行元期限と予約、双方の自然当選結果を同じrunへひも付ける。配送の遅延と中断・復旧、先行元責任が残る状態での次Job、配賦容量不足による正規拒否、4台の枝一致を記録する。今回の静的確認から600秒周期の達成は判定できない。
+
+## 常駐運転の停止境界
+
+この節の監査と修正候補は固定版 `112afdd45` の検証結果と区別する。調査用worktreeのGit基点は `5262e95ee`。Rust回帰と実運転は未実施。
+
+| 境界 | 実装の判定・再開条件 | その時点で残る義務 |
+| --- | --- | --- |
+| 同時保有枠 | `maximum_live_claims` は同時に見つかったClaim IDの件数。1件のJSONL、tiles、Panel資料は同じIDでまとめて件数1とし、各ファイルの長さをClaimのバイト上限に合算する。負荷満杯、上限超過、同一IDの複数管理root、不正なファイル、collectorのbusy中は新規を待機する。正規native release後に既存の資料を回収し、次の実在庫照合で空きを再判定する。 | 元Court期限、保留中の資料、元確保分。管理回収は選択枝のnative release v3と物理回収の双方を確認する。 |
+| 累積回収許可 | `maximum_total_claims` は同じlocal archive authorityの累積Claim上限。回収済み行を引き続き数える。変更候補は記帳済みと未記帳liveの和集合に空きがある場合にだけ新規を開く。済・未済・liveが重なるIDは1回計上する。完了履歴は起動時に照合し、その後の回収候補は未完了journalと当回のlive在庫から作る。 | 累積枠を使い切っても記帳済みの未完了回収は進める。過去の完了記録、元契約と退避資料を保持する。 |
+| 同一プロセスの後継世代 | `resident-mining-successors-v3.json` の元fee payer署名と元publication設定IDを照合する。選択枝の認証済みTB1後継edgeを署名済みの最大世代数まで追い、正規leaseのprofileとsequence範囲を照合する。通常のresident `permits_lease` がこの条件で後継の新規仕事を選ぶ。 | 元fee源、group件数、保持byte上限、署名journal、archive累積枠は世代をまたいで使用する。ROLE後継によるそれらの自動補充は導入していない。 |
+| 累積枠・署名範囲の終端 | archive設定は正規化したrootと上限を不変ファイルに記録する。publicationのgroup・byte上限、payer資金、署名済み世代・sequenceまたはarchive累積枠の終端後は、その権限による新規仕事が止まる。別の権限を採択する場合は、既責任と署名済み材料を引き継ぐ明示の契約が必要。 | 寿命が残る責任と回収可能な記帳済み資料は従来の入口で保全する。 |
+
+archiveの新規可否は、受理前に確保する原子的なClaim予約ではなく、ローカルsweepで観測した在庫に基づく。2回のsweepの間の新規発生や、資料がまだ現れていない開始済み仕事が同じ残枠に入る境界は別途計測を要する。既存の隔離Preflightは明示したJob件数とarchive計画の上限を照合する。最大同時数と累積数の両方を、それぞれの採択profileと実在庫で確認する。[管理回収worker](../../kaspad/src/palw_tb1_holder/managed_gc.rs#L159)・[resident publication](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining.rs#L73)・[署名済み世代範囲](../../misaka/palw/remote/src/tb1_exposure/resident_authority.rs#L124)・[隔離Preflight](../../scripts/drills/testnet12_lifecycle_preflight.py#L264)
+
+各pollのhot root在庫走査は残る。これは外部プロセスが書くファイルと選択枝復帰後の資料を再発見し、件数とバイト数を再照合する経路であり、探索上限は全root合計65,536ディレクトリエントリ。終了済み管理journalを毎pollで開く処理を除いた。resident publicationの署名済みgroup検索にも有限の線形探索が残る。候補に対する元署名・lease・現在の選択点の再照合は維持される。

@@ -34,23 +34,26 @@ def resource_bound(spec, rates, cycles, period):
     capacity = natural(spec['capacity'], 'capacity', optional=True)
     prior = natural(spec['prior'], 'prior')
     per_cycle = 0
-    demand = prior
+    additions = []
     unresolved = False
     unknown = []
     for item in spec['obligations']:
         arrivals = rates[item['arrival']]
         if not arrivals:
             continue
+        lifetime = natural(item['holdSeconds'], 'holdSeconds', optional=True) if kind == 'stock' else None
         cost = natural(item['amount'], 'amount', optional=True)
         if cost is None:
             unknown.append(item['arrival'])
+            unresolved |= kind == 'stock' and lifetime is None
             continue
         new = arrivals * cost
         per_cycle += new
         if kind == 'stock':
-            lifetime = natural(item['holdSeconds'], 'holdSeconds', optional=True)
             unresolved |= lifetime is None and new > 0
-            demand += new * outstanding(lifetime, cycles, period)
+            additions.append((new, lifetime))
+    first_over = None
+    depends_on_tail = False
     if kind == 'service':
         # Backlog is measured immediately before/after service in the last
         # cycle. Report the peak also when an initial backlog drains.
@@ -63,15 +66,30 @@ def resource_bound(spec, rates, cycles, period):
             after = max(0, prior + cycles * growth)
         exceeds = capacity is not None and per_cycle > capacity
     else:
-        peak, after = demand, None
-        exceeds = capacity is not None and demand > capacity
-    status = ('exceeds-if-tail-persists' if exceeds and unresolved else 'exceeds' if exceeds
+        def held(cycle):
+            return prior + sum(new * outstanding(lifetime, cycle, period) for new, lifetime in additions)
+
+        peak, after = held(cycles), None
+        exceeds = capacity is not None and peak > capacity
+        if exceeds:
+            released_or_fixed = prior + sum(new * outstanding(lifetime, cycles, period) for new, lifetime in additions if lifetime is not None)
+            depends_on_tail = released_or_fixed <= capacity
+            # Stock is monotone for steady arrivals and fixed exclusive release times.
+            low, high = 0, cycles
+            while low < high:
+                middle = (low + high) // 2
+                if held(middle) > capacity:
+                    high = middle
+                else:
+                    low = middle + 1
+            first_over = low
+    status = ('exceeds-if-tail-persists' if exceeds and depends_on_tail else 'exceeds' if exceeds
               else 'unknown' if unknown or capacity is None or unresolved
               else 'within-aggregate-bound')
     return dict(resource=spec['resource'], unit=spec['unit'], kind=kind, scope=spec['scope'],
                 basis=spec['basis'], status=status, capacity=capacity, addedPerCycleLowerBound=per_cycle,
                 peakUnderScenario=peak, endServiceBacklogUnderScenario=after, unknownCosts=unknown,
-                unresolvedTail=unresolved)
+                unresolvedTail=unresolved, firstStockExcessCycleUnderScenario=first_over)
 
 
 def analyze(data):

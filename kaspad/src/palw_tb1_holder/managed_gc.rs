@@ -24,6 +24,7 @@ pub(super) struct Controller {
     plan: Plan,
     id: Hash64,
     claims: BTreeMap<Hash64, usize>,
+    pending_claims: BTreeMap<Hash64, usize>,
     after: Option<Hash64>,
     last_poll: Option<Instant>,
     last_warning: Option<Instant>,
@@ -74,6 +75,7 @@ impl Controller {
         let id = Hash64::from_bytes(*blake2b_simd::blake2b(&bytes).as_array());
         retain_once(root, "managed-court-archive-authority-v1", &bytes)?;
         let mut claims = BTreeMap::new();
+        let mut pending_claims = BTreeMap::new();
         let mut missing = false;
         for index in 0..plan.maximum_total_claims {
             match bounded_packet(&root.join(format!("managed-gc-claim-{id}-{index}")), 1024)? {
@@ -85,6 +87,9 @@ impl Controller {
                     if row.claim == Hash64::default() || row.pair >= plan.pairs.len() || claims.insert(row.claim, row.pair).is_some() {
                         return Err(invalid("invalid or duplicate managed archive claim"));
                     }
+                    if bounded_packet(&root.join(format!("managed-gc-done-{}", row.claim)), 32 << 10)?.is_none() {
+                        pending_claims.insert(row.claim, row.pair);
+                    }
                 }
                 None => missing = true,
             }
@@ -94,6 +99,7 @@ impl Controller {
             plan,
             id,
             claims,
+            pending_claims,
             after: None,
             last_poll: None,
             last_warning: None,
@@ -150,20 +156,23 @@ impl Controller {
         Ok((live, capacity_exceeded))
     }
 
+    fn has_admission_capacity(&self, live: &BTreeMap<Hash64, (usize, u64)>, capacity_exceeded: bool) -> bool {
+        // A live claim that already has a journal row occupies one cumulative slot.
+        // An unjournaled live payload also needs an available slot for its eventual GC.
+        let unjournaled = live.keys().filter(|claim| !self.claims.contains_key(*claim)).count();
+        !capacity_exceeded
+            && live.len() < self.plan.maximum_live_claims as usize
+            && self.claims.len() + unjournaled < self.plan.maximum_total_claims as usize
+    }
+
     fn poll_one(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
         self.admission_capacity = false;
         let (live, capacity_exceeded) = self.discover()?;
-        self.admission_capacity = !capacity_exceeded
-            && live.len() < self.plan.maximum_live_claims as usize
-            && self.claims.len() < self.plan.maximum_total_claims as usize;
-        // Pending persisted claims remain discoverable after a crash between
-        // unlink and capacity observation, even when every payload is gone.
-        let mut work: BTreeMap<Hash64, usize> = live.iter().map(|(claim, (pair, _))| (*claim, *pair)).collect();
-        for (claim, pair) in &self.claims {
-            if bounded_packet(&self.root.join(format!("managed-gc-done-{claim}")), 32 << 10)?.is_none() {
-                work.entry(*claim).or_insert(*pair);
-            }
-        }
+        self.admission_capacity = self.has_admission_capacity(&live, capacity_exceeded);
+        // The startup journal restores pending claims even if collection already
+        // unlinked their payload. Discovery still checks live files on every poll.
+        let mut work = self.pending_claims.clone();
+        work.extend(live.iter().map(|(claim, (pair, _))| (*claim, *pair)));
         let selected = work
             .range((std::ops::Bound::Excluded(self.after.unwrap_or_default()), std::ops::Bound::Unbounded))
             .next()
@@ -190,6 +199,7 @@ impl Controller {
                 &serde_json::to_vec(&ManagedClaim { claim, pair })?,
             )?;
             self.claims.insert(claim, pair);
+            self.pending_claims.insert(claim, pair);
         }
         let pair = &self.plan.pairs[pair];
         let archive = Archive::open(&ArchivePaths {
@@ -214,7 +224,9 @@ impl Controller {
         // cases retain their payload beyond it; elapsed wall time never grants
         // deletion authority and is not a failed collection by itself.
         let bytes = serde_json::to_vec(&receipt)?;
-        retain_once(&self.root, &format!("managed-gc-done-{claim}"), &bytes)
+        retain_once(&self.root, &format!("managed-gc-done-{claim}"), &bytes)?;
+        self.pending_claims.remove(&claim);
+        Ok(())
     }
 }
 
@@ -271,7 +283,7 @@ mod tests {
         for claim in claims {
             std::fs::write(hot.join(format!("original-{claim}.tiles")), [1, 2, 3, 4]).unwrap();
         }
-        let controller = Controller {
+        let mut controller = Controller {
             root: temp.path().into(),
             plan: Plan {
                 version: 1,
@@ -283,6 +295,7 @@ mod tests {
             },
             id: Hash64::from_u64_word(94),
             claims: BTreeMap::new(),
+            pending_claims: BTreeMap::new(),
             after: None,
             last_poll: None,
             last_warning: None,
@@ -292,7 +305,49 @@ mod tests {
         assert!(over_capacity);
         assert_eq!(live.keys().copied().collect::<Vec<_>>(), claims);
         assert!(!controller.admission_available());
+
+        controller.plan.maximum_live_claims = 3;
+        controller.plan.maximum_total_claims = 3;
+        controller.claims.insert(claims[0], 0);
+        assert!(controller.has_admission_capacity(&live, false), "one journaled live claim occupies one slot");
+        controller.claims.insert(Hash64::from_u64_word(95), 0);
+        assert!(!controller.has_admission_capacity(&live, false), "unjournaled live payload needs the last slot");
+        assert!(!controller.has_admission_capacity(&BTreeMap::new(), true));
     }
+    #[test]
+    fn restart_recovers_pending_claims_and_keeps_completed_slots_charged() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let hot = root.join("hot");
+        let cold = root.join("cold");
+        std::fs::create_dir(&hot).unwrap();
+        std::fs::create_dir(&cold).unwrap();
+        let params = kaspa_consensus_core::config::params::TESTNET_PARAMS;
+        let plan = Plan {
+            version: 1,
+            genesis: params.genesis.hash,
+            maximum_total_claims: 2,
+            maximum_live_claims: 2,
+            maximum_payload_bytes_per_claim: 4,
+            pairs: vec![Pair { directory: hot, backup: cold }],
+        };
+        std::fs::write(root.join("managed-court-archives-v1.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+        let controller = Controller::open(root, &params).unwrap().unwrap();
+        let pending = Hash64::from_u64_word(101);
+        let completed = Hash64::from_u64_word(102);
+        for (index, claim) in [pending, completed].into_iter().enumerate() {
+            retain_once(root, &format!("managed-gc-claim-{}-{index}", controller.id),
+                &serde_json::to_vec(&ManagedClaim { claim, pair: 0 }).unwrap()).unwrap();
+        }
+        retain_once(root, &format!("managed-gc-done-{completed}"), b"{}").unwrap();
+
+        let reopened = Controller::open(root, &params).unwrap().unwrap();
+        assert_eq!(reopened.pending_claims, BTreeMap::from([(pending, 0)]));
+        let (live, exceeded) = reopened.discover().unwrap();
+        assert!(live.is_empty());
+        assert!(!reopened.has_admission_capacity(&live, exceeded));
+    }
+
     #[test]
     fn discovery_accepts_only_canonical_managed_claim_payloads() {
         let claim = Hash64::from_u64_word(83);
