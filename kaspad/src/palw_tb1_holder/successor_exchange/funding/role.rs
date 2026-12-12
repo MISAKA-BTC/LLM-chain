@@ -107,7 +107,7 @@ impl Exchange {
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("native successor has no explicit payer authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("duty-key-{}", intent.action()?))?;
         let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-            action, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
+            action, PacketCost::single(&intent.quote_packet(), fees.cap), &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { return Ok(None); };
         // Match the ordinary CLI: price the exact fixed envelope before either
         // the owner or any existing operational key signs a new duty.
         let quote = kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(
@@ -203,7 +203,7 @@ impl Exchange {
             let policy = fees.policy.as_mut().ok_or_else(|| invalid("role publication lacks signed finite monetary authority"))?;
             let action = action_id(config.params.genesis.hash, worker_policy, &format!("role-{}-{name}", epoch.assignment))?;
             let Some((point, entry, source_class)) = policy.select_ordinary(&fees.journal, native, config, tip, import,
-                action, &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { continue; };
+                action, PacketCost::single(&packet, fees.cap), &|p| spent(p) || protected.contains(&p) || sources.is_some_and(|pool| !pool.contains(&p)))? else { continue; };
             let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                 config, &fees.payer.verification_key, point, &entry, packet.clone(), fees.cap).map_err(io::Error::other)?;
             let binding = borsh::to_vec(&(b"MISAKA/resident-role-funded/v1".as_slice(),

@@ -85,6 +85,14 @@ impl Policy {
         action: Hash64,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<TransactionOutpoint>> {
+        self.select_income_matching(root, native, config, tip, action, spent, |_| Ok(true))
+    }
+
+    pub(super) fn select_income_matching(
+        &mut self, root: &Path, native: &dyn ConsensusApi, config: &Config, tip: Hash64,
+        action: Hash64, spent: &impl Fn(TransactionOutpoint) -> bool,
+        mut affordable: impl FnMut(TransactionOutpoint) -> io::Result<bool>,
+    ) -> io::Result<Option<TransactionOutpoint>> {
         self.terms.check_params(&config.params)?;
         let authority = self.terms.service_income.ok_or_else(|| invalid("service-income row lacks signed source authority"))?;
         self.observe_reinvestment(root, native, config, tip)?;
@@ -107,6 +115,7 @@ impl Policy {
         for proof in self.income.receipts.values() {
             if !spent(proof.outpoint)
                 && !self.reservations.values().any(|row| row.sources.contains(&proof.outpoint))
+                && affordable(proof.outpoint)?
                 && self.receipt_live(native, tip, proof)?
             {
                 return Ok(Some(proof.outpoint));
@@ -139,7 +148,7 @@ impl Policy {
         super::super::super::retain_once(root, &format!("autonomous-income-{}-{}", self.id, self.income.receipts.len()), &raw)?;
         let point = proof.outpoint;
         self.add_income(proof)?;
-        Ok((!spent(point)).then_some(point))
+        Ok((!spent(point) && affordable(point)?).then_some(point))
     }
 
     /// Evidence of an actual accepted spend, not merely a signed or submitted

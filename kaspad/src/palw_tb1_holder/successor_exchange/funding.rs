@@ -1,6 +1,7 @@
 //! Optional per-packet fee authority for the selected common assignment.
 pub(in crate::palw_tb1_holder) mod action_journal;
 pub(in crate::palw_tb1_holder) mod autonomy_policy;
+use autonomy_policy::PacketCost;
 mod minimal_payment;
 pub(super) mod role;
 use super::{Exchange, handover_votes, read_key};
@@ -531,8 +532,18 @@ impl Exchange {
         let conflicts = |index, point| pool_conflict(point, saved_final_spend(plan.kind, saved, index, point));
         let mut members=Vec::new();let mut used=HashSet::new();let mut total_fee=0u64;
         let mut final_quotes = Vec::new();
-        for (index,payload) in plan.payloads.iter().enumerate(){
-            let action=action_id(config.params.genesis.hash,worker.id(),&format!("mining-{}-{index}",plan.id))?;
+        let mut pending_input = 0u64;
+        let mut pending_storage = 0u64;
+        let mut order = plan.payloads.iter().enumerate().map(|(index, payload)| {
+            let action = action_id(config.params.genesis.hash, worker.id(), &format!("mining-{}-{index}", plan.id))?;
+            Ok((index, payload, action))
+        }).collect::<io::Result<Vec<_>>>()?;
+        if plan.kind == 1 {
+            // Account for pinned spends first, then price the largest disclosure
+            // before an inexpensive member can take its only eligible input.
+            order.sort_by_key(|(_, payload, action)| (!policy.has_reservation(*action), std::cmp::Reverse(payload.len())));
+        }
+        for (index, payload, action) in order {
             let(point,entry,class,prepared)=if let Some(original)=plan.original.as_ref().filter(|_|index==0){
                 let point=original.original_fee_input;if conflicts(index, point){return Ok(false)}
                 let Some(entry)=native.get_virtual_utxo_entry(point) else{return Ok(false)};
@@ -542,11 +553,16 @@ impl Exchange {
                     &fees.payer.verification_key,&authority,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 (point,entry,SourceClass::NativeOriginalReservation,prepared)
             }else{
-                let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,
+                let cost = PacketCost { payload, fee_cap: fees.cap, pending_input, pending_storage };
+                let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,cost,
                     &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
                     config,&fees.payer.verification_key,point,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 if plan.kind == 1 {
+                    if !policy.has_reservation(action) {
+                        pending_input = pending_input.checked_add(entry.amount).ok_or_else(|| invalid("Final input overflow"))?;
+                    }
+                    pending_storage = pending_storage.checked_add(quote.storage_mass).ok_or_else(|| invalid("Final storage overflow"))?;
                     final_quotes.push(quote);
                 }
                 (point,entry,class,prepared)
@@ -557,8 +573,12 @@ impl Exchange {
                 config.params.consensus_params_id(),config.params.consensus_schedule_id(),worker.id(),plan.id,plan.lease,
                 index as u32,plan.group_cap,fees.cap,point,&entry,prepared.unsigned_transaction()))?;
             let binding = policy.resident_binding(action, binding, (plan.kind == 1).then_some(plan.deadline), saved.is_some())?;
-            used.insert(point);members.push((action,point,entry,class,prepared,binding));
+            used.insert(point);
+            members.push((index, (action, point, entry, class, prepared, binding)));
         }
+        // Selection order never changes the signed wire group or journal positions.
+        members.sort_by_key(|(index, _)| *index);
+        let members: Vec<_> = members.into_iter().map(|(_, member)| member).collect();
         let daa = native.get_virtual_daa_score();
         let records = members.iter().map(|(action, point, entry, class, prepared, binding)| {
             autonomy_policy::reservation(*action, binding, &[(*point, entry.clone())], *class, prepared, tip, epoch, daa)
@@ -668,7 +688,7 @@ impl Exchange {
         if !(if packet.is_miner(){&fees.minimal_miner_policies}else{&fees.minimal_review_policies}).contains(&worker_policy){return Ok(None)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("minimal collector lacks explicit monetary authority"))?;
         let action=action_id(config.params.genesis.hash,worker_policy,&format!("minimal-review-{}",packet.action))?;
-        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
+        let Some((point,entry,source_class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,PacketCost::single(&packet.payload, fees.cap),&|p|spent(p)||protected.contains(&p))? else{return Ok(None)};
         let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
             config,&fees.payer.verification_key,point,&entry,packet.payload.clone(),fees.cap).map_err(io::Error::other)?;
         let binding=borsh::to_vec(&(b"MISAKA/minimal-review-funded/v2".as_slice(),
@@ -706,7 +726,7 @@ impl Exchange {
         }
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("lease funding lacks explicit signed monetary authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("lease-{}", packet.action))?;
-        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, &|point| {
+        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, PacketCost::single(&packet.payload, fees.cap), &|point| {
             spent(point) || worker.protects_job_source(point)
         })?
         else {
@@ -788,7 +808,7 @@ impl Exchange {
         }
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("job funding lacks explicit signed monetary authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("job-{}", packet.action))?;
-        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, &|point| {
+        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, PacketCost::single(&packet.payload, fees.cap), &|point| {
             spent(point) || worker.protects_job_source(point)
         })?
         else {
@@ -887,7 +907,7 @@ impl Exchange {
         if !authorized.contains(&worker_policy){return Ok(None)}
         let policy = fees.policy.as_mut().ok_or_else(|| invalid("resident funding lacks explicit signed monetary authority"))?;
         let action = action_id(config.params.genesis.hash, worker_policy, &format!("resident-{}", packet.action))?;
-        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, &|point| spent(point) || worker.protects_job_source(point))? else {
+        let Some((point, entry, source_class)) = policy.select_ordinary(&self.root, native, config, tip, epoch, action, PacketCost::single(&packet.payload, fees.cap), &|point| spent(point) || worker.protects_job_source(point))? else {
             return Ok(None);
         };
         let prepared = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(

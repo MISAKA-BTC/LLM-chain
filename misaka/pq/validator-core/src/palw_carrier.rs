@@ -46,16 +46,60 @@ pub struct CarrierFeeQuote {
     pub storage_mass: u64,
 }
 
+#[derive(Debug)]
+enum PricingError {
+    InsufficientInput { amount: u64, fee: u64, locked: u64 },
+    AboveCap { fee: u64, cap: u64 },
+    Invalid(String),
+}
+
+impl From<&str> for PricingError {
+    fn from(message: &str) -> Self { Self::Invalid(message.to_owned()) }
+}
+
+impl From<PricingError> for String {
+    fn from(error: PricingError) -> Self {
+        match error {
+            PricingError::InsufficientInput { amount, fee, locked } => format!(
+                "funding UTXO holds {amount} sompi; this carrier needs {fee} fee + {locked} locked — fund the address again"
+            ),
+            PricingError::AboveCap { fee, cap } => format!(
+                "carrier requires {fee} sompi, above authorized cap {cap}; no signature was made"
+            ),
+            PricingError::Invalid(message) => message,
+        }
+    }
+}
+
+fn price_holder_carrier(
+    config: &Config, point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>, cap: u64, minimum: u64,
+) -> Result<(MutableTransaction<Transaction>, CarrierFeeQuote), PricingError> {
+    let minimum = minimum.max(kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0));
+    let priced = unsigned_carrier(config, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0, &[], point, entry, None, None, minimum)?;
+    if priced.1.fee_sompi > cap {
+        return Err(PricingError::AboveCap { fee: priced.1.fee_sompi, cap });
+    }
+    Ok(priced)
+}
+
 pub fn quote_holder_carrier(
     config: &Config, point: TransactionOutpoint, entry: &UtxoEntry, packet: &[u8], cap: u64, minimum: u64,
 ) -> Result<CarrierFeeQuote, String> {
-    let minimum = minimum.max(kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(packet).unwrap_or(0));
-    let (_, quote) = unsigned_carrier(config, packet.to_vec(), SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
-        0, &[], point, entry, None, None, minimum)?;
-    if quote.fee_sompi > cap {
-        return Err(format!("carrier requires {} sompi, above authorized cap {cap}; no signature was made", quote.fee_sompi));
-    }
+    let (_, quote) = price_holder_carrier(config, point, entry, packet.to_vec(), cap, minimum)?;
     Ok(quote)
+}
+
+/// Price a candidate without signing. Only a fee above the cap or an input
+/// unable to pay the fee and leave positive change permits trying another coin.
+pub fn try_quote_holder_carrier(
+    config: &Config, point: TransactionOutpoint, entry: &UtxoEntry, packet: &[u8], cap: u64,
+) -> Result<Option<CarrierFeeQuote>, String> {
+    match price_holder_carrier(config, point, entry, packet.to_vec(), cap, 0) {
+        Ok((_, quote)) => Ok(Some(quote)),
+        Err(PricingError::InsufficientInput { .. } | PricingError::AboveCap { .. }) => Ok(None),
+        Err(PricingError::Invalid(message)) => Err(message),
+    }
 }
 
 /// An exact unsigned carrier. Preparing this value never uses a signing key.
@@ -143,12 +187,7 @@ pub fn prepare_holder_carrier_with_quote(
     if entry.script_public_key != payer {
         return Err("holder funding does not belong to configured payer".into());
     }
-    let minimum = kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0);
-    let (unsigned, quote) = unsigned_carrier(config, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
-        0, &[], point, entry, None, None, minimum)?;
-    if quote.fee_sompi > cap {
-        return Err(format!("carrier requires {} sompi, above authorized cap {cap}; no signature was made", quote.fee_sompi));
-    }
+    let (unsigned, quote) = price_holder_carrier(config, point, entry, packet, cap, 0)?;
     Ok((PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(
         public_key.as_slice().try_into().map_err(|_| "invalid holder public key")?) }, quote))
 }
@@ -355,7 +394,7 @@ fn unsigned_carrier(
     config: &Config, payload: Vec<u8>, subnetwork: kaspa_consensus_core::subnets::SubnetworkId,
     rent: u64, extra_outputs: &[TransactionOutput], funding_outpoint: TransactionOutpoint,
     funding: &UtxoEntry, replaces_feerate: Option<f64>, exact_fee: Option<u64>, minimum: u64,
-) -> Result<(MutableTransaction<Transaction>, CarrierFeeQuote), String> {
+) -> Result<(MutableTransaction<Transaction>, CarrierFeeQuote), PricingError> {
     let params = &config.params;
     let mass_calculator = MassCalculator::new(
         params.mass_per_tx_byte,
@@ -367,16 +406,13 @@ fn unsigned_carrier(
     // Two passes: the fee depends on the mass, and the mass on the (fixed-size) signature. A
     // dummy signature of the real length prices the transaction, then the real one replaces it.
     let locked = extra_outputs.iter().try_fold(0u64, |sum, o| sum.checked_add(o.value)).ok_or("locked outputs overflow")?;
-    let build = |fee: u64, signature_script: Vec<u8>| -> Result<Transaction, String> {
+    let build = |fee: u64, signature_script: Vec<u8>| -> Result<Transaction, PricingError> {
         // The collateral is spent as well as the fee, and saying so by name is the difference
         // between "fund the address again" and an operator wondering why a bond they have the
         // money for will not register.
         let needed = fee.checked_add(locked).ok_or("carrier funding overflows")?;
         if funding.amount <= needed {
-            return Err(format!(
-                "funding UTXO holds {} sompi; this carrier needs {fee} fee + {locked} locked — fund the address again",
-                funding.amount
-            ));
+            return Err(PricingError::InsufficientInput { amount: funding.amount, fee, locked });
         }
         let mut input = TransactionInput::new(funding_outpoint, vec![], MAX_TX_IN_SEQUENCE_NUM, 1);
         input.signature_script = signature_script;
@@ -391,7 +427,7 @@ fn unsigned_carrier(
             .add_data(&sig)
             .and_then(|b| b.add_data(&[0; kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN]))
             .map(|b| b.drain())
-            .map_err(|e| format!("sig script shape: {e}"))?
+            .map_err(|e| PricingError::Invalid(format!("sig script shape: {e}")))?
     };
     let priced = build(1, dummy_sig_script)?;
     let masses = mass_calculator.calc_non_contextual_masses(&priced);
@@ -458,6 +494,17 @@ mod tests {
             let quote = quote_holder_carrier(&config, point, &entry, &payload, u64::MAX, 0).unwrap();
             if byte_mass == 1 { assert_eq!(quote.fee_sompi, 657_962); }
             assert!(quote_holder_carrier(&config, point, &entry, &payload, quote.fee_sompi - 1, 0).is_err());
+            let candidate = |amount, cap| {
+                let mut coin = entry.clone();
+                coin.amount = amount;
+                try_quote_holder_carrier(&config, point, &coin, &payload, cap).unwrap()
+            };
+            let fee = quote.fee_sompi;
+            assert_eq!(candidate(fee - 1, fee), None);
+            assert_eq!(candidate(fee, fee), None);
+            assert_eq!(candidate(fee + 1, fee).unwrap().change_sompi, 1);
+            assert_eq!(candidate(entry.amount, fee - 1), None);
+            assert_eq!(candidate(entry.amount, fee), Some(quote.clone()));
             let (unsigned, _) = unsigned_carrier(&config, payload.clone(), SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
                 0, &[], point, &entry, None, None, 0).unwrap();
             assert!(unsigned.tx.inputs[0].signature_script.is_empty());

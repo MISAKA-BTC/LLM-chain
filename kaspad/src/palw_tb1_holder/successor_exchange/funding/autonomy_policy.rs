@@ -86,6 +86,37 @@ pub(in crate::palw_tb1_holder) struct Policy {
     change: change::Book,
 }
 
+/// Limits for a fresh ordinary input only. A bound retry must reopen its
+/// original source and let the intent and signed-byte checks decide.
+#[derive(Clone, Copy)]
+pub(super) struct PacketCost<'a> {
+    pub payload: &'a [u8],
+    pub fee_cap: u64,
+    pub pending_input: u64,
+    pub pending_storage: u64,
+}
+
+impl<'a> PacketCost<'a> {
+    pub(super) fn single(payload: &'a [u8], fee_cap: u64) -> Self {
+        Self { payload, fee_cap, pending_input: 0, pending_storage: 0 }
+    }
+
+    fn affordable(
+        self, config: &Config, point: TransactionOutpoint, entry: &kaspa_consensus_core::tx::UtxoEntry,
+        input_room: u64,
+    ) -> io::Result<bool> {
+        if entry.amount > input_room {
+            return Ok(false);
+        }
+        let Some(quote) = kaspa_pq_validator_core::palw_carrier::try_quote_holder_carrier(
+            config, point, entry, self.payload, self.fee_cap,
+        ).map_err(io::Error::other)? else { return Ok(false) };
+        let limit = config.params.max_block_mass;
+        Ok(quote.compute_mass <= limit && quote.transient_mass <= limit
+            && quote.storage_mass.checked_add(self.pending_storage).is_some_and(|total| total <= limit))
+    }
+}
+
 impl Policy {
     pub(in crate::palw_tb1_holder) fn open(
         root: &Path,
@@ -238,9 +269,13 @@ impl Policy {
         Ok(())
     }
 
+    pub(super) fn has_reservation(&self, action: Hash64) -> bool {
+        self.reservations.contains_key(&action)
+    }
+
     /// Select an ordinary spend only from explicit signed sources, confirmed
     /// own change, or the separately authorized native earned-income book.
-    pub(in crate::palw_tb1_holder) fn select_ordinary(
+    pub(super) fn select_ordinary(
         &mut self,
         root: &Path,
         native: &dyn kaspa_consensus_core::api::ConsensusApi,
@@ -248,10 +283,15 @@ impl Policy {
         tip: Hash64,
         epoch: u64,
         action: Hash64,
+        mut cost: PacketCost<'_>,
         spent: &impl Fn(TransactionOutpoint) -> bool,
     ) -> io::Result<Option<(TransactionOutpoint, kaspa_consensus_core::tx::UtxoEntry, SourceClass)>> {
         self.terms.check_params(&config.params)?;
         let prior = self.reservations.get(&action).cloned();
+        let fresh = prior.is_none();
+        let room = self.terms.maximum_reserved_input_sompi.saturating_sub(self.reserved_input)
+            .saturating_sub(cost.pending_input);
+        cost.fee_cap = cost.fee_cap.min(self.terms.maximum_fee_per_action_sompi);
         if prior.as_ref().is_some_and(|r| {
             r.sources.len() != 1 || !matches!(r.source_class, SourceClass::SpendableNative | SourceClass::EarnedServiceIncome)
         }) {
@@ -260,10 +300,16 @@ impl Policy {
         if (prior.is_none() || prior.as_ref().is_some_and(|r| r.source_class == SourceClass::EarnedServiceIncome))
             && self.permits_income()
         {
-            if let Some(point) = self.select_income(root, native, config, tip, action, spent)? {
-                if let Some(entry) = native.get_virtual_utxo_entry(point) {
-                    return Ok(Some((point, entry, SourceClass::EarnedServiceIncome)));
+            let fits = |point| {
+                let Some(entry) = native.get_virtual_utxo_entry(point) else { return Ok(false) };
+                cost.affordable(config, point, &entry, room)
+            };
+            if let Some(point) = self.select_income_matching(root, native, config, tip, action, spent, fits)? {
+                let entry = native.get_virtual_utxo_entry(point).ok_or(io::ErrorKind::WouldBlock)?;
+                if !self.income.owns(point, entry.amount, 1) {
+                    return Err(invalid("earned source differs from its retained receipt"));
                 }
+                return Ok(Some((point, entry, SourceClass::EarnedServiceIncome)));
             }
             if prior.is_some() {
                 return Ok(None);
@@ -294,6 +340,9 @@ impl Policy {
                         None,
                     )
             {
+                continue;
+            }
+            if fresh && !cost.affordable(config, point, &entry, room)? {
                 continue;
             }
             self.authorize_change_sources(root, native, config, tip, epoch, &[(point, entry.clone())])?;
@@ -610,6 +659,56 @@ mod tests {
         invalid_terms.drain_until_daa = 30;
         invalid_terms.change_recipient = Hash64::default();
         assert!(invalid_terms.validate().is_err());
+    }
+
+    #[test]
+    fn ordinary_funding_prices_fresh_candidates_but_never_replaces_a_bound_input() {
+        use kaspa_consensus_core::{api::ConsensusApi, tx::UtxoEntry};
+        struct Ledger(Vec<(TransactionOutpoint, UtxoEntry)>);
+        impl ConsensusApi for Ledger {
+            fn get_sink(&self) -> Hash64 { Hash64::from_u64_word(88) }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool { false }
+            fn pruning_import_status(&self) -> Result<(kaspa_consensus_core::pruning::PruningImportSessionStateV1, bool), kaspa_consensus_core::errors::pruning::PruningImportError> {
+                Ok((Default::default(), true))
+            }
+            fn get_virtual_utxo_entry(&self, point: TransactionOutpoint) -> Option<UtxoEntry> {
+                self.0.iter().find_map(|(p, entry)| (*p == point).then(|| entry.clone()))
+            }
+            fn palw_locked_bond_outpoints_checked_v3(&self) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+                Ok(Vec::new())
+            }
+        }
+        let (config, _, mut terms) = fixture();
+        terms.maximum_fee_per_action_sompi = 1_000_000;
+        terms.maximum_total_fees_sompi = 3_000_000;
+        terms.maximum_reserved_input_sompi = 20_000_000;
+        let script = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(&terms.payer.as_bytes());
+        let coin = |n, amount| (point(n), UtxoEntry::new(amount, script.clone(), 1, false));
+        let ledger = Ledger(vec![coin(1, 1), coin(2, 13_000_000), coin(3, 10_000_000)]);
+        let root = tempfile::tempdir().unwrap();
+        let mut policy = Policy {
+            terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
+            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+        };
+        let cost = PacketCost::single(b"FOW1FN01", 1_000_000);
+        let select = |policy: &mut Policy, cost, spent: Option<TransactionOutpoint>| {
+            policy.select_ordinary(root.path(), &ledger, &config, ledger.get_sink(), 0, record(2).action,
+                cost, &|p| Some(p) == spent).unwrap().map(|row| row.0)
+        };
+        assert_eq!(select(&mut policy, cost, None), Some(point(2)));
+        let group = PacketCost { pending_input: 10_000_000, ..cost };
+        assert_eq!(select(&mut policy, group, None), Some(point(3)));
+        assert_eq!(select(&mut policy, group, Some(point(3))), None);
+        assert_eq!(select(&mut policy, PacketCost { fee_cap: 1, ..cost }, None), None);
+        assert_eq!(select(&mut policy, PacketCost { pending_storage: u64::MAX, ..cost }, None), None);
+        assert!(policy.reservations.is_empty());
+        let mut original = record(2);
+        original.input_sompi = 13_000_000;
+        policy.add(original).unwrap();
+        // The remaining allowance cannot displace or charge the old spend twice.
+        assert_eq!(select(&mut policy, cost, None), Some(point(2)));
+        assert_eq!(select(&mut policy, cost, Some(point(2))), None);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
     }
 
     #[test]
