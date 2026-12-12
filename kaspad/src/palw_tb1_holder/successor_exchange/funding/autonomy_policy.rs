@@ -191,6 +191,27 @@ impl Policy {
         self.check_new(record)
     }
 
+    /// A completed group must already have a reservation for each exact action.
+    /// Legacy members retain their original binding only if its digest matches.
+    pub(super) fn resident_binding(
+        &self, action: Hash64, mut binding: Vec<u8>, deadline: Option<u64>, restored: bool,
+    ) -> io::Result<Vec<u8>> {
+        let old = self.reservations.get(&action);
+        if restored && old.is_none() {
+            return Err(invalid("SigningStateUncertain: saved group lost its original fee reservation"));
+        }
+        if let Some(deadline) = deadline {
+            if !old.is_some_and(|record| record.binding == digest(&binding)) {
+                binding.extend_from_slice(b"MISAKA/resident-final-deadline/v1");
+                binding.extend_from_slice(&deadline.to_le_bytes());
+            }
+        }
+        if old.is_some_and(|record| record.binding != digest(&binding)) {
+            return Err(invalid("SigningStateUncertain: resident source, deadline or contract changed"));
+        }
+        Ok(binding)
+    }
+
     pub(super) fn has_only_sources(&self, expected: &HashSet<TransactionOutpoint>) -> bool {
         self.terms.service_income.is_none() && self.terms.confirmed_change.is_none()
             && self.terms.authorized_sources.len() == expected.len()
@@ -550,6 +571,33 @@ mod tests {
         invalid_terms.drain_until_daa = 30;
         invalid_terms.change_recipient = Hash64::default();
         assert!(invalid_terms.validate().is_err());
+    }
+
+    #[test]
+    fn dag_final_retry_pins_deadline_and_requires_the_old_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, key, terms) = fixture();
+        save(root.path(), &key, &terms);
+        let mut policy = Policy::open(root.path(), terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        let mut first = record(1);
+        let action = first.action;
+        let bytes = || b"group member".to_vec();
+        assert!(policy.resident_binding(action, bytes(), Some(82), true).is_err());
+        let original = policy.resident_binding(action, bytes(), Some(82), false).unwrap();
+        first.binding = digest(&original);
+        policy.reserve(root.path(), &config, first).unwrap();
+        let mut old = record(2);
+        let legacy = old.action;
+        old.binding = digest(&bytes());
+        policy.reserve(root.path(), &config, old).unwrap();
+        drop(policy);
+        let policy = Policy::open(root.path(), terms.genesis, terms.fee_plan, &key.verification_key).unwrap().unwrap();
+        assert_eq!(policy.resident_binding(action, bytes(), Some(82), true).unwrap(), original);
+        for deadline in [81, 83] {
+            assert!(policy.resident_binding(action, bytes(), Some(deadline), true).is_err());
+        }
+        assert_eq!(policy.resident_binding(legacy, bytes(), Some(82), true).unwrap(), bytes());
+        assert!(policy.resident_binding(legacy, b"replaced".to_vec(), Some(82), true).is_err());
     }
 
     #[test]

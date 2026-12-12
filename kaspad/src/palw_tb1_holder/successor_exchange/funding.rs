@@ -501,6 +501,7 @@ impl Exchange {
         let Some(plan)=worker.next_plan(native,&config.params,tip,epoch)? else{return Ok(false)};
         if plan.original.as_ref().is_some_and(|p|p.original_fee_payer!=*fees.payer.verification_key.as_ref()){return Ok(false)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("resident mining group lacks signed finite monetary authority"))?;
+        let saved = worker.saved_members(&plan)?;
         let mut members=Vec::new();let mut used=HashSet::new();let mut total_fee=0u64;
         for (index,payload) in plan.payloads.iter().enumerate(){
             let action=action_id(config.params.genesis.hash,worker.id(),&format!("mining-{}-{index}",plan.id))?;
@@ -524,6 +525,7 @@ impl Exchange {
             let binding=borsh::to_vec(&(b"MISAKA/resident-funded-group-member/v2".as_slice(),config.params.genesis.hash,
                 config.params.consensus_params_id(),config.params.consensus_schedule_id(),worker.id(),plan.id,plan.lease,
                 index as u32,plan.group_cap,fees.cap,point,&entry,prepared.unsigned_transaction()))?;
+            let binding = policy.resident_binding(action, binding, (plan.kind == 1).then_some(plan.deadline), saved.is_some())?;
             used.insert(point);members.push((action,point,entry,class,prepared,binding));
         }
         for(action,point,entry,class,prepared,binding)in &members{
@@ -542,13 +544,17 @@ impl Exchange {
                 }else if locked.contains(point){return Err(io::ErrorKind::WouldBlock.into())}
             }
             let current=worker.preview(native,&config.params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
-            if current.id!=plan.id||current.payloads!=plan.payloads{return Err(io::ErrorKind::WouldBlock.into())}Ok(())
+            if current.id!=plan.id||current.payloads!=plan.payloads||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}Ok(())
         };
         all_unspent()?;
         let mut transactions=Vec::new();
-        for(action,point,entry,class,prepared,binding)in &members{
-            let tx=action_journal::sign_once(&self.root,*action,binding,&format!("resident-group-member-{action}.borsh"),false,
-                prepared,&fees.payer,&all_unspent)?;
+        for (index, (action,point,entry,class,prepared,binding)) in members.iter().enumerate() {
+            let tx = if let Some(previous) = saved {
+                action_journal::restore_group_member(&self.root, *action, binding, prepared, &previous[index])?
+            } else {
+                action_journal::sign_once(&self.root,*action,binding,&format!("resident-group-member-{action}.borsh"),false,
+                    prepared,&fees.payer,&all_unspent)?
+            };
             if *class==SourceClass::NativeOriginalReservation{
                 let original=plan.original.as_ref().ok_or_else(||invalid("Original funding scope disappeared"))?;
                 let proof=native.palw_fast_job_original_funding_v1(tip,original.offer,&tx.payload,*point)?.ok_or(io::ErrorKind::WouldBlock)?;

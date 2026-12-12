@@ -33,6 +33,31 @@ fn decode_signed(bytes: &[u8], prepared: &PreparedFeeCarrier) -> io::Result<Tran
     Ok(tx)
 }
 
+/// Re-carry only the exact signed member of the original group. Recovery
+/// cannot create intents, migrate legacy outboxes, reserve sources or sign.
+pub(in crate::palw_tb1_holder) fn restore_group_member(
+    root: &Path,
+    action: Hash64,
+    binding: &[u8],
+    prepared: &PreparedFeeCarrier,
+    expected: &Transaction,
+) -> io::Result<Transaction> {
+    let intent = bounded_packet(&root.join(format!("funded-action-{action}.intent")), 64)
+        .map_err(|_| uncertain("group member intent unreadable"))?
+        .ok_or_else(|| uncertain("group member intent missing"))?;
+    if intent.as_slice() != digest(binding) {
+        return Err(uncertain("original action authority changed"));
+    }
+    let signed = bounded_packet(&root.join(format!("funded-action-{action}.signed")), MAX_SIGNED_BYTES)
+        .map_err(|_| uncertain("group member signed bytes unreadable"))?
+        .ok_or_else(|| uncertain("group member signed bytes missing"))?;
+    let tx = decode_signed(&signed, prepared)?;
+    if signed != signed_record(expected).map_err(|_| uncertain("expected group member cannot be encoded"))? {
+        return Err(uncertain("signed bytes differ from original group member"));
+    }
+    Ok(tx)
+}
+
 /// Bind the original native context before signing. Recovered intent without
 /// exact Signed bytes stops. A complete old outbox migrates without signing.
 pub(in crate::palw_tb1_holder) fn sign_once(
@@ -126,6 +151,16 @@ pub(in crate::palw_tb1_holder) fn reserve_group(
         super::super::retain_once(root, &name, &now_ms.to_le_bytes())?;
     }
     Ok(SendPermit::Ready)
+}
+
+/// A stale packet must not monopolize publication during backoff or after
+/// exhaustion. This inspection spends no retry. reserve_group remains mandatory.
+pub(in crate::palw_tb1_holder) fn group_ready(root: &Path, transactions: &[Transaction], now_ms: u64) -> io::Result<bool> {
+    let mut ready = !transactions.is_empty();
+    for tx in transactions {
+        ready &= inspect_send(root, tx, now_ms)?.0 == SendPermit::Ready;
+    }
+    Ok(ready)
 }
 
 fn inspect_send(root: &Path, tx: &Transaction, now_ms: u64) -> io::Result<(SendPermit, Option<String>)> {
@@ -222,6 +257,53 @@ mod tests {
         assert!(checked.get());
         assert_eq!(borsh::to_vec(&first).unwrap(), borsh::to_vec(&second).unwrap());
         assert!(sign_once(dir.path(), action, b"changed", "old.borsh", true, &prepared, &key, || Ok(())).is_err());
+    }
+
+    #[test]
+    fn group_restore_requires_exact_signed_bytes_and_original_intent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let action = Hash64::from_u64_word(5);
+        let saved = sign_once(root, action, b"original", "old.borsh", false, &prepared, &key, || Ok(())).unwrap();
+        let restore = |binding: &[u8], expected: &Transaction| restore_group_member(root, action, binding, &prepared, expected);
+        let restored = restore(b"original", &saved).unwrap();
+        assert_eq!(borsh::to_vec(&saved).unwrap(), borsh::to_vec(&restored).unwrap());
+        let rejects = |binding: &[u8], expected: &Transaction| {
+            assert!(restore(binding, expected).unwrap_err().to_string().contains("SigningStateUncertain"));
+        };
+        rejects(b"changed", &saved);
+        let mut altered = saved.clone();
+        altered.inputs[0].signature_script[10] ^= 1;
+        rejects(b"original", &altered);
+        let signed = root.join(format!("funded-action-{action}.signed"));
+        std::fs::write(&signed, signed_record(&altered).unwrap()).unwrap();
+        rejects(b"original", &altered);
+        std::fs::remove_file(&signed).unwrap();
+        rejects(b"original", &saved);
+        assert!(!signed.exists());
+        std::fs::write(&signed, signed_record(&saved).unwrap()).unwrap();
+        let intent = root.join(format!("funded-action-{action}.intent"));
+        std::fs::remove_file(&intent).unwrap();
+        rejects(b"original", &saved);
+        assert!(!intent.exists());
+    }
+
+    #[test]
+    fn dag_stale_group_probe_never_spends_or_resets_retry_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (key, prepared) = fixture();
+        let tx = prepared.sign(&key).unwrap();
+        let txs = std::slice::from_ref(&tx);
+        for attempt in 0..MAX_SENDS {
+            let now = 10_000 * (attempt as u64 + 1);
+            for _ in 0..3 { assert!(group_ready(root, txs, now).unwrap()); }
+            assert_eq!(reserve_group(root, &[&tx], now, 1).unwrap(), SendPermit::Ready);
+            assert!(!group_ready(root, txs, now).unwrap());
+        }
+        assert!(!group_ready(root, txs, u64::MAX).unwrap());
+        assert_eq!(reserve_group(root, &[&tx], u64::MAX, 1).unwrap(), SendPermit::Exhausted);
     }
 
     #[test]

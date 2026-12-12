@@ -671,20 +671,21 @@ impl PalwHeartbeatMinerService {
         };
         #[cfg(feature = "private-integration-clock")]
         if permit.is_some_and(|permit| permit.require_local_paid_packet)
-            && !local_candidate.as_ref().is_some_and(|(_, _, exact)| *exact)
+            && !local_candidate.as_ref().is_some_and(|(_, _, exact)| exact.is_some())
         {
             self.say_hold(Some("private heartbeat waiting for its exact signed paid packet".to_owned()));
             self.wait_for_slot(MIN_WAIT_MS).await;
             return Ok(PassOutcomeV1::Waited);
         }
-        let (mut template, earliest, local_packet) = match local_candidate {
+        let (mut template, earliest, publication) = match local_candidate {
             Some(adapted) => adapted,
             None => {
                 let (template, earliest) = session.heartbeat_adapt_block_template(template)
                     .map_err(|e| format!("the lane refused the template: {e}"))?;
-                (template, earliest, false)
+                (template, earliest, None)
             }
         };
+        let local_packet = publication.is_some();
         #[cfg(feature = "private-integration-clock")]
         if permit.is_some_and(|p| !p.allows_body(template.block.header.direct_parents(), &template.block.transactions, &template.block.evm_payload)) {
             self.say_hold(Some("private heartbeat waiting for a coinbase-only body on its sole permitted parent".into()));
@@ -914,8 +915,6 @@ impl PalwHeartbeatMinerService {
             {
                 return Ok(PassOutcomeV1::Superseded);
             }
-            submitted_child::write(path, template.selected_parent_hash.as_bytes(), template.block.header.hash.as_bytes())
-                .map_err(|e| format!("local MAD2 child journal unavailable: {e}"))?;
         }
         let role = HeartbeatRoleV1::of(
             template.block.header.daa_score,
@@ -943,6 +942,28 @@ impl PalwHeartbeatMinerService {
             && !crate::palw_producer::local_template_current(session, carrier_parent, block.header.direct_parents()).await
         {
             return Ok(PassOutcomeV1::Superseded);
+        }
+        // Preflight can overlap a sibling switch, pruning import or packet
+        // replacement. A superseded attempt must leave both journals untouched.
+        if let Some(publication) = publication {
+            let path = self.local_mad2_path.as_deref().expect("operator packet path");
+            if !publication.current(session, path, &self.flow_context.config.params, carrier_parent, &block)
+                .await.map_err(|e| e.to_string())?
+            {
+                return Ok(PassOutcomeV1::Superseded);
+            }
+            let current = self.consensus_manager.consensus().unguarded_session();
+            if !session.with_consensus_api_v1(|observed| current.with_consensus_api_v1(|active| std::ptr::eq(observed, active))) {
+                return Ok(PassOutcomeV1::Superseded);
+            }
+            #[cfg(feature = "private-integration-clock")]
+            if let (Some(permit_path), Some(permit)) = (&self.historical_permit_path, permit)
+                && read_historical_heartbeat_permit(permit_path).ok() != Some(permit)
+            {
+                return Ok(PassOutcomeV1::Superseded);
+            }
+            submitted_child::write(path, carrier_parent.as_bytes(), hash.as_bytes())
+                .map_err(|e| format!("local MAD2 child journal unavailable: {e}"))?;
         }
         // Journal before submission so reopening the same private clock after a process exit
         // can distinguish a retained body awaiting virtual resolution from a failed submission.

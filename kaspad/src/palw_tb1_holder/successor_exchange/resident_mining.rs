@@ -14,7 +14,7 @@ pub(super) struct Plan{
 pub(super) struct Worker{
     pub(super) archive_controller:Option<std::sync::Arc<std::sync::Mutex<super::super::managed_gc::Controller>>>,
     root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
-    claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:usize,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
+    defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:usize,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
 }
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
@@ -46,6 +46,15 @@ fn select_final<T>(
         return Ok(Some(plan));
     }
     Ok(None)
+}
+
+fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
+    if current {
+        *defer_stale = false;
+        return true;
+    }
+    *defer_stale = !*defer_stale;
+    *defer_stale
 }
 
 impl Worker{
@@ -84,7 +93,7 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
@@ -190,7 +199,19 @@ impl Worker{
         if let Some(p)=&plan && !self.permits_lease(native,tip,epoch,p.lease)?{return Ok(None);}
         let _=params;Ok(plan)
     }
-    fn active_group(&self)->io::Result<Option<Hash64>>{
+    pub(super) fn saved_members(&self, plan: &Plan) -> io::Result<Option<&[Transaction]>> {
+        let saved = self.groups.iter().find(|g| g.group == plan.id);
+        if let Some(row) = saved {
+            if (row.subject, row.kind, row.lease) != (plan.subject, plan.kind, plan.lease)
+                || row.payloads != plan.payloads || row.transactions.len() != plan.payloads.len()
+            {
+                return Err(invalid("SigningStateUncertain: resident replay changed its group"));
+            }
+        }
+        Ok(saved.map(|row| row.transactions.as_slice()))
+    }
+
+    fn active_group(&self)->io::Result<Option<(Hash64, Hash64)>>{
         let Some(raw)=bounded_packet(&self.root.join(&self.settings.packet_name),64<<20)? else{return Ok(None)};
         let packet:serde_json::Value=serde_json::from_slice(&raw)?;
         let owner=packet.get("payerPolicy").cloned().map(serde_json::from_value::<Hash64>).transpose()?;
@@ -198,13 +219,23 @@ impl Worker{
         if owner!=Some(self.id)||group.is_none_or(|id|!self.groups.iter().any(|g|g.group==id)){
             return Err(invalid("resident packet path contains a different publication authority"));
         }
-        Ok(group)
+        let parent = serde_json::from_value::<Hash64>(packet["selectedParent"].clone())?;
+        Ok(group.map(|id| (id, parent)))
     }
     pub(super) fn next_plan(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64)->io::Result<Option<Plan>>{
-        if let Some(id)=self.active_group()?{
-            let saved=self.groups.iter().find(|r|r.group==id).ok_or_else(||invalid("active group lost immutable signed journal"))?;
-            if let Some(plan)=self.preview(native,params,tip,epoch,saved.kind,saved.subject)?
-                &&plan.id==id{return Ok(Some(plan))}
+        if let Some((id, parent)) = self.active_group()? {
+            let saved = self.groups.iter().find(|r| r.group == id)
+                .ok_or_else(|| invalid("active group lost immutable signed journal"))?;
+            // Leave a valid publication in place while its parent is current.
+            // After a sibling switch, offer at most alternating turns to the
+            // old packet. An unavailable source cannot starve the other lanes.
+            if active_priority(&mut self.defer_stale, parent == tip)
+                && (parent == tip || action_journal::group_ready(&self.root, &saved.transactions, kaspa_core::time::unix_now())?)
+                && let Some(plan) = self.preview(native, params, tip, epoch, saved.kind, saved.subject)?
+                && plan.id == id
+            {
+                return Ok(Some(plan));
+            }
         }
         self.turn=(self.turn+1)%5;
         if self.turn==4{
@@ -263,7 +294,17 @@ impl Worker{
             }
             let mut queue = std::mem::take(&mut self.claims);
             let choice = select_final(&mut queue, |claim| {
-                Ok(self.preview(native, params, tip, epoch, 1, claim)?.map(|plan| (plan.deadline, plan)))
+                let Some(plan) = self.preview(native, params, tip, epoch, 1, claim)? else { return Ok(None) };
+                if self.groups.iter().any(|g| g.kind == 1 && g.subject == claim && g.group != plan.id) {
+                    // A different reference/disclosure is not a retry of this Final.
+                    return Ok(None);
+                }
+                if let Some(txs) = self.saved_members(&plan)?
+                    && !action_journal::group_ready(&self.root, txs, kaspa_core::time::unix_now())?
+                {
+                    return Ok(None);
+                }
+                Ok(Some((plan.deadline, plan)))
             });
             self.claims = queue;
             return choice;
@@ -278,7 +319,7 @@ impl Worker{
     }
     pub(super) fn publish(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64,plan:&Plan,txs:Vec<Transaction>)->io::Result<bool>{
         let current=self.preview(native,params,tip,epoch,plan.kind,plan.subject)?.ok_or(io::ErrorKind::WouldBlock)?;
-        if current.id!=plan.id||current.payloads!=plan.payloads||current.parent!=plan.parent{return Err(io::ErrorKind::WouldBlock.into())}
+        if current.id!=plan.id||current.payloads!=plan.payloads||current.parent!=plan.parent||current.deadline!=plan.deadline||current.stage!=plan.stage{return Err(io::ErrorKind::WouldBlock.into())}
         let row=Saved{group:plan.id,kind:plan.kind,subject:plan.subject,lease:plan.lease,payloads:plan.payloads.clone(),transactions:txs};
         if let Some(old)=self.groups.iter().find(|old|old.group==row.group){
             if borsh::to_vec(old)?!=borsh::to_vec(&row)?{return Err(invalid("SigningStateUncertain: resident group signature bytes changed"));}
@@ -315,6 +356,19 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn dag_sibling_switch_keeps_new_turns_available_without_displacing_current_packet() {
+        let mut defer = false;
+        for _ in 0..4 {
+            assert!(active_priority(&mut defer, false));
+            assert!(!active_priority(&mut defer, false));
+        }
+        assert!(active_priority(&mut defer, false));
+        assert!(active_priority(&mut defer, true));
+        assert!(active_priority(&mut defer, true));
+        assert!(active_priority(&mut defer, false));
+    }
+
     #[test]
     fn dag_final_turn_skips_unready_and_rechecks_other_ready_work() {
         let h = Hash64::from_u64_word;

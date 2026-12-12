@@ -317,8 +317,43 @@ fn check_stop(payload: &[u8], parent: Hash64, deadline: u64) -> io::Result<()> {
     Ok(())
 }
 
+// Keep the full authorization identity through PoW. Transaction matching alone
+// does not bind packet-only fields such as payerPolicy or deadlineExclusive.
+pub(super) struct Publication {
+    digest: blake2b_simd::Hash,
+    epoch: u64,
+}
+
+async fn stable_epoch(session: &kaspa_consensusmanager::ConsensusProxy) -> Option<u64> {
+    session.clone().spawn_blocking(|native| {
+        let (status, stable) = native.pruning_import_status().ok()?;
+        (stable && status.active.is_none() && !status.utxos_started && !status.utxos_imported).then_some(status.epoch)
+    }).await
+}
+
+impl Publication {
+    fn matches(&self, digest: Option<blake2b_simd::Hash>, epoch: Option<u64>, parents_current: bool) -> bool {
+        parents_current && epoch == Some(self.epoch) && digest.as_ref() == Some(&self.digest)
+    }
+
+    pub(super) async fn current(
+        &self, session: &kaspa_consensusmanager::ConsensusProxy, path: &Path, params: &Params,
+        parent: BlockHash, block: &kaspa_consensus_core::block::Block,
+    ) -> io::Result<bool> {
+        let digest = LocalMad2::read_bytes(path, params, block.header.daa_score)?.as_deref().map(blake2b_simd::blake2b);
+        let epoch = stable_epoch(session).await;
+        let parents_current = crate::palw_producer::local_template_current(session, parent, block.header.direct_parents()).await;
+        Ok(self.matches(digest, epoch, parents_current))
+    }
+}
+
 impl LocalMad2 {
     pub fn read(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Self>> {
+        let Some(bytes) = Self::read_bytes(path, params, daa)? else { return Ok(None) };
+        Self::decode(&bytes, params, daa)
+    }
+
+    fn read_bytes(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Vec<u8>>> {
         if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet && params.public_model_profile_at(daa).is_none() {
             return Ok(None);
         }
@@ -344,7 +379,11 @@ impl LocalMad2 {
         if bytes.len() as u64 > max_bytes {
             return Err(io::Error::other("oversized local MAD2 packet"));
         }
-        let packet = match serde_json::from_slice::<AdmissionPacket>(&bytes)? {
+        Ok(Some(bytes))
+    }
+
+    fn decode(bytes: &[u8], params: &Params, daa: u64) -> io::Result<Option<Self>> {
+        let packet = match serde_json::from_slice::<AdmissionPacket>(bytes)? {
             AdmissionPacket::Resident(packet) => return packet.into_local(params,daa).map(Some),
             AdmissionPacket::Paid(packet) => return packet.into_local(params, daa).map(Some),
             AdmissionPacket::Proposal(packet) => packet,
@@ -493,18 +532,28 @@ impl super::PalwHeartbeatMinerService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         ordinary: &BlockTemplate,
         miner_data: kaspa_consensus_core::coinbase::MinerData,
-    ) -> Result<Option<(BlockTemplate, u64, bool)>, String> {
+    ) -> Result<Option<(BlockTemplate, u64, Option<Publication>)>, String> {
         let Some(path) = self.local_mad2_path.as_deref() else { return Ok(None) };
-        let packet = match LocalMad2::read(path, &self.flow_context.config.params, ordinary.block.header.daa_score) {
-            Ok(Some(packet)) => packet,
+        let params = &self.flow_context.config.params;
+        let daa = ordinary.block.header.daa_score;
+        let loaded = LocalMad2::read_bytes(path, params, daa).and_then(|bytes| {
+            let Some(bytes) = bytes else { return Ok(None) };
+            Ok(LocalMad2::decode(&bytes, params, daa)?.map(|packet| (packet, blake2b_simd::blake2b(&bytes))))
+        });
+        let (packet, digest) = match loaded {
+            Ok(Some(pair)) => pair,
             Ok(None) => return Ok(None),
             Err(error) => {
                 kaspa_core::warn!("[{}] invalid local MAD2 packet: {error}", super::PALW_HEARTBEAT);
                 return Ok(None);
             }
         };
+        let epoch = stable_epoch(session).await;
         match self.local_mad2_candidate(session, ordinary, miner_data.clone(), path, &packet).await {
-            Ok(Some((candidate, earliest))) => return Ok(Some((candidate, earliest, true))),
+            Ok(Some((candidate, earliest))) => {
+                let epoch = epoch.ok_or("local packet import view is unstable")?;
+                return Ok(Some((candidate, earliest, Some(Publication { digest, epoch }))));
+            }
             Ok(None) => {}
             Err(reason) => kaspa_core::warn!("[{}] local MAD2 packet deferred: {reason}", super::PALW_HEARTBEAT),
         }
@@ -512,7 +561,7 @@ impl super::PalwHeartbeatMinerService {
         let Some((template, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected).await? else {
             return Err("ordinary heartbeat selection changed during reserved carrier filtering".into());
         };
-        Ok(Some((template, earliest, false)))
+        Ok(Some((template, earliest, None)))
     }
 
     async fn local_mad2_candidate(
@@ -621,6 +670,22 @@ mod tests {
 
     fn carrier(tag: &[u8]) -> Transaction {
         Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+    }
+
+    #[test]
+    fn dag_local_publication_requires_exact_authority_epoch_and_parents() {
+        let digest = blake2b_simd::blake2b;
+        let bytes = br#"{"payerPolicy":1,"deadlineExclusive":42,"transactions":[1]}"#;
+        let publication = Publication { digest: digest(bytes), epoch: 7 };
+        assert!(publication.matches(Some(digest(bytes)), Some(7), true));
+        assert!(!publication.matches(None, Some(7), true));
+        let changed_policy = br#"{"payerPolicy":2,"deadlineExclusive":42,"transactions":[1]}"#;
+        let changed_deadline = br#"{"payerPolicy":1,"deadlineExclusive":43,"transactions":[1]}"#;
+        assert!(!publication.matches(Some(digest(changed_policy)), Some(7), true));
+        assert!(!publication.matches(Some(digest(changed_deadline)), Some(7), true));
+        assert!(!publication.matches(Some(digest(bytes)), None, true));
+        assert!(!publication.matches(Some(digest(bytes)), Some(8), true));
+        assert!(!publication.matches(Some(digest(bytes)), Some(7), false));
     }
 
     #[test]
