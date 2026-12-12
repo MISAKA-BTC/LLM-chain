@@ -425,6 +425,8 @@ publication に固定する。safe/settled/EVM 公開読者が別の観測集合
 
 ### 暫定状態と外部支出
 
+新規隔離有償 P2 の TX-07 では [隔離用の外部履行要求と原資拘束 V1](proposals/RFC-Isolated-Market-External-Lock.ja.md) を採択した。専用出力の全額と独立した手数料入力を使い、受領証の記録までを対象とする。公開プロファイルと既存 F002 の規則は維持する。
+
 同じcanonical SecurityParent系列のlatest、safe、settledを区別する。市場用settled prefixは全先行状態依存が保護される連続prefixとし、個別資産の追加holdも適用する。別chainや管理者finalityを作らず、latestとsettledのrootを同じpublicationに束縛する。保護済みprefixに未決の拘束recordが存在すること自体は許容し、全Claimの報酬成熟をprefix前進の前提にしない。拘束原資を支出可能にする個別条件は維持し、未成熟Workを成熟判定へ先取りしない。
 
 | 動作 | 暫定履歴 | 決済・外部履行 |

@@ -3,7 +3,7 @@
 use super::qf1_terminal_court::TABLE;
 use super::*;
 use crate::market_external_v1::{LockPolicy, LockRow, Request};
-use crate::palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1, native_struct};
+use crate::palw_native_resource_v1::native_struct;
 use std::io::{self, ErrorKind::InvalidData};
 
 native_struct!(AcceptedLock; policy, request, source_tx, intent_tx);

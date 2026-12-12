@@ -160,6 +160,27 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
             let mut file = TxEnvelope { version: 2, minimal: value, tx };
             assert!(parse_policy(&serde_json::to_vec(&value).unwrap()).is_err());
             assert_eq!(parse_policy(&serde_json::to_vec(&file).unwrap()).unwrap(), (value, Some(tx)));
+            let h = Hash64::from_u64_word;
+            let mut isolated = TxEnvelope { version: 2, minimal: value, tx };
+            isolated.tx.external_lock = Some(crate::market_external_v1::LockPolicy {
+                network: value.network, genesis: value.genesis, tx_profile: tx.base_id(),
+                activation_daa: value.activation_daa, service: h(5101), asset: h(5102),
+                destination: h(5103), escrow: h(5104), max_amount: 100, max_pending: 4, max_rows: 8, max_bytes: 65536,
+            });
+            assert_ne!(tx.id(), isolated.tx.id());
+            assert!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).is_err());
+            let bind = |f: &mut TxEnvelope| {
+                f.minimal.schedule.purpose_domain = f.tx.id();
+                let clock = Params::fast_final600_schedule_id(&f.minimal.schedule);
+                f.minimal.profile.carrier_policy = clock;
+                f.minimal.profile.review.as_mut().unwrap().clock_policy = clock;
+                f.minimal.profile.retarget.as_mut().unwrap().clock_policy = clock;
+            };
+            bind(&mut isolated);
+            assert_eq!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).unwrap(), (isolated.minimal,Some(isolated.tx)));
+            isolated.tx.external_lock.as_mut().unwrap().genesis = h(5105);
+            bind(&mut isolated);
+            assert!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).is_err());
             file.tx.market.max_orders += 1;
             assert!(parse_policy(&serde_json::to_vec(&file).unwrap()).is_err());
             file.tx = tx;

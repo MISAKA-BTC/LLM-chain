@@ -25,6 +25,70 @@ impl Replay {
 }
 
 impl VirtualStateProcessor {
+    /// A relay never treats a local receipt as spend authority. Read the
+    /// checked publication once per batch and release all guards before
+    /// doing the two ALL checks. Consensus reopens the actual parent later.
+    fn admit_external_locks_v1(&self, state: &Arc<VirtualState>, txs: &[MutableTransaction], results: &mut [TxResult<()>]) {
+        use kaspa_consensus_core::{market_external_v1::LOCK_TAG, palw_state_v2::external_lock::AcceptedLock};
+        let Some(policy) = self.native_redemption_params_v33.market_lock_policy_at(state.daa_score) else { return };
+        let escrow = policy.escrow_script();
+        let relevant = |tx: &MutableTransaction| {
+            tx.tx.payload.starts_with(LOCK_TAG)
+                || tx.tx.outputs.iter().any(|output| output.script_public_key == escrow)
+                || tx.entries.iter().flatten().any(|e| e.block_daa_score >= policy.activation_daa && e.script_public_key == escrow)
+        };
+        if !txs.iter().zip(results.iter()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
+            return;
+        }
+        let publication = (|| {
+            let (generation, tip, prefix) = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
+            if self.gc2_template_security_parent(state).ok()? != tip {
+                return None;
+            }
+            let bound = self.headers_store.get_daa_score(prefix).ok()?;
+            let selected = self.palw_historical_state_checked_v1(tip).ok()?;
+            Some((generation, bound, selected))
+        })();
+        let refusal = || {
+            kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "isolated market lock relay",
+                    "unprotected source, reserved script, invalid or conflicting request",
+                ),
+            )
+        };
+        let mut batch = Vec::new();
+        for (tx, result) in txs.iter().zip(results.iter_mut()) {
+            if result.is_err() || !relevant(tx) {
+                continue;
+            }
+            let accepted = publication.as_ref().and_then(|(_, bound, selected)| {
+                if !tx.is_verifiable() || tx.entries.iter().flatten().any(|e| e.block_daa_score >= *bound) {
+                    return None;
+                }
+                let lock = AcceptedLock::open(policy, &tx.as_verifiable()).ok()?;
+                lock.admits(selected.state(), &[], &batch).ok()?.then_some(lock)
+            });
+            if let Some(lock) = accepted {
+                batch.push(lock);
+            } else {
+                *result = Err(refusal());
+            }
+        }
+        let unchanged = publication.is_some_and(|(generation, _, selected)| {
+            self.check_palw_historical_state_v1(&selected).is_ok()
+                && self.lkg_virtual_state.load_versioned().0 == generation
+                && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
+        });
+        if !unchanged {
+            for (tx, result) in txs.iter().zip(results) {
+                if result.is_ok() && relevant(tx) {
+                    *result = Err(refusal());
+                }
+            }
+        }
+    }
+
     /// Run once per authenticated batch, outside the virtual UTXO lock.
     /// Preserve the original relay order even after parallel script checks.
     pub(in crate::pipeline::virtual_processor::processor) fn admit_market_mempool_v1(
@@ -33,6 +97,7 @@ impl VirtualStateProcessor {
         txs: &[MutableTransaction],
         results: &mut [TxResult<()>],
     ) {
+        self.admit_external_locks_v1(state, txs, results);
         if self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score).is_none()
             || !txs.iter().zip(results.iter()).any(|(tx, result)| result.is_ok() && is_order(&tx.tx))
         {
