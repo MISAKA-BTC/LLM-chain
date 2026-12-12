@@ -1,6 +1,6 @@
 //! Bounded publication through the existing authorized local heartbeat packet.
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
-use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,tx::Transaction};
+use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,tx::{Transaction, TransactionOutpoint}};
 use misaka_palw_remote::tb1_exposure::exec_input::registered_audit::minimal_facts::{self,Cursor,Probe};
 use std::{collections::{VecDeque,BTreeMap},io::{self,Write},path::{Path,PathBuf},fs::OpenOptions,os::unix::fs::OpenOptionsExt};
 use misaka_palw_remote::tb1_exposure::resident_authority::{ResidentMiningPurposeV2 as Purpose,ResidentMiningSettingsV2 as Settings};
@@ -46,6 +46,28 @@ fn select_final<T>(
         return Ok(Some(plan));
     }
     Ok(None)
+}
+
+// This is only a scheduling hint. The exact pinned spender and selected
+// UTXO are checked again by funding before any signature and publication.
+fn saved_final_available(
+    txs: &[Transaction], available: &impl Fn(TransactionOutpoint, &Transaction) -> bool,
+) -> io::Result<bool> {
+    if txs.len() != 3 {
+        return Err(invalid("resident Final lost its three signed members"));
+    }
+    let mut ready = true;
+    for (index, tx) in txs.iter().enumerate() {
+        let [input] = tx.inputs.as_slice() else {
+            return Err(invalid("resident Final changed its pinned input count"));
+        };
+        let point = input.previous_outpoint;
+        if txs[..index].iter().any(|prior| prior.inputs[0].previous_outpoint == point) {
+            return Err(invalid("resident Final repeated a pinned input"));
+        }
+        ready &= available(point, tx);
+    }
+    Ok(ready)
 }
 
 fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
@@ -222,15 +244,19 @@ impl Worker{
         let parent = serde_json::from_value::<Hash64>(packet["selectedParent"].clone())?;
         Ok(group.map(|id| (id, parent)))
     }
-    pub(super) fn next_plan(&mut self,native:&dyn ConsensusApi,params:&Params,tip:Hash64,epoch:u64)->io::Result<Option<Plan>>{
+    pub(super) fn next_plan(
+        &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64, epoch: u64,
+        available: impl Fn(TransactionOutpoint, &Transaction) -> bool,
+    ) -> io::Result<Option<Plan>> {
         if let Some((id, parent)) = self.active_group()? {
             let saved = self.groups.iter().find(|r| r.group == id)
                 .ok_or_else(|| invalid("active group lost immutable signed journal"))?;
-            // Leave a valid publication in place while its parent is current.
-            // After a sibling switch, offer at most alternating turns to the
-            // old packet. An unavailable source cannot starve the other lanes.
+            // The mempool can change even when tip does not. Keep a usable
+            // current packet in place, but let a blocked Final yield the turn.
+            // After a sibling switch offer the old packet alternating turns.
             if active_priority(&mut self.defer_stale, parent == tip)
                 && (parent == tip || action_journal::group_ready(&self.root, &saved.transactions, kaspa_core::time::unix_now())?)
+                && (saved.kind != 1 || saved_final_available(&saved.transactions, &available)?)
                 && let Some(plan) = self.preview(native, params, tip, epoch, saved.kind, saved.subject)?
                 && plan.id == id
             {
@@ -300,7 +326,8 @@ impl Worker{
                     return Ok(None);
                 }
                 if let Some(txs) = self.saved_members(&plan)?
-                    && !action_journal::group_ready(&self.root, txs, kaspa_core::time::unix_now())?
+                    && (!action_journal::group_ready(&self.root, txs, kaspa_core::time::unix_now())?
+                        || !saved_final_available(txs, &available)?)
                 {
                     return Ok(None);
                 }
@@ -389,6 +416,44 @@ mod tests{
         assert_eq!(queue.front(), Some(&h(3)));
         assert_eq!(select_final(&mut queue, |id| Ok((id == h(9)).then_some((15,id)))).unwrap(), Some(h(9)));
         assert_eq!(queue.front(), Some(&h(16)));
+    }
+
+    #[test]
+    fn dag_same_parent_conflicted_final_yields_then_reuses_only_its_own_inputs() {
+        use kaspa_consensus_core::tx::TransactionInput;
+        let h = Hash64::from_u64_word;
+        let group = |key| (0..3).map(|i| {
+            let mut tx = Transaction::default();
+            tx.inputs.push(TransactionInput::new(TransactionOutpoint::new(h(key), i), vec![1], 0, 0));
+            tx.finalize();
+            tx
+        }).collect::<Vec<_>>();
+        let a = group(1);
+        let b = group(2);
+        let blocked = a[1].inputs[0].previous_outpoint;
+        let available = |point, tx: &Transaction| {
+            assert_eq!(point, tx.inputs[0].previous_outpoint);
+            point != blocked
+        };
+        let mut turn = false;
+        assert!(!(active_priority(&mut turn, true) && saved_final_available(&a, &available).unwrap()));
+        let choose = |clear| {
+            let mut queue = VecDeque::from([h(1), h(2)]);
+            select_final(&mut queue, |claim| {
+                let first = claim == h(1);
+                let ready = saved_final_available(if first { &a } else { &b }, &|p, t| clear || available(p, t))?;
+                Ok(ready.then_some((if first { 10 } else { 11 }, claim)))
+            }).unwrap()
+        };
+        assert_eq!(choose(false), Some(h(2)));
+        assert_eq!(choose(true), Some(h(1)));
+        assert!(saved_final_available(&a[..2], &available).is_err());
+        // A competing spend must not hide a corrupt later member.
+        let mut corrupt = a.clone();
+        corrupt[2] = a[0].clone();
+        assert!(saved_final_available(&corrupt, &available).is_err());
+        corrupt[2].inputs.clear();
+        assert!(saved_final_available(&corrupt, &available).is_err());
     }
 
     fn configuration()->serde_json::Value{

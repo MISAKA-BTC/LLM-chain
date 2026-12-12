@@ -14,6 +14,13 @@ fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval(
         profile:h(11),original_admission:h(12),claim:h(13),original_block:h(14),work_key:h(15),execution_contract:h(16),
         four_roots:[h(17);4],result_commitment:h(13),operators:[h(18),h(19),h(20)],allocations:[h(21),h(22)],
         approval_ids:[h(23),h(24)],accepted}};
+    let preview = |state: &PalwChainStateV2| {
+        crate::palw_fast_worker_v1::minimal_review::FinalWorkV1::read_with_history(
+            &crate::config::params::TESTNET_PARAMS, state, row.receipt.claim, 10,
+            |_, _| panic!("no history reads before authenticated approval"),
+        )
+    };
+    assert!(preview(&state).unwrap().is_none());
     let token=VerifiedMinimalApprovalV1{receipt:row.receipt};
     assert!(token.check_selected_state(&state).is_err(), "a retained token cannot authorize an absent selected receipt");
     let bytes=borsh::to_vec(&row).unwrap();let k=key(APPROVED,row.receipt.claim);
@@ -21,6 +28,7 @@ fn an_advertised_dual_receipt_without_native_sources_never_restores_as_approval(
     scan_row(&k,&mut reader).unwrap();assert_eq!(reader.remaining(),0);
     route.aux.insert((TABLE,k),bytes);state.kernel_route=Some(route);state.last_point=Some(accepted);
     assert!(state.verified_minimal_approval(row.receipt.claim).is_err());
+    assert!(preview(&state).is_err());
     assert!(token.check_selected_state(&state).is_err(), "matching advertised bytes are not native evidence");
     assert!(validate_restored_state(&state).is_err());
 }

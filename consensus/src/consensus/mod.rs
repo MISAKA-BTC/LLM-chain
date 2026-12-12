@@ -2591,13 +2591,13 @@ impl ConsensusApi for Consensus {
     }
     fn palw_minimal_final_payloads_v1(&self, tip: BlockHash, claim: Hash64)
         -> std::io::Result<Option<kaspa_consensus_core::palw_fast_worker_v1::minimal_review::FinalWorkV1>> {
-        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::{original_locator,FinalWorkV1};
+        use kaspa_consensus_core::palw_fast_worker_v1::minimal_review::FinalWorkV1;
         self.with_gc2_candidate_clock(tip,|_,daa| {
             self.virtual_processor.gc2_checked_history_read_v1(||self.read_holder_state(tip,|state,_| {
-                let Some((original,execution))=original_locator(state,claim)? else{return Ok(None)};
-                let origin=self.virtual_processor.qf1_source_block_at(state,original).map_err(std::io::Error::other)?;
-                let close=self.virtual_processor.qf1_source_block_at(state,execution).map_err(std::io::Error::other)?;
-                FinalWorkV1::read(&self.config.params,state,claim,daa,&origin,&close)
+                FinalWorkV1::read_with_history(&self.config.params, state, claim, daa, |original, execution| {
+                    let load = |block| self.virtual_processor.qf1_source_block_at(state, block).map_err(std::io::Error::other);
+                    Ok((load(original)?, load(execution)?))
+                })
             }))
         })
     }

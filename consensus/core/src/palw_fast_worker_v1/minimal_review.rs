@@ -133,9 +133,20 @@ pub struct FinalWorkV1{
 impl FinalWorkV1{
     pub fn read(params:&crate::config::params::Params,state:&PalwChainStateV2,claim:Hash64,candidate_daa:u64,
         original:&Block,close:&Block)->io::Result<Option<Self>>{
+        Self::read_with_history(params, state, claim, candidate_daa, |_, _| Ok((original.clone(), close.clone())))
+    }
+
+    /// Check the selected approval once before fetching either retained body.
+    /// A live Original still awaiting review needs no historical I/O on a Final turn.
+    pub fn read_with_history(
+        params: &crate::config::params::Params, state: &PalwChainStateV2, claim: Hash64, candidate_daa: u64,
+        load: impl FnOnce(Hash64, Hash64) -> io::Result<(Block, Block)>,
+    ) -> io::Result<Option<Self>> {
         use crate::palw_tb1::qf1_work_carrier::{FINAL_TAG,TAG,resolve_final_work,FinalPacketTerms};
         if state.verified_minimal_approval(claim)?.is_none(){return Ok(None)}
         let Some((origin,exec))=original_locator(state,claim)? else{return Ok(None)};
+        let (original, close) = load(origin, exec)?;
+        let (original, close) = (&original, &close);
         if origin!=original.hash()||exec!=close.hash(){return Err(invalid("minimal Final history locator differs"));}
         let Some(history)=HistoryWork::for_minimal_original_v2(state,claim,original,close).map_err(history_error)? else{return Ok(None)};
         let source=state.gc2_original_source(claim)?.ok_or_else(||invalid("minimal Final source missing"))?;
