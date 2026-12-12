@@ -493,33 +493,33 @@ impl AsyncService for HolderService {
                 // admission without holding up already accepted obligations.
                 let archive_admission = self.managed_gc.as_ref()
                     .and_then(|gc|gc.try_lock().ok().map(|gc|gc.admission_available())).unwrap_or(false);
-                let (exchange_open, fees_open, material_tasks) = session
+                let (exchange_open, fees_open, material_tasks, transfer_work) = session
                     .spawn_blocking(move |api| {
                         if api.is_consensus_in_transitional_ibd_state() {
-                            return (false, false, Vec::new());
+                            return (false, false, Vec::new(), None);
                         }
                         let Ok(head) = api.get_header(api.get_sink()) else {
-                            return (false, false, Vec::new());
+                            return (false, false, Vec::new(), None);
                         };
                         let mut holder = holder.lock().unwrap();
                         let holder = match &mut holder.worker {
                             Worker::MinimalMiner(worker) => {
                                 worker.poll(api, &config.params, head.hash);
-                                return (false, false, Vec::new());
+                                return (false, false, Vec::new(), None);
                             }
                             Worker::Minimal(worker) => {
                                 worker.poll(api, &config.params, head.hash);
-                                return (false, false, Vec::new());
+                                return (false, false, Vec::new(), None);
                             }
                             Worker::Panel(panel) => {
                                 panel.poll(api, &config.params, head.hash);
-                                return (false, false, Vec::new());
+                                return (false, false, Vec::new(), None);
                             }
                             Worker::Material { fees } => {
                                 let tasks = holder_panel_policy_at(&config.params, head.daa_score)
                                     .map(|_| fees.material_tasks())
                                     .unwrap_or_default();
-                                return (false, false, tasks);
+                                return (false, false, tasks, None);
                             }
                             Worker::Successor(exchange) => {
                                 exchange.set_new_payload_admission(archive_admission);
@@ -527,12 +527,16 @@ impl AsyncService for HolderService {
                                     || config.params.palw_t12_initial_recovery_active_at(head.daa_score)
                                     || config.params.palw_tb1_common_roles_active_at(head.daa_score)
                                 {
-                                    exchange.poll(api);
-                                    return (false, exchange.has_funding(), Vec::new());
+                                    #[cfg(feature = "private-integration-clock")]
+                                    let measured = config.params.is_paid_devnet() && kaspa_core::time::test_clock::active();
+                                    #[cfg(not(feature = "private-integration-clock"))]
+                                    let measured = false;
+                                    let transfer = exchange.poll(api, measured);
+                                    return (false, exchange.has_funding(), Vec::new(), transfer);
                                 }
-                                return (false, false, Vec::new());
+                                return (false, false, Vec::new(), None);
                             }
-                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new()),
+                            _ if holder_plan_at(&config.params, head.daa_score).is_none() => return (false, false, Vec::new(), None),
                             Worker::Bootstrap(holder) => holder,
                         };
                         holder.poll(api);
@@ -548,6 +552,7 @@ impl AsyncService for HolderService {
                                     })
                             }),
                             holder.fees.as_ref().map(ReadyFees::material_tasks).unwrap_or_default(),
+                            None,
                         )
                     })
                     .await;
@@ -586,7 +591,7 @@ impl AsyncService for HolderService {
                     .await
                     .unwrap()
                 } else {
-                    Duration::from_millis(500)
+                    successor_exchange::after_transfer(transfer_work)
                 };
                 tokio::select! {_=self.shutdown.listener.clone()=>break,_=tokio::time::sleep(delay)=>()}
             }

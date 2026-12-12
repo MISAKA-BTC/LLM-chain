@@ -47,9 +47,30 @@ impl Outbound {
     }
 }
 
+/// A completed, previously unseen transfer can account for work already
+/// spent in the 500 ms poll period. No overlap or accumulated catch-up.
+/// Idle, failed and duplicate polls keep the full backoff.
+pub(crate) fn after_transfer(work: Option<std::time::Duration>) -> std::time::Duration {
+    use std::time::Duration;
+    Duration::from_millis(500).saturating_sub(work.unwrap_or_default()).max(Duration::from_millis(25))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_transfer_keeps_a_minimum_period_and_never_borrows_time() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        assert_eq!(after_transfer(None), ms(500));
+        assert_eq!(after_transfer(Some(ms(300))), ms(200));
+        for cost in [0, 1, 475, 500, 999, 2000] {
+            let rest = after_transfer(Some(ms(cost)));
+            assert!(rest >= ms(25) && ms(cost) + rest >= ms(500));
+        }
+        assert_eq!(after_transfer(None), ms(500));
+    }
 
     const CUTS: [Cut; 3] = [(3482, 1800), (3330, 1850), (3694, 1900)];
 

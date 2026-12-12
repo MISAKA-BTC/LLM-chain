@@ -1,6 +1,7 @@
 //! The lower seat opens each bounded exchange. A receiver may request a
 //! delivery again after restart; custody verifies the original private record.
 mod dealer_routes;
+pub(super) use dealer_routes::after_transfer;
 mod freeze_votes;
 pub(in crate::palw_tb1_holder) mod funding;
 pub(super) use funding::SendPermit;
@@ -311,13 +312,17 @@ impl Exchange {
         self.fees.is_some() || self.deferred_duty.is_some() || self.additional_successor.is_some()
     }
 
-    pub(super) fn poll(&mut self, native: &dyn ConsensusApi) {
+    pub(super) fn poll(&mut self, native: &dyn ConsensusApi, measure_transfer: bool) -> Option<Duration> {
+        let sample = measure_transfer.then(|| (self.done, Instant::now()));
         if let Err(e) = self.tick(native) {
             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 kaspa_core::warn!("[palw-tb1-holder] successor dealer exchange: {e}");
                 self.last_warning = Some(Instant::now());
             }
+            return None;
         }
+        let (before, started) = sample?;
+        self.done.iter().zip(before).any(|(&now, old)| now && !old).then(|| started.elapsed())
     }
 
     /// The preparation fixes the exact close blue score. A skipped score has no close.
