@@ -246,6 +246,11 @@ impl PublicActivationV1 {
         // predecessor remains the exact retained object and is never inferred
         // by clearing prospective fields from the running configuration.
         let mut preserved = current.clone();
+        // The four-DB audit calls this directly. Admit the later ROLE fence
+        // only if it authenticates this exact installed GC2 configuration.
+        if let Some(release) = preserved.palw_common_role_release_v2.take() {
+            release.validate_predecessor(&preserved).map_err(|_| ProfileError::LegacyRules)?;
+        }
         preserved.palw_public_gc2 = None;
         preserved.palw_public_gc2_predecessor = None;
         preserved.palw_exec_schedule = base.palw_exec_schedule;
@@ -578,6 +583,28 @@ mod tests {
         let mut wrong = activation;
         wrong.adoption_v2.as_mut().unwrap().prior_params_id = kaspa_hashes::Hash::from_bytes([9; 32]);
         assert_eq!(wrong.validate_against_base(&prior), Err(ProfileError::LegacyRules));
+    }
+
+    #[test]
+    fn public_audit_authenticates_the_exact_profile_before_the_role_fence() {
+        use crate::config::params::CommonRoleReleaseV2;
+        let (prior, activation) = fixture_v2();
+        let mut current = prior.clone();
+        current.install_public_gc2_profile(activation, prior.clone()).unwrap();
+        let gc2_daa = activation.manifest.activation_daa;
+        let activation_daa = (gc2_daa + 1..).find(|n| !current.fence_schedule_v1().contains(n)).unwrap();
+        let release = CommonRoleReleaseV2 {
+            genesis: current.genesis.hash,
+            prior_params_id: current.consensus_params_id(),
+            prior_schedule_id: current.consensus_schedule_id(),
+            activation_daa,
+        };
+        assert!(current.install_common_role_release_v2(CommonRoleReleaseV2 { activation_daa: gc2_daa - 1, ..release }).is_err());
+        current.install_common_role_release_v2(release).unwrap();
+        activation.validate_current(&current).unwrap();
+        assert_eq!(current.public_gc2_predecessor().unwrap().consensus_params_id(), prior.consensus_params_id());
+        current.palw_common_role_release_v2.as_mut().unwrap().prior_params_id = prior.consensus_params_id();
+        assert_eq!(activation.validate_current(&current), Err(ProfileError::LegacyRules));
     }
 
     #[test]

@@ -163,8 +163,10 @@ impl Policy {
 
     /// Keep the original reservation size. A prospective assignment has to fit
     /// the release index in addition to every retained row its policy allows.
-    pub fn reserves_common_role_release_v2(&self, max_candidates: u32) -> bool {
-        let extra_role = if self.original_window { Self::SCHEDULE_ROWS } else { 0 };
+    pub(crate) fn reserves_common_role_release_v2(&self, max_candidates: u32, has_gc2: bool) -> bool {
+        // Public GC2 can fund split schedules on the original testnet table
+        // even when its isolated original_window flag is false.
+        let extra_role = if self.original_window || has_gc2 { Self::SCHEDULE_ROWS } else { 0 };
         self.reserves_public_evidence_with_role_rows(max_candidates, extra_role + COMMON_ROLE_RELEASE_V2_BYTES)
     }
 
@@ -1345,9 +1347,11 @@ mod joint_ready_storage_tests {
 
     #[test]
     fn release_index_does_not_spend_legacy_or_successor_storage_twice() {
-        for mut policy in [TESTNET12_INITIAL_POLICY, ORIGINAL_WINDOW_POLICY] {
+        for (mut policy, has_gc2) in [
+            (TESTNET12_INITIAL_POLICY, false), (TESTNET12_INITIAL_POLICY, true), (ORIGINAL_WINDOW_POLICY, true)
+        ] {
             let covered = |p: &Policy| {
-                if p.original_window { p.reserves_schedule_consents(4) } else { p.reserves_public_evidence(4) }
+                if p.original_window || has_gc2 { p.reserves_schedule_consents(4) } else { p.reserves_public_evidence(4) }
             };
             let (mut low, mut high) = (0, policy.phases[2][8].0[5]);
             while low < high {
@@ -1357,10 +1361,10 @@ mod joint_ready_storage_tests {
             }
             policy.phases[2][8].0[5] = low + 206;
             assert!(covered(&policy));
-            assert!(!policy.reserves_common_role_release_v2(4));
+            assert!(!policy.reserves_common_role_release_v2(4, has_gc2));
             policy.phases[2][8].0[5] += 1;
-            assert!(policy.reserves_common_role_release_v2(4));
-            assert!(!policy.reserves_common_role_release_v2(5));
+            assert!(policy.reserves_common_role_release_v2(4, has_gc2));
+            assert!(!policy.reserves_common_role_release_v2(5, has_gc2));
         }
     }
 

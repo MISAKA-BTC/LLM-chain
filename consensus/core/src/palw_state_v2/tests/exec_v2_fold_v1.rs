@@ -3018,7 +3018,9 @@ mod amendment_1 {
         let mixed_repeat = replay_and_fold(&mixed_after, 56, 150, &active);
         for (_, bond) in seats {
             assert_eq!(mixed_due.tb1_holder_balance(bond).unwrap(), 3);
-            let prior = state.bmr1_source(bond).unwrap().reserved;
+            // move_hold creates a source with zero reserved on first use.
+            let prior = state.bmr1_source(bond).map_or(0, |source| source.reserved);
+            assert_eq!(mixed_due.bmr1_source(bond).unwrap().reserved, prior + 3);
             for s in [&mixed_after, &mixed_repeat] {
                 assert_eq!(s.tb1_holder_balance(bond).unwrap(), 1);
                 assert_eq!(s.bmr1_source(bond).unwrap().reserved, prior + 1);

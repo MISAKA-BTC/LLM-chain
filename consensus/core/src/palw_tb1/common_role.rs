@@ -53,7 +53,8 @@ impl CommonRoleTerms {
 
     pub fn check_release_storage_at(&self, params: &Params, acceptance_daa: u64) -> Result<(), &'static str> {
         if params.palw_common_role_release_v2_active_at(acceptance_daa)
-            && !params.palw_tb1_stage_capacity_policy().is_some_and(|p| p.reserves_common_role_release_v2(self.max_candidates))
+            && !params.palw_tb1_stage_capacity_policy()
+                .is_some_and(|p| p.reserves_common_role_release_v2(self.max_candidates, params.isolated_gc2_profile().is_some()))
         {
             return Err("new ROLE release index exceeds the original evidence reserve");
         }

@@ -23,7 +23,7 @@ impl CommonRoleReleaseV2 {
         h.write(crate::palw_tb1::stage_capacity::COMMON_ROLE_RELEASE_V2_BYTES.to_le_bytes());
     }
 
-    pub(super) fn validate_predecessor(&self, prior: &Params) -> Result<(), PalwModeV2Error> {
+    pub(crate) fn validate_predecessor(&self, prior: &Params) -> Result<(), PalwModeV2Error> {
         use PalwModeV2Error::Invalid;
         if prior.palw_common_role_release_v2.is_some()
             || prior.public_gc2_predecessor().is_some_and(|p| p.palw_common_role_release_v2.is_some())
@@ -41,6 +41,7 @@ impl CommonRoleReleaseV2 {
             || prior.palw_tb1_common_roles_cut().is_none_or(|cut| at <= cut)
             || prior.palw_common_recovery_cut().is_none_or(|cut| at <= cut)
             || prior.palw_current_protocol_cut().is_none_or(|cut| at <= cut)
+            || prior.isolated_gc2_profile().is_some_and(|p| at <= p.manifest().activation_daa)
             || !prior.palw_common_admission_active_at(at)
             || prior.palw_bmr1_policy.is_none_or(|policy| at <= policy.from_daa)
             || prior.palw_tb1_recovery_signing_profile().is_none()
@@ -48,7 +49,9 @@ impl CommonRoleReleaseV2 {
         {
             return Err(Invalid("ROLE release v2 needs a distinct finite fence after funded common duties"));
         }
-        if !prior.palw_tb1_stage_capacity_policy().is_some_and(|p| p.reserves_common_role_release_v2(4)) {
+        if !prior.palw_tb1_stage_capacity_policy()
+            .is_some_and(|p| p.reserves_common_role_release_v2(4, prior.isolated_gc2_profile().is_some()))
+        {
             return Err(Invalid("common ROLE evidence stock cannot retain the v2 release index"));
         }
         Ok(())

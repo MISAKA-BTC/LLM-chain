@@ -1340,7 +1340,13 @@ pub(super) fn resolve_exact_pending_v18(
     b.native_reservation.grow_v1(requests).map_err(PalwStateV2Error::NativeResource)?;
     let closed = super::palw_claim_local_compact_sources_v1::PalwClosedClaimSourceV1 {
         version: 1,
-        ruleset: row.ruleset,
+        // Pending was authenticated at removal. A5 is a new row written at
+        // closed_at, which may now be on the other side of the ROLE fence.
+        ruleset: if b.extras.common_role_release_v2 {
+            b.extras.native_fact_ruleset.ok_or_else(|| err(bad("terminal18 missing native closure writer")))?
+        } else {
+            row.ruleset
+        },
         claim: id,
         birth: row.birth,
         original: row.original.clone(),

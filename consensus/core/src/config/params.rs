@@ -7481,6 +7481,11 @@ impl Params {
             configured.install_gc2_capacity(capacity)?;
         }
         if let Some(value) = release.or(installed_release) {
+            // Match GenesisManifest::assemble on a finalized isolated genesis.
+            // It has no dedicated testnet-12 holder recovery.
+            if configured.is_paid_devnet() {
+                configured.palw_t12_initial_recovery_v1 = None;
+            }
             configured.install_common_role_release_v2(value)?;
         }
         Ok(configured)

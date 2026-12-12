@@ -572,6 +572,8 @@ mod tests {
         // neighbour that happens to share one. A hand-written list cannot pass this.
         let mut probe = palw_rc_shipped_params();
         let names: Vec<&'static str> = probe.palw_fences_v1().into_iter().map(|(n, _)| n).collect();
+        probe_isolated_capacity();
+        let names: Vec<_> = names.into_iter().filter(|&n| n != "palw_gc2_capacity_v1").collect();
         for (i, name) in names.iter().enumerate() {
             let at = ForkActivation::new(9_000_000 + i as u64);
             set_fence_for_probe(&mut probe, name, at);
@@ -618,6 +620,36 @@ mod tests {
     /// Write one named fence on a probe `Params`. A `match` rather than reflection, so a fence
     /// added to `Params` and not to `palw_fences_v1` cannot reach here at all, and one added to
     /// both but not here fails the probe by name instead of passing silently.
+    // The isolated descriptor is bound to a real P2 dealer window (20..200).
+    // A public GC2 profile supersedes isolated_gc2 on the same Params, so probe
+    // the two mutually exclusive capabilities on their own schedules.
+    fn probe_isolated_capacity() {
+        #[cfg(feature = "private-integration-config")]
+        {
+            let build = |height: u64| {
+                let mut params = crate::config::params::DEVNET_PARAMS;
+                let (profile, mut capacity) = crate::palw_gc2::capacity_v1::fixture();
+                capacity.activation_daa = height;
+                capacity.rules.court.from_daa = height;
+                capacity.adoption_anchor.daa_score = height - 1;
+                params.isolated_gc2 = Some(profile.with_capacity(capacity).unwrap());
+                assert!(params.palw_fences_v1().contains(&("palw_gc2_capacity_v1", Some(ForkActivation::new(height)))));
+                assert!(fork_id_gate_fences_v1(&params).contains(&height));
+                params
+            };
+            let (early, late) = (build(101), build(102));
+            assert_ne!(early.consensus_params_id(), late.consensus_params_id());
+            assert_ne!(early.consensus_schedule_id(), late.consensus_schedule_id());
+            assert_eq!(early.consensus_identity_id(), late.consensus_identity_id());
+            assert_ne!(fork_id_v1(&early, 101).fired, fork_id_v1(&late, 101).fired);
+        }
+        #[cfg(not(feature = "private-integration-config"))]
+        for params in [devnet_shipped_params(), palw_rc_shipped_params()] {
+            assert!(params.palw_fences_v1().contains(&("palw_gc2_capacity_v1", None)));
+            assert!(params.isolated_gc2_profile().and_then(|p| p.capacity()).is_none());
+        }
+    }
+
     fn set_fence_for_probe(params: &mut Params, name: &str, at: ForkActivation) {
         let court = || crate::config::params::current_protocol_config_tests::funded_court_fixture(at.daa_score());
         match name {
@@ -711,6 +743,19 @@ mod tests {
                 // already assigned by the all-fences iteration above.
                 params.palw_public_gc2 = Some(activation.adopt(&prior).unwrap());
                 params.palw_public_gc2_predecessor = Some(Box::new(prior));
+            }
+            "palw_fast_final600" => {
+                let id = crate::Hash64::from_u64_word;
+                params.palw_fast_final600 = Some(crate::palw_fast_final600::FastFinalProfileV1 {
+                    network: crate::palw_attempt_v2::palw_network_domain_v2_for(
+                        params.net.to_string().as_bytes(), Some(params.genesis.hash)),
+                    activation_daa: at.daa_score(),
+                    origin_ms: 1_700_000_000_000,
+                    capacity_commitment: id(2), carrier_policy: id(3), job_class: id(4),
+                    court: crate::palw_tb1::winner_capacity::fast_court::test_policy(),
+                    economics: None, meter: None, retarget: None, max_jobs_per_cycle: 1,
+                    review: None, max_payload_bytes: 1_024,
+                });
             }
             "palw_ticket_qualified_panel_v1" => params.palw_ticket_qualified_panel_v1 = Some(at),
             "palw_moe3_market_burn_v2" => params.palw_moe3_market_burn_v2 = Some(at),
@@ -1452,6 +1497,10 @@ mod tests {
         let base = palw_rc_shipped_params();
         let mut unhashed = Vec::new();
         for (name, _) in base.palw_fences_v1() {
+            if name == "palw_gc2_capacity_v1" {
+                probe_isolated_capacity();
+                continue;
+            }
             let mut early = base.clone();
             set_fence_for_probe(&mut early, name, ForkActivation::new(9_000_000));
             let mut late = base.clone();
