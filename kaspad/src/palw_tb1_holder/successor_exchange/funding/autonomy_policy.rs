@@ -587,6 +587,8 @@ mod tests {
         first.binding = digest(&original);
         policy.reserve(root.path(), &config, first).unwrap();
         let mut old = record(2);
+        // The two formats share the signed policy's original 150 sompi cap.
+        old.fee_sompi = 50;
         let legacy = old.action;
         old.binding = digest(&bytes());
         policy.reserve(root.path(), &config, old).unwrap();

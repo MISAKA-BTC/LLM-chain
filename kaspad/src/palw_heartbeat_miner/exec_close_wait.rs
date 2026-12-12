@@ -13,10 +13,57 @@ use kaspa_consensus_core::{
     api::ConsensusApi,
     palw_tb1::{
         common_role::{RoleSource, qualification_root},
+        exec_close_carrier::EXEC_CLOSE_CARRIER_TAG,
+        panel_policy::PANEL_CLOSE_TAG,
         rebootstrap::{RecoveryPurpose, RecoveryRound},
         vss_public::successor_ready::{SuccessorReadyCut, selected_role_ready_cut},
     },
+    subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
 };
+
+/// Classify the non-coinbase part of an already adapted native template.
+/// This is a scheduling hint only. The builder and adapter remain responsible
+/// for the signed group, selected parent, cut and exact close eligibility.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Traffic {
+    Transfers,
+    Close(RecoveryPurpose),
+    OtherService,
+}
+
+impl Traffic {
+    pub(super) fn ends_wait(self, purpose: RecoveryPurpose) -> bool {
+        match self {
+            Self::Transfers => false,
+            Self::Close(found) => found == purpose,
+            Self::OtherService => true,
+        }
+    }
+}
+
+pub(super) fn traffic(body: &[Transaction]) -> Traffic {
+    let mut traffic = Traffic::Transfers;
+    for tx in body {
+        if tx.subnetwork_id.is_native() {
+            continue;
+        }
+        // Preserve priority for Court, safety and any unknown service. A
+        // companion member may precede the primary marker in an EXEC group.
+        traffic = Traffic::OtherService;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
+            continue;
+        }
+        match tx.payload.first_chunk::<8>() {
+            Some(tag) if tag == EXEC_CLOSE_CARRIER_TAG => return Traffic::Close(RecoveryPurpose::Exec),
+            Some(tag) if tag == PANEL_CLOSE_TAG => return Traffic::Close(RecoveryPurpose::Panel),
+            // Native common ROLE freeze tag in resolve_common_tb1_role.
+            Some(b"TB1CRF01") => return Traffic::Close(RecoveryPurpose::Role),
+            _ => {}
+        }
+    }
+    traffic
+}
 
 fn at_close(schedule: &RecoveryRound, blue: u64, daa: u64) -> bool {
     blue == schedule.vss_and_freeze_blue[5]
@@ -75,6 +122,28 @@ impl CloseWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_admissions_cannot_end_a_close_wait_or_spoof_a_service_marker() {
+        use kaspa_consensus_core::{constants::TX_VERSION, subnets::SUBNETWORK_ID_NATIVE};
+        let tx = |subnet, payload: &[u8]| Transaction::new(TX_VERSION, vec![], vec![], 0, subnet, 0, payload.to_vec());
+        let transfer = tx(SUBNETWORK_ID_NATIVE, &[]);
+        assert!(traffic(&[]) == Traffic::Transfers);
+        let court = tx(SUBNETWORK_ID_PALW_LIFECYCLE, kaspa_consensus_core::palw_tb1::panel_material::REQUEST_TAG);
+        assert!(traffic(&[transfer.clone(), court]).ends_wait(RecoveryPurpose::Role));
+        for (tag, purpose) in [
+            (EXEC_CLOSE_CARRIER_TAG, RecoveryPurpose::Exec),
+            (PANEL_CLOSE_TAG, RecoveryPurpose::Panel),
+            (b"TB1CRF01", RecoveryPurpose::Role),
+        ] {
+            assert!(!traffic(&[transfer.clone(), tx(SUBNETWORK_ID_NATIVE, tag)]).ends_wait(purpose));
+            let carrier = tx(SUBNETWORK_ID_PALW_LIFECYCLE, tag);
+            let detected = traffic(&[transfer.clone(), carrier]);
+            for expected in RecoveryPurpose::ORDERED {
+                assert_eq!(detected.ends_wait(expected), expected == purpose);
+            }
+        }
+    }
 
     fn schedule(close: u64, release: u64, end: u64) -> RecoveryRound {
         RecoveryRound {

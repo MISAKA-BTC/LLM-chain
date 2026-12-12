@@ -785,47 +785,65 @@ impl PalwHeartbeatMinerService {
         let watch_empty = ordinary && !local_packet && template.block.transactions.len() == 1
             && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty();
         let parent = template.selected_parent_hash;
+        // A remote holder can deliver the exact close through the pool.
+        // A native transfer alone must neither bypass nor end the single wait.
+        // Do not delay a local packet, EVM work or another service carrier.
+        #[cfg(feature = "private-integration-clock")]
+        let close_wait = if ordinary && !local_packet && kaspa_core::time::test_clock::active()
+            && self.flow_context.config.params.is_paid_devnet()
+            && template.block.evm_payload.transactions.is_empty() && template.block.evm_payload.system_ops.is_empty()
+            && exec_close_wait::traffic(&template.block.transactions[1..]) == exec_close_wait::Traffic::Transfers
+        {
+            let started = std::time::Instant::now();
+            let tip = template.selected_parent_hash;
+            let blue = header0.blue_score;
+            let daa = header0.daa_score;
+            let expected = parents.clone();
+            let prepared = session.clone().spawn_blocking(move |api| {
+                let purpose = exec_close_wait::prepared_close(api, tip, blue, daa)?;
+                (api.get_sink() == tip && api.get_virtual_parents() == expected).then_some(purpose)
+            }).await;
+            prepared.filter(|_| self.close_wait.take(blue)).map(|purpose| (purpose, started))
+        } else {
+            None
+        };
         let better = template_refresh::on_admission(admitted, sample, || async {
             mining.clear_cached_template();
             let Ok(fresh) = mining.clone().get_block_template(session, miner_data.clone()).await else { return false };
             if fresh.selected_parent_hash != parent { return false; }
             let Ok((adapted, earliest)) = session.heartbeat_adapt_block_template(fresh) else { return false };
-            adapted.selected_parent_hash == parent && adapted.block.transactions.len() > 1
-                && earliest <= kaspa_core::time::unix_now()
-        });
-        // An exact-close carrier may arrive from another holder over P2P.
-        // Yield a local empty template once; new transactions and parents
-        // still take the ordinary template and validation path.
-        #[cfg(feature = "private-integration-clock")]
-        if watch_empty && kaspa_core::time::test_clock::active() && self.flow_context.config.params.is_paid_devnet() {
-            let tip = template.selected_parent_hash;
-            let blue = header0.blue_score;
-            let daa = header0.daa_score;
-            let expected = parents.clone();
-            let started = std::time::Instant::now();
-            let prepared = session.clone().spawn_blocking(move |api| {
-                let purpose = exec_close_wait::prepared_close(api, tip, blue, daa)?;
-                (api.get_sink() == tip && api.get_virtual_parents() == expected).then_some(purpose)
-            }).await;
-            if let Some(purpose) = prepared.filter(|_| self.close_wait.take(blue)) {
-                let duty = purpose.name();
-                info!("[{PALW_HEARTBEAT}] waiting once for paid {duty} at parent={tip} blue={blue} daa={daa}");
-                let reason = tokio::select! {
-                    live = self.tick(exec_close_wait::MAX_WAIT.saturating_sub(started.elapsed())) => {
-                        if !live { return Ok(PassOutcomeV1::Idle); }
-                        "bounded wait elapsed"
-                    },
-                    () = better => "eligible pool template",
-                    () = async {
-                        while session.get_virtual_parents() == parents {
-                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        }
-                    } => "virtual parents moved",
-                };
-                info!("[{PALW_HEARTBEAT}] {duty} wait ended at parent={tip} blue={blue}: {reason}");
-                mining.clear_cached_template();
-                return Ok(PassOutcomeV1::Waited);
+            if adapted.selected_parent_hash != parent || earliest > kaspa_core::time::unix_now() {
+                return false;
             }
+            #[cfg(feature = "private-integration-clock")]
+            if let Some((purpose, _)) = close_wait {
+                if !adapted.block.evm_payload.transactions.is_empty() || !adapted.block.evm_payload.system_ops.is_empty() {
+                    return true;
+                }
+                return exec_close_wait::traffic(&adapted.block.transactions[1..]).ends_wait(purpose);
+            }
+            adapted.block.transactions.len() > 1
+        });
+        #[cfg(feature = "private-integration-clock")]
+        if let Some((purpose, started)) = close_wait {
+            let (tip, blue, daa) = (parent, header0.blue_score, header0.daa_score);
+            let duty = purpose.name();
+            info!("[{PALW_HEARTBEAT}] waiting once for paid {duty} at parent={tip} blue={blue} daa={daa}");
+            let reason = tokio::select! {
+                live = self.tick(exec_close_wait::MAX_WAIT.saturating_sub(started.elapsed())) => {
+                    if !live { return Ok(PassOutcomeV1::Idle); }
+                    "bounded wait elapsed"
+                },
+                () = better => "eligible pool template",
+                () = async {
+                    while session.get_virtual_parents() == parents {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                } => "virtual parents moved",
+            };
+            info!("[{PALW_HEARTBEAT}] {duty} wait ended at parent={tip} blue={blue}: {reason}");
+            mining.clear_cached_template();
+            return Ok(PassOutcomeV1::Waited);
         }
         let refresh = template_refresh::Refresh::default();
         let signal = refresh.clone();

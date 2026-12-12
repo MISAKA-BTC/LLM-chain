@@ -1120,6 +1120,13 @@ impl VirtualStateProcessor {
         if !lane.activation.is_active(daa_window.daa_score) {
             return Err(RuleError::UnknownPowAlgoId(POW_ALGO_ID_PALW_ROUND_V1));
         }
+        // Match check_header_version at the lane's own DAA. Neither TX nor
+        // SLICE can reuse the standard template's GC2 order after reparenting.
+        let version = exec_lane_template_version(
+            daa_window.daa_score,
+            self.evm_activation_daa_score,
+            self.native_redemption_params_v33.isolated_gc2_profile_at(daa_window.daa_score).is_some(),
+        )?;
         // This header can fall on a different side of transport activation
         // than the virtual DAA used during initial transaction selection.
         if round.is_some()
@@ -1198,11 +1205,6 @@ impl VirtualStateProcessor {
             // An `EXEC_SLICE` carries no user transaction batch: the coinbase alone.
             transactions.truncate(1);
         }
-        let version = if daa_window.daa_score >= self.evm_activation_daa_score {
-            kaspa_consensus_core::constants::EVM_HEADER_VERSION
-        } else {
-            BLOCK_VERSION
-        };
         let evm_payload = kaspa_consensus_core::evm::EvmExecutionPayload::default();
         let mut header = Header::new_finalized(
             version,
@@ -1242,6 +1244,14 @@ impl VirtualStateProcessor {
     }
 }
 
+fn exec_lane_template_version(daa: u64, evm_activation_daa: u64, gc2_active: bool) -> Result<u16, RuleError> {
+    let version = if daa >= evm_activation_daa { kaspa_consensus_core::constants::EVM_HEADER_VERSION } else { BLOCK_VERSION };
+    if gc2_active {
+        return Err(RuleError::WrongBlockVersion(version, kaspa_consensus_core::header::GC2_HEADER_VERSION));
+    }
+    Ok(version)
+}
+
 fn round_template_projected_tip_v1(
     running_tip: u64,
     txid: TransactionId,
@@ -1262,13 +1272,31 @@ fn round_template_projected_tip_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::round_template_projected_tip_v1;
+    use super::{RuleError, exec_lane_template_version, round_template_projected_tip_v1};
     use kaspa_consensus_core::{
         blockhash::ORIGIN,
+        constants::{BLOCK_VERSION, EVM_HEADER_VERSION},
+        header::GC2_HEADER_VERSION,
         palw_state_v2::PalwBlockContextV2,
         palw_tokenizer_registration_carriage_v1::{TokenizerRegistrationCarrierContextV1, TokenizerRegistrationFeeV1},
     };
     use kaspa_hashes::Hash64;
+
+    #[test]
+    fn exec_lane_template_preserves_legacy_versions_across_evm_activation() {
+        assert_eq!(exec_lane_template_version(19, 20, false).unwrap(), BLOCK_VERSION);
+        assert_eq!(exec_lane_template_version(20, 20, false).unwrap(), EVM_HEADER_VERSION);
+    }
+
+    #[test]
+    fn exec_lane_template_refuses_both_legacy_versions_when_gc2_is_active() {
+        for (daa, legacy) in [(19, BLOCK_VERSION), (20, EVM_HEADER_VERSION)] {
+            assert!(matches!(
+                exec_lane_template_version(daa, 20, true),
+                Err(RuleError::WrongBlockVersion(actual, GC2_HEADER_VERSION)) if actual == legacy
+            ));
+        }
+    }
 
     #[test]
     fn round_template_tip_counts_only_matching_registration_burn() {

@@ -1090,6 +1090,18 @@ impl Exchange {
                 }
             }
         }
+        // A signed close has only one eligible parent. Give its payer a
+        // single attempt before the other lanes can return a transaction.
+        // A missing or throttled publication must not starve accepted work.
+        if self.selected_seat.is_some()
+            && let Some(current) = self.current_assignment
+            && current.import_epoch == status.epoch
+            && let Some(fees) = &self.fees
+            && let Some(index) = fees.rows.iter().position(|(id, name, _)| *id == current.assignment && name == "role-freeze.packet")
+            && let Some(tx) = self.funded_fee_rows(native, config, tip, status.epoch, &spent, Some(index))?
+        {
+            return Ok(Some(tx));
+        }
         if let Some(mut additional) = self.additional_successor.take() {
             let result = (|| -> io::Result<Option<Transaction>> {
                 if self.new_payload_admission
@@ -1153,6 +1165,18 @@ impl Exchange {
                 }
             }
         }
+        self.funded_fee_rows(native, config, tip, status.epoch, &spent, None)
+    }
+
+    fn funded_fee_rows(
+        &mut self,
+        native: &dyn ConsensusApi,
+        config: &Config,
+        tip: Hash64,
+        import: u64,
+        spent: &impl Fn(TransactionOutpoint) -> bool,
+        close_row: Option<usize>,
+    ) -> io::Result<Option<(Hash64, u64, Transaction)>> {
         let fees = self.fees.as_ref().ok_or_else(|| invalid("fee authority disappeared"))?;
         let head = native.get_header(tip).map_err(io::Error::other)?;
         let common_active = config.params.palw_tb1_common_roles_active_at(head.daa_score);
@@ -1161,22 +1185,22 @@ impl Exchange {
             return Ok(None);
         }
         let epoch = if common_active { native.palw_tb1_role_source(tip)? } else { None };
-        // A first-generation payer also has one exact ROLE freeze position.
-        // Give its own existing signed fee entry the first lookup on that
-        // parent, as the successor payer does; all funding checks below apply.
-        let next = epoch.as_ref().and_then(|source| {
-            let RoleSource::Common(epoch) = source else { return None };
-            let blue = head.blue_score.checked_add(1)?;
-            if !source.schedule().accepts_role_freeze_at(blue, native.get_virtual_daa_score()) {
-                return None;
-            }
-            fees.rows.iter().position(|(id, name, _)| *id == epoch.assignment && name == "role-freeze.packet")
-        }).unwrap_or(fees.next);
         let count = fees.rows.len();
-        for offset in 0..count {
-            let index = (next + offset) % count;
+        let (start, attempts) = close_row.map_or((fees.next, count), |index| (index, 1));
+        for offset in 0..attempts {
+            let index = (start + offset) % count;
             let fees = self.fees.as_mut().unwrap();
-            fees.next = (index + 1) % count;
+            if close_row.is_none() {
+                fees.next = (index + 1) % count;
+                if fees.rows[index].1 == "role-freeze.packet" {
+                    continue;
+                }
+            } else {
+                let Some(source @ RoleSource::Common(_)) = &epoch else { return Ok(None) };
+                if !role_freeze_due(source.schedule(), head.blue_score, native.get_virtual_daa_score()) {
+                    return Ok(None);
+                }
+            }
             let (assignment, name, point) = &fees.rows[index];
             let assignment = *assignment;
             let point = *point;
@@ -1185,7 +1209,7 @@ impl Exchange {
             let point = if earned_income {
                 let action = action_id(config.params.genesis.hash, assignment, &name)?;
                 let policy = fees.policy.as_mut().ok_or_else(|| invalid("service income authority disappeared"))?;
-                let Some(point) = policy.select_income(&self.root, native, config, tip, action, &spent)? else {
+                let Some(point) = policy.select_income(&self.root, native, config, tip, action, spent)? else {
                     // Bound discovery to one provenance candidate per poll. The
                     // rotating fee cursor gives the next row its next turn.
                     return Ok(None);
@@ -1207,16 +1231,16 @@ impl Exchange {
                     native,
                     config,
                     tip,
-                    status.epoch,
+                    import,
                     assignment,
                     &name,
                     &packet,
                     signer.cap,
                     &signer.payer,
                     signer.policy.as_mut(),
-                    &spent,
+                    spent,
                 )? {
-                    return Ok(Some((tip, status.epoch, tx)));
+                    return Ok(Some((tip, import, tx)));
                 }
                 continue;
             };
@@ -1234,11 +1258,11 @@ impl Exchange {
                 if native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point) {
                     continue;
                 }
-                let Some((_, raw)) = super::gc2::c1::checked_frame(&self.root, native, (tip, status.epoch), assignment, profile)?
+                let Some((_, raw)) = super::gc2::c1::checked_frame(&self.root, native, (tip, import), assignment, profile)?
                 else {
                     continue;
                 };
-                if !super::c1_payment_needed(native, &config.params, tip, status.epoch, &raw)? {
+                if !super::c1_payment_needed(native, &config.params, tip, import, &raw)? {
                     continue;
                 }
                 raw
@@ -1293,7 +1317,7 @@ impl Exchange {
                 }
                 packet
             } else if name.starts_with("schedule-") {
-                let Some(packet) = self.schedule.packet(tip, status.epoch, assignment, &name) else { continue };
+                let Some(packet) = self.schedule.packet(tip, import, assignment, &name) else { continue };
                 packet
             } else if let Some(seat) = (0..4u8).find(|s| name == format!("duty-key-{s}.packet")) {
                 use kaspa_consensus_core::palw_tb1::common_keys::SCHEDULE_PAYLOAD_LEN;
@@ -1379,7 +1403,7 @@ impl Exchange {
                             continue;
                         }
                         self.freeze_exchange.funded_packet(
-                            (tip, status.epoch),
+                            (tip, import),
                             source,
                             purpose,
                             &self.root.join(format!("common-tb1-{assignment}")),
@@ -1388,7 +1412,7 @@ impl Exchange {
                     Publication::Batch | Publication::Reference => {
                         let Some(gate) = self.publication_close(native, tip, source, purpose)? else { continue };
                         if matches!(stage, Publication::Batch) {
-                            super::release_packets::batch(&self.root, native, (tip, status.epoch), source, purpose, gate)?
+                            super::release_packets::batch(&self.root, native, (tip, import), source, purpose, gate)?
                         } else {
                             super::release_packets::reference(
                                 native,
@@ -1409,7 +1433,7 @@ impl Exchange {
                     continue;
                 }
                 let Some(seat) = self.selected_seat else { continue };
-                let Some(packet) = self.authorized_packet(native, tip, status.epoch, head.blue_score, epoch, &name, seat)? else {
+                let Some(packet) = self.authorized_packet(native, tip, import, head.blue_score, epoch, &name, seat)? else {
                     continue;
                 };
                 packet
@@ -1430,7 +1454,7 @@ impl Exchange {
             if gc2_funding.is_none() && native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?.contains(&point) {
                 continue;
             }
-            handover_votes::current(native, tip, status.epoch)?;
+            handover_votes::current(native, tip, import)?;
             let lock = format!("common-fee-{}-{}", point.transaction_id, point.index);
             let packet_digest = blake2b_simd::blake2b(&packet);
             let reserved = bounded_packet(&self.root.join(&lock), 64)?.is_some();
@@ -1460,10 +1484,10 @@ impl Exchange {
             ))?;
             let legacy = format!("common-fee-{}-{}.borsh", point.transaction_id, point.index);
             let is_original_named_fee = uses_original_source(&fees.original_v7_inputs, point, assignment, &name)?;
-            if is_original_named_fee { check_role_source(native, point, &entry, &spent)?; }
+            if is_original_named_fee { check_role_source(native, point, &entry, spent)?; }
             let mut fee_policy = fees.policy.as_mut().filter(|_| !is_original_named_fee);
             if let Some(policy) = fee_policy.as_deref_mut() {
-                policy.authorize_change_sources(&self.root, native, config, tip, status.epoch, &[(point, entry.clone())])?;
+                policy.authorize_change_sources(&self.root, native, config, tip, import, &[(point, entry.clone())])?;
                 let class = if earned_income {
                     autonomy_policy::SourceClass::EarnedServiceIncome
                 } else if gc2_funding.is_some() {
@@ -1478,38 +1502,65 @@ impl Exchange {
                     class,
                     &prepared,
                     tip,
-                    status.epoch,
+                    import,
                     native.get_virtual_daa_score(),
                 )?;
                 policy.reserve(&self.root, config, record)?;
             }
             let tx = action_journal::sign_once(&self.root, action, &binding, &legacy, reserved, &prepared, &fees.payer, || {
-                handover_votes::current(native, tip, status.epoch)?;
-                if is_original_named_fee { check_role_source(native, point, &entry, &spent)?; }
+                handover_votes::current(native, tip, import)?;
+                if is_original_named_fee { check_role_source(native, point, &entry, spent)?; }
                 super::retain_once(&self.root, &lock, packet_digest.as_bytes())?;
-                handover_votes::current(native, tip, status.epoch)
+                handover_votes::current(native, tip, import)
             })?;
             if let Some(quote) = gc2_funding {
                 let carrier = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, vec![entry]);
                 quote.verify_transaction(&config.params, &carrier)?;
             }
-            handover_votes::current(native, tip, status.epoch)?;
+            handover_votes::current(native, tip, import)?;
             if let Some(policy) = fee_policy {
                 policy.note_signed_change(&self.root, action, &tx)?;
             }
             if !common_publication_ready(native, tip, &name, &tx)? {
                 continue;
             }
-            handover_votes::current(native, tip, status.epoch)?;
-            return Ok(Some((tip, status.epoch, tx)));
+            handover_votes::current(native, tip, import)?;
+            if close_row.is_some()
+                && !action_journal::group_ready(&self.root, std::slice::from_ref(&tx), kaspa_core::time::unix_now())?
+            {
+                return Ok(None);
+            }
+            return Ok(Some((tip, import, tx)));
         }
         Ok(None)
     }
 }
 
+fn role_freeze_due(
+    schedule: &kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound,
+    parent_blue: u64,
+    daa: u64,
+) -> bool {
+    parent_blue.checked_add(1).is_some_and(|blue| schedule.accepts_role_freeze_at(blue, daa))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_freeze_priority_only_on_exact_parent_before_release() {
+        let round = kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryRound {
+            vss_and_freeze_blue: [3167, 3168, 3169, 3170, 3171, 3172],
+            release_from_daa: 1600,
+            deadline_exclusive_daa: 1650,
+            freeze_policy: Hash64::from_bytes([7; 64]),
+        };
+        assert!(role_freeze_due(&round, 3171, 1599));
+        for (blue, daa) in [(3170, 1599), (3172, 1599), (3171, 1600), (u64::MAX, 1599)] {
+            assert!(!role_freeze_due(&round, blue, daa));
+        }
+    }
 
     #[test]
     fn common_control_gate_is_preserved_for_joint_ready_and_non_role_certificates() {
