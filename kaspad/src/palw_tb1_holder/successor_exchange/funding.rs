@@ -489,6 +489,21 @@ fn action_id(network: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash
     Ok(Hash64::from_bytes(*blake2b_simd::blake2b(&bytes).as_array()))
 }
 
+// The request, reference and disclosure occupy one block. The quote prices
+// the full signature script and the actual change of each distinct input.
+fn check_final_mass(quotes: &[kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote], limit: u64) -> io::Result<()> {
+    if quotes.len() != 3 {
+        return Err(invalid("resident Final requires three carrier quotes"));
+    }
+    let mut remaining = [limit; 3];
+    for quote in quotes {
+        for (room, mass) in remaining.iter_mut().zip([quote.compute_mass, quote.transient_mass, quote.storage_mass]) {
+            *room = room.checked_sub(mass).ok_or_else(|| invalid("resident Final group exceeds native block Mass"))?;
+        }
+    }
+    Ok(())
+}
+
 // Only the existing fee input at this position in a complete, signed
 // Final can be deduplicated. Other actions still exclude every pooled spend.
 fn saved_final_spend(
@@ -515,6 +530,7 @@ impl Exchange {
         // The journal still verifies intent, exact signed bytes and authority.
         let conflicts = |index, point| pool_conflict(point, saved_final_spend(plan.kind, saved, index, point));
         let mut members=Vec::new();let mut used=HashSet::new();let mut total_fee=0u64;
+        let mut final_quotes = Vec::new();
         for (index,payload) in plan.payloads.iter().enumerate(){
             let action=action_id(config.params.genesis.hash,worker.id(),&format!("mining-{}-{index}",plan.id))?;
             let(point,entry,class,prepared)=if let Some(original)=plan.original.as_ref().filter(|_|index==0){
@@ -528,8 +544,11 @@ impl Exchange {
             }else{
                 let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,
                     &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
-                let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
+                let (prepared, quote) = kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier_with_quote(
                     config,&fees.payer.verification_key,point,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
+                if plan.kind == 1 {
+                    final_quotes.push(quote);
+                }
                 (point,entry,class,prepared)
             };
             let fee=entry.amount.checked_sub(prepared.unsigned_transaction().outputs[0].value).ok_or_else(||invalid("resident group amount underflows"))?;
@@ -540,9 +559,16 @@ impl Exchange {
             let binding = policy.resident_binding(action, binding, (plan.kind == 1).then_some(plan.deadline), saved.is_some())?;
             used.insert(point);members.push((action,point,entry,class,prepared,binding));
         }
-        for(action,point,entry,class,prepared,binding)in &members{
-            policy.reserve(&self.root,config,autonomy_policy::reservation(*action,binding,&[(*point,entry.clone())],*class,prepared,
-                tip,epoch,native.get_virtual_daa_score())?)?;
+        let daa = native.get_virtual_daa_score();
+        let records = members.iter().map(|(action, point, entry, class, prepared, binding)| {
+            autonomy_policy::reservation(*action, binding, &[(*point, entry.clone())], *class, prepared, tip, epoch, daa)
+        }).collect::<io::Result<Vec<_>>>()?;
+        if plan.kind == 1 {
+            check_final_mass(&final_quotes, config.params.max_block_mass)?;
+            policy.preflight_final(config, &records)?;
+        }
+        for record in records {
+            policy.reserve(&self.root, config, record)?;
         }
         let all_unspent=||->io::Result<()>{
             handover_votes::current(native,tip,epoch)?;
@@ -1560,6 +1586,25 @@ fn role_freeze_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_final_checks_three_signed_carriers_on_each_mass_axis() {
+        use kaspa_pq_validator_core::palw_carrier::CarrierFeeQuote;
+        let quotes = vec![CarrierFeeQuote {
+            fee_sompi: 1, change_sompi: 2, compute_mass: 30, transient_mass: 30, storage_mass: 30,
+        }; 3];
+        assert!(check_final_mass(&quotes, 90).is_ok());
+        assert!(check_final_mass(&quotes[..2], 90).is_err());
+        for axis in 0..3 {
+            let mut over = quotes.clone();
+            match axis {
+                0 => over[2].compute_mass += 1,
+                1 => over[2].transient_mass += 1,
+                _ => over[2].storage_mass += 1,
+            }
+            assert!(check_final_mass(&over, 90).is_err());
+        }
+    }
 
     #[test]
     fn dag_replay_exception_is_limited_to_the_original_final_member() {

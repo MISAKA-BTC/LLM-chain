@@ -163,16 +163,27 @@ impl Policy {
         {
             return Err(invalid("autonomous source is duplicated, already reserved or outside signed authority"));
         }
-        if self.reservations.len() >= self.terms.maximum_actions as usize
-            || record.fee_sompi == 0
+        if record.fee_sompi == 0
             || record.fee_sompi > self.terms.maximum_fee_per_action_sompi
             || record.input_sompi <= record.fee_sompi
             || record.signed_bytes == 0
-            || self.reserved_fees.checked_add(record.fee_sompi).is_none_or(|n| n > self.terms.maximum_total_fees_sompi)
-            || self.reserved_input.checked_add(record.input_sompi).is_none_or(|n| n > self.terms.maximum_reserved_input_sompi)
-            || self.signed_bytes.checked_add(record.signed_bytes).is_none_or(|n| n > self.terms.maximum_signed_bytes)
         {
             return Err(invalid("FundingAuthorityExhausted: autonomous policy finite budget is exhausted"));
+        }
+        self.check_budget(std::iter::once(record))
+    }
+
+    fn check_budget<'a>(&self, fresh: impl Iterator<Item = &'a Reservation>) -> io::Result<()> {
+        let mut count = self.reservations.len();
+        let mut fees = self.reserved_fees;
+        let mut input = self.reserved_input;
+        let mut bytes = self.signed_bytes;
+        let exhausted = || invalid("FundingAuthorityExhausted: autonomous policy finite budget is exhausted");
+        for record in fresh {
+            count = count.checked_add(1).filter(|n| *n <= self.terms.maximum_actions as usize).ok_or_else(exhausted)?;
+            fees = fees.checked_add(record.fee_sompi).filter(|n| *n <= self.terms.maximum_total_fees_sompi).ok_or_else(exhausted)?;
+            input = input.checked_add(record.input_sompi).filter(|n| *n <= self.terms.maximum_reserved_input_sompi).ok_or_else(exhausted)?;
+            bytes = bytes.checked_add(record.signed_bytes).filter(|n| *n <= self.terms.maximum_signed_bytes).ok_or_else(exhausted)?;
         }
         Ok(())
     }
@@ -302,8 +313,7 @@ impl Policy {
         self.terms.check_params(params)
     }
 
-    pub(in crate::palw_tb1_holder) fn reserve(&mut self, root: &Path, config: &Config, record: Reservation) -> io::Result<()> {
-        self.terms.check_params(&config.params)?;
+    fn check_reservation(&self, record: &Reservation) -> io::Result<()> {
         if record.admitted_daa > self.terms.drain_until_daa {
             return Err(invalid("PolicyExpired: signed drain authority ended"));
         }
@@ -323,7 +333,36 @@ impl Policy {
             }
             return Ok(());
         }
-        self.check_new(&record)?;
+        self.check_new(record)
+    }
+
+    /// Validate the entire Final before writing its first journal entry.
+    /// Existing actions must match exactly and are already in the policy totals.
+    pub(super) fn preflight_final(&self, config: &Config, records: &[Reservation]) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        if records.len() != 3 {
+            return Err(invalid("resident Final requires three funded carriers"));
+        }
+        let mut actions = HashSet::new();
+        let mut sources = HashSet::new();
+        for record in records {
+            if !actions.insert(record.action) || record.sources.len() != 1 || !sources.insert(record.sources[0]) {
+                return Err(invalid("resident Final requires distinct actions and fee inputs"));
+            }
+            self.check_reservation(record)?;
+            if borsh::object_length(record)? > MAX_RESERVATION_BYTES {
+                return Err(invalid("autonomous reservation exceeds its storage budget"));
+            }
+        }
+        self.check_budget(records.iter().filter(|r| !self.reservations.contains_key(&r.action)))
+    }
+
+    pub(in crate::palw_tb1_holder) fn reserve(&mut self, root: &Path, config: &Config, record: Reservation) -> io::Result<()> {
+        self.terms.check_params(&config.params)?;
+        self.check_reservation(&record)?;
+        if self.reservations.contains_key(&record.action) {
+            return Ok(());
+        }
         let bytes = borsh::to_vec(&record)?;
         if bytes.len() > MAX_RESERVATION_BYTES {
             return Err(invalid("autonomous reservation exceeds its storage budget"));
@@ -571,6 +610,48 @@ mod tests {
         invalid_terms.drain_until_daa = 30;
         invalid_terms.change_recipient = Hash64::default();
         assert!(invalid_terms.validate().is_err());
+    }
+
+    #[test]
+    fn resident_final_preflight_checks_cumulative_limits_before_any_reservation() {
+        let (config, _, terms) = fixture();
+        let mut policy = Policy {
+            terms, id: Hash64::from_u64_word(42), reservations: BTreeMap::new(),
+            reserved_fees: 0, reserved_input: 0, signed_bytes: 0, income: Default::default(), change: Default::default(),
+        };
+        let mut group = [record(1), record(2), record(3)];
+        for member in &mut group {
+            member.fee_sompi = 50;
+        }
+        assert!(policy.preflight_final(&config, &group).is_ok());
+        policy.terms.maximum_actions = 2;
+        assert!(policy.preflight_final(&config, &group).is_err());
+        policy.terms.maximum_actions = 3;
+        for axis in 0..4 {
+            let mut wrong = group.clone();
+            match axis {
+                0 => wrong[2].fee_sompi = 51,
+                1 => wrong[2].input_sompi = 3001,
+                2 => wrong[2].signed_bytes = 301,
+                _ => wrong[2].sources = vec![point(1)],
+            }
+            assert!(policy.preflight_final(&config, &wrong).is_err());
+        }
+        assert!(policy.reservations.is_empty());
+        assert_eq!((policy.reserved_fees, policy.reserved_input, policy.signed_bytes), (0, 0, 0));
+
+        // A recovered prefix consumes its original budget exactly once.
+        for member in &group {
+            policy.add(member.clone()).unwrap();
+            assert!(policy.preflight_final(&config, &group).is_ok());
+        }
+        for member in &mut group {
+            member.admitted_daa = policy.terms.drain_until_daa;
+            member.import_epoch += 1;
+        }
+        assert!(policy.preflight_final(&config, &group).is_ok());
+        group[0].binding = Hash64::from_u64_word(88);
+        assert!(policy.preflight_final(&config, &group).is_err());
     }
 
     #[test]

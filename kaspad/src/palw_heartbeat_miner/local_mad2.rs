@@ -165,7 +165,7 @@ impl PaidPacket {
             let deadline = close.closure.round.release_from_daa;
             (commitment, deadline)
         };
-        Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, native_marker:false, transactions })
+        Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, native_marker:false, resident_final: false, transactions })
     }
 }
 
@@ -231,6 +231,7 @@ impl ResidentPacketV2{
             ||!inputs.insert(tx.inputs[0].previous_outpoint)||!tx.id_is_current()){
             return Err(io::Error::other("resident group changes exact funded lifecycle members"));
         }
+        let resident_final = matches!(&self.stage, ResidentStageV2::Final { .. });
         let (commitment,native_marker)=match self.stage{
             ResidentStageV2::Exec{cycle}=>{
                 use kaspa_consensus_core::palw_state_v2::fast_jobs::execution::ExecCloseV2;
@@ -281,7 +282,7 @@ impl ResidentPacketV2{
             },
         };
         Ok(LocalMad2{parent:self.selected_parent,reviewed_parent:self.selected_parent,deadline:self.deadline_exclusive,
-            commitment,native_marker,transactions})
+            commitment,native_marker,resident_final,transactions})
     }
 }
 
@@ -300,6 +301,7 @@ pub(super) struct LocalMad2 {
     pub deadline: u64,
     commitment: Hash64,
     native_marker: bool,
+    resident_final: bool,
     pub transactions: Vec<Transaction>,
 }
 
@@ -406,7 +408,7 @@ impl LocalMad2 {
                 }
                 return Ok(Some(Self {
                     parent: packet.template_parent, reviewed_parent: packet.selected_parent,
-                    deadline, commitment: packet.marker, native_marker:false, transactions: vec![tx],
+                    deadline, commitment: packet.marker, native_marker:false, resident_final: false, transactions: vec![tx],
                 }));
             }
         };
@@ -434,7 +436,7 @@ impl LocalMad2 {
             reviewed_parent: packet.selected_parent,
             deadline: packet.deadline_exclusive,
             commitment: packet.commitment,
-            native_marker:false,
+            native_marker:false, resident_final: false,
             transactions: vec![first, second],
         }))
     }
@@ -509,6 +511,55 @@ impl LocalMad2 {
         Some(selected)
     }
 
+    // combined_selection has already checked *every* row for competing lanes,
+    // witness changes and input conflicts. Never resolve a conflict by trimming it.
+    fn fit_resident_final(
+        &self,
+        selected: &mut Vec<Transaction>,
+        coinbase: &Transaction,
+        limit: u64,
+        packet_limit: [u64; 3],
+        mass: impl Fn(&Transaction) -> [u64; 3],
+    ) -> Option<()> {
+        if !self.resident_final || self.transactions.len() != 3 {
+            return None;
+        }
+        let split = selected.len().checked_sub(3)?;
+        let (ordinary, carriers) = selected.split_at(split);
+        if !carriers.iter().map(hash).eq(self.transactions.iter().map(hash))
+            || ordinary.iter().any(|tx| tx.subnetwork_id != SUBNETWORK_ID_NATIVE || !tx.payload.is_empty())
+        {
+            return None;
+        }
+        // Only independent transfers can be deferred, including when children
+        // precede their parents. Keep signed funding and all pool entries intact.
+        let ids: std::collections::HashSet<_> = selected.iter().map(Transaction::id).collect();
+        if ids.len() != selected.len()
+            || selected.iter().flat_map(|tx| &tx.inputs).any(|input| ids.contains(&input.previous_outpoint.transaction_id))
+        {
+            return None;
+        }
+        let packet = carriers.iter().map(&mass).try_fold([0; 3], add_mass)?;
+        if packet.into_iter().zip(packet_limit).any(|(used, cap)| used > cap) {
+            return None;
+        }
+        let mut used = add_mass(packet, mass(coinbase))?;
+        if used.iter().any(|&axis| axis > limit) {
+            return None;
+        }
+        selected.truncate(split);
+        selected.retain(|tx| {
+            let Some(next) = add_mass(used, mass(tx)) else { return false };
+            if next.iter().any(|&axis| axis > limit) {
+                return false;
+            }
+            used = next;
+            true
+        });
+        selected.extend(self.transactions.iter().cloned());
+        Some(())
+    }
+
     pub fn matches(&self, template: &BlockTemplate) -> bool {
         let Some((coinbase, body)) = template.block.transactions.split_first() else { return false };
         coinbase.is_coinbase()
@@ -558,7 +609,7 @@ impl super::PalwHeartbeatMinerService {
             Err(reason) => kaspa_core::warn!("[{}] local MAD2 packet deferred: {reason}", super::PALW_HEARTBEAT),
         }
         let Some(selected) = packet.ordinary_without_reserved(&ordinary.block.transactions[1..]) else { return Ok(None) };
-        let Some((template, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected).await? else {
+        let Some((template, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected, None).await? else {
             return Err("ordinary heartbeat selection changed during reserved carrier filtering".into());
         };
         Ok(Some((template, earliest, None)))
@@ -606,7 +657,7 @@ impl super::PalwHeartbeatMinerService {
                 Ok::<_, String>(())
             }).await?;
         }
-        let Some((candidate, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected).await? else {
+        let Some((candidate, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected, Some(packet)).await? else {
             return Ok(None);
         };
         if !packet.matches(&candidate) {
@@ -620,15 +671,29 @@ impl super::PalwHeartbeatMinerService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         ordinary: &BlockTemplate,
         miner_data: kaspa_consensus_core::coinbase::MinerData,
-        selected: Vec<Transaction>,
+        mut selected: Vec<Transaction>,
+        packet: Option<&LocalMad2>,
     ) -> Result<Option<(BlockTemplate, u64)>, String> {
         let limit = self.flow_context.config.params.max_block_mass;
         let resource_mass = |tx: &Transaction| {
             let mass = session.calculate_transaction_non_contextual_masses(tx);
             [mass.compute_mass, mass.transient_mass, tx.mass()]
         };
-        if !fits_mass(selected.iter().chain(ordinary.block.transactions.first()).map(resource_mass), limit) {
-            return Ok(None);
+        let Some(coinbase) = ordinary.block.transactions.first() else { return Ok(None) };
+        if !fits_mass(selected.iter().chain([coinbase]).map(resource_mass), limit) {
+            let Some(packet) = packet.filter(|p| p.resident_final) else { return Ok(None) };
+            let evm = &ordinary.block.evm_payload;
+            let params = &self.flow_context.config.params;
+            let daa = ordinary.block.header.daa_score;
+            use kaspa_consensus_core::palw_gc2::shared_court_schedule;
+            if !evm.transactions.is_empty() || !evm.system_ops.is_empty() || !shared_court_schedule::selected(params, daa) {
+                return Ok(None);
+            }
+            let supply = shared_court_schedule::supply_for_params_at(params, daa);
+            let Some(cap) = final_mass_limit(limit, supply.total, supply.ordinary) else { return Ok(None) };
+            if packet.fit_resident_final(&mut selected, coinbase, limit, cap, resource_mass).is_none() {
+                return Ok(None);
+            }
         }
         let expected: Vec<_> = selected.iter().map(hash).collect();
         let candidate =
@@ -648,18 +713,25 @@ impl super::PalwHeartbeatMinerService {
     }
 }
 
-fn fits_mass(rows: impl Iterator<Item = [u64; 3]>, limit: u64) -> bool {
-    let mut totals = [0u64; 3];
-    for row in rows {
-        for (total, mass) in totals.iter_mut().zip(row) {
-            let Some(next) = total.checked_add(mass) else { return false };
-            if next > limit {
-                return false;
-            }
-            *total = next;
-        }
+// The calendar uses marker, bytes, compute, transient, storage and verification.
+// Only Mass is scheduled here. All semantic admission and reservation checks
+// still run on the full packet in the native builder.
+fn final_mass_limit(limit: u64, total: [u64; 6], ordinary: [u64; 6]) -> Option<[u64; 3]> {
+    use kaspa_consensus_core::constants::TRANSIENT_BYTE_TO_MASS_FACTOR;
+    if total[0] <= ordinary[0] || total[5] <= ordinary[5] {
+        return None;
     }
-    true
+    let bytes = total[1].checked_sub(ordinary[1])?.checked_mul(TRANSIENT_BYTE_TO_MASS_FACTOR)?;
+    let available = |i: usize| total[i].min(limit).checked_sub(ordinary[i]);
+    Some([available(2)?, available(3)?.min(bytes), available(4)?])
+}
+
+fn add_mass(a: [u64; 3], b: [u64; 3]) -> Option<[u64; 3]> {
+    Some([a[0].checked_add(b[0])?, a[1].checked_add(b[1])?, a[2].checked_add(b[2])?])
+}
+
+fn fits_mass(mut rows: impl Iterator<Item = [u64; 3]>, limit: u64) -> bool {
+    rows.try_fold([0; 3], add_mass).is_some_and(|totals| totals.into_iter().all(|n| n <= limit))
 }
 
 #[cfg(test)]
@@ -866,7 +938,7 @@ mod tests {
         let parent = Hash64::from_u64_word(101);
         let packet = LocalMad2 {
             parent, reviewed_parent: parent, deadline: terms.deadline_exclusive,
-            commitment: terms.marker, native_marker: false, transactions: signed.clone(),
+            commitment: terms.marker, native_marker: false, resident_final: true, transactions: signed.clone(),
         };
         let selected = packet.combined_selection(&[signed[2].clone(), signed[0].clone()]).unwrap();
         assert_eq!(selected, signed);
@@ -883,6 +955,68 @@ mod tests {
     }
 
     #[test]
+    fn dag_final_under_pressure_keeps_the_signed_group_and_only_independent_transfers() {
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        let parent = Hash64::from_u64_word(111);
+        let mut packet = LocalMad2 {
+            parent, reviewed_parent: parent, deadline: 20, commitment: parent, native_marker: false, resident_final: true,
+            transactions: vec![carrier(b"request"), carrier(b"reference"), carrier(b"work")],
+        };
+        let transfer = |source, index| Transaction::new(
+            TX_VERSION, vec![TransactionInput::new(TransactionOutpoint::new(source, index), vec![], 0, 0)],
+            vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![],
+        );
+        let first = transfer(parent, 1);
+        let large = transfer(parent, 2);
+        let last = transfer(parent, 3);
+        let coinbase = carrier(b"coinbase");
+        let original = [first.clone(), packet.transactions[2].clone(), large.clone(), last.clone()];
+        let combined = packet.combined_selection(&original).unwrap();
+        for axis in 0..3 {
+            let mass = |tx: &Transaction| {
+                let mut row = [0; 3];
+                row[axis] = if tx.id() == coinbase.id() { 0 } else if tx.id() == large.id() { 5 } else { 2 };
+                row
+            };
+            assert!(!fits_mass(combined.iter().map(mass), 10));
+            let mut selected = combined.clone();
+            let mut cap = [6; 3];
+            cap[axis] = 5;
+            assert!(packet.fit_resident_final(&mut selected, &coinbase, 10, cap, mass).is_none());
+            assert_eq!(selected, combined);
+            assert!(packet.fit_resident_final(&mut selected, &coinbase, 5, [6; 3], mass).is_none());
+            packet.fit_resident_final(&mut selected, &coinbase, 10, [6; 3], mass).unwrap();
+            assert_eq!(&selected[..2], &[first.clone(), last.clone()]);
+            assert_eq!(selected[2..], packet.transactions);
+            assert!(fits_mass(selected.iter().map(mass), 10));
+        }
+        let mut tagged = large.clone();
+        tagged.payload.push(1);
+        tagged.finalize();
+        for tail in [tagged, transfer(first.id(), 1), transfer(packet.transactions[0].id(), 1), first.clone()] {
+            let mut selected = packet.combined_selection(&[tail, first.clone()]).unwrap();
+            assert!(packet.fit_resident_final(&mut selected, &coinbase, 10, [6; 3], |_| [2; 3]).is_none());
+        }
+        assert!(packet.combined_selection(&[first, large, carrier(b"Court")]).is_none());
+        packet.resident_final = false;
+        assert!(packet.fit_resident_final(&mut combined.clone(), &coinbase, 10, [6; 3], |_| [2; 3]).is_none());
+    }
+
+    #[test]
+    fn dag_final_mass_limit_preserves_calendar_floor_and_detects_overflow() {
+        let total = [1, 25, 100, 100, 100, 20];
+        let ordinary = [0, 6, 20, 10, 30, 10];
+        assert_eq!(final_mass_limit(100, total, ordinary), Some([80, 76, 70]));
+        assert_eq!(final_mass_limit(75, total, ordinary), Some([55, 65, 45]));
+        for axis in 0..6 {
+            let mut invalid = ordinary;
+            invalid[axis] = total[axis] + 1;
+            assert_eq!(final_mass_limit(100, total, invalid), None);
+        }
+        assert!(!fits_mass([[u64::MAX; 3], [1; 3]].into_iter(), u64::MAX));
+    }
+
+    #[test]
     fn fallback_excludes_both_reserved_lineages_and_preserves_unrelated_court_in_order() {
         use kaspa_consensus_core::tx::TransactionOutpoint;
         let proposal = carrier(PROPOSAL_TAG);
@@ -892,7 +1026,7 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
-            native_marker:false,
+            native_marker:false, resident_final: false,
             transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let spend = |parent: &Transaction, tag: u8| {
@@ -930,7 +1064,7 @@ mod tests {
             parent: Hash64::default(),
             deadline: 7,
             commitment: Hash64::default(),
-            native_marker:false,
+            native_marker:false, resident_final: false,
             transactions: vec![proposal.clone(), disclosure.clone()],
         };
         let normal = Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_NATIVE, 0, vec![5]);

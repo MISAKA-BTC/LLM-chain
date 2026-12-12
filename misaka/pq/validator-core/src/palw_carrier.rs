@@ -129,16 +129,28 @@ pub fn prepare_holder_carrier(
     config: &Config, public_key: &ml_dsa_87::MLDSA87VerificationKey,
     point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>, cap: u64,
 ) -> Result<PreparedFeeCarrier, String> {
+    prepare_holder_carrier_with_quote(config, public_key, point, entry, packet, cap).map(|(prepared, _)| prepared)
+}
+
+/// Keep the signed-shape quote with the unsigned transaction used for the
+/// journal. A group can check the combined Mass without pricing each member again.
+pub fn prepare_holder_carrier_with_quote(
+    config: &Config, public_key: &ml_dsa_87::MLDSA87VerificationKey,
+    point: TransactionOutpoint, entry: &UtxoEntry, packet: Vec<u8>, cap: u64,
+) -> Result<(PreparedFeeCarrier, CarrierFeeQuote), String> {
     let payer = kaspa_consensus_core::mldsa87_primitives::p2pkh_mldsa87_spk(
         &blake2b_512_address_payload(public_key.as_slice()).as_bytes());
     if entry.script_public_key != payer {
         return Err("holder funding does not belong to configured payer".into());
     }
-    let quote = quote_holder_carrier(config, point, entry, &packet, cap, 0)?;
-    let (unsigned, _) = unsigned_carrier(config, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
-        0, &[], point, entry, None, None, quote.fee_sompi)?;
-    Ok(PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(
-        public_key.as_slice().try_into().map_err(|_| "invalid holder public key")?) })
+    let minimum = kaspa_consensus_core::palw_tb1::split_filing::minimum_fee(&packet).unwrap_or(0);
+    let (unsigned, quote) = unsigned_carrier(config, packet, SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
+        0, &[], point, entry, None, None, minimum)?;
+    if quote.fee_sompi > cap {
+        return Err(format!("carrier requires {} sompi, above authorized cap {cap}; no signature was made", quote.fee_sompi));
+    }
+    Ok((PreparedFeeCarrier { unsigned, public_key: ml_dsa_87::MLDSA87VerificationKey::new(
+        public_key.as_slice().try_into().map_err(|_| "invalid holder public key")?) }, quote))
 }
 
 /// Prepare only the exact v2 Job's native locked Original fee source.
@@ -449,6 +461,11 @@ mod tests {
             let (unsigned, _) = unsigned_carrier(&config, payload.clone(), SUBNETWORK_ID_PALW_LIFECYCLE.clone(),
                 0, &[], point, &entry, None, None, 0).unwrap();
             assert!(unsigned.tx.inputs[0].signature_script.is_empty());
+            let prepare = |cap| prepare_holder_carrier_with_quote(&config, &key.verification_key, point, &entry, payload.clone(), cap);
+            assert!(prepare(quote.fee_sompi - 1).is_err());
+            let (prepared, prepared_quote) = prepare(quote.fee_sompi).unwrap();
+            assert_eq!(prepared_quote, quote);
+            assert_eq!(prepared.unsigned_transaction(), &unsigned.tx);
             let signed = fund_holder_carrier(&config, &key, point, &entry, payload.clone(), quote.fee_sompi).unwrap();
             assert_eq!(signed.outputs[0].value, quote.change_sompi);
             assert_eq!(entry.amount - signed.outputs[0].value, quote.fee_sompi);
