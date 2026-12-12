@@ -86,7 +86,8 @@ pub(super) const OUTSIDER: usize = 8;
 pub(super) fn key(card: usize) -> &'static libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair {
     static KEYS: std::sync::OnceLock<Vec<libcrux_ml_dsa::ml_dsa_87::MLDSA87KeyPair>> = std::sync::OnceLock::new();
     &KEYS.get_or_init(|| {
-        (0..9)
+        // The extra keys pay only for fixture carriers, never for a panel seat.
+        (0..=2 * OUTSIDER as u8)
             .map(|i| {
                 let mut seed = [0xB0; 32];
                 seed[0] += i;

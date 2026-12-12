@@ -115,6 +115,7 @@ pub(super) async fn read_archive(result: PathBuf) {
 // Resume from fee change actually present in the replayed UTXO set.
 fn reader_funding(chain: &Chain) -> Vec<Funding> {
     let scripts = (0..chain.bonds.len()).map(card_payout_spk).collect::<Vec<_>>();
+    let dedicated = (0..scripts.len()).map(|card| card_payout_spk(OUTSIDER + card)).collect::<Vec<_>>();
     let mut funds: Vec<Option<Funding>> = vec![None; scripts.len()];
     let mut cursor = None;
     loop {
@@ -122,11 +123,16 @@ fn reader_funding(chain: &Chain) -> Vec<Funding> {
         let Some((last, _)) = page.last() else { break };
         cursor = Some(*last);
         for (outpoint, entry) in page {
-            if !entry.is_coinbase
-                && let Some(card) = scripts.iter().position(|script| script == &entry.script_public_key)
-                && funds[card].as_ref().is_none_or(|(_, old)| old.amount < entry.amount)
-            {
-                funds[card] = Some((outpoint, entry));
+            if entry.is_coinbase || chain.bonds.iter().any(|bond| bond.0 == outpoint) {
+                continue;
+            }
+            // Prefer the isolated payer. Historical archives only have seat change.
+            let isolated = dedicated.iter().enumerate().skip(1).find(|(_, script)| **script == entry.script_public_key);
+            if let Some(card) = isolated.map(|(card, _)| card).or_else(|| scripts.iter().position(|s| *s == entry.script_public_key)) {
+                let rank = |coin: &UtxoEntry| (coin.script_public_key == dedicated[card], coin.amount);
+                if funds[card].as_ref().is_none_or(|(_, old)| rank(&entry) > rank(old)) {
+                    funds[card] = Some((outpoint, entry));
+                }
             }
         }
     }
