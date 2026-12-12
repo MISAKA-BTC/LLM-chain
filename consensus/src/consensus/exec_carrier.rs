@@ -176,6 +176,12 @@ impl NativeCarrierAuthority for NativeHistory<'_> {
             POW_ALGO_ID_PALW_ROUND_V1 => Kind::ExecCarrier,
             _ => return Err(LookupError::Invalid("unsupported common carrier native lane")),
         };
+        if matches!(kind, Kind::Heartbeat | Kind::BaseBlock) {
+            let floor = c.virtual_processor.tx_recovery_earliest(parent, body.header.daa_score, policy, elapsed)?;
+            if body.header.timestamp < floor {
+                return Err(LookupError::Invalid("recovery carrier before authenticated idle or cooldown boundary"));
+            }
+        }
         let slot = if kind == Kind::ExecCarrier {
             let (_, round, index) = Self::signed(&c, &body, parent)?;
             let (slot, expected) = Self::coords(&c, round, policy)?;

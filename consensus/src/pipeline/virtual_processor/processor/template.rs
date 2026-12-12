@@ -3,6 +3,7 @@
 use super::*;
 
 mod common_role;
+mod market_window;
 
 pub(super) fn template_parent_fault_v1(why: PalwWeighFaultV2) -> RuleError {
     use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as F;
@@ -14,6 +15,15 @@ pub(super) fn template_parent_fault_v1(why: PalwWeighFaultV2) -> RuleError {
 }
 
 impl VirtualStateProcessor {
+    fn template_declared_algo(&self, daa: u64) -> u8 {
+        kaspa_consensus_core::pow_layer0::required_algo_id_for_mode(
+            self.palw_required_algo_id,
+            self.pow_palw_ollama_activation.is_active(daa),
+            self.pow_palw_activation.is_active(daa),
+            self.pow_blake2b_sha3_activation.is_active(daa),
+        )
+    }
+
     /// A template with no transactions still crosses the bootstrap boundary.
     /// Resolve its OWN selected-parent context before a selector can evict any
     /// carrier, and on the alternate prebuilt-transaction entry as well. Local
@@ -303,6 +313,7 @@ impl VirtualStateProcessor {
                 Err(early) => early.last_heartbeat_timestamp.saturating_add(early.interval_ms),
             }
         };
+        let earliest = earliest.max(self.tx_template_recovery_floor(template.selected_parent_hash, template.block.header.daa_score)?);
         let built_at = template.block.header.timestamp;
         template.block.header.timestamp = built_at.max(earliest);
         // **A stamp the builder did not execute against is a commitment for another block.** On an
@@ -449,6 +460,7 @@ impl VirtualStateProcessor {
                 None => None,
             }
         } else { None };
+        let mut provisional_market = self.market_template_window_v1(&warm_virtual);
         self.seed_template_sink_reader_v1(&warm_virtual, &prepared).map_err(template_parent_fault_v1)?;
         let virtual_read = self.virtual_stores.read();
         let virtual_state = virtual_read.state.get().unwrap();
@@ -553,6 +565,12 @@ impl VirtualStateProcessor {
         let mut market_deferred_ids: std::collections::HashSet<kaspa_consensus_core::tx::TransactionId> =
             std::collections::HashSet::new();
         let mut market_room_for = |tx: &Transaction| -> bool {
+            if kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order(tx)
+                && let Some(window) = &mut provisional_market
+                && !window.as_mut().is_some_and(|w| w.reserve_template_order(tx, self.genesis.hash))
+            {
+                return false;
+            }
             match market_budget.as_mut() {
                 Some(budget) => {
                     let paid = self.palw_current_protocol_active_at(virtual_state.daa_score) &&
@@ -1211,6 +1229,15 @@ impl VirtualStateProcessor {
         // own the matching bond/claim snapshot. Alternate POVs remain legal.
         let prepared = self.prepare_template_parent_v1(&virtual_state).map_err(template_parent_fault_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&virtual_state, &prepared)?;
+        if txs.iter().any(kaspa_consensus_core::palw_state_v2::moe3_order::provisional::is_order)
+            && let Some(mut budget) = self.market_template_window_v1(&virtual_state)
+            && !budget.as_mut().is_some_and(|w| txs.iter().all(|tx| w.reserve_template_order(tx, self.genesis.hash)))
+        {
+            return Err(RuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "MOE3 supplied template", "selected suffix unavailable or at capacity",
+                )));
+        }
         self.build_block_template_from_prepared_virtual_state_v1(
             virtual_state,
             prepared,
@@ -1268,10 +1295,17 @@ impl VirtualStateProcessor {
         let timestamp = if let Some(policy) = self.exec_schedule_policy_at(virtual_state.daa_score) {
             let stamp = self.headers_store.get_timestamp(virtual_state.ghostdag_data.selected_parent)
                 .map_err(|_| RuleError::MissingParents(vec![virtual_state.ghostdag_data.selected_parent]))?;
-            let next = policy.rate_clock.elapsed_ms(stamp).and_then(|elapsed| policy.control_slot(elapsed))
+            let elapsed = if self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some() {
+                Some(self.exec_rate_clock_ms(virtual_state.ghostdag_data.selected_parent, &policy).map_err(Self::tx_template_time_error)?)
+            } else { policy.rate_clock.elapsed_ms(stamp) };
+            let next = elapsed.and_then(|elapsed| policy.control_slot(elapsed))
                 .and_then(|slot| policy.next_control_timestamp(slot))
                 .ok_or_else(|| RuleError::BadPalwCommitmentShape("no advancing protected SCHEDULE slot".into()))?;
-            let proposed = timestamp.max(next);
+            let mut proposed = timestamp.max(next);
+            if self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some()
+                && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score)) {
+                proposed = proposed.max(self.tx_template_recovery_floor(virtual_state.ghostdag_data.selected_parent, virtual_state.daa_score)?);
+            }
             if lead_capped && clock.is_some_and(|clock| clock.granted)
                 && let Err(latest) = kaspa_consensus_core::palw_clock_cursor_v1::palw_clock_lead_admits_v1(proposed, now) {
                 return Err(RuleError::ClockStepTemplateTooFarAhead(proposed, latest, proposed - latest));
@@ -1466,7 +1500,12 @@ impl VirtualStateProcessor {
             self.minimal_source_for_miner_v1(state,virtual_state.daa_score,
                 &coinbase_miner_data.script_public_key,coinbase_miner_data.extra_data.as_ref()))
             .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
-        let own_subsidy=minimal_source.map_or_else(||self.coinbase_manager.calc_block_subsidy(virtual_state.daa_score),|q|q.nominal_sompi);
+        let recovery_base = self.native_redemption_params_v33.palw_tx_profile_at(virtual_state.daa_score).is_some()
+            && kaspa_consensus_core::palw_tx_profile::is_base(self.template_declared_algo(virtual_state.daa_score));
+        let own_subsidy = minimal_source.map_or_else(
+            || if recovery_base { 0 } else { self.coinbase_manager.calc_block_subsidy(virtual_state.daa_score) },
+            |q| q.nominal_sompi,
+        );
         let coinbase = self
             .coinbase_manager
             .expected_coinbase_transaction_with_minimal_sources_v1(
@@ -1528,12 +1567,7 @@ impl VirtualStateProcessor {
             // DAA score — PALW LLM (algo_id = 4) once activated, else BLAKE2b-512 ∥ SHA3-512 (3)
             // once activated, else kHeavyHash (1).
             {
-                let declared = kaspa_consensus_core::pow_layer0::required_algo_id_for_mode(
-                    self.palw_required_algo_id,
-                    self.pow_palw_ollama_activation.is_active(virtual_state.daa_score),
-                    self.pow_palw_activation.is_active(virtual_state.daa_score),
-                    self.pow_blake2b_sha3_activation.is_active(virtual_state.daa_score),
-                );
+                let declared = self.template_declared_algo(virtual_state.daa_score);
                 // **ADR-0072 SA-4: past the fence, the template declares the OPEN attempt lane.**
                 //
                 // The cascade above cannot know about a top-level fence, and a producer that kept

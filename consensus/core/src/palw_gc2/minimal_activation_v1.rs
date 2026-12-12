@@ -10,6 +10,7 @@ use crate::{
     palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePolicy},
     palw_native_resource_v1::{NativeCoverageV1, NativeHeapV1},
 };
+use crate::palw_tx_profile::TxProfile;
 use borsh::{BorshDeserialize, BorshSerialize};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
@@ -57,6 +58,42 @@ pub(super) fn known_json_fields(raw: &serde_json::Value, canonical: &serde_json:
     Ok(())
 }
 
+/// Optional v2 file envelope. The v1 on-chain row keeps its original codec.
+/// Its purpose_domain and carrier_policy bind the entire new policy.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TxEnvelope {
+    version: u16,
+    minimal: IsolatedMinimalActivationV1,
+    tx: TxProfile,
+}
+
+pub fn load_isolated_policy(path: &Path, pin: &str) -> Result<(IsolatedMinimalActivationV1, Option<TxProfile>), String> {
+    let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, MAX_BYTES)?;
+    parse_policy(&bytes).map_err(|e| e.to_string())
+}
+
+fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option<TxProfile>)> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES { return Err(invalid("policy size")); }
+    let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
+    if raw.get("version").and_then(|v| v.as_u64()) == Some(2) {
+        let file: TxEnvelope = serde_json::from_slice(bytes).map_err(invalid)?;
+        let canonical = serde_json::from_slice(&serde_json::to_vec(&file).map_err(invalid)?).map_err(invalid)?;
+        known_json_fields(&raw, &canonical)?;
+        file.minimal.validate()?;
+        if !file.tx.matches_schedule(&file.minimal.schedule) {
+            return Err(invalid("TX policy differs from the committed schedule"));
+        }
+        Ok((file.minimal, Some(file.tx)))
+    } else {
+        let value = IsolatedMinimalActivationV1::from_json(bytes)?;
+        if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(value.schedule.allocation_policy).is_some() {
+            return Err(invalid("missing TX profile"));
+        }
+        Ok((value, None))
+    }
+}
+
 impl IsolatedMinimalActivationV1 {
     pub fn validate(&self) -> io::Result<()> {
         self.profile.validate_native_activation().map_err(invalid)?;
@@ -95,7 +132,7 @@ impl IsolatedMinimalActivationV1 {
     }
 
     fn check_predecessor_fingerprints(&self, prior: &Params) -> Result<(), String> {
-        if prior.palw_fast_final600.is_some() || prior.palw_exec_schedule.is_some()
+        if prior.palw_fast_final600.is_some() || prior.palw_exec_schedule.is_some() || prior.palw_tx_profile.is_some()
             || prior.genesis.hash != self.genesis || prior.consensus_params_id() != self.prior_params_id
             || prior.consensus_schedule_id() != self.prior_schedule_id
             || prior.consensus_identity_id() != self.prior_identity_id
@@ -106,12 +143,21 @@ impl IsolatedMinimalActivationV1 {
     }
 
     pub fn validate_against_params(&self, prior: &Params) -> Result<(), String> {
+        self.validate_candidate(prior, None)
+    }
+
+    fn validate_candidate(&self, prior: &Params, tx: Option<TxProfile>) -> Result<(), String> {
         let base = prior.isolated_gc2_profile().ok_or("MinimalGC2 requires the installed isolated P2 capability")?;
         self.validate_for_profile(base.manifest()).map_err(|e| e.to_string())?;
         self.check_predecessor_fingerprints(prior)?;
+        // Keep the authenticated P2 predecessor immutable. Evaluate only the
+        // proposed schedule against the new cycle and its complete TX policy.
+        let mut candidate = prior.clone();
+        candidate.palw_tx_profile = tx;
+        candidate.palw_fast_final600 = Some(self.profile);
         if !prior.is_paid_devnet() || base.public_activation().is_some() || base.minimal_activation().is_some()
             || self.activation_daa - self.adoption_anchor.daa_score > prior.mergeset_size_limit_history().upper_bound()
-            || !prior.palw_schedule_candidate_valid(&self.schedule)
+            || !candidate.palw_schedule_candidate_valid(&self.schedule)
         {
             return Err("MinimalGC2 differs from its exact predecessor or attempts to replace a native schedule".into());
         }
@@ -181,16 +227,20 @@ impl Params {
             prior.isolated_gc2 = Some(profile.without_minimal_activation());
             prior.palw_fast_final600 = None;
             prior.palw_exec_schedule = None;
+            prior.palw_tx_profile = None;
         }
         prior
     }
 
     pub(crate) fn validate_isolated_minimal_activation(&self) -> Result<(), String> {
-        let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else { return Ok(()) };
+        let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else {
+            if self.palw_tx_profile.is_some() { return Err("EXEC_TX requires a pinned isolated MinimalGC2 descriptor".into()); }
+            return Ok(());
+        };
         if self.palw_fast_final600 != Some(value.profile) || self.palw_exec_schedule != Some(value.schedule) {
             return Err("native MinimalGC2 policies differ from their immutable activation descriptor".into());
         }
-        value.validate_against_params(&self.without_isolated_minimal_activation())
+        value.validate_candidate(&self.without_isolated_minimal_activation(), self.palw_tx_profile)
     }
 
     /// Recover only the exact fully validated predecessor of this installed
@@ -200,27 +250,32 @@ impl Params {
         let Some(value) = self.isolated_gc2_profile().and_then(|p| p.minimal_activation()) else { return Ok(None) };
         self.validate_palw_v2().map_err(|e| format!("invalid native MinimalGC2 configuration: {e}"))?;
         let prior = self.without_isolated_minimal_activation();
-        value.validate_against_params(&prior)?;
+        value.validate_candidate(&prior, self.palw_tx_profile)?;
         prior.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
         Ok(Some(prior))
     }
 
     pub fn install_isolated_minimal_activation(&mut self, value: IsolatedMinimalActivationV1) -> Result<(), String> {
+        self.install_isolated_minimal_with_tx(value, None)
+    }
+
+    pub fn install_isolated_minimal_with_tx(&mut self, value: IsolatedMinimalActivationV1, tx: Option<TxProfile>) -> Result<(), String> {
         #[cfg(not(feature = "private-integration-config"))]
-        { let _ = value; Err("isolated MinimalGC2 activation requires the private integration capability".into()) }
+        { let _ = (value, tx); Err("isolated MinimalGC2 activation requires the private integration capability".into()) }
         #[cfg(feature = "private-integration-config")]
         {
             let base = self.isolated_gc2.ok_or("MinimalGC2 requires an installed isolated P2 capability")?;
             if let Some(existing) = base.minimal_activation() {
-                if existing != value { return Err("an installed MinimalGC2 activation cannot be replaced".into()); }
+                if existing != value || self.palw_tx_profile != tx { return Err("an installed MinimalGC2 activation cannot be replaced".into()); }
                 return self.validate_palw_v2().map_err(|e| e.to_string());
             }
             self.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
-            value.validate_against_params(self)?;
+            value.validate_candidate(self, tx)?;
             let mut configured = self.clone();
             configured.isolated_gc2 = Some(base.with_minimal_activation(value).map_err(|e| e.to_string())?);
             configured.palw_fast_final600 = Some(value.profile);
             configured.palw_exec_schedule = Some(value.schedule);
+            configured.palw_tx_profile = tx;
             configured.validate_palw_v2().map_err(|e| format!("invalid native MinimalGC2 configuration: {e}"))?;
             *self = configured;
             Ok(())

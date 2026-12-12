@@ -1482,6 +1482,7 @@ pub(super) mod manifest_requests_v3;
 mod native_original_input_v19;
 mod native_reserve_v1;
 mod palw;
+mod tx_recovery;
 pub(in crate::pipeline::virtual_processor) mod palw_accept;
 mod palw_candidate_v3;
 mod pq_enrollment;
@@ -6338,9 +6339,12 @@ impl VirtualStateProcessor {
         let virtual_past_median_time = virtual_state.past_median_time;
         let selected_parent=self.gc2_virtual_ledger_tip_v1(&virtual_state).map_err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable)?;
         // Run within the thread pool since par_iter might be internally applied to inputs
-        self.thread_pool.install(|| {
+        let mut result = self.thread_pool.install(|| {
             self.validate_mempool_transaction_impl(mutable_tx, virtual_utxo_view, virtual_state.ghostdag_data.blue_score,virtual_daa_score, virtual_past_median_time, selected_parent, args)
-        })
+        });
+        drop(virtual_read);
+        self.admit_market_mempool_v1(&virtual_state, std::slice::from_ref(mutable_tx), std::slice::from_mut(&mut result));
+        result
     }
 
     pub fn validate_mempool_transactions_in_parallel(
@@ -6356,7 +6360,7 @@ impl VirtualStateProcessor {
         let selected_parent=self.gc2_virtual_ledger_tip_v1(&virtual_state);
 
 
-        self.thread_pool.install(|| {
+        let mut results = self.thread_pool.install(|| {
             mutable_txs
                 .par_iter_mut()
                 .map(|mtx| {
@@ -6371,7 +6375,10 @@ impl VirtualStateProcessor {
                     )
                 })
                 .collect::<Vec<TxResult<()>>>()
-        })
+        });
+        drop(virtual_read);
+        self.admit_market_mempool_v1(&virtual_state, mutable_txs, &mut results);
+        results
     }
 
     fn populate_mempool_transaction_impl(

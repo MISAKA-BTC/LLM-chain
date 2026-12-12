@@ -277,3 +277,18 @@ GCは次の順序を守る。
 | 資源会計 | ホスト別copy、temp、snapshot、compaction、実回収とピークを照合 |
 
 試験用の圧縮率や軽いfixtureの成功から公開最大容量を推定しない。ローカル保存最適化、署名・計数版の変更、実装、実測、公開発効をそれぞれ判定する。
+
+
+<a id="bounded-provisional-market-storage"></a>
+
+## 暫定市場の有界保存と再生（2026-12-12 採択・未発効）
+
+[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)の市場依存は全取引の祖先リストや無制限の依存DAGをRAMに展開せず、既存native journal、UTXO/EVM/market stateの認証差分、選択枝の実効順序で表す。決済済み連続prefixの認証checkpoint（block/position、profile、state/UTXO/EVM root、会計）とその後の有界なredo/undoを保存する。snapshotは既存DBの認証済みcheckpoint又はcopy-on-write差分を利用し、市場ごとに全台帳を複製する方式を必須にしない。
+
+- 各blockの実効受理順、元取引参照、変更前後を復元できる差分、前後commitment、原資・nonce・支出記録を結合する。祖先全列挙ではなく連続prefixで派生状態の保護を判定する。
+- 順次disk読み取り、bounded batch、有限cache、既存DB索引を使用。RAM上限を独立に固定し、I/O、圧縮・compaction、snapshot更新、並行reorg、候補枝、IBD、外部出金journal、署名/受理証跡の最大同時費用を計上する。
+- active suffixのblock/tx数、実serialized delta bytes、変更key数、DB/temporary peak bytes、候補枝/peer資源、再生操作数と時間を別に上限化する。1 BPSなら6時間に21,600 block機会があり、確認Work待ち・未決Courtにより長くなり得る。容量接近時は市場の新規暫定実行を制限し、未終端を上書きするring bufferや古い義務の削除を禁止する。市場専用の受付上限で必須Court/controlやPALWの合意受理を拒否しない。市場を変更しない履歴は既存の有界台帳保存・再生経路に帰属させる。再生時間上限は処理単位ごとの有界化・安全保留に使い、正規の深い履歴を恣意的に無効化しない。
+- 正規prefixのpromotion、旧suffixのundo、新suffixのredo、checkpoint更新は原子DB batch又は回復可能journalで行う。crash後は前後root・保留原資・外部履行journalを検証して再開。reorg/IBDに必要な差分、未決Court・資料・Bondを切り捨てず、資源不足時は市場受付を保留してcontrol/Court/正規採掘の容量を分離保護する。認証集合・必要履歴の欠落から部分的な勝者を選ばない。
+- archival/pruned IBDは元の信頼境界でcheckpointとsuffix、認証仕事、外部決済境界を検査。外部履行済みprefixを破る深いreorgは[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)の保全停止へ送る。RAM上限を超える履歴は検証済みdiskからの有界再生又は安全保留とし、不可逆履行を続けない。
+
+N件の連鎖に対して祖先総数が二次的に増える実装を拒否する。実差分bytesに応じた保持量、有限RAM、長期未確定時の受付制限、旧新枝の全root・会計一致を検証する。具体的なRAM・保存・再生上限は実測から採択する。

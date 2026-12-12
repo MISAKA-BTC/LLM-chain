@@ -561,6 +561,11 @@ pub trait ConsensusApi: Send + Sync {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "PQ branch registry unavailable"))
     }
 
+    fn palw_exec_tx_budget(&self, _tip: BlockHash, _claim: BlockHash)
+        -> std::io::Result<(u64, Option<crate::palw_state_v2::exec_carrier::tx_budget::BudgetView>)> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC_TX budget unavailable"))
+    }
+
     fn palw_exec_credit_state(&self, _tip: BlockHash, _work: BlockHash)
         -> std::io::Result<(u64, Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "EXEC credit state unavailable"))

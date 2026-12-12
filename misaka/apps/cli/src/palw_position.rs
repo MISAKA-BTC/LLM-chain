@@ -57,6 +57,15 @@ fn read_creator(doc: &Value) -> Result<Creator, CliError> {
     }
 }
 
+fn settlement_note(account: &kaspa_rpc_core::GetMoe3PositionResponse) -> String {
+    let Some(report) = &account.settlement else { return String::new() };
+    format!(", {:?} at {}/{}, latest {} atoms, settled {} atoms at {}, external {} atoms. Provisional fills may change on reorg",
+        report.status, account.parent, account.root, account.balance_atoms,
+        report.settled_atoms.as_deref().unwrap_or("unavailable"),
+        report.settled.map(|p| format!("{}/{}", p.block, p.root)).unwrap_or_else(|| "unavailable".into()),
+        report.external_atoms)
+}
+
 fn fund_order(
     params: &kaspa_consensus_core::config::params::Params,
     key: &ValidatorKey,
@@ -161,7 +170,7 @@ pub(crate) async fn trade(
                 return Err(CliError::generic("insufficient POSITION allowance"));
             }
         }
-        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}");
+        let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
         return submit(ctx, &node, &key, order, what, yes).await;
     }
     let market_doc = view(&node, "moe3-market", model.to_string()).await?;
@@ -194,7 +203,7 @@ pub(crate) async fn trade(
         "MOE3 {:?}, model {model}, owner {payer}, bond {bond:?}, deadline {deadline}, quote {} atoms, gross {} sompi, net {}, burn {}, creator {}",
         side, trade.atoms, trade.cash.gross, trade.cash.net, trade.cash.burn, trade.cash.registrant
     );
-    submit(ctx, &node, &key, order, what, yes).await
+    submit(ctx, &node, &key, order, what + &settlement_note(&account), yes).await
 }
 
 async fn submit(ctx: &Ctx, node: &NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool) -> CliResult {

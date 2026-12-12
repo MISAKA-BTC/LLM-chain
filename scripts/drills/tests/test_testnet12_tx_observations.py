@@ -1,0 +1,135 @@
+from pathlib import Path
+import json
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import testnet12_tx_observations as tx
+
+
+def h(i):
+    return f'{i:0128x}'
+
+
+class Peer:
+    def __init__(self):
+        self.tip = 6
+        self.moved = False
+        self.budget = dict(budget='a'*124+'ffff', finalId=h(90), issuedDaa=102, expiryDaa=200,
+                           provisional=True, issued=100, consumed=5, reserved=17, invalidated=1, expired=0, unreserved=77)
+        self.node = dict(importSessionAvailable=True, importSessionEpoch=9, importSessionPoint=h(1),
+                         importSessionPhase='idle', pruningImportStable=True, genesisHash=h(1), consensusParamsId='b'*64)
+        self.settlement = dict(profile=h(500), status='provisional', settled=dict(block=h(3), root=h(30)))
+        self.metrics = dict(processMetrics=dict(residentSetSize=1000, diskIoReadPerSec=20.0, diskIoWritePerSec=5.5),
+                            storageMetrics=dict(storageSizeBytes=3000))
+
+    def call(self, method, args=None):
+        if method == 'getBlockDagInfo':
+            return dict(sink=h(self.tip), virtualDaaScore=100+self.tip, pruningPointHash=h(1))
+        if method == 'getInfo':
+            return dict(p2pId='node')
+        if method == 'getPalwNodeStatus':
+            return self.node
+        if method == 'getBlock':
+            block = args['hash']
+            n = int(block, 16)
+            header = dict(hash=block, daaScore=100+n, timestamp=1000*n, powAlgoId=[1, 6, 8, 8, 3, 9, 6][n],
+                          version=3, gc2Extension=dict(securityParent=h(n-1)))
+            return dict(block=dict(header=header, verboseData=dict(hash=block, isHeaderOnly=False, selectedParentHash=h(500))))
+        if method == 'getPalwFenceSchedule':
+            assert args['view'] == 'exec-tx-budget'
+            tip, claim = args['key'].split('/')
+            return dict(available=True, found=self.budget is not None, nowDaa=100+self.tip,
+                        viewJson=json.dumps(dict(point=tip, claim=claim, budget=self.budget)))
+        if method == 'getMoe3Position':
+            return dict(model=args['model'], parent=args['parent'], settlement=self.settlement)
+        if method == 'getMetrics':
+            if self.moved:
+                self.tip += 1
+            return self.metrics
+        raise AssertionError(method)
+
+
+class ObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.peer = Peer()
+        self.rows = tx.history(self.peer, h(6), h(1), 5)
+        self.series = dict(genesis=h(1), sink=h(5), profileChecked=True,
+                           claims=[dict(claim=h(42), gc2Execution=dict(finalMarker=h(79), g14Block=h(2), finalDaa='104'))])
+
+    def snapshot(self):
+        return tx.sample(self.peer, [h(41)], (h(7), h(8)))
+
+    def test_gc2_branch_budget_final_intervals_and_recovery(self):
+        sample = self.snapshot()
+        report = tx.summarize([sample], self.rows, self.series)
+        self.assertEqual(report['finalIntervals'], [dict(daa=2, headerMs=2000)])
+        self.assertEqual(report['terminalClaimBudgetTotals']['consumed'], 5)
+        self.assertEqual(report['suffixBlocks'], 3)
+        self.assertEqual(report['sampledPeaks']['residentSetSize'], 1000)
+        stats = report['headerStats']
+        self.assertEqual(stats['roleShares']['heartbeat'], .4)
+        self.assertEqual(stats['maximumHeartbeatHeaderGapMs'], 1000)
+        self.assertEqual(stats['recoverySequences'][0]['headerGapMs'], 3000)
+        self.assertEqual(stats['roleCounts']['exec'], 1)
+        self.assertIsNone(report['observedTipBps'])
+        self.assertEqual(report['qualifyingRuns'], 0)
+
+    def test_missing_observations_cannot_appear_as_zero_or_qualification(self):
+        self.peer.budget = None
+        self.peer.settlement['status'] = 'safetyStop'
+        self.peer.metrics['storageMetrics']['storageSizeBytes'] = 0
+        self.series.update(clockMode='accelerated', dummyBlocks=True, forcedTicket=True)
+        report = tx.summarize([self.snapshot()], self.rows, self.series)
+        self.assertIsNone(report['terminalClaimBudgetTotals'])
+        self.assertIsNone(report['suffixBlocks'])
+        self.assertIsNone(report['sampledPeaks']['storageSizeBytes'])
+        self.assertIn('execTxBudget', report['unavailable'])
+        self.assertEqual(report['qualifyingRuns'], 0)
+        self.assertEqual(report['status'], 'OBSERVATION_ONLY')
+
+    def test_mature_issuance_is_not_a_final_timestamp(self):
+        self.peer.budget['provisional'] = False
+        self.assertEqual(tx.summarize([self.snapshot()], self.rows)['observedFinals'], [])
+        self.peer.budget['provisional'] = True
+        self.rows[2]['daa'] = 102
+        report = tx.summarize([self.snapshot()], self.rows, self.series)
+        self.assertIsNone(report['finalIntervals'][0]['headerMs'])
+
+    def test_reject_mixed_snapshots_duplicate_budget_and_counter_errors(self):
+        self.peer.moved = True
+        with self.assertRaisesRegex(ValueError, 'generation moved'):
+            self.snapshot()
+        self.peer.moved = False
+        self.peer.tip = 6
+        with self.assertRaisesRegex(ValueError, 'duplicate permit source'):
+            tx.sample(self.peer, [h(41), h(42)], None)
+        self.peer.budget['consumed'] = 6
+        with self.assertRaisesRegex(ValueError, 'nonconserving'):
+            self.snapshot()
+
+    def test_unchanged_tip_is_only_a_sampled_gap(self):
+        last = self.snapshot()
+        before = dict(last, observedMonotonicNs=last['observedMonotonicNs']-3_000_000_000)
+        report = tx.summarize([before, last], self.rows)
+        self.assertEqual(report['longestObservedUnchangedTipNs'], 3_000_000_000)
+        self.assertEqual(report['observedTipBps'], 0)
+        self.assertIn('networkRecoveryCause', report['unavailable'])
+        self.rows[3]['timestampMs'] = 100
+        self.assertIsNone(tx.block_stats(self.rows)['maximumHeaderGapMs'])
+
+    def test_bounds_and_monotonic_samples(self):
+        with self.assertRaisesRegex(ValueError, 'bounded history'):
+            tx.history(self.peer, h(6), h(1), 4)
+        last = self.snapshot()
+        first = dict(last, tip=h(2), daa=102, observedMonotonicNs=last['observedMonotonicNs']-2_000_000_000)
+        self.assertEqual(tx.summarize([first, last], self.rows)['observedTipBps'], 2)
+        first['tip'] = h(99)
+        self.assertIsNone(tx.summarize([first, last], self.rows)['observedTipBps'])
+        self.series['sink'] = h(99)
+        with self.assertRaisesRegex(ValueError, 'another branch'):
+            tx.summarize([last], self.rows, self.series)
+
+
+if __name__ == '__main__':
+    unittest.main()

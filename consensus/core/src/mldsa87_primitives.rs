@@ -75,7 +75,7 @@ pub fn mldsa87_key_id(pubkey: &[u8]) -> Hash64 {
     Hash64::from_bytes(out)
 }
 
-fn push_data2<const N: usize>(bytes: &[u8]) -> Option<(&[u8; N], &[u8])> {
+pub(crate) fn push_data2<const N: usize>(bytes: &[u8]) -> Option<(&[u8; N], &[u8])> {
     let tail = bytes.strip_prefix(&[0x4d, N as u8, (N >> 8) as u8])?;
     tail.split_first_chunk()
 }

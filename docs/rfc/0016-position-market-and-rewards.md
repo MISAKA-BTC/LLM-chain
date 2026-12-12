@@ -311,3 +311,30 @@ C=0では市場・報酬発行・精算receiptを作らない元規則を維持�
 公開候補では、対象profile・許容する投入額・初期reserve・保有期間・期間内の市場決済原資と回数・有効な取引順序の範囲を先に明示し、最大の純利益と必要Burn率を実装と同じ整数単位の再生で求める。購入はgrossから実Burn・登録者分を控除したnetを曲線へ入れ、売却は実準備金とseed制約を適用してgrossを算出する。原子化された内部購入・LP追加・配布の前後、単発と複数回の決済をまたぐ保有、取引分割と端数、低流動性、実準備金ゼロを含める。取引主体と同じ支配下に戻る登録者分は純費用から差し引き、必要な運用費と期間中の他の実現収益は別に記録する。
 
 候補率はBurnの適用単位とfloorを含めて比較し、対象範囲で厳密な損失を確認できる率を記録する。高いBurnによる通常売買の手取り・成立率も同一入力で比較する。対象範囲を裏付けられない、探索で上限を確認できない、又は実行可能な候補率がない場合は判定を保留する。合格条件は[RFC-0020のG14試験](0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に従う。
+
+
+<a id="provisional-market-replay"></a>
+
+## LLMarket暫定売買・依存状態と巻戻し（2026-12-12 採択・未発効）
+
+[RFC-0014](0014-exec-schedule-and-capacity.md#palw-exec-tx-expansion)のEXEC_TXを売買搬送に使用する。係数1、MOE3整数式、5% burn、creator 1%/0%、実reserve・seed制約、供給保存、報酬成熟を維持する。未確定資産の別枝間での競合はあり得るが、同一実効状態内の二重消費、負残高、virtual reserveの現金化は禁止する。
+
+### 決済済みprefixと暫定suffix
+
+同じ認証台帳の決済済み連続prefix Sとlatestまでの暫定suffix Pを用い market_latest=Fold(S,P) とする。settled viewはSの認証rootに対応する読取状態であり、独立資産台帳や追加mintではない。全市場・LMC・POSITION・EVMを正規の実効順序・元の整数式で再生する。
+
+暫定入金、購入POSITION、売却LMC、別モデル再購入、移転/allowance、fee・burn・creator fee、価格・reserve・保有比率、これらに依存する報酬配分を暫定扱いとする。以前から確定した原資でも暫定価格・reserveを読んだ成果は直ちに確定しない。依存の保護判定は連続prefixを用い、取引ごとの祖先集合や全ユーザー依存グラフを持たない。未成熟採掘報酬を市場へ投入することは従来どおり拒否し、成熟済み報酬を暫定市場に投入した派生資産は市場決済を待つ。
+
+latestで署名・nonce・残量・実reserve・min_out/max_in・期限・holdを検査し、市場内の再取引だけを許す。暫定資産を市場外LMC/POSITION送金、EVM/bridge出金、担保解放、creator fee外部払出し、不可逆なモデル利用権へ転用しない。初版は正規市場入口と審査済みEVM経路に限定し、任意contract/callback/delegatecall等で境界を保証できない場合は暫定資産を扱わせない。既決済原資の独立支出はRFC-0015のlatest/settled双方の照合と元holdに従う。
+
+### A→B→C→Dの巻戻し
+
+Aの暫定入金1,000 LMC→POSITION購入→B/Cとの移転・売買→売却LMCでDが別モデル購入。競合枝が選択され元入金が消えた場合、個別残高だけを部分修正せず実効共通祖先まで旧枝の差分をundoし、新枝の正規順序でredoする。通常reorgは共通のsettled checkpointから再実行しても同じrootになる。旧枝から外れた注文は新しい親で元署名、nonce、原資、min_out/max_in、期限を再検査し、不成立なら取消又は再見積りを表示する。管理者が元の許容価格を変更して強制成立させない。元入金に直接依存しない取引でもAMM reserveによる価格影響があるため、全suffixを正規順序で再計算する。保護済み外部履行prefixに反するreorgはRFC-0015の保全停止へ送る。
+
+各blockの市場・UTXO/EVM・fee/burn・報酬・nonce・保有・会計差分を同一native journalに結合する。prefix promotionは全保護条件成立後に原子的に行い、再実行を理由に二重mint・fee・burnを作らない。失敗枝の約定、価格、burnを正規状態に残さない（監査記録は別）。
+
+### 連鎖影響の有界化
+
+暫定suffixの最大block数・tx数・変更bytes/key数、未決注文・入出金数、account/市場の暫定利用限度、保存容量・再生処理量をprofileで固定する。上限到達前に新規暫定受付を絞るか停止し、既受理責任、Court、TB1、正規採掘を保護する。未確定差分を捨てて枠を空けたり強制確定しない。独立した確定資産の通常経路は必要な条件を満たす限り継続する。保存は[RFC-0018](0018-storage-pruning-and-ibd.md#bounded-provisional-market-storage)による。
+
+外部流出と巻戻し範囲を抑えるが、正当利用者の暫定約定取消、機会損失、価格変動、MEVを消滅させない。[RFC-0019](0019-clients-rpc-and-diagnostics.md#provisional-market-status)の表示と不可逆サービスの出金gateを適用する。

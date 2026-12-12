@@ -1041,6 +1041,23 @@ impl VirtualStateProcessor {
     /// committed roots are evidence, and pruning them would make a dispute unadjudicable by
     /// deletion. `true` on a network with no V2 bundle: there is no frontier to respect.
     pub(crate) fn palw_pruning_point_allowed_v2(&self, candidate_point: BlockHash) -> bool {
+        // Before the native store read guard: re-opening a publication can
+        // restore historical owners. A raw DAA/blue-score ceiling does not
+        // identify the retained SecurityParent branch.
+        let (generation, snapshot) = self.lkg_virtual_state.load_versioned();
+        if self.native_redemption_params_v33.palw_tx_profile_at(snapshot.daa_score).is_some() {
+            let protected = self.native_redemption_params_v33.isolated_gc2_profile_at(snapshot.daa_score)
+                .and_then(|gc2| self.gc2_checked_market_publication_v1(gc2).ok())
+                .is_some_and(|(_, confirmed, _)| {
+                    self.gc2_is_chain_ancestor_inner_checked_v1(candidate_point, confirmed).unwrap_or(false)
+                        && self.lkg_virtual_state.load_versioned().0 == generation
+                });
+            if !protected {
+                info!("PALW pruning held: candidate={candidate_point} reason=PROVISIONAL_MARKET_HISTORY");
+                return false;
+            }
+        }
+        drop(snapshot);
         let Some(state_params) = self.palw_state_params_v2.as_ref() else {
             return true;
         };
@@ -9979,6 +9996,7 @@ impl VirtualStateProcessor {
             evm_active: self.palw_model_evm_active_at(daa_score),
             leg_v2_active: self.palw_model_leg_v2_active_at(daa_score),
             seed_v2_active: self.palw_model_seed_v2_active_at(daa_score),
+            protected_market_exits: self.native_redemption_params_v33.palw_tx_profile_at(daa_score).is_some(),
             legacy_position_claim: self.palw_current_protocol_active_at(daa_score),
             audit_2026_09_23_active: self.palw_audit_2026_09_23_at(daa_score),
             virtual_v1_from: self.palw_model_virtual_v1_from_at(daa_score),

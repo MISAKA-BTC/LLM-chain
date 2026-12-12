@@ -287,6 +287,35 @@ impl PalwChainStateV2 {
         }))
     }
 
+    /// A bounded lower bound on protected work for deterministic coinbase
+    /// admission. Missing rows can only delay a release. Never consult the
+    /// local certificate archive while validating a historical transaction.
+    pub fn market_selected_weights_v1(&self, profile: crate::palw_gc2::profile::Gc2Profile)
+        -> io::Result<Option<std::collections::BTreeMap<Hash64, kaspa_math::Uint512>>> {
+        use kaspa_math::Uint512;
+        self.check_gc2_protocol_profile(Some(profile))?;
+        if self.gc2_consensus_fault_receipt(profile.id())?.is_some() { return Ok(None); }
+        let Some(route) = &self.kernel_route else { return Ok(None) };
+        let mut weights = std::collections::BTreeMap::new();
+        let rows = route.aux.range((TABLE, WORK.to_vec())..)
+            .take_while(|((table, row), _)| *table == TABLE && row.starts_with(WORK))
+            .take(profile.manifest().history.max_parent_reads as usize);
+        for ((_, key), _) in rows {
+            let work = Hash64::from_bytes(key[WORK.len()..].try_into().map_err(|_| invalid())?);
+            let receipt = checked_work(route, work)?.ok_or_else(invalid)?;
+            if self.qf1_has_valid_refutation(receipt.original) || !self.fast_final_confirmation_allowed(receipt.original)? {
+                continue;
+            }
+            let weight = Uint512::from_le_bytes(receipt.weight_le);
+            if weight == Uint512::ZERO { continue; }
+            let total = weights.entry(receipt.execution_anchor).or_insert(Uint512::ZERO);
+            let (sum, overflow) = total.overflowing_add(weight);
+            if overflow { return Err(invalid()); }
+            *total = sum;
+        }
+        Ok(Some(weights))
+    }
+
     pub fn gc2_selected_certification_receipt(&self, work: Hash64) -> io::Result<Option<SelectedCertificationReceipt>> {
         let Some(route) = &self.kernel_route else { return Ok(None) };
         checked_work(route, work)

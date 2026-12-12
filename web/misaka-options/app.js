@@ -3892,7 +3892,15 @@ function pagePosition() {
         return digits.slice(0, -8) + '.' + digits.slice(-8);
       }
       if (generation === run) output.textContent = [
-        'Balance  ' + quantity(view.balanceAtoms) + ' POSITION',
+        (view.settlement ? 'Latest balance  ' : 'Balance  ') + quantity(view.balanceAtoms) + ' POSITION',
+        ...(view.settlement ? [
+          'Market status  ' + view.settlement.status,
+          'Safe block / root  ' + (view.settlement.safe ? view.settlement.safe.block + ' / ' + view.settlement.safe.root : 'Unavailable'),
+          'Settled block / root  ' + (view.settlement.settled ? view.settlement.settled.block + ' / ' + view.settlement.settled.root : 'Unavailable'),
+          'Settled balance  ' + (view.settlement.settledAtoms == null ? 'Unavailable' : quantity(view.settlement.settledAtoms) + ' POSITION'),
+          'Available outside the market  ' + quantity(view.settlement.externalAtoms) + ' POSITION',
+          'These balances overlap. Provisional fills and prices can change after a reorganization.',
+        ] : []),
         'Allowance  ' + quantity(view.allowanceAtoms) + ' POSITION',
         'Next owner nonce  ' + view.nextNonce, 'Parent  ' + parent, 'State root  ' + view.root,
       ].join('\n');

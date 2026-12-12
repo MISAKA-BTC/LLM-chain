@@ -415,3 +415,26 @@ publication に固定する。safe/settled/EVM 公開読者が別の観測集合
 対象profileごとに、ブロック受理・DAG選択・safe/settled frontier・通常MISAKA送金の受理と確定・新規PALW仕事・市場決済の依存を列挙する。個別job・役務・市場の障害は影響範囲に閉じ込め、必要な合意条件を満たす通常送金と健全なPALW経路は進行させる。送金のmempool受付、ブロック包含、支出可能な確定を個別に観測する。
 
 同じ合意規則で十分な仕事・認証を確保できない場合、依存する確定を最後の安全な位置で保全停止し、元の資格・定足数・認証条件を満たす回復後に通常経路を再開する。別採掘への自動切替、閾値低下、認証のない加点や確定を禁止する。回復規則と成立条件が未定義のprofileは試験保留とする。回復試験では、経済的抑止と独立に、競合する支払いが二重に確定しないことを照合する。[RFC-0020のG15試験](0020-devnet-release-and-migration.md#mev-and-palw-recovery-acceptance)に判定を定める。
+
+
+<a id="palw-exec-tx-settlement"></a>
+
+## EXEC_TX高速化と外部決済の安全境界（2026-12-12 採択・未発効）
+
+[RFC-0014の搬送拡張](0014-exec-schedule-and-capacity.md#palw-exec-tx-expansion)は既存carrierの増枠であり、新たな安全性の単位ではない。EXEC_TX、Heartbeat/BASEの数・raw blue/DAA・暫定hash・署名者数・手数料を独立Own/Score、確認Work/depth、pruning、safe/settled、難易度、報酬、次の推論権へ加算しない。元WorkKeyとExecutionAnchorに結合した新しい正規認証仕事のみ計上する。古いFinal A/B由来の枠を交互に使っても枝の長さを安全性比較の上位key又はfallbackにしない。同じsecure head以下の暫定候補選択は有界な決定論的規則に従い、暫定hash grindingで安全性上の勝者を変えない。
+
+### 暫定状態と外部支出
+
+同じcanonical SecurityParent系列のlatest、safe、settledを区別する。市場用settled prefixは全先行状態依存が保護される連続prefixとし、個別資産の追加holdも適用する。別chainや管理者finalityを作らず、latestとsettledのrootを同じpublicationに束縛する。保護済みprefixに未決の拘束recordが存在すること自体は許容し、全Claimの報酬成熟をprefix前進の前提にしない。拘束原資を支出可能にする個別条件は維持し、未成熟Workを成熟判定へ先取りしない。
+
+| 動作 | 暫定履歴 | 決済・外部履行 |
+| --- | --- | --- |
+| POSITION売買・市場内再取引 | 正規署名、nonce、UTXO、実reserveを検査して暫定実行 | 全先行状態と対象取引が保護された連続prefixに入るまで決済済みとしない |
+| 通常LMC送金・市場外振替 | 暫定市場資産からの送金は拒否。既決済原資の要求は元規則で受付・保留可能 | 対象送金自身が正規保護履歴の確認条件を満たすまで確定・外部利用不可 |
+| EVM/bridge出金、外部払出し、不可逆なAPI・モデル配布 | 要求拘束のみ。暫定receiptで履行しない | 元原資、要求自身、確認Work/depth、元Court/責任条件、一回消費を照合 |
+
+外部決済は要求・原資拘束と履行を分離。要求IDはnetwork/genesis、owner、資産、額、宛先、nonce、元source、policyに結合。同一IDの再送、別carrier、alias、内部callで重複支払いしない。settled snapshotの残高だけで支出を許さず、latestの先行消費、予約、全holdも控除する。要求自体が保護prefixへ入る前に外部履行しない。relayerは永続idempotency keyと外部受領証を持ち、結果不明時の再送前に履行を照合する。
+
+外部履行済みprefixと矛盾する深いreorg、GC2 SafetyFault、履歴・認証集合の不一致時は出金と確定表示を保全停止し、既払いjournalを消さない。正規復旧と会計照合が未定義なら再開しない。GC2の条件付き安全性を絶対finalityと宣言せず、外部流出後の損失を一般に自動回収できるとは主張しない。
+
+元暫定FinalのCourt不成功は未使用TX枠失効、元仕事のweight・報酬拒否、元責任で処理する。後発反証だけで過去の有効carrier・独立した正規取引を選択的に消す権限は追加しない。既に失効したpermitの新規使用を拒否し、元認可の消失等による実際のcanonical reorgでは[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)と[RFC-0018](0018-storage-pruning-and-ibd.md#bounded-provisional-market-storage)の全suffix再生を使用する。

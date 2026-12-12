@@ -456,7 +456,12 @@ fn execute_block_evm_inner_v2(
     // at MAX_WITHDRAWALS_PER_EVM_BLOCK via a per-tx class-2 skip (see the
     // commit-points below). Inert below the fence ⇒ withdrawals uncapped and
     // execution byte-identical to before this change.
-    let withdraw_cap_active = input.daa_score >= input.f002_withdraw_cap_activation_daa_score;
+    // Only inspect effective logs after nested calls and reverts. On the
+    // prospective market profile F002 has no protected request reference,
+    // so drop the complete transaction before commit on either gas path.
+    let protected = input.market.fences.protected_market_exits;
+    let withdrawal_limit = if protected { 0 } else { MAX_WITHDRAWALS_PER_EVM_BLOCK };
+    let withdraw_cap_active = protected || input.daa_score >= input.f002_withdraw_cap_activation_daa_score;
     // PREA P0-1: register the F003 verify precompile only at/after its fence. Inert
     // (u64::MAX) ⇒ false ⇒ F003 handler not registered ⇒ byte-identical execution.
     let f003_active = input.daa_score >= input.f003_mldsa_verify_activation_daa_score;
@@ -592,7 +597,7 @@ fn execute_block_evm_inner_v2(
             let exec = if withdraw_cap_active || bridge_ledger_active {
                 match evm.transact() {
                     Ok(rs) => {
-                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > MAX_WITHDRAWALS_PER_EVM_BLOCK {
+                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > withdrawal_limit {
                             skipped_tx_count += 1; // class 2: state dropped — no nonce/burn/withdrawal/gas/receipt
                             outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 2 });
                             continue;
@@ -739,7 +744,7 @@ fn execute_block_evm_inner_v2(
             let exec = if withdraw_cap_active || bridge_ledger_active {
                 match evm.transact() {
                     Ok(rs) => {
-                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > MAX_WITHDRAWALS_PER_EVM_BLOCK {
+                        if withdraw_cap_active && withdrawals.len() + count_withdraws(&rs.result) > withdrawal_limit {
                             skipped_tx_count += 1; // class 2
                             outcomes[cand_idx] = Some(kaspa_consensus_core::evm::EvmCandidateOutcome::Skipped { class: 2 });
                             continue;
@@ -1647,6 +1652,15 @@ mod tests {
         let accepted = [cand(raw, 0xFE)];
         let (result, mut db) = execute_block_evm(CacheDB::new(EmptyDB::default()), &input_with(&payload, &accepted)).unwrap();
 
+        for gas_pool_v2_activation_daa_score in [0, u64::MAX] {
+            let mut guarded = input_with(&payload, &accepted);
+            guarded.gas_pool_v2_activation_daa_score = gas_pool_v2_activation_daa_score;
+            guarded.market.fences.protected_market_exits = true;
+            let (blocked, mut state) = execute_block_evm(CacheDB::new(EmptyDB::default()), &guarded).unwrap();
+            assert!(blocked.withdrawals.is_empty() && blocked.receipts.is_empty());
+            assert_eq!(state.basic(sender).unwrap().unwrap().nonce, 0);
+            assert_eq!(blocked.header.evm_total_native_balance, EvmU256::from(10_000u128 * EVM_NATIVE_SCALE as u128));
+        }
         assert!(result.receipts[0].succeeded, "the withdraw call succeeded");
         assert_eq!(result.withdrawals.len(), 1);
         let w = &result.withdrawals[0];
@@ -2001,6 +2015,7 @@ mod tests {
                 evm_active,
                 leg_v2_active: false,
                 seed_v2_active: false,
+                protected_market_exits: false,
                 legacy_position_claim: false,
                 audit_2026_09_23_active: false,
                 virtual_v1_from: None,

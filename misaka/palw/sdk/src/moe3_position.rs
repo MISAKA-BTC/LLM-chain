@@ -78,6 +78,23 @@ pub async fn read_position(
     let quantity = |field: &str| atoms(field).map_err(invalid);
     let balance = quantity(&response.balance_atoms)?;
     quantity(&response.allowance_atoms)?;
+    if let Some(report) = &response.settlement {
+        use kaspa_consensus_core::market_external_v1::PositionStatus;
+        let settled = report.settled_atoms.as_deref().map(quantity).transpose()?;
+        let external = quantity(&report.external_atoms)?;
+        let valid = match report.status {
+            PositionStatus::Pending => report.settled.is_none() && settled.is_none(),
+            PositionStatus::SafetyStop => report.safe.is_none() && report.settled.is_none() && settled.is_none(),
+            PositionStatus::Provisional => report.safe.is_some() && settled.is_some()
+                && report.settled.is_some_and(|p| Some(p.block) != parent),
+            PositionStatus::Settled => report.safe.is_some() && settled == Some(balance)
+                && report.settled.is_some_and(|p| Some(p.block) == parent && Some(p.root) == root),
+        };
+        if !valid || report.profile == Hash64::default() || external > balance.min(settled.unwrap_or_default())
+            || [report.safe, report.settled].into_iter().flatten().any(|p| p.block == Hash64::default() || p.root == Hash64::default()) {
+            return Err(invalid("inconsistent POSITION settlement or external amount"));
+        }
+    }
     let market = market_amounts(&response).map_err(invalid)?;
     if balance > market.holders {
         return Err(invalid("POSITION balance exceeds aggregate holdings"));

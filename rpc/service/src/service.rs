@@ -1677,7 +1677,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             inventory_atoms: view.market.inventory.to_string(), holder_atoms: view.market.holders.to_string(),
             retired_atoms: view.market.retired.to_string(), issued_atoms: view.market.issued.to_string(),
             real_sompi: view.market.real_cash.to_string(), virtual_sompi: view.market.virtual_cash.to_string(),
-            seed_floor_sompi: view.market.seed_floor.to_string(),
+            seed_floor_sompi: view.market.seed_floor.to_string(), settlement: view.settlement,
         })
     }
 
@@ -4392,6 +4392,22 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             }).await.map_err(|e| RpcError::General(e.to_string()))?;
             return Ok(GetPalwFenceScheduleResponse { available: true, found: state.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip,"generation":generation,"round":round,"slot":slot,"state":state}).to_string() });
+        }
+        if request.view == "exec-tx-budget" {
+            let invalid = || RpcError::General("expected TIP/CLAIM".into());
+            let (tip, claim) = request.key.split_once('/').ok_or_else(invalid)?;
+            let tip = tip.parse().map_err(|_| invalid())?;
+            let claim = claim.parse().map_err(|_| invalid())?;
+            static BUDGET_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = BUDGET_READ.try_acquire().map_err(|_| RpcError::General("EXEC_TX budget reader busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, budget) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_exec_tx_budget(tip, claim)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: budget.is_some(), now_daa,
+                view_json: serde_json::json!({"point":tip,"claim":claim,"budget":budget}).to_string() });
         }
         if request.view == "exec-credit-state" {
             let invalid = || RpcError::General("expected TIP/WORK".into());

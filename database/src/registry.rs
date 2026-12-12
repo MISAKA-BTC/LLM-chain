@@ -72,6 +72,8 @@ pub enum DatabaseStorePrefixes {
     Gc2AcceptedLinksV1 = 65,
     /// Bounded, carrier-independent complete certificate archive. Raw rows are not credit authority.
     Gc2CertificateArchiveV1 = 66,
+    /// Local first divergent market prefix or SafetyFault. Never undone by branch replay.
+    Gc2MarketSafetyStopV1 = 67,
 
     // ---- Metadata ----
     MultiConsensusMetadata = 124,

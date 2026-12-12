@@ -1229,6 +1229,10 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
         return <Option<(u64, Vec<(Hash64,u32,Hash64,Vec<u8>)>)>>::scan_native_wire_v1(frame);
     }
     use super::exec_carrier::{CURSOR, HELD, USED, VOID, LOCK, ROUND_FREEZE, INVENTORY};
+    if key == super::exec_carrier::tx_budget::COUNT {return u64::scan_native_wire_v1(frame);}
+    if key.strip_prefix(super::exec_carrier::tx_budget::PREFIX).is_some_and(|id| id.len() == 62) {
+        return super::exec_carrier::tx_budget::Budget::scan_native_wire_v1(frame);
+    }
     if key.strip_prefix(INVENTORY).is_some_and(|coords| coords.len() == 16) {
         return <(std::collections::BTreeMap<Hash64, ExecPurpose>, Vec<u64>)>::scan_native_wire_v1(frame);
     }

@@ -434,3 +434,39 @@ Courtの最大許可同時case・最遅notice・最大分割証拠を、TB1のRO
 V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4×180 DAA以上、`daa_per_service_unit` が4×180＋採択済み供給者搬送遅延以上であることを通常のmarker受付と同じ検査で照合する。局所資料取得・分割filing・裁定の各段階について、元契約の最大機会数 n を使った `n × 4 × 180 + 179` DAAが元の段階窓に収まることを検査する。短い原期限の再解釈で発効させない。
 
 資源の実上限・最悪負荷・旧債務を含む期限内供給は候補ごとに実測し、正の収容例と拒否境界を示す。計算方法の採択によって当該profileの成立を認定しない。[RFC-0020の導入・復元条件](0020-devnet-release-and-migration.md#public-t12-calendar-v2-adoption)・[ADR-0014](../adr/0014-exec-capacity-and-consensus-clock.md#public-t12-calendar-v2)
+
+
+<a id="palw-exec-tx-expansion"></a>
+
+## PALW主導のEXEC_TX搬送拡張とHeartbeat/BASEの復旧限定（2026-12-12 採択・未発効）
+
+新規profileの設計を採択。新ブロック種別・独立合意・別BFT finalityは追加しない。旧profile、既受理契約、署名済みslot、I17の現行発行条件は新profile発効後も元契約に従い維持する。
+
+| 経路 | 方針 |
+| --- | --- |
+| PALW受賞 | 1適格Final・当選Ticketに対し最大1回。報酬・配分・成熟を増やさない |
+| EXEC_TX | 既存ExecBlockの取引搬送permitのみ増枠。1適格Final当たり最大100枠を初期比較値とする |
+| EXEC_SLICE | 元の用途・回数・費用・推論認可を維持。TX枠をSLICE、Ticket、新規推論権に変換しない |
+| Heartbeat / BASE | 既存の区別と復旧資格を維持。通常のBPS向上に使用しない |
+
+### 発行と一回性
+
+隔離試験で比較する第一案は最小検証GC2のG14と独立Gate Cの一致承認、正規Final、唯一Ticket、元責任、資料供給・反証保護予約が選択親で成立した時点で取消可能なEXEC_TX搬送予算を一度設定する方式。I17の経済成熟時にのみ発行する方式と比較する。発行時点と枠数の公開値は未決定。暫定方式を採用しても6時間Court確認、確認Work/depth、経済成熟、SLICEその他の資格は前倒ししない。I17成熟時は既発行TX予算を参照し、同じ仕事からさらに100枠を出さない。元Final不成功・停止・取消・失効時は適用scopeの未使用枠を失効させ、元責任と未決Courtを保全する。
+
+予算キーはnetwork/genesis、発効profile、正規WorkKey、元EXEC/ExecutionAnchor、用途EXEC_TXに結合し、元Final receiptも検査する。別Final包装、署名subset、carrier、再送で別予算を作らない。子permitは予算キーとindex（0以上N未満）で一意。既存TB1 SCHEDULEの事前固定集合・独立乱数・未来slot割当を利用する。集合・slot範囲を乱数公開前に固定し、子permitを区別する版付きcredit_set/allocation commitmentを定義する。旧codecに多重の意味を与えない。署名はpermit、ScheduleId、元権限、slot、親、payloadを束縛し、署名journalをreorgでも保存する。
+
+同一実効履歴の発行1回、各index消費1回、総消費<=N。期限外使用、失効後の再予約、古いEXEC A/Bの交互利用、別anchorへの付替え、子permitからの再発行を拒否する。競合枝の候補自体は存在し得るが、選択枝での一回性を検査し、別枝の消費を合算しない。期限は認証済み合意時計に束縛し、raw block数・自己申告時刻・ローカル時計で復活させない。空slotを繰り越さない。候補枝・peer資源も別途有界化する。
+
+### BPSと保護容量
+
+global slot 1000ms・最大1本の共通carrier設計を維持。N=100、ネット全体の適格Finalが平均600秒に1件ならTX供給は約0.1667 BPS（受賞・control等は別）。100枠を1 BPS保証と表示しない。TX単独で1 BPSには600枠/600秒相当を要するが、100/200/300/600枠を比較し実Final間隔・無当選・空きslot・予約・物理容量で採択値を決める。600秒の推論開始周期と自然当選/Final間隔は別計測。
+
+Court、GC2、TB1、EXEC/ROLE close、元の保護予約、通常取引・復旧容量を先に確保する。TX枠は残余slot・compute/transient/storage Mass・署名検査・RAM/IO/帯域・暫定状態保存上限に収まる範囲で割り当てる。予約不能な子permitは未割当又は失効とし、既存義務を奪わず、次の採掘を前の市場決済に依存させない。
+
+### Heartbeat/BASEを最小限の復旧用にする
+
+正常時は正規PALW・有効EXEC_TX・既存controlを優先し、Heartbeat/BASEは必要な時計前進、TB1/Courtの継続、bootstrap/復旧のための条件付きcarrierに限定する。取引混雑だけで復旧資格を作らない。最小頻度・最大無活動間隔・最大連続数・復旧期間は元期限、通信と実測に基づきprofileで固定する。具体値未確定のまま発効しない。producerは正規候補を優先し、validatorは親状態と認証済み時計で復旧資格を判断する。受信者のmempoolに候補が見えるかを合意条件にしない。正規候補の回復後は通常運転へ戻す。
+
+Heartbeat/BASEだけで受賞、TX/SLICE credit、独立合意weight、確認Work/depth、safe/settled、経済成熟を進めない。無仕事carrierでtarget更新を操作できないことを検証する。旧BASEの経済契約を遡及変更せず、新profileに恒常的な無推論発行・別採掘インセンティブを作らない。無仕事時の市場速度低下・受付保留を許し、Heartbeatで高BPSを代替しない。既存のCourt・control・bootstrapをTX発行待ちにしない。適格producer、通信、復旧資源が存在する条件内で最大進行間隔を検証し、全Node停止・partition・必要署名喪失下の無条件livenessは保証しない。
+
+関連：[決済境界](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)・[暫定市場](0016-position-market-and-rewards.md#provisional-market-replay)・[受入試験](0020-devnet-release-and-migration.md#palw-exec-tx-market-acceptance)。

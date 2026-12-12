@@ -3,6 +3,7 @@
 mod native_heap;
 pub mod history;
 pub mod control;
+pub mod tx_budget;
 pub(crate) mod restore;
 
 use super::*;
@@ -84,10 +85,20 @@ fn inventory_key(generation: u64, round: u64) -> Vec<u8> {
 
 type FreezeLock = (Hash64, u64, u64, ExecPurpose);
 
+#[cfg(test)]
 pub(crate) fn credit_set_root(members: &std::collections::BTreeMap<Hash64, ExecPurpose>) -> Hash64 {
+    credit_set_for(Hash64::default(), members)
+}
+
+pub(crate) fn credit_set_for(policy: Hash64, members: &std::collections::BTreeMap<Hash64, ExecPurpose>) -> Hash64 {
     use sha3::{Digest, Sha3_512};
     let mut digest = Sha3_512::new();
-    digest.update(b"MISAKA/PALW/SCHEDULE/credit-set/v1");
+    if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(policy).is_some() {
+        digest.update(b"MISAKA/PALW/SCHEDULE/credit-set/v2");
+        digest.update(policy.as_byte_slice());
+    } else {
+        digest.update(b"MISAKA/PALW/SCHEDULE/credit-set/v1");
+    }
     digest.update((members.len() as u64).to_le_bytes());
     for (work, purpose) in members {
         digest.update(work.as_byte_slice());
@@ -130,7 +141,7 @@ fn verify_freeze_sets(changes: &[ReservationChange]) -> Result<(), PalwStateV2Er
         return Err(PalwStateV2Error::DeltaMismatch("SCHEDULE freeze and release or cancellation of the same credit"));
     }
     for (_, (freeze, members)) in rounds {
-        if credit_set_root(&members) != freeze.credit_set {
+        if credit_set_for(freeze.allocation_policy, &members) != freeze.credit_set {
             return Err(PalwStateV2Error::DeltaMismatch("SCHEDULE credit set differs from frozen reservations"));
         }
     }
@@ -536,7 +547,7 @@ impl AcceptedCarrier {
         -> Option<crate::palw_exec_view_v1::PalwRoundLineageV1> {
         let CertifiedUse { spend, hold, seed, allocation_root, round_ref, freeze_id, .. } = self.spend.as_ref()?;
         let work = spend.work;
-        let award = state.active_work(work, daa, cut).ok()?;
+        let award = state.active_permit(work, spend.purpose, policy, daa, cut).ok()?;
         if self.parent != parent || self.block != block || !self.changes.is_empty()
             || state.last_point()?.block != parent || !matches_policy(&hold.freeze, policy, network)
             || !hold.admits_assignment(state, work, spend.slot, *round_ref, *freeze_id, seed, *allocation_root, policy)
@@ -545,7 +556,7 @@ impl AcceptedCarrier {
             return None;
         }
         self.check_policy(policy).ok()?;
-        let (_, claim, _) = state.winner_exec_credit(work)?;
+        let claim = award.claim;
         Some(crate::palw_exec_view_v1::PalwRoundLineageV1 { quantum_id: work, claim_id: Some(claim),
             quantum_index: None, class_id: Some(award.model) })
     }
@@ -644,7 +655,7 @@ impl CreditHold {
         if inventory.credits.len() > policy.max_reservation_changes as usize { return false; }
         let Some(slots) = EligibleSlots::new(&inventory.eligible_slots, self.freeze.first_slot..self.freeze.end_slot_exclusive, policy.max_schedule_slots)
             else { return false };
-        slots.allocate(round_ref, freeze_id, seed, &inventory.credits).is_some_and(|(assigned, root)|
+        slots.allocate_for(policy.allocation_policy, round_ref, freeze_id, seed, &inventory.credits).is_some_and(|(assigned, root)|
             root == allocation_root && assigned.get(&slot) == Some(&(work, self.purpose)))
     }
 
@@ -699,7 +710,7 @@ impl PalwChainStateV2 {
             _ => None,
         };
         if let Some((seed, expected, round_ref, freeze_id)) = opened {
-            let (assignments, actual) = slots.allocate(round_ref, freeze_id, &seed, &inventory.credits).ok_or_else(invalid)?;
+            let (assignments, actual) = slots.allocate_for(policy.allocation_policy, round_ref, freeze_id, &seed, &inventory.credits).ok_or_else(invalid)?;
             if expected.is_some_and(|root| root != actual) { return Err(invalid()); }
             view.schedule_id = Some(freeze.schedule_id(block, &seed, actual));
             view.assignment = assignments.get(&slot).copied();
@@ -752,7 +763,7 @@ impl PalwChainStateV2 {
             .ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing frozen SCHEDULE inventory"))?;
         let inventory: FrozenInventory = borsh::from_slice(bytes)?;
         if crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::eligible_slot_root(&inventory.eligible_slots) != slot_root
-            || credit_set_root(&inventory.credits) != freeze.credit_set {
+            || credit_set_for(freeze.allocation_policy, &inventory.credits) != freeze.credit_set {
             return Err(Error::new(ErrorKind::InvalidData, "SCHEDULE inventory differs from retained freeze roots"));
         }
         Ok(Some(inventory))
@@ -802,7 +813,7 @@ impl PalwChainStateV2 {
 
     pub fn planned_lane_permit(&self, plan: &PlannedPermit, policy: &SchedulePolicy, network: Hash64,
         daa: u64, cut: Option<u64>) -> Option<crate::palw_execution_lane_v1::PalwExecPermitV1> {
-        let award = self.active_work(plan.work, daa, cut).ok()?;
+        let award = self.active_permit(plan.work, plan.hold.purpose, policy, daa, cut).ok()?;
         let bond = self.bond(&plan.producer)?;
         let seed = plan.seed.for_publication(plan.selected_parent, plan.template_anchor, &plan.hold.freeze, plan.hold.freeze_block, plan.certificate_block, plan.certificate_id)?;
         let (round_ref, freeze_id) = plan.seed.allocation_coordinates();
@@ -823,6 +834,7 @@ impl PalwChainStateV2 {
 
     pub fn exec_credit_state(&self, work: Hash64, daa: u64) -> Option<crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1> {
         use crate::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1 as Stage;
+        if let Some(stage) = self.child_stage(work, daa) { return Some(stage); }
         let (award, claim, expiry) = self.winner_exec_credit(work)?;
         let route = self.kernel_route.as_ref()?;
         Some(if route.aux.contains_key(&(TABLE, key(USED, work))) { Stage::Consumed }
@@ -920,7 +932,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
     let mut stale_rounds = BTreeSet::new();
     for change in &accepted.changes {
         if let ReservationChange::Freeze {work,hold} = change
-            && builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut).is_err() {
+            && builder.state.active_permit(*work, hold.purpose, &policy, ctx.daa_score, extras.current_protocol_cut).is_err() {
             stale_rounds.insert((hold.freeze.generation, hold.freeze.round));
         }
     }
@@ -947,8 +959,8 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
         match change {
             ReservationChange::EligibleSlots { .. } => (),
             ReservationChange::Freeze { work, hold } => {
-                parent.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
-                builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
+                parent.active_permit(*work, hold.purpose, &policy, ctx.daa_score, extras.current_protocol_cut)?;
+                builder.state.active_permit(*work, hold.purpose, &policy, ctx.daa_score, extras.current_protocol_cut)?;
                 let round_key = hold.round_key();
                 let slot_root = calendar_roots.get(&(hold.freeze.generation, hold.freeze.round)).ok_or(bad("missing SCHEDULE slot root"))?;
                 let sealed = (ctx.block, hold.freeze.clone(), 4u8, *slot_root);
@@ -969,7 +981,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
                 builder.write_kernel_row_encoded_v1(TABLE, &key(HELD, *work), Some(hold))?;
             }
             ReservationChange::CancelIssued { work } => {
-                if builder.state.winner_exec_credit(*work).is_none() || builder.state.exec_credit_terminal(*work)
+                if builder.state.exec_credit_state(*work, ctx.daa_score).is_none() || builder.state.exec_credit_terminal(*work)
                     || builder.state.exec_credit_hold(*work).is_some() {
                     return Err(bad("EXEC cancellation requires an outstanding unreserved credit"));
                 }
@@ -980,7 +992,8 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
                     return Err(bad("EXEC release differs from outstanding reservation"));
                 }
                 builder.write_kernel_row_encoded_v1::<CreditHold>(TABLE, &key(HELD, *work), None)?;
-                if matches!(change, ReservationChange::Cancel { .. }) {
+                if matches!(change, ReservationChange::Cancel { .. })
+                    || builder.state.child_stage(*work, ctx.daa_score).is_some() {
                     builder.write_kernel_row_encoded_v1(TABLE, &key(VOID, *work), Some(&ctx.block))?;
                 }
             }
@@ -988,7 +1001,7 @@ fn apply_one(builder: &mut TransitionBuilder<'_>, parent: &PalwChainStateV2, ctx
     }
     if let Some(CertifiedUse { spend, hold, publication, certificate, seed, round_ref, freeze_id, allocation_root }) = &accepted.spend {
         let work = &spend.work;
-        let award = builder.state.active_work(*work, ctx.daa_score, extras.current_protocol_cut)?;
+        let award = builder.state.active_permit(*work, hold.purpose, &policy, ctx.daa_score, extras.current_protocol_cut)?;
         if !hold.admits_assignment(parent, *work, spend.slot, *round_ref, *freeze_id, seed, *allocation_root, &policy)
             || !distinct_schedule_blocks(hold.freeze_block, *publication, ctx.block)
             || !matches_policy(&hold.freeze, &policy, network) || award.miner != spend.producer

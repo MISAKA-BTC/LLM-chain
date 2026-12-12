@@ -4300,7 +4300,7 @@ async fn run_cli() -> std::process::ExitCode {
                 | MiningCmd::FundTb1Release { .. } | MiningCmd::FundTb1JointReady { .. } | MiningCmd::FundTb1PanelClose { .. }
                 | MiningCmd::FundTb1Ready { .. } | MiningCmd::FundTb1Vss { .. } | MiningCmd::ReviewTb1PanelIntake { .. }
                 | MiningCmd::PrepareTb1PanelAssignments { .. } | MiningCmd::ServePaidPanelArchives { .. } | MiningCmd::ReviewTb1KeyTerms { .. } | MiningCmd::ProveTb1Keys { .. } | MiningCmd::BindTb1Keys { .. }
-                | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
+                | MiningCmd::ProveScheduleChannel { .. } | MiningCmd::PrepareScheduleReservation { .. } | MiningCmd::FundSchedulePlan { .. } | MiningCmd::ReviewG14Claim { .. } | MiningCmd::FollowPaidClaim { .. } | MiningCmd::ReviewContinuousAwards { .. }
                 | MiningCmd::AssemblePaidExec { .. } | MiningCmd::SignPaidPanelDirection { .. } | MiningCmd::MinePaidSeries { .. } | MiningCmd::MinePaidAssignment { .. } | MiningCmd::FollowPaidRegistration { .. } | MiningCmd::RegisterPaidHex64 { .. } | MiningCmd::PaidHex64 { .. } | MiningCmd::Moe3SourceTemplate { .. })
                 | Command::Bond(BondCmd::AssignCapital { .. } | BondCmd::FundCapitalAssignment { .. }
                     | BondCmd::RegisterExport { .. } | BondCmd::RegisterSign { .. } | BondCmd::RegisterSubmit { .. }
@@ -4333,9 +4333,9 @@ async fn run_cli() -> std::process::ExitCode {
                     return Err("expected --gc2-capacity FILE SHA256".into());
                 }
                 if let [path, digest] = cli.minimal_gc2_activation.as_slice() {
-                    let descriptor = kaspa_consensus_core::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1::load_pinned(
+                    let (descriptor, tx) = kaspa_consensus_core::palw_gc2::minimal_activation_v1::load_isolated_policy(
                         path.as_ref(), digest)?;
-                    params.install_isolated_minimal_activation(descriptor)?;
+                    params.install_isolated_minimal_with_tx(descriptor, tx)?;
                     params.validate_palw_v2().map_err(|e| e.to_string())?;
                 } else if !cli.minimal_gc2_activation.is_empty() {
                     return Err("expected --minimal-gc2-activation FILE SHA256".into());
@@ -4608,7 +4608,7 @@ async fn run_cli() -> std::process::ExitCode {
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareScheduleReservation {request,candidate_policy,output_dir}) => Box::pin(async move {
-            schedule_control::reserve(&request,&candidate_policy,&output_dir)
+            schedule_control::reserve(ctx,&request,&candidate_policy,&output_dir).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::PrepareExecCreditTerminal {action,network_domain,policy_generation,work,reservation,output_packet}) => Box::pin(async move {

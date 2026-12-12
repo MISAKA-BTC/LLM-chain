@@ -120,8 +120,10 @@ impl BlockBodyProcessor {
                 // A new source's exact amount is stateful: normal native
                 // validation checks the frozen model, actual CCU, fees, Court,
                 // confirmations and untouched reservation. No old body rule changes.
+                let recovery_base = self.tx_recovery_from.is_some_and(|start| block.header.daa_score >= start)
+                    && kaspa_consensus_core::palw_tx_profile::is_base(block.header.pow_algo_id);
                 let expected_subsidy = if minimal_source {data.subsidy}
-                    else if heartbeat || round { 0 } else { self.coinbase_manager.calc_block_subsidy(block.header.daa_score) };
+                    else if heartbeat || round || recovery_base { 0 } else { self.coinbase_manager.calc_block_subsidy(block.header.daa_score) };
 
                 if data.subsidy != expected_subsidy {
                     return Err(RuleError::WrongSubsidy(expected_subsidy, data.subsidy));

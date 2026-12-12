@@ -168,6 +168,25 @@ pub(crate) async fn inspect(ctx: &Ctx, profile: Profile, artifact: PathBuf) -> C
 /// layout and canonical job — and the verdict of the registration gate a node would run
 /// (admission v10, `tir_class_admission_offline_v1`: at the fence's height, or as if `palw_tir_v1`
 /// were armed where it is still dormant, which the line says).
+/// The new-registration branch of MAD2 uses ReadoutBinding::from_step_space.
+/// Report necessary dimensions only. An existing registered HEX64 class has a
+/// different disclosure path and must keep its original eligibility.
+fn fresh_mad2_geometry(class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirClassV1) -> serde_json::Value {
+    use kaspa_consensus_core::palw_qf1::{CONTEXT, ROLES, VOCAB};
+    let Ok(program) = class.decode_program() else {
+        return serde_json::json!({"status": "UNAVAILABLE", "reason": "cannot decode canonical TIR program"});
+    };
+    let depth = program.schedule.layers.len();
+    let lanes = class.layout.commit_tiles.iter().all(|&n| n == 64);
+    let shape = program.token_bound == VOCAB && class.layout.max_context == CONTEXT && depth == ROLES - 1 && lanes;
+    serde_json::json!({
+        "status": if shape { "READOUT_CHECK_REQUIRED" } else { "INCOMPATIBLE_GEOMETRY" },
+        "route": "MAD2CD01",
+        "observed": {"vocabulary": program.token_bound, "context": class.layout.max_context, "depth": depth, "all_tiles_64": lanes},
+        "required": {"vocabulary": VOCAB, "context": CONTEXT, "depth": ROLES - 1, "commit_tile": 64}
+    })
+}
+
 fn inspect_tir(
     ctx: &Ctx,
     params: &kaspa_consensus_core::config::params::Params,
@@ -212,6 +231,7 @@ fn inspect_tir(
                     "admissible": verdict.is_ok(),
                     "admission": verdict.as_ref().err(),
                     "admission_at": gate.note(),
+                    "fresh_mad2_geometry": fresh_mad2_geometry(&entry.class),
                 })
             })
             .collect();
@@ -242,6 +262,7 @@ fn inspect_tir(
             "CanonicalWork    prefill {} / decode {} / max_context {}",
             canonical.declared_prefill_tokens, canonical.exact_decode_tokens, canonical.max_context_tokens
         );
+        println!("new MAD2 class   {}", fresh_mad2_geometry(&entry.class));
         for line in provenance_of(entry).lines {
             println!("{line}");
         }

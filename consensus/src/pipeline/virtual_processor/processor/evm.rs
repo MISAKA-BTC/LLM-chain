@@ -25,6 +25,17 @@ pub(super) struct ManifestEvmProjection {
 }
 
 impl VirtualStateProcessor {
+    // The legacy F002 ABI immediately materializes a spendable UTXO. It
+    // carries no protected request reference. Check actual execution results
+    // (including internal calls) before projecting or committing any effects.
+    #[cfg(feature = "evm")]
+    fn check_legacy_bridge_exit(&self, daa: u64, result: &kaspa_consensus_core::evm::EvmExecutionResult) -> Result<(), String> {
+        if !result.withdrawals.is_empty() && self.native_redemption_params_v33.palw_tx_profile_at(daa).is_some() {
+            return Err("legacy EVM withdrawal has no protected external request".into());
+        }
+        Ok(())
+    }
+
     /// Disposable market effects for Manifest fee selection. No UTXO bridge
     /// effects or commit-ready EVM rows escape this method: acceptance can
     /// still change when the projected fees are applied. The converged pass
@@ -117,6 +128,7 @@ impl VirtualStateProcessor {
         pq_enrollment::exclude_accounts(&mut vacant, &parent_snapshot);
         pq_enrollment::exclude_accounts(&mut vacant, &child_snapshot);
         for claim in &result.applied_deposit_claims { vacant.remove(&claim.evm_address.as_bytes()); }
+        self.check_legacy_bridge_exit(header.daa_score, &result)?;
         Ok(Some((result, vacant)))
     }
 
@@ -298,7 +310,7 @@ impl VirtualStateProcessor {
         // ADR-0089: the pipeline pre-executed without the window; past the fence its result is
         // consumed and discarded, and the block is executed inline with the market inputs.
         let pipelined = pipeline.and_then(|p| p.recv(current)).filter(|result| {
-            market.pq.is_none() && !market_fences.evm_active
+            market.pq.is_none() && !market_fences.evm_active && !market_fences.protected_market_exits
                 && match result {
                     Ok(staged) => staged.result.header.gas_limit == user_gas_cap,
                     // An error carries no executed gas-limit identity: the worker
@@ -403,6 +415,7 @@ impl VirtualStateProcessor {
             // store corruption — never a reachable consensus state.
             panic!("EVM result for {current} exists but its UTXO diff does not — corrupt store");
         };
+        self.check_legacy_bridge_exit(header.daa_score, &staged.result)?;
         // §9: fold the bridge's UTXO side-effects into THIS block's diff +
         // multiset (before verify_expected_utxo_state reads them).
         apply_evm_bridge_effects(
@@ -686,6 +699,7 @@ impl VirtualStateProcessor {
                 .0
             }
         };
+        self.check_legacy_bridge_exit(header.daa_score, &result).map_err(RuleError::EvmTemplateExecutionFailed)?;
         let mut header = header.with_evm_payload_hash(own_payload.payload_hash()).with_evm_commitment(result.header.commitment_root());
         // §9: the validator folds the bridge's UTXO side-effects (consumed
         // deposit locks + materialized withdrawals) into THIS block's diff and

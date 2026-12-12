@@ -1679,6 +1679,16 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_exec_tx_budget(&self, tip: BlockHash, claim: BlockHash)
+        -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_state_v2::exec_carrier::tx_budget::BudgetView>)> {
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
+            let Some(policy) = self.config.params.palw_winner_schedule_policy().filter(|p| point.daa_score >= p.activation_daa)
+                else {return Ok((point.daa_score,None))};
+            Ok((point.daa_score,state.exec_tx_budget(claim, &policy)?))
+        })
+    }
+
     fn palw_exec_credit_state(&self, tip: BlockHash, work: BlockHash)
         -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1>)> {
         self.read_holder_state(tip, |state, _| {
@@ -2152,8 +2162,7 @@ impl ConsensusApi for Consensus {
             let assignment = opening.validate(self, tip, blue, state, &policy)?;
             if !self.palw_schedule_service_backed(tip, assignment)?
                 || eligible_slots(self, tip, state, &opening.freeze, &policy)?.len() < opening.credits.len()
-                || opening.credits.iter().any(|(work, _)| state.exec_credit_state(*work, p.daa_score) !=
-                    Some(kaspa_consensus_core::palw_unified_carrier_and_eligibility_v1::ExecCreditLifecycleStateV1::Active)) {
+                || !state.can_reserve_schedule(&opening, &policy, p.daa_score, self.config.params.palw_current_protocol_cut()) {
                 return Ok(None);
             }
             Ok(Some((assignment, opening.commitment()?)))
@@ -3216,8 +3225,55 @@ impl ConsensusApi for Consensus {
         &self, parent: BlockHash, model: BlockHash, owner: BlockHash, spender: BlockHash,
         bond: Option<kaspa_consensus_core::palw_state_v2::PalwBondKeyV2>,
     ) -> std::io::Result<kaspa_consensus_core::palw_state_v2::moe3_order::PositionView> {
-        self.read_holder_state(parent, |state, _| state.moe3_position_view(model, owner, spender, bond)
-            .map_err(|error| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(state.state_root(), error)))
+        use kaspa_consensus_core::market_external_v1::{PositionSettlement, PositionStatus, PrefixView};
+        use std::io::ErrorKind;
+        let generation = self.lkg_virtual_state.load_versioned().0;
+        self.read_holder_state(parent, |state, _| {
+            let mut view = state.moe3_position_view(model, owner, spender, bond)
+                .map_err(|error| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(state.state_root(), error))?;
+            let daa = state.last_point().ok_or(ErrorKind::WouldBlock)?.daa_score;
+            let Some(tx) = self.config.params.palw_tx_profile_at(daa) else { return Ok(view) };
+            let mut settlement = PositionSettlement {
+                profile: tx.id(), safe: None, settled: None, settled_atoms: None,
+                // POSITION can move inside the market. No external redemption
+                // contract for these atoms has been activated.
+                external_atoms: "0".into(), status: PositionStatus::Pending,
+            };
+            let read = || -> std::io::Result<_> {
+                let profile = self.config.params.isolated_gc2_profile_at(daa).ok_or(ErrorKind::Unsupported)?;
+                let processor = &self.virtual_processor;
+                state.check_gc2_protocol_profile(Some(profile))?;
+                if state.gc2_consensus_fault_receipt(profile.id())?.is_some() { return Err(ErrorKind::InvalidData.into()); }
+                let (tip, confirmed, _) = processor.gc2_checked_market_publication_v1(profile)?;
+                if tip != parent { return Err(ErrorKind::WouldBlock.into()); }
+                processor.check_market_settlement_v1(confirmed)?;
+                let snapshot = processor.palw_historical_state_checked_v1(confirmed)?;
+                let safe = PrefixView { block: confirmed, root: snapshot.inner_root() };
+                let balance = match snapshot.state().moe3_position_view(model, owner, spender, bond) {
+                    Ok(previous) if previous.root == safe.root => Some(previous.balance),
+                    Ok(_) => return Err(ErrorKind::InvalidData.into()),
+                    Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => None,
+                    Err(e) => return Err(e),
+                };
+                processor.check_palw_historical_state_v1(&snapshot)?;
+                Ok((safe, balance))
+            };
+            match read() {
+                Ok((safe, balance)) => {
+                    settlement.safe = Some(safe);
+                    if let Some(atoms) = balance {
+                        settlement.settled = Some(safe);
+                        settlement.settled_atoms = Some(atoms.to_string());
+                        settlement.status = if safe.block == parent { PositionStatus::Settled } else { PositionStatus::Provisional };
+                    }
+                }
+                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound) => {}
+                Err(_) => settlement.status = PositionStatus::SafetyStop,
+            }
+            if self.lkg_virtual_state.load_versioned().0 != generation { return Err(ErrorKind::WouldBlock.into()); }
+            view.settlement = Some(settlement);
+            Ok(view)
+        })
     }
 
     fn palw_moe3_check_funding_source(

@@ -681,3 +681,6 @@ pub mod tokenizer_registration;
 pub mod batch_plain_output_v2;
 
 pub mod moe3_position;
+
+#[cfg(unix)]
+pub mod external_fulfillment;

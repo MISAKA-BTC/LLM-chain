@@ -129,7 +129,7 @@ impl SchedulePlan {
         let inventory = state.frozen_exec_inventory(freeze, block)?.ok_or_else(|| invalid("missing SCHEDULE cut inventory"))?;
         for (&work, &purpose) in &inventory.credits {
             let hold = CreditHold { freeze: freeze.clone(), freeze_block: block, purpose };
-            if state.exec_credit_hold(work) != Some(hold) || state.winner_exec_credit(work).is_none() {
+            if state.exec_credit_hold(work) != Some(hold) || state.schedule_credit_owner(work, purpose, freeze.allocation_policy).is_none() {
                 return Err(invalid("SCHEDULE cut lacks original funded credit hold"));
             }
         }
@@ -292,7 +292,7 @@ impl PublishedSchedule {
             || freeze.policy_generation != policy.generation
             || freeze.carrier_network != policy.carrier_network
             || freeze.allocation_policy != policy.allocation_policy
-            || policy.allocation_policy != super::allocation::rank_pair_policy_id()
+            || !super::allocation::supported(policy.allocation_policy)
         {
             return Err(invalid("retained SCHEDULE receipt differs from the selected profile"));
         }

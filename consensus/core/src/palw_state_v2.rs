@@ -16382,6 +16382,10 @@ fn apply_palw_transition_v7_inner(
         return Err(PalwStateV2Error::DeltaMismatch("Fast Original lacks its exact funded native proposal"));
     }
     qf1_terminal_court::fold_model_burns(&mut builder, &extras.private_model_burns)?;
+    let tx_final = match &private_qf1_court {
+        Some(Qf1TerminalUpdate::SuccessFinal(finality)) => Some(finality.subject.source.claim),
+        _ => None,
+    };
     if let Some(court) = private_qf1_court {
         if !bmr1::qf1::fold_service(&mut builder, parent, ctx, &court)? {
             let fault = gc2_fault_receipt::prepare(parent, *ctx, &court)?;
@@ -17117,6 +17121,11 @@ fn apply_palw_transition_v7_inner(
         }
     }
     exec_carrier::apply(&mut builder, parent, ctx, &scheduled_slices)?;
+    // The native Final reader needs the installed point and the authenticated
+    // cursor. A carrier cannot reserve a budget created in its own transition.
+    if let Some(claim) = tx_final {
+        exec_carrier::tx_budget::issue(&mut builder, claim, true, ctx.daa_score)?;
+    }
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
@@ -17218,6 +17227,7 @@ fn apply_palw_transition_v7_inner(
     natural_target::check_delta(&builder.state,&delta)?;
     minimal_review::check_delta(&delta)?;
     minimal_selection::check_delta(&delta)?;
+    exec_carrier::tx_budget::check_delta(&delta)?;
     let materials =
         PositiveAssignmentMaterialOutcomeV2 { records: builder.assignment_materials, case_records: builder.assignment_case_materials };
     materials.validate_v2(&delta.entries)?;
@@ -24619,6 +24629,8 @@ pub(crate) fn replay_delta_owned_v1(
     minimal_review::check_delta(delta)?;
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
+    exec_carrier::tx_budget::check_delta(delta)?;
+    if revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
     palw_claim_local_execution_cohort_census_v15::prepare_compact_replay_activity_v15(&mut state, params, delta);
@@ -24734,6 +24746,7 @@ pub(crate) fn replay_delta_owned_v1(
             gc2_certification::verify_replayed_receipt(&state, work, delta.point)?;
         }
     }
+    if !revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
     gc2_fault_receipt::after_replay(&state, delta, revert, fault)?;
     gc2_panel_v2::replay_evidence(&state,delta,revert)?;
     // Candidate acquisition/response and roster rows must agree after the
@@ -28002,6 +28015,7 @@ impl PalwStateCarriageV2 {
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("restored natural target state: {error}")))?;
         minimal_review::validate_restored_state(&state)?;
         minimal_selection::validate_restored_state(&state)?;
+        exec_carrier::tx_budget::validate_state(&state)?;
         if let Some(expected) = expected_root {
             let got = state.state_root();
             if got != expected {

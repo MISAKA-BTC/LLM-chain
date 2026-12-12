@@ -1,5 +1,6 @@
 //! Ordinary MOE3 orders from the accepted transaction stream. The native
 //! payer's ALL signature binds its inputs, order, cash sink and refund owner.
+pub mod provisional;
 use super::*;
 use super::{moe3_award::{position, row}, qf1_terminal_court::{TABLE, key}};
 use crate::palw_model_market_v1::moe3::trade::{Creator, Trade};
@@ -589,6 +590,7 @@ fn fold_position(builder: &mut TransitionBuilder<'_>, point: &PalwBlockContextV2
 }
 
 pub struct PositionView {
+    pub settlement: Option<crate::market_external_v1::PositionSettlement>,
     pub root: Hash64,
     pub market: crate::palw_model_market_v1::moe3::MarketAmounts,
     pub balance: u128,
@@ -607,6 +609,7 @@ impl PalwChainStateV2 {
         let source = self.position_source(model, owner, bond).ok_or(ErrorKind::PermissionDenied)?;
         let corrupt = |e: PalwStateV2Error| Error::new(ErrorKind::InvalidData, e.to_string());
         Ok(PositionView {
+            settlement: None,
             market, root: self.state_root(),
             balance: self.position_value(&source).map_err(corrupt)?,
             allowance: self.position_value(&allowance_key(&source, owner, spender)).map_err(corrupt)?,

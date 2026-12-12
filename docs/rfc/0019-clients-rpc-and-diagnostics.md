@@ -179,3 +179,14 @@ AutonomousOperationPolicyはnetwork/genesis/profile、主体、model/job class�
 ## 最小検証GC2との接続
 
 通常Node・CLI・Studioは、採掘周期、G14／Gate Cの割当・交代、暫定承認、公開窓の起点・期限、未決Court、決済保留理由、支出可能資金を区別して表示する。RPCで表示した情報は受理・支払いの代用とせず、選択枝のreceiptと対応付ける。無人運転の受入は[RFC-0020](0020-devnet-release-and-migration.md#最小検証gc2の実装公開判定)に従う。
+
+
+<a id="provisional-market-status"></a>
+
+## LLMarket暫定約定・決済表示（2026-12-12 採択・未発効）
+
+[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)・[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)に従い、同一publicationのlatest/safe/settled blockとroot、暫定市場残高・既決済残高・実送金/出金可能額（latestでの先行消費・hold控除後）を区別する。表示上の残高を加算して二重計上しない。価格・約定・売却益・手数料・POSITION保有の暫定/決済区分と元の状態座標を明示する。
+
+注文状態は受付、暫定包含/約定、決済保留、決済済み、reorg取消/条件不成立、外部出金要求拘束、外部履行済み、保全停止を区別する。履行済み表示は外部受領証との照合を要する。reorg通知は旧/new anchor、無効receipt、再受付結果を有界cursorで提供し、暫定約定の取消・価格変更の可能性を示す。全取引依存グラフの生成をRPCに要求しない。
+
+PALW、EXEC_TX、EXEC_SLICE、Heartbeat、BASE、controlの分類別block数、全体BPS、TX permit発行/予約/消費/失効、空slot、復旧理由・時間・heartbeat割合、未決suffixサイズ・残容量、確認Work/depth、出金保留理由を同じ版・枝で観測する。Heartbeatだけ進む場合を決済回復と表示しない。未確定入金で不可逆サービスを提供せず、履行前にsettled gateを検査する。RPC field/codecの版・適用範囲は発効前に固定する。

@@ -853,3 +853,23 @@ MacとLinuxでbinary hashが異なることは当然にあり得る。比較対�
 各ケースで、健全な対照の通常送金、Jobと認証の進捗、停止理由・開始点・再開点、再開に必要な時間とDAAを記録する。全モデル停止を含む確定保留のケースでは、通常の検証試験で競合支払いの片方だけが確定し、再起動・reorg後も二重消費が発生しないことを確認する。
 
 事後Courtの試験では、Finalと責任確定を分離し、支出可能時期に[RFC-0015の経済成熟規則](0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)を適用する。[RFC-0012の経済評価](0012-bonds-budgets-and-slashing.md#gc2-経済評価)と照合し、実回収可能Bond B、成立確率の下限 p、別IDへの最大還流率 r（保守ケース49%）、不正報酬 R、市場等の追加利益 M を記録して `p × (1-r) × B > R+M` を評価する。複数Jobの未決lotが同じ元本を重複消費せず合計をカバーすることを確認する。この経済評価に必要な上限・下限が未確定なら抑止は未実証とし、DAG選択と二重支払い防止はG15及び既存の合意試験で独立に判定する。
+
+
+<a id="palw-exec-tx-market-acceptance"></a>
+
+## EXEC_TX拡張・市場連鎖巻戻し・Heartbeat復旧の受入試験（2026-12-12 採択・未発効）
+
+[RFC-0014](0014-exec-schedule-and-capacity.md#palw-exec-tx-expansion)、[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)、[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)、[RFC-0018](0018-storage-pruning-and-ibd.md#bounded-provisional-market-storage)の採択済み新profileの発効に必要な追加試験。既存T12公開条件、旧署名・元期限、既存600秒推論周期試験を削除・置換しない。対象testnetと発効点は別途確定し、稼働中のprofileへ無断適用しない。
+
+| ID | 隔離通常経路の検証 | 合格条件 |
+| --- | --- | --- |
+| TX-01 | 実モデル・正規Finalから100 EXEC_TX permitを予約・消費 | PALW受賞・報酬・認証仕事は一回、TX上限内、SLICE/Ticket/新規推論権増加なし。新block種別なし |
+| TX-02 | 過去EXEC A/B交互使用、同一Workの別carrier/署名subset、重複index、期限前後、別枝、restart | 無限延伸、再発行、権利復活、付替えなし。競合枝の枠を合算せず二重署名証跡を保全 |
+| TX-03 | 暫定Final発行対成熟時発行、Court不成功、slot競合、model stop | 無効な新規permit拒否、未使用枠失効、既存反証・責任保全、成熟時二重発行なし |
+| TX-04 | 100/200/300/600枠、実Final間隔、空振り、複数モデル、TB1/GC2/Court同時負荷 | global上限・全Mass等・既存予約/期限保全、健全な同一Minerの600秒開始間隔を従来条件で別判定。認証weight/depth/frontierはTX数で増加しない |
+| TX-05 | 正常時、Final不足、SCHEDULE停止、全モデル停止、partition/再合流と復旧 | 正常時はPALW/EXEC主体。Heartbeat/BASEは最小限の復旧・時計用途で、無推論高BPS/weight/報酬/成熟を作らない。正規回復後は通常運転へ戻る |
+| TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、burn・creator fee・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
+| TX-07 | 暫定入金/売却益/報酬からの送金・bridge・API/モデル利用、出金競合・再送・crash | 暫定資産の外部流出0、保護済み同一要求の外部履行1回、未成熟採掘報酬支出なし。深いreorg/SafetyFaultで確定保留・既払いjournal維持 |
+| TX-08 | 長期未確定、最大suffix・候補枝・連鎖取引、RAM/disk/IO上限、restart/reorg/archival/pruned IBD | 有界保存・再生・RAM、超過前の受付制御、既存Court/TB1とPALW保護、全差分再生・root・会計・外部一回性一致 |
+
+固定版・profile・実バイナリを結合し、適格Final数、実BPSと役務別割合、取引包含/決済/出金時間、rollback範囲と所要時間、未決bytes・RAM/disk/IOピーク、Heartbeat最大間隔と回復時間、Court期限、実推論開始間隔を記録する。ダミーblock、加速時計、強制Ticketを実測達成に数えない。N、寿命、global資源、market上限、復旧間隔、外部出金停止条件、移行・復旧、旧履歴readerの採択値と実証が揃うまで新profile発効を保留する。絶対liveness/finalityを宣言しない。

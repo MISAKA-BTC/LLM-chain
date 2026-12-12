@@ -2,6 +2,7 @@
 //! use authenticated credit and accepted SecurityParent links. A body tip can
 //! extend the execution ledger only after the ordinary UTXO/native fold succeeds.
 use super::*;
+mod market_safety;
 use crate::model::stores::gc2_ledger::{self, DbGc2LedgerStore, Gc2VirtualSidecarV1, Gc2VirtualSidecarV2};
 use kaspa_consensus_core::palw_gc2::{credit::CertifiedCreditIndex,profile::Gc2Profile};
 
@@ -29,6 +30,14 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn gc2_checked_publication_v1(&self,profile:Gc2Profile)->std::io::Result<(BlockHash,Option<kaspa_consensus_core::evm::CanonicalEvmHeads>)>{
+        self.gc2_checked_market_publication_v1(profile).map(|(tip, _, heads)| (tip, heads))
+    }
+
+    /// The confirmed security prefix and latest ledger must refer to the same
+    /// verified publication even when the EVM tags are not active yet.
+    pub(crate) fn gc2_checked_market_publication_v1(
+        &self, profile: Gc2Profile,
+    ) -> std::io::Result<(BlockHash, BlockHash, Option<kaspa_consensus_core::evm::CanonicalEvmHeads>)> {
         use std::io::{Error,ErrorKind};
         use crate::consensus::reader_store_io_error;
         let pending=|why:String|Error::new(ErrorKind::WouldBlock,why);
@@ -66,7 +75,7 @@ impl VirtualStateProcessor {
             if self.lkg_virtual_state.load_versioned().0!=generation || archive.metadata_count(profile).map_err(reader_store_io_error)? as usize!=observed.len(){
                 return Err(pending("GC2 publication changed while checking its heads".into()));
             }
-            Ok((tip,expected))
+            Ok((tip,confirmed,expected))
         })
     }
 
@@ -159,6 +168,8 @@ impl VirtualStateProcessor {
         }
         let (native,next,diff,sidecar,parent_evm,confirmed_evm)=choice.ok_or_else(||local("GC2 has no verified active ledger descendant of the secure head"))?;
         let tip=sidecar.base.ledger_tip;
+        let market_stop = self.market_stop_record_v1(profile, old.and_then(|row| row.confirmed_head()), confirmed, native.state())
+            .map_err(local)?;
         let path=self.ledger_chain_path_v1(previous_tip,tip)?;
         let notify_path=self.notification_root.has_subscription(EventType::VirtualChainChanged);
         let acceptance=if notify_path{Some(path.added.iter().map(|id|self.acceptance_data_store.get(*id))
@@ -177,6 +188,7 @@ impl VirtualStateProcessor {
         let mut selected=self.selected_chain_store.write();
         let mut native_store=self.palw_state_v2_store.write();
         let mut batch=WriteBatch::default();
+        market_safety::stage(&mut batch, market_stop);
         let pending=writer.state.stage_gc2_batch(&mut batch,next.clone(),profile,sidecar).map_err(local)?;
         let _tip_write=native_store.set_tip_batch_tracked_v1(&mut batch,tip,native.state()).map_err(local)?;
         let mut evm_store=self.evm_heads_store.write();

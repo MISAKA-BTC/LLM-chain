@@ -344,6 +344,8 @@ pub struct OverrideParams {
     /// Optional complete SCHEDULE profile. Its fields enter network identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_tx_profile: Option<crate::palw_tx_profile::TxProfile>,
 
     /// Timestamp deviation tolerance (in seconds)
     pub timestamp_deviation_tolerance: Option<u64>,
@@ -415,6 +417,7 @@ impl From<Params> for OverrideParams {
         Self {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
+            palw_tx_profile: p.palw_tx_profile,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
             palw_public_minimal_gc2: p.palw_public_gc2.and_then(|profile| profile.public_minimal_activation()),
             palw_gc2_capacity: p.isolated_gc2_profile().and_then(|profile| profile.capacity()),
@@ -2616,6 +2619,7 @@ pub struct Params {
     pub palw_winner_difficulty: Option<(crate::Hash64, [u8; 33])>,
     /// Independently adopted future-slot schedule for ExecCredit.
     pub palw_exec_schedule: Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy>,
+    pub palw_tx_profile: Option<crate::palw_tx_profile::TxProfile>,
     /// Explicit prospective FastFinal600 contract. No preset or override enables
     /// this value; native readiness, a pinned schedule and the genesis must agree.
     pub palw_fast_final600: Option<crate::palw_fast_final600::FastFinalProfileV1>,
@@ -5556,6 +5560,9 @@ impl Params {
         if self.palw_ticket_qualified_panel_v1.is_some_and(|at| at != ForkActivation::never() && !self.winner_registration_inputs_valid(at.daa_score())) {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("winner registration requires an adopted difficulty snapshot and target"));
         }
+        if self.palw_tx_profile.is_some() && self.palw_winner_schedule_policy().is_none() {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("isolated EXEC_TX requires matching GC2, recovery and SCHEDULE policies"));
+        }
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa != u64::MAX) && self.palw_winner_schedule_policy().is_none() {
             return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("EXEC schedule requires active winner registration and finite positive limits"));
         }
@@ -5934,6 +5941,12 @@ impl Params {
             })
     }
 
+    /// The full profile and its matching schedule are validated at startup.
+    pub fn palw_tx_profile_at(&self, daa: u64) -> Option<crate::palw_tx_profile::TxProfile> {
+        self.palw_tx_profile.filter(|p| daa >= p.activation_daa && self.is_paid_devnet()
+            && self.palw_exec_schedule.is_some_and(|s| s.activation_daa == p.activation_daa))
+    }
+
     pub fn palw_winner_schedule_policy(&self) -> Option<crate::palw_unified_carrier_and_eligibility_v1::schedule::SchedulePolicy> {
         self.palw_exec_schedule.filter(|p| p.plan_anchor != crate::Hash64::default() && self.palw_schedule_candidate_valid(p)
             && self.palw_tb1_common_roles_active_at(p.activation_daa)
@@ -5955,7 +5968,13 @@ impl Params {
             && p.max_plan_entries != 0
             && p.schedule_partition.0.iter().all(|&value| value > 0)
             && crate::palw_tb1::stage_capacity::TESTNET12_INITIAL_POLICY.partition.subtract(p.schedule_partition).is_some()
-            && p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id()
+            && match self.palw_tx_profile {
+                None => p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
+                Some(profile) => self.is_paid_devnet() && profile.matches_schedule(p)
+                    && self.palw_common_admission_active_at(p.activation_daa)
+                    && self.isolated_gc2_profile_at(p.activation_daa).is_some()
+                    && self.palw_fast_final600.is_some_and(|f| f.active_at(p.activation_daa) && f.validate_native_activation().is_ok()),
+            }
             && p.max_schedule_slots != 0 && p.max_reservation_changes != 0
     }
 
@@ -6347,6 +6366,7 @@ impl Params {
             evm_active: self.palw_model_evm_active_at(daa_score),
             leg_v2_active: self.palw_model_leg_v2_active_at(daa_score),
             seed_v2_active: self.palw_model_seed_v2_active_at(daa_score),
+            protected_market_exits: self.palw_tx_profile_at(daa_score).is_some(),
             legacy_position_claim: self.palw_current_protocol_active_at(daa_score),
             audit_2026_09_23_active: self.palw_audit_2026_09_23_active_at(daa_score),
             virtual_v1_from: self.palw_model_virtual_v1_from_at(daa_score),
@@ -7254,6 +7274,7 @@ impl Params {
             palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
+            palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
             palw_public_gc2: self.palw_public_gc2,
             palw_public_gc2_predecessor: self.palw_public_gc2_predecessor.clone(),
             palw_fast_final600: self.palw_fast_final600,
@@ -8520,6 +8541,7 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
@@ -8937,6 +8959,7 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
@@ -9336,6 +9359,7 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,
@@ -12356,6 +12380,7 @@ fn pre_model_panel_one_over_v1(mut params: Params) -> Params {
     params.palw_t12_initial_recovery_v1 = None;
     params.palw_winner_difficulty = None;
     params.palw_exec_schedule = None;
+    params.palw_tx_profile = None;
     params.palw_winner_material_stock_bytes = None;
     params.palw_ticket_qualified_panel_v1 = None;
     params.palw_moe3_market_burn_v2 = None;
@@ -15166,6 +15191,7 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
+    palw_tx_profile: None,
     palw_public_gc2: None,
     palw_public_gc2_predecessor: None,
     palw_fast_final600: None,

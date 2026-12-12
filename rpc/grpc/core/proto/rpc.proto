@@ -3831,5 +3831,6 @@ message GetMoe3PositionResponseMessage {
   string real_sompi = 13;
   string virtual_sompi = 14;
   string seed_floor_sompi = 15;
+  optional string settlement_json = 16;
   RPCError error = 1000;
 }

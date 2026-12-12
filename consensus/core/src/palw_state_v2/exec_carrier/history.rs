@@ -90,7 +90,8 @@ impl SchedulePolicy {
     pub fn history_stock_bytes(&self) -> Option<u64> {
         if self.history_blocks == 0 || self.history_bytes_per_block < FRAME_BYTES { return None; }
         let per_block = u64::from(self.history_bytes_per_block) + (POINT.len() + 64 + SLOT.len() + 4 + 64 + 2) as u64;
-        per_block.checked_mul(self.history_blocks.into())?.checked_add((NEXT.len() + 1 + 4) as u64)
+        per_block.checked_mul(self.history_blocks.into())?.checked_add((NEXT.len() + 1 + 4) as u64)?
+            .checked_add(super::tx_budget::stock(self)?)
     }
 }
 

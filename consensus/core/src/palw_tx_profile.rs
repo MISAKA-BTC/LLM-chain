@@ -1,0 +1,137 @@
+//! RFC-0014..0020. No implicit activation or public defaults. The existing
+//! SCHEDULE purpose domain commits to the entire comparison configuration.
+use crate::{
+    Hash64,
+    palw_state_v2::moe3_order::provisional::MarketLimitsV1,
+    palw_unified_carrier_and_eligibility_v1::schedule::{NativeRateClockPolicy, SchedulePolicy, allocation::tx_policy_id},
+    pow_layer0::*,
+};
+use sha3::{Digest, Sha3_512};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TxProfile {
+    pub activation_daa: u64,
+    pub permits: u16,
+    /// Only the issuance point of revocable TX rights changes.
+    pub provisional: bool,
+    pub market: MarketLimitsV1,
+    pub recovery: RecoveryPolicy,
+}
+
+impl TxProfile {
+    pub fn id(&self) -> Hash64 {
+        Hash64::from_bytes(
+            Sha3_512::new()
+                .chain_update(b"MISAKA/PALW/TX-PROFILE/v1")
+                .chain_update(borsh::to_vec(self).expect("fixed-size TX policy"))
+                .finalize()
+                .into(),
+        )
+    }
+    pub fn valid(&self) -> bool {
+        self.activation_daa != u64::MAX
+            && tx_policy_id(self.permits, self.provisional).is_some()
+            && self.market.valid()
+            && self.recovery.valid()
+    }
+    pub fn matches_schedule(&self, policy: &SchedulePolicy) -> bool {
+        self.valid()
+            && self.activation_daa == policy.activation_daa
+            && self.id() == policy.purpose_domain
+            && matches!(policy.rate_clock, NativeRateClockPolicy::SelectedPrefixMonotonicV2 { .. })
+            && tx_policy_id(self.permits, self.provisional) == Some(policy.allocation_policy)
+    }
+}
+
+pub fn is_base(algo: u8) -> bool {
+    matches!(algo, POW_ALGO_ID_KHEAVYHASH | POW_ALGO_ID_ARGON2ID | POW_ALGO_ID_BLAKE2B_SHA3)
+}
+
+pub fn is_recovery(algo: u8) -> bool {
+    algo == POW_ALGO_ID_HEARTBEAT_V1 || is_base(algo)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryPolicy {
+    pub idle_ms: u64,
+    pub interval_ms: u64,
+    pub burst_limit: u16,
+    pub cooldown_ms: u64,
+    /// Monitoring bound under the RFC's connectivity assumptions. A partition
+    /// exceeding this bound must not permanently disable recovery.
+    pub max_inactivity_ms: u64,
+}
+
+impl RecoveryPolicy {
+    pub fn valid(&self) -> bool {
+        self.idle_ms > 1000
+            && self.interval_ms > 1000
+            && (1..=64).contains(&self.burst_limit)
+            && self.cooldown_ms > self.interval_ms.max(self.idle_ms)
+            && self.max_inactivity_ms >= self.cooldown_ms
+            && self.max_inactivity_ms < u64::MAX
+    }
+    /// Count BASE and heartbeat together. History is selected-parent first.
+    /// A cooldown ends a burst. Read no more than burst_limit actual headers.
+    pub fn earliest<E>(&self, prefix_ms: u64, mut previous: impl FnMut() -> Result<Option<u64>, E>) -> Result<Option<u64>, E> {
+        if !self.valid() {
+            return Ok(None);
+        }
+        let mut newer: Option<u64> = None;
+        let mut count = 0;
+        while count < self.burst_limit {
+            let Some(stamp) = previous()? else { break };
+            if newer.is_some_and(|n| n.saturating_sub(stamp) >= self.cooldown_ms) {
+                break;
+            }
+            count += 1;
+            newer = Some(stamp);
+        }
+        let delay = if count == 0 {
+            self.idle_ms
+        } else if count == self.burst_limit {
+            self.cooldown_ms
+        } else {
+            self.interval_ms
+        };
+        Ok(prefix_ms.checked_add(delay))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const POLICY: RecoveryPolicy =
+        RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 10000 };
+    #[test]
+    fn recovery_shares_one_burst_and_reopens_after_cooldown() {
+        let at = |history: &[u64]| {
+            let mut it = history.iter().copied();
+            POLICY.earliest(25000, || Ok::<_, ()>(it.next())).unwrap()
+        };
+        assert_eq!(at(&[]), Some(28000));
+        assert_eq!(at(&[25000]), Some(27000));
+        assert_eq!(at(&[25000, 18001]), Some(32000));
+        assert_eq!(at(&[25000, 18000]), Some(27000));
+        assert!(is_recovery(POW_ALGO_ID_HEARTBEAT_V1) && is_recovery(POW_ALGO_ID_KHEAVYHASH));
+        assert!(!is_recovery(POW_ALGO_ID_PALW_ROUND_V1) && !is_recovery(POW_ALGO_ID_PALW_EXEC_V3));
+    }
+    #[test]
+    fn bounded_history_is_fail_closed() {
+        let mut reads = 0;
+        assert_eq!(
+            POLICY.earliest(8000, || {
+                reads += 1;
+                Ok::<_, ()>(Some(7000))
+            }),
+            Ok(Some(15000))
+        );
+        assert_eq!(reads, 2);
+        assert_eq!(POLICY.earliest(1, || Err("missing")), Err("missing"));
+        assert_eq!(POLICY.earliest(u64::MAX, || Ok::<_, ()>(None)), Ok(None));
+        assert!(!RecoveryPolicy { burst_limit: 0, ..POLICY }.valid());
+        assert!(!RecoveryPolicy { interval_ms: 1000, ..POLICY }.valid());
+    }
+}

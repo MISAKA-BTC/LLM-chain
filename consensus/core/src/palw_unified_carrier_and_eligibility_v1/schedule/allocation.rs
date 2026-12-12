@@ -16,6 +16,24 @@ pub fn rank_pair_policy_id() -> Hash64 {
     Hash64::from_bytes(domain(b"rank-pair-policy/v1").finalize().into())
 }
 
+/// Distinct policy IDs commit the fanout and issuance boundary before randomness.
+pub fn tx_policy_id(permits: u16, provisional: bool) -> Option<Hash64> {
+    if !matches!(permits, 100 | 200 | 300 | 600) { return None; }
+    Some(Hash64::from_bytes(domain(b"tx-rank-pair-policy/v2")
+        .chain_update(permits.to_le_bytes()).chain_update([u8::from(provisional)]).finalize().into()))
+}
+
+pub fn tx_policy(id: Hash64) -> Option<(u16, bool)> {
+    static POLICIES: std::sync::LazyLock<Vec<(Hash64,u16,bool)>> = std::sync::LazyLock::new(||
+        [100,200,300,600].into_iter().flat_map(|n| [false,true].into_iter().map(move |early|
+            (tx_policy_id(n,early).expect("supported permit count"),n,early))).collect());
+    POLICIES.iter().find(|p| p.0 == id).map(|p| (p.1,p.2))
+}
+
+pub(crate) fn supported(id: Hash64) -> bool {
+    id == rank_pair_policy_id() || tx_policy(id).is_some()
+}
+
 fn purpose_byte(purpose: ExecPurpose) -> u8 {
     match purpose {
         ExecPurpose::Transactions => 0,
@@ -60,6 +78,13 @@ impl<'a> EligibleSlots<'a> {
         seed: &[u8; 32],
         credits: &BTreeMap<Hash64, ExecPurpose>,
     ) -> Option<(BTreeMap<u64, (Hash64, ExecPurpose)>, Hash64)> {
+        self.allocate_for(rank_pair_policy_id(), round, freeze_id, seed, credits)
+    }
+
+    pub(crate) fn allocate_for(
+        &self, policy: Hash64, round: Hash64, freeze_id: Hash64, seed: &[u8;32],
+        credits: &BTreeMap<Hash64, ExecPurpose>,
+    ) -> Option<(BTreeMap<u64, (Hash64, ExecPurpose)>, Hash64)> {
         if credits.len() > self.slots.len() {
             return None;
         }
@@ -94,7 +119,10 @@ impl<'a> EligibleSlots<'a> {
 
         let assignments: BTreeMap<_, _> =
             slots.into_iter().zip(works).map(|((_, slot), (_, work, purpose))| (slot, (work, purpose))).collect();
-        let mut hash = domain(b"allocation/v1").chain_update((assignments.len() as u64).to_le_bytes());
+        let mut hash = if tx_policy(policy).is_some() {
+            domain(b"allocation/v2").chain_update(policy.as_byte_slice())
+        } else { domain(b"allocation/v1") };
+        hash.update((assignments.len() as u64).to_le_bytes());
         for (&slot, &(work, purpose)) in &assignments {
             hash.update(slot.to_le_bytes());
             hash.update(work.as_byte_slice());

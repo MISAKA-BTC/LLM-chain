@@ -1220,6 +1220,9 @@ pub(super) fn apply(
         if route.aux.contains_key(&(TABLE,key.clone())){return Err(bad("EXEC credit was already issued for this Work"))}
         let expiry = daa.checked_add(policy.credit_lifetime_daa).ok_or(bad("EXEC credit expiry overflow"))?;
         builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&expiry))?;
+        if award.review.is_some() {
+            super::exec_carrier::tx_budget::issue(builder, reference.claim, false, daa)?;
+        }
     }
     Ok(())
 }

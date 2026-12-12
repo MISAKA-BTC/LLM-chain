@@ -129,3 +129,41 @@ fn first_addition_preserves_legacy_identity_and_rejects_old_pins_or_existing_sch
 fn no_minimal_descriptor_does_not_offer_a_marker_predecessor() {
     assert!(crate::config::params::DEVNET_PARAMS.validated_isolated_minimal_predecessor_v1().unwrap().is_none());
 }
+
+#[test]
+fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
+    use crate::palw_state_v2::moe3_order::provisional::MarketLimitsV1;
+    use crate::palw_tx_profile::RecoveryPolicy;
+    use crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id;
+    let (_, mut value) = fixture();
+    assert_eq!(parse_policy(&serde_json::to_vec(&value).unwrap()).unwrap(), (value, None));
+    let mut ids = std::collections::BTreeSet::new();
+    for permits in [100, 200, 300, 600] {
+        for provisional in [false, true] {
+            let tx = TxProfile {
+                activation_daa: value.activation_daa, permits, provisional,
+                recovery: RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 9000 },
+                market: MarketLimitsV1 {
+                    max_blocks: 100, max_orders: 500, max_cash_flows: 100, max_account_orders: 50, max_model_orders: 100,
+                    max_delta_bytes: 1 << 24, max_changed_keys: 4096, max_ram_bytes: 1 << 24, max_disk_bytes: 1 << 26,
+                    max_io_bytes: 1 << 27, max_replay_ops: 10000, max_replay_millis: 1000,
+                    reserve_bytes_per_order: 1024, reserve_keys_per_order: 16,
+                },
+            };
+            assert!(ids.insert(tx.id()));
+            value.schedule.allocation_policy = tx_policy_id(permits, provisional).unwrap();
+            value.schedule.purpose_domain = tx.id();
+            value.profile.carrier_policy = Params::fast_final600_schedule_id(&value.schedule);
+            value.profile.review.as_mut().unwrap().clock_policy = value.profile.carrier_policy;
+            value.profile.retarget.as_mut().unwrap().clock_policy = value.profile.carrier_policy;
+            let mut file = TxEnvelope { version: 2, minimal: value, tx };
+            assert!(parse_policy(&serde_json::to_vec(&value).unwrap()).is_err());
+            assert_eq!(parse_policy(&serde_json::to_vec(&file).unwrap()).unwrap(), (value, Some(tx)));
+            file.tx.market.max_orders += 1;
+            assert!(parse_policy(&serde_json::to_vec(&file).unwrap()).is_err());
+            file.tx = tx;
+            file.tx.recovery.idle_ms += 1;
+            assert!(parse_policy(&serde_json::to_vec(&file).unwrap()).is_err());
+        }
+    }
+}

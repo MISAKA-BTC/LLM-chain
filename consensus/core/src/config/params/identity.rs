@@ -731,6 +731,7 @@ impl Params {
         }
         if self.palw_exec_schedule.is_some_and(|policy| policy.activation_daa == u64::MAX) {
             self.palw_exec_schedule = None;
+            self.palw_tx_profile = None;
         }
         self.palw_post_final_policy = self.palw_post_final_policy.filter(|policy| policy.from_daa != u64::MAX);
         self.palw_qf1_supplier_attribution = self.palw_qf1_supplier_attribution.filter(|policy| policy.from_daa != u64::MAX);
@@ -1288,6 +1289,7 @@ impl Params {
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
+            palw_tx_profile: _,
             palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
@@ -1936,6 +1938,10 @@ impl Params {
         }
         if let Some(profile) = self.palw_fast_final600 {
             h.write(b"palw_fast_final600_court6h_v1");
+            h.write(profile.id().as_byte_slice());
+        }
+        if let Some(profile) = self.palw_tx_profile {
+            h.write(b"palw_tx_profile_v1");
             h.write(profile.id().as_byte_slice());
         }
         if let Some(schedule) = self.palw_exec_schedule.filter(|policy| policy.activation_daa != u64::MAX) {
@@ -3426,6 +3432,7 @@ impl Params {
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
+            palw_tx_profile,
             palw_fast_final600,
             palw_winner_material_stock_bytes: _,
             palw_ticket_qualified_panel_v1,
@@ -4573,7 +4580,12 @@ impl Params {
         if let Some(policy) = palw_exec_schedule.as_mut()
             && policy.activation_daa != u64::MAX
         {
+            let prior = policy.activation_daa;
             visit(&mut policy.activation_daa);
+            if let Some(profile) = palw_tx_profile.as_mut().filter(|p| p.activation_daa == prior && p.id() == policy.purpose_domain) {
+                profile.activation_daa = policy.activation_daa;
+                policy.purpose_domain = profile.id();
+            }
         }
         if let Some(at) = palw_ticket_qualified_panel_v1.as_mut()
             && *at != ForkActivation::never()
@@ -5192,6 +5204,7 @@ impl Params {
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule: _,
+            palw_tx_profile: _,
             palw_fast_final600: _,
             palw_winner_material_stock_bytes,
             palw_ticket_qualified_panel_v1,

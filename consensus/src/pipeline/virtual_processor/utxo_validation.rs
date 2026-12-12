@@ -82,6 +82,7 @@ use smallvec::{SmallVec, smallvec};
 use std::iter::once;
 
 mod gc2_stage;
+mod market_exit;
 mod fast_job;
 mod review_fee;
 use kaspa_consensus_core::palw_state_v2::gc2_dealer_publication::{Gc2StageDebit,VerifiedGc2StageTransfer};
@@ -1352,6 +1353,7 @@ impl VirtualStateProcessor {
         };
         use kaspa_consensus_core::palw_state_v2::moe3_order::{RefundSlots, buy_candidate};
         let current_market = self.palw_current_protocol_active_at(pov_daa_score);
+        let mut market_exit = None;
         let mut available_refund_slots = None;
         let mut applied_relay_debits = 0;
         let selected_parent_transactions = self.block_transactions_store.get(ctx.selected_parent()).unwrap();
@@ -1515,6 +1517,23 @@ impl VirtualStateProcessor {
                 });
             let (mut validated_transactions, mut inner_multiset) =
                 self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, registry, validation_flags, bond_filter);
+
+            // Before charging fees or publishing any acceptance, hold
+            // provisional coinbase proceeds at the same boundary as spends
+            // from merge blocks. The candidate owns this branch-local scan.
+            if let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(pov_daa_score)
+                && validated_transactions.iter().any(|(tx, _)| tx.entries.iter()
+                    .any(|entry| entry.is_coinbase && entry.block_daa_score >= policy.activation_daa))
+            {
+                if market_exit.is_none() {
+                    market_exit = Some(market_exit::ExitGate::prepare(
+                        self, selected_parent, case_source_state, gc2, policy.market.max_blocks,
+                    )?);
+                }
+                if let Some(gate) = &market_exit {
+                    gate.filter(self, &mut validated_transactions, &mut inner_multiset, pov_daa_score, current_market, validated_coinbase_id);
+                }
+            }
 
             // Reserve before accepting a deposit. A skipped buy contributes no fee, input spend,
             // output or MuHash. Transactions in one body are already validated as independent.
@@ -3655,6 +3674,8 @@ impl VirtualStateProcessor {
         let minimal_source=parent_state.map(|state|self.minimal_source_from_body_v1(state,header.daa_score,txs))
             .transpose().map_err(Self::minimal_reward_error_v1)?.flatten();
         let own_subsidy = if let Some(source)=minimal_source {source.nominal_sompi}
+        else if self.native_redemption_params_v33.palw_tx_profile_at(header.daa_score).is_some()
+            && kaspa_consensus_core::palw_tx_profile::is_base(header.pow_algo_id) { 0 }
         else if header.pow_algo_id == kaspa_consensus_core::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
             && self.palw_heartbeat_lane.is_some_and(|fence| fence.is_active(header.daa_score))
         {
