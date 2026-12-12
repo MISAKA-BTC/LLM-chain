@@ -179,8 +179,19 @@ fn fresh_mad2_geometry(class: &kaspa_consensus_core::palw_tir_class_v1::PalwTirC
     let depth = program.schedule.layers.len();
     let lanes = class.layout.commit_tiles.iter().all(|&n| n == 64);
     let shape = program.token_bound == VOCAB && class.layout.max_context == CONTEXT && depth == ROLES - 1 && lanes;
+    // The existing disclosure and paid decoder inspect the same final layer.
+    // Expose that conflict even during offline inspection, before any key use.
+    let carry = kaspa_consensus_core::palw_tir_step_v1::PalwTirStepSpaceV1::new(class)
+        .map_err(|err| err.to_string())
+        .and_then(|space| kaspa_consensus_core::palw_qf1::decoder_spec::DecoderSpec::check_final_carry(&space).map_err(str::to_owned));
     serde_json::json!({
         "status": if shape { "READOUT_CHECK_REQUIRED" } else { "INCOMPATIBLE_GEOMETRY" },
+        "paid_hex64": {
+            "status": "INCOMPATIBLE_MAD2CD01",
+            "registration_final_carry": "I16[4096]",
+            "decoder_final_carry": "I32",
+            "decoder_carry_error": carry.err(),
+        },
         "route": "MAD2CD01",
         "observed": {"vocabulary": program.token_bound, "context": class.layout.max_context, "depth": depth, "all_tiles_64": lanes},
         "required": {"vocabulary": VOCAB, "context": CONTEXT, "depth": ROLES - 1, "commit_tile": 64}

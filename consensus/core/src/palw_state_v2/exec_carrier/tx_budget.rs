@@ -287,13 +287,19 @@ impl PalwChainStateV2 {
     /// Discovery is scoped to the installed native plan. Keep the original
     /// receipt and all spend/hold checks authoritative at reservation time.
     pub fn exec_tx_budget_claims(&self) -> io::Result<Vec<Hash64>> {
+        self.exec_tx_budget_claims_bounded(u64::MAX)
+    }
+
+    /// Cap observation cost before walking the table. Never truncate a response
+    /// since a partial inventory cannot demonstrate exhaustion.
+    pub fn exec_tx_budget_claims_bounded(&self, maximum_sources: u64) -> io::Result<Vec<Hash64>> {
         let Some(route) = &self.kernel_route else { return Ok(Vec::new()) };
         let expected = source_count(route)?;
         if expected == 0 {
             return Ok(Vec::new());
         }
         let policy = self.gc2_minimal_contract()?.ok_or_else(invalid)?.schedule;
-        if expected > limit(&policy) || tx_policy(policy.allocation_policy).is_none() {
+        if expected > maximum_sources || expected > limit(&policy) || tx_policy(policy.allocation_policy).is_none() {
             return Err(invalid());
         }
         let daa = self.last_point().ok_or_else(invalid)?.daa_score;

@@ -4393,6 +4393,19 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             return Ok(GetPalwFenceScheduleResponse { available: true, found: state.is_some(), now_daa,
                 view_json: serde_json::json!({"point":tip,"generation":generation,"round":round,"slot":slot,"state":state}).to_string() });
         }
+        if request.view == "exec-tx-live-claims" {
+            let tip = request.key.parse().map_err(|_| RpcError::General("expected TIP".into()))?;
+            static LIVE_READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let permit = LIVE_READ.try_acquire().map_err(|_| RpcError::General("EXEC_TX inventory reader busy".into()))?;
+            let instance = self.consensus_manager.consensus();
+            let session = instance.session().await;
+            let (now_daa, profile, claims) = session.spawn_blocking(move |api| {
+                let _permit = permit;
+                api.palw_exec_tx_live_claims(tip)
+            }).await.map_err(|e| RpcError::General(e.to_string()))?;
+            return Ok(GetPalwFenceScheduleResponse { available: true, found: true, now_daa,
+                view_json: serde_json::json!({"point":tip,"profile":profile,"claims":claims}).to_string() });
+        }
         if request.view == "exec-tx-budget" {
             let invalid = || RpcError::General("expected TIP/CLAIM".into());
             let (tip, claim) = request.key.split_once('/').ok_or_else(invalid)?;

@@ -1679,6 +1679,15 @@ impl ConsensusApi for Consensus {
         })
     }
 
+    fn palw_exec_tx_live_claims(&self, tip: BlockHash) -> std::io::Result<(u64, BlockHash, Vec<BlockHash>)> {
+        self.read_holder_state(tip, |state, _| {
+            let point = state.last_point().filter(|p| p.block == tip).ok_or_else(|| std::io::Error::other("missing selected state"))?;
+            let profile = self.config.params.palw_tx_profile_at(point.daa_score)
+                .ok_or_else(|| std::io::Error::other("inactive isolated TX profile"))?;
+            Ok((point.daa_score, profile.id(), state.exec_tx_budget_claims_bounded(256)?))
+        })
+    }
+
     fn palw_exec_tx_budget(&self, tip: BlockHash, claim: BlockHash)
         -> std::io::Result<(u64, Option<kaspa_consensus_core::palw_state_v2::exec_carrier::tx_budget::BudgetView>)> {
         self.read_holder_state(tip, |state, _| {
