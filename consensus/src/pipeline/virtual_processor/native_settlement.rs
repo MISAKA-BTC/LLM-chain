@@ -354,10 +354,20 @@ impl VirtualStateProcessor {
         self.native_evaluate(sink).snapshot
     }
 
-    /// The exact boot Params identity, already pinned when this processor was constructed.
-    /// Reading confidence labels must not hash every genesis registration again.
-    pub(crate) fn native_boot_ruleset_id(&self) -> kaspa_consensus_core::Hash {
-        self.palw_native_ruleset_id
+    /// Both ids are pinned at startup. Resolve by the immutable writer's
+    /// clock. A pre-fence checkpoint can outlive the cut on either branch.
+    pub(super) fn native_ruleset_at(&self, write_daa: u64) -> kaspa_consensus_core::Hash {
+        self.native_redemption_params_v33.palw_common_role_release_v2
+            .filter(|release| write_daa < release.activation_daa)
+            .map_or(self.palw_native_ruleset_id, |release| release.prior_params_id)
+    }
+
+    pub(crate) fn native_snapshot_ruleset_matches(&self, s: &NativeSettlementSnapshotV1) -> bool {
+        if self.native_redemption_params_v33.palw_common_role_release_v2.is_none() {
+            return s.ruleset_id == self.palw_native_ruleset_id;
+        }
+        self.headers_store.get_daa_score(s.generation)
+            .is_ok_and(|daa| s.ruleset_id == self.native_ruleset_at(daa))
     }
 
     /// The deepest head this node published as finalized, retained through absent labels and restart.
@@ -379,7 +389,7 @@ impl VirtualStateProcessor {
         if publication.as_ref().is_some_and(|s| {
             s.version != 1
                 || s.policy_id != retirement.settlement.id()
-                || s.ruleset_id != self.palw_native_ruleset_id
+                || !self.native_snapshot_ruleset_matches(s)
                 || s.retirement_daa != retirement.activation.daa_score()
                 || s.finalized.is_none()
                 || s.safe.is_none()
@@ -434,7 +444,7 @@ impl VirtualStateProcessor {
         let branch_view = matches!(&source, NativeSettlementSource::SelectedBranch(_));
         let mut result = NativeSettlementSnapshotV1 {
             version: 1,
-            ruleset_id: self.palw_native_ruleset_id,
+            ruleset_id: self.native_ruleset_at(sink_daa),
             policy_id: retirement.settlement.id(),
             generation: sink,
             retirement_daa: retirement.activation.daa_score(),
@@ -462,7 +472,7 @@ impl VirtualStateProcessor {
                 Ok(Some(s))
                     if s.version == 1
                         && s.policy_id == retirement.settlement.id()
-                        && s.ruleset_id == self.palw_native_ruleset_id
+                        && self.native_snapshot_ruleset_matches(&s)
                         && s.retirement_daa == retirement.activation.daa_score() =>
                 {
                     Some(s)
@@ -830,7 +840,7 @@ impl VirtualStateProcessor {
                 Err(_) => return stopped(result, gap(HistoryGapV1::RootChainBroken, Some(sink))),
             };
         if let Some(archived) = archived.as_ref() {
-            if archived.ruleset != self.palw_native_ruleset_id
+            if archived.ruleset != self.native_ruleset_at(archived.point.daa_score)
                 || archived.policy_id != retirement.settlement.id()
                 || archived.retirement_daa != retirement.activation.daa_score()
             {

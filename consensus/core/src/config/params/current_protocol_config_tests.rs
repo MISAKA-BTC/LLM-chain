@@ -44,6 +44,36 @@ pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
 }
 
 #[test]
+fn role_release_replay_resolves_the_writing_block_only() {
+    let shipped = palw_t12_shipped_params();
+    let full = shipped.palw_full_protocol_v1_fence().unwrap().daa_score();
+    let common = full + 10_000;
+    let mut duty = funded_court_fixture(common);
+    duty.model_governance = Some(crate::palw_tb1::mad2_profile::test_profile(common, full));
+    let mut overrides = super::OverrideParams::from(shipped.clone());
+    overrides.palw_common_duty = Some(duty);
+    let mut params = shipped.override_params(overrides).unwrap();
+    let old = params.consensus_params_id();
+    let at = (common + 1..).find(|n| !params.fence_schedule_v1().contains(n)).unwrap();
+    let release = super::CommonRoleReleaseV2 {
+        genesis: params.genesis.hash,
+        prior_params_id: old,
+        prior_schedule_id: params.consensus_schedule_id(),
+        activation_daa: at,
+    };
+    assert_eq!(params.consensus_params_id_at_role_cut(at), old);
+    params.install_common_role_release_v2(release).unwrap();
+    let new = params.consensus_params_id();
+    assert_ne!(new, old);
+    for (daa, expected) in [(0, old), (at - 1, old), (at, new), (at + 1, new), (at - 1, old)] {
+        assert_eq!(params.consensus_params_id_at_role_cut(daa), expected);
+    }
+    params.max_block_mass -= 1;
+    assert_ne!(params.consensus_params_id_at_role_cut(at - 1), old);
+    assert!(params.validate_palw_v2().is_err());
+}
+
+#[test]
 fn funded_post_final_configuration_survives_operator_json_and_checks_both_bonds() {
     let shipped = palw_t12_shipped_params();
     let full = shipped.palw_full_protocol_v1_fence().unwrap().daa_score();

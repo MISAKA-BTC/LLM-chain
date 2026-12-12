@@ -3463,7 +3463,7 @@ impl VirtualStateProcessor {
                 Ok(Some(s))
                     if s.version != 1
                         || s.policy_id != policy
-                        || s.ruleset_id != self.palw_native_ruleset_id
+                        || !self.native_snapshot_ruleset_matches(&s)
                         || s.retirement_daa != self.palw_dns_retirement.unwrap().activation.daa_score() =>
                 {
                     error!("[native-settlement] incompatible persisted evidence; preserving it for resync");

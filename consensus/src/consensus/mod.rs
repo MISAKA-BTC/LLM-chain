@@ -7790,7 +7790,7 @@ impl ConsensusApi for Consensus {
             if s.version != 1
                 || s.generation != sink
                 || s.policy_id != retirement.settlement.id()
-                || s.ruleset_id != self.virtual_processor.native_boot_ruleset_id()
+                || !self.virtual_processor.native_snapshot_ruleset_matches(s)
                 || s.retirement_daa != retirement.activation.daa_score()
             {
                 return Err(ConsensusError::General("native settlement generation/ruleset mismatch; reconstruct or resync"));

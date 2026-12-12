@@ -467,7 +467,7 @@ pub fn palw_validate_legacy_pending_fact_context_v1(
         let last = state.last_point.ok_or_else(|| bad("legacy source archive lacks executed point"))?;
         if row.version != 1
             || k.as_slice() != key(row.fact.identity, row.claim_id)
-            || row.ruleset != global.consensus_params_id()
+            || row.ruleset != global.consensus_params_id_at_role_cut(row.source_point.daa_score)
             || row.canonical_work_daa != global.palw_canonical_work_daa()
             || row.fact.class == params.base_class_id()
             || row.fact.work == 0

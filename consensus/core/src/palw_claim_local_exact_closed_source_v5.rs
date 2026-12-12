@@ -375,7 +375,7 @@ pub(super) fn validate_network_context_v5(
         let crate::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &global.palw_consensus_mode else {
             return Err(bad("exact closed source requires configured V2 network"));
         };
-        if r.ruleset != global.consensus_params_id() {
+        if r.ruleset != global.consensus_params_id_at_role_cut(r.closed_at.daa_score) {
             return Err(bad("exact closed source differs from configured native ruleset"));
         }
         verify_archive_v5(state, &bundle.state, &archive(&r, value)?)

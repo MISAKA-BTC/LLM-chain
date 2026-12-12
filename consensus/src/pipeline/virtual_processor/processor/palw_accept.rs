@@ -4431,12 +4431,12 @@ impl VirtualStateProcessor {
                     maturity_daa: self.palw_exec_quantum_maturity_daa,
                 }
             }),
-            native_fact_ruleset: Some(self.palw_native_ruleset_id),
+            native_fact_ruleset: Some(self.native_ruleset_at(daa_score)),
             native_fact_quantum_maturity_daa: Some(self.palw_exec_quantum_maturity_daa),
             native39_settlement_checkpoint: self.palw_dns_retirement.filter(|f| f.activation.is_active(daa_score)).map(|retirement| {
                 kaspa_consensus_core::palw_native39_settlement_checkpoint_v1::Native39SettlementFoldV1 {
                     retirement,
-                    ruleset: self.palw_native_ruleset_id,
+                    ruleset: self.native_ruleset_at(daa_score),
                     evm_activation_daa: self.evm_activation_daa_score,
                     fork_choice_commitment: self.palw_fork_choice_commitment_v1,
                 }

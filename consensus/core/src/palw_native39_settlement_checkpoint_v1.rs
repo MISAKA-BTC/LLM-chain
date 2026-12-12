@@ -129,7 +129,7 @@ pub fn validate_native39_settlement_checkpoint_context_v1(
     let Some(row) = read_native39_settlement_checkpoint_v1(state)? else { return Ok(()) };
     let retirement =
         params.palw_dns_retirement.ok_or_else(|| bad("native39 archived settlement requires actual retirement policy"))?;
-    if row.ruleset != params.consensus_params_id()
+    if row.ruleset != params.consensus_params_id_at_role_cut(row.point.daa_score)
         || row.policy_id != retirement.settlement.id()
         || row.retirement_daa != retirement.activation.daa_score()
         || row.effect.daa_score < params.evm_activation_daa_score

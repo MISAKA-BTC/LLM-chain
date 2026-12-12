@@ -459,7 +459,7 @@ pub fn validate_compact_sources_context_v1(
             }
             let id = Hash64::from_bytes(k[1..].try_into().expect("canonical compact key"));
             let row = read(state, id)?.expect("existing compact source");
-            if row.ruleset != global.consensus_params_id()
+            if row.ruleset != global.consensus_params_id_at_role_cut(row.closed_at.daa_score)
                 || state
                     .last_point()
                     .is_none_or(|last| row.closed_at.blue_score > last.blue_score || row.closed_at.daa_score > last.daa_score)

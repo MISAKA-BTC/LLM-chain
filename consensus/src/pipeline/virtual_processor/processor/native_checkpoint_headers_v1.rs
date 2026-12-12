@@ -55,7 +55,7 @@ impl VirtualStateProcessor {
             ))
         };
         let Some(retirement) = self.palw_dns_retirement else { return Err(invalid("native archived settlement policy absent")) };
-        if row.ruleset != self.palw_native_ruleset_id
+        if row.ruleset != self.native_ruleset_at(row.point.daa_score)
             || row.policy_id != retirement.settlement.id()
             || row.retirement_daa != retirement.activation.daa_score()
             || row.effect.daa_score < self.evm_activation_daa_score

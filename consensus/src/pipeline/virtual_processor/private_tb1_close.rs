@@ -1497,7 +1497,7 @@ impl VirtualStateProcessor {
             return Ok(evidence.flatten().map(|ready| Qf1TerminalUpdate::JointReady(Box::new(ready))));
         }
         if control.payload.starts_with(b"TB1LSE01") {
-            let Some(lease) = registration_from_payload(&control.payload, self.palw_native_ruleset_id, state, candidate.header.daa_score) else {
+            let Some(lease) = registration_from_payload(&control.payload, self.native_ruleset_at(candidate.header.daa_score), state, candidate.header.daa_score) else {
                 return Ok(None);
             };
             let Some(bond) = state.bond(&lease.funding) else { return Ok(None) };
@@ -1514,7 +1514,7 @@ impl VirtualStateProcessor {
                 .map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?;
             return Ok(expired.map(|_| Qf1TerminalUpdate::HolderLeaseExpire(id)));
         }
-        let Ok(Some((statement, plan, holders))) = certificate_from_block(candidate, self.palw_native_ruleset_id) else {
+        let Ok(Some((statement, plan, holders))) = certificate_from_block(candidate, self.native_ruleset_at(candidate.header.daa_score)) else {
             return Ok(None);
         };
         if state.tb1_initial_recovery().map_err(|_| PalwLocalTransitionFaultV1::Context(HistoryUnavailable))?.is_some()

@@ -3,6 +3,19 @@
 use super::*;
 
 impl Params {
+    /// Native rows, unlike peer announcements, retain the ruleset of their
+    /// writing block. The descriptor's exact preimage is verified on startup.
+    /// Recompute from the supplied Params in standalone DB/archive readers so
+    /// an unchecked prior_params_id can never authorize material on its own.
+    pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.palw_common_role_release_v2_cut().is_some_and(|at| write_daa < at) {
+            let mut prior = self.clone();
+            prior.palw_common_role_release_v2 = None;
+            return prior.consensus_params_id();
+        }
+        self.consensus_params_id()
+    }
+
     /// **A value that only takes effect AT a fence must leave the identity with it** (audit3 H1).
     ///
     /// Normalising the fences is not enough on its own, because some fences cannot be armed alone.

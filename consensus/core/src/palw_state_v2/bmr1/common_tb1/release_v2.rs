@@ -147,7 +147,7 @@ pub(super) fn case_namespace(route: &Route, id: Hash64, seat: u8, end: u64, acti
 /// Bind the exact principal already collected by Court. The recovery row
 /// decoder distinguishes a malformed receipt from absence. Do not borrow
 /// any part of another service's reservation against the same source.
-fn verify_seat(route: &Route, b: &Binding, seat: u8, now: Option<u64>) -> Checked<Lot> {
+fn verify_seat(route: &Route, b: &Binding, seat: u8, now: Option<u64>) -> Checked<(Lot, bool)> {
     let id = b.id;
     let n = usize::from(seat);
     let &(owner, bond) = b.duty.seats.get(n).ok_or(INVALID)?;
@@ -185,6 +185,11 @@ fn verify_seat(route: &Route, b: &Binding, seat: u8, now: Option<u64>) -> Checke
             return Err(INVALID);
         }
     }
+    // Legacy conflict records without an adjudication must never prove release.
+    let unadjudicated = conflict.is_some() && receipt.is_none();
+    if unadjudicated && !lot.held {
+        return Err(INVALID);
+    }
     let debit = match receipt {
         Some(r)
             if r.claim == id
@@ -219,17 +224,17 @@ fn verify_seat(route: &Route, b: &Binding, seat: u8, now: Option<u64>) -> Checke
     } else if lot.remaining != 0 {
         return Err(INVALID);
     }
-    Ok(lot)
+    Ok((lot, unadjudicated))
 }
 
 pub(super) fn release_amount(state: &PalwChainStateV2, id: Hash64, seat: u8, daa: u64) -> Checked<Option<u64>> {
     let route = state.kernel_route.as_ref().ok_or(INVALID)?;
     let b = binding(route, id)?.ok_or(INVALID)?;
-    let lot = verify_seat(route, &b, seat, Some(daa))?;
+    let (lot, unadjudicated) = verify_seat(route, &b, seat, Some(daa))?;
     if !lot.held || pending(route, id, seat) || daa < b.duty.evidence_until_exclusive {
         return Err(INVALID);
     }
-    if state.court_service_holds_claim_v1(&id) || state.qf1_unresolved_post_final_duty(id) {
+    if unadjudicated || state.court_service_holds_claim_v1(&id) || state.qf1_unresolved_post_final_duty(id) {
         return Ok(None);
     }
     Ok(Some(lot.remaining))
@@ -318,6 +323,20 @@ pub(in crate::palw_state_v2) fn validate_restored_state(state: &PalwChainStateV2
 /// while a Court write is temporarily between its open and terminal rows.
 pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &PalwStateDeltaV2, revert: bool) -> Checked<()> {
     let route = state.kernel_route.as_ref();
+    let any = route.is_some_and(|r| {
+        r.aux
+            .range((TABLE, VERSION_V2.to_vec())..)
+            .next()
+            .is_some_and(|((t, k), _)| *t == TABLE && k.starts_with(VERSION_V2))
+    });
+    if !any
+        && !delta.entries.iter().any(|e| {
+            matches!(e,PalwDeltaEntryV2::KernelRouteRow{
+        table:TABLE,key,..} if key.starts_with(VERSION_V2) || key.starts_with(DUE_V2))
+        })
+    {
+        return Ok(());
+    }
     let mut changed = std::collections::BTreeSet::new();
     let mut released = 0usize;
     for entry in &delta.entries {
@@ -375,10 +394,11 @@ pub(in crate::palw_state_v2) fn finish_delta(state: &PalwChainStateV2, delta: &P
             }
             id
         } else if let Some(suffix) = key.strip_prefix(DUE) {
-            if suffix.len() == 73
-                && route.is_some_and(|r| present(r, Hash64::from_bytes(suffix[8..72].try_into().expect("fixed id"))))
-            {
-                return Err(INVALID);
+            if suffix.len() == 73 {
+                let id = id_from(&suffix[8..72])?;
+                if route.is_some_and(|r| present(r, id)) {
+                    return Err(INVALID);
+                }
             }
             continue;
         } else if let Some(suffix) = key.strip_prefix(OPEN_CASE) {

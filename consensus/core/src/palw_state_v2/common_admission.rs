@@ -154,7 +154,7 @@ impl PalwChainStateV2 {
     /// The profile binds the full ruleset, including its activation schedule.
     pub fn model_safety_scope(&self, model: Hash64, params: &crate::config::params::Params, daa: u64) -> Option<(Hash64, Hash64)> {
         use sha3::{Digest, Sha3_512};
-        let rules = params.consensus_params_id();
+        let rules = params.consensus_params_id_at_role_cut(daa);
         let profile = Hash64::from_bytes(Sha3_512::digest(rules.as_bytes()).into());
         let kernel = mad2_admission::registration::active_kernel(params, daa)?;
         let artifact = self.class(&model)?.artifact_root;
