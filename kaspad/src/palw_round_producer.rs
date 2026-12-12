@@ -307,6 +307,7 @@ impl PalwRoundProducerService {
             exec_v2,
         );
         header.finalize();
+        crate::palw_producer::generation::record(header, if exec_v2 { "execTx" } else { "round" }, scheduled);
         // A round ends a second after it starts; a block solved past it still carries its round's
         // timestamp and stays valid while the chain can merge it, so it is submitted either way.
         let late = kaspa_core::time::unix_now().saturating_sub(header.timestamp) > PALW_EXEC_ROUND_MS;

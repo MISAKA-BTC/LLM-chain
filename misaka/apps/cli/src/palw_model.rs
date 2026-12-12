@@ -653,6 +653,22 @@ pub(crate) async fn submit_move(
         return Ok(());
     }
     let txid = tx.id();
+    // Record the first attempt even if the RPC response is lost. No raw
+    // transaction, keys, signature, or quote is written to the timing stream.
+    if tx.payload.starts_with(kaspa_consensus_core::palw_state_v2::moe3_order::TAG)
+        && std::env::var("MISAKA_TX09_GENERATED").as_deref() == Ok("1")
+    {
+        use std::io::Write;
+        let mut log = std::io::stderr().lock();
+        match misaka_palw_remote::host_monotonic_ns() {
+            Some(ns) => {
+                let _ = writeln!(log, "TX09_ORDER {}", serde_json::json!({"tx": txid.to_string(), "submittedNs": ns}));
+            }
+            None => {
+                let _ = writeln!(log, "TX09_CLOCK_UNAVAILABLE tx={txid}");
+            }
+        }
+    }
     nv.client
         .submit_transaction((&tx).into(), false)
         .await

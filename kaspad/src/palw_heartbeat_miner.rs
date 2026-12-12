@@ -905,6 +905,7 @@ impl PalwHeartbeatMinerService {
         };
         template.block.header.nonce = nonce;
         template.block.header.finalize();
+        crate::palw_producer::generation::record(&template.block.header, "heartbeat", None);
         if local_packet {
             let path = self.local_mad2_path.as_deref().expect("operator packet path");
             if !local_mad2::LocalMad2::read(path, &self.flow_context.config.params, template.block.header.daa_score).map_err(|e| e.to_string())?.is_some_and(|packet| packet.matches(&template))

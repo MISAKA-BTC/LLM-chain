@@ -407,6 +407,7 @@ impl PalwExecSliceProducerService {
         }
         header.palw_commitment = signed_slice_commitment(key, network_domain, bond, slice, anchor, pre_pow, header.timestamp, nonce);
         header.finalize();
+        crate::palw_producer::generation::record(header, "slice", None);
         let block: kaspa_consensus_core::block::Block =
             adapted.into_immutable_v3().map_err(|e| format!("local coinbase export capacity unavailable: {e:?}"))?;
         let hash = block.hash();

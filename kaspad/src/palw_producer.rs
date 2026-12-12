@@ -42,6 +42,7 @@
 #[cfg(feature = "private-integration-config")]
 #[path = "palw_producer/private_source.rs"]
 mod private_source;
+pub(crate) mod generation;
 #[path = "palw_producer/local_publish.rs"]
 pub(crate) mod local_publish;
 #[path = "palw_producer/source_request.rs"]
@@ -2138,6 +2139,7 @@ impl PalwProducerService {
             })
             .await
             .map_err(|why| format!("receipt template could not converge: {why}"))?;
+        generation::record(&template.block.header, "receipt", None);
         if !self.receipt_template_is_current_v1(session, &template, quoted_parent, next_daa) {
             return Ok(None);
         }
@@ -2256,6 +2258,7 @@ impl PalwProducerService {
                 })
                 .await
                 .map_err(|why| format!("redemption template could not converge: {why}"))?;
+            generation::record(&template.block.header, "receipt", None);
             if !self.receipt_template_is_current_v1(session, &template, quoted_parent, next_daa) {
                 return Ok(None);
             }
@@ -3106,6 +3109,7 @@ impl PalwProducerService {
                     }
                 };
             }
+            generation::record(&template.block.header, "palw", None);
             // The promise, kept before it is made. See `retain_execution`.
             require_fresh_routing_v2()?;
             let _retention_pin = crate::palw_retention::pin_attempt_publication(message);
