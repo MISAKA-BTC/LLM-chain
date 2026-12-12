@@ -12341,7 +12341,10 @@ pub const PALW_T12_PUBLIC_PANEL_POLICY_ID_HEX_V1: &str =
 /// The live DAA-18,400 ruleset before the all-model migration, for historical
 /// replay identities and fixtures that deliberately disarm its prerequisites.
 pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
-    let mut params = palw_t12_shipped_params();
+    pre_model_panel_one_over_v1(palw_t12_shipped_params())
+}
+
+fn pre_model_panel_one_over_v1(mut params: Params) -> Params {
     params.palw_model_panel_one_v1 = None;
     params.palw_model_panel_one_retention_v1 = None;
     params.palw_common_admission_v1 = None;

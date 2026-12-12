@@ -210,7 +210,8 @@ pub fn private_g14_drill_v1(
     if mode.at_daa() == u64::MAX {
         return Err("the G14 drill arms its set at a finite height".into());
     }
-    let mut params = palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?;
+    let salted = palw_chain_params_v1(palw_drill_network_v1(), Some(salt))?;
+    let mut params = kaspa_consensus_core::config::params::private_t12_release_v7_over_v1(salted);
     {
         use kaspa_consensus_core::config::drill as d;
         let [f1, f2, f3, tir, tir2, int11] = PRIVATE_G14_DRILL_FLAG_DAYS_V1;
@@ -256,6 +257,9 @@ pub fn private_g14_drill_v1(
             params.palw_legacy_public_filer_v1 = at;
             params.sync_palw_legacy_public_filer_v1();
             params.palw_legacy_held_da_v2 = at;
+            params.palw_court_outsider_lane_v1 = at;
+            params.palw_tir_container_identity_v1 = at;
+            (kaspa_consensus_core::config::params::PALW_T12_G14_TIR_FRAME_COST_ESTIMATE_ENTRY.set)(&mut params, at);
             params.palw_staged_public_court_v1 = at;
             params.palw_staged_tir_route_v1 = at;
             params.palw_staged_float_constraint_v1 = at;
@@ -301,8 +305,8 @@ mod tests {
     fn g14_drill_genesis_and_cross_rulesets_validate_through_the_record_path_only() {
         let base = palw_chain_params_v1(palw_drill_network_v1(), Some(&salt())).unwrap();
         for (mode, set) in [
-            (PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::Full),
-            (PrivateG14DrillModeV1::Cross { at_daa: 40 }, PrivateG14DrillSetV1::Full),
+            (PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::RouteRequiredOnly),
+            (PrivateG14DrillModeV1::Cross { at_daa: kaspa_consensus_core::config::params::PALW_T12_G14_18400_DAA_V1 }, PrivateG14DrillSetV1::Full),
             (PrivateG14DrillModeV1::Cross { at_daa: 40 }, PrivateG14DrillSetV1::RouteRequiredOnly),
         ] {
             let drill = private_g14_drill_v1(&salt(), mode, set, 3).unwrap_or_else(|e| panic!("{mode:?} {set:?}: {e}"));
@@ -314,11 +318,15 @@ mod tests {
                 let mut fewer = drill.records.clone();
                 fewer.retain(|r| r.fence != record.fence);
                 assert!(
-                    p.validate_palw_v2_with_arming_records_v1(&fewer).is_err(),
+                    p.validate_palw_v2_with_g14_and_kernel_route_records_v1(&fewer, &drill.kernel_records).is_err(),
                     "{:?}: every drill record is load-bearing",
                     record.fence
                 );
             }
+            assert!(drill.records.iter().all(|r| r.genesis == p.genesis.hash));
+            let mut foreign = drill.records.clone();
+            foreign[0].genesis = kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash;
+            assert!(p.validate_palw_v2_with_g14_and_kernel_route_records_v1(&foreign, &drill.kernel_records).is_err());
             let route = p.palw_g14_route_required_v1_mirror().expect("option (b) is armed in every drill set");
             assert_eq!(route.from_daa, mode.at_daa());
             eprintln!(
@@ -330,13 +338,17 @@ mod tests {
                 drill.quorum,
             );
         }
+        for mode in [PrivateG14DrillModeV1::Genesis, PrivateG14DrillModeV1::Cross { at_daa: 40 }] {
+            let error = private_g14_drill_v1(&salt(), mode, PrivateG14DrillSetV1::Full, 3).err().expect("unpriced full court");
+            assert!(error.contains("no measured TIR frame cost record"), "{error}");
+        }
         assert!(private_g14_drill_v1(&salt(), PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::Full, 2).is_err());
         assert!(private_g14_drill_v1(&salt(), PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::Full, 6).is_err());
     }
 
     #[test]
     fn g14_drill_only_cards_one_to_seats_judge() {
-        let drill = private_g14_drill_v1(&salt(), PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::Full, 3).unwrap();
+        let drill = private_g14_drill_v1(&salt(), PrivateG14DrillModeV1::Genesis, PrivateG14DrillSetV1::RouteRequiredOnly, 3).unwrap();
         let PalwConsensusMode::ConsensusV2(bundle) = &drill.params.palw_consensus_mode else { unreachable!() };
         let capable: Vec<bool> = bundle
             .genesis_objects

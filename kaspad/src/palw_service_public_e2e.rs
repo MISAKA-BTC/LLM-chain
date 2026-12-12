@@ -11,7 +11,7 @@ use kaspa_consensus::consensus::test_consensus::{TestConsensus, TestConsensusFac
 use kaspa_consensus_core::block::TemplateBuildMode;
 use kaspa_consensus_core::block::TemplateTransactionSelector;
 use kaspa_consensus_core::config::params::ForkActivation;
-use kaspa_consensus_core::config::params::{PALW_T12_GENESIS_BONDS, Params};
+use kaspa_consensus_core::config::params::{PALW_T12_GENESIS_BONDS, Params, palw_t12_pre_model_panel_one_params_v1};
 use kaspa_consensus_core::config::premine::{
     MAIN_PREMINE_INDEX, PALW_RC_BOND_FEE_FLOAT_SOMPI, PALW_T12_GENESIS_BOND_COLLATERAL_SOMPI, genesis_premine_utxos_for,
     premine_outpoint_for,
@@ -119,10 +119,10 @@ pub(super) fn fixture_config_with(
     constraint_v2: bool,
     tiled: bool,
 ) -> (Config, PalwConsensusParamsV2, Vec<Funding>, Vec<Funding>) {
-    let mut params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
-    // This historical fixture deliberately disarms dependencies of the later all-model route.
-    params.palw_model_panel_one_v1 = None;
-    params.palw_model_panel_one_retention_v1 = None;
+    // The service fixture exercises the historical G14 route. Start with its
+    // complete pre-ModelOne ruleset, including dormant Common Admission and
+    // Full Protocol, which depend on ModelOne and its retention fence.
+    let mut params = palw_t12_pre_model_panel_one_params_v1();
     let PalwConsensusMode::ConsensusV2(bundle) = &mut params.palw_consensus_mode else { unreachable!() };
     let mut row = 0;
     for object in &mut bundle.genesis_objects {

@@ -15988,6 +15988,12 @@ mod held_class_form_pin {
         s
     }
 
+    fn method_source<'a>(source: &'a str, name: &str) -> &'a str {
+        use crate::palw_panel::readiness_memory_and_stuck_carrier_tests::CodeNeedleV1 as _;
+        let method = &source[source.find_code(&format!("fn {name}(")).expect(name)..];
+        &method[..method.find("\n    }").expect("the end of the panel method")]
+    }
+
     /// **ADR-0118 Decision 3, pinned where it lives: every payload this panel decodes, every
     /// prompt it derives and every carriage a seat builds reads the claim's CLASS's form.** A held
     /// class commits Merkle ids on a network minted flat, so a reader that took the network's form
@@ -16014,7 +16020,7 @@ mod held_class_form_pin {
             "palw_fp_material_decode_v1(",
             "palw_fp_job_material_decode_v1(",
             "palw_fp_answer_decode_v1(",
-            "palw_fp_committed_output_ids_decode_v1(",
+            "palw_fp_capture_parts_v1(",
             "palw_fp_seat_prompt_admit_v1(",
             "fp_prompt_for_job(",
             "fp_capture_view(",
@@ -16026,6 +16032,37 @@ mod held_class_form_pin {
                 assert!(!call.contains_code("self.config.prompt_ids_form"), "{callee} reads the network's form: {call}");
             }
         }
+
+        // The seat and the Court close both use the claim-bound reader. The
+        // older ids-only decoder returned unbound output IDs; its existence is
+        // not evidence that either real caller uses the claim's class.
+        let seat = method_source(source, "fp_committed_answer_v1");
+        assert!(seat.contains_code(
+            "self.fp_answer_for_claim_v1(backend, duty.claim_id, duty.class_id, duty.output_root, duty.fp_job_pin_v1(), pooled)"
+        ));
+
+        let court = include_str!("palw_panel/court_progress.rs");
+        assert!(court.contains_code(
+            "self.fp_answer_for_claim_v1(backend.as_ref(), duty.claim_id, duty.class_id, duty.output_root, job_pin, pooled)"
+        ));
+        assert!(court.contains_code(
+            "Self::close_source_from_served_intervals_v1(backend.as_ref(), self.class_prompt_ids_form(duty.class_id), &duty.claim_id, interval_answer.as_ref(), pool_books.intervals.map(), index)"
+        ));
+
+        let reader = method_source(source, "fp_answer_for_claim_v1");
+        let form = reader.find_code("let form = self.class_prompt_ids_form(class);").expect("the claim supplies the class");
+        let decode = reader.find_code("Self::fp_bound_answer_v1(backend, bytes, form, class, output_root, job_pin)?")
+            .expect("the selected class supplies the decoder form");
+        assert!(form < decode, "resolve the class's form before decoding either answer payload");
+
+        let bound = method_source(source, "fp_bound_answer_v1");
+        assert!(bound.contains_code("palw_fp_answer_decode_v1(bytes, form)"), "the FPA1 reader uses the claim's form");
+        assert!(bound.contains_code("palw_fp_capture_parts_v1(bytes, form)?"), "the FPC1 reader uses the claim's form");
+        let class_check = bound.find_code("material.job.class_id != class || ids.is_empty()").expect("bind class and require answer IDs");
+        let job_check = bound.find_code("palw_fp_job_pin_of_context_v1(&ctx) != pin").expect("bind the job when the duty carries a pin");
+        let output_check = bound.find_code("backend.output_root_for_context_v1(&ctx, &ids)? != output_root").expect("bind the output root");
+        let returned = bound.find_code("Some((material, ids))").expect("return the bound material");
+        assert!(class_check < job_check && job_check < output_check && output_check < returned);
     }
 }
 

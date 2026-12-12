@@ -4986,20 +4986,51 @@ mod p6_tests {
         assert!(!ignored(true, false, Some(&floor_refusal)), "a REAL class is never affected");
         assert!(!ignored(true, true, Some(other)), "another refusal of the floor holds");
         assert!(!ignored(true, true, None), "nothing to ignore");
-        // The bypass sits before the readiness verdict in the loop, clears the refusal and logs it; the daemon arms the flag on
-        // a salted private drill only.
+        // Exercise the normal readiness checker after changing only the refusal
+        // field the worker's drill gate clears.
+        let params = params(1, false);
+        let state = state(AMPLE, 0, false);
+        let mut facts = facts(&state, &params, 1);
+        facts.class_admission_refusal = Some(floor_refusal);
+        assert_eq!(
+            palw_producer_ready_v1(&facts, &KEY, None),
+            Err(PalwProducerHoldV1::NotReady(kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_CLASS_NOT_ADMITTING_V2))
+        );
+        facts.class_admission_refusal = None;
+        assert_eq!(palw_producer_ready_v1(&facts, &KEY, None), Ok(()));
+        facts.bond = None;
+        assert_eq!(
+            palw_producer_ready_v1(&facts, &KEY, None),
+            Err(PalwProducerHoldV1::NotReady(kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_BOND_UNKNOWN_V2)),
+            "clearing the floor refusal does not bypass bond checks"
+        );
+
+        // Check the original worker branch, separately from the paid Devnet
+        // source retry that can recompute the readiness verdict.
+        use crate::palw_panel::readiness_memory_and_stuck_carrier_tests::CodeNeedleV1 as _;
         let src = include_str!("palw_producer.rs");
         let src = &src[..src.find("\n#[cfg(test)]").expect("the tests")];
         let bypass = src
-            .find("palw_drill_floor_policy_ignored_v1(\n                self.config.drill_floor_ignore_policy,")
-            .expect("the bypass");
-        let ready = src.find("let ready = palw_producer_ready_v1(&facts,").expect("the readiness verdict");
-        assert!(bypass < ready, "the refusal is cleared before the verdict is taken");
-        assert!(src[bypass..ready].contains("facts.class_admission_refusal = None;"));
+            .find_code(
+                "if palw_drill_floor_policy_ignored_v1(self.config.drill_floor_ignore_policy, facts.is_base_class, facts.class_admission_refusal.as_deref()) {",
+            )
+            .expect("the dedicated drill-only bypass");
+        let ready = src
+            .find_code("let mut ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);")
+            .expect("the initial attempt-lane readiness verdict");
+        assert!(bypass < ready, "the refusal is cleared before the initial verdict");
+        let branch = &src[bypass..ready];
+        let warn = branch.find_code("facts.class_admission_refusal.as_deref().unwrap_or_default()").expect("the reported refusal");
+        let clear = branch.find_code("facts.class_admission_refusal = None;").expect("the cleared refusal");
+        assert!(warn < clear, "the drill logs the original refusal before clearing it");
         let daemon = include_str!("daemon.rs");
-        assert!(daemon.contains("drill_floor_ignore_policy: match args.palw_drill_floor_ignore_policy {"));
+        let config = daemon
+            .find_code("drill_floor_ignore_policy: match args.palw_drill_floor_ignore_policy {")
+            .expect("the worker flag's daemon wiring");
         assert!(
-            daemon.contains("true if config.palw_drill_genesis_salt.is_none() || !palw_private_drill =>"),
+            daemon[config..].contains_code(
+                "drill_floor_ignore_policy: match args.palw_drill_floor_ignore_policy { true if config.palw_drill_genesis_salt.is_none() || !palw_private_drill => { panic!("
+            ),
             "refused off a salted private drill"
         );
     }
