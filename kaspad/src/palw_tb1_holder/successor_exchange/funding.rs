@@ -489,9 +489,18 @@ fn action_id(network: Hash64, assignment: Hash64, name: &str) -> io::Result<Hash
     Ok(Hash64::from_bytes(*blake2b_simd::blake2b(&bytes).as_array()))
 }
 
+// Only the existing fee input at this position in a complete, signed
+// Final can be deduplicated. Other actions still exclude every pooled spend.
+fn saved_final_spend(
+    kind: u8, saved: Option<&[Transaction]>, index: usize, point: TransactionOutpoint,
+) -> Option<&Transaction> {
+    let tx = saved.filter(|txs| kind == 1 && txs.len() == 3)?.get(index)?;
+    (tx.inputs.len() == 1 && tx.inputs[0].previous_outpoint == point).then_some(tx)
+}
+
 impl Exchange {
     fn funded_resident_group(&mut self,native:&dyn ConsensusApi,config:&Config,tip:Hash64,epoch:u64,
-        spent:&impl Fn(TransactionOutpoint)->bool)->io::Result<bool>{
+        pool_conflict:&impl Fn(TransactionOutpoint, Option<&Transaction>)->bool)->io::Result<bool>{
         use autonomy_policy::SourceClass;
         let protected = self.fast_cycle.as_ref().map(|w|w.protected_job_sources()).unwrap_or_default();
         let Some(worker)=&mut self.resident_mining else{return Ok(false)};
@@ -502,11 +511,14 @@ impl Exchange {
         if plan.original.as_ref().is_some_and(|p|p.original_fee_payer!=*fees.payer.verification_key.as_ref()){return Ok(false)}
         let policy=fees.policy.as_mut().ok_or_else(||invalid("resident mining group lacks signed finite monetary authority"))?;
         let saved = worker.saved_members(&plan)?;
+        // Recheck the same owner at selection and just before publication.
+        // The journal still verifies intent, exact signed bytes and authority.
+        let conflicts = |index, point| pool_conflict(point, saved_final_spend(plan.kind, saved, index, point));
         let mut members=Vec::new();let mut used=HashSet::new();let mut total_fee=0u64;
         for (index,payload) in plan.payloads.iter().enumerate(){
             let action=action_id(config.params.genesis.hash,worker.id(),&format!("mining-{}-{index}",plan.id))?;
             let(point,entry,class,prepared)=if let Some(original)=plan.original.as_ref().filter(|_|index==0){
-                let point=original.original_fee_input;if spent(point){return Ok(false)}
+                let point=original.original_fee_input;if conflicts(index, point){return Ok(false)}
                 let Some(entry)=native.get_virtual_utxo_entry(point) else{return Ok(false)};
                 let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,payload,point)? else{return Ok(false)};
                 if authority.claim()!=original.claim||authority.maximum_fee()!=original.original_fee_maximum{return Err(invalid("resident Original fee changes native signed scope"))}
@@ -515,7 +527,7 @@ impl Exchange {
                 (point,entry,SourceClass::NativeOriginalReservation,prepared)
             }else{
                 let Some((point,entry,class))=policy.select_ordinary(&self.root,native,config,tip,epoch,action,
-                    &|point|spent(point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
+                    &|point|conflicts(index, point)||protected.contains(&point)||used.contains(&point)||plan.original.as_ref().is_some_and(|p|p.response_inputs.contains(&point)))? else{return Ok(false)};
                 let prepared=kaspa_pq_validator_core::palw_carrier::prepare_holder_carrier(
                     config,&fees.payer.verification_key,point,&entry,payload.clone(),fees.cap).map_err(io::Error::other)?;
                 (point,entry,class,prepared)
@@ -535,8 +547,8 @@ impl Exchange {
         let all_unspent=||->io::Result<()>{
             handover_votes::current(native,tip,epoch)?;
             let locked=native.palw_locked_bond_outpoints_checked_v3().map_err(io::Error::other)?;
-            for(_,point,entry,class,_,_)in &members{
-                if spent(*point)||native.get_virtual_utxo_entry(*point).as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
+            for (index, (_,point,entry,class,_,_)) in members.iter().enumerate() {
+                if conflicts(index, *point)||native.get_virtual_utxo_entry(*point).as_ref()!=Some(entry){return Err(io::ErrorKind::WouldBlock.into())}
                 if *class==SourceClass::NativeOriginalReservation{
                     let original=plan.original.as_ref().ok_or_else(||invalid("dedicated Original source lost exact Job"))?;
                     let Some(authority)=native.palw_fast_job_original_funding_v1(tip,original.offer,&plan.payloads[0],*point)? else{return Err(io::ErrorKind::WouldBlock.into())};
@@ -1059,8 +1071,9 @@ impl Exchange {
         &mut self,
         native: &dyn ConsensusApi,
         config: &Config,
-        spent: impl Fn(TransactionOutpoint) -> bool,
+        pool_conflict: impl Fn(TransactionOutpoint, Option<&Transaction>) -> bool,
     ) -> io::Result<Option<(Hash64, u64, Transaction)>> {
+        let spent = |point| pool_conflict(point, None);
         if !self.has_funding() {
             return Ok(None);
         }
@@ -1143,7 +1156,7 @@ impl Exchange {
         if let Some(tx) = self.funded_fast_lease(native, config, tip, status.epoch, &spent)? {
             return Ok(Some((tip, status.epoch, tx)));
         }
-        self.funded_resident_group(native, config, tip, status.epoch, &spent)?;
+        self.funded_resident_group(native, config, tip, status.epoch, &pool_conflict)?;
         if let Some(tx) = self.funded_minimal_payment(native, config, tip, status.epoch, &spent)? {
             return Ok(Some((tip, status.epoch, tx)));
         }
@@ -1547,6 +1560,29 @@ fn role_freeze_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dag_replay_exception_is_limited_to_the_original_final_member() {
+        use kaspa_consensus_core::tx::TransactionInput;
+        let source = |i| TransactionOutpoint::new(Hash64::from_u64_word(3), i);
+        let mut group: Vec<_> = (0..3).map(|i| {
+            let mut tx = Transaction::default();
+            tx.inputs.push(TransactionInput::new(source(i), vec![1], 0, 0));
+            tx.finalize();
+            tx
+        }).collect();
+        for (i, tx) in group.iter().enumerate() {
+            assert_eq!(saved_final_spend(1, Some(&group), i, source(i as u32)), Some(tx));
+        }
+        for kind in [0, 2, 3, 4] {
+            assert!(saved_final_spend(kind, Some(&group), 0, source(0)).is_none());
+        }
+        assert!(saved_final_spend(1, None, 0, source(0)).is_none());
+        assert!(saved_final_spend(1, Some(&group[..2]), 0, source(0)).is_none());
+        assert!(saved_final_spend(1, Some(&group), 1, source(0)).is_none());
+        group[0].inputs.push(TransactionInput::new(source(9), vec![2], 0, 0));
+        assert!(saved_final_spend(1, Some(&group), 0, source(0)).is_none());
+    }
 
     #[test]
     fn role_freeze_priority_only_on_exact_parent_before_release() {

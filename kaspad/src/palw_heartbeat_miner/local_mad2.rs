@@ -854,6 +854,32 @@ mod tests {
         assert!(terms.check_group(&group[..2]).is_err());
         assert!(FinalPacketTerms { claim: Hash64::default(), ..terms }.check_group(&group).is_err());
         assert!(terms.check_group(&[carrier(FINAL_TAG), carrier(&job.encode()), carrier(TAG)]).is_err());
+
+        // A fragment already selected from the pool is carried exactly once,
+        // in the original order, under the newly reviewed parent and marker.
+        let mut signed = group.to_vec();
+        for (i, tx) in signed.iter_mut().enumerate() {
+            let point = kaspa_consensus_core::tx::TransactionOutpoint::new(job.claim, i as u32);
+            tx.inputs.push(TransactionInput::new(point, vec![1], 0, 0));
+            tx.finalize();
+        }
+        let parent = Hash64::from_u64_word(101);
+        let packet = LocalMad2 {
+            parent, reviewed_parent: parent, deadline: terms.deadline_exclusive,
+            commitment: terms.marker, native_marker: false, transactions: signed.clone(),
+        };
+        let selected = packet.combined_selection(&[signed[2].clone(), signed[0].clone()]).unwrap();
+        assert_eq!(selected, signed);
+        let marker = Some(terms.marker.as_bytes());
+        assert!(packet.matches_admission(parent, 19, marker, &selected));
+        assert!(!packet.matches_admission(parent, 20, marker, &selected));
+        assert!(!packet.matches_admission(job.close, 19, marker, &selected));
+        assert!(!packet.matches_admission(parent, 19, None, &selected));
+        let mut changed = signed[1].clone();
+        changed.inputs[0].signature_script[0] ^= 1;
+        changed.finalize();
+        assert_eq!(changed.id(), signed[1].id());
+        assert!(packet.combined_selection(&[changed]).is_none());
     }
 
     #[test]

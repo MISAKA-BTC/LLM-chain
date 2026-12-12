@@ -101,6 +101,17 @@ impl Mempool {
         self.transaction_pool.get_outpoint_owner_id(outpoint).is_some()
     }
 
+    /// A replay of an already signed local transaction can use the same pooled
+    /// bytes. A missing owner row or a different witness is still a conflict.
+    pub(crate) fn conflicts_with_saved_spend(
+        &self,
+        outpoint: &TransactionOutpoint,
+        saved: &kaspa_consensus_core::tx::Transaction,
+    ) -> bool {
+        let Some(owner) = self.transaction_pool.get_outpoint_owner_id(outpoint) else { return false };
+        *owner != saved.id() || self.transaction_pool.get(owner).is_none_or(|row| row.mtx.tx.as_ref() != saved)
+    }
+
     pub(crate) fn get_all_transactions(&self, query: TransactionQuery) -> (Vec<MutableTransaction>, Vec<MutableTransaction>) {
         let transactions = if query.include_transaction_pool() { self.transaction_pool.get_all_transactions() } else { vec![] };
         let orphans = if query.include_orphan_pool() { self.orphan_pool.get_all_transactions() } else { vec![] };

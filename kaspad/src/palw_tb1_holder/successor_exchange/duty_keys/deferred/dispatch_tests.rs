@@ -102,7 +102,7 @@ fn pending(root: &Path, params: &Params) -> Pending {
 // HolderService uses this gate before publish_funded calls Exchange::funded.
 fn service_dispatch(exchange: &mut Exchange, native: &Unselected, config: &Config) -> io::Result<()> {
     if exchange.has_funding() {
-        assert!(exchange.funded(native, config, |_| false)?.is_none());
+        assert!(exchange.funded(native, config, |_, _| false)?.is_none());
     }
     Ok(())
 }
@@ -153,7 +153,7 @@ fn idle_service_without_fees_or_successor_scopes_does_not_read_or_sign() {
     let mut exchange = open_idle(root.path(), &config.params);
     let native = Unselected::new();
     service_dispatch(&mut exchange, &native, &config).unwrap();
-    assert!(exchange.funded(&native, &config, |_| false).unwrap().is_none());
+    assert!(exchange.funded(&native, &config, |_, _| false).unwrap().is_none());
     assert_eq!(native.sink_reads.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }

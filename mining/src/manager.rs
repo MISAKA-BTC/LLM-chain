@@ -1985,6 +1985,16 @@ impl MiningManagerProxy {
         self.inner.outpoint_is_spent_in_mempool(outpoint)
     }
 
+    /// Check the owner and the full transaction under a single read lock.
+    /// This is only for reusing an existing signature, never for funding a new spend.
+    pub fn conflicts_with_saved_spend(
+        &self,
+        outpoint: &kaspa_consensus_core::tx::TransactionOutpoint,
+        saved: &Transaction,
+    ) -> bool {
+        self.inner.mempool.read().conflicts_with_saved_spend(outpoint, saved)
+    }
+
     pub async fn transaction_count(self, query: TransactionQuery) -> usize {
         spawn_blocking(move || self.inner.transaction_count(query)).await.unwrap()
     }

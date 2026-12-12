@@ -708,7 +708,10 @@ impl HolderService {
                     if api.is_consensus_in_transitional_ibd_state() {
                         return Ok(None);
                     }
-                    exchange.funded(api, &config, |point| flow.mining_manager().outpoint_is_spent_in_mempool(&point))
+                    exchange.funded(api, &config, |point, saved| match saved {
+                        Some(tx) => flow.mining_manager().conflicts_with_saved_spend(&point, tx),
+                        None => flow.mining_manager().outpoint_is_spent_in_mempool(&point),
+                    })
                 })
                 .await;
             match prepared {
