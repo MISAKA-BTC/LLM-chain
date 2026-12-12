@@ -399,11 +399,21 @@ impl Drop for Phase<'_> {
         }
     }
 }
+/// Public IDs derived after the worker checks the registration, inventory and producer bond.
+pub struct PaidMinerIdentity {
+    pub model: Hash64,
+    pub inventory: Hash64,
+    pub owner: Hash64,
+    pub producer: Hash64,
+}
+
 /// The paid HEX64 worker binds work to a signed EXEC slot, including on a Ticket miss.
-pub fn paid_miner(genesis: Hash64, network: Hash64, registration: Hash64, job: Hash64, close: Hash64, slot: u64,
+pub fn paid_miner(identity: PaidMinerIdentity, genesis: Hash64, network: Hash64, registration: Hash64, job: Hash64, close: Hash64, slot: u64,
     descriptor: Hash64, attempt: [u8; 32], gc2_work: Option<(Hash64, Hash64)>) -> Observation {
     Observation::new(json!({
         "role":"miner", "genesis":genesis, "worker_path":"paid_hex64", "identity_complete":true,
+        "model_id":identity.model, "inventory_root":identity.inventory,
+        "owner_id":identity.owner, "producer_id":identity.producer,
         "job_id":job, "job_id_basis":"signed_exec_slot_reservation", "network_id":network,
         "registration_id":registration, "execution_anchor":close, "exec_slot":slot.to_string(),
         "descriptor":descriptor, "attempt_label":faster_hex::hex_string(&attempt),

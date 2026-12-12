@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_inference_timing import match_paid_starts, measure_model_cadence
+from paid_inference_timing import match_paid_starts, measure_model_cadence, measure_model_isolation
 
 
 class PaidCadence(unittest.TestCase):
@@ -71,12 +71,14 @@ class ModelCadence(unittest.TestCase):
             jobs.append(job)
             self.rows.append(dict(kind='inference_started', role='miner', worker_path='paid_hex64',
                 node_id='miner-1', genesis='genesis', network_id='network', boot_id='boot',
+                producer_id='producer', owner_id='owner', model_id='model-A', inventory_root='inventory-A',
                 timestamp_basis='occurrence', job_id_basis='signed_exec_slot_reservation', identity_complete=True,
                 host_monotonic_ns=str(10 + i * self.limit), job_id=job['reservation'],
                 registration_id=job['registration'], descriptor=job['descriptor'],
                 exec_slot=str(i), execution_anchor=job['execClose']))
         boundary = 10 + 5 * self.limit // 2
-        self.review = dict(jobs=jobs, nodeId='miner-1', miner='owner', model='model-A', genesis='genesis',
+        self.review = dict(jobs=jobs, nodeId='miner-1', miner='producer', owner='owner',
+                           model='model-A', inventory='inventory-A', genesis='genesis',
                            network='network', clock='CLOCK_MONOTONIC', bootId='boot',
                            phases={'before': [1, boundary], 'fault': [boundary, 20 + 5 * self.limit]})
 
@@ -96,6 +98,8 @@ class ModelCadence(unittest.TestCase):
 
     def test_missing_wrong_or_unreviewed_start_cannot_fill_a_slot(self):
         for change in (dict(node_id='other'), dict(boot_id='other'), dict(registration_id='other'),
+                       dict(model_id='model-B'), dict(inventory_root='inventory-B'),
+                       dict(producer_id='another'), dict(owner_id=None),
                        dict(execution_anchor='old'), dict(descriptor='other'), dict(_fixture=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 measure_model_cadence([dict(self.rows[0], **change), *self.rows[1:]], self.review)
@@ -110,3 +114,29 @@ class ModelCadence(unittest.TestCase):
         del self.review['phases']['short']
         self.review['phases']['fault'][1] += self.limit
         self.assertEqual(measure_model_cadence(self.rows, self.review)['status'], 'INSUFFICIENT')
+
+
+    def test_isolation_requires_both_workers_all_phases_and_a_continuous_clock(self):
+        phases = ('before', 'voting', 'activation', 'parallel', 'fault/queue', 'stopVote', 'afterStop')
+        windows = {name: [i * 3 * self.limit + 1, (i + 1) * 3 * self.limit + 1] for i, name in enumerate(phases)}
+        control = dict(self.review, phases=windows, jobs=[])
+        candidate = dict(control, phases={'parallel': windows['parallel']}, jobs=[], nodeId='miner-2',
+                         model='model-B', inventory='inventory-B', miner='producer-B')
+        rows = []
+        for side, indexes in ((control, range(21)), (candidate, range(9, 12))):
+            for i in indexes:
+                job = dict(self.review['jobs'][0], slot=i, reservation=f"{side['model']}-{i}")
+                side['jobs'].append(job)
+                rows.append(dict(self.rows[0], job_id=job['reservation'], exec_slot=str(i),
+                                 host_monotonic_ns=str(10 + i * self.limit), node_id=side['nodeId'],
+                                 model_id=side['model'], inventory_root=side['inventory'], producer_id=side['miner']))
+        faults = ['fault/queue']
+        report = measure_model_isolation(rows, control, candidate, faults)
+        self.assertEqual(report['status'], 'OBSERVED_WITHIN_TARGET')
+        self.assertFalse(report['publicQualification'])
+        for other, expected in ((dict(candidate, bootId='other'), faults), (candidate, faults + ['fault/io']),
+                                (dict(candidate, phases={'parallel': windows['voting']}), faults)):
+            with self.assertRaises(ValueError):
+                measure_model_isolation(rows, control, other, expected)
+        rows[-1]['host_monotonic_ns'] = str(int(rows[-1]['host_monotonic_ns']) + 1)
+        self.assertEqual(measure_model_isolation(rows, control, candidate, faults)['status'], 'EXCEEDED')

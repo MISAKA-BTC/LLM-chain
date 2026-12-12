@@ -70,6 +70,13 @@ class PaidInferenceTiming:
         result['telemetryFiles'] = files
         return result
 
+    def model_isolation(self, control, candidate, fault_names):
+        # Use a single snapshot of the supervised miners, including any retries.
+        rows, files = self._observations()
+        result = measure_model_isolation(rows, control, candidate, fault_names)
+        result['telemetryFiles'] = files
+        return result
+
     def report(self, evidence, chain_clock_mode):
         rows, files = self._observations()
         result = match_paid_starts(rows, evidence, chain_clock_mode)
@@ -135,13 +142,13 @@ def measure_model_cadence(rows, review):
     """Measure one ordinary miner over a continuous range of reviewed EXEC slots.
 
     Use the selected ledger to supply all expected reservations in order, including
-    Ticket misses. The caller checks miner/model ownership and phase coverage
-    independently. This metric alone cannot certify a Claim or a release.
+    Ticket misses. Compare the checked registration and bonded producer IDs
+    emitted by the worker with the review. Verify phase coverage separately. This metric alone cannot certify a Claim or a release.
     """
     jobs = review['jobs']
     phases = review['phases']
     require(review['clock'] == 'CLOCK_MONOTONIC' and phases and len(jobs) >= 3
-            and all(review[k] for k in ('genesis', 'network', 'bootId', 'nodeId', 'model', 'miner')),
+            and all(review[k] for k in ('genesis', 'network', 'bootId', 'nodeId', 'model', 'inventory', 'owner', 'miner')),
             'incomplete observation scope')
     expected = {job['reservation']: job for job in jobs}
     require(len(expected) == len(jobs) and all(expected), 'duplicate or missing reservation')
@@ -172,6 +179,9 @@ def measure_model_cadence(rows, review):
         if not job:
             require(not left <= ns <= right, 'unreviewed start inside observation window')
             continue
+        require(row.get('model_id') == review['model'] and row.get('inventory_root') == review['inventory']
+                and row.get('owner_id') == review['owner'] and row.get('producer_id') == review['miner'],
+                'miner or model differs from reviewed registration')
         require(row['registration_id'] == job['registration'] and row['descriptor'] == job['descriptor']
                 and row['exec_slot'] == str(job['slot']) and row['execution_anchor'] == job['execClose'],
                 'inference differs from reviewed slot')
@@ -199,8 +209,43 @@ def measure_model_cadence(rows, review):
     status = ('EXCEEDED' if breaches else 'INSUFFICIENT' if insufficient or max(gaps) > limit
               else 'OBSERVED_WITHIN_TARGET')
     return dict(scope='INFERENCE_INTERVALS_ONLY', publicQualification=False,
-                model=review['model'], miner=review['miner'], nodeId=review['nodeId'],
+                model=review['model'], inventory=review['inventory'], owner=review['owner'],
+                miner=review['miner'], nodeId=review['nodeId'],
                 bootId=review['bootId'], clock=review['clock'], genesis=review['genesis'], network=review['network'],
                 reservations=list(expected), startsNs=starts, intervalsNs=intervals, phases=details,
                 p50Ns=percentile(50), p95Ns=percentile(95), maxNs=ordered[-1], targetNs=limit,
                 exceededIntervals=breaches, insufficientPhases=insufficient, edgeGapsNs=gaps, status=status)
+
+
+def measure_model_isolation(rows, control, candidate, fault_names):
+    """Check timing only, using the fault schedule pinned before the run.
+
+    A spans every phase. B is measured over the common healthy parallel window.
+    The ledger, funding, actual fault effects and recovery need separate receipts.
+    """
+    stages = ('before', 'voting', 'activation', 'parallel', 'stopVote', 'afterStop')
+    require(isinstance(fault_names, (list, tuple)) and fault_names
+            and all(isinstance(name, str) and name.startswith('fault/') and len(name) > 6 for name in fault_names)
+            and len(set(fault_names)) == len(fault_names), 'missing or duplicate planned faults')
+    periods = control['phases']
+    require(set(periods) == set(stages).union(fault_names), 'missing or unexpected model phase')
+    require(candidate['phases'] == {'parallel': periods['parallel']}, 'B must cover the healthy parallel window')
+    require(all(control[k] == candidate[k] for k in ('bootId', 'network', 'genesis', 'clock'))
+            and all(control[k] != candidate[k] for k in ('model', 'inventory', 'nodeId')),
+            'need different models and workers in one observation session')
+    require(not {job['reservation'] for job in control['jobs']}.intersection(
+        job['reservation'] for job in candidate['jobs']), 'same reservation attributed to two models')
+    a = measure_model_cadence(rows, control)
+    b = measure_model_cadence(rows, candidate)
+    require(all(periods[left][1] <= periods[right][0] for left, right in zip(stages, stages[1:])),
+            'model phases overlap or are out of order')
+    for name in fault_names:
+        lo, hi = periods[name]
+        require(periods['before'][1] <= lo < hi <= periods['afterStop'][0]
+                and (hi <= periods['parallel'][0] or lo >= periods['parallel'][1]),
+                'fault outside B lifetime or within healthy parallel window')
+    states = {a['status'], b['status']}
+    status = 'EXCEEDED' if 'EXCEEDED' in states else (
+        'INSUFFICIENT' if 'INSUFFICIENT' in states else 'OBSERVED_WITHIN_TARGET')
+    return dict(scope='MODEL_ISOLATION_INTERVALS_ONLY', publicQualification=False,
+                status=status, control=a, candidate=b, plannedFaults=list(fault_names))

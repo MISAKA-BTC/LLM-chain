@@ -1509,7 +1509,14 @@ fn prepare_with_tip(
                     WorkerInput::Proposed { input, .. } => Some((input.canonical_attempt(), input.work_key())),
                     _ => None,
                 };
-                misaka_palw_remote::tb1_exposure::runtime_events::paid_miner(
+                use misaka_palw_remote::tb1_exposure::runtime_events::{PaidMinerIdentity, paid_miner};
+                let identity = PaidMinerIdentity {
+                    model: registration.class_id,
+                    inventory: registration.model_root,
+                    owner: actor_id(&owner.verification_key),
+                    producer: actor_id(&producer.verification_key),
+                };
+                paid_miner(identity,
                     params.genesis.hash, Hash64::from_bytes(chain), Hash64::from_bytes(registration.key), slot.reservation_key(),
                     close.hash(), request.slot, descriptor, attempt, work)
             });

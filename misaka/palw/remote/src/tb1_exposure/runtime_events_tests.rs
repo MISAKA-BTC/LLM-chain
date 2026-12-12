@@ -115,13 +115,19 @@ fn runtime_events_same_config_restart_uses_distinct_names_and_finite_session_sto
 #[test]
 fn paid_miner_binds_retry_events_to_the_signed_slot_and_full_gc2_work() {
     let hash = |n| Hash64::from_bytes([n; 64]);
-    let observe = |job, slot, gc2| paid_miner(hash(0), hash(1), hash(2), job, hash(4), slot,
+    let observe = |job, slot, gc2| paid_miner(PaidMinerIdentity {
+        model: hash(11), inventory: hash(12), owner: hash(13), producer: hash(14),
+    }, hash(0), hash(1), hash(2), job, hash(4), slot,
         hash(5), [6; 32], gc2);
     let initial = observe(hash(3), 7, Some((hash(8), hash(9))));
     let retry = observe(hash(3), 7, Some((hash(8), hash(9))));
     let next = observe(hash(10), 8, None);
     assert_ne!(initial.attempt, retry.attempt);
     assert_eq!(initial.identity, retry.identity);
+    assert_eq!(initial.identity["model_id"], json!(hash(11)));
+    assert_eq!(initial.identity["inventory_root"], json!(hash(12)));
+    assert_eq!(initial.identity["owner_id"], json!(hash(13)));
+    assert_eq!(initial.identity["producer_id"], json!(hash(14)));
     assert_eq!(initial.identity["job_id"], json!(hash(3)));
     assert_eq!(initial.identity["canonical_attempt"], json!(hash(8)));
     assert_eq!(initial.identity["work_key"], json!(hash(9)));
