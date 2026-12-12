@@ -205,3 +205,9 @@ Nodeは元登録、固定済みsnapshot、四Root、Ticket、資金・期限を�
 ### モデル別targetのsnapshot
 
 [RFC-0013 §10](0013-model-work-accounting.md#10-最小検証gc2のモデル別targetとjob報酬)を有効にした新規契約では、当該モデルの認可済み基準CCUとグローバルsnapshotから `theta_m` を導出して登録時に固定する。個別JobのCCUを当選条件に掛けず、正規の1試行1Ticketと `Ticket < theta_m` を維持する。
+
+## 同時当選した独立仕事の取扱い（2026-12-13）
+
+同じ600秒の観測区間に適格なTicketが0件でも複数件でもよい。最初の1件を理由に同じExecutionAnchorの別の適格な試行を捨てない。各試行について元の登録、モデル、実行入力、四Root、唯一のTicket、割当時Target、期限と支払元を照合する。再包装、別carrierへの再掲、別の署名部分集合、到着順で同じ仕事を増やせない。
+
+候補ごとに原契約のWorkKeyとAttemptContextKeyを照合する。独立に実行できる検査は並行してよい。競合取引は [RFC-0015](0015-dag-blocks-and-settlement.md) の実効順序で排除する。同一認証の再観測は冪等、同一仕事・試行に矛盾する検証済み認証があれば当該集合からの選択を停止する。観測順で一方を採用しない。実行・検査の並列度は合意入力に含めない。

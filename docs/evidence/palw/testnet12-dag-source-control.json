@@ -1,0 +1,45 @@
+{
+  "qualification": false,
+  "control": "Historical Testnet12, header v2 only. Counts include execution parent coinbases. No GC2, Final, reward or permit qualification.",
+  "network": "testnet-12",
+  "tip": "6688bd1f944ccad1b9877043b50d7b7454d27086238662c3297f5a1badf4204aef22309a10d7ae0b506187961aa981c3262f16082b9ddb946a11616138570067",
+  "accepted": 11,
+  "daa": [
+    28940,
+    28941,
+    28941,
+    28942,
+    28942,
+    28943,
+    28943,
+    28944
+  ],
+  "inputSha256": "445462545d5ca699c74a0990fc6634e8917cd5b3d91ded6c55518087749ef29a",
+  "sourceSha256": "24b489e84eb836a3f512606ecf9f23f649b2dd84f3762a2a150e681f24c3954f",
+  "result": {
+    "merges": 4,
+    "sideGroups": 6,
+    "emptySideGroups": 4,
+    "acceptedSideTransactions": 3,
+    "sourceSha256": "6f70a968aa856dba19ad8d581bedab21f021f9466ceb54c200c24f079f2a5e3f"
+  },
+  "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+  "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+  "peers": 4,
+  "distinctSinks": 1,
+  "collector": "1292f97bae7050506eddd4bf402850002a6e162a3650524281d8a4bd758bce69",
+  "check": "9c393a8d75fd90539137e9cfbd0bfafca90f9199d4daa0a23ca82ca4b52fd30a",
+  "capturedJst": "2026-12-13 04:49",
+  "verifiedBy": "scripts/drills/testnet12_dag_sources.py",
+  "rpc": [
+    "getVirtualChainFromBlock",
+    "getVirtualChainFromBlockV2",
+    "getBlock"
+  ],
+  "captureDigests": [
+    "4e972e6a90929bd6f907f8e41a27b219accdc5187609eb23669582f4b625224f",
+    "660871e5f27d9c752dbafa4851a07d4b86127c136759002fbc5d5523efc27756",
+    "97db5e9eca1aabfb86bec785ede1937c20a81884bc197300656dec660a3979bd",
+    "ad5940f8e2998b4ce3b1b206fe2e6a5c486953e27eb14006a3be8e74f979671b"
+  ]
+}

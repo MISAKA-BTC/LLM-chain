@@ -25,7 +25,7 @@ class Peer:
 
     def call(self, method, args=None):
         if method == 'getBlockDagInfo':
-            return dict(sink=h(self.tip), virtualDaaScore=100+self.tip, pruningPointHash=h(1))
+            return dict(network='testnet-12', sink=h(self.tip), virtualDaaScore=100+self.tip, pruningPointHash=h(1))
         if method == 'getInfo':
             return dict(p2pId='node')
         if method == 'getPalwNodeStatus':
@@ -35,8 +35,11 @@ class Peer:
             n = int(block, 16)
             header = dict(hash=block, daaScore=100+n, timestamp=1000*n, powAlgoId=[1, 6, 8, 8, 3, 9, 6][n],
                           version=3, gc2Extension=dict(securityParent=h(n-1)))
-            return dict(block=dict(header=header, verboseData=dict(hash=block, isHeaderOnly=False, selectedParentHash=h(500))))
+            return dict(block=dict(header=header, verboseData=dict(hash=block, isHeaderOnly=False, blockKind='FALLBACK' if n == 5 else 'REAL', selectedParentHash=h(500))))
         if method == 'getPalwFenceSchedule':
+            if args['view'] == 'exec-tx-live-claims':
+                return dict(available=True, found=True, nowDaa=100+self.tip, viewJson=json.dumps(dict(
+                    point=h(self.tip), profile=h(500), claims=[h(41)] if self.budget else [])))
             assert args['view'] == 'exec-tx-budget'
             tip, claim = args['key'].split('/')
             return dict(available=True, found=self.budget is not None, nowDaa=100+self.tip,
@@ -74,6 +77,87 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(stats['roleCounts']['exec'], 1)
         self.assertIsNone(report['observedTipBps'])
         self.assertEqual(report['qualifyingRuns'], 0)
+
+    def test_tx09_read_only_position_and_payment_snapshot(self):
+        original = self.peer.call
+
+        def read(method, args=None):
+            if method == 'getUtxosByAddresses':
+                self.assertEqual(args, dict(addresses=['dedicated']))
+                return dict(entries=[dict(address='dedicated', outpoint=dict(transactionId=h(11), index=0),
+                                          utxoEntry=dict(amount=4, blockDaaScore=99, isCoinbase=False))])
+            if method == 'getPalwFenceSchedule' and args['view'] == 'moe3-market':
+                return dict(available=True, found=True, viewJson=json.dumps(dict(
+                    selectedBlock=h(self.peer.tip), model=h(7), kind='palwMoe3Market', creator='registered',
+                    tradingAuthorized=True, tradeFeePayeesAdmitted=True)))
+            answer = original(method, args)
+            if method == 'getMoe3Position':
+                answer.update(quantityProfile='MOE3', decimals=8, root=h(22), balanceAtoms='4',
+                              realSompi='12', virtualSompi='100', inventoryAtoms='5', holderAtoms='4', retiredAtoms='0',
+                              issuedAtoms='9', seedFloorSompi='10', nextNonce='1')
+            return answer
+
+        self.peer.call = read
+        row = tx.sample(self.peer, [], (h(7), h(8)), capture=True, destinations=['dedicated'])
+        self.assertEqual(row['inventory']['claims'], [h(41)])
+        self.assertEqual(row['budgets'][h(41)], self.peer.budget)
+        self.assertLessEqual(row['readStartedNs'], row['observedMonotonicNs'])
+        self.assertEqual(row['position']['balanceAtoms'], 4)
+        self.assertEqual((row['position']['creator'], row['position']['virtualSompi']), ('registered', 100))
+        self.assertEqual(row['destinations']['dedicated'][0]['outpoint']['transactionId'], h(11))
+
+    def test_capture_keeps_fallback_and_distinguishes_confirmed_absence(self):
+        rows = tx.history(self.peer, h(6), h(5), 1, capture=True)
+        self.assertEqual([r['blockKind'] for r in rows], ['FALLBACK', 'REAL'])
+        self.peer.budget = None
+        self.assertIn(h(41), self.snapshot()['missing'])
+        before = tx.sample(self.peer, [h(41)], None, capture=True)
+        self.assertEqual((before['budgets'], before['missing']), ({}, {}))
+        original = self.peer.call
+
+        def busy(method, args=None):
+            if method == 'getPalwFenceSchedule':
+                raise RuntimeError('budget reader busy')
+            return original(method, args)
+
+        self.peer.call = busy
+        self.assertIn(h(41), tx.sample(self.peer, [h(41)], None, capture=True)['missing'])
+
+    def test_removed_path_must_connect_observed_tip_to_canonical_suffix(self):
+        rows = [dict(block=h(i)) for i in (1, 2, 3)]
+        samples = [dict(tip=h(i)) for i in (1, 9, 3)]
+        page = dict(removedChainBlockHashes=[h(9)], addedChainBlockHashes=[h(2), h(3), h(4)])
+        self.peer.call = lambda method, args: page
+        self.assertEqual(tx.removed_paths(self.peer, samples, rows)[h(9)]['added'], [h(2), h(3)])
+        page['removedChainBlockHashes'].clear()
+        with self.assertRaises(ValueError):
+            tx.removed_paths(self.peer, samples, rows)
+
+    def test_acceptance_requires_every_selected_block_and_unique_ids(self):
+        pages = {}
+
+        def page(blocks, ids):
+            return dict(removedChainBlockHashes=[], addedChainBlockHashes=list(map(h, blocks)),
+                        acceptedTransactionIds=[dict(acceptingBlockHash=h(b), acceptedTransactionIds=list(map(h, values)))
+                                                for b, values in zip(blocks, ids)])
+
+        def read(method, args):
+            self.assertEqual(method, 'getVirtualChainFromBlock')
+            return pages[args['startHash']]
+
+        self.peer.call = read
+        path = [h(1), h(2), h(3)]
+        pages[h(1)] = page([2], [[7]])
+        pages[h(2)] = page([3, 4], [[], [8]])
+        self.assertEqual(tx.selected_acceptance(self.peer, path), page([2, 3], [[7], []])['acceptedTransactionIds'])
+        pages[h(1)] = page([2], [[7, 6]])
+        self.assertEqual(tx.selected_acceptance(self.peer, path, preserve_order=True)[0]['acceptedTransactionIds'], [h(7), h(6)])
+        self.assertEqual(tx.selected_acceptance(self.peer, path)[0]['acceptedTransactionIds'], [h(6), h(7)])
+        for bad in (page([], []), page([3], []), page([4], [[]]), page([3], [[7]]), page([3], [[8, 8]]),
+                    dict(page([3], [[]]), removedChainBlockHashes=[h(2)])):
+            pages[h(2)] = bad
+            with self.assertRaises(ValueError):
+                tx.selected_acceptance(self.peer, path)
 
     def test_missing_observations_cannot_appear_as_zero_or_qualification(self):
         self.peer.budget = None

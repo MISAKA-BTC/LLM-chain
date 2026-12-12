@@ -325,6 +325,45 @@ def check_cycle_window(reducer, window, rows, hours):
     require(end - covered <= 600 * 10**9, "cycle starts do not cover the end of the worker window")
 
 
+def native_approval_parties(state):
+    approval = state["dualApproval"]
+    miners = approval["operators"]
+    require(isinstance(miners, list) and len(miners) == 3 and all(valid_id(m, 128) for m in miners)
+            and len(set(miners)) == 3 and miners[0] == state["original"]["minerOperator"]
+            and valid_id(approval["id"], 128) and valid_id(approval["work"], 128)
+            and approval["work"] == state["original"]["work"], "invalid original parties or approval")
+    return miners
+
+
+def check_native_review_allocations(state, miners):
+    approval = state["dualApproval"]
+    rows = sorted(state["reviews"], key=lambda r: r["role"] != "G14")
+    require([r["role"] for r in rows] == ["G14", "GateC"]
+            and all(r["acceptedReplayRowPresent"] is True for r in rows)
+            and [r["selectedReviewer"]["operator"] for r in rows] == miners[1:]
+            and len(approval["allocations"]) == len(approval["approvalIds"]) == 2
+            and all(len(set(ids)) == 2 and all(valid_id(i, 128) for i in ids)
+                    for ids in (approval["allocations"], approval["approvalIds"]))
+            and [r["allocation"]["id"] for r in rows] == approval["allocations"]
+            and all(r["allocation"]["selectedCandidate"] == r["selectedReviewer"]["panel"]
+                    and valid_id(r["selectedReviewer"]["panel"], 128)
+                    and valid_id(r["selectedReviewer"]["controlGroup"], 128) for r in rows)
+            and rows[0]["selectedReviewer"]["controlGroup"] != rows[1]["selectedReviewer"]["controlGroup"],
+            "selected independent reviewer receipts missing")
+    candidate_set = state["candidateSet"]["id"]
+    draws = [row["randomness"] for row in rows]
+    require(valid_id(candidate_set, 128)
+            and all(draw["role"] == row["role"]
+                    and draw["candidateSet"] == row["allocation"]["candidateSet"] == candidate_set
+                    and draw == row["allocation"]["randomness"]
+                    and all(valid_id(draw[field], 128) for field in ("round", "certificate", "commitment"))
+                    for row, draw in zip(rows, draws))
+            and draws[0]["round"] != draws[1]["round"]
+            and draws[0]["certificate"] != draws[1]["certificate"],
+            "review allocations lack distinct native draws for the frozen candidate set")
+    return rows
+
+
 def check_issuance(state, claim):
     issuance, fees = state["actualIssuance"], state["feeFinalization"]
     quote = issuance["quote"]
@@ -393,41 +432,14 @@ def assess(args, cfg):
         reviewer = review(group, REVIEWS[name], base)
         captured = native(group)
         state = captured["state"]
+        miners = native_approval_parties(state)
         approval = state["dualApproval"]
-        miners = approval["operators"]
-        require(isinstance(miners, list) and len(miners) == 3 and all(valid_id(m, 128) for m in miners)
-                and len(set(miners)) == 3 and miners[0] == state["original"]["minerOperator"]
-                and valid_id(approval["id"], 128) and valid_id(approval["work"], 128)
-                and approval["work"] == state["original"]["work"], "invalid original parties or approval")
         actors = group["actualControllers" if name == "independence" else "partyControllers"]
         require(set(actors) == set(miners) and all(isinstance(v, str) and v and v == v.strip()
                 for v in actors.values()), "incomplete or ambiguous controller identity")
         if name == "independence":
             require(len(set(actors.values())) == 3, "common or missing real operator")
-            rows = sorted(state["reviews"], key=lambda r: r["role"] != "G14")
-            require([r["role"] for r in rows] == ["G14", "GateC"]
-                    and all(r["acceptedReplayRowPresent"] is True for r in rows)
-                    and [r["selectedReviewer"]["operator"] for r in rows] == miners[1:]
-                    and len(approval["allocations"]) == len(approval["approvalIds"]) == 2
-                    and all(len(set(ids)) == 2 and all(valid_id(i, 128) for i in ids)
-                            for ids in (approval["allocations"], approval["approvalIds"]))
-                    and [r["allocation"]["id"] for r in rows] == approval["allocations"]
-                    and all(r["allocation"]["selectedCandidate"] == r["selectedReviewer"]["panel"]
-                            and valid_id(r["selectedReviewer"]["panel"], 128)
-                            and valid_id(r["selectedReviewer"]["controlGroup"], 128) for r in rows)
-                    and rows[0]["selectedReviewer"]["controlGroup"] != rows[1]["selectedReviewer"]["controlGroup"],
-                    "selected independent reviewer receipts missing")
-            candidate_set = state["candidateSet"]["id"]
-            draws = [row["randomness"] for row in rows]
-            require(valid_id(candidate_set, 128)
-                    and all(draw["role"] == row["role"]
-                            and draw["candidateSet"] == row["allocation"]["candidateSet"] == candidate_set
-                            and draw == row["allocation"]["randomness"]
-                            and all(valid_id(draw[field], 128) for field in ("round", "certificate", "commitment"))
-                            for row, draw in zip(rows, draws))
-                    and draws[0]["round"] != draws[1]["round"]
-                    and draws[0]["certificate"] != draws[1]["certificate"],
-                    "review allocations lack distinct native draws for the frozen candidate set")
+            check_native_review_allocations(state, miners)
         else:
             window, terminal = state["publicWindow"], state["courtTerminal"]
             require(window["claim"] == terminal["claim"] == group["claim"]

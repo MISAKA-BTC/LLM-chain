@@ -190,3 +190,13 @@ AutonomousOperationPolicyはnetwork/genesis/profile、主体、model/job class�
 注文状態は受付、暫定包含/約定、決済保留、決済済み、reorg取消/条件不成立、外部出金要求拘束、外部履行済み、保全停止を区別する。履行済み表示は外部受領証との照合を要する。reorg通知は旧/new anchor、無効receipt、再受付結果を有界cursorで提供し、暫定約定の取消・価格変更の可能性を示す。全取引依存グラフの生成をRPCに要求しない。
 
 PALW、EXEC_TX、EXEC_SLICE、Heartbeat、BASE、controlの分類別block数、全体BPS、TX permit発行/予約/消費/失効、空slot、復旧理由・時間・heartbeat割合、未決suffixサイズ・残容量、確認Work/depth、出金保留理由を同じ版・枝で観測する。Heartbeatだけ進む場合を決済回復と表示しない。未確定入金で不可逆サービスを提供せず、履行前にsettled gateを検査する。RPC field/codecの版・適用範囲は発効前に固定する。
+
+## DAGの搬送元と実効受理の観測（2026-12-13）
+
+[RFC-0015](0015-dag-blocks-and-settlement.md)の実効受理順に対し、受理したblock、取引を掲載したblock、元の取引位置を区別する。既存の `getVirtualChainFromBlock` の受理ID列と `getVirtualChainFromBlockV2` の取引列を受理先ごとに同順で対応させる。後者の `verboseData.blockHash` と `hash` を掲載元の本文に照合する。SecurityParentのcoinbaseは先頭に一度だけ含め、側枝のcoinbaseを含めない。空のgroupを消さず、枝ごとの件数を保持する。
+
+同一IDが複数枝にあるときは、受理された元のgroupと取引内容を特定できたものだけをその枝に帰属させる。履歴の切替、欠落、順序や内容の相違、上限を超える観測は未実証とする。取引の受理、元の役務の成立、再掲載、認証仕事、受賞、EXEC_TX予算はそれぞれ対応する記録で判定する。観測用の照合結果は合意入力にしない。
+
+同一profile・sequenceのJob上限は複数のleaseが共有する。読取り専用の `minimal-resident-cycle-v1` は、全体を観測可能な場合に `profileOffers` で全offerのIDと元leaseを台帳索引順に返す。照会leaseに属する部分列は `offers` と完全一致しなければならない。空配列は観測済みの0件、旧応答の項目欠落または観測上限によるnullは全体件数不明を示す。未使用数は当該時点の件数上限との差に限り、予約可能数、当選数、物理容量の保証に使わない。
+
+全体観測では、照会元と `profileOffers` に掲載された各leaseを同一ノード・同一選択先端で読み、profile、sequence、上限、全体索引、台帳rootを照合する。全体索引が取得できない場合や照合に失敗した場合、部分集計を全体として返さない。Claim、予約、仕事、承認、Final、認証、発行、EXEC_TX予算の一意性をlease横断で照合し、認証仕事量は支持したExecutionAnchor別に示す。件数から後続深度やfork choiceの全体得点を導出しない。

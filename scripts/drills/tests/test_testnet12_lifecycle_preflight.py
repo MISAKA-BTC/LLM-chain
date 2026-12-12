@@ -444,6 +444,37 @@ class CandidateFleet(unittest.TestCase):
         pinfile.parent.mkdir(parents=True);pinfile.write_text(json.dumps(pins))
         return nodes,candidate,sources,pinfile
 
+    def test_fresh_successor_expires_at_selected_or_candidate_daa_even_during_drain(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            nodes,candidate,sources,_=self.holder_fixture(root,8)
+            grants=preflight.holder_scopes(root,candidate,sources,nodes)
+            jobs=dict(jobs=[dict(selector='a'*128),dict(selector=dict(successor_of_initial_duty='a'*128))])
+            fleet=dict(nodes=[dict(virtualDaa=1) for _ in nodes])
+            pin=dict(checkpoint=dict(daa=1),nodes=[dict(virtualDaa=1) for _ in range(4)])
+            check=lambda:preflight.fresh_successor_at_cut(jobs,grants,fleet,pin)
+            self.assertEqual(check()['earliestExpiryDaa'],2)
+            for row,key,index in [(pin['checkpoint'],'daa',1),(pin['nodes'][-1],'virtualDaa',1),
+                                  (fleet['nodes'][-1],'virtualDaa',8)]:
+                with self.subTest(key=key,index=index):
+                    row[key]=2
+                    with self.assertRaisesRegex(ValueError,f'candidate {index} fresh successor authority expired'):
+                        check()
+                    row[key]=1
+
+    def test_future_successor_and_existing_duty_keep_original_authority(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            nodes,candidate,sources,_=self.holder_fixture(root,4)
+            grants=preflight.holder_scopes(root,candidate,sources,nodes)
+            jobs=dict(jobs=[dict(selector='a'*128),dict(selector=dict(successor_of_initial_duty='a'*128))])
+            fleet=dict(nodes=[dict(virtualDaa=0) for _ in nodes])
+            pin=dict(checkpoint=dict(daa=0),nodes=fleet['nodes'])
+            self.assertEqual(preflight.fresh_successor_at_cut(jobs,grants,fleet,pin)['selectedMaxDaa'],0)
+            jobs['jobs'][1]['selector']='b'*128
+            pin['checkpoint']['daa']=2
+            self.assertIsNone(preflight.fresh_successor_at_cut(jobs,grants,fleet,pin))
+
     def test_all_candidate_scopes_keys_and_routes_are_required(self):
         for count in (4,8):
             with self.subTest(count=count),tempfile.TemporaryDirectory() as t:

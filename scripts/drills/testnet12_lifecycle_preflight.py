@@ -642,8 +642,9 @@ def holder_scopes(run, candidate, sources, nodes):
         require(d['genesis']==payer['genesis']==candidate['genesis'] and
                 d['consensus_params']==candidate['params'] and d['consensus_schedule']==candidate['schedule'] and
                 d['profile']==candidate['genesis'] and d['maximum_bindings']==d['maximum_successor_generations']==1
-                and d['expires_daa']>d['not_before_daa'] and d['drain_until_daa']>=d['expires_daa']
-                and all(payer[k]==d[k] for k in ('not_before_daa','expires_daa','drain_until_daa'))
+                and integer(d['not_before_daa'],'holder start') < integer(d['expires_daa'],'holder expiry')
+                <= integer(d['drain_until_daa'],'holder drain')
+                and all(integer(payer[k],f'holder payer {k}')==d[k] for k in ('not_before_daa','expires_daa','drain_until_daa'))
                 and 0<payer['maximum_fee_per_action_sompi']<=payer['maximum_total_fees_sompi']<=payer['maximum_reserved_input_sompi']
                 and payer['service_income'] is None and payer['confirmed_change'] is None,'unbounded duty authorization')
         bond=point(scope['bond'])
@@ -675,7 +676,26 @@ def holder_scopes(run, candidate, sources, nodes):
                     'candidate holder cannot reach every selectable peer channel')
     return dict(holderInputs=len(checked),candidates=len(nodes),candidateBonds=len(bonds),
                 distinctDutyKeys=len(identities),distinctChannels=len(channels),holderListeners=len(listeners),
+                freshBindingExpiresDaa=[d['expires_daa'] for d in scopes],
                 keyCheck='local files present; native holder startup checks keys against the pinned scope')
+
+
+def fresh_successor_at_cut(openings, grants, fleet, pin):
+    # Only the launch of a new successor needs a fresh binding. The native
+    # worker checks the lower bound at election and drains existing intents
+    # under their original authority, independently of this launch check.
+    if not any(isinstance(job['selector'],dict) and 'successor_of_initial_duty' in job['selector']
+               for job in openings['jobs']):
+        return None
+    require(grants and fleet, 'verified holder scopes and candidate clocks required')
+    expiry=grants['freshBindingExpiresDaa']
+    require(len(expiry)==len(fleet['nodes'])>0,'candidate holder clocks differ from pinned scopes')
+    selected_daa=max(integer(pin['checkpoint']['daa'],'selected DAA'),
+                     *(integer(node['virtualDaa'],'observer virtual DAA') for node in pin['nodes']))
+    for index,(end,node) in enumerate(zip(expiry,fleet['nodes']),1):
+        daa=max(selected_daa,integer(node['virtualDaa'],'candidate virtual DAA'))
+        require(daa<end,f'candidate {index} fresh successor authority expired at DAA {end}, observed {daa}')
+    return dict(selectedMaxDaa=selected_daa,earliestExpiryDaa=min(expiry))
 
 
 def holder_and_producer(run,candidate,sources,nodes=None):
@@ -821,8 +841,9 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
         inventory_rows.update(inventory(run,candidate))
         return dict(namedDistinctInputs=len(inventory_rows))
     funds_ok=checks.check('retained-worker-and-holder-allocations','static',funds)
+    grants=None
     if funds_ok:
-        checks.check('finite-successor-and-source-grants','static',lambda:holder_and_producer(run,candidate,inventory_rows,allnodes))
+        grants=checks.check('finite-successor-and-source-grants','static',lambda:holder_and_producer(run,candidate,inventory_rows,allnodes))
     if not funds_ok:
         checks.block('finite-successor-and-source-grants','static','verified source inventory required')
     if not openings:
@@ -860,9 +881,10 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
             except (OSError,ValueError,RuntimeError,KeyError) as error:
                 connection_error=str(error)
             deadline=min((job['window']['latestExecCloseDaa'] for job in openings['jobs']), default=None) if openings else None
+            connections=None
             if allpeers:
-                checks.check('all-candidate-identities-and-connections','ledger',
-                             lambda:candidate_connections(allpeers,candidate,deadline))
+                connections=checks.check('all-candidate-identities-and-connections','ledger',
+                                         lambda:candidate_connections(allpeers,candidate,deadline))
             else:
                 checks.block('all-candidate-identities-and-connections','ledger',connection_error)
             quote_error=None
@@ -893,7 +915,8 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
                     clocks=[node['virtualDaa'] for node in pin['nodes']]
                     require(all(integer(daa,'DAA')<job['window']['latestExecCloseDaa'] for daa in clocks for job in openings['jobs']),
                             'original planned EXEC window elapsed on the selected fleet')
-                    return dict(initialVss=initial_vss_history(peers,checkpoint,run,openings),
+                    return dict(freshSuccessor=fresh_successor_at_cut(openings,grants,connections,pin),
+                                initialVss=initial_vss_history(peers,checkpoint,run,openings),
                                 maxVirtualDaa=max(clocks),originalPlannedWindows=[j['window'] for j in openings['jobs']],
                                 scope='retained original window precheck; runtime quotes recheck native selected clocks')
                 checks.check('two-original-windows-at-cut','ledger',usable_windows)
@@ -927,6 +950,7 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
                     end=selected(peers,candidate,deadline,checkpoint['block'])
                     same_cut(checkpoint==end['checkpoint'] and [(n['peer'],n['importEpoch']) for n in pin['nodes']]==
                             [(n['peer'],n['importEpoch']) for n in end['nodes']],'selected branch or import changed during preflight')
+                    fresh_successor_at_cut(openings,grants,connections,end)
                     return checkpoint['block']
                 checks.check('unchanged-cut-after-all-reads','ledger',closing_cut)
             if quote is None and not any(r['check']=='normal-unsigned-two-job-quote' for r in checks.rows):

@@ -1,6 +1,7 @@
 """Measure ordinary local paid-miner inference against the four-node award review."""
 from collections import defaultdict
 import json
+import hashlib
 import os
 import time
 
@@ -32,37 +33,7 @@ class PaidInferenceTiming:
         return proc
 
     def _observations(self):
-        rows = []
-        files = []
-        for path in sorted(self.directory.glob('events.*.jsonl')):
-            status_path = path.with_name(path.name + '.status.json')
-            for retry in range(4):
-                try:
-                    status = json.loads(status_path.read_bytes())
-                    break
-                except json.JSONDecodeError:
-                    if retry == 3:
-                        raise
-                    time.sleep(.02)
-
-            require(status['state'] == 'active' and status['dropped_events'] == '0', 'miner telemetry lost events')
-            size = int(status['written_bytes'])
-            require(0 < size <= 4 << 20, 'invalid telemetry size')
-            with path.open('rb') as stream:
-                data = stream.read(size)
-            require(len(data) == size, 'short telemetry snapshot')
-            events = [json.loads(line) for line in data.splitlines()]
-            require(events and len(events) == int(status['last_written_sequence']), 'incomplete miner telemetry')
-            for n, row in enumerate(events, 1):
-                require(row['schema'] == 'palw-runtime-events-v1' and row.get('_fixture') is None
-                        and row['run_id'] == 'local-paid' and row['observer_session_id'] == status['observer_session_id']
-                        and row['process_id'] in self.pids.get(row['node_id'], ()) and row['source_build_sha256'] == self.binary
-                        and row['output_basename'] == path.name and int(row['observation_seq']) == n
-                        and row['dropped_before'] == '0', 'unexpected miner occurrence source')
-                if row.get('worker_path') == 'paid_hex64':
-                    rows.append(row)
-            files.append(dict(path=str(path), observedBytes=len(data), lastSequence=len(events)))
-        return rows, files
+        return read_observations(self.directory, self.pids, self.binary)
 
     def model_cadence(self, review):
         rows, files = self._observations()
@@ -84,6 +55,50 @@ class PaidInferenceTiming:
         return result
 
 
+def read_observations(directory, pids, binary, *, stopped=False):
+    rows = []
+    files = []
+    for path in sorted(directory.glob('events.*.jsonl')):
+        status_path = path.with_name(path.name + '.status.json')
+        if stopped:
+            require(not path.is_symlink() and path.is_file() and not status_path.is_symlink()
+                    and status_path.is_file() and status_path.stat().st_size <= 65536, 'invalid stopped event path')
+        for retry in range(4):
+            try:
+                status = json.loads(status_path.read_bytes())
+                break
+            except json.JSONDecodeError:
+                if retry == 3:
+                    raise
+                time.sleep(.02)
+
+        require(status['state'] == 'active' and status['dropped_events'] == '0', 'miner telemetry lost events')
+        size = int(status['written_bytes'])
+        require(0 < size <= 4 << 20, 'invalid telemetry size')
+        with path.open('rb') as stream:
+            data = stream.read(size)
+        require(len(data) == size, 'short telemetry snapshot')
+        events = [json.loads(line) for line in data.splitlines()]
+        require(events and len(events) == int(status['last_written_sequence']), 'incomplete miner telemetry')
+        for n, row in enumerate(events, 1):
+            require(row['schema'] == 'palw-runtime-events-v1' and row.get('_fixture') is None
+                    and row['run_id'] == 'local-paid' and row['observer_session_id'] == status['observer_session_id']
+                    and row['process_id'] in pids.get(row['node_id'], ()) and row['source_build_sha256'] == binary
+                    and row['output_basename'] == path.name and int(row['observation_seq']) == n
+                    and row['dropped_before'] == '0', 'unexpected miner occurrence source')
+            if stopped:
+                require(status['schema'] == 'palw-runtime-events-status-v1'
+                        and status['node_id'] == row['node_id'] and status['output_basename'] == path.name
+                        and row['observer_session_id'].startswith(str(row['process_id'])+'-')
+                        and row['process_start_identity']['pid'] == row['process_id'],
+                        'stopped telemetry worker identity differs')
+            if row.get('worker_path') == 'paid_hex64':
+                rows.append(row)
+        files.append(dict(path=str(path), observedBytes=len(data), lastSequence=len(events),
+                          prefixSha256=hashlib.sha256(data).hexdigest()))
+    return rows, files
+
+
 def match_paid_starts(rows, evidence, chain_clock_mode):
     require(chain_clock_mode in ('wall', 'accelerated'), 'missing or unknown chain clock')
     starts = defaultdict(list)
@@ -102,6 +117,10 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
         if kind == 'inference_started':
             starts[row['job_id']].append(row)
     require(len(boots) == 1, 'missing or incompatible local boot clocks')
+    require(evidence['first']['execClose'] and evidence['second']['execClose']
+            and evidence['first']['execClose'] != evidence['second']['execClose'],
+            'parallel slots in one EXEC do not measure a successor interval')
+    measured_nodes = set()
     jobs = []
     for name in ('first', 'second'):
         award = evidence[name]
@@ -111,6 +130,9 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
             require(all(k in phases for k in ('inference_started', 'inference_finished', 'paid_ticket_evaluated')),
                     'awarded Claim lacks a complete observed inference')
             begin, end, ticket = (phases[k] for k in ('inference_started', 'inference_finished', 'paid_ticket_evaluated'))
+            require(begin['node_id'] and all(r['node_id'] == begin['node_id'] for r in (end, ticket)),
+                    'paid attempt crossed miner workers')
+            measured_nodes.add(begin['node_id'])
             require(all(r['job_id'] == award['reservation'] and r['execution_anchor'] == award['execClose']
                         and int(r['exec_slot']) == award['slot']
                         and r['attempt_label'] == (award['containerAttempt'] if 'canonicalAttempt' in award else award['attempt'])
@@ -121,9 +143,12 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
         job = award['reservation']
         # A reservation can be retried after a branch change. Only a start on
         # the reviewed EXEC anchor and slot measures this selected job.
-        selected_start = min(int(r['host_monotonic_ns']) for r in starts[job]
-                             if r['execution_anchor'] == award['execClose'] and int(r['exec_slot']) == award['slot'])
-        jobs.append(dict(job=job, claim=award['claim'], finalMarker=award['finalMarker'], award=award['award'],
+        selected = [r for r in starts[job]
+                    if r['execution_anchor'] == award['execClose'] and int(r['exec_slot']) == award['slot']]
+        measured_nodes.update(r['node_id'] for r in selected)
+        require(len(measured_nodes) == 1, 'job starts do not belong to the same ordinary miner')
+        selected_start = min(int(r['host_monotonic_ns']) for r in selected)
+        jobs.append(dict(job=job, execClose=award['execClose'], claim=award['claim'], finalMarker=award['finalMarker'], award=award['award'],
                          firstInferenceStartNs=selected_start, qualifiedAttempts=[p['inference_started']['attempt_id'] for p in hits]))
     first, second = jobs
     began, ended = (j['firstInferenceStartNs'] for j in jobs)
@@ -134,7 +159,7 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
     elapsed = ended - began
     within_target = elapsed <= 600_000_000_000
     return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall' and within_target,
-                clock='CLOCK_MONOTONIC', bootId=boots.pop(), jobs=jobs, intervalNs=elapsed,
+                clock='CLOCK_MONOTONIC', bootId=boots.pop(), nodeId=measured_nodes.pop(), jobs=jobs, intervalNs=elapsed,
                 targetSeconds=600, within600Seconds=within_target)
 
 
@@ -152,9 +177,18 @@ def measure_model_cadence(rows, review):
             'incomplete observation scope')
     expected = {job['reservation']: job for job in jobs}
     require(len(expected) == len(jobs) and all(expected), 'duplicate or missing reservation')
+    anchors = {}
+    slots = set()
     for job in jobs:
         require(job['registration'] and job['descriptor'] and job['execClose']
                 and type(job['slot']) is int and job['slot'] >= 0, 'incomplete reviewed EXEC identity')
+        anchor = job['execClose']
+        key = anchor, job['slot']
+        require(key not in slots, 'different reservations share an EXEC slot')
+        slots.add(key)
+        require(anchor not in anchors or anchor == next(reversed(anchors)),
+                'reviewed EXEC repeated after its successor')
+        anchors.setdefault(anchor, []).append(job['reservation'])
     for name, bounds in phases.items():
         lo, hi = bounds
         require(name and type(lo) is int and type(hi) is int and 0 < lo < hi, 'invalid phase window')
@@ -187,14 +221,16 @@ def measure_model_cadence(rows, review):
                 'inference differs from reviewed slot')
         first[key] = min(ns, first.get(key, ns))
     require(first.keys() == expected.keys(), 'expected inference start missing')
-    starts = [first[key] for key in expected]
-    require(left <= starts[0] and starts[-1] <= right, 'reviewed start outside observation window')
+    require(all(left <= ns <= right for ns in first.values()), 'reviewed start outside observation window')
+    # Ledger order is authoritative. Never sort distinct EXECs by observed
+    # start time. Slots within one EXEC can start in either order.
+    starts = [min(first[key] for key in reservations) for reservations in anchors.values()]
     intervals = [b - a for a, b in zip(starts, starts[1:])]
-    require(min(intervals) > 0, 'non-increasing job starts')
+    require(all(ns > 0 for ns in intervals), 'non-increasing EXEC starts')
     ordered = sorted(intervals)
     # Nearest-rank percentiles. Never reset the sequence at a phase transition.
     def percentile(p):
-        return ordered[(p * len(ordered) - 1) // 100]
+        return ordered[(p * len(ordered) - 1) // 100] if ordered else None
 
     details = {}
     for name, (lo, hi) in phases.items():
@@ -212,8 +248,9 @@ def measure_model_cadence(rows, review):
                 model=review['model'], inventory=review['inventory'], owner=review['owner'],
                 miner=review['miner'], nodeId=review['nodeId'],
                 bootId=review['bootId'], clock=review['clock'], genesis=review['genesis'], network=review['network'],
-                reservations=list(expected), startsNs=starts, intervalsNs=intervals, phases=details,
-                p50Ns=percentile(50), p95Ns=percentile(95), maxNs=ordered[-1], targetNs=limit,
+                reservations=list(expected), reservationStartsNs=[first[key] for key in expected],
+                executionAnchors=list(anchors), startsNs=starts, intervalsNs=intervals, phases=details,
+                p50Ns=percentile(50), p95Ns=percentile(95), maxNs=max(ordered, default=None), targetNs=limit,
                 exceededIntervals=breaches, insufficientPhases=insufficient, edgeGapsNs=gaps, status=status)
 
 
@@ -237,6 +274,8 @@ def measure_model_isolation(rows, control, candidate, fault_names):
         job['reservation'] for job in candidate['jobs']), 'same reservation attributed to two models')
     a = measure_model_cadence(rows, control)
     b = measure_model_cadence(rows, candidate)
+    require({(j['execClose'], j['slot']) for j in control['jobs']}.isdisjoint(
+        (j['execClose'], j['slot']) for j in candidate['jobs']), 'same EXEC slot attributed to two models')
     require(all(periods[left][1] <= periods[right][0] for left, right in zip(stages, stages[1:])),
             'model phases overlap or are out of order')
     for name in fault_names:

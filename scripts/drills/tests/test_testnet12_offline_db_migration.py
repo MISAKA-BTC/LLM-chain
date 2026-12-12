@@ -1,0 +1,107 @@
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import testnet12_offline_db_migration as migration
+from testnet12_migration_copy import prepare
+
+
+class OfflineMigration(unittest.TestCase):
+    def test_checked_carriage_retries_only_named_startup_wait(self):
+        from unittest.mock import Mock, patch
+        cp = dict(block="a", parent="b", parentStateRoot="c")
+        page = dict(available=True, offset=0, header=dict(hash="a"), parentHeader=dict(hash="b"), stateRoot="c")
+        wait = dict(available=False, reason="carriage parent state b is unavailable")
+        rpc = Mock()
+        def read(replies, offset=0):
+            rpc.call.side_effect = replies
+            checked = migration.CheckedCarriage(rpc, cp, migration.time.monotonic()+60)
+            return checked.call("getPalwStateCarriage", dict(blockHash="a", offset=offset))
+        with patch.object(migration.time, "sleep"):
+            self.assertEqual(read([wait, dict(sink="a"), page]), page)
+            for replies, offset in [([wait], 1), ([wait, dict(sink="x")], 0),
+                                    ([dict(wait, reason="carriage changed import generation")], 0),
+                                    ([dict(page, stateRoot="x")], 0),
+                                    ([wait, dict(sink="a")]*7, 0)]:
+                with self.assertRaises(ValueError):
+                    read(replies, offset)
+
+    def test_unavailable_page_retains_cause_and_offset(self):
+        from unittest.mock import Mock
+        from palw_devnet_spent import pinned_carriage
+        rpc = Mock()
+        block = "ab" * 64
+        rpc.call.side_effect = [
+            dict(available=True, header=dict(hash=block), parentHeader=dict(hash="cd"*64),
+                 offset=0, stateRoot="ef"*64, totalBytes=2, bytes="01"),
+            dict(available=False, reason="carriage import is incomplete"),
+        ]
+        with self.assertRaisesRegex(ValueError, "offset 1: .*carriage import is incomplete"):
+            pinned_carriage(rpc, block)
+
+    def test_pinned_profile_is_required_on_every_boot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            binary, profile = root / "node", root / "profile.json"
+            profile.write_bytes(b"{}")
+            commit = "a" * 40
+            elf = bytearray(64)
+            elf[:6] = b"\x7fELF\x02\x01"
+            struct.pack_into("<H", elf, 18, 62)
+            binary.write_bytes(elf + commit.encode())
+            binary.chmod(0o700)
+            node = dict(path=str(binary), sha256=migration.sha(binary), sourceCommit=commit,
+                        params="b"*64, schedule="c"*64, profile=str(profile), profileSha256=migration.sha(profile))
+            args = migration.argv_for(migration.check_binary(node), root, node["profile"])
+            self.assertIn(f"--override-params-file={profile}", args)
+            profile.write_bytes(b"{}\n")
+            with self.assertRaisesRegex(ValueError, "profile SHA-256 differs"):
+                migration.check_binary(node)
+
+    def test_open_path_matches_daemon_and_copies_are_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            backup = run / "stopped-database.fixture"
+            files = {}
+            for store in ("consensus/consensus-001", "meta", "utxoindex"):
+                path = backup / "datadir" / store / "LOCK"
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"")
+                files[store + "/LOCK"] = [0, hashlib.sha256(b"").hexdigest()]
+                current = path.with_name("CURRENT")
+                current.write_bytes(b"MANIFEST-000001\n")
+                files[store + "/CURRENT"] = [current.stat().st_size, migration.sha(current)]
+            manifest = backup / "files.json"
+            manifest.write_text(json.dumps(files))
+            cfg = dict(backup=str(backup), backupManifestSha256=migration.sha(manifest), minimumFreeBytes=0)
+            legacy, _ = migration.make_copy(run, cfg, "legacy", prepare)
+            candidate, _ = migration.make_copy(run, cfg, "candidate", prepare)
+            relative = Path("misaka-testnet-12/datadir/consensus/consensus-001/LOCK")
+            self.assertTrue((candidate / relative).is_file())
+            (candidate / relative).write_bytes(b"change")
+            self.assertEqual((legacy / relative).read_bytes(), b"")
+            self.assertEqual((backup / "datadir/consensus/consensus-001/LOCK").read_bytes(), b"")
+
+    def test_original_role_terms_and_opaque_court_rows_are_compared(self):
+        assignment = bytes(range(64))
+        key = b"TB1/common-service/v1/" + assignment
+        duty = bytes(528) + struct.pack("<3Q", 100, 200, 300)
+        rows = {key: duty, b"opaque": b"pending"}
+        legacy = migration.obligation_snapshot(rows)
+        self.assertEqual(legacy["roleAssignments"][assignment.hex()]["version"], 1)
+        rows[b"opaque"] = b"changed"
+        self.assertNotEqual(migration.obligation_snapshot(rows), legacy)
+        version = struct.pack("<5Q", 41, 1, 2, 3, 4)
+        rows[b"TB1/common-service-version/v2/" + assignment] = version + hashlib.sha3_512(
+            b"MISAKA/TB1/common-service-release/v2" + assignment + version + duty
+        ).digest()
+        contract = migration.obligation_snapshot(rows)["roleAssignments"][assignment.hex()]
+        self.assertEqual((contract["version"], contract["evidenceUntilExclusive"]), (2, 200))
+        rows[key] = bytes(528) + struct.pack("<3Q", 100, 201, 300)
+        with self.assertRaisesRegex(ValueError, "commitment mismatch"):
+            migration.obligation_snapshot(rows)

@@ -15,7 +15,7 @@ class PaidCadence(unittest.TestCase):
             self.evidence[name] = dict(claim=claim, finalMarker=f'f{i}', award=f'a{i}', reservation=name,
                                        slot=i, execClose=f'close{i}', attempt=f'attempt-label{i}')
             for j, kind in enumerate(('inference_started', 'inference_finished', 'paid_ticket_evaluated')):
-                self.rows.append(dict(role='miner', genesis='fresh', boot_id='boot', timestamp_basis='occurrence',
+                self.rows.append(dict(role='miner', node_id='miner-0', genesis='fresh', boot_id='boot', timestamp_basis='occurrence',
                     kind=kind, host_monotonic_ns=str(i * 600_000_000_000 + j), job_id=name, attempt_id=f'attempt{i}',
                     attempt_label=f'attempt-label{i}', canonical_attempt=None, exec_slot=i, execution_anchor=f'close{i}', claim_id=claim if j == 2 else None,
                     details=dict(outcome='ok', qualified=True)))
@@ -43,6 +43,13 @@ class PaidCadence(unittest.TestCase):
         measured = match_paid_starts([*self.rows, orphan], self.evidence, 'accelerated')
         self.assertEqual(measured['intervalNs'], 600_000_000_001)
         self.assertFalse(measured['within600Seconds'])
+
+    def test_parallel_slots_and_different_miners_are_not_successor_intervals(self):
+        same = dict(self.evidence, second=dict(self.evidence['second'], execClose='close0'))
+        with self.assertRaisesRegex(ValueError, 'parallel slots'):
+            match_paid_starts(self.rows[:3]+[dict(r, execution_anchor='close0') for r in self.rows[3:]], same, 'wall')
+        with self.assertRaisesRegex(ValueError, 'same ordinary miner'):
+            match_paid_starts(self.rows[:3]+[dict(r, node_id='miner-1') for r in self.rows[3:]], self.evidence, 'wall')
 
     def test_receipts_without_new_actual_work_do_not_pass(self):
         for rows in ([], self.rows[3:], self.rows[1:], self.rows[:-1]):
@@ -106,6 +113,23 @@ class ModelCadence(unittest.TestCase):
         with self.assertRaises(ValueError):
             measure_model_cadence([*self.rows, dict(self.rows[1], job_id='extra')], self.review)
 
+    def test_interleaved_slots_do_not_hide_a_slow_successor_or_fill_a_phase(self):
+        for i in (0, 1, 2):
+            self.review['jobs'][i]['execClose'] = self.rows[i]['execution_anchor'] = 'parallel'
+        self.rows[0]['host_monotonic_ns'], self.rows[1]['host_monotonic_ns'] = (
+            self.rows[1]['host_monotonic_ns'], self.rows[0]['host_monotonic_ns'])
+        result = measure_model_cadence(self.rows, self.review)
+        self.assertEqual(result['intervalsNs'], [3*self.limit, self.limit, self.limit])
+        self.assertEqual(result['insufficientPhases'], ['before'])
+        self.assertEqual(result['status'], 'EXCEEDED')
+        for i in range(3, 6):
+            self.review['jobs'][i]['execClose'] = self.rows[i]['execution_anchor'] = 'parallel'
+        one = measure_model_cadence(self.rows, self.review)
+        self.assertEqual((one['status'], one['startsNs'], one['maxNs']), ('INSUFFICIENT', [10], None))
+        self.review['jobs'][2]['slot'] = 0
+        with self.assertRaisesRegex(ValueError, 'share an EXEC slot'):
+            measure_model_cadence(self.rows, self.review)
+
     def test_short_fault_and_truncated_capture_are_inconclusive(self):
         self.review['phases']['short'] = [self.limit, 2 * self.limit]
         result = measure_model_cadence(self.rows, self.review)
@@ -125,9 +149,10 @@ class ModelCadence(unittest.TestCase):
         rows = []
         for side, indexes in ((control, range(21)), (candidate, range(9, 12))):
             for i in indexes:
-                job = dict(self.review['jobs'][0], slot=i, reservation=f"{side['model']}-{i}")
+                slot = 0 if side is control else 1
+                job = dict(self.review['jobs'][0], slot=slot, execClose=f'anchor-{i}', reservation=f"{side['model']}-{i}")
                 side['jobs'].append(job)
-                rows.append(dict(self.rows[0], job_id=job['reservation'], exec_slot=str(i),
+                rows.append(dict(self.rows[0], job_id=job['reservation'], exec_slot=str(slot), execution_anchor=job['execClose'],
                                  host_monotonic_ns=str(10 + i * self.limit), node_id=side['nodeId'],
                                  model_id=side['model'], inventory_root=side['inventory'], producer_id=side['miner']))
         faults = ['fault/queue']
@@ -138,5 +163,9 @@ class ModelCadence(unittest.TestCase):
                                 (dict(candidate, phases={'parallel': windows['voting']}), faults)):
             with self.assertRaises(ValueError):
                 measure_model_isolation(rows, control, other, expected)
+        candidate['jobs'][0]['slot'], rows[-3]['exec_slot'] = 0, '0'
+        with self.assertRaisesRegex(ValueError, 'same EXEC slot'):
+            measure_model_isolation(rows, control, candidate, faults)
+        candidate['jobs'][0]['slot'], rows[-3]['exec_slot'] = 1, '1'
         rows[-1]['host_monotonic_ns'] = str(int(rows[-1]['host_monotonic_ns']) + 1)
         self.assertEqual(measure_model_isolation(rows, control, candidate, faults)['status'], 'EXCEEDED')
