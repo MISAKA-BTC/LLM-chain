@@ -15,7 +15,9 @@ import shutil
 import subprocess
 
 from misaka_wrpc_json import WsRpc
-from paid_autonomous_four import checked_file, observation_indices, prepare, read
+from paid_autonomous_four import (
+    check_role_release_argv, check_role_release_metadata, checked_file, observation_indices, prepare, read, role_release_pin,
+)
 from palw_devnet_live import native_view
 from palw_fleet_pin import identity, selected as selected_header
 from protected_claim_observation import hash64
@@ -66,7 +68,9 @@ def inspect_candidate(candidate):
     node, cli = [checked_file(candidate[name]) for name in ('nodeBinary', 'cliBinary')]
     params = candidate['profile']
     require(len(params) == 4 and params[0] == 'devnet-1' and sha256_file(Path(params[1])) == params[2], 'paid profile mismatch')
-    native = json.loads(subprocess.check_output([node, '--print-paid-devnet-genesis', *params], timeout=90))
+    role_args, role_metadata = role_release_pin(candidate.get('roleReleaseV2'), candidate['genesis'])
+    native = json.loads(subprocess.check_output([node, '--print-paid-devnet-genesis', *params, *role_args], timeout=90))
+    check_role_release_metadata(native, role_metadata)
     require(native['network'] == params[0] and native['manifestSha256'] == params[2] and native['genesis'] == candidate['genesis']
             and native['consensusParamsId'] == candidate['params'] and native['consensusScheduleId'] == candidate['schedule']
             and native['build']['sourceCommit'] == commit and native['build']['privateIntegrationConfig'] is True, 'native candidate pins differ')
@@ -251,9 +255,21 @@ def distinct_paths(paths, label):
     return resolved
 
 
-def configured_nodes(run):
-    nodes=read(run/'local-nodes.json')['node']
+def configured_nodes(run, candidate=None):
+    topology=read(run/'local-nodes.json')
+    role_pin=topology.get('roleReleaseV2')
+    if candidate is not None:
+        require(candidate.get('roleReleaseV2')==role_pin, 'candidate and configured topology ROLE release pins differ')
+        if role_pin is not None:
+            require(topology.get('profile')==candidate['profile'], 'candidate and configured topology base profiles differ')
+    role_args,_=role_release_pin(role_pin, None if candidate is None else candidate['genesis'])
+    nodes=topology['node']
     require(isinstance(nodes,list) and len(nodes) in (4,8), 'expected four or eight configured candidate nodes')
+    for node in nodes:
+        check_role_release_argv(node['argv'], role_args)
+        if role_args:
+            require(node['argv'][:5]==['--paid-devnet-node', *topology['profile']],
+                    'configured node does not select the pinned base profile')
     ports=[integer(node['ports']['json'],'RPC port',1) for node in nodes]
     require(len(set(ports))==len(nodes) and all(p<65536 for p in ports),'candidate RPC ports repeat or are invalid')
     distinct_paths([node_path(n,'appdir') for n in nodes], 'node database')
@@ -321,7 +337,7 @@ def database_usage(nodes):
 def disk_report(run, inputs, nodes=None):
     import hashlib
     import os
-    nodes=configured_nodes(run) if nodes is None else nodes
+    nodes=configured_nodes(run,candidate) if nodes is None else nodes
     posted=read(run/'two-fresh-job-inputs.json')
     model=read(run/'smol-devnet-candidate.json')
     acq=run/'model-acquisition-preparation'
@@ -661,7 +677,7 @@ def holder_scopes(run, candidate, sources, nodes):
 
 
 def holder_and_producer(run,candidate,sources,nodes=None):
-    nodes=configured_nodes(run) if nodes is None else nodes
+    nodes=configured_nodes(run,candidate) if nodes is None else nodes
     holders=holder_scopes(run,candidate,sources,nodes)
     producer=read(run/'claim-worker-launch/source-producer.json')
     policy=read(run/'claim-worker-launch/strict-source.json')
@@ -754,10 +770,14 @@ def inspect_launch(manifest_path,candidate):
     launch=read(manifest_path)
     require(launch['sourceCommit']==candidate['sourceCommit'] and launch['nodeBinary']==candidate['nodeBinary']
             and launch['workerBinary']==candidate['cliBinary'],'worker and node differ from candidate')
+    require(launch.get('roleReleaseV2')==candidate.get('roleReleaseV2'), 'launch and candidate ROLE release pins differ')
     inspections=[]
     pin,nodes,specs,workers,_,_=prepare(launch,authority_inspections=inspections)
     require(len(inspections)==len(workers),'validated native authority inspection count differs')
     require(pin['genesis']==candidate['genesis'],'launch genesis mismatch')
+    if candidate.get('roleReleaseV2') is not None:
+        require(pin['manifestSha256']==candidate['profile'][2] and pin['consensusParamsId']==candidate['params']
+                and pin['consensusScheduleId']==candidate['schedule'], 'launch and candidate effective profiles differ')
     miners=[(w,argv) for w,argv in zip(launch['workers'],workers) if w['command']=='mine-paid-series']
     require(len(miners)==1,'one native series must cover the complete shared prospective job set')
     details = [report if worker['command']=='follow-paid-claim' else None
@@ -772,7 +792,7 @@ def audit(run,candidate_path,launch_path=None,offline=False):
     allnodes=[]
     observers=[]
     def topology():
-        allnodes.extend(configured_nodes(run))
+        allnodes.extend(configured_nodes(run,candidate))
         manifest=read(launch_path) if launch_path else {}
         observers.extend(observation_indices(manifest,len(allnodes)))
         return dict(candidates=len(allnodes),observationNodes=observers)

@@ -16,7 +16,7 @@ class PaidFourFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.source = self.root / 'source'
         self.source.mkdir()
         self.build = dict(sourceCommit='a' * 40, privateIntegrationConfig=True, privateIntegrationClock=False)
@@ -65,11 +65,14 @@ class PaidFourFixture(unittest.TestCase):
         opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
         def output(cmd, **_):
             if '--print-paid-devnet-genesis' in cmd:
+                if 'roleReleaseV2' in self.manifest:
+                    role = self.manifest['roleReleaseV2']
+                    self.assertEqual(cmd[-3:], [launch.ROLE_RELEASE_FLAG, role['path'], role['sha256']])
                 return json.dumps(self.pin)
             if '--version' in cmd:
                 return 'misaka v1 ' + 'a' * 40
             if '--help' in cmd:
-                return '--paid-devnet-profile'
+                return '--paid-devnet-profile --common-role-release-v2'
             self.assertEqual(cmd[-1], '--inspect-authority')
             if 'mine-paid-series' in cmd:
                 jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
@@ -82,6 +85,51 @@ class PaidFourFixture(unittest.TestCase):
                                    stage=auth['operation']['stage'], jobOpening=auth.get('fixtureOpening', opening), actor=auth.get('fixtureActor', 'c'*128), fundingInputs=[dict(transactionId='b'*128, index=int(request.stem))]))
         with patch.object(launch.subprocess, 'check_output', side_effect=output):
             return launch.prepare(self.manifest, **options)
+
+    def role_release_fixture(self):
+        descriptor = dict(genesis=self.pin['genesis'], prior_params_id='4'*64,
+                          prior_schedule_id='5'*64, activation_daa=41)
+        pin = self.file('role-v2.json', descriptor)
+        flags = [launch.ROLE_RELEASE_FLAG, pin['path'], pin['sha256']]
+        self.manifest['roleReleaseV2'] = pin
+        topology = launch.read(self.manifest['topology']['path'])
+        topology['roleReleaseV2'] = pin
+        for node in topology['node']:
+            node['argv'][5:5] = flags
+        self.manifest['topology'] = self.file('nodes', topology)
+        self.pin['commonRoleReleaseV2'] = dict(descriptor=descriptor, inputSha256=pin['sha256'])
+        return flags, topology
+
+    def test_role_release_pins_every_normal_node_worker_and_award_review(self):
+        flags, _ = self.role_release_fixture()
+        _, _, specs, workers, _, review = self.prepare()
+        for argv in [*(spec[0] for spec in specs), *workers, review]:
+            offset = argv.index(launch.ROLE_RELEASE_FLAG)
+            self.assertEqual(argv[offset:offset + 3], flags)
+
+    def test_role_release_refuses_missing_wrong_or_duplicate_node_pin(self):
+        for replacement in ([], ['--common-role-release-v2', '/wrong', '0'*64]):
+            with self.subTest(replacement=replacement):
+                flags, topology = self.role_release_fixture()
+                topology['node'][-1]['argv'][5:8] = replacement
+                self.manifest['topology'] = self.file('nodes', topology)
+                with self.assertRaisesRegex(ValueError, 'node argv omits or changes'):
+                    self.prepare()
+        flags, topology = self.role_release_fixture()
+        topology['node'][0]['argv'] += flags
+        self.manifest['topology'] = self.file('nodes', topology)
+        with self.assertRaisesRegex(ValueError, 'node argv omits or changes'):
+            self.prepare()
+
+    def test_role_release_refuses_changed_descriptor_or_native_metadata(self):
+        self.role_release_fixture()
+        self.pin['commonRoleReleaseV2']['inputSha256'] = '1'*64
+        with self.assertRaisesRegex(ValueError, 'native metadata differs'):
+            self.prepare()
+        self.role_release_fixture()
+        self.file('role-v2.json', {'modified': True})
+        with self.assertRaisesRegex(ValueError, 'descriptor digest differs'):
+            self.prepare()
 
     def test_inspection_results_are_output_only_and_not_published_on_failure(self):
         reports = []

@@ -266,6 +266,34 @@ class CandidateFleet(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'outside the isolated fleet'):
                     preflight.candidate_connections(peers,candidate,4)
 
+    def test_configured_nodes_requires_one_identical_role_release_pin(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve()
+            nodes=self.nodes(root,4)
+            genesis='01'*64
+            descriptor=root/'role-v2.json'
+            descriptor.write_text(json.dumps(dict(genesis=genesis, prior_params_id='2'*64,
+                                                  prior_schedule_id='3'*64, activation_daa=41)))
+            pin=dict(path=str(descriptor),sha256=preflight.sha256_file(descriptor))
+            profile=['devnet-1', str(root/'base'), '4'*64, str(root/'economics')]
+            for row in nodes:
+                row['argv'][:0]=['--paid-devnet-node', *profile, '--common-role-release-v2', pin['path'], pin['sha256']]
+            path=root/'local-nodes.json'
+            topology=dict(node=nodes,profile=profile,roleReleaseV2=pin)
+            candidate=dict(profile=profile,genesis=genesis,roleReleaseV2=pin)
+            path.write_text(json.dumps(topology))
+            self.assertEqual(preflight.configured_nodes(root,candidate),nodes)
+            with self.assertRaisesRegex(ValueError,'topology ROLE release pins differ'):
+                preflight.configured_nodes(root,dict(candidate,roleReleaseV2=None))
+            for replacement in ('0'*64,None):
+                with self.subTest(replacement=replacement):
+                    top=json.loads(json.dumps(topology))
+                    argv=top['node'][-1]['argv']
+                    argv[5:8]=[] if replacement is None else [*argv[5:7], replacement]
+                    path.write_text(json.dumps(top))
+                    with self.assertRaisesRegex(ValueError,'node argv omits or changes'):
+                        preflight.configured_nodes(root,candidate)
+
     def test_archive_paths_and_database_observation_cover_four_and_eight_nodes(self):
         for count,pairs in ((4,2),(8,1)):
             with self.subTest(count=count),tempfile.TemporaryDirectory() as t:

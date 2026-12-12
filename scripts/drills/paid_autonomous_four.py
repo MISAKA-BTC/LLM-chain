@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,46 @@ def checked_file(entry):
     require(sha256_file(path) == entry['sha256'], f'file digest differs: {path}')
     return path
 
+
+
+ROLE_RELEASE_FLAG = '--common-role-release-v2'
+
+
+def role_release_pin(record, genesis=None):
+    if record is None:
+        return [], None
+    require(isinstance(record, dict) and set(record) == {'path', 'sha256'}, 'expected one ROLE release path and digest')
+    require(isinstance(record['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', record['sha256']),
+            'invalid ROLE release digest')
+    require(isinstance(record['path'], str), 'invalid ROLE release descriptor path')
+    path = Path(record['path'])
+    require(path.is_absolute() and path == path.resolve(strict=True), 'ROLE release pin requires a canonical absolute path')
+    require(path.is_file() and 0 < path.stat().st_size <= 4096, 'expected a bounded ROLE release descriptor')
+    raw = path.read_bytes()
+    require(0 < len(raw) <= 4096 and hashlib.sha256(raw).hexdigest() == record['sha256'],
+            'ROLE release descriptor digest differs')
+    descriptor = json.loads(raw)
+    require(isinstance(descriptor, dict) and set(descriptor) == {
+        'genesis', 'prior_params_id', 'prior_schedule_id', 'activation_daa',
+    }, 'invalid ROLE release descriptor')
+    require(hash64(descriptor['genesis']) == descriptor['genesis']
+            and (genesis is None or descriptor['genesis'] == genesis)
+            and all(isinstance(descriptor[k], str) and re.fullmatch(r'[0-9a-f]{64}', descriptor[k])
+                    and int(descriptor[k], 16) != 0 for k in ('prior_params_id', 'prior_schedule_id'))
+            and type(descriptor['activation_daa']) is int and 0 < descriptor['activation_daa'] < (1 << 64) - 1,
+            'invalid ROLE release scope or activation DAA')
+    return [ROLE_RELEASE_FLAG, str(path), record['sha256']], dict(descriptor=descriptor, inputSha256=record['sha256'])
+
+
+def check_role_release_argv(argv, role_args):
+    offsets = [i for i, arg in enumerate(argv) if arg.split('=', 1)[0] == ROLE_RELEASE_FLAG]
+    require((not role_args and not offsets)
+            or (bool(role_args) and len(offsets) == 1 and argv[offsets[0]:offsets[0] + 3] == role_args),
+            'node argv omits or changes the exact ROLE release pin')
+
+
+def check_role_release_metadata(native, expected):
+    require(native.get('commonRoleReleaseV2') == expected, 'native metadata differs from pinned ROLE release')
 
 def source_fee_pin(topology, argv):
     candidates = topology.get('producerFeeCandidates', [])
@@ -104,7 +145,12 @@ def prepare(manifest, *, authority_inspections=None):
     network, wire, digest, economics = profile
     require(network == 'devnet-1' and sha256_file(wire) == digest == manifest['manifestSha256'], 'paid genesis pin differs')
     require(sha256_file(economics) == manifest['releaseProfileSha256'], 'release profile digest differs')
-    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile], timeout=60))
+    require(topology.get('roleReleaseV2') == manifest.get('roleReleaseV2'), 'launch and topology ROLE release pins differ')
+    role_args, role_metadata = role_release_pin(manifest.get('roleReleaseV2'), manifest['genesis'])
+    for node in topology['node']:
+        check_role_release_argv(node['argv'], role_args)
+    pin = json.loads(subprocess.check_output([exe, '--print-paid-devnet-genesis', *profile, *role_args], timeout=60))
+    check_role_release_metadata(pin, role_metadata)
     for key in ('network', 'manifestSha256', 'genesis', 'consensusParamsId', 'consensusScheduleId'):
         expected = network if key == 'network' else manifest[key]
         require(pin[key] == expected, f'node inspection differs for {key}')
@@ -167,7 +213,8 @@ def prepare(manifest, *, authority_inspections=None):
     version = subprocess.check_output([cli, '--version'], text=True, timeout=30).split()
     require(manifest['sourceCommit'] in version, 'worker build commit differs')
     help_text = subprocess.check_output([cli, '--help'], text=True, timeout=30)
-    require('--paid-devnet-profile' in help_text, 'worker lacks the paid-devnet feature')
+    require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text),
+            'worker lacks the pinned paid-devnet profile options')
     workers = []
     award_workers = set()
     miner_jobs = set()
@@ -177,7 +224,7 @@ def prepare(manifest, *, authority_inspections=None):
         seat = worker['node']
         require(type(seat) is int and 0 <= seat < len(nodes), 'worker needs a local node index')
         command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
-                   '--paid-devnet-profile', *profile[1:], 'mining']
+                   '--paid-devnet-profile', *profile[1:], *role_args, 'mining']
         if worker['command'] == 'mine-paid-series':
             series = checked_file(worker['manifest'])
             jobs = read(series)
@@ -258,7 +305,7 @@ def prepare(manifest, *, authority_inspections=None):
             reserved.add((hash64(tx), int(index)))
     require(independent_worker_funding(grants, reserved), 'authorized workers have conflicting carrier funding inputs')
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
-              '--paid-devnet-profile', *profile[1:], 'mining', 'review-continuous-awards', '--peers',
+              '--paid-devnet-profile', *profile[1:], *role_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
     pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
