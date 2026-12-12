@@ -2,6 +2,11 @@
 //! This scope cannot spend carrier funding or advance court sessions.
 use super::*;
 
+fn retire_idle_receipt_lanes(lanes: &mut BTreeMap<Hash64, PalwReadinessLaneV1>, receipt_classes: &HashMap<Hash64, Hash64>) {
+    // Confirmed change can be resolved again. Keep tracking pending change until settle observes its fate.
+    lanes.retain(|class, lane| lane.inflight != 0 || receipt_classes.values().any(|c| c == class));
+}
+
 pub(super) struct RetirementReadV1<'a> {
     pub(super) duties: &'a [kaspa_consensus_core::palw_producer_v2::PalwSeatDutyV2],
     pub(super) court_progress: &'a court_progress::CourtProgressResultV1,
@@ -291,7 +296,7 @@ impl PalwPanelService {
         // as its window; the chain refuses anything past `receipt_deadline` regardless.
         own_receipts.retain(|_, (_, deadline)| current_daa <= *deadline);
         own_receipt_class.retain(|claim, _| own_receipts.contains_key(claim));
-        receipt_lanes.retain(|class, lane| lane.funding.is_some() || own_receipt_class.values().any(|c| c == class));
+        retire_idle_receipt_lanes(receipt_lanes, own_receipt_class);
         supplementary_submitted.retain(|claim, _| own_receipts.contains_key(claim));
         supplementary_v3_submitted.retain(|claim, _| receipt_pool_v3.contains_claim(claim) || receipt_pool_v2.contains_claim(claim));
         supplementary_idle.retain(|claim, _| receipt_pool_v3.contains_claim(claim) || receipt_pool_v2.contains_claim(claim));
@@ -308,4 +313,28 @@ impl PalwPanelService {
             receipt_pool_v3.claim_count()
         );
     }
+}
+
+#[test]
+fn expired_classes_release_funded_receipt_lanes_after_settlement() {
+    let mut lanes = BTreeMap::new();
+    for index in 0..PALW_RECEIPT_LANES_MAX_V1 {
+        let class = Hash64::from_u64_word(index as u64);
+        let output = TransactionOutpoint::new(class, 0);
+        let entry = UtxoEntry::new(100_000_000, kaspa_consensus_core::tx::ScriptPublicKey::default(), 0, false);
+        lanes.insert(class, PalwReadinessLaneV1 { funding: Some((output, entry)), inflight: 1, ..Default::default() });
+    }
+    let active = Hash64::from_u64_word(0);
+    let receipts = HashMap::from([(Hash64::from_u64_word(100), active)]);
+    retire_idle_receipt_lanes(&mut lanes, &receipts);
+    assert!(!palw_receipt_lane_takes_v1(None, lanes.len()));
+    for lane in lanes.values_mut() {
+        lane.settle(true, false, true);
+    }
+    retire_idle_receipt_lanes(&mut lanes, &receipts);
+    assert_eq!(lanes.len(), 1);
+    assert!(lanes[&active].funding.is_some());
+    assert!(palw_receipt_lane_takes_v1(None, lanes.len()));
+    retire_idle_receipt_lanes(&mut lanes, &HashMap::new());
+    assert!(lanes.is_empty());
 }

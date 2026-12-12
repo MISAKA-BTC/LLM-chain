@@ -6,8 +6,8 @@
 //! when it is free, else the readiness lane (V07: its own confirmed output, one in flight). A carrier lands `land` DAA after it is
 //! sent (the next block, or one later), and only then frees its slot. The load values are TEST inputs, not measurements; the
 //! scheduler, the slot bound and the window are the shipped ones.
-use super::{MAX_INFLIGHT_CARRIERS, PalwCarrierLaneV1, PalwCarrierSiteV1, PalwCarrierSlotsV1};
-use std::collections::VecDeque;
+use super::{Hash64, MAX_INFLIGHT_CARRIERS, PalwCarrierLaneV1, PalwCarrierSiteV1, PalwCarrierSlotsV1, PalwReadinessLaneV1};
+use std::collections::{BTreeMap, VecDeque};
 
 const DUTY_EVERY: u64 = 30;
 const PANEL: u64 = 7;
@@ -32,13 +32,15 @@ fn note(s: &mut ClassStats, kind: usize, now: u64, entered: u64, deadline: u64, 
 }
 
 /// One run: `classes` classes, carriers landing `land` DAA after they go out, `storm` a court queue that never empties.
-fn run(classes: u64, land: u64, window: u64, storm: bool, class_lanes: bool) -> Vec<ClassStats> {
-    let mut lane_of: Vec<Option<u64>> = vec![None; classes as usize];
+fn run(classes: u64, land: u64, window: u64, storm: bool, class_lanes: bool, horizon: u64) -> Vec<ClassStats> {
+    let mut lanes = BTreeMap::<Hash64, PalwReadinessLaneV1>::new();
+    let mut landing = VecDeque::<(Hash64, u64)>::new();
     // Queues per site: (class, entered, deadline).
     let (mut own, mut licences, mut receipts) = (VecDeque::new(), VecDeque::new(), VecDeque::new());
     let mut stats = vec![ClassStats::default(); classes as usize];
     let (mut last, mut landing_at, mut lane_at): (Option<PalwCarrierLaneV1>, Option<u64>, Option<u64>) = (None, None, None);
-    for now in 0..HORIZON {
+    let mut readiness_funded = false;
+    for now in 0..horizon {
         for c in 0..classes {
             if (now + c) % DUTY_EVERY == 0 {
                 let duty = (now + c) / DUTY_EVERY;
@@ -56,12 +58,34 @@ fn run(classes: u64, land: u64, window: u64, storm: bool, class_lanes: bool) -> 
         if landing_at.is_some_and(|at| now >= at) {
             landing_at = None;
         }
+        if lane_at.is_some_and(|at| now >= at) {
+            lane_at = None;
+            readiness_funded = true;
+        }
         let inflight = landing_at.is_some() as usize;
         let mut slots = PalwCarrierSlotsV1::new(last);
         let mut sent_now = inflight;
         for site in PalwCarrierSiteV1::TICK_ORDER {
             slots.at(site, sent_now);
             if !slots.offers(site, sent_now) {
+                continue;
+            }
+            if matches!(site, PalwCarrierSiteV1::Own)
+                && super::collector::reserve_licence_turn(
+                    &slots,
+                    !licences.is_empty(),
+                    super::collector::proof_still_landing(lane_at.map(|at| at - land), now),
+                )
+            {
+                continue;
+            }
+            if matches!(site, PalwCarrierSiteV1::Own)
+                && super::collector::reserve_licence_turn(&slots, !licences.is_empty(), readiness_funded && lane_at.is_none())
+                && let Some((c, entered, deadline)) = own.pop_front()
+            {
+                note(&mut stats[c as usize], 0, now, entered, deadline, land);
+                lane_at = Some(now + land);
+                // The next ordinary proof remains queued for the next tick.
                 continue;
             }
             let queue = match site {
@@ -84,9 +108,6 @@ fn run(classes: u64, land: u64, window: u64, storm: bool, class_lanes: bool) -> 
         }
         last = slots.finish(sent_now);
         // V07: a possession proof the main slot did not take rides the readiness lane (one in flight on its own output).
-        if lane_at.is_some_and(|at| now >= at) {
-            lane_at = None;
-        }
         if lane_at.is_none()
             && let Some((c, entered, deadline)) = own.pop_front()
         {
@@ -96,25 +117,38 @@ fn run(classes: u64, land: u64, window: u64, storm: bool, class_lanes: bool) -> 
         // The per-class receipt lane (2026-10-18): an own receipt the main slot did not take rides its class's lane — its own
         // confirmed output, one in flight, never a child of another chain's carrier.
         if class_lanes {
-            // At most `PALW_RECEIPT_LANES_MAX_V1` lanes per seat (the node's bound): the first classes hold them.
-            for c in 0..(classes as usize).min(super::PALW_RECEIPT_LANES_MAX_V1) {
-                if lane_of[c].is_some_and(|at| now >= at) {
-                    lane_of[c] = None;
-                }
-                if lane_of[c].is_none()
-                    && let Some(i) = receipts.iter().position(|(k, _, _)| *k as usize == c)
-                {
-                    let (k, entered, deadline) = receipts.remove(i).unwrap();
-                    note(&mut stats[k as usize], 2, now, entered, deadline, land);
-                    lane_of[c] = Some(now + land);
-                }
+            while landing.front().is_some_and(|(_, at)| now >= *at) {
+                let (class, _) = landing.pop_front().unwrap();
+                lanes.get_mut(&class).unwrap().settle(true, false, true);
             }
+            // Equal windows make the queue deadline ordered. Model one spare confirmed output per physical lane.
+            let mut i = 0;
+            while i < receipts.len() && landing.len() < super::PALW_RECEIPT_LANES_MAX_V1 {
+                let (k, entered, deadline) = receipts[i];
+                let class = Hash64::from_u64_word(k);
+                if !super::collector::assign_receipt_lane(&mut lanes, class) {
+                    i += 1;
+                    continue;
+                }
+                let lane = lanes.entry(class).or_default();
+                assert_eq!(lane.inflight, 0);
+                lane.funding = Some((
+                    super::TransactionOutpoint::new(Hash64::from_u64_word(now), landing.len() as u32),
+                    super::UtxoEntry::new(100_000_000, kaspa_consensus_core::tx::ScriptPublicKey::default(), 0, false),
+                ));
+                lane.inflight = 1;
+                landing.push_back((class, now + land));
+                receipts.remove(i);
+                note(&mut stats[k as usize], 2, now, entered, deadline, land);
+            }
+            assert!(lanes.len() <= super::PALW_RECEIPT_LANES_MAX_V1);
         }
     }
+    println!("horizon {horizon} DAA: pending proofs {}, licences {}, own receipts {}", own.len(), licences.len(), receipts.len());
     // Duties still queued at the horizon past their deadline count as missed.
     for (kind, q) in [(0usize, &own), (1, &licences), (2, &receipts)] {
         for (c, _, deadline) in q.iter() {
-            if *deadline < HORIZON {
+            if *deadline < horizon {
                 stats[*c as usize].missed += 1;
                 stats[*c as usize].missed_by[kind] += 1;
             }
@@ -135,8 +169,15 @@ fn rfc18_iv_one_inflight_carrier_wait_across_many_classes_against_the_receipt_wi
     for class_lanes in [false, true] {
         for storm in [false, true] {
             for land in [1u64, 2] {
-                for classes in [1u64, 8, 16, 24, 32, 48, 64, 72, 96, 128, 192, 256] {
-                    let stats = run(classes, land, window, storm, class_lanes);
+                for classes in [1u64, 8, 16, 24, 32, 47, 48, 49, 50, 51, 52, 53, 64, 72, 96, 128, 192, 256] {
+                    // Slow licence queue growth can fit the window for the first 6,000 DAA.
+                    let horizon = match (class_lanes, storm, land, classes) {
+                        (true, true, 2, 47..=52) => 10 * HORIZON,
+                        // 53 / (30 * 7) licences per DAA exceeds one main slot every four DAA.
+                        (true, true, 2, 53) => 20 * HORIZON,
+                        _ => HORIZON,
+                    };
+                    let stats = run(classes, land, window, storm, class_lanes, horizon);
                     let worst = stats.iter().map(|s| s.worst_wait).max().unwrap();
                     let missed: u64 = stats.iter().map(|s| s.missed).sum();
                     let sent: u64 = stats.iter().map(|s| s.sent).sum();
@@ -147,11 +188,8 @@ fn rfc18_iv_one_inflight_carrier_wait_across_many_classes_against_the_receipt_wi
                      (window_receipt {window}), {missed} missed (proofs {}, licences {}, own receipts {}) of {sent} sent",
                         by[0], by[1], by[2]
                     );
-                    if class_lanes && classes <= super::PALW_RECEIPT_LANES_MAX_V1 as u64 {
-                        assert_eq!(
-                            by[2], 0,
-                            "with per-class lanes no own receipt misses its window (storm {storm}, land {land}, {classes})"
-                        );
+                    if class_lanes && classes <= 52 {
+                        assert_eq!(missed, 0, "every duty must land within its window (storm {storm}, land {land}, {classes})");
                     }
                     if missed > 0 && !first_miss.iter().any(|(l, s, n, _)| (*l, *s, *n) == (class_lanes, storm, land)) {
                         first_miss.push((class_lanes, storm, land, classes));
@@ -168,9 +206,33 @@ fn rfc18_iv_one_inflight_carrier_wait_across_many_classes_against_the_receipt_wi
 
 #[test]
 fn rfc18_iv_a_receipt_lane_takes_one_carrier_in_flight_and_lanes_are_bounded() {
+    use super::collector::proof_still_landing;
     use super::{PALW_RECEIPT_LANES_MAX_V1, palw_receipt_lane_takes_v1};
+    assert!(!proof_still_landing(None, 11));
+    assert!(!proof_still_landing(Some(12), 11));
+    assert!(proof_still_landing(Some(10), 11));
+    assert!(!proof_still_landing(Some(10), 12));
     assert!(palw_receipt_lane_takes_v1(Some(0), 3), "a free lane takes the receipt");
     assert!(!palw_receipt_lane_takes_v1(Some(1), 3), "one in flight per lane");
     assert!(palw_receipt_lane_takes_v1(None, PALW_RECEIPT_LANES_MAX_V1 - 1), "a new class opens a lane under the bound");
     assert!(!palw_receipt_lane_takes_v1(None, PALW_RECEIPT_LANES_MAX_V1), "no lane past the bound");
+
+    let mut lanes = BTreeMap::new();
+    for index in 0..PALW_RECEIPT_LANES_MAX_V1 {
+        let class = Hash64::from_u64_word(index as u64);
+        let entry = super::UtxoEntry::new(100_000_000, kaspa_consensus_core::tx::ScriptPublicKey::default(), 0, false);
+        let funding = Some((super::TransactionOutpoint::new(class, 0), entry));
+        lanes.insert(class, PalwReadinessLaneV1 { funding, inflight: 1, ..Default::default() });
+    }
+    let next = Hash64::from_u64_word(100);
+    let first = Hash64::from_u64_word(0);
+    let pending = Hash64::from_u64_word(1);
+    assert!(!super::collector::assign_receipt_lane(&mut lanes, next));
+    lanes.get_mut(&first).unwrap().settle(true, false, true);
+    assert!(!super::collector::assign_receipt_lane(&mut lanes, pending));
+    assert!(super::collector::assign_receipt_lane(&mut lanes, next));
+    assert_eq!(lanes.len(), PALW_RECEIPT_LANES_MAX_V1);
+    assert!(!lanes.contains_key(&first));
+    assert_eq!(lanes[&next].funding.as_ref().unwrap().0, super::TransactionOutpoint::new(first, 0));
+    assert_eq!(lanes[&pending].inflight, 1);
 }

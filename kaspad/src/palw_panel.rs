@@ -3332,6 +3332,8 @@ pub(crate) fn palw_receipt_lane_takes_v1(lane_inflight: Option<usize>, lanes: us
 pub(crate) struct PalwReadinessLaneV1 {
     pub(crate) funding: Option<(TransactionOutpoint, UtxoEntry)>,
     pub(crate) inflight: usize,
+    /// Local observation only. A stuck readiness carrier must stop reserving licence turns.
+    pub(crate) proof_sent_daa: Option<u64>,
     /// The DAA the lane last scanned for an output and found none: one scan a DAA at most.
     pub(crate) unfunded_at: Option<u64>,
 }
@@ -6079,6 +6081,9 @@ impl PalwPanelService {
             )
             .await;
         lane.inflight = inflight;
+        if carried {
+            lane.proof_sent_daa = Some(current_daa);
+        }
         carried
     }
 
