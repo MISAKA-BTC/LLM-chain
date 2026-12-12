@@ -4181,7 +4181,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         request: GetPalwFenceScheduleRequest,
     ) -> RpcResult<GetPalwFenceScheduleResponse> {
-        if matches!(request.view.as_str(), "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1") {
+        if matches!(request.view.as_str(), "minimal-resident-state-v1" | "minimal-resident-cycle-v1" | "minimal-resident-claim-v1" | "mad2-model-stop-v1") {
             let query = crate::resident_observation::parse(&request.view, &request.key)
                 .map_err(|e| RpcError::General(e.to_string()))?;
             let tip = query.tip();

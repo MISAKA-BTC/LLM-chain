@@ -31,7 +31,7 @@ class PaidInferenceTiming:
         self.pids[config.stem].add(proc.pid)
         return proc
 
-    def report(self, evidence, chain_clock_mode):
+    def _observations(self):
         rows = []
         files = []
         for path in sorted(self.directory.glob('events.*.jsonl')):
@@ -62,6 +62,16 @@ class PaidInferenceTiming:
                 if row.get('worker_path') == 'paid_hex64':
                     rows.append(row)
             files.append(dict(path=str(path), observedBytes=len(data), lastSequence=len(events)))
+        return rows, files
+
+    def model_cadence(self, review):
+        rows, files = self._observations()
+        result = measure_model_cadence(rows, review)
+        result['telemetryFiles'] = files
+        return result
+
+    def report(self, evidence, chain_clock_mode):
+        rows, files = self._observations()
         result = match_paid_starts(rows, evidence, chain_clock_mode)
         result['telemetryFiles'] = files
         return result
@@ -119,3 +129,78 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
     return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall' and within_target,
                 clock='CLOCK_MONOTONIC', bootId=boots.pop(), jobs=jobs, intervalNs=elapsed,
                 targetSeconds=600, within600Seconds=within_target)
+
+
+def measure_model_cadence(rows, review):
+    """Measure one ordinary miner over a continuous range of reviewed EXEC slots.
+
+    Use the selected ledger to supply all expected reservations in order, including
+    Ticket misses. The caller checks miner/model ownership and phase coverage
+    independently. This metric alone cannot certify a Claim or a release.
+    """
+    jobs = review['jobs']
+    phases = review['phases']
+    require(review['clock'] == 'CLOCK_MONOTONIC' and phases and len(jobs) >= 3
+            and all(review[k] for k in ('genesis', 'network', 'bootId', 'nodeId', 'model', 'miner')),
+            'incomplete observation scope')
+    expected = {job['reservation']: job for job in jobs}
+    require(len(expected) == len(jobs) and all(expected), 'duplicate or missing reservation')
+    for job in jobs:
+        require(job['registration'] and job['descriptor'] and job['execClose']
+                and type(job['slot']) is int and job['slot'] >= 0, 'incomplete reviewed EXEC identity')
+    for name, bounds in phases.items():
+        lo, hi = bounds
+        require(name and type(lo) is int and type(hi) is int and 0 < lo < hi, 'invalid phase window')
+    left = min(lo for lo, _ in phases.values())
+    right = max(hi for _, hi in phases.values())
+    first = {}
+    for row in rows:
+        if row['kind'] != 'inference_started' or row['node_id'] != review['nodeId']:
+            continue
+        require(row.get('_fixture') is None and row['worker_path'] == 'paid_hex64'
+                and row['role'] == 'miner' and row['timestamp_basis'] == 'occurrence'
+                and row['job_id_basis'] == 'signed_exec_slot_reservation'
+                and row['identity_complete'] is True and row['boot_id'] == review['bootId']
+                and row['network_id'] == review['network'] and row['genesis'] == review['genesis'],
+                'incompatible miner clock or event identity')
+        raw = row['host_monotonic_ns']
+        require(isinstance(raw, str) and raw.isascii() and raw.isdecimal() and int(raw) > 0,
+                'invalid inference occurrence time')
+        ns = int(raw)
+        key = row['job_id']
+        job = expected.get(key)
+        if not job:
+            require(not left <= ns <= right, 'unreviewed start inside observation window')
+            continue
+        require(row['registration_id'] == job['registration'] and row['descriptor'] == job['descriptor']
+                and row['exec_slot'] == str(job['slot']) and row['execution_anchor'] == job['execClose'],
+                'inference differs from reviewed slot')
+        first[key] = min(ns, first.get(key, ns))
+    require(first.keys() == expected.keys(), 'expected inference start missing')
+    starts = [first[key] for key in expected]
+    require(left <= starts[0] and starts[-1] <= right, 'reviewed start outside observation window')
+    intervals = [b - a for a, b in zip(starts, starts[1:])]
+    require(min(intervals) > 0, 'non-increasing job starts')
+    ordered = sorted(intervals)
+    # Nearest-rank percentiles. Never reset the sequence at a phase transition.
+    def percentile(p):
+        return ordered[(p * len(ordered) - 1) // 100]
+
+    details = {}
+    for name, (lo, hi) in phases.items():
+        inside = [i for i, (a, b) in enumerate(zip(starts, starts[1:])) if lo <= a < b <= hi]
+        crossing = [i for i, (a, b) in enumerate(zip(starts, starts[1:])) if a < lo < b or a < hi < b]
+        details[name] = dict(startNs=lo, endNs=hi, internalIntervals=inside, boundaryIntervals=crossing)
+    insufficient = [name for name, phase in details.items() if len(phase['internalIntervals']) < 2]
+    limit = 600_000_000_000
+    breaches = [i for i, ns in enumerate(intervals) if ns > limit]
+    # No concluding start is available to time a stall at the edge of a capture.
+    gaps = [starts[0] - left, right - starts[-1]]
+    status = ('EXCEEDED' if breaches else 'INSUFFICIENT' if insufficient or max(gaps) > limit
+              else 'OBSERVED_WITHIN_TARGET')
+    return dict(scope='INFERENCE_INTERVALS_ONLY', publicQualification=False,
+                model=review['model'], miner=review['miner'], nodeId=review['nodeId'],
+                bootId=review['bootId'], clock=review['clock'], genesis=review['genesis'], network=review['network'],
+                reservations=list(expected), startsNs=starts, intervalsNs=intervals, phases=details,
+                p50Ns=percentile(50), p95Ns=percentile(95), maxNs=ordered[-1], targetNs=limit,
+                exceededIntervals=breaches, insufficientPhases=insufficient, edgeGapsNs=gaps, status=status)

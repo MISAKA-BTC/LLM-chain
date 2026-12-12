@@ -185,6 +185,12 @@ impl PalwChainStateV2 {
         self.model_safety_scope(control.model, params, point.daa_score)
     }
 
+    /// Read the same predecessor row as safety_next. Never guess the sequence after a release.
+    pub fn model_safety_predecessor(&self, model: Hash64) -> Option<(Option<Hash64>, u64)> {
+        let head: Option<(Hash64, u64, u64)> = self.kernel_route.as_ref()?.aux_row(TABLE, &key(b's', &model.as_bytes()));
+        Some((head.map(|h| h.0), head.map_or(0, |h| h.1).checked_add(1)?))
+    }
+
     fn safety_next(&self, control: &mad2_admission::control::Control) -> Option<u64> {
         let model = control.model;
         if self.class(&model)?.artifact_root != control.artifact {

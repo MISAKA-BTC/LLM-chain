@@ -144,3 +144,8 @@ pub(crate) fn verify_inner(
     let marker = frozen.accept_frozen_ballot(message, domain, b"MISAKA/private/MODEL_SAFETY/quorum/v1")?;
     Some(AuthorizedControl { control, marker, witness: payload.to_vec(), _verified: () })
 }
+
+/// Operational review only. The block fold still verifies the full native carrier.
+/// The CLI checks a committed parent independently and requires the node to derive
+/// the exact same terms at the selected child before binding the ballot to it.
+pub mod stop_review;

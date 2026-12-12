@@ -22,15 +22,16 @@ const MAX_JSON_BYTES: usize = 512 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
     State { tip: Hash64 },
+    Stop { tip: Hash64, model: Hash64, cause: Hash64, deadline: u64, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint> },
     Cycle { tip: Hash64, lease: Hash64, sequence: u64 },
     Claim { tip: Hash64, claim: Hash64 },
 }
 impl Query {
     pub(crate) fn tip(self) -> Hash64 {
-        match self { Self::State { tip } | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip }
+        match self { Self::Stop { tip, .. } | Self::State { tip } | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip }
     }
     fn kind(self) -> &'static str {
-        match self { Self::State { .. } => "minimal-resident-state-v1",
+        match self { Self::Stop { .. } => "mad2-model-stop-v1", Self::State { .. } => "minimal-resident-state-v1",
             Self::Cycle { .. } => "minimal-resident-cycle-v1", Self::Claim { .. } => "minimal-resident-claim-v1" }
     }
 }
@@ -46,6 +47,25 @@ fn id(text: &str) -> io::Result<Hash64> {
     Ok(value)
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
+    if view == "mad2-model-stop-v1" {
+        let malformed = || io::Error::new(io::ErrorKind::InvalidInput, "invalid stop review key");
+        if key.len() > 4 * 128 + 5 + 20 + 10 { return Err(malformed()); }
+        let mut parts = key.split('/');
+        let tip = id(parts.next().ok_or_else(malformed)?)?;
+        let model = id(parts.next().ok_or_else(malformed)?)?;
+        let cause = id(parts.next().ok_or_else(malformed)?)?;
+        let raw = parts.next().ok_or_else(malformed)?;
+        let deadline: u64 = raw.parse().map_err(|_| malformed())?;
+        if deadline == 0 || deadline.to_string() != raw { return Err(malformed()); }
+        let fee = if let Some(tx) = parts.next() {
+            let raw = parts.next().ok_or_else(malformed)?;
+            let index: u32 = raw.parse().map_err(|_| malformed())?;
+            if raw != index.to_string() { return Err(malformed()); }
+            Some(kaspa_consensus_core::tx::TransactionOutpoint::new(id(tx)?, index))
+        } else { None };
+        if parts.next().is_some() { return Err(malformed()); }
+        return Ok(Query::Stop { tip, model, cause, deadline, fee });
+    }
     if key.len() > 128 + 1 + 128 + 1 + 20 { return Err(input()); }
     let mut p = key.split('/');
     let tip = id(p.next().ok_or_else(input)?)?;
@@ -334,6 +354,15 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
         let p = state.last_point().ok_or_else(||bad("resident observation native point is missing"))?;
         if (p.block,p.daa_score,p.blue_score) != (tip,header.daa_score,header.blue_score) { return Err(bad("resident observation state/header owner differs")); }
+        if let Query::Stop { model, cause, deadline, fee, .. } = query {
+            use kaspa_consensus_core::palw_tb1::mad2_admission::control::stop_review::Review;
+            let review = Review::read(state, params, model, cause, deadline, fee);
+            result = Some((p.daa_score, review.is_some(), json!({
+                "kind":query.kind(), "selectedBlock":tip, "genesis":params.genesis.hash, "fee":fee,
+                "review":review.map(|r| r.view())
+            })));
+            return Ok(());
+        }
         let native_activation = state.gc2_minimal_contract()?;
         let configured_activation = params.isolated_gc2_profile().and_then(kaspa_consensus_core::palw_state_v2::gc2_protocol_profile::MinimalContract::configured);
         if native_activation.as_ref().is_some_and(|a| Some(*a) != configured_activation
@@ -350,6 +379,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
+            Query::Stop { .. } => return Err(bad("unexpected stop request in resident view")),
             Query::State { .. } => Some(resident_state(state)?),
             Query::Cycle { lease,sequence,.. } => cycle(state,lease,sequence)?,
             Query::Claim { claim:id,.. } => claim(state,id)?,
@@ -376,6 +406,18 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
 mod tests {
     use super::*;
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
+    #[test]
+    fn stop_review_is_bounded_and_binds_optional_fee_outpoint() {
+        let key = format!("{}/{}/{}/42",h(1),h(2),h(3));
+        let name = "mad2-model-stop-v1";
+        assert_eq!(parse(name,&key).unwrap(),Query::Stop{tip:h(1),model:h(2),cause:h(3),deadline:42,fee:None});
+        let tx = h(4);
+        assert!(matches!(parse(name,&format!("{key}/{tx}/0")),Ok(Query::Stop{fee:Some(_),..})));
+        for suffix in ["/", &format!("/{tx}"), &format!("/{tx}/00"), &format!("/{tx}/4294967296"), &format!("/{tx}/1/x")] {
+            assert!(parse(name,&format!("{key}{suffix}")).is_err());
+        }
+        assert!(parse(name,&key.replace("/42","/042")).is_err());
+    }
     #[test]
     fn resident_query_is_exact_bounded_and_namespace_specific() {
         let tip=h(1);let lease=h(2);let claim=h(3);

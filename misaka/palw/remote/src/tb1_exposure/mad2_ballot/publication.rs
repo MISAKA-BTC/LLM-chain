@@ -140,10 +140,27 @@ impl AdmissionRoster<'_> {
         let authority = state.mad2_admission_authority().ok_or_else(|| invalid("missing model governance enrollment"))?;
         let profile = state.model_governance_profile_at(params, state.last_point().ok_or_else(|| invalid("missing selected point"))?.daa_score).ok_or_else(|| invalid("missing model governance profile"))?;
         let assignment = control.role_assignment(profile);
+        self.sign_scoped_control(params, control, assignment, control.scoped_message(self.network(), authority, assignment, scope),
+            directory, slot, key, randomness)
+    }
+
+    /// A tip review needs the same conflict reservation as a direct native state read.
+    pub fn sign_checked_stop(&self, params: &kaspa_consensus_core::config::params::Params,
+        stop: &mad2_admission::control::stop_review::CheckedStop, directory: &std::path::Path,
+        slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32]) -> io::Result<MLDSA87Signature> {
+        if stop.network() != self.network() { return Err(invalid("different model stop network")); }
+        self.sign_scoped_control(params, &stop.control(), stop.assignment(), stop.message().as_bytes(),
+            directory, slot, key, randomness)
+    }
+
+    fn sign_scoped_control(&self, params: &kaspa_consensus_core::config::params::Params,
+        control: &mad2_admission::control::Control, assignment: Hash64, message: [u8; 64],
+        directory: &std::path::Path, slot: u32, key: &MLDSA87KeyPair, randomness: [u8; 32],
+    ) -> io::Result<MLDSA87Signature> {
         self.check_governance_slot(params, assignment, slot, key)?;
         let vote_key = Sha3_512::new().chain_update(mad2_admission::control::SCOPED_VOTE_KEY).chain_update(self.network())
             .chain_update(control.model.as_bytes()).chain_update(control.sequence.to_be_bytes()).finalize().into();
-        sign_reserved(directory, vote_key, slot, key, control.scoped_message(self.network(), authority, assignment, scope),
+        sign_reserved(directory, vote_key, slot, key, message,
             control.scoped_domain(), randomness)
     }
 
@@ -154,6 +171,22 @@ impl AdmissionRoster<'_> {
             || mad2_admission::control::assignment(self.epoch, self.fault_budget, self.keys.iter().map(|key| key.as_slice())) != Some(assignment)
         { return Err(invalid("signer outside model governance role or network")); }
         Ok(())
+    }
+
+    /// Validate the exact ordered quorum before fee signing.
+    pub fn checked_stop_payload(&self, stop: &mad2_admission::control::stop_review::CheckedStop,
+        rows: &[AdmissionSignature<'_>]) -> io::Result<(Vec<u8>, Hash64)> {
+        if stop.network() != self.network() || rows.len() != self.fault_budget as usize * 2 + 1 {
+            return Err(invalid("model stop network or quorum differs"));
+        }
+        let control = stop.control();
+        let mut bytes = mad2_admission::control::SCOPED_TAG.to_vec();
+        borsh::to_writer(&mut bytes, &control)?;
+        borsh::to_writer(&mut bytes, &stop.scope())?;
+        self.append_yes_witness(&mut bytes, control.parent, rows);
+        let tx = kaspa_consensus_core::tx::Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, bytes);
+        let marker = stop.marker(&tx).ok_or_else(|| invalid("invalid MODEL_STOP signatures or scope"))?;
+        Ok((tx.payload, marker))
     }
 
     pub fn model_safety_payload(&self, params: &kaspa_consensus_core::config::params::Params,

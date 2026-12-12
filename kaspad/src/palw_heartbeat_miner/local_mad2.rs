@@ -40,7 +40,7 @@ struct Packet {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum SingleStage { Enrollment, Vote }
+enum SingleStage { Enrollment, Vote, Stop }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -263,6 +263,20 @@ pub(super) struct LocalMad2 {
     pub transactions: Vec<Transaction>,
 }
 
+// This is the local selector only. The checked template validates the
+// scoped witnesses and must reproduce the exact native coinbase marker.
+fn check_stop(payload: &[u8], parent: Hash64, deadline: u64) -> io::Result<()> {
+    use kaspa_consensus_core::palw_tb1::mad2_admission::control::{Action, Control, SCOPED_TAG};
+    let mut bytes = payload.strip_prefix(SCOPED_TAG).ok_or_else(|| io::Error::other("expected scoped MODEL_STOP"))?;
+    let control = <Control as BorshDeserialize>::deserialize(&mut bytes)?;
+    let _scope = <(Hash64, Hash64) as BorshDeserialize>::deserialize(&mut bytes)?;
+    if control.deadline != deadline || control.parent != parent || bytes.is_empty()
+        || !matches!(control.action, Action::Stop { cause } if cause != Hash64::default()) {
+        return Err(io::Error::other("MODEL_STOP differs from reviewed parent, purpose or deadline"));
+    }
+    Ok(())
+}
+
 impl LocalMad2 {
     pub fn read(path: &Path, params: &Params, daa: u64) -> io::Result<Option<Self>> {
         if params.net.network_type() == kaspa_consensus_core::network::NetworkType::Mainnet && params.public_model_profile_at(daa).is_none() {
@@ -300,6 +314,11 @@ impl LocalMad2 {
                 let (tag, deadline) = match (packet.stage, packet.deadline_exclusive) {
                     (SingleStage::Enrollment, None) => (mad2_authority::TAG, u64::MAX),
                     (SingleStage::Vote, Some(end)) if end > 0 => (QUORUM_TAG, end),
+                    (SingleStage::Stop, Some(end)) if daa < end && params.public_model_profile_at(daa).is_some() => {
+                        use kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG;
+                        check_stop(&tx.payload, packet.template_parent, end)?;
+                        (SCOPED_TAG, end)
+                    }
                     _ => return Err(io::Error::other("invalid MAD2 stage deadline")),
                 };
                 if packet.template_parent == packet.selected_parent || tx.id() != packet.transaction_id || tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
@@ -542,6 +561,27 @@ mod tests {
 
     fn carrier(tag: &[u8]) -> Transaction {
         Transaction::new(TX_VERSION, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec())
+    }
+
+    #[test]
+    fn stop_packet_cannot_retarget_or_relabel_release() {
+        use kaspa_consensus_core::palw_tb1::mad2_admission::control::{Action, Control, SCOPED_TAG};
+        let h = Hash64::from_u64_word;
+        let encode = |action| {
+            let terms = Control { model:h(1), artifact:h(2), policy:h(3), version:1, parent:h(4),
+                predecessor:None, sequence:1, deadline:42, action };
+            let mut bytes = SCOPED_TAG.to_vec();
+            borsh::to_writer(&mut bytes, &terms).unwrap();
+            borsh::to_writer(&mut bytes, &(h(6),h(7))).unwrap();
+            bytes.push(1);
+            bytes
+        };
+        let stop = encode(Action::Stop{cause:h(5)});
+        assert!(check_stop(&stop,h(4),42).is_ok());
+        assert!(check_stop(&stop,h(3),42).is_err());
+        assert!(check_stop(&stop,h(4),43).is_err());
+        assert!(check_stop(&encode(Action::Release{stop:h(5)}),h(4),42).is_err());
+        assert!(check_stop(&stop[..stop.len()-1],h(4),42).is_err());
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Persist the exact fee-paying signatures before the first RPC send.
 pub(crate) mod binding;
 mod reviewed_pin;
+#[cfg(unix)]
+pub(crate) mod model_stop;
 mod tb1_binding_journal;
 pub(crate) use reviewed_pin::ReviewedBlock;
 pub(crate) mod capital;
@@ -59,6 +61,7 @@ fn check_work_group_mass(params: &kaspa_consensus_core::config::params::Params, 
     use kaspa_consensus_core::{mass::MassCalculator, palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
     if !group.iter().any(|tx| Moe2AwardReference::is_carrier(tx) || tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG)
         || tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG)) { return Ok(()); }
     let calculator = MassCalculator::new_with_consensus_params(params);
     let mut inputs = std::collections::HashSet::new();

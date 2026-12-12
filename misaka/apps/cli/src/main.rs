@@ -621,6 +621,37 @@ enum MiningCmd {
         #[arg(long)]
         directory: std::path::PathBuf,
     },
+    /// Review the exact selected-parent MODEL_STOP digest without opening keys.
+    #[cfg(unix)]
+    ReviewMad2ModelStop(paid_submission::model_stop::Terms),
+    /// Reserve and sign one reviewed MODEL_STOP vote with the dedicated safety key.
+    #[cfg(unix)]
+    SignMad2ModelStop {
+        #[command(flatten)]
+        terms: paid_submission::model_stop::Terms,
+        #[arg(long)]
+        slot: u32,
+        #[arg(long)]
+        directory: std::path::PathBuf,
+        #[arg(long)]
+        approved_message: kaspa_consensus_core::Hash64,
+    },
+    /// Check the collected MODEL_STOP votes and write one funded heartbeat packet.
+    #[cfg(unix)]
+    PrepareMad2ModelStop {
+        #[command(flatten)]
+        terms: paid_submission::model_stop::Terms,
+        #[arg(long)]
+        signatures: std::path::PathBuf,
+        #[arg(long)]
+        funding: std::path::PathBuf,
+        #[arg(long)]
+        journal: std::path::PathBuf,
+        #[arg(long)]
+        approved_message: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        output_packet: std::path::PathBuf,
+    },
     /// Review the bond owner messages and exposures for a funded MAD2 committee.
     #[cfg(unix)]
     ReviewMad2ServiceBonds {
@@ -4262,6 +4293,7 @@ async fn run_cli() -> std::process::ExitCode {
             || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
                 | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
                 | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
+                | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
                 | MiningCmd::FundTb1EpochStart { .. } | MiningCmd::FundTb1Handover { .. } | MiningCmd::FundTb1RoleFreeze { .. }
@@ -4441,6 +4473,19 @@ async fn run_cli() -> std::process::ExitCode {
             println!("{signature}");
             Ok(())
         }),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::ReviewMad2ModelStop(terms)) =>
+            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Review)),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::SignMad2ModelStop { terms, slot, directory, approved_message }) =>
+            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Sign {
+                slot, directory, approved_message,
+            })),
+        #[cfg(unix)]
+        Command::Mining(MiningCmd::PrepareMad2ModelStop { terms, signatures, funding, journal, approved_message, output_packet }) =>
+            Box::pin(paid_submission::model_stop::run(ctx, terms, paid_submission::model_stop::Operation::Fund {
+                signatures, funding, journal, approved_message, output_packet,
+            })),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewMad2ServiceBonds { reviewed, manifest }) => Box::pin(async move {
             let node = wallet::connect(ctx).await?;
@@ -5948,6 +5993,7 @@ mod cli_surface_tests {
             for (group, command) in [
                 ("mining","sign-model-container-binding"),("mining","quote-canonical-model-work"),
                 ("mining","prepare-mad2-model-proposal"),("mining","prepare-mad2-model-quorum"),("mining","sign-mad2-model-vote"),
+                ("mining","review-mad2-model-stop"),("mining","sign-mad2-model-stop"),("mining","prepare-mad2-model-stop"),
                 ("mining","review-mad2-service-bonds"),("mining","sign-mad2-service-bond"),("mining","fund-mad2-service-bonds"),
                 ("mining","review-mad2-enrollment"),("mining","fund-mad2-enrollment"),
                 ("bond","fund-capital-assignment"),("bond","assign-capital"),

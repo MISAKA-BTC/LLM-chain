@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_inference_timing import match_paid_starts
+from paid_inference_timing import match_paid_starts, measure_model_cadence
 
 
 class PaidCadence(unittest.TestCase):
@@ -59,3 +59,54 @@ class PaidCadence(unittest.TestCase):
         other = dict(self.rows[0], attempt_id='other', job_id='intervening', host_monotonic_ns='10')
         with self.assertRaises(ValueError):
             match_paid_starts([*self.rows, other], self.evidence, 'wall')
+
+
+class ModelCadence(unittest.TestCase):
+    def setUp(self):
+        self.limit = 600_000_000_000
+        jobs, self.rows = [], []
+        for i in range(6):
+            job = dict(reservation=f'job-{i}', registration='registration', slot=i,
+                       descriptor='descriptor', execClose=f'anchor-{i}')
+            jobs.append(job)
+            self.rows.append(dict(kind='inference_started', role='miner', worker_path='paid_hex64',
+                node_id='miner-1', genesis='genesis', network_id='network', boot_id='boot',
+                timestamp_basis='occurrence', job_id_basis='signed_exec_slot_reservation', identity_complete=True,
+                host_monotonic_ns=str(10 + i * self.limit), job_id=job['reservation'],
+                registration_id=job['registration'], descriptor=job['descriptor'],
+                exec_slot=str(i), execution_anchor=job['execClose']))
+        boundary = 10 + 5 * self.limit // 2
+        self.review = dict(jobs=jobs, nodeId='miner-1', miner='owner', model='model-A', genesis='genesis',
+                           network='network', clock='CLOCK_MONOTONIC', bootId='boot',
+                           phases={'before': [1, boundary], 'fault': [boundary, 20 + 5 * self.limit]})
+
+    def test_boundary_breach_cannot_be_hidden_by_phase_split_or_retry(self):
+        result = measure_model_cadence(self.rows, self.review)
+        self.assertEqual(result['status'], 'OBSERVED_WITHIN_TARGET')
+        self.assertFalse(result['publicQualification'])
+        self.assertEqual(result['phases']['fault']['boundaryIntervals'], [2])
+        for r in self.rows[3:]:
+            r['host_monotonic_ns'] = str(int(r['host_monotonic_ns']) + 1)
+        retry = dict(self.rows[2], host_monotonic_ns=str(11 + 2 * self.limit))
+        result = measure_model_cadence([retry, *self.rows], self.review)
+        self.assertEqual(result['status'], 'EXCEEDED')
+        self.assertEqual(result['exceededIntervals'], [2])
+        self.assertEqual((result['p50Ns'], result['p95Ns'], result['maxNs']),
+                         (self.limit, self.limit + 1, self.limit + 1))
+
+    def test_missing_wrong_or_unreviewed_start_cannot_fill_a_slot(self):
+        for change in (dict(node_id='other'), dict(boot_id='other'), dict(registration_id='other'),
+                       dict(execution_anchor='old'), dict(descriptor='other'), dict(_fixture=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                measure_model_cadence([dict(self.rows[0], **change), *self.rows[1:]], self.review)
+        with self.assertRaises(ValueError):
+            measure_model_cadence([*self.rows, dict(self.rows[1], job_id='extra')], self.review)
+
+    def test_short_fault_and_truncated_capture_are_inconclusive(self):
+        self.review['phases']['short'] = [self.limit, 2 * self.limit]
+        result = measure_model_cadence(self.rows, self.review)
+        self.assertEqual(result['insufficientPhases'], ['short'])
+        self.assertEqual(result['status'], 'INSUFFICIENT')
+        del self.review['phases']['short']
+        self.review['phases']['fault'][1] += self.limit
+        self.assertEqual(measure_model_cadence(self.rows, self.review)['status'], 'INSUFFICIENT')
