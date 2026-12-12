@@ -33,6 +33,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 const USAGE: &str = "misaka-rfc12-private-node (requires --features private-integration-config)
 Paid isolated inspection/node: --print-paid-devnet-genesis|--paid-devnet-node NETWORK MANIFEST SHA256 RELEASE_PROFILE
   --gc2-isolated-profile FILE SHA256 retains its independently audited P2 capability.
+  --common-role-release-v2 ABSOLUTE_JSON SHA256 installs a genesis-bound ROLE release fence.
   --minimal-gc2-activation ABSOLUTE_JSON SHA256 adds the first explicit native schedule and MinimalGC2 profile.
   Every policy value and the exact prior identity/schedule/params and selected adoption parent are mandatory.
   Existing native schedules, profiles, P2 manifests, keys and signed contracts are never replaced.
@@ -234,10 +235,19 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         let mut options = options.to_vec();
         let mut isolated = None;
         let mut capacity_input: Option<(std::path::PathBuf, String)> = None;
+        let mut role_release_input: Option<(std::path::PathBuf, String)> = None;
         let mut minimal_input: Option<(std::path::PathBuf, String)> = None;
         let mut audit_sources:Option<(std::path::PathBuf,String)>=None;
         let mut index = 0;
         while index < options.len() {
+            if options[index] == "--common-role-release-v2" {
+                if role_release_input.is_some() || options.len() < index + 3 {
+                    return Err("expected one --common-role-release-v2 ABSOLUTE_JSON SHA256".into());
+                }
+                role_release_input = Some((options[index + 1].clone().into(), options[index + 2].clone()));
+                options.drain(index..index + 3);
+                continue;
+            }
             if options[index] == "--minimal-gc2-activation" {
                 if minimal_input.is_some() || options.len() < index + 3 {
                     return Err("expected one --minimal-gc2-activation ABSOLUTE_JSON SHA256".into());
@@ -300,6 +310,13 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             view["inputPath"] = path.display().to_string().into();
             view["inputSha256"] = pin.into();
             summary["minimalGc2Activation"] = view;
+        }
+        if let Some((path, pin)) = role_release_input {
+            params.install_isolated_role_release_v2_file(&path, &pin)?;
+            summary["commonRoleReleaseV2"] = serde_json::json!({
+                "descriptor": params.palw_common_role_release_v2,
+                "inputSha256": pin,
+            });
         }
         if let Some(capacity) = params.isolated_gc2_profile().and_then(|p| p.capacity()) {
             summary["prospectiveCapacity"] = capacity.view().map_err(|e| e.to_string())?;

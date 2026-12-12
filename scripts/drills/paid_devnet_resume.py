@@ -26,17 +26,13 @@ def wire_bytes(value):
     return bytes.fromhex(value) if isinstance(value, str) else bytes(value)
 
 
-def read_award_clock(peer, checkpoint, claim, work):
+def read_committed_court_rows(peer, checkpoint):
     block = checkpoint["block"]
-    award = read_view(peer, "moe3-award", claim)
-    require(award["selectedBlock"] == block, "checkpoint moved during award read")
-    vesting = peer.call("getPalwVesting", {"bond": "", "payoutAddress": "", "claimId": claim, "limit": 1, "after": ""})
-    require(vesting["available"] and vesting["tipDaa"] == checkpoint["daa"], "award clock is unavailable at the checkpoint")
     proof = peer.call("getPalwStateProof", {"blockHash": block, "collection": "kernel-aux-v32"})
-    require(proof["available"] and proof["blockHash"] == block, "checkpoint has no retained work receipt proof")
+    require(proof["available"] and proof["blockHash"] == block and proof["collection"] == "kernel-aux-v32", "checkpoint has no authenticated kernel aux proof")
     preimage = wire_bytes(proof["statePreimage"])
     root = hashlib.blake2b(preimage, key=b"misaka-palw/state-v2/state-root/v1").hexdigest()
-    require(root == proof["header"]["palwStateRoot"] == checkpoint["parentStateRoot"], "work receipt proof has the wrong parent root")
+    require(root == proof["header"]["palwStateRoot"] == checkpoint["parentStateRoot"], "kernel aux proof has the wrong parent root")
     kernel_tag = b"kernel-route/v1"
     require(preimage.count(kernel_tag) == 1, "checkpoint has no unique kernel route commitment")
     commitment = preimage.index(kernel_tag) + len(kernel_tag)
@@ -56,6 +52,16 @@ def read_award_clock(peer, checkpoint, claim, work):
         if key[0] == 212:
             court_rows[key[5:]] = value
     require(preimage[commitment + 64:commitment + 128] == aux.digest(), "native aux rows do not match the parent commitment")
+    return court_rows
+
+
+def read_award_clock(peer, checkpoint, claim, work):
+    block = checkpoint["block"]
+    award = read_view(peer, "moe3-award", claim)
+    require(award["selectedBlock"] == block, "checkpoint moved during award read")
+    vesting = peer.call("getPalwVesting", {"bond": "", "payoutAddress": "", "claimId": claim, "limit": 1, "after": ""})
+    require(vesting["available"] and vesting["tipDaa"] == checkpoint["daa"], "award clock is unavailable at the checkpoint")
+    court_rows = read_committed_court_rows(peer, checkpoint)
     receipt = court_rows.get(b"W" + bytes.fromhex(work), b"")
     require(len(receipt) == 72, "checkpoint parent has no FOW1 receipt for this work")
     subject, baseline = struct.unpack("<64sQ", receipt)

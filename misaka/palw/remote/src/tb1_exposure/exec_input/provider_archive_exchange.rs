@@ -117,6 +117,19 @@ pub fn send(
     provider_key: &[u8],
     sign: Signer<'_>,
 ) -> io::Result<()> {
+    send_with_initial_receipt(stream, directory, manifest, chain, provider_key, sign, |_| ())
+}
+
+pub fn send_with_initial_receipt(
+    stream: &mut (impl Read + Write),
+    directory: &Path,
+    manifest: &ProviderArchiveV1,
+    chain: Hash64,
+    provider_key: &[u8],
+    sign: Signer<'_>,
+    initial_receipt: impl FnOnce(&ArchiveReceipt),
+) -> io::Result<()> {
+    let mut initial_receipt = Some(initial_receipt);
     let bytes = serde_json::to_vec(manifest)?;
     if bytes.len() > 4096 {
         return Err(invalid("oversized provider archive manifest"));
@@ -144,6 +157,9 @@ pub fn send(
         )?;
         if expected_receipt.is_some_and(|expected| expected != offsets(&receipt)) {
             return Err(invalid("provider receipt skipped or rewound an upload"));
+        }
+        if let Some(observe) = initial_receipt.take() {
+            observe(&receipt);
         }
         if receipt.complete {
             return Ok(());

@@ -180,8 +180,12 @@ fn serve_one(mut stream: TcpStream, scope: &Selected, dir: &Path, manifest: &Pro
 }
 
 fn fetch(address: SocketAddr, scope: &Selected, dir: &Path, budget: u64) -> io::Result<ProviderArchiveV1> {
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
-    configure(&stream)?;
+    super::panel_archive::tcp_meter::observe("trace-full-download", scope.genesis, scope.claim, address, configure, |stream, _| {
+        fetch_into(stream, scope, dir, budget)
+    })
+}
+
+fn fetch_into(mut stream: &mut (impl Read + Write), scope: &Selected, dir: &Path, budget: u64) -> io::Result<ProviderArchiveV1> {
     let nonce = randomness()?;
     stream.write_all(REQUEST)?;
     for id in [scope.genesis, scope.claim, scope.work.original_block] {
@@ -458,7 +462,7 @@ pub async fn run(ctx: &Ctx, args: Args) -> CliResult {
             println!(
                 "{}",
                 serde_json::json!({"genesis":args.genesis,"claim":args.claim,"originalBlock":origin,
-                "ordinaryCachePresent":!collect,"path":path,"provider":provider})
+                "ordinaryCachePresent":!collect,"verifiedCacheAlreadyPresent":present,"path":path,"provider":provider})
             );
             Ok(())
         }

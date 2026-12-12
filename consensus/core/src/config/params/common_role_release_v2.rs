@@ -59,6 +59,17 @@ impl CommonRoleReleaseV2 {
 }
 
 impl Params {
+    /// Load an operator-pinned successor after assembling the complete isolated predecessor.
+    #[cfg(feature = "private-integration-config")]
+    pub fn install_isolated_role_release_v2_file(&mut self, path: &std::path::Path, pin: &str) -> Result<(), String> {
+        if !self.is_paid_devnet() {
+            return Err("isolated ROLE release input requires a paid devnet".into());
+        }
+        let bytes = crate::config::gc2_input::read_pinned_bytes(path, pin, 4096)?;
+        let descriptor = serde_json::from_slice(&bytes).map_err(|e| format!("invalid ROLE release v2 descriptor: {e}"))?;
+        self.install_common_role_release_v2(descriptor)
+    }
+
     /// Apply only the descriptor provided by the adopted profile. An installed
     /// boundary cannot be edited, removed by an overlay, or inferred from v1.
     pub fn install_common_role_release_v2(&mut self, value: CommonRoleReleaseV2) -> Result<(), String> {

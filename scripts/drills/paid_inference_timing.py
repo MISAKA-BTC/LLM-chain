@@ -83,7 +83,7 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
         require(kind not in phases, 'duplicate paid attempt phase')
         phases[kind] = row
         if kind == 'inference_started':
-            starts[row['job_id']].append(int(row['host_monotonic_ns']))
+            starts[row['job_id']].append(row)
     require(len(boots) == 1, 'missing or incompatible local boot clocks')
     jobs = []
     for name in ('first', 'second'):
@@ -102,13 +102,17 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
                     and int(begin['host_monotonic_ns']) <= int(end['host_monotonic_ns']) <= int(ticket['host_monotonic_ns']),
                     'miner occurrence differs from the reviewed job')
         job = award['reservation']
+        # A reservation can be retried after a branch change. Only a start on
+        # the reviewed EXEC anchor and slot measures this selected job.
+        selected_start = min(int(r['host_monotonic_ns']) for r in starts[job]
+                             if r['execution_anchor'] == award['execClose'] and int(r['exec_slot']) == award['slot'])
         jobs.append(dict(job=job, claim=award['claim'], finalMarker=award['finalMarker'], award=award['award'],
-                         firstInferenceStartNs=min(starts[job]), qualifiedAttempts=[p['inference_started']['attempt_id'] for p in hits]))
+                         firstInferenceStartNs=selected_start, qualifiedAttempts=[p['inference_started']['attempt_id'] for p in hits]))
     first, second = jobs
     began, ended = (j['firstInferenceStartNs'] for j in jobs)
     require(first['job'] != second['job'] and first['claim'] != second['claim'] and began < ended,
             'expected two distinct newly inferred jobs in order')
-    require(not any(began <= min(times) <= ended for job, times in starts.items()
+    require(not any(began <= min(int(r['host_monotonic_ns']) for r in job_starts) <= ended for job, job_starts in starts.items()
                     if job not in (first['job'], second['job'])), 'another job started between the reviewed pair')
     elapsed = ended - began
     within_target = elapsed <= 600_000_000_000

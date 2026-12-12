@@ -243,9 +243,14 @@ struct Cli {
 
     /// Use the pinned profile of an isolated paid Devnet for node-backed operations.
     #[cfg(all(unix, feature = "paid-devnet"))]
-    #[arg(long, global = true, num_args = 3, value_names = ["MANIFEST", "SHA256", "ECONOMICS"],
+    #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 3, value_names = ["MANIFEST", "SHA256", "ECONOMICS"],
         conflicts_with_all = ["palw_drill_genesis_salt", "override_params_file"])]
     paid_devnet_profile: Vec<String>,
+
+    /// Apply the isolated ROLE release contract to the complete paid-devnet profile.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[arg(long, global = true, action = clap::ArgAction::Set, num_args = 2, value_names = ["FILE", "SHA256"], requires = "paid_devnet_profile")]
+    common_role_release_v2: Vec<String>,
 
     /// Independently pinned prospective rules on that same isolated paid genesis.
     #[cfg(all(unix, feature = "paid-devnet"))]
@@ -4303,6 +4308,9 @@ async fn run_cli() -> std::process::ExitCode {
                 } else if !cli.minimal_gc2_activation.is_empty() {
                     return Err("expected --minimal-gc2-activation FILE SHA256".into());
                 }
+                if let [path, pin] = cli.common_role_release_v2.as_slice() {
+                    params.install_isolated_role_release_v2_file(path.as_ref(), pin)?;
+                }
                 Ok(params)
             }) {
             Ok(params) => Some(std::sync::Arc::new(params)),
@@ -6047,6 +6055,21 @@ mod cli_surface_tests {
         // The sibling forwarder is deliberately untouched: `validator` forwards to a binary this
         // tree actually builds, which is the difference SA-4 turns on.
         assert!(Cli::command().find_subcommand("validator").is_some());
+    }
+
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[test]
+    fn isolated_profile_and_role_release_accept_only_one_pin_each() {
+        let profile = ["--paid-devnet-profile", "manifest", "digest", "economics"];
+        let role = ["--common-role-release-v2", "role.json", "digest"];
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(["misaka"].into_iter().chain(profile).chain(role)
+                .chain(extra.iter().copied()).chain(["palw", "vesting"]))
+        };
+        let parsed = parse(&[]).expect("one pinned profile and release");
+        assert_eq!(parsed.common_role_release_v2, ["role.json", "digest"]);
+        assert!(parse(&profile).is_err());
+        assert!(parse(&role).is_err());
     }
 
     /// **ADR-0152 P2-11 (T52): `palw vesting` names at most one payee** — a bond, an address or a

@@ -1455,6 +1455,8 @@ def main():
     p.add_argument('proposal', type=Path)
     p.add_argument('--paid-devnet', nargs=4, metavar=('VERIFIER', 'MANIFEST', 'SHA256', 'RELEASE_PROFILE'),
                    help='use the devnet-1 genesis and recovery terms checked by verify-paid-devnet')
+    p.add_argument('--common-role-release-v2', nargs=2, metavar=('FILE', 'SHA256'),
+                   help='apply the pinned ROLE release profile to isolated Devnet recovery review')
     output = p.add_mutually_exclusive_group()
     output.add_argument('--body-out', type=Path, help='write the exact bytes to sign')
     output.add_argument('--review-out', type=Path, help='write the complete public packet for each local common-authorize signer')
@@ -1497,12 +1499,19 @@ def main():
         local = None
         expected_stage_policy = ADOPTED_STAGE_POLICY_ID
         network, genesis, predecessor = 'testnet-12', GENESIS, PREDECESSOR
+        if args.common_role_release_v2 and not args.paid_devnet:
+            raise ValueError('--common-role-release-v2 requires --paid-devnet')
         if args.paid_devnet:
             verifier, path, pin, economics = args.paid_devnet
-            result = subprocess.run([verifier, 'devnet-1', path, pin, economics], capture_output=True, text=True)
+            command = [verifier, 'devnet-1', path, pin, economics]
+            if args.common_role_release_v2:
+                command.extend(['--common-role-release-v2', *args.common_role_release_v2])
+            result = subprocess.run(command, capture_output=True, text=True)
             if result.returncode:
                 raise ValueError(f"Devnet profile validation failed: {result.stderr.strip()}")
             local = json.loads(result.stdout)
+            if args.common_role_release_v2 and local.get('commonRoleReleaseV2', {}).get('inputSha256') != args.common_role_release_v2[1]:
+                raise ValueError('Devnet verifier did not attest the requested ROLE release input')
             if local.get('shortCourtProfile') is True:
                 expected_stage_policy = SHORT_DEVNET_STAGE_POLICY_ID
             if (local['network'] != 'devnet-1' or local['manifestSha256'] != pin

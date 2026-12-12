@@ -35,6 +35,15 @@ class PaidCadence(unittest.TestCase):
         with self.assertRaises(ValueError):
             match_paid_starts(self.rows, self.evidence, 'unknown')
 
+    def test_start_on_replaced_exec_anchor_cannot_shorten_selected_interval(self):
+        for row in self.rows[3:]:
+            row['host_monotonic_ns'] = str(int(row['host_monotonic_ns']) + 1)
+        orphan = dict(self.rows[3], attempt_id='orphan', execution_anchor='previous-tip',
+                      host_monotonic_ns='599000000000')
+        measured = match_paid_starts([*self.rows, orphan], self.evidence, 'accelerated')
+        self.assertEqual(measured['intervalNs'], 600_000_000_001)
+        self.assertFalse(measured['within600Seconds'])
+
     def test_receipts_without_new_actual_work_do_not_pass(self):
         for rows in ([], self.rows[3:], self.rows[1:], self.rows[:-1]):
             with self.subTest(rows=len(rows)), self.assertRaises(ValueError):

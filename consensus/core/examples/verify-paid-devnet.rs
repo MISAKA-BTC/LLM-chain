@@ -4,12 +4,23 @@ fn main() -> Result<(), String> {
     use std::path::Path;
 
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [network, manifest, digest, economics] = args.as_slice() else {
-        return Err("expected NETWORK MANIFEST SHA256 RELEASE_PROFILE".into());
+    let [network, manifest, digest, economics, options @ ..] = args.as_slice() else {
+        return Err("expected NETWORK MANIFEST SHA256 RELEASE_PROFILE [--common-role-release-v2 FILE SHA256]".into());
     };
     let manifest = kaspa_consensus_core::config::paid_devnet::GenesisManifest::load_pinned(network, Path::new(manifest), digest)?;
     let mut summary = manifest.summary().map_err(|e| e.to_string())?;
-    let params = manifest.assemble(Path::new(economics))?;
+    let mut params = manifest.assemble(Path::new(economics))?;
+    match options {
+        [] => {}
+        [flag, path, pin] if flag == "--common-role-release-v2" => {
+            params.install_isolated_role_release_v2_file(Path::new(path), pin)?;
+            summary["commonRoleReleaseV2"] = serde_json::json!({
+                "descriptor": params.palw_common_role_release_v2,
+                "inputSha256": pin,
+            });
+        }
+        _ => return Err("expected one --common-role-release-v2 FILE SHA256".into()),
+    }
     summary["consensusParamsId"] = params.consensus_params_id().to_string().into();
     summary["consensusScheduleId"] = params.consensus_schedule_id().to_string().into();
     let base = params.paid_devnet_manifest()

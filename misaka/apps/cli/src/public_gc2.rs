@@ -241,12 +241,28 @@ fn manifest_view(m: &IsolatedGc2Manifest) -> Result<Value, CliError> {
     }))
 }
 
+fn minimal_court_capacity(value: PublicMinimalActivationV1) -> Result<Value, CliError> {
+    let court = value.profile.court;
+    let [acquisition, filing, decision] = court.marker_counts().map_err(error)?;
+    Ok(json!({
+        "cycleId":value.profile.id(), "maxJobsPerCycle":value.profile.max_jobs_per_cycle,
+        "maxActiveClaims":court.max_active_claims, "networkStockBytes":court.network_stock_bytes,
+        "perWorkMaterialCapBytes":court.work_material_cap().map_err(error)?,
+        "serviceIntervalMs":court.service_interval_ms,
+        "claimServiceIntervalMs":court.claim_service_interval_ms().map_err(error)?,
+        "stageOffsetsFromOpeningMs":court.stages(0).map_err(error)?,
+        "markersPerClaim":{"acquisition":acquisition,"filing":filing,"decision":decision},
+    }))
+}
+
 fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
     let activation = configured.palw_public_gc2.and_then(|profile| profile.public_activation())
         .ok_or_else(|| error("configuration has no validated public GC2 activation"))?;
     let prior = configured.public_gc2_predecessor().ok_or_else(|| error("configuration has no explicit historical predecessor"))?;
     let mut rules = RulesInput::from(activation.rules);
     rules.adoption_v2 = activation.adoption_v2;
+    let (period, width) = activation.calendar();
+    let minimal = configured.palw_public_gc2.and_then(|profile| profile.public_minimal_activation());
     Ok(json!({
         "ok":true, "scope":"offline-public-testnet-12-configuration", "artifact":artifact,
         "consensusParamsId":configured.consensus_params_id(), "consensusScheduleId":configured.consensus_schedule_id(),
@@ -256,7 +272,16 @@ fn report(configured: &Params, artifact: Value) -> Result<Value, CliError> {
             "consensusIdentityId":prior.consensus_identity_id(),
         },
         "activation":activation.view().map_err(error)?,
-        "publicMinimalActivation":configured.palw_public_gc2.and_then(|p| p.public_minimal_activation()).map(|v| v.view()).transpose().map_err(error)?,
+        "publicMinimalActivation":minimal.map(|v| v.view()).transpose().map_err(error)?,
+        "configuredCapacity":{
+            "calendar":{"phaseCount":period,"phaseWidthDaa":width},
+            "sharedVectorAxes":["markers","carrierBytes","computeMass","transientMass","storageMass","verificationUnits"],
+            "ioBytesPerPosition":rules.shared.io_available,
+            "transportBytesPerPosition":rules.shared.transport_available,
+            "availabilityBasis":"Re-evaluate residual supply at the candidate position against retained obligations and ordinary reservations.",
+            "minimalCourt":minimal.map(minimal_court_capacity).transpose()?,
+            "physicalCapacityMeasured":false,
+        },
         "manifest":manifest_view(&activation.manifest)?, "rules":rules,
         "schedulePolicy":configured.palw_exec_schedule,
         "bootstrapAuditPerformed":false, "activationPerformed":false,

@@ -85,10 +85,25 @@ def main():
     parser.add_argument("--ports", type=int, nargs=4, required=True, help="four local wRPC ports, one tunnel per node")
     parser.add_argument("--initial-recovery-boundary", action="store_true",
                         help="calculate both activation cuts from this live pre-build fleet observation")
+    parser.add_argument("--role-release-v2", type=hash64, metavar="ASSIGNMENT", help="verify four original ROLE lots in the committed parent state")
+    parser.add_argument("--role-profile", help="fixed --print-paid-devnet-genesis V2 output")
+    parser.add_argument("--role-seats", help="expected state of slots 0..3, H=held and R=released")
+    parser.add_argument("--role-state-root", type=hash64, help="expected parent root from a prior observation at the same carrier")
     args = parser.parse_args()
+    if args.role_release_v2:
+        if not args.role_profile or not re.fullmatch("[HR]{4}", args.role_seats or ""):
+            parser.error("--role-release-v2 requires --role-profile and four --role-seats H/R values")
+    elif args.role_profile or args.role_seats or args.role_state_root:
+        parser.error("ROLE observation inputs require --role-release-v2")
     with ExitStack() as stack:
         clients = [stack.enter_context(closing(WsRpc(port=port, timeout=90))) for port in args.ports]
         report = observe(clients, args.block)
+        if args.role_release_v2:
+            from tb1_role_release_observation import four_observations
+            with open(args.role_profile) as source:
+                profile = json.load(source)
+            report["roleReleaseV2"] = four_observations(clients, report, args.role_release_v2, profile,
+                                                       args.role_seats, args.role_state_root)
         if args.initial_recovery_boundary:
             report["initialRecoveryBoundary"] = recovery_boundary(report)
         print(json.dumps(report, indent=2))

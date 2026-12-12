@@ -1,5 +1,6 @@
 //! Archive handoff for a remote paid miner and the selected PANEL provider.
 mod follow;
+pub(super) mod tcp_meter;
 pub(super) fn inspect_authority(path: &Path, genesis: Hash64) -> CliResult { follow::inspect_authority(path, genesis) }
 use super::{
     PaidCheckpointPin, SignedStage, accepted_panel_policy_context, check_paid_profile, error,
@@ -163,9 +164,13 @@ pub(super) async fn upload(
                     .map(|sig| sig.as_slice().to_vec())
                     .map_err(|_| io_error("owner archive signature failed"))
             };
-            let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
-            configure_stream(&stream)?;
-            exchange::send(&mut stream, &local, &archive, chain, &provider, &sign)
+            tcp_meter::observe("miner-provider-upload", archive.genesis, archive.claim, address, configure_stream, |stream, initial| {
+                exchange::send_with_initial_receipt(stream, &local, &archive, chain, &provider, &sign, |receipt| {
+                    *initial = Some(serde_json::json!({
+                        "journalOffset":receipt.journal_offset, "tilesOffset":receipt.tiles_offset, "complete":receipt.complete,
+                    }));
+                })
+            })
         }).await.map_err(error)?;
         match transfer {
             Err(why) if retryable_transport(&why) => (),
