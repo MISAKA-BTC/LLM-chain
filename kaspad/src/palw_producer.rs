@@ -3023,7 +3023,8 @@ impl PalwProducerService {
             // model work, external award handoff and the draw outside the lock.
             #[cfg(feature = "private-integration-config")]
             let local_turn = if let Some(gate) = &self.local_publish
-                && facts.is_base_class && award_export.is_none()
+                && (facts.is_base_class || self.consensus_config.params.palw_tx_profile_at(facts.daa_score).is_some())
+                && award_export.is_none()
             {
                 let current = local_template_current(session, facts.chain_point, template.block.header.direct_parents());
                 let turn = palw_until_exit_v1(&self.shutdown.listener, gate.enter(current)).await

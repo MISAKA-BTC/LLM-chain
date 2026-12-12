@@ -477,11 +477,21 @@ fn the_tick_runs_every_carrier_site_through_the_one_scheduler_in_tick_order() {
     let gate = |site: &str| sites.count_code(&format!("slots.offers(PalwCarrierSiteV1::{site}, carrier_chain.inflight())"));
     assert_eq!(gate("ReadinessEscalated"), 1, "M1: the one escalated possession proof, ahead of the court queue");
     assert_eq!(gate("PriorityFirst"), 1);
+    // The fifth inspection reserves a licence turn. It is not a fifth
+    // submission. Keep the four existing submission checks independent.
+    let reserve = "let licence_turn = !duties.is_empty()
+        && funding.is_some()
+        && slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight())
+        && self.consensus_config.params.palw_rcore_plus_active_at(current_daa)
+        && reserve_licence_turn(";
+    let reservations = sites.count_code(reserve);
+    assert_eq!(reservations, 1, "only the funded R-core+ path can reserve a licence turn");
     assert_eq!(
-        gate("Own"),
-        4,
+        gate("Own").checked_sub(reservations),
+        Some(4),
         "the canonical claim, an evaluation claim (RFC-0004 A10), the class registration, the possession proofs"
     );
+    assert!(sites.contains_code("if funding.is_none() || !slots.offers(PalwCarrierSiteV1::Own, carrier_chain.inflight()) || reserve_main"));
     assert_eq!(
         gate("Licences"),
         4,

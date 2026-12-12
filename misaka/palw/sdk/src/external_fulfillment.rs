@@ -58,7 +58,7 @@ struct Entry {
 
 fn read<T: BorshDeserialize>(path: &Path) -> io::Result<Option<T>> {
     match File::open(path) {
-        Ok(file) => borsh::from_reader(file).map(Some),
+        Ok(mut file) => borsh::from_reader(&mut file).map(Some),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }

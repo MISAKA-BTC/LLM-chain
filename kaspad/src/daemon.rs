@@ -1861,7 +1861,8 @@ Do you confirm? (y/n)";
                 mining_manager.clone(),
                 flow_context.clone(),
             );
-            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone());
+            heartbeat.local_publish = palw_producer_service.as_ref().and_then(|producer| producer.local_publish.clone())
+                .or_else(|| config.params.palw_tx_profile.map(|_| Default::default()));
             Some(Arc::new(heartbeat))
         }
         (Some(_), None) => {
@@ -1884,7 +1885,7 @@ Do you confirm? (y/n)";
     // line above said why).
     let palw_round_producer_service = match &palw_duty_plan.round_lane {
         Ok(crate::palw_duties::PalwBondIdentityV1 { key_path, bond }) => {
-            Some(Arc::new(crate::palw_round_producer::PalwRoundProducerService::new(
+            let mut service = crate::palw_round_producer::PalwRoundProducerService::new(
                 crate::palw_round_producer::PalwRoundProducerConfig {
                     key_path: key_path.clone(),
                     bond: bond.clone(),
@@ -1897,7 +1898,11 @@ Do you confirm? (y/n)";
                 consensus_manager.clone(),
                 mining_manager.clone(),
                 flow_context.clone(),
-            )))
+            );
+            if config.params.palw_tx_profile.is_some() {
+                service.local_publish = palw_heartbeat_miner_service.as_ref().and_then(|h| h.local_publish.clone());
+            }
+            Some(Arc::new(service))
         }
         Err(_) => None,
     };
