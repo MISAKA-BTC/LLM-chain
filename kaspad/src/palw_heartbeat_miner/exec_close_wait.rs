@@ -1,4 +1,4 @@
-//! One local wait for the group bound to an exact EXEC parent. There is
+//! One local wait for an authorized duty at its exact selected close. There is
 //! no on-chain reservation, and peer arrivals can still win this position.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -8,15 +8,67 @@ use std::time::Duration;
 // Return early on a better template or a change of virtual parents.
 pub(super) const MAX_WAIT: Duration = Duration::from_secs(4);
 
-#[derive(Default)]
-pub(super) struct ExecWait(AtomicU64);
+use kaspa_consensus_core::{
+    Hash64,
+    api::ConsensusApi,
+    palw_tb1::{
+        common_role::{RoleSource, qualification_root},
+        rebootstrap::{RecoveryPurpose, RecoveryRound},
+        vss_public::successor_ready::{SuccessorReadyCut, selected_role_ready_cut},
+    },
+};
 
-impl ExecWait {
+fn at_close(schedule: &RecoveryRound, blue: u64, daa: u64) -> bool {
+    blue == schedule.vss_and_freeze_blue[5]
+        && daa < schedule.release_from_daa
+        && schedule.release_from_daa < schedule.deadline_exclusive_daa
+}
+
+fn role_ready(round: Hash64, ready: &SuccessorReadyCut) -> bool {
+    ready.round == round && qualification_root(ready).is_ok()
+}
+
+/// The publisher can be another node. Only observe existing selected-chain inputs;
+/// the responsible signer still constructs and funds its own carrier.
+pub(super) fn prepared_close(api: &dyn ConsensusApi, tip: Hash64, blue: u64, daa: u64) -> Option<RecoveryPurpose> {
+    let RoleSource::Common(epoch) = api.palw_tb1_role_source(tip).ok()?? else { return None };
+    let role = RecoveryPurpose::Role;
+    let schedule = &epoch.plan.rounds[role.ordinal() as usize];
+    if at_close(schedule, blue, daa) {
+        let parent_blue = api.get_header_blue_score(tip).ok()?;
+        if parent_blue.checked_add(1) != Some(blue) {
+            return None;
+        }
+        let span = parent_blue.checked_sub(schedule.vss_and_freeze_blue[0])?;
+        let ready = selected_role_ready_cut(api, tip, span).ok()??;
+        return role_ready(epoch.round_ref(role), &ready).then_some(role);
+    }
+    let purpose = [RecoveryPurpose::Exec, RecoveryPurpose::Panel]
+        .into_iter()
+        .find(|p| at_close(&epoch.plan.rounds[p.ordinal() as usize], blue, daa))?;
+    let ready = api.palw_tb1_joint_ready(tip).ok()??;
+    let prepared = api.palw_tb1_prepared_mining_epoch(tip, ready.plan).ok()??;
+    if prepared.assignment != epoch.assignment || !ready.matches_common(&prepared) {
+        return None;
+    }
+    if purpose == RecoveryPurpose::Panel {
+        let [_, close, _] = api.palw_tb1_short_freeze(tip, epoch.round_ref(RecoveryPurpose::Exec)).ok()??;
+        let intake = api.palw_tb1_common_panel_intake(tip, close, daa, &[]).ok()?;
+        if intake.tip != tip || intake.target_blue != blue || intake.close != close {
+            return None;
+        }
+    }
+    Some(purpose)
+}
+
+#[derive(Default)]
+pub(super) struct CloseWait(AtomicU64);
+
+impl CloseWait {
     /// Never keep a position open across retries or a reorg. The high-water
     /// mark affects only whether this worker sleeps, never block eligibility.
-    pub(super) fn take(&self, blue: u64, daa: u64, prepared: Option<(u64, u64, u64)>) -> bool {
-        let Some((close, release, end)) = prepared else { return false };
-        blue == close && daa < release && release < end && self.0.fetch_max(blue, Ordering::Relaxed) < blue
+    pub(super) fn take(&self, blue: u64) -> bool {
+        self.0.fetch_max(blue, Ordering::Relaxed) < blue
     }
 }
 
@@ -24,28 +76,61 @@ impl ExecWait {
 mod tests {
     use super::*;
 
+    fn schedule(close: u64, release: u64, end: u64) -> RecoveryRound {
+        RecoveryRound {
+            vss_and_freeze_blue: [1, 2, 3, 4, 5, close],
+            release_from_daa: release,
+            deadline_exclusive_daa: end,
+            freeze_policy: Hash64::default(),
+        }
+    }
+
     #[test]
     fn only_at_the_prepared_exec_position_before_release() {
-        let wait = ExecWait::default();
-        let cut = Some((3642, 1823, 1844));
-        assert!(!wait.take(3642, 1818, None));
-        assert!(!wait.take(3641, 1818, cut));
-        assert!(!wait.take(3643, 1818, cut));
-        assert!(!wait.take(3642, 1823, cut));
-        assert!(!wait.take(3642, 1818, Some((3642, 1823, 1823))));
-        assert!(wait.take(3642, 1818, cut));
-        assert!(!wait.take(3642, 1819, cut));
+        let exec = schedule(3642, 1823, 1844);
+        assert!(at_close(&exec, 3642, 1818));
+        assert!(!at_close(&exec, 3641, 1818));
+        assert!(!at_close(&exec, 3643, 1818));
+        assert!(!at_close(&exec, 3642, 1823));
+        assert!(!at_close(&schedule(3642, 1823, 1823), 3642, 1818));
+    }
+
+    #[test]
+    fn role_and_panel_only_use_their_own_original_marker() {
+        let role = schedule(3172, 1597, 1629);
+        let panel = schedule(3010, 1509, 1533);
+        assert!(at_close(&role, 3172, 1582));
+        assert!(at_close(&panel, 3010, 1501));
+        assert!(!at_close(&role, 3171, 1582));
+        assert!(!at_close(&role, 3172, 1597));
+        assert!(!at_close(&panel, 3172, 1582));
+    }
+
+    #[test]
+    fn only_the_selected_role_round_with_qualified_dealers_can_yield() {
+        use kaspa_consensus_core::palw_tb1::qualification::Tb1VssEnd;
+        let role = Hash64::from_u64_word(31);
+        let mut cut = SuccessorReadyCut {
+            round: role,
+            cut: Hash64::from_u64_word(32),
+            ends: [Some(Tb1VssEnd { transcript_root: [1; 64], end_anchor: [2; 64] }); 4],
+            holders: std::array::from_fn(|_| [0, 1, 2].into_iter().collect()),
+        };
+        assert!(role_ready(role, &cut));
+        assert!(!role_ready(Hash64::from_u64_word(30), &cut));
+        cut.holders[0].clear();
+        cut.holders[1].clear();
+        assert!(!role_ready(role, &cut));
     }
 
     #[test]
     fn bounded_once_across_rebuilds_and_forks() {
-        let wait = ExecWait::default();
-        let first = Some((2962, 1483, 1504));
-        assert!(wait.take(2962, 1478, first));
-        assert!(!wait.take(2962, 1478, first));
-        assert!(wait.take(3642, 1818, Some((3642, 1823, 1844))));
-        assert!(!wait.take(2962, 1478, first));
-        assert!(!wait.take(3642, 1817, Some((3642, 1822, 1843))));
-        assert!(MAX_WAIT > Duration::from_millis(786));
+        let wait = CloseWait::default();
+        for blue in [2962, 3010, 3172, 3642] {
+            assert!(wait.take(blue));
+            assert!(!wait.take(blue));
+        }
+        assert!(!wait.take(3172));
+        assert!(MAX_WAIT > Duration::from_millis(1891));
     }
 }

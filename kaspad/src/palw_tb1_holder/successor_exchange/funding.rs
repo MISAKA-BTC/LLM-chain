@@ -1155,7 +1155,17 @@ impl Exchange {
             return Ok(None);
         }
         let epoch = if common_active { native.palw_tb1_role_source(tip)? } else { None };
-        let next = fees.next;
+        // A first-generation payer also has one exact ROLE freeze position.
+        // Give its own existing signed fee entry the first lookup on that
+        // parent, as the successor payer does; all funding checks below apply.
+        let next = epoch.as_ref().and_then(|source| {
+            let RoleSource::Common(epoch) = source else { return None };
+            let blue = head.blue_score.checked_add(1)?;
+            if !source.schedule().accepts_role_freeze_at(blue, native.get_virtual_daa_score()) {
+                return None;
+            }
+            fees.rows.iter().position(|(id, name, _)| *id == epoch.assignment && name == "role-freeze.packet")
+        }).unwrap_or(fees.next);
         let count = fees.rows.len();
         for offset in 0..count {
             let index = (next + offset) % count;

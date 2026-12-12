@@ -289,7 +289,7 @@ pub struct PalwHeartbeatMinerService {
     pub(crate) local_publish: Option<crate::palw_producer::local_publish::LocalPublish>,
     config: PalwHeartbeatMinerConfig,
     #[cfg(feature = "private-integration-clock")]
-    exec_wait: exec_close_wait::ExecWait,
+    close_wait: exec_close_wait::CloseWait,
     local_mad2_path: Option<std::path::PathBuf>,
     consensus_manager: Arc<ConsensusManager>,
     mining_manager: MiningManagerProxy,
@@ -367,7 +367,7 @@ impl PalwHeartbeatMinerService {
         };
         Self {
             #[cfg(feature = "private-integration-clock")]
-            exec_wait: Default::default(),
+            close_wait: Default::default(),
             local_publish: None,
             local_mad2_path,
             config,
@@ -792,27 +792,25 @@ impl PalwHeartbeatMinerService {
             adapted.selected_parent_hash == parent && adapted.block.transactions.len() > 1
                 && earliest <= kaspa_core::time::unix_now()
         });
-        // Only the isolated paid worker competes with this local empty
-        // heartbeat. Do not hold the submit lock, advance the clock or
-        // change the template. Re-enter the normal builder after one wait.
+        // An exact-close carrier may arrive from another holder over P2P.
+        // Yield a local empty template once; new transactions and parents
+        // still take the ordinary template and validation path.
         #[cfg(feature = "private-integration-clock")]
         if watch_empty && kaspa_core::time::test_clock::active() && self.flow_context.config.params.is_paid_devnet() {
             let tip = template.selected_parent_hash;
             let blue = header0.blue_score;
             let daa = header0.daa_score;
             let expected = parents.clone();
+            let started = std::time::Instant::now();
             let prepared = session.clone().spawn_blocking(move |api| {
-                use kaspa_consensus_core::palw_tb1::rebootstrap::RecoveryPurpose;
-                let ready = api.palw_tb1_joint_ready(tip).ok()??;
-                let epoch = api.palw_tb1_prepared_mining_epoch(tip, ready.plan).ok()??;
-                let exec = &epoch.plan.rounds[RecoveryPurpose::Exec.ordinal() as usize];
-                (ready.matches_common(&epoch) && api.get_sink() == tip && api.get_virtual_parents() == expected)
-                    .then_some((exec.vss_and_freeze_blue[5], exec.release_from_daa, exec.deadline_exclusive_daa))
+                let purpose = exec_close_wait::prepared_close(api, tip, blue, daa)?;
+                (api.get_sink() == tip && api.get_virtual_parents() == expected).then_some(purpose)
             }).await;
-            if self.exec_wait.take(blue, daa, prepared) {
-                info!("[{PALW_HEARTBEAT}] waiting once for paid EXEC at parent={tip} blue={blue} daa={daa}");
+            if let Some(purpose) = prepared.filter(|_| self.close_wait.take(blue)) {
+                let duty = purpose.name();
+                info!("[{PALW_HEARTBEAT}] waiting once for paid {duty} at parent={tip} blue={blue} daa={daa}");
                 let reason = tokio::select! {
-                    live = self.tick(exec_close_wait::MAX_WAIT) => {
+                    live = self.tick(exec_close_wait::MAX_WAIT.saturating_sub(started.elapsed())) => {
                         if !live { return Ok(PassOutcomeV1::Idle); }
                         "bounded wait elapsed"
                     },
@@ -823,7 +821,7 @@ impl PalwHeartbeatMinerService {
                         }
                     } => "virtual parents moved",
                 };
-                info!("[{PALW_HEARTBEAT}] EXEC wait ended at parent={tip} blue={blue}: {reason}");
+                info!("[{PALW_HEARTBEAT}] {duty} wait ended at parent={tip} blue={blue}: {reason}");
                 mining.clear_cached_template();
                 return Ok(PassOutcomeV1::Waited);
             }
@@ -840,14 +838,14 @@ impl PalwHeartbeatMinerService {
             if let Some(pool) = historical_grind {
                 use rayon::prelude::*;
                 let prepared = private_heartbeat::PreparedHeartbeat::new(&header0, network_id.as_bytes(), heartbeat_work_log2);
-                let auxiliary = private_heartbeat::PrivateNonceSource::for_header(&header0, &network_id, heartbeat_work_log2);
+                let mut auxiliary = private_heartbeat::PrivateNonceSource::for_header(&header0, &network_id, heartbeat_work_log2);
                 // A local accelerator can finish well before a full CPU search window.
                 let window = if auxiliary.is_some() { 256 } else { NONCES_PER_CHECK };
                 let outcome = grind_nonce_windows_v1(
                     NONCES_PER_TEMPLATE,
                     window,
                     |range| {
-                        auxiliary.as_ref().and_then(|source| source.verified(&solves)).or_else(|| {
+                        auxiliary.as_mut().and_then(|source| source.poll(&solves)).or_else(|| {
                             pool.install(|| range.into_par_iter().find_any(|&nonce| prepared.solves(nonce) && solves(nonce)))
                         })
                     },
@@ -860,7 +858,7 @@ impl PalwHeartbeatMinerService {
                 if outcome == GrindOutcomeV1::Superseded
                     && let Some(nonce) = signal.final_reply(
                         || !shutting_down() && watcher.get_virtual_parents() == parents,
-                        || auxiliary.as_ref().and_then(|source| source.verified(&solves)),
+                        || auxiliary.as_mut().and_then(|source| source.verified(&solves)),
                     )
                 {
                     return GrindOutcomeV1::Found(nonce);
