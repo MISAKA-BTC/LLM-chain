@@ -2925,7 +2925,11 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
                         .filter_map(|t| borsh::from_slice::<PalwLifecycleTxPayloadV2>(&t.payload).ok())
                         .map(|p| p.object)
                         .collect::<Vec<_>>();
+                    // The legacy answer and its demand belong to the same DA session.
+                    // Staged courts authenticate the carried binding and their own
+                    // acquisition requests in the corresponding monitor below.
                     if !case.native_prefix() && !case.staged_tokenizer() {
+                        assert!(demanded, "the legacy exact court acquired its demanded binding");
                         assert!(
                             chain.history[service_start..]
                                 .iter()
@@ -3096,9 +3100,6 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
                         }
                     }
                     assert!(reserved);
-                    if !case.staged_tokenizer() {
-                        assert!(demanded, "the legacy exact court acquired its demanded binding");
-                    }
                     assert!(chain.tc.palw_fraud_filer_status_v1(bond).unwrap().live.iter().all(|r| r.claim_id != claim));
                     eprintln!(
                         "[service-public] exact {case:?} conviction plus all {} Valid signer sanctions/reveals at DAA {}, producer collateral {} -> {}, kind4 consumed {} additional amount {}",

@@ -6,6 +6,7 @@ use kaspa_consensus_core::{
     palw_offence_attribution_v1::PalwExecutorRefutedEvidenceV1,
     palw_offence_v1::PalwPanelContradictionV1,
     palw_prefix_family_court_v1::PalwPrefixFamilyCursorV1,
+    palw_prefix_public_source_v1::{PalwPrefixPublicAnswerActionV1 as Answer, PalwPrefixPublicAnswerUnitV1 as Unit},
     palw_staged_bundle_v1::PalwStagedFamilyV1,
     palw_staged_court_state_v1::PalwStagedOwnedCursorV1,
 };
@@ -168,8 +169,8 @@ impl Monitor {
         let seed = seeds[0];
         assert_eq!(Hash64::from_bytes(seed.signing_message().try_into().unwrap()), reference.seed_id);
         assert!(matches!(seed.auxiliary, Some(PalwAuxiliaryPublicCourtSeedV1::PublicPrefix { slots: 7, prefix_tokens: 2, .. })));
-        let mut demands = 0;
-        let mut answers = 0;
+        let mut demands = BTreeSet::new();
+        let mut finished = BTreeSet::new();
         let mut bundle_id = None;
         let mut activated = false;
         for object in carriers {
@@ -203,14 +204,23 @@ impl Monitor {
                     assert!(activated, "prefix continuations follow the actual child activation");
                     assert_eq!(movement.seed_id, reference.seed_id);
                     match action {
-                        PalwConstraintStreamActionV1::PrefixPublicDemand(_) => demands += 1,
+                        PalwConstraintStreamActionV1::PrefixPublicDemand(demand) => {
+                            let id = Hash64::from_bytes(movement.signing_message().try_into().unwrap());
+                            assert!(demands.insert((id, demand.cursor_id)), "duplicate public demand");
+                        }
                         PalwConstraintStreamActionV1::PrefixPublicAnswer(answer) => {
                             assert_eq!(
                                 answer.answerer,
                                 chain.view(claim).producer,
                                 "the actual custodian service answered retained original material"
                             );
-                            answers += 1;
+                            let key = (answer.demand_id, answer.cursor_id);
+                            assert!(demands.contains(&key), "answer lacks a matching signed public demand");
+                            if matches!(&answer.action, Answer::Finish)
+                                || matches!(&answer.action, Answer::Batch(units) if matches!(units.last(), Some(Unit::Finish)))
+                            {
+                                assert!(finished.insert(key), "duplicate completion of a public demand");
+                            }
                         }
                         PalwConstraintStreamActionV1::Prefix(_) | PalwConstraintStreamActionV1::PrefixBatch(_) => {}
                         _ => panic!("native exact-prefix case must not route through other courts or DA collection"),
@@ -219,7 +229,8 @@ impl Monitor {
             }
         }
         assert!(activated, "the carried prepaid bundle activated the convicted prefix child");
-        assert!(demands > 0 && answers >= demands, "signed automatic custodian answers fulfilled every demanded original leaf");
+        assert!(!demands.is_empty(), "the public prefix court must request original leaves");
+        assert_eq!(finished, demands, "each signed public leaf demand has a matching completed answer");
         let original = chain
             .history
             .iter()
