@@ -1,0 +1,27 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paid_cycle_capacity import resource_bound
+
+
+class CycleBounds(unittest.TestCase):
+    def measure(self, kind, amount, limit, *, prior=0, hold=None, cycles=36):
+        spec = dict(resource='test', unit='units', scope='one payer', basis='fixture',
+                    kind=kind, prior=prior, capacity=limit,
+                    obligations=[dict(arrival='accepted', amount=amount, holdSeconds=hold)])
+        return resource_bound(spec, {'accepted': 1}, cycles, 600)
+
+    def test_exclusive_release_and_held_tail(self):
+        self.assertEqual(self.measure('stock', 10, 360, hold=21600, cycles=37)['peakUnderScenario'], 360)
+        self.assertEqual(self.measure('stock', 10, 360, hold=21601, cycles=37)['status'], 'exceeds')
+        self.assertEqual(self.measure('stock', 10, 360, cycles=37)['status'], 'exceeds-if-tail-persists')
+
+    def test_initial_debt_drains_and_deficit_accumulates(self):
+        self.assertEqual(self.measure('service', 9, 10, prior=15, cycles=30)['endServiceBacklogUnderScenario'], 0)
+        self.assertEqual(self.measure('service', 11, 10, prior=15, cycles=30)['endServiceBacklogUnderScenario'], 45)
+
+    def test_missing_measurements_are_not_zero_cost_qualifications(self):
+        self.assertEqual(self.measure('service', None, 100)['status'], 'unknown')
+        self.assertEqual(self.measure('stock', 10, None, hold=600)['status'], 'unknown')

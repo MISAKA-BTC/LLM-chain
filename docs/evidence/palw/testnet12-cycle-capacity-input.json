@@ -1,0 +1,201 @@
+{
+  "model": "SmolLM2 fixed input with 343216384-byte archive",
+  "profile": "cross-profile planning illustration; per-axis source and conditions apply",
+  "cycleSeconds": 600,
+  "resources": [
+    {
+      "resource": "retained archives",
+      "kind": "stock",
+      "unit": "bytes",
+      "scope": "one archive host, distinct data, one full copy per accepted Claim",
+      "basis": "/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/private6/retained6.json; six-hour window scenario only",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 343216384,
+          "holdSeconds": 21600
+        }
+      ]
+    },
+    {
+      "resource": "selected Panel execution",
+      "kind": "service",
+      "unit": "microseconds",
+      "scope": "one reserved worker, one complete replay per assigned Claim",
+      "basis": "/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/private6/retained6.json; median fixed replay incl. inventory, excludes transfer/queue",
+      "capacity": 600000000,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 14095423
+        }
+      ]
+    },
+    {
+      "resource": "archive transfer",
+      "kind": "service",
+      "unit": "TCP payload bytes",
+      "scope": "one sender, one full cold copy per assigned Claim; additional Court demand unknown",
+      "basis": "/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/private6/retained6.json; payload lower bound only",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 343216384
+        },
+        {
+          "arrival": "cases",
+          "amount": null
+        }
+      ]
+    },
+    {
+      "resource": "miner collateral",
+      "kind": "stock",
+      "unit": "sompi",
+      "scope": "one assigned miner; no releases stress case",
+      "basis": "/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/unsigned-next-stage-authorization-plan.json; isolated contingent maximum only",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 1778248056000,
+          "holdSeconds": null
+        }
+      ]
+    },
+    {
+      "resource": "Panel collateral",
+      "kind": "stock",
+      "unit": "sompi",
+      "scope": "one assigned Panel; no releases stress case",
+      "basis": "/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/unsigned-next-stage-authorization-plan.json; isolated contingent maximum only",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 1778248056000,
+          "holdSeconds": null
+        }
+      ]
+    },
+    {
+      "resource": "supplier collateral",
+      "kind": "stock",
+      "unit": "sompi",
+      "scope": "one assigned supplier; no releases stress case",
+      "basis": "/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/unsigned-next-stage-authorization-plan.json; isolated contingent maximum only",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": 20165333013,
+          "holdSeconds": null
+        }
+      ]
+    },
+    {
+      "resource": "Court-specific retained evidence",
+      "kind": "stock",
+      "unit": "bytes",
+      "scope": "one provider; incremental bytes beyond existing archive",
+      "basis": "requires case-specific size and original resolution time",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "cases",
+          "amount": null,
+          "holdSeconds": null
+        }
+      ]
+    },
+    {
+      "resource": "immature award outputs",
+      "kind": "stock",
+      "unit": "sompi",
+      "scope": "one reward recipient on the selected branch",
+      "basis": "Use actual awarded amount and contract maturity, including unresolved cases.",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "awards",
+          "amount": null,
+          "holdSeconds": null
+        }
+      ]
+    },
+    {
+      "resource": "ROLE liability lots",
+      "kind": "stock",
+      "unit": "sompi",
+      "scope": "one selected holder, no netting across generations",
+      "basis": "Record accepted close amount and original release or court settlement for the same lot.",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "roles",
+          "amount": null,
+          "holdSeconds": null
+        }
+      ]
+    },
+    {
+      "resource": "peak Panel host memory",
+      "kind": "stock",
+      "unit": "bytes",
+      "scope": "one selected Panel host",
+      "basis": "Requires simultaneous worker reservations, shared weights, KV, temporary and system headroom.",
+      "capacity": null,
+      "prior": 0,
+      "obligations": [
+        {
+          "arrival": "claims",
+          "amount": null,
+          "holdSeconds": null
+        }
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "1-claims-0-new-cases-36-cycles",
+      "cycles": 36,
+      "arrivalsPerCycle": {
+        "claims": 1,
+        "cases": 0,
+        "awards": 1,
+        "roles": 1
+      }
+    },
+    {
+      "name": "2-claims-1-new-cases-144-cycles",
+      "cycles": 144,
+      "arrivalsPerCycle": {
+        "claims": 2,
+        "cases": 1,
+        "awards": 2,
+        "roles": 1
+      }
+    },
+    {
+      "name": "4-claims-4-new-cases-1008-cycles",
+      "cycles": 1008,
+      "arrivalsPerCycle": {
+        "claims": 4,
+        "cases": 4,
+        "awards": 4,
+        "roles": 1
+      }
+    }
+  ]
+}

@@ -1,5 +1,189 @@
 # 実装計画と進捗
 
+## 600秒周期の依存関係と検証順
+
+先行Jobの資料配送と後続Jobの通常登録・推論を並行化し、停止後の配送再開を含めて固定版で確認する。続いて実選択枝の共有枠、役務ごとのCPU・RAM、資料保持・資金拘束の増減を同一時刻に採取する。 [状態遷移と依存](docs/devnet/testnet12-cycle-dependencies.md)・[モデル別実測](docs/devnet/testnet12-model-throughput.md)・[公開枠と累積義務](docs/devnet/testnet12-public-capacity-evidence.md)
+
+## 2026-12-12 14:55 JST　隔離35932d9e終了、新規Claim 0/2
+
+会期は12:54:47から全体上限7,200秒まで。設定作業は1,363.795秒（上限3,000秒）、資本実効待ちは4,759.245秒。DAA 1452の資本、同一台帳のPreflight（1回目で許可）、通常worker 11本の起動を確認。初回Job `7f2d667a…` の実推論は17.147秒、元Ticketは自然落選し送信取引は0。後継の実推論開始は0。新規Claim・G14完全再実行・4台Final・受賞・報酬拘束は各0。600秒の推論開始間隔は未測定。[通常Minerの計測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/ordinary-workers/timing/events.local-paid.miner-0.5032-86f7ebfa72b759402e4d8cff55ab95de.jsonl)・[起動許可](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/lifecycle-admitted.json)・[セットアップ実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/setup-timing.json)
+
+4台の共通枝にROLE Ready 16/16とBlue 3172があり、同ブロックのROLE freezeが欠落した。指定費用を持つnode-3には署名意図が保存されず、node-1の空heartbeatは親の出現から241 msで同位置を消費した。前回成功時は1.891秒。後継KEY・HCR・EXECに必要なこの遷移を優先して修正・検証する。両EXECの指定Blue 2962→3642の実生成時刻差は761.148秒。隔離の100倍上限下でも、通常heartbeatの120秒＋猶予20秒を62秒刻みで満たすには3刻みを要する。候補の時計見積もりにはこの140秒を使い、固定した処理速度を実走で評価する。[ROLE両会期の比較](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-freeze-3172-comparison.json)・[4台の履歴](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/read-history.log)
+
+最後の資源標本はDAA 1939／Blue 3887。会期は元の時間上限で終了コード1、8ノードは各0で終了しDBを保全した。追加genesis 1回の承認枠は消費済み。旧会期の署名・資金・元期限を引き継ぐ再実行は行わない。ROLE V2は今回無効。次の新規会期は修正版の一括検証後、対象版・発効条件・費用と時間上限を特定して判断する。[会期終了](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/exit.json)・[ノード終了](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/native-close-1797054888127218000.json)
+
+### 14:58 JST　実走後の修正を固定
+
+`d2aab30c4fde020cda2ca446f9ef50d83f469ad3`（親 `96177e8df`）で、正規ROLE・PANEL・EXECの指定Blueの空heartbeat待機、指定holder側の費用確認順、nonceの重複照合、140秒のheartbeat条件を使う隔離時計見積もりを固定した。選択親・必要なReady・元期限を照合し、同じBlueの待機は最大4秒を1回に限る。47.5秒刻みと処理時間20%短縮を合わせた587.454秒は比較見積もりで、実測の合格とは区別する。次の新規会期の時計設定は未確定。
+
+固定版の時計・計測・ROLE台帳・fleetのPython回帰16件が通過し、[実checkoutの埋込commit](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/actual-commit.log)を照合した。Mac候補の[一括ビルド記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/private-input.json)に通常Node・CLIと隔離版の結果を連結する。旧Mac生成物21本の内容と参照を確認して整理し、整理直後の実空きは28,235,952,128 B。[整理証跡](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/release-sources-s2kx4gzg/retired-executables.json)
+
+## 2026-12-12 13:57 JST　配布前の停止DB照合と次の検証版
+
+Seat5・Seat7の停止DBは2台合計1,903ファイル・13,079,634,641 B。各ファイルの内容が停止時manifestのSHA-256と一致し、照合前後で稼働中の公開ノードのPIDは一致した。[Seat5の照合票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/linux-stopped-db-hash-01/seat5-verify.json)・[Seat7の照合票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/linux-stopped-db-hash-01/seat7-verify.json)。公開候補を用いたDB移行・復元は今後の検証項目。
+
+隔離運転中の `1c2f9459d` を親に、次回検証用ソース17ファイルを `96177e8df6889d615ec69c0062dddb4df3366e29`（tree `f82c4a11b2020b85c5464c7cc74743e6ba680258`）でローカルに固定した。[検証用Gitリポジトリ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/release-sources-s2kx4gzg/candidate.git)のrefは `refs/heads/codex/t12-release-observation`。4台のROLE台帳行からのroot再計算・再起動後の照合、分岐変更後の計測、署名済み受領記録とTCP接続別バイト数の観測、停止DBの独立コピー照合を含む。PythonのROLE・fleet・計測回帰は合計14件通過。Rust一括ビルド、物理搬送の実測、新規ROLEの実解除は未実施。稼働中の会期は起動時のバイナリ・設定を使用する。
+
+## 2026-12-12 13:15 JST　隔離 35932d9e の初期配賦完了
+
+固定版 `1c2f9459d3fa435eb52ca5c002548467aa8bf708` の追加1回は12:54:47 JSTに開始済み。4席の初期KEYが選択枝に入り、321件の異なる出力を確認した。合計410.615 BILI、分割手数料0.8025 BILI。運転スクリプトが予定の8台のholderへ切り替え、全8台が同じ時計値に応答した。モデル資本実効化、2件の推論開始・Claim・Final・受賞、600秒間隔はこの時点で未確認。[起動記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/launch.json)・[配賦](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/initial-setup/execution/all-321-allocations.json)・[段階記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/stages.ndjson)・[8台の応答](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/active-fresh-eight-ack.json)
+
+次の担当はこの運転の終了記録と通常workerの計測を引き継ぐ。署名前に固定したこのgenesisではROLE解除V2は無効。解除V2の検証には発効済みの契約、元期限前後の4台のrootと拘束額、再起動・IBD・reorg後の照合が別途必要。[固定版の検査範囲](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/private6/offline-verification.json)
+
+### 同じ会期の初期セットアップの照合
+
+4観測者がDAA 48／Blue 98で同じ復旧を確認し、KEYの選択点はDAA 53・55・59・61。モデル資本201.65333013 BILIの予約をDAA 75で観測した。実効化の確認点はDAA 1452。[セットアップ照合票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/checkpoint.json)
+
+次候補の600秒計測では、同じ予約IDに分岐変更前の推論があるとき、選択されたEXECのanchorとslotに合致する最初の開始を使う。異なる親の開始時刻が599秒、選択側の実間隔が600秒+1 nsの例を含む対象回帰5件が通過した。実走版の計測コードは起動時のまま。[計測実装](scripts/drills/paid_inference_timing.py)・[回帰](scripts/drills/tests/test_paid_inference_timing.py)
+
+### 公開前に残る3項目の実行先
+
+| 項目 | 現時点の成果 | 合格に必要な次の証跡 |
+| --- | --- | --- |
+| [ROLE解除V2](docs/devnet/testnet12-role-v2-verification.md) | 次候補の隔離Node・CLI・復旧レビューで同一の発効記述とSHAを指定できるようにした。旧8 BILIはDAA 2033〜2035の4台で照合済み | 固定ビルド、発効済み新規契約で期限前後の解除額と4台のroot、restart・IBD・reorg |
+| [Court・共有枠・経済容量](docs/devnet/testnet12-public-capacity-evidence.md) | 公開・隔離の計測元と単位を整理。次候補の公開GC2検査CLIでcalendar幅・位置別上限・Minimalサービス間隔を出力する変更を追加 | CLIのビルドと実出力、同じ選択親での競合、実搬送と6時間保持のピーク、実受賞後の会計 |
+| [Linux配布・公開DB移行](docs/devnet/testnet12-linux-db-migration.md) | IBM・host95の停止DB計1,912ファイルの名前とサイズが目録と一致。先行候補1c2向けLinuxビルドの入力を照合 | 最終ソース固定後に通常Node・CLIをビルドし、DBの各ファイル内容、移行・復旧、配布SHAを照合 |
+
+運転版 `1c2f9459d` と通常ソースを直接比較し、新たな差分は8ファイル。ROLE設定・公開容量CLI・600秒計測を含む[差分スナップショット](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-public-capacity-review/379fe6bb817e7a1471b8c63fe58ddb5dd06469225d9721c70559322ee80c1a75/candidate.patch)は17,298 Bで、同固定版への `git apply --check` が通過。Rust型検査と固定版の一括ビルドは残る。
+
+隔離CLIの再審査で、同じ発効指定を重ねると複数引数がまとまり、指定が無視され得る経路を確認した。前身profileとROLE記述のどちらも重複を引数解析で拒否するよう修正し、1組の受理と各重複の拒否を次の固定版の回帰に追加した。構文と[更新差分](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-public-capacity-review/2a4fb1a025bde43c33887de074b08f9d2bc2f4d2f898aecf7e49e6603042f056/candidate.patch)の適用を確認。Rust回帰の実行は一括検証時。
+
+<!-- t12-fence-sync-72005980 -->
+## 2026-12-12 12:27 JST　追加隔離 72005980 の記録
+
+**公開判定は保留。** 別承認の隔離1回を `7d6dfb8b1cdf4e8f262e309959c6b185d39a650e` で使用。旧台帳と旧8 BILIを保全し、独立した鍵・DB・テスト資金を使用した。8ノードと4観測者はMac Studio上で1人が管理する。初回・後継ともにJoint Readyを選択枝と署名要求で照合。初回の有償推論は1件完了し、Ticketは自然落選した。後継EXECでは同居ノードのheartbeatが指定Blueを先に使用し、最後の受取先手数料の署名前に安全停止。2回目の推論開始なし。Claim・完全再実行・G14 Final・自然受賞・報酬拘束は各0件。600秒間隔は未測定。4台一致のDAA 1818／Blue 3642で8台とも終了。今回の承認枠は使用済みで、再開・署名の使い回しは行わない。次の隔離1回に限り条件付きで別途承認済み。下記の条件が成立するまでは新genesisを作成しない。 [実走と停止の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/result.json)
+
+新規ROLE解除V2を検証用 `de92771df828be922470233c14d0acbacf97d192` で固定し、同じ38ファイルの差分を作業ツリーに反映した。Rust対象483件中480件合格、失敗0件。手動容量計測3件は未実行。旧8 BILIは元の拘束を維持し、公開網の発効DAAは未設定。今回の隔離実走は従来版のためV2の現物検証には数えない。 後継EXECの競合対策を別の検証コピー `86d8a07a676158d26e92893e18ac40f4f1d125e9` で固定し、2ファイルを反映。関連12試験が通過。実ノードでの再検証は未実施。 後継のVSS通信後の待機を含む統合版 `1c2f9459d3fa435eb52ca5c002548467aa8bf708` の同じ43ファイルを元の作業ツリーで照合した。通常Mac版ノード・CLIはROLE版 `de92771df` でビルド済み。統合版は運転スクリプト663件、実装に関連する13件、隔離時計12件、保存済みのMetal 3件が通過した。新genesisでの追加1回はビルド、回帰、実モデルの短縮確認が前提。現時点で未使用。 [検証範囲](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/exec-window-control-01/scope.json)
+
+[初回復旧と321件の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/checkpoint.json)・[実走の段階記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-fence-sync-01/runtime-eight-1797038263820667000/stages.ndjson)
+
+- 起動前の39試験が通過。DAA 9のブロック伝播は3台で20.857〜21.006秒。120秒の再同期待ちで通過し、DAA 40で起動時の4台と再照合した。DAA 51／Blue 104で復旧取引・割当・commitmentが4台一致。復旧手数料554,025 sompi。初期KEYの4台確認はDAA 67、70、73、77。
+- 321件の署名記録と送信結果の取引ID、送信額、確定記録の手数料を照合。配賦410.615 BILI、分割手数料0.8025 BILI、計411.4175 BILIで上限412.22 BILI以内。DAA 103でモデル資本201.65333013 BILIの予約を確認。初期設定の作業時間は資本実効待ち開始まで1180.597秒。初期設定上限3,000秒、実効待ちも含む全体上限7,200秒。設定済みの無人切替でHolderサービスを8台に接続した。
+- 経過時間は実時計、チェーンは隔離用の加速時計。推論間隔は同一bootの実推論開始2件から測る。EXEC締切の間隔や単体試験を代用しない。外部入金、旧資金の転用、公開有効化、VPSへの配備、QF1解除はいずれも行わない。
+
+### 初回と後継の実測
+
+- 実効化はDAA 1452。開始許可後に通常worker 11本を自動起動。初期設定は有償運転への移行まで1,225.576秒、資本実効待ちは3,226.192秒、閉鎖までの経過は5,382.985秒。初回復旧後の手動操作なし。停止時の4台の選択点とcommitmentは再照合済み。8台の終了コードはすべて0、管理プロセスは異常を検出して1で終了。DAA 2034の役務終了境界に未到達。部分照合でClaim候補なし。未決責任、資料保全、拘束残高の完全な終了確認はできていない。新旧DB、元の鍵、署名journal、資料を保持する。
+- [4台の選択履歴・VSSの席別照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/vss-live.json) はBlue 2630〜3610の981ブロック。初回PANELの2698を含む。初回EXEC・PANEL・ROLEは各交換60/60、選択受理16件ずつ。初回Joint Readyは2924。後継KEY 4席は3208〜3211、HCR 3214、権限移行3266。後継PANELは3330までに交換57/60、行12・交差45、Ready受理13件。ディーラー順に3・4・4・2席で3列が適格。後継EXECは60/60で16件受理。後継のJoint Ready搬送4件のうちMiner登録の準備元と一致したのは3605。後継ROLE 60/60、Ready窓は停止後。席別の時刻・余裕と制限付き警告を記録し、正確な再試行回数は未計測。
+- 初回はBlue 2962／DAA 1478、証明2976。Job `ba13f31c…` の有償推論は11:32:54.724〜11:35:14.533 JSTで、同一ホストの単調時計差139.808633秒。Ticket `e7c590b1…` は元target以上。Originalは送信なし。PANEL締切3010の採掘ログまで約36.521秒しかなく、5本の監視workerが3011で未受付終了を記録。当選時でも同じ所要時間では間に合わない。固定入力再生・実当選・公開時計の判定を分ける。
+- 後継は親 `00f28686…` の出現から785 msで同じノードのheartbeat `1af01c12…` がBlue 3642を占有。Miner登録と受取先3件、手数料0番と2番の署名は保存済み。1番の手数料は署名直前の親不一致で拒否。登録グループの封印・送信なし。元期限、署名束縛、親照合を維持する。初回と後継の指定Blueの採掘ログ差895.104秒、初回推論から後継位置まで870.114秒。いずれも開始間隔の合格証跡には使えない。
+- 実走の8台合計RSSは標本最大6,819,512,320 B、空き最小26,368,086,016 B。Metalの完了3区間は12.03〜12.89 MH/s、先頭当選nonceはすべて上位半分。初回EXEC〜Blue 3610の同一DAAの隣接324組中322組はヘッダ時刻差235〜245秒、中央値239.650秒。隔離時計の指示間隔と実効進行を区別する。PoW、合意と元日程は変更していない。
+
+### 後継EXECの競合修正と次の判定
+
+- [反映差分とSHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/wait-applied.json)・[関連12試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/guards5/execute.log)。`kaspad/src/palw_heartbeat_miner.rs` と `kaspad/src/palw_heartbeat_miner/exec_close_wait.rs`。隔離時計有効時のpaid Devnetで、通常の空テンプレートかつ同じ選択親・全親で準備済みのEXEC指定Blueに限り、ローカルの空heartbeatの探索を1回だけ最大4秒待つ。初回の親からグループ包含までの計測3.559秒に基づく。適格な非空テンプレート・親変更・終了通知で早期復帰し、再構築する。公開網、他ノード、親変化時の拒否、送信排他、署名前照合、難易度、合意期限を維持。外部競合、遅延による不成立は残る。
+- 次回は時間不足を見逃さない。通常ノード・CLIのビルド、実モデルと資料の固定入力再生、署名・包含、G14再実行、後継VSSと推論開始の全時間を評価する。今回の初回推論が受付残時間を超えたため、開発・試験profileで `misaka-palw-tir-exec` のみ最適化レベル3を検証する。検証規則、参照TIR、算術検査は維持。次回の新規費目上限や公開発効日は変更していない。
+
+### ROLEの検証範囲
+
+- [変更38ファイルとハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/promoted.json)・[差分](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/test4-candidate.patch)・[試験結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/test4/evidence/result.json)。検証用の独立コピーを使用。利用者の元ブランチとindexは変更なし。差分のSHA-256は `28a662b26e3fb455efbe9f8025ac70490c8ae4ca8853486bead7618a78618173`。
+- RFC・ADR 0006と0012に沿い、受理時の版情報に割当あたり207 Bを予約。元の期限、席ごとの係争、未履行の役務、実回収と残額を照合し、1遷移最大4席を解除する。旧契約、他の役務と旧履歴のrootを維持する。旧契約には当時の確定手順を使う。
+- 新規境界8件、公開・既存互換34件、共通役務41件、公開条件48件、履歴等349件。最初の試験で分かった初回予約前の原資行の有無、隔離用容量と公開設定の排他、FastFinal600の発効点、没収設定を検査するための成熟条件を試験入力に反映。発効前後の混在、回収済み元本の保全、繰り返し適用、undo/redo、Borsh状態復元とroot照合を確認。テストバイナリSHA-256は `6076d9dcd29263ca47cf6b9eb54aac927784f17b4accce5e64e54df3ab2e38f9`。
+- 新版の実4台の確定・再起動・IBDは未実証。係争のため除外された席以外で、元の期限列の先頭4席すべてに未決の供給責任が残ると、後続席の処理はその解消まで遅れ得る。通常のLinux配布物作成と公開は未実施。
+
+### 次の隔離実走の準備
+
+- [通常Mac版のビルド](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/ordinary4b/verified.json) でnodeとCLIの埋込commitとSHA-256を照合。最初のビルド中に空き容量の監視で停止した。未完了のリンク出力を圧縮して復元ダイジェストを確認。休止中のRust試験実行ファイルとCargoキャッシュをAPFSで透過圧縮し、前後の内容・属性を照合した。再ビルド成功。最新の統合版での通常ノード、Linux配布物の合格は別途必要。
+- [変更43ファイルの照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/pace-applied.json)・[13試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/guards6/execute.log)・[運転用の試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-v2-integration-01/checks6/checks.json)。13件は先の12件を含む。新規に完了した隔離VSS通信の処理時間を500 msの待機枠へ算入し、25 ms以上休む。失敗・重複・無通信時の待機は維持。隔離ビルドは既存の推論用TIR、ML-DSAとそのSHA3の最適化を検証。元の検証手順と依存版を維持する。
+- [時計の差分](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/staged62/clock.patch)・[12試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/staged62/tests.log) は単一周期での9件を含む。前回の開始審査には約42秒を要した。隔離上限100倍、1回最大62,000 ms、全8台の応答とプロセス同一性を条件に固定する。更新判定の間隔は開始前1.2秒、承認済みの有償運転マーカーと8台のPID・manifest・genesisを照合後は一律0.62秒とする。途中のJob・当落・進行による調整なし。総時間、期限、時計の上限、難易度は維持。実際の推論開始間隔は有償推論の同一bootの単調時計で測る。
+
+<!-- /t12-fence-sync-72005980 -->
+
+<!-- t12-c320-role-v2 -->
+## 2026-12-12 09:26 JST　隔離実走 c320e23a の停止と新規ROLE解除の採択
+
+**公開判定は保留。** 固定版 `7d6dfb8b1cdf4e8f262e309959c6b185d39a650e` で承認済み新genesis 1回を使用した。隔離8ノードの起動時は4観測者の選択点が一致した。DAA 9／Blue 19で接続を再確立する間に、4台一致を待つ20秒の制限に達した。観測3台へのブロック伝播は採掘側の記録から21.461〜21.540秒後。最終的な4台一致は未確認。273.302秒で8台とも終了し、初回復旧の署名、初期配賦、推論開始、Claimは各0件。600秒間隔は未測定。旧台帳・鍵・journalを保全した。停止時の債務の全件照合は未完了。[停止記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/holder-priority-control-01/result.json)
+
+初回のDAA 40以上103未満に進むための署名前の読み取りに限り、同じ4台の再同期を1観測あたり120秒まで再試行する。初回境界の保存前に起動時との識別情報も再照合する。署名後の挙動、他の20秒制限、元の契約期限、初期設定3,000秒・全体7,200秒は維持。追加10試験に合格。停止したランは再開しない。次の新genesisは別途承認が必要。[観測修正の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/holder-priority-control-01/recovery-wait/validated.json)・[追加試験](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fence-sync-control-01/observer.log)
+
+新規ROLE限定の解除案を採択。初回・後継の受理時に発効境界で版を決める。新規分は専用期限索引に登録し、元の期限が過ぎ未決責任がない場合に限り、1遷移で最大4席の残額を一度だけ解除する。旧契約と旧8 BILIの拘束を維持し、公開DAAは設定しない。通常公開候補でも同じ確定処理を通るため、適用契約での解除と履歴互換の実証を要する。[4台の履歴照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/role-release-review-7d6dfb8b1-01/README.ja.md)
+
+| 受入項目 | 通常処理と保存する証跡 | 状況 |
+| --- | --- | --- |
+| 新旧切替 | 共通復旧・後継の通常受付、元のgenesis・params・schedule、受理DAA、版行と4席の責任lot | 適用境界を実装中。公開発効は未設定 |
+| 確定と履歴 | 事前検査・選択順序の再生・空ブロック、元期限と係争、控除後の残額、undo/redoと保存復元、親子root | 旧履歴で原因確認。新しい固定版で検査する |
+| 隔離2 Job | 4台同一枝、資本実効化、通常Preflight、PANEL・Joint Ready、実推論時刻、完全再実行、G14 Final、自然受賞と次Job | 初回署名前に停止。新規Claim 0件 |
+| 配布 | 同一版の通常node、CLI、Linux成果物と起動設定、4台での履歴互換と再起動・IBD | 公開前の3条件が未達。配備・有効化・QF1変更なし |
+
+<!-- /t12-c320-role-v2 -->
+
+## 2026-12-12 08:27 JST　隔離候補 7d6dfb8b1 の検査、実走は未達
+
+**新規Claim 0/2件、実際の推論開始0件。600秒間隔は未測定。** 実走したのは `ead948754250f05a70be3263909ca36e5263e1a1`。4台でDAA 2053・Blue 4119の停止時点を照合。下の[実走記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/two-job-result.json)と[後継交換の集計](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/successor-exchange-counts.json)を参照。個別の起動枠は使用済み。既存の台帳、鍵、DB、署名履歴と拘束を保全する。旧Job・旧資金の再利用、再送、同じ開始票での再開をしない。
+
+修正後の検査用コピーは `7d6dfb8b1cdf4e8f262e309959c6b185d39a650e`（親は `6b5291628a1fc9df33ae8579bc749931d590294c`）。[Mac Studioの統合検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/offline-verification.json) はオフラインで計1,109件合格（Python 663、CLI 410、ライブラリ 25、ノード関連の抽出試験 10、SmolLM2実モデルの別試験 1件。別モデルQwen2.5の拡張試験1件は対象外）。この版での新規genesis・ノード起動・署名・送信は未実施。主作業ツリーの既存差分を維持し、外部へのpush・公開配備は行っていない。
+
+### 判定と再現条件
+
+- 初代の必須位相Blue 2698を欠いた実履歴は、4台が同一のDAA 1466を返した時点で修正後の履歴検査が拒否した。ADR-0060のheartbeatと同居するfloorの送信をノード単位で排他し、直前に選択親・親集合を再確認。ネットワークから受信する分岐や処理の遅延まで排除する保証はない。
+- 後継4席のKEYはDAA 1600、1601、1601、1602。HCRは1603、引継ぎの取引は1630。保存名から数えた非公開交換はPANEL 9行＋20 cross、EXECとROLEは各12行＋48 cross。最早のBlue期限から優先し、5回に1回は最長待機の用途に譲る。既存の暗号・期限・転送上限・資格条件を維持する。期限内の交換完了は実走の判定項目。
+- TB1の登録は元のBlueとDAAで判定する。登録済みjournalからの復元を優先し、Joint Readyがないままどちらかが閉じた場合は後続Jobに置き換えず停止。委員担保は手数料署名前に照会し、実署名済みパケット、署名後の先端、送信時の担保確認を継続。曖昧な署名後の再試行は許可しない。
+- 24ビットのPoWと時計条件を維持。CPUとMetalで探索範囲を分割。[保存済みDevnet入力3件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/metal-devnet-offline/result.json) は元の解と上位範囲の解を全件再検証。実際の推論開始間隔は未実証。
+- [ROLE残存の分析](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-analysis.json) と [期限後の検証](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-final.json) を参照。旧台帳へ遡って解除処理を加えるとrootが変わりうる。新規適用境界・再生・再編成・IBDの互換性を確認するまで解決済みとしない。
+- 次回は追加の隔離1回に関する承認と費目を確認後、独立した鍵、DB、テスト資金、固有のgenesisと対応する2 Jobの原本を作成し、新しいmanifestの照合・初期設定・同一4台Preflightから開始する。初回と後継の両方でJoint Ready、実際の登録・推論開始、完全再実行、G14 Final、自然受賞、報酬拘束、次Jobを追跡する。600秒の判定は同じ実走での2つの開始記録を用いる。公開操作、外部入金は別途扱う。
+
+### 検査した範囲
+
+`--locked --offline -j2` のmacOS private-integration-clock、EVM、paid-devnet のdevビルド。[比較した11ファイルとハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/snapshot.json)、[コンパイル記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/isolated.log)、[署名前の判定検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/pre-sign-review.json) を参照。CLIの試験はこのビルドの依存ファイルを再利用。最初の試験用コンパイルではCARGOの指定がなくBorshで停止。ビルドと同じCargoを指定して合格。[実モデルでの固定入力再実行](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-holder-priority-verification-01/smol-offline.log) は今回と同じSmolLM2の実体を使い、出力・仕事量・root・Ticketと保存資料の先頭と末尾の位置を照合した。通常試験で除外された2件のうち、この1件を独立実施。未成立の2 Claimの再実行には数えない。Consensus・P2P・RPC・Cargo.lockに差分なし。コア全回帰、公開release、移行、Linux、restart・reorg・IBDの新規検証を含まない。保存済み資料や旧実行物の削除なし。
+
+| 実行ファイル | SHA-256 |
+|---|---|
+| misaka-rfc12-private-node | `63ed98245c7aabd25877b5197aeb8267ff4548ac89a0bf203e2e88007bb508af` |
+| misaka | `9825622681b820fdda9f829f803ce6baf65b0400ac09f510ac4cd4534ea3d835` |
+| palw-evidence | `9c6f66b6bb3a224094320bbbab09f721ffb42880ad291c172450b9c1a3a5e9cd` |
+
+統合検査記録のSHA-256は `3993926286255963702dfe25c785e04e0ad8fe24e5944c5fef82acc67e4fa328`。
+
+## 2026-12-12 07:59 JST　bb5862d1 は全台停止、2 Claimと600秒間隔は未実証
+
+[実走結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/two-job-result.json) は初回起動06:06:36から07:59:21まで6,764.619秒。上限7,200秒以内。初期setupは資本の有効化待ち3,255.025秒を除く1,953.226秒で、上限3,000秒以内。実走版 `ead948754250f05a70be3263909ca36e5263e1a1`、独立DBの隔離Devnet、運用者1人。承認済みの1回の枠は使用済み。終了点は4観測者共通のDAA 2053、Blue 4119。ノード8台は終了コード0、worker 11本と監督プロセスは終了。DB、鍵、署名journal、未コミットの既存作業を保全。既存のgenesisを再起動・再送しない。
+
+初期KEYの4件はDAA 58、61、65、68で成立。委員同意を運ぶ手数料の署名直後に照会が失敗し、初期設定を一度手動復旧した。KEYと委員同意4件をそのまま使い、元の手数料入力・署名対象・上限・未送信を確認後に手数料取引1件だけを再構成した。元のメモリ上のバイト列は未保存で、直接比較できなかった。321出力と分割料は合計411.4175 BILI（上限412.22）。4台のモデル資本201.65333013 BILI実効化をDAA 1452で確認。後継の権限引継ぎも成立した。
+
+旧版のPreflightは共通DAA 1466・Blue 2942で16合格、1条件付き、8実行時判定。07:33:25に通常workerを起動した。初回は同一親の2ブロックが合流して必須のBlue 2698が欠落。PANELのReadyが成立せず、[修正後の履歴検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/preflight-replay-v1.json) では起動前に拒否。後継PANELは[非公開交換の保存名の照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/successor-exchange-counts.json) で29/60、入力完備2件。EXEC・ROLEは各60/60。どちらのJobも登録できず、推論開始・新規Claimは各0件。完全再実行、G14 Final、自然受賞、報酬拘束、次Jobと実開始間隔はいずれも未実証。[Blue 2962と3642の採掘ログ差](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/selected-exec-log-times.json) は892.598秒。推論時間の評価には使用しない。
+
+DAA 2038に4台でworker用40出力の全額未使用を照合。[ROLEの12件の証明](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-local-publish-verification-01/role-sweep-final.json) は親DAA 2033・2034・2035で全て一致。係争0件でも8 BILIの拘束が残存した。解除の事前判定が実際の確定経路に接続されていない。経済的精算、責任解放、資料削除を認める証跡はない。既存rootを変える変更や遡及解除は禁止。旧資金の再利用・公開操作・外部入金は実施していない。
+
+## 2026-12-12 08:04 JST　手数料署名の前後を分けた再試行条件
+
+実走版の MAD2 委員担保の照合は手数料署名後にRPCを読み直していた。停止点と復旧後の手数料取引の対応は [実行結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/two-job-result.json) の証跡を参照。委員4席の同意は再署名なし。保存前に失敗した手数料署名は同じ条件で1回再構成した。元のメモリ上の署名バイトとの直接比較はできない。
+
+次の隔離候補では paid_submission の fund_mad2_service_bonds と fund_mad2_enrollment の選択点・担保照会を手数料署名前に行い、その金額で実際の署名済みパケットを検証する。元の署名後の先端確認と送信時に独立に担保を読み直す入口を維持する。ジャーナルに未解決の署名、出力ファイル、認識不能な障害があれば自動再試行しない。正常・期限移動・不足・署名後を含む全16条件と、初回2 Jobの起動前検査、後継の期限別経路とCPU・Metalの区分を統合回帰で確認する。実機の新規実走とは判定を分ける。
+
+## 2026-12-12　未達の2 Jobと追加の検査範囲
+
+旧版 `ead948754250f05a70be3263909ca36e5263e1a1` の同一台帳では新規2件の成立余地はない。失効済みの窓、署名journal、DB、責任拘束、資金をそのまま保全。台帳条件・仕事量・時計設定・責任期間を変更しない。成功条件は同じランで2件それぞれの実開始とClaim受付を結びつけ、同じClaimの完全再実行、G14 Final、自然受賞、拘束を4観測者で確認すること。実開始時刻の差600秒以内と次Jobへの無人移行を実測する。単一管理者での機能試験であり独立運用者の検証は別途必要。
+
+| 判明した課題 | 入口と保全する条件 | 次の検査 |
+|---|---|---|
+| 初回のPANEL必須位相欠落 | ローカルのproducer・heartbeat競合を避け、4台の履歴を照合。既存の投票・期限・再編成判定を維持 | 旧履歴のBlue 2698欠落を起動前に拒否。異なる選択親の候補を破棄 |
+| 後継の非公開VSS交換が期限切れ | holderのsuccessor_exchangeが最早期限と配布の依存関係を見て宛先を巡回。既存の暗号化ファイルと再開条件を維持 | 最早期限、同目的内の再試行、後続用途への公平性、期限経過、完了済み経路を回帰。実機で3用途のReadyとJoint Readyを確認 |
+| 実際のブロック進行が遅い | 通常PoWのCPUとMetalの探索域を確認し、同じ候補での重複を削減。検証、難易度、承認上限を維持 | 探索範囲の端点、候補更新、検証一致、同じ入力のオフライン計測。効果は実走で別途確認 |
+| 期限後も残るROLE拘束 | 事前判定と選択枝確定時の処理を区別 | 旧台帳のrootを書き換えない。新規適用境界と再生互換性を確定するまで未解決 |
+
+候補の検査はローカル限定。追加の独立genesisを用いる実走は新しい承認枠に限定する。
+
+## 2026-12-12 07:50 JST　bb5862d1 で発生した選択枝の欠落と隔離候補の検査計画
+
+元の実行版 `ead948754250f05a70be3263909ca36e5263e1a1`。初回EXECのBlue 2962と後継のDAA 1822を通過し、登録0件。4台で [Blue 2699の親](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/blue-2699-merge.json) と [Readyの照合結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/panel-exec-recovery-01/exec-ready-authentication.json) を保存した。新候補は隔離専用。旧署名・旧台帳・合意・期限・抽選条件は不変。既存の稼働版への差替えは行わない。
+
+| 合格条件 | 通常入口と担当 | 保存と復元後の観測 | 検査 |
+|---|---|---|---|
+| 同一ノードのheartbeatとfloorの並行送信を防ぐ | daemon → palw_heartbeat_miner / palw_producer の署名前と送信前 | 保持するのは送信区間だけの排他。再起動時は新規作成し選択親と全直接親を照合 | 同じ親の競合、キャンセル、別ノード、実際の選択枝を確認 |
+| 経過済みの必須VSS位相を全て確認する | testnet12_lifecycle_preflight → 4観測者 | 同一assignment・generation、EXEC / PANEL の履歴と各hashを復元 | 既存DAA 1466の履歴で欠落を拒否し、正例・不一致・未来の境界を回帰 |
+| 有償Minerが元期限で停止する | CLI paid_submission → 同一assignmentの登録journal、初回復旧または後継契約参照 | 既存登録の復元を優先。Joint ReadyなしでBlue・DAAのどちらかが閉じたら選択先を再照会し、後続へ自動代替しない | ADR-0006、0014とTB1の受付境界に沿い、前・一致・経過を検査 |
+| 2 Claimと実開始間隔 | 通常worker → 完全再実行、G14、自然受賞、拘束を同一Claimごとに4台照合 | workerの実開始時刻2件と台帳受領証、支出元、拘束、次Jobを突合 | 実時計差600秒以内。未成立の場合は欠測。追加genesisには別の実行枠が必要 |
+
+修正7ファイルのみを隔離コピーで固定し、build.rsの照合、locked offlineのprivateノード・CLI・evidenceビルド、CLIとdrillsの回帰をまとめて行う。既定の実空き下限は24,719,239,750バイト。既存のROLE責任拘束の期限後の残存は別途記録し、過去rootを変更する解放処理を加えない。
+
+## 2026-12-12 06:25 JST　隔離実走 bb5862d1 の初期設定と復旧条件
+
+[追加の隔離1回の承認記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/review/decision.json) に基づき、固定ソース `ead948754250f05a70be3263909ca36e5263e1a1` を独立したDB・鍵・テスト資金で起動した。[元の開始票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/one-shot-start.json) は06:06:36 JST、上限は08:06:36 JST。setup上限3,000秒、合計7,200秒。元の2 Jobと費目上限を維持。既存ランへの書込み、別genesisの追加、公開操作は対象外。
+
+[初期設定の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/review/initial-stop-and-continuity.json) でDAA 53の復旧と58、61、65、68の初期KEYを確認した。委員同意4件を保存後、DAA 71の署名時点と担保照会の一致を確認できず停止。4台の保存点はDAA 72、Blue 145。全8台が正常終了した。分割43件のうち確認ファイルは39件。未確認4件の扱いは4台照合で確定する。委員同意を運ぶ取引は手数料署名後、保存・送信より前に失敗した。初期KEYと同意署名は保全し、手数料取引は元の署名対象と決定性、未使用入力、未送信・競合なしを確認できた場合に限って同一内容を再構成する。
+
+[固定候補の検査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/all-fixed-verification.json) に加え、監督・初期設定の回帰29件を確認した。起動前の88入力は [固定一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-panel-exec-01/runtime-eight-1797023196868736000/immutable-inputs.json) に保存。
+
 2026-12-10以降の公開候補は、同一の候補・profileで通常ROLEから支出可能残高の再投入、世代交代、障害復旧までをつなぐ。実装・回帰・計測準備は並行し、同じ署名journal・資産・選択枝への書込みは通常の所有者と排他を維持する。Macの完了判定とTestnetの実証結果を個別に記録する。[試験profile・必要な証跡・段階別判定](docs/devnet/palw-testnet-spec-audit.md#mac-testnet-qualification)
 
 ## 12月11日 通常600秒周期と自然当選率の観測範囲
@@ -4047,3 +4231,118 @@ Macの役務支払検査では、PALWのDAA単位のsettled応答を、実際に
 - Before starting the approved new-genesis setup, added the existing durable signing journal to ordinary `palw submit-object`. A single exact-input lifecycle carrier now retains its intent and completed native bytes, supports a late reviewed-tip input, refuses incomplete-intent re-signing, and restores only the original packet for transport. Fee estimation no longer invokes the signer. Eight targeted Rust regressions were added; compilation and execution are still pending in the fixed batch.
 - The read-only lifecycle capacity review now includes the separate Panel-provider received-material directory and supports the approved fixed local model artifact. The complete Python suite passed again with explicit ML-DSA-capable OpenSSL: 650 tests, zero failures or skips. Evidence: `/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/eight-provider-python-1796972937358882000/result.json`.
 - The next fixed batch includes the successor-only holder dispatch correction, eight-candidate/four-observer checks, ordinary/private node, CLI and helper, normal holder/miner/material regression, the carrier journal regressions, and all 34 selected public-GC2/old-contract core cases. Existing prior runs, original windows, keys, ledgers and financial approval are retained. No new-genesis signature or submission has been performed yet; unattended successful fresh-Claim runs remain **0**.
+
+### 2026-12-11 21:24 JST — 引き継いだE9の停止判定とLinux通常版ビルド完了
+
+利用者の「ここから引き継いで」に基づき既存runner11930と既存Linuxビルドを追跡した。稼働中のE9のコード・設定・入力は変更せず、二重起動・二重ビルドを行っていない。固定候補はe8e76898e4161511c4fa43d4c128ee62d721629c、tree816ff02803b64e87700710b02ebf1f14ab0e2526。RのHEAD5262e95ee17374b18310115d6e678c88ef8b32a8との差分にRust/Cargo変更はない。
+
+- 固定Macバッチは通常/private node・CLI・helper、Rust28群、公開core34件、Python650件・skip0が完了済み。`native-eight-dispatch-ccuiaoiw/all-fixed-verification.json`（SHA256 4f160f01023bd2ee4c1397a64b73c7c21f29d52118090839a1b7386bc3ae2c68）を再利用する。
+- E9 `fresh-eight-preparation-0KpJ9ybS/runtime-eight-1796988475607379000` は通常holder8台で継続し、保存済み進捗21:22:37 JSTにDAA1452/blue2911を観測。初代EXEC1482までに通常worker準備と正式Preflightが完了せず、`lifecycle-preflight-1.json` はoriginal EXEC window elapsedで拒否した。8 passed/9 blocked/8 deferred、startAuthorized=false/signing=false/submission=false。Preflight SHA256 4f68a33787c2da0e311acc04133ad36ad617b9e70053786a518a217d2dace33b。
+- 21:24:44に停止、21:24:46 closureはerrors[]/remainingNativePids[]。停止時4台共通cut1498/blue3003、Claim候補0、ordinary-workers未開始。`stop-obligations.json`（SHA256 5374fbc526396399467504b38df30dc3b398c2efbb1278e0719a7cf2ec2bc2f2）はcollectionComplete/obligationInventoryComplete/allObligationsSettled=false、drain2034未到達、資料削除不許可。元DB・321配賦・4KEY・MAD2・資本収載・署名/曝露journal・資材を保持。collector自身の署名0/送信0を全履歴へ一般化しない。独立読み取り監査 `private-acceptance-readonly-1796992142293-e9-stop/audit.json` SHA256 eb49f4fc24bc3eb39702f3fa15b86a5466b0a9bdbc4e0741d5b0312e5d3310ea。
+- 利用者が承認済みの累積setup1800秒、全体停止2026-12-11 21:48:34.753913 JSTを維持。元のDAA/blue期限、100倍時計、資金/手数料、新規Job最大2件を変更していない。元計画の初代EXEC1482は停止cut1498より前であり、同じ2Job計画の再実行や壁時計延長だけでは合格にできない。次の実行契約は未承認・未実行。無人成功0件。
+- 通常Linux x86_64-musl node/CLIのL3は21:20:22にPASS、6723.828秒、private featureなし、release profile不変、offline/locked、一重Cargo。node206430488B/SHA256 841c2dfdf9a719f6f8d4cb042a78089b088e89b22a8a707d6ec68635bebd64ee、CLI132409496B/e263f9508251be27520c89cfdb2a50c2695d872c7cc79c983c3f426760627e4a。静的ELF64/x86_64、interpreter/NEEDEDなし、埋込みfull e8を実物で照合。`linux-musl-e8-build-resume-1796984817478940000/completed.json` SHA256 d6809f14a7a7f3100f8cc275014d7b3cbecf2ec0b56cdd79fa874e54c30551eb。
+- 完成物を既存の凍結V2検証一式と `public-linux-e8-execution-qitkacqm` に結び付け、全44ファイル339182473Bを独立照合。seal SHA256 2a22ae9a19ee44f3206d0372a1a7acfbcb7996b7bb81411a983a77977a6103f0。Macの既存容量下限+margin25256110662Bを維持し、実コピー時26観測の最小空き29042962432B。独立実物監査 `linux-namespace-controller-e8-vxmizymd/independent-actual-linux-binding-review-1796992055472.json` SHA256 2aa1f24c0d043cc652724d694c770e8ee1a6360ad48eb1a504b4dc3d8a277c39。
+- Seat5 root@5.104.81.23の新規/root/misaka-e8-public-smoke-1796991971173796000へ44ファイルを送る静的転送計画（SHA256 8d1ddc2cabb5503b2ce63bfaec6bfcc7332f7502a9c85e826c23c6eab3f01096）は、自動承認審査に具体的payload/宛先への利用者承認不足として拒否された。転送未実行、具体的転送と90秒上限の隔離起動確認を利用者へ承認依頼中。秘密鍵/DB/journalを送信対象にしない。公開配備・サービス再起動はこの承認依頼の対象外。
+- 凍結Linux smokeのRUST_MIN_STACK=67108864と実機RLIMIT_STACK/CORE・メモリを記録する最小入口を準備し静的レビューした。入口はHOME/env/limitsを変更せず既存controllerへexecする。Mac8台の16777216と区別し、未実行のLinux smokeを合格に数えない。公開候補の設定照合・実Linux実行・3段階合格・公開切替の適用承認は残る。
+
+証跡の共通親は `/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P`。最新の残件と操作境界は[公開までの残作業](docs/devnet/testnet12-release-remaining.md)・[次のCodexへの引き継ぎ](docs/devnet/testnet12-next-codex-handoff.md)へ反映した。公開4ノードの変更、tag/push/Releaseは行っていない。
+
+### 2026-12-11 21:55 JST — Linux実機起動PASS、資本の部分合格、Preflight重複除去
+
+利用者の明示承認 `call_59f882e0df654ecda41d82ddd337b744` を受け、指定44ファイルを既存Seat5の新規隔離ディレクトリへ転送した。自動承認審査による初回拒否は未実行として保持し、同じ固定計画への承認後に実行した。転送41.122秒、SSH exit0・強制終了なし。転送先/root/misaka-e8-public-smoke-1796991971173796000、READY manifest SHA53bf9ffeac713d081efdd990b298af81e2b2f2374e0e89b5fbfbffb8450d9365。
+
+固定controllerとOS入口でLinux隔離試験を実施し、59.830秒でSSH正常終了。controller/inner/outerはすべてPASS。nodeとCLI5用途の全6closureはexit0・PID消滅・fallbackなし、nodeの停止はSIGINTのみ。4使用ポート解放、元HOME/config/registry/mount namespaceを保持した。実OSはstack soft8388608/hard無制限、core soft0/hard無制限、native RUST_MIN_STACK67108864。Linux専用容量基準S=17740709888、A=339308544、runtime枠536870912を維持し、最終runtime688128/log368640B。最終Mac空き29100126208Bとstdout1510/stderr248Bも再確認した。
+
+実observationは公開genesis/params/schedule/fencesと一致し、CLIのfullVersionはmisaka1.1.0/full e8、必要34flagsと3 ALWAYS-ON DUTY表示を確認。署名/送信/公開接続/追加blockは0。終了後のSeat5公開サービスは元PID520675/startTicks446920014、元2b67実行パス/SHA145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a、active/runningを維持。公開サービス変更・再起動・配備は行っていない。
+
+証跡は `linux-namespace-controller-e8-vxmizymd/actual-linux-smoke-audit-1796993531566888000`。主監査SHA6ef76551221ea3f470f36153d3dc86b1237e19c7b4c89aa589ecabe7aeb19daf、inner f4232634c962018ed07c421f7afeebb09a7043c596785ef66ced124d064cbfad、outer9091b0c398bb0b396432a9de56cf3bc4fc62dfe9b8bdeba6d2d9b9ec00fae31e、実observation643eef4c1abf52dcdf6403552158efdbdb4a036b569f0e9229d2d59a1a4828cb、実観測照合d76d16b4880eb305288a026636eac53fcb87f752d949a4acb294a19834b930bc。独立reviewは同controller親の `independent-actual-linux-smoke-review-1796993998774662000.json`、SHA8122be585d62a227d096bb02e2452ea7fa2bc2d4f88ba84bf55ac776aabf5222。合格は通常Linuxの当該profile・当該stack設定・新規DBでの隔離起動に限定し、現行公開DB履歴、公開配備、新規Claim、経済成熟、長期無人運転を含めない。
+
+E9の追加確認では、`model-bootstrap-preparation/execution/four-node-effective-model-capital.json` SHA015496c64d4df13f747a22b3345cab7632932e510b8430ec67c095a4fe8fb8e4が21:22:35.949737、DAA1452/blue2911、同一4台cut・モデルeffective20165333013sompi・marketOpened=trueを記録していた。資本実効化の部分合格は成立している。正式Preflight・無人2Claimの未合格とは区別する。
+
+E9の資本確認からPreflight拒否まで128.799秒。通常権限検査はseal11+attach11+audit11+audit重複10でlive quote前43回だった。既存 `prepare` 内の検査結果を同じ呼出しの出力専用listへ返し、auditの重複10回だけ除く修正をRの2Pythonファイルと2試験に適用した。元の6要素API、全ledger/cut/UTXO/資本/容量/期限・retry条件は不変。33fixtureがPASS、subprocess/socket実行禁止イベント0。live quote前はなお33回であり、失効した1482窓が修復されたとは扱わない。V/F/Rust/既存候補配布物は変更していない。適用証跡 `late-preflight-repair-applied-1796993313332887000/applied.json` SHAcd3972828fff9ef3692da4f406c7d694f015f7b5c0b3d90f56ec910c6312266a。
+
+新しい07f13正規第1・第2後継案はまだ未承認・無署名で、元Job0を復活させない。未署名案 `unsigned-next-contract-e8-1796993526667/proposal.json` SHAe3cdd6ca891cd1b7d2833725fc35b7754c65c02a62cee134f70e3315e2b6ff4bと資金補足 `unsigned-next-contract-funding-e8-1796994376067/supplement.json` SHA2cc85f8bab05a55d3f69864560f8ed63530618d62a15e18794ca920f6ad0b075を用意した。208宛先・用途を元8候補から導出し、追加配賦20.8BILI+分割fee上限1.04BILI、元4roleFloat chainの記録上終端change372.0175BILI内に収まる。40Job根349.985BILIも同じ用途に対応付けたが、現在の未使用状態・journalはlive4cut確認待ち。2Claim責任71533.22890026BILIとROLE責任は別カテゴリであり、新gen2のROLE追加4BILIによる累計8→12BILIには別の明示承認を要する。次の起動・配賦・署名は行っていない。
+
+### 2026-12-11 22:29 JST 07f13 正規後継2 Jobの承認と排他管理
+
+新規の1〜5をユーザーが承認した。RDC側の実行担当は /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5 の series.py に一元化する。別の準備担当は実行前に競合の有無と、唯一の開始票 /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/new-series-01.started.json、/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-preparation-0KpJ9ybS/preparation.lock と選択状態を確認する。同じ対象を別の会期として二重起動しない。承認記録 /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/approval.json SHA256 8488423300aef40cdf92b9d324f66ad3d8acb86a71d77d956c12bf5339857a52。署名・送信は各段階で照合後の既存native処理に限る。
+固定 e8e76898e、隔離07f13、旧321配賦・署名journal・時計・8 DB・元期限を保全。旧1482は失効。新規208本20.8 BILIと分割上限1.04、役務料は内数、追加ROLE責任4と2 Claim責任71533.22890026は別枠。旧4釣銭、40 Job、2 providerを元用途に限定。新launchから最長7200秒、setup残748秒、旧HCR<1629・追加scope起動blue<3330・EXEC1822・次HCR<1969・EXEC2162・drain2374を維持。
+[状態遷移](docs/devnet/testnet12-lifecycle-contracts.md) と [引継ぎ](docs/devnet/testnet12-next-codex-handoff.md) のRFC-0004/0006/0008/0011/0012/0015/0020対応を継承。資金は funding、正規継承は succession / second、同一cutは live_review、通常実行は workers、終了観測は series_obligations が担当。標準の署名・Native受付・責任・Mass・容量・再開条件を保ち、登録時の未来の値は実台帳で再検査する。準備時点で新しい合格数は0。
+
+
+## 2026-12-11 22:29 JST — 新契約の実行準備と公開設定への証跡接続
+
+- E9は元EXEC1482超過により停止したまま。新規2 Claimの同一無人ランの成功は0件。公開サービスの配備・切替は未実施。
+- 新案の追加208出力は8候補20.8 BILI、分割fee最大1.04 BILI、元ROLE釣銭4本からの合計送出上限21.84 BILI。2 Claim責任71,533.22890026 BILIとROLE責任は別枠で、ROLE累積上限8→12 BILIの追加4を承認対象として明記した。補足SHAは `2cc85f8bab05a55d3f69864560f8ed63530618d62a15e18794ca920f6ad0b075`。新契約の承認回答待ち。
+- `next-generation-execution-e8-b5mpaqwg` に未起動のdriver・配賦・worker/Preflightを準備中。旧consumed09や失効Job0を再利用しない。新setupは既消費1052＋残748秒を共有し、待機を含む壁時計経過で計上する。1原点7200秒、paid前1回の設定引継ぎ、blue3014／3330、HCR1629／1969、EXEC1822／2162、drain2374を維持する。
+- 実Job1 Exactは第1後継のduty assignment、Job2 successor_ofは同じ後継のauthorityを別々に束縛する。元Job40根とproviderCloseBlue／Greenの2根は同用途・元fee capの継続候補で、4台同一cutのUTXO、mempool、journal、alias確認を必須にする。元案のauthority表記は実装時にこの意味を明示し、世代・金額・期限は変更しない。
+- `public-update-linux-qualification-e8-1796995741460503000` で、固定済み4台向け差分案へ実Linux smokeと独立監査を接続した。元提案SHA `8e0b4ceace41ccb28a1c97fe90493d4ef57725f5d9d32870282ccb54ede53fc1` と各unit実bytesを照合し、同一e8・RUST_MIN_STACK=67108864条件の試験合格を記録。新しいnative/SSH/公開変更は0。正式4台Preflight・無人2 Claim・新e8公開切替承認は未完了。過去QF1／発効承認は維持する。
+
+## 2026-12-11 22:43 JST　07f13 新2 Jobの承認と、追加配賦前の停止
+
+ユーザーは隔離の1〜5を承認済み。以前の「未承認」は提案作成時の状態。承認は [next-series-07f13-1to5/approval.json](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/approval.json) に保存した。新規208本の配賦と分割上限は合計21.84 BILI、追加ROLE責任4と2 Claim合計責任71,533.22890026は別枠。公開更新は対象外。
+
+- 開始票は [new-series-01.started.json](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/new-series-01.started.json) の1件。12月11日22時34分12.733590秒に起点を固定し、絶対終了は12月12日0時34分12.733590秒。旧1052秒を含む累積setup上限1800秒は起点後748秒、12月11日22時46分40.733590秒まで。承認待ちも経過に含む。別の開始票を生成しない。
+- 旧321件の配賦journal、署名前拒否15件、Job40本とprovider2本の未開始記録、4原資、追加宛先208本、追加8枠を照合した。最初の起動はメインスレッドのOSスタック不足で8台とも異常終了。旧ランのソフト上限65,520 KiBを親シェルで復元し、Rustワーカー16 MiBで復旧した。全8台の新しい時計応答・完全接続・4観測台の同一ブロックを確認した。
+- 資金処理が開始票の元プロセスIDを要求し、復旧プロセスを拒否。新規の資金署名・送信前に停止。選択点はDAA 1498／Blue 3003、元の選択親・状態root・UTXO commitmentと一致。時計の指示値も不変。8台ともexit 0、残存0。新配賦0、Claim 0。全債務清算や資料解放は判定していない。
+- [停止照合結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/closed-01.json)、[4台の停止点](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/last-cut.json)、[全8台の接続](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/evidence/stack-recovery/live-ready.json)、[試験31件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-1to5/tests-closed-01.log)。復旧時に開始票・直前の終了記録・所有PID・排他ロックとコードのハッシュを連結する変更を準備。オフライン検査は合格、実運転の復旧確認は未了。
+- 次は累積setup枠の判断。延長は適用していない。元の時計・開始記録・期限を保全し、残時間が不足するときは送信を始めない。再開できた場合も4原資＋40 Job＋2 providerの未使用・競合を4台の同じ選択点で照合し、各段階の正規認可後にのみ進める。旧1482、E9、別の準備中の実行コードからの重複起動は禁止。実親のHCR・新権限、正式Preflight、2件の完全再実行・Final・自然受賞・報酬拘束と実間隔は未確認。
+
+## 2026-12-12 02:26 JST　隔離07f13で追加配賦を開始
+
+累積setup 3,000秒と新しい実行枠1回をユーザーが承認した。[時刻の変更記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-series-07f13-window-02/setup-authorization.json) と [開始票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/execution-02.started.json) を固定。前回は停止まで240秒、既消費合計1,292秒、今回のsetup残りは開始時点で1,708秒。開始は2026-12-12 02:25:04.911266000 JST、setup期限は2026-12-12 02:53:32.911266000 JST、絶対停止は2026-12-12 04:25:04.911266000 JST。旧開始票と署名履歴を保存し、元のDAA・Blue・資金上限を維持する。対象は同じ新規2 Jobまで。追加起動・再配賦は禁止。
+
+固定e8、8 DB、8候補、2入力、既存署名と未使用journalを照合し、オフライン31試験が成功。8台の新しい時計応答と完全接続、元の4台のDAA 1498／Blue 3003を照合。[原資4本・Job40本・provider2本の同一選択点](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/funding/initial-46.json) で競合なし。2時26分に追加配賦を開始した。[実行履歴](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/owned-events.ndjson) と [署名済み配賦の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/next-generation-runtime-prep-1796994288716300000/authorized-runtime/funding) を確認してから次の判断を行う。
+
+## 2026-12-12 02:55 JST　旧HCR期限到達と登録競合の修正
+
+旧07f13の8台は停止。DAA 1629、3席のKEY未登録、追加208出力確認済み、新規Claim 0件。通常テンプレートの競合防止を修正した。新しい隔離eb73ca4eの作成は承認された1回を消費済み。再作成と旧台帳の再使用を禁止する。候補 2d2dd1379124 の検証と初期設定を進める。[経緯と証跡](docs/devnet/testnet12-next-codex-handoff.md)
+
+## 2026-12-12 03:31 JST　隔離eb73ca4eの初期KEY署名後に停止
+
+初期復旧とモデルコンテナ結合が成立。初期配賦は14件送信、12件出力確認。DAA 75で全8台停止。席0のKEYは署名後、送信・保存前に先端が変化した。支払いを重複させずに同一署名を復元できるかの判断が必要。CLI保存順序の修正は作業ツリー内で型検査と試験12件に合格した。公開判定、無人運転、推論間隔は未達。[停止状態と証跡](docs/devnet/testnet12-next-codex-handoff.md)
+
+## 2026-12-12 03:53 JST　隔離eb73ca4eの初期設定完了
+
+同一内容での署名再生成は席0だけに実施し、4席の登録、321件の配賦、モデル採択、資本の収録を確認した。後継208入力と初期未使用61入力を照合済み。実効化と無人運転の結果は[引き継ぎ](docs/devnet/testnet12-next-codex-handoff.md)の最新記録を参照する。
+
+## 2026-12-12 04:47 JST　初回EXECが原期限を通過、全台停止・再起動不可
+
+初期KEY4席と321件の配賦後、隔離genesis eb73ca4e… はDAA 1452で資本実効化を4台で確認した。[起動審査](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-role-singleton-01/runtime-eight-1797012303341330000/resume-02/lifecycle-preflight-1.json) は起動許可あり、合格16、条件付き1、実動確認待ち8。setupは2,903.037秒、実効化待ち3,219.337秒を除外。04:47:05に有償運転枠を使用した。初回EXECの唯一の受付ブロックBlue 2962（DAA 1475）を通過。04:47:33にDAA 1478、Blue 2968で4台一致、8プロセス終了。新規Job登録・Claim・推論開始は各0件、600秒間隔は未測定。
+
+[ワーカー0のエラー](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-role-singleton-01/runtime-eight-1797012303341330000/resume-02/ordinary-workers/worker-0.stderr)はPANELの支払先承認のgenesisまたは先端不一致。設定と権限上のgenesisは一致し、先端移動が有力。要求した親の記録がなく厳密な失効箇所は未特定。Miner登録のowner、funder、2つの資金入力の署名処理を通過したがパケット未保存。拒否を記録したPANEL子は署名前、並行する他2子は不明。初期KEYの限定許可を適用せず、署名再生成も期限延長もしない。4台の選択枝で運転前から停止まで23ブロックにJob用40入力の使用なし。[停止時の記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-role-singleton-01/runtime-eight-1797012303341330000/resume-02/stop-obligations.json)ではCourt・資料保持義務の全件解除は未確認。DB・署名記録・証拠を保全する。
+
+元の契約は第3世代への代替を許さない。残りのJob単独起動、既存枠の再使用、旧台帳の巻戻しは禁止。通常経路の修正と試験を進め、新しい隔離genesisの追加承認を得た場合だけ次の運転へ移る。既存2世代の日程・費目上限を守る。
+
+## 2026-12-12 05:12 JST　初回EXEC失効後の通常ワーカー修正とオフライン検証
+
+隔離genesis eb73ca4e… はBlue 2968、DAA 1478で停止中。初期KEY4件、資本実効化と起動審査は成立した。旧実行枠は使用済み。新規Job登録、Claim、推論開始はいずれも0件。推論開始間隔、2件の完全再実行、G14 Final、自然受賞、報酬拘束、次Jobを未確認。初回EXECの唯一の受付点はBlue 2962、DAA 1475。既存の署名や契約を巻き戻さない。
+
+[停止・差分・試験一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/same-genesis-exec-stop-and-validation.json) と[4台の保存記録照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/exec-stop-four-wal.json)を再検証した。稼働版は 2d2dd1379124f7cb4ed71a446b173f2bbb27c83a、停止後の修正は作業ツリー 5262e95ee17374b18310115d6e678c88ef8b32a8 の未コミット差分。新規隔離genesisの追加1回を照会済み。明示承認と修正版の固定ビルド、実行ファイルの照合、新しい台帳上の事前審査が揃うまで起動・新規署名・送信を行わない。既存の公衆網、台帳、資金、署名journalと保持資料を保全する。
+
+### 実測と修正内容
+
+- 運転開始から全台停止まで6,150.605秒。setupは2,903.037秒。Blue 2961と2962のノード1のheartbeat出力間隔は407ミリ秒。実際に署名・搬送へ使用できた時間は未特定。推論開始間隔の判定には同一ランの実推論開始イベント2件の差を用いる。高速化したブロックの時刻やプロセス起動時刻で代用しない。
+- RFC-0014の元のEXEC受付、RFC-0007のモデル認可、RFC-0004/0015のTicket・受賞条件を維持。CLIはモデルのinventoryとtokenizerを先に検証する。同じハンドルと入力を使い、元の採択、枝、開示、クラス、ルート、葉数、変更検査を受付時にも行う。受付直前の4 Blueでは再照会を20ミリ秒にし、同一実体のネイティブPANEL署名者のRPC接続だけを先に準備する。
+- unsigned審査後、最初の署名前にMinerの意図を予約する。PANEL依頼前に登録結果を永続化する。各ネイティブ署名者も最終の先端確認前に署名結果を保持する。全応答の回収・検証と既存の手数料意図の確認が済むまで手数料署名を始めない。個々の資金署名・EXECの各送信直前に先端を照合する。未完了の署名意図は自動再署名させない。外部署名者の既存の単発入出力形式は維持する。
+- 通常のheartbeatは空候補のPoW中にpoolへの受理を検知した場合、通常のテンプレート選択・適応で同一親に収録可能な候補を確認すると再構築に進む。発見済みの解、元の採掘資格、既存の許可付き履歴再現経路を保全する。実際の収録は未実証。
+
+### 停止後の検証範囲
+
+Macでキャッシュ済みの依存関係を使ってCLI、Nodeを型検査。CLI本体408件、ライブラリ25件合格。本体初回は試験スタック不足で停止し、32 MiBで再実行。Qwenの指定モデルを要する1件は未実施。署名関連19件は本体と重複。テンプレート監視2件も合格。実SmolLM2の[参照データ再実行](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/panel-r2/model-offline.log)はinventory 6.027秒、保存を含む再実行135.243秒、343,216,384バイトで一致。[2入力のモデル測定](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/panel-r2/model-hot.json)の初回検査とトークン化は5.991秒と2.951秒、同じハンドルでの再照合各20回の中央値は0.169ミリ秒と0.167ミリ秒。これらの値はRPC、PANEL署名、実ブロック収録、今回の新規Claimを含まない。修正版の実走、配布用Linuxビルド、公開反映は未実施。
+
+## 2026-12-12 05:45 JST　EXEC修正版のMac隔離ビルド合格、追加実走は承認待ち
+
+**保存済みgenesis eb73ca4e… は終了。再起動不可。** 初期KEYは席0の同一本文の再生成を含め4席とも収録。DAA 1452で資本実効化を4台で確認し、初回起動審査は通過した。setupは2,903.037秒、全体は6,150.605秒で停止。初回EXECはBlue 2962、DAA 1475で収録なし。4台の最終点はBlue 2968、DAA 1478。署名後にPANELが拒否した登録の再署名・再送、次の世代への代替、旧入力の再使用を行わない。初期KEYの承認は別の署名に適用しない。登録・新規Claim・実推論開始は各0件。完全再実行、G14 Final、自然受賞、報酬拘束、次Jobと開始間隔600秒の実証は未達。[元ランの証跡](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/same-genesis-exec-stop-and-validation.json)と[4台の台帳](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-singleton-verification-01/exec-stop-four-wal.json)を保全した。
+
+最終候補は独立した検証用checkoutの ead948754250f05a70be3263909ca36e5263e1a1。[ビルド結果とハッシュ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/offline-verification.json)、[運転状態](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/final-state.json)。元の作業ブランチは 5262e95ee17374b18310115d6e678c88ef8b32a8 のまま。候補の12ファイルが作業ツリーに一致した。元台帳を動かさず既存profile・genesisと8件の保管権限を再検査した。候補での初期設定、実動、署名・送信、公開操作、Linux配布版の検証は未実施。
+
+### 変更の範囲と試験
+
+- 前の実走版 2d2dd1379124f7cb4ed71a446b173f2bbb27c83a からの差分は [10ファイルの一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/snapshot.json) を参照。通常CLIの初期KEYとMiner署名保存、モデルの事前検証、PANEL子の事前接続と証跡保全、EXECの支払先全件確認と各送信前の親照合、空候補の通常再選択を実装した。第一候補 50abef80fa6a のレビューで、MetalがCPU探索中に返した解を切替時に回収し損ねる可能性が判明した。最終候補で更新直前に同じ親と元ヘッダーを再確認し、有効な補助解を優先する。既存のPoW、取引選択、日程、費用、元の権限、確定条件を維持。5件の個別送信に部分受理の可能性が残る。署名または送信の結果が曖昧な場合は再作成せず照合を先に行う。
+- macOS devビルドは15分16秒。前候補の中間バイナリは圧縮し復元後のSHA-256を検証した。停止済み実走版と最終候補の実行ファイルは元の形式で保全。[運転スクリプト653件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/openssl36-drills.log) と [更新監視3件](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02/watch-regression.log) が合格。同一CLIソースで本体408件、ライブラリ25件と実SmolLM2の参照モデル試験に合格。実動の開始間隔は未測定。試験用Qwenモデルを必要とする1件は未実施。変更のない合意コア34件は既存証跡の照合。RFC-0004、0007、0014、0015の判定を変更していない。
+- 最終候補のSHA-256はNode 031c691245ca1673dd62b9fcb8995dfcc78dd95e8b0d5701e9e35312b9244010、CLI 86f221e786a30985c4f0b7bf594f579baf5d4994c1c7451909ca6c6196658d14、palw-evidence ce7722a25632a64f5eec9382dab9201fb8726dae0574d1d5e68dc269ac08068f。最終候補のディレクトリは /Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/native-panel-exec-verification-02。過去の開始票・鍵・承認済みの署名を流用しない。
+
+### 次の実動条件
+
+追加の隔離genesis 1回と2 Jobの署名・送信はユーザーへ照会済みで回答待ち。元の1回分は使用済み。追加承認後も、既存のDB、証跡と保持義務はそのまま保全する。新規の独立した鍵・DB・テスト資金、元の2世代の日程と費目別上限で再検査する。確認時の空きは25,260,908,544バイト、既定下限24,719,239,750バイトとの差は541,668,794バイト。実行前に物理空き容量と増加見込みを確認し、既定下限は変更しない。署名上限と同一台帳の4台照合が成立してから通常運転に入る。2件の実推論開始イベントが揃うまで600秒目標の判定を保留する。
