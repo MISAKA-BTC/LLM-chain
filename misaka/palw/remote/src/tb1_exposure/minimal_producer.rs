@@ -79,6 +79,12 @@ fn verify_policy(root:&Path,params:&Params,cfg:&Settings,raw:&[u8],daa:u64)
     let id=hash(&message);Ok((auth,keys,id))
 }
 fn reserve(root:&Path,id:Hash64,terms:&Terms,duty:&Duty)->io::Result<()>{
+    check_duty(root, id, terms, duty, true)
+}
+
+// A started or completed job must already have its immutable reservation.
+// Recovery cannot recreate a missing reservation from a result file.
+fn check_duty(root:&Path,id:Hash64,terms:&Terms,duty:&Duty,allow_new:bool)->io::Result<()>{
     let mut missing=false;let mut count=0;let mut signed=0u64;let mut retained=0u64;let mut found=false;
     for i in 0..terms.maximum_jobs{
         match optional_file(&root.join(format!("minimal-production-{id}-duty-{i}")),1024)?{
@@ -96,6 +102,7 @@ fn reserve(root:&Path,id:Hash64,terms:&Terms,duty:&Duty)->io::Result<()>{
     }
     if signed>terms.maximum_signed_bytes||retained>terms.maximum_retained_bytes{return Err(invalid("production saved budget exceeds authority"))}
     if found{return Ok(())}
+    if !allow_new{return Err(invalid("SigningStateUncertain: missing production duty"))}
     if count>=terms.maximum_jobs||signed.checked_add(duty.signed_bytes).is_none_or(|n|n>terms.maximum_signed_bytes)
         ||retained.checked_add(duty.retained_bytes).is_none_or(|n|n>terms.maximum_retained_bytes){return Err(invalid("production finite authority exhausted"))}
     retain_once(root,&format!("minimal-production-{id}-duty-{count}"),&borsh::to_vec(duty)?)
@@ -126,38 +133,48 @@ fn supplier(native:&dyn ConsensusApi,params:&Params,tip:Hash64,w:&ProducerWorkV1
     })?;
     Ok((terms,funding,actor.ok_or(io::ErrorKind::WouldBlock)?))
 }
-type NumericalResult=io::Result<Numerical>;
 #[derive(Default)]
-struct Running{job:Option<(Hash64,std::thread::JoinHandle<NumericalResult>)>}
-impl Running{
-    fn poll(&mut self,scope:Hash64,work:ProducerWorkV1,model:PathBuf,root:PathBuf,cap:u64)->io::Result<Option<Numerical>>{
-        if self.job.as_ref().is_some_and(|(_,h)|h.is_finished()){
-            let(id,h)=self.job.take().expect("completed production");let result=h.join().unwrap_or_else(|_|Err(io::Error::other("numerical producer stopped")))?;
-            if id==scope{return Ok(Some(result))}
+struct Running {
+    job: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
+impl Running {
+    // A result belongs to its own root and duty. A poll for another offer
+    // may reap the worker, but must never receive its in-memory result.
+    fn idle(&mut self) -> io::Result<bool> {
+        if let Some(handle) = &self.job {
+            if !handle.is_finished() {
+                return Ok(false);
+            }
+            self.job.take().unwrap().join().map_err(|_| io::Error::other("numerical producer stopped"))??;
         }
-        if self.job.is_some(){return Ok(None)}
-        let observation=super::runtime_events::producer(&work);
-        self.job=Some((scope,std::thread::Builder::new().name("palw-natural-original".into())
-            .spawn(move||{
-                // Actual numerical worker entry, after normal authority and EXEC
-                // input checks. Offer registration and the .started marker are earlier.
-                let job=observation.begin("job_started","job_finished",
-                    concat!(file!(),"::Running::poll::worker"));
-                let result=execution::run(&root,scope,&model,&work,cap,&observation);
-                job.finish(if result.is_ok(){"ok"}else{"error"},
-                    result.as_ref().ok().map(|n|n.claim),result.as_ref().err().map(|e|e.kind()));
-                result
-            })?));Ok(None)
+        Ok(true)
+    }
+
+    fn start(&mut self, scope: Hash64, work: ProducerWorkV1, model: PathBuf, root: PathBuf, cap: u64,
+             writer: std::fs::File) -> io::Result<()> {
+        let observation = super::runtime_events::producer(&work);
+        self.job = Some(std::thread::Builder::new().name("palw-natural-original".into()).spawn(move || {
+            // Keep exclusive ownership of this root through durable numerical publication.
+            let _writer = writer;
+            let job = observation.begin("job_started", "job_finished", concat!(file!(), "::Running::start::worker"));
+            let result = execution::run(&root, scope, &model, &work, cap, &observation);
+            job.finish(if result.is_ok() { "ok" } else { "error" },
+                result.as_ref().ok().map(|n| n.claim), result.as_ref().err().map(|e| e.kind()));
+            result.map(|_| ())
+        })?);
+        Ok(())
     }
 }
-pub fn poll_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
-    poll_inner(native,params,tip,offer,root,false)
+
+pub fn poll_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path,
+    admit:impl FnOnce(u64)->io::Result<bool>)->io::Result<Option<PreparedOriginalV2>>{
+    poll_inner(native,params,tip,offer,root,Some(admit))
 }
 pub fn retained_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
-    poll_inner(native,params,tip,offer,root,true)
+    poll_inner(native,params,tip,offer,root,None::<fn(u64)->io::Result<bool>>)
 }
-fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path,retained_only:bool)
-    ->io::Result<Option<PreparedOriginalV2>>{
+fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path,
+    admit:Option<impl FnOnce(u64)->io::Result<bool>>)->io::Result<Option<PreparedOriginalV2>>{
     let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
     let cfg:Settings=serde_json::from_slice(&raw)?;
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
@@ -193,23 +210,61 @@ fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,ro
     let packet_bound=(128u64<<10).checked_add(4u64.checked_mul(job.prompt.len()as u64).ok_or_else(||invalid("Original opening bound overflow"))?).ok_or_else(||invalid("Original packet bound overflow"))?;
     let duty=Duty{offer,binding,signed_bytes:packet_bound,retained_bytes:numerical_cap};
     let _lock=lock(root,&format!("minimal-production-{authority}"))?;
-    reserve(root,authority,&auth.terms,&duty)?;
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
+    let started = format!("minimal-original-{scope}.started");
+    let resuming = match optional_file(&root.join(&started), 64)? {
+        Some(saved) => {
+            if saved.as_slice() != binding.as_byte_slice() {
+                return Err(invalid("SigningStateUncertain: original start binding changed"));
+            }
+            check_duty(root, authority, &auth.terms, &duty, false)?;
+            true
+        }
+        None => false,
+    };
     let output_name=format!("minimal-original-{scope}.outcome");
     if let Some(bytes)=optional_file(&root.join(&output_name),usize::try_from(packet_bound.checked_add(97).ok_or_else(||invalid("outcome envelope overflow"))?).map_err(invalid)?)?{
         let prior:Outcome=borsh::from_slice(&bytes)?;
-        if prior.binding!=binding{return Err(invalid("SigningStateUncertain: original production intent changed"))}
+        if !resuming || prior.binding!=binding{return Err(invalid("SigningStateUncertain: original production intent changed"))}
         return Ok(prior.packet)
     }
-    if retained_only{return Ok(None)}
-    retain_once(root,&format!("minimal-original-{scope}.started"),binding.as_byte_slice())?;
-    let numeric_name=format!("minimal-original-{scope}.numerical");
-    let numeric=if let Some(bytes)=optional_file(&root.join(&numeric_name),4096)?{borsh::from_slice::<Numerical>(&bytes)?}
-    else{
-        static RUNNING:std::sync::OnceLock<std::sync::Mutex<Running>>=std::sync::OnceLock::new();
-        let Some(result)=RUNNING.get_or_init(Default::default).lock().map_err(|_|invalid("production worker lock failed"))?
-            .poll(scope,work,root.join(&cfg.model),root.to_path_buf(),numerical_cap)? else{return Ok(None)};
-        result
+    let Some(admit) = admit else { return Ok(None) };
+    let numeric_name = format!("minimal-original-{scope}.numerical");
+    let numeric = if let Some(bytes) = optional_file(&root.join(&numeric_name), 4096)? {
+        if !resuming {
+            return Err(invalid("SigningStateUncertain: numerical result lacks original start"));
+        }
+        borsh::from_slice::<Numerical>(&bytes)?
+    } else {
+        static RUNNING: std::sync::OnceLock<std::sync::Mutex<Running>> = std::sync::OnceLock::new();
+        let mut running = match RUNNING.get_or_init(Default::default).try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(_) => return Err(invalid("production worker lock failed")),
+        };
+        if !running.idle()? {
+            return Ok(None);
+        }
+        let writer = match lock(root, "minimal-original-numerical-v2") {
+            Ok(writer) => writer,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if optional_file(&root.join(&numeric_name), 4096)?.is_some() {
+            return Ok(None);
+        }
+        // An already started duty retains its original budget. For a new one
+        // refresh archive occupancy after the previous writer finished.
+        if !resuming && !admit(numerical_cap)? {
+            return Ok(None);
+        }
+        kaspa_consensus_core::palw_fast_worker_v1::current(native, tip, epoch)?;
+        if !resuming {
+            reserve(root, authority, &auth.terms, &duty)?;
+            retain_once(root, &started, binding.as_byte_slice())?;
+        }
+        running.start(scope, work, root.join(&cfg.model), root.to_path_buf(), numerical_cap, writer)?;
+        return Ok(None);
     };
     // Reopen current native bindings after every potentially long replay.
     let Some(work)=native.palw_minimal_producer_work_v1(tip,offer,&job.prompt)? else{return Ok(None)};
@@ -240,6 +295,21 @@ pub fn has_started_original(params:&Params,offer:Hash64,root:&Path)->io::Result<
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn busy_or_failed_numerical_worker_is_not_a_new_duty() {
+        let (send, recv) = std::sync::mpsc::channel();
+        let mut slot = Running { job: Some(std::thread::spawn(move || {
+            recv.recv().unwrap();
+            Err(io::Error::other("failed attempt"))
+        })) };
+        assert!(!slot.idle().unwrap());
+        send.send(()).unwrap();
+        while !slot.job.as_ref().unwrap().is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(slot.idle().is_err());
+        assert!(slot.idle().unwrap());
+    }
     fn terms()->Terms{
         let h=Hash64::from_u64_word;
         Terms{version:2,genesis:h(1),profile:h(2),params:Default::default(),schedule:Default::default(),configuration:h(3),
@@ -250,7 +320,14 @@ mod tests{
     fn recovery_retains_original_duty_and_never_retargets_or_releases_its_budget(){
         let root=tempfile::tempdir().unwrap();let t=terms();let id=Hash64::from_u64_word(9);
         let duty=Duty{offer:Hash64::from_u64_word(10),binding:Hash64::from_u64_word(11),signed_bytes:100,retained_bytes:1000};
+        let writer = lock(root.path(), "minimal-original-numerical-v2").unwrap();
+        assert_eq!(lock(root.path(), "minimal-original-numerical-v2").unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(writer);
+        let _writer = lock(root.path(), "minimal-original-numerical-v2").unwrap();
+        assert!(check_duty(root.path(), id, &t, &duty, false).is_err());
+        assert!(!root.path().join(format!("minimal-production-{id}-duty-0")).exists());
         reserve(root.path(),id,&t,&duty).unwrap();
+        check_duty(root.path(), id, &t, &duty, false).unwrap();
         let path=root.path().join(format!("minimal-production-{id}-duty-0"));let saved=std::fs::read(&path).unwrap();
         reserve(root.path(),id,&t,&duty).unwrap();assert_eq!(std::fs::read(&path).unwrap(),saved);
         let mut fork=duty.clone();fork.binding=Hash64::from_u64_word(12);

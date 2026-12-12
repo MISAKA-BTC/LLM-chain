@@ -1,0 +1,84 @@
+"""Cross-check the stopped isolated run. This does not qualify a public network."""
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def paired_evidence(genesis, commit, completed, report, stages, cadence):
+    evidence = report["evidence"]
+    timing = report["paidInferenceTiming"]
+    require(genesis == completed["genesis"] == evidence["genesis"] == stages["genesis"]
+            and commit == completed["sourceCommit"] == report["timingSourceCommit"]
+            and report["outcome"] == "four_node_award_overlap"
+            and report["observationNodeIndexes"] == [0, 1, 2, 3]
+            and len(report["peers"]) == len({p["node"] for p in report["peers"]}) == 4,
+            "run identity or four-peer review differs")
+    require(stages["verified"] is True and stages["missing"] == []
+            and len(stages["claims"]) == len(timing["jobs"]) == completed["freshClaims"] == 2,
+            "missing Claim stage evidence")
+    starts, claims, jobs = [], [], []
+    for i, key in enumerate(("first", "second")):
+        award, row, job = evidence[key], stages["claims"][i], timing["jobs"][i]
+        require(award["claim"] and award["reservation"] and award["claim"] == row["claim"] == job["claim"]
+                and award["reservation"] == job["job"] and job["qualifiedAttempts"]
+                and award["slot"] == row["slot"] == i and award["award"] == job["award"]
+                and award["finalMarker"] == job["finalMarker"], "award, slot or measured attempt differs")
+        replay, final, block = (row["receipts"][name] for name in ("replay", "final", "award"))
+        require(all(t["claim"] == row["claim"] and t["originalBlock"] == award["original"]
+                    and t["slot"] == i for t in (replay, final, block))
+                and replay["outcome"] == "g14_approved" and replay["packetPresent"] is True
+                and replay["workerActor"] == replay["actor"] == award["actor"]
+                and replay["approvalBlock"] == final["approvalBlock"] == award["approval"]
+                and final["outcome"] == "public_final" and final["finalDaa"] == award["finalDaa"]
+                and final["finalMarker"] == block["finalMarker"] == award["finalMarker"]
+                and block["outcome"] == "palw_awarded" and block["awardBlock"] == award["award"]
+                and block["reservation"] == job["job"] and block["sourceBlock"] == award["source"]
+                and block["work"] == award["work"] and block["execClose"] == award["execClose"],
+                "selected worker receipts differ from native award")
+        lock = row["rewardCustody"]
+        require(row["rewardLockedAtOverlap"] is True and lock == award["economics"]["custody"]
+                and lock["custody"] == "locked" and lock["spendable"] is False
+                and lock["awardDaa"] == award["awardDaa"] and lock["awardBlue"] == award["awardBlue"]
+                and lock["fundedRewardSompi"] == award["economics"]["coinbase"] > 0, "missing reward lock")
+        starts.append(job["firstInferenceStartNs"])
+        claims.append(row["claim"])
+        jobs.append(job["job"])
+    require(len(set(claims)) == len(set(jobs)) == 2 and evidence["first"]["awardBlue"] < evidence["second"]["awardBlue"]
+            and evidence["first"]["registrationBlue"] < evidence["second"]["registrationBlue"],
+            "not two distinct ordered awards")
+    require(all(type(n) is int and n > 0 for n in starts)
+            and timing == completed["inferenceTiming"] and timing["bootId"] == cadence["bootId"] and timing["bootId"]
+            and timing["clock"] == cadence["clock"] == "CLOCK_MONOTONIC"
+            and timing["chainClockMode"] == completed["clockMode"] == "accelerated"
+            and timing["wallClockQualification"] is report["wallClockQualification"] is False
+            and completed["realWallClockNetworkQualification"] is False
+            and timing["targetSeconds"] == cadence["targetSeconds"] == 600
+            and starts == [cadence["firstInferenceStartNs"], cadence["secondInferenceStartNs"]]
+            and timing["intervalNs"] == cadence["intervalNs"] == starts[1] - starts[0] > 0,
+            "inference start clocks or interval differ")
+    within = starts[1] - starts[0] <= 600_000_000_000
+    require(cadence["accepted"] is timing["within600Seconds"] is completed["acceptancePassed"] is within
+            and completed["unassistedSuccessfulRuns"] == int(within)
+            and completed["status"] == ("TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED" if within
+                                        else "TWO_AWARDS_CADENCE_FAILED"), "conflicting cadence verdict")
+    return dict(claims=claims, jobs=jobs, startsNs=starts, intervalNs=starts[1]-starts[0], within600Seconds=within)
+
+
+def assess(control):
+    profile, runtime = control.closure()
+    available, missing = control.snapshots(profile)
+    completed = control.read(runtime / "completed.json")
+    workers = runtime / "ordinary-workers"
+    files = [workers / name for name in ("award-report.json", "claim-stage-evidence.json", "cadence-verdict.json")]
+    for name, path in (("awardReport", files[0]), ("obligations", runtime / "retained-obligations.json")):
+        require(completed[name] == dict(path=str(path), sha256=control.digest(path)), "completion artifact changed")
+    pair = paired_evidence(profile["genesis"], control.COMMIT, completed, *(control.read(p) for p in files))
+    summary = control.SESSION / "review/role-observer/summary.json"
+    files.extend([summary, runtime / "completed.json", *(path for path, _ in available.values())])
+    full = not missing and len(available) == 6 and control.read(summary)["status"] == "TWO_GENERATIONS_OBSERVED"
+    return dict(verified=bool(full and pair["within600Seconds"]), genesis=profile["genesis"], sourceCommit=control.COMMIT,
+                scope="ISOLATED_PAIR_AND_LIVE_ROLE_ONLY", pair=pair, observedRole=full, missing=missing,
+                restartIBD="UNVERIFIED", reorg="SEPARATE_EVIDENCE_REQUIRED", publicQualification=False,
+                inputs={str(p): control.digest(p) for p in files})

@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Verify a closed ROLE V2 session on private copies. Default is inspection only.
+
+Use Python 3.11+ on the original Mac with --control-dir pointing to the trusted
+postrun_role.py directory, --destination an empty directory outside the session,
+and --additional-growth-bytes the measured allowance beyond six logical DBs.
+--execute starts only isolated node processes. The sole non-read RPC is addPeer
+to the copied donor. Preserve the destination, including incomplete runs.
+"""
+import argparse
+from contextlib import closing, contextmanager, ExitStack
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+
+class RecoveryStopped(BaseException):
+    """Shutdown and capacity signals must escape RPC retry loops."""
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def save(path, value):
+    with path.open("x") as stream:
+        json.dump(value, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def load_controls(directory):
+    require(directory.resolve(strict=True) == directory, "use the absolute trusted control path")
+    preparation = directory.parent / "preparation"
+    sys.dont_write_bytecode = True
+    sys.path[:0] = [str(directory), str(preparation)]
+    import postrun_role as control
+    import role_profile_argv as routes
+    require(control.CONTROL == directory and Path(control.__file__) == directory / "postrun_role.py"
+            and Path(routes.__file__) == preparation / "role_profile_argv.py", "control import mismatch")
+    return control, routes
+
+
+def ibd_attempt(lines, endpoint, *, closed=False):
+    """Only the last attempt may qualify. A partial log line cannot complete it."""
+    start = finish = None
+    attempts = 0
+    for line in lines:
+        if not line.endswith("\n"):
+            require(not closed or "IBD " not in line, "incomplete final IBD record")
+            continue
+        if "IBD started with peer " in line:
+            attempts += 1
+            require(line.rstrip().endswith("IBD started with peer " + endpoint), "unexpected IBD source")
+            start, finish = line.strip(), None
+        elif "IBD with peer " in line:
+            require("IBD with peer " + endpoint + " " in line, "unexpected IBD endpoint")
+            if "completed with error" in line:
+                start = finish = None
+            elif line.rstrip().endswith("completed successfully"):
+                require(start is not None, "IBD completion without start")
+                finish = line.strip()
+    return dict(attempt=attempts, events=[start, finish]) if finish else None
+
+
+def check_ibd(lines, endpoint):
+    observed = ibd_attempt(lines, endpoint)
+    return observed["events"] if observed else None
+
+
+def verify_closed_ibd(lines, endpoint, observed):
+    require(observed is not None and ibd_attempt(lines, endpoint, closed=True) == observed,
+            "IBD changed between checkpoint and receiver shutdown")
+
+
+def adjacency(node, other=None, donor_port=None):
+    peers = node.rpc.call("getConnectedPeerInfo")["peerInfo"]
+    if other is None:
+        require(peers == [], "offline node has peers")
+        return
+    require(isinstance(peers, list), "invalid connected peer response")
+    if not peers:
+        return None
+    require(len(peers) == 1 and peers[0]["id"] == other.peer, "unexpected peer identity")
+    address = peers[0]["address"]
+    require(address["ip"] == "127.0.0.1" and (donor_port is None or address["port"] == donor_port),
+            "unexpected peer endpoint")
+    return dict(id=other.peer, address=address)
+
+
+class Node:
+    def __init__(self, child, ports, log):
+        self.child, self.ports, self.log = child, ports, log
+
+    def sink(self):
+        require(self.child.poll() is None, "node exited prematurely")
+        return self.rpc.call("getBlockDagInfo")["sink"]
+
+    def tip(self, control):
+        block = self.sink()
+        header = control.selected(self.rpc, block)
+        carriage = self.rpc.call("getPalwStateCarriage", dict(blockHash=block, offset=0, limitBytes=1024))
+        require(carriage["available"] and carriage["header"]["hash"] == block
+                and carriage["parentHeader"]["hash"] == header["parent"] and carriage["totalBytes"] > 0
+                and carriage["stateRoot"] == header["palwCommitment"] and self.sink() == block,
+                "selected tip or committed state differs")
+        return header
+
+
+def stop(child):
+    require(child.poll() is None, "node exited before requested shutdown")
+    child.send_signal(signal.SIGINT)
+    try:
+        return child.wait(timeout=240)
+    except subprocess.TimeoutExpired:
+        child.terminate()
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        raise
+
+
+class Recovery:
+    def __init__(self, args, control, routes, plan):
+        self.c, self.routes, self.plan = control, routes, plan
+        self.out = args.destination
+        self.profile, _ = control.closure()
+        available, missing = control.snapshots(self.profile)
+        require(available and (not missing or args.allow_partial), "missing original ROLE events")
+        require({k: control.digest(v[0]) for k, v in available.items()} == plan["availableEvents"],
+                "original records changed")
+        self.packet = control.read(control.CONTROL / "launch-evidence.json")
+        self.review = control.read(Path(self.packet["profile"]["path"]))
+        routes.validate_native_metadata(self.review, self.profile)
+        require(self.review["sessionRoot"] == str(control.SESSION), "wrong session")
+        cfg = control.read(Path(self.packet["candidateLock"]["path"]))
+        routes.bind_runtime_config(self.review, cfg)
+        self.topology = control.SESSION / "local-nodes.json"
+        self.rows = routes.configured_nodes(self.review, "successor", control.read(self.topology))
+        require(len(self.rows) == 8 and all(row["seat"] == i and
+                f"--appdir={control.SESSION}/node-{i}/db" in row["argv"] and "--utxoindex" in row["argv"]
+                for i, row in enumerate(self.rows, 1)), "unrecognized DB layout")
+        require("--archival" in self.rows[0]["argv"], "node 1 was not archival")
+        self.base = args.base_port
+        reserved = {port for row in self.rows for port in row["ports"].values()}
+        require(1024 <= self.base <= 65536 - 40 and reserved.isdisjoint(range(self.base, self.base + 40)),
+                "recovery ports overlap source or are out of range")
+        self.sources = {Path(k): v for k, v in plan["sourceInventories"].items()}
+        self.origin = control.SESSION / "variable-clock/origin.json"
+        self.original = control.SESSION / "variable-clock/clock.json"
+        self.clock = self.out / "clock.json"
+        command = control.read(self.original)
+        self.origin_ms = control.read(self.origin)
+        require(type(self.origin_ms) is int and command["version"] == 1 and
+                command["genesis"] == self.profile["genesis"] and command["timestampMs"] >= self.origin_ms,
+                "invalid retained clock")
+        launch_clock = control.SESSION / "launch-clock.json"
+        require(control.read(launch_clock) == dict(mode="accelerated", command=str(self.original),
+                                                  originMs=self.origin_ms), "clock origin differs")
+        self.pins = {str(p): control.digest(p) for p in (self.origin, self.original, self.topology, launch_clock)}
+        # The normal native opener refuses a populated appdir without its original policy marker.
+        for i in range(1, 5):
+            path = control.SESSION / f"node-{i}/db/rfc12-private-probe-v1.json"
+            marker = control.read(path)
+            require(all(marker[k] == self.profile[k] for k in ("network", "genesis", "consensusParamsId"))
+                    and marker["skipProofOfWork"] is False, "wrong native DB marker")
+            self.pins[str(path)] = control.digest(path)
+        for record in (self.review["tools"]["node"], self.review["economics"],
+                       self.review["roleReleaseV2"]["pin"], self.packet["profile"],
+                       dict(path=self.review["profile"][1], sha256=self.review["profile"][2])):
+            self.pins[record["path"]] = record["sha256"]
+        self.seen = set()
+        self.expected = None
+        self.check_inputs()
+
+    def check_inputs(self):
+        for path, sha in self.pins.items():
+            require(self.c.digest(Path(path)) == sha, f"changed input {path}")
+
+    def capacity(self, *_):
+        for path in (self.out, self.c.SESSION):
+            if shutil.disk_usage(path).free < self.plan["floorBytes"]:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                raise RecoveryStopped(f"free space floor at {path}")
+
+    def clone(self, index):
+        src = self.c.SESSION / f"node-{index}/db/misaka-devnet-1/datadir"
+        app = self.out / f"copy-{index}"
+        dest = app / "misaka-devnet-1/datadir"
+        dest.parent.mkdir(parents=True)
+        marker = src.parent.parent / "rfc12-private-probe-v1.json"
+        shutil.copyfile(marker, app / marker.name)
+        require(self.c.digest(app / marker.name) == self.pins[str(marker)], "native marker changed")
+        self.c.no_open(src)
+        expected = self.sources[src]
+        require(self.c.inventory(src) == expected, "source changed before clone")
+        subprocess.run(["/bin/cp", "-cR", str(src), str(dest)], check=True, timeout=900)
+        self.c.no_open(src)
+        require(self.c.inventory(src) == self.c.inventory(dest) == expected, "clone verification failed")
+        for file in src.rglob("*"):
+            require(not file.samefile(dest / file.relative_to(src)), "source inode shared with clone")
+        save(self.out / f"copy-{index}.json", dict(source=str(src), destination=str(dest), inventory=expected))
+        return app
+
+    @contextmanager
+    def launch(self, label, app, slot, archival, donor=False, receiver=False):
+        self.capacity()
+        self.check_inputs()
+        flags = self.routes.PORT_FLAGS
+        ports = {name: self.base + 5 * slot + i for i, name in enumerate(flags)}
+        with ExitStack() as stack:
+            for port in ports.values():
+                stack.enter_context(socket.socket()).bind(("127.0.0.1", port))
+        tail = ["--devnet", "--nodnsseed", "--disable-upnp", "--outpeers=0",
+                f"--maxinpeers={int(donor)}", "--utxoindex", "--nologfiles", "--ram-scale=0.1",
+                f"--appdir={app}", *(f"--{flag}=127.0.0.1:{ports[k]}" for k, flag in flags.items())]
+        if receiver:
+            tail.append("--unsaferpc")
+        if archival:
+            tail.append("--archival")
+        argv = [self.review["tools"]["node"]["path"],
+                *self.routes.assemble_argv(self.review, "successorNodes", tail)]
+        env = dict(HOME=str(self.out), PATH="/usr/bin:/bin", RUST_MIN_STACK="67108864", KASPA_TEST_CLOCK_ISOLATED="1",
+                   MISAKA_PAID_DEVNET_CLOCK=str(self.clock), MISAKA_PAID_DEVNET_CLOCK_FROM_MS=str(self.origin_ms))
+        log = self.out / f"{label}.log"
+        with log.open("xb") as stream:
+            child = subprocess.Popen(argv, env=env, cwd=self.out, stdin=subprocess.DEVNULL,
+                                     stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+            node = Node(child, ports, log)
+            try:
+                save(self.out / f"{label}-start.json", dict(argv=argv, pid=child.pid, startedNs=time.time_ns()))
+                deadline = time.monotonic() + 240
+                while True:
+                    require(child.poll() is None and time.monotonic() < deadline, f"{label} startup failed")
+                    try:
+                        node.rpc = self.c.WsRpc(port=ports["json"], timeout=15)
+                        break
+                    except (OSError, RuntimeError):
+                        time.sleep(.4)
+                with closing(node.rpc):
+                    listeners = ("json", "p2p") if donor else ("json",)
+                    for role in listeners:
+                        listener = subprocess.check_output(
+                            ["/usr/sbin/lsof", "-nP", "-a", "-p", str(child.pid),
+                             f"-iTCP:{ports[role]}", "-sTCP:LISTEN", "-Fn"], text=True, timeout=15)
+                        require(f"n127.0.0.1:{ports[role]}" in listener.splitlines(), "listener ownership differs")
+                    node.peer = node.rpc.call("getInfo")["p2pId"]
+                    require(node.peer and node.peer not in self.seen, "reused recovery peer")
+                    self.seen.add(node.peer)
+                    adjacency(node)
+                    save(self.out / f"{label}-ready.json", dict(peer=node.peer, sink=node.sink(), pid=child.pid))
+                    yield node
+            finally:
+                blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {
+                    signal.SIGALRM, signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
+                try:
+                    code = stop(child)
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+                save(self.out / f"{label}-exit.json", dict(pid=child.pid, endedNs=time.time_ns(),
+                                                          exitCode=code, logSha256=self.c.digest(log)))
+                require(code == 0, f"{label} failed shutdown")
+                self.c.no_open(app / "misaka-devnet-1/datadir")
+
+    def compare(self, node, mode, archival):
+        tip = node.tip(self.c)
+        require(tip["block"] != self.profile["genesis"] and self.expected in (None, tip), "different restored tip")
+        status = node.rpc.call("getPalwNodeStatus")
+        result = self.c.compare(node.ports["json"], mode)
+        require(result["peer"] == node.peer and result["archival"] is archival
+                and result["status"] == "MATCHED_AVAILABLE_CHECKPOINTS_ONLY"
+                and result["missingEvents"] == self.plan["missingEvents"]
+                and {r["event"]: r["referenceSha256"] for r in result["observed"]} == self.plan["availableEvents"]
+                and node.tip(self.c) == tip and status["importSessionEpoch"] ==
+                node.rpc.call("getPalwNodeStatus")["importSessionEpoch"], "checkpoint or import changed")
+        self.expected = tip
+        save(node.log.with_suffix(".json"), dict(tip=tip, checkpoints=result, importEpoch=status["importSessionEpoch"],
+                                                 isSynced=node.rpc.call("getInfo")["isSynced"]))
+
+    def sync(self, donor, receiver, mode):
+        require(receiver.sink() == self.profile["genesis"], "receiver did not start at genesis")
+        adjacency(donor)
+        endpoint = dict(ip="127.0.0.1", port=donor.ports["p2p"])
+        receiver.rpc.call("addPeer", dict(peerAddress=endpoint, isPermanent=False))
+        deadline = time.monotonic() + 1200
+        while time.monotonic() < deadline:
+            require(donor.sink() == self.expected["block"], "donor tip changed")
+            remote = adjacency(receiver, donor, endpoint["port"])
+            local = adjacency(donor, receiver)
+            if remote and local and receiver.sink() == self.expected["block"]:
+                with receiver.log.open(errors="replace") as stream:
+                    observed = ibd_attempt(stream, f"127.0.0.1:{endpoint['port']}")
+                if observed:
+                    self.compare(receiver, mode + "-ibd", mode == "archival")
+                    require(adjacency(receiver, donor, endpoint["port"]) == remote
+                            and adjacency(donor, receiver) == local and donor.tip(self.c) == self.expected,
+                            "IBD peers or donor changed")
+                    return dict(donor=remote, receiver=local, **observed)
+            time.sleep(1)
+        raise TimeoutError(mode + " IBD unverified")
+
+    def run(self):
+        save(self.out / "inputs.json", dict(plan=self.plan, pins=self.pins, profile=self.profile,
+                                            runnerSha256=self.c.digest(Path(__file__).resolve()),
+                                            controlSha256=self.c.digest(Path(self.c.__file__))))
+        shutil.copyfile(self.original, self.clock)
+        self.clock.chmod(0o400)
+        self.pins[str(self.clock)] = self.pins[str(self.original)]
+        try:
+            # Finish all four restart comparisons before opening either empty receiver.
+            for i in (2, 3, 4, 1):
+                app = self.clone(i)
+                with self.launch(f"restart-{i}", app, i - 1, "--archival" in self.rows[i-1]["argv"],
+                                 donor=i == 1) as node:
+                    adjacency(node)
+                    self.compare(node, "restart", "--archival" in self.rows[i-1]["argv"])
+                    adjacency(node)
+                    if i == 1:
+                        for slot, mode in enumerate(("pruned", "archival")):
+                            db = self.out / (mode + "-db")
+                            db.mkdir()
+                            with self.launch(mode, db, 4 + 2 * slot, mode == "archival", receiver=True) as receiver:
+                                record = self.sync(node, receiver, mode)
+                            # Only the complete log of the stopped receiver can close the IBD observation.
+                            endpoint = f"127.0.0.1:{node.ports['p2p']}"
+                            with receiver.log.open(errors="replace") as stream:
+                                verify_closed_ibd(stream, endpoint, {k: record[k] for k in ("attempt", "events")})
+                            final_hash = self.c.digest(receiver.log)
+                            require(final_hash == self.c.read(self.out / f"{mode}-exit.json")["logSha256"],
+                                    "receiver log changed after shutdown")
+                            save(self.out / f"{mode}-ibd.json", dict(record, closedLogSha256=final_hash))
+                            with self.launch(mode + "-offline", db, 5 + 2 * slot, mode == "archival") as reopened:
+                                self.compare(reopened, mode + "-ibd", mode == "archival")
+                                adjacency(reopened)
+                            adjacency(node)
+        finally:
+            self.check_inputs()
+            for path, inventory in self.sources.items():
+                self.c.no_open(path)
+                require(self.c.inventory(path) == inventory, "original DB changed")
+                self.c.no_open(path)
+            save(self.out / "preserved.json", dict(sources=self.plan["sourceInventories"], pins=self.pins))
+        return dict(status="PARTIAL" if self.plan["missingEvents"] else "MATCHED", tip=self.expected,
+                    missingEvents=self.plan["missingEvents"], recoveryPeers=sorted(self.seen),
+                    tipBasis="FOUR_REOPENED_SOURCES", restartCopies=4, offlineReopened=["pruned", "archival"], reorg="UNOBSERVED")
+
+
+def interrupt(signum, _frame):
+    raise RecoveryStopped(f"signal {signum}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--control-dir", type=Path, required=True)
+    parser.add_argument("--destination", type=Path, required=True)
+    parser.add_argument("--additional-growth-bytes", type=int, required=True)
+    parser.add_argument("--base-port", type=int, default=41800)
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--allow-partial", action="store_true", help="diagnostics only, missing events still fail")
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(args.additional_growth_bytes > 0 and not any(args.destination.iterdir()), "need allowance and empty destination")
+    c, routes = load_controls(args.control_dir)
+    plan = c.prepare(args.destination, args.additional_growth_bytes)
+    print(json.dumps(plan, indent=2), flush=True)
+    require(plan["capacityGate"] == "MEETS_SUPPLIED_BOUND", "insufficient destination capacity")
+    recovery = Recovery(args, c, routes, plan)
+    recovery.capacity()
+    if not args.execute:
+        return int(bool(plan["missingEvents"]))
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, interrupt)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM})
+    signal.signal(signal.SIGALRM, recovery.capacity)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)
+    try:
+        result = recovery.run()
+    except BaseException as err:
+        save(args.destination / "failure.json", dict(status="UNVERIFIED", reason=repr(err)))
+        raise
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    save(args.destination / "result.json", result)
+    print(json.dumps(result, indent=2))
+    return int(result["status"] != "MATCHED")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

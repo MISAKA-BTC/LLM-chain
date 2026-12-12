@@ -462,6 +462,9 @@ impl ConfiguredHolder {
 
     pub(super) fn service(mut self, manager: Arc<ConsensusManager>, config: Arc<Config>, flow: Arc<FlowContext>) -> HolderService {
         let managed_gc = self.managed_gc.take().map(|gc| Arc::new(Mutex::new(gc)));
+        if let Worker::Successor(exchange) = &mut self.worker {
+            exchange.attach_archive_controller(managed_gc.clone());
+        }
         HolderService {
             name: self.service_name,
             manager,

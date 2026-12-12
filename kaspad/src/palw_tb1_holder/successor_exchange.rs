@@ -305,6 +305,12 @@ impl Exchange {
         self.common_public_cuts = Default::default();
     }
 
+    pub(super) fn attach_archive_controller(&mut self, controller: Option<std::sync::Arc<std::sync::Mutex<super::managed_gc::Controller>>>) {
+        if let Some(worker) = &mut self.resident_mining {
+            worker.archive_controller = controller;
+        }
+    }
+
     pub(super) fn set_new_payload_admission(&mut self, allowed: bool) {
         self.new_payload_admission = allowed;
         if let Some(worker) = &mut self.fast_cycle { worker.set_new_payload_admission(allowed); }

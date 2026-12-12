@@ -12,6 +12,7 @@ pub(super) struct Plan{
     pub original:Option<misaka_palw_remote::tb1_exposure::minimal_producer::PreparedOriginalV2>,
 }
 pub(super) struct Worker{
+    pub(super) archive_controller:Option<std::sync::Arc<std::sync::Mutex<super::super::managed_gc::Controller>>>,
     root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
     claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:usize,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
@@ -54,7 +55,7 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
@@ -217,7 +218,11 @@ impl Worker{
             self.job_cursor%=jobs.len();let job=&jobs[self.job_cursor];let offer=job.id();self.job_cursor=(self.job_cursor+1)%jobs.len();
             if !self.permits_lease(native,tip,epoch,job.offer.lease)?{return Ok(None);}
             if !self.new_payload_admission&&!misaka_palw_remote::tb1_exposure::minimal_producer::has_started_original(params,offer,&self.root)?{return Ok(None)}
-            if misaka_palw_remote::tb1_exposure::minimal_producer::poll_local_original(native,params,tip,offer,&self.root)?.is_none(){return Ok(None)}
+            if misaka_palw_remote::tb1_exposure::minimal_producer::poll_local_original(native,params,tip,offer,&self.root,|bytes| {
+                let Some(gc) = &self.archive_controller else { return Ok(false) };
+                let Ok(mut gc) = gc.try_lock() else { return Ok(false) };
+                gc.admit_original(bytes)
+            })?.is_none(){return Ok(None)}
             return self.preview(native,params,tip,epoch,3,offer)
         }
         if self.turn==1{

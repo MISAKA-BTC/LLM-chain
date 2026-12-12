@@ -127,6 +127,15 @@ impl Controller {
         self.admission_capacity
     }
 
+    /// Called only while the local numerical worker slot is exclusively held.
+    /// The cached poll result may predate the last completed archive write.
+    pub(super) fn admit_original(&mut self, bytes: u64) -> io::Result<bool> {
+        self.admission_capacity = false;
+        let (live, exceeded) = self.discover()?;
+        self.admission_capacity = self.has_admission_capacity(&live, exceeded);
+        Ok(self.admission_capacity && bytes <= self.plan.maximum_payload_bytes_per_claim)
+    }
+
     fn discover(&self) -> io::Result<(BTreeMap<Hash64, (usize, u64)>, bool)> {
         let mut live = BTreeMap::<Hash64, (usize, u64)>::new();
         let mut capacity_exceeded = false;
@@ -272,6 +281,34 @@ mod tests {
         doc["releaseId"] = serde_json::Value::Null;
         assert!(release_authority(&doc, claim, genesis).is_err());
     }
+    #[test]
+    fn new_original_rechecks_payloads_written_since_last_sweep() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let hot = root.join("hot");
+        let cold = root.join("cold");
+        std::fs::create_dir(&hot).unwrap();
+        std::fs::create_dir(&cold).unwrap();
+        let params = kaspa_consensus_core::config::params::TESTNET_PARAMS.clone();
+        let plan = Plan {
+            version: 1,
+            genesis: params.genesis.hash,
+            maximum_total_claims: 2,
+            maximum_live_claims: 1,
+            maximum_payload_bytes_per_claim: 128,
+            pairs: vec![Pair { directory: hot.clone(), backup: cold }],
+        };
+        std::fs::write(root.join("managed-court-archives-v1.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+        let mut gc = Controller::open(root, &params).unwrap().unwrap();
+        assert!(!gc.admit_original(129).unwrap());
+        assert!(gc.admit_original(128).unwrap());
+        let claim = Hash64::from_u64_word(72);
+        std::fs::write(hot.join(format!("original-{claim}.tiles")), [1; 32]).unwrap();
+        assert!(gc.admission_available());
+        assert!(!gc.admit_original(128).unwrap());
+        assert!(!gc.admission_available());
+    }
+
     #[test]
     fn retained_case_over_capacity_does_not_hide_independently_collectible_claims() {
         let temp = tempfile::tempdir().unwrap();
