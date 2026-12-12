@@ -451,9 +451,13 @@ impl VirtualStateProcessor {
         // Historical native state restoration is forbidden under virtual_read.
         // Warm only bounded registered slot contexts; full Original verification
         // still consumes the selector's one shared 32-check budget below.
+        let mut warmed_rows = None;
         let gc2_original_contexts = if self.native_redemption_params_v33.isolated_gc2_profile_at(warm_virtual.daa_score).is_some() {
             let parent = self.gc2_template_security_parent(&warm_virtual).map_err(RuleError::LocalNativeCapacityUnavailable)?;
-            let rows = selector_factory.map(|factory| factory.funded_original_candidates()).unwrap_or_default();
+            // Keep the same candidate IDs for warm-up and review, even if
+            // another winner arrives while the anchor is being restored.
+            let rows = warmed_rows.insert(selector_factory.map(|factory|
+                factory.funded_original_candidates_at(warm_virtual.daa_score)).unwrap_or_default());
             match prepared.state.as_ref() {
                 Some((_, state)) => Some(self.gc2_warm_original_contexts_v1(state, parent, rows.iter().map(|tx| tx.as_ref()))
                     .map_err(RuleError::LocalNativeCapacityUnavailable)?),
@@ -766,7 +770,7 @@ impl VirtualStateProcessor {
                 && primary.is_none_or(|tx| tx.payload.starts_with(qf1_original_carrier::TAG))
                 && let Some(factory) = selector_factory
             {
-                let candidates = factory.funded_original_candidates();
+                let candidates = warmed_rows.unwrap_or_else(|| factory.funded_original_candidates());
                 let candidates: Vec<_> = candidates
                     .iter()
                     .filter(|tx| primary.is_none_or(|original| {

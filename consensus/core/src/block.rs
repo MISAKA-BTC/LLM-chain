@@ -199,6 +199,11 @@ pub trait TemplateTransactionSelectorFactory {
         Vec::new()
     }
 
+    /// Local paging only. Older selectors keep their ordinary bounded shortlist.
+    fn funded_original_candidates_at(&self, _daa: u64) -> Vec<Arc<Transaction>> {
+        self.funded_original_candidates()
+    }
+
     /// Reopen the pool and prioritize the exact authenticated group, or defer
     /// if membership, readiness, or available mass has changed.
     fn build_selector_with_funded_original(

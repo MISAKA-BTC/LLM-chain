@@ -27,7 +27,7 @@ use crate::{
 use kaspa_consensus_core::{
     block::TemplateTransactionSelector,
     palw_native_carrier_index_v22::{NativeCarriageSnapshotV22, NativeCarrierCandidateV22},
-    palw_tb1::qf1_original_carrier::template_packet::{FundedOriginalTemplatePacket, MAX_ROWS_PER_ROLE, local_original_template_role},
+    palw_tb1::qf1_original_carrier::template_packet::{FundedOriginalTemplatePacket, local_original_template_role},
     palw_tb1::exec_close_carrier::template_packet::{PaidExecTemplatePacket, MAX_ROWS_PER_ROLE as MAX_EXEC_ROWS_PER_ROLE, exec_template_role},
     tx::{MutableTransaction, Transaction, TransactionId, TransactionOutpoint},
 };
@@ -467,22 +467,13 @@ impl TransactionsPool {
         true
     }
 
-    pub(crate) fn funded_original_candidates(&self) -> Vec<Arc<Transaction>> {
-        const MAX_SCAN_PER_ROLE: usize = 4 * MAX_ROWS_PER_ROLE;
-        let mut candidates = Vec::new();
-        for role in &self.funded_original_rows {
-            let prior_count = candidates.len();
-            candidates.extend(
-                role.iter()
-                    .take(MAX_SCAN_PER_ROLE)
-                    .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
-                    .take(MAX_ROWS_PER_ROLE),
-            );
-            if candidates.len() == prior_count {
-                return Vec::new();
-            }
-        }
-        candidates
+    pub(crate) fn funded_original_window(&self) -> [Vec<Arc<Transaction>>; 4] {
+        use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::MAX_SCAN_PER_ROLE;
+        std::array::from_fn(|index| {
+            self.funded_original_rows[index].iter().take(MAX_SCAN_PER_ROLE)
+                .filter_map(|(_, id)| self.ready_funded_original_row(id).map(|row| row.mtx.tx.clone()))
+                .collect()
+        })
     }
 
     fn ready_funded_original_row(&self, id: &TransactionId) -> Option<&MempoolTransaction> {
@@ -1660,6 +1651,8 @@ mod palw_carrier_lane_tests {
         mtx(SUBNETWORK_ID_PALW_LIFECYCLE, payload(accusation(claim)), claim, mass, fee)
     }
 
+    use kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::{shortlist_originals, MAX_ROWS_PER_ROLE};
+
     fn add(pool: &mut TransactionsPool, mtx: MutableTransaction) -> TransactionId {
         let (size, id) = (mtx.mempool_estimated_bytes(), mtx.id());
         pool.add_transaction(mtx, 0, Priority::Low, size).unwrap();
@@ -1679,15 +1672,15 @@ mod palw_carrier_lane_tests {
                 ids.push(add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, tag.to_vec(), nonce, 100, 1)));
             }
         }
-        let offered = pool.funded_original_candidates();
+        let offered = shortlist_originals(pool.funded_original_window(), 0);
         assert_eq!(offered.len(), 8);
         assert!(ids.iter().all(|id| offered.iter().any(|tx| tx.id() == *id)));
         pool.remove_transaction(&ids[3]).unwrap();
-        let remaining = pool.funded_original_candidates();
+        let remaining = shortlist_originals(pool.funded_original_window(), 0);
         assert_eq!(remaining.len(), 7);
         assert!(remaining.iter().all(|tx| tx.id() != ids[3]));
         pool.remove_transaction(&ids[7]).unwrap();
-        assert!(pool.funded_original_candidates().is_empty());
+        assert!(shortlist_originals(pool.funded_original_window(), 0).is_empty());
     }
 
     #[test]
@@ -1702,19 +1695,19 @@ mod palw_carrier_lane_tests {
         let producer = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, b"FOW1PR01".to_vec(), 21, 100, 1));
         let supplier = add(&mut pool, mtx(SUBNETWORK_ID_PALW_LIFECYCLE, b"G14SUP02".to_vec(), 22, 100, 1));
 
-        let supplied = pool.funded_original_candidates();
+        let supplied = shortlist_originals(pool.funded_original_window(), 0);
         assert_eq!(supplied.len(), MAX_ROWS_PER_ROLE + 3);
         for id in [reference, producer, supplier] {
             assert!(supplied.iter().any(|tx| tx.id() == id));
         }
         // Losing any member leaves the ordinary pool intact but suspends the shortlist.
         let removed = pool.remove_transaction(&supplier).unwrap();
-        assert!(pool.funded_original_candidates().is_empty());
+        assert!(shortlist_originals(pool.funded_original_window(), 0).is_empty());
         assert!(pool.all_transactions.contains_key(&reference));
 
         // Normal resubmission after removal restores a single candidate row.
         assert_eq!(add(&mut pool, removed.mtx), supplier);
-        let supplied = pool.funded_original_candidates();
+        let supplied = shortlist_originals(pool.funded_original_window(), 0);
         assert_eq!(supplied.len(), MAX_ROWS_PER_ROLE + 3);
         assert_eq!(supplied.iter().filter(|tx| tx.id() == supplier).count(), 1);
     }

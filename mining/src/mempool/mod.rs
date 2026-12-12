@@ -188,8 +188,8 @@ impl Mempool {
         self.transaction_pool.build_selector_with_native_carriage(latest_ready_epoch, native)
     }
 
-    pub(crate) fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
-        self.transaction_pool.funded_original_candidates()
+    pub(crate) fn funded_original_window(&self) -> [Vec<Arc<kaspa_consensus_core::tx::Transaction>>; 4] {
+        self.transaction_pool.funded_original_window()
     }
 
     pub(crate) fn build_selector_with_funded_original(

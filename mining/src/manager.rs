@@ -107,7 +107,13 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
     }
 
     fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
-        self.manager.mempool.read().funded_original_candidates()
+        self.funded_original_candidates_at(0)
+    }
+
+    fn funded_original_candidates_at(&self, daa: u64) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
+        // Drop the pool read lock before decoding bounded routing hints.
+        let rows = self.manager.mempool.read().funded_original_window();
+        kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::shortlist_originals(rows, daa)
     }
 
     fn build_selector_with_funded_original(

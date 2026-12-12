@@ -17,6 +17,10 @@ use std::collections::HashSet;
 // pending; do not use these limits to accept or reject a block.
 pub const MAX_ROWS_PER_ROLE: usize = 8;
 const MAX_FULL_CHECKS: usize = 32;
+pub const MAX_SCAN_PER_ROLE: usize = 4 * MAX_ROWS_PER_ROLE;
+
+mod shortlist;
+pub use shortlist::shortlist_originals;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OriginalTemplateRole {
