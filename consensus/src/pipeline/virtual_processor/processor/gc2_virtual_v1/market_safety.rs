@@ -65,3 +65,105 @@ pub(super) fn stage(batch: &mut WriteBatch, record: Option<Vec<u8>>) {
         batch.put(key(), bytes);
     }
 }
+
+thread_local! {
+    static ISSUING_RECEIPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ReceiptGuard;
+impl Drop for ReceiptGuard {
+    fn drop(&mut self) {
+        ISSUING_RECEIPT.set(false);
+    }
+}
+
+impl VirtualStateProcessor {
+    /// Authenticate the complete publication before taking the short final
+    /// guard. No guard is held during credit reconstruction or history reads.
+    /// The archive only grows, so equality with its pre-validation extent
+    /// excludes new certificate observations while the virtual writer waits.
+    pub(crate) fn checked_lock_publication_v1(
+        &self,
+        expected: Option<(u64, BlockHash, BlockHash)>,
+        action: &mut dyn FnMut() -> io::Result<()>,
+    ) -> io::Result<(u64, BlockHash, BlockHash)> {
+        use crate::model::stores::virtual_state::VirtualStateStoreReader;
+        use io::ErrorKind;
+        if ISSUING_RECEIPT.get() {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let params = &self.native_redemption_params_v33;
+        let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        let policy = params.market_lock_policy_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
+        let profile = params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
+        if !params.is_paid_devnet() || profile.manifest().version != 2 {
+            return Err(ErrorKind::Unsupported.into());
+        }
+        if self.market_safety_stopped_v1()?
+            || !policy.valid()
+            || policy.network != profile.manifest().network
+            || policy.genesis != profile.manifest().genesis
+            || params.palw_tx_profile_at(state.daa_score).is_none_or(|tx| !tx.valid() || tx.id() != policy.profile_id())
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let row = sidecar.ok_or(ErrorKind::WouldBlock)?;
+        let confirmed = row.confirmed_head().ok_or(ErrorKind::WouldBlock)?;
+        let published = (generation, row.ledger_tip, confirmed);
+        if expected.is_some_and(|observed| observed != published) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let view = self.palw_historical_view_checked_v1()?;
+        let before = self.gc2_certificate_archive.lock().metadata_count(profile).map_err(reader_store_io_error)?;
+        let (tip, protected, _) = self.gc2_checked_market_publication_v1(profile)?;
+        if (tip, protected) != (row.ledger_tip, confirmed) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        let native = self.palw_historical_state_checked_v1(tip)?;
+        let point = native.state().last_point().ok_or(ErrorKind::WouldBlock)?;
+        if point.block != tip
+            || point.daa_score < policy.activation_daa
+            || params.market_lock_policy_at(point.daa_score) != Some(policy)
+        {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        native.state().check_gc2_protocol_profile(Some(profile))?;
+        if native.state().gc2_consensus_fault_receipt(profile.id())?.is_some() || native.committed_root() != row.parent_palw_commitment
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.check_market_settlement_v1(tip)?;
+        let header = self.headers_store.get_header(tip).map_err(reader_store_io_error)?;
+        if header.utxo_commitment != row.parent_utxo_commitment || header.evm_commitment_root != row.parent_evm_commitment {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.check_market_settlement_v1(confirmed)?;
+        self.check_palw_historical_state_v1(&native)?;
+        drop(native);
+
+        // GC2 resolution may own the archive while upgrading its virtual
+        // guard. Never wait for that lock while holding virtual_stores.read().
+        let stores = self.virtual_stores.read();
+        let archive = self.gc2_certificate_archive.try_lock().ok_or(ErrorKind::WouldBlock)?;
+        let (current, latest, current_row) = self.lkg_virtual_state.load_gc2_versioned();
+        if current != generation
+            || current_row != Some(row)
+            || !std::sync::Arc::ptr_eq(&latest, &stores.state.get().map_err(reader_store_io_error)?)
+            || archive.metadata_count(profile).map_err(reader_store_io_error)? != before
+        {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        self.check_palw_historical_view_v1(&view)?;
+        if self.market_safety_stopped_v1()?
+            || DbGc2LedgerStore::new(self.db.clone()).virtual_record().map_err(reader_store_io_error)? != Some(row)
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        // One invocation only. An ambiguous I/O result must be reconciled by
+        // the receiver journal, never retried inside the consensus guard.
+        ISSUING_RECEIPT.set(true);
+        let _receipt = ReceiptGuard;
+        action()?;
+        Ok(published)
+    }
+}

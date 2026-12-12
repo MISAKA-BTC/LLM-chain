@@ -141,6 +141,7 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
     for permits in [100, 200, 300, 600] {
         for provisional in [false, true] {
             let tx = TxProfile {
+                external_lock: None,
                 activation_daa: value.activation_daa, permits, provisional,
                 recovery: RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 9000 },
                 market: MarketLimitsV1 {

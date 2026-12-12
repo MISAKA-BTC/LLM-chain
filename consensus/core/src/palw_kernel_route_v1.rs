@@ -824,6 +824,7 @@ impl PalwKernelRouteStateV1 {
         crate::palw_state_v2::qf1_terminal_court::check_winner_stock_snapshot(self)?;
         crate::palw_state_v2::moe3_award::validate_winner_permits(self, None)
             .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
+        crate::palw_state_v2::external_lock::check_snapshot(self)?;
         crate::palw_state_v2::moe3_order::check_refund_snapshot(self, selected.map(|(payouts, _)| payouts))?;
         let aux = &self.aux;
         use crate::palw_state_v2::moe3_award::market_expiry as expiry;

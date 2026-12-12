@@ -40,6 +40,8 @@ mod pack_gate;
 mod paid_submission;
 #[cfg(unix)]
 mod schedule_control;
+#[cfg(all(unix, feature = "paid-devnet"))]
+mod market_lock;
 mod palw_activation_pool;
 mod palw_batch;
 mod palw_capacity_shadow;
@@ -2113,6 +2115,10 @@ enum PalwPanelReadinessCmd {
 
 #[derive(Subcommand, Debug)]
 enum PalwCmd {
+    /// Prepare and verify an unsigned external lock or look up its selected reservation.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    #[command(subcommand)]
+    MarketLock(market_lock::Command),
     /// Prepare or inspect an explicit public GC2 activation offline.
     #[command(subcommand)]
     Gc2Activation(public_gc2::PublicGc2Cmd),
@@ -4312,7 +4318,7 @@ async fn run_cli() -> std::process::ExitCode {
                     | PalwCmd::NaturalTarget { .. } | PalwCmd::QuoteJobEconomics { .. } | PalwCmd::PrepareReviewJob { .. }
                     | PalwCmd::MinimalOperator(_) | PalwCmd::ResidentAuthority(_) | PalwCmd::SignReviewJob(_)
                     | PalwCmd::ReviewFee(_) | PalwCmd::PendingReviewFees(_)
-                    | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
+                    | PalwCmd::MarketLock(_) | PalwCmd::PositionBuy { .. } | PalwCmd::PositionSell { .. })) {
             eprintln!("paid Devnet profile requires devnet-1, a numeric loopback --rpc and a supported paid operation");
             return std::process::ExitCode::FAILURE;
         }
@@ -5175,6 +5181,8 @@ async fn run_cli() -> std::process::ExitCode {
         Command::Evm(EvmCmd::Tx(EvmTxCmd::Wait { hash, timeout, poll })) => {
             Box::pin(async move { eth::tx_wait(ctx, &hash, timeout, poll) })
         }
+        #[cfg(all(unix, feature = "paid-devnet"))]
+        Command::Palw(PalwCmd::MarketLock(cmd)) => Box::pin(async move { market_lock::run(ctx, cmd).await }),
         Command::Palw(PalwCmd::Gc2Activation(cmd)) => Box::pin(async move { public_gc2::run(ctx, cmd) }),
         Command::Palw(PalwCmd::Gc2Capacity(cmd)) => Box::pin(async move { gc2_capacity::run(ctx, cmd) }),
         Command::Palw(PalwCmd::RoundLane { bond }) => Box::pin(async move { palw_round_lane(ctx, bond.as_deref()).await }),

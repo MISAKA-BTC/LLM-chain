@@ -1,7 +1,7 @@
 //! RFC-0015 local integration. The existing F002 withdrawal is immediate,
 //! deposit locks fund EVM accounts, and Job/Court payments settle different
 //! obligations. None authorizes an external transfer or model delivery.
-//! The missing service-specific lock reader and provider are explicit ports.
+//! The isolated V1 reader and receipt store are separate from any live provider.
 //! These SDK types have no consensus encoding, RPC method or activation.
 use super::{Observation, Receipt, Relayer, Request, Status};
 use kaspa_consensus_core::{
@@ -59,6 +59,9 @@ pub trait GuardedLedger {
     fn publication(&self) -> io::Result<Publication>;
     fn retained_root(&self, block: Hash64) -> io::Result<Hash64>;
     fn reservation(&self, key: Hash64) -> io::Result<Option<Reservation>>;
+    /// Recheck and pin publication while issuing the single irreversible effect.
+    /// The action may not reenter the consensus reader.
+    fn with_publication(&self, publication: Publication, action: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()>;
 }
 
 /// Provider-wide atomic deduplication must cover both the key and the
@@ -76,7 +79,7 @@ struct NativeRelayer<'a> {
     observed: Option<(Publication, Reservation)>,
 }
 
-fn included(chain: &dyn ConsensusApi, limits: HistoryLimits, item: Accepted) -> io::Result<bool> {
+pub(super) fn included(chain: &dyn ConsensusApi, limits: HistoryLimits, item: Accepted) -> io::Result<bool> {
     if item.block == Hash64::default() || item.transaction == Hash64::default() {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -199,11 +202,22 @@ impl Relayer for NativeRelayer<'_> {
         if request.id()? != key {
             return Err(ErrorKind::InvalidData.into());
         }
-        self.delivery.deliver_once(key, request)
+        let (publication, _) = self.observed.ok_or(ErrorKind::PermissionDenied)?;
+        let mut invoked = false;
+        self.ledger.with_publication(publication, &mut || {
+            if std::mem::replace(&mut invoked, true) {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            self.delivery.deliver_once(key, request)
+        })?;
+        if !invoked {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        Ok(())
     }
 }
 
-/// The only public delivery entry point. The trusted ledger guard and
+/// Service-specific delivery entry point. The trusted ledger guard and
 /// provider are deliberately supplied by the adopting service, never by
 /// remote request data or by a default live adapter.
 pub fn fulfill(dir: &Path, request: Request, ledger: &dyn GuardedLedger, delivery: &mut dyn Delivery) -> io::Result<Status> {

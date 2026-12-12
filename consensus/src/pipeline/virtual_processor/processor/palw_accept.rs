@@ -4263,6 +4263,7 @@ impl VirtualStateProcessor {
             pq_authority_profile: self.evm_pq_launch.filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),
             pq_vacant_addresses: Default::default(),
+            external_locks: Vec::new(),
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             protected_planning_v3: self.palw_protected_planning_v3

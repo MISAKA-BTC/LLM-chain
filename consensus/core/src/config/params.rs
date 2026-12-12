@@ -5941,6 +5941,10 @@ impl Params {
             })
     }
 
+    pub fn market_lock_policy_at(&self, daa: u64) -> Option<crate::market_external_v1::LockPolicy> {
+        self.palw_tx_profile_at(daa)?.external_lock
+    }
+
     /// The full profile and its matching schedule are validated at startup.
     pub fn palw_tx_profile_at(&self, daa: u64) -> Option<crate::palw_tx_profile::TxProfile> {
         self.palw_tx_profile.filter(|p| daa >= p.activation_daa && self.is_paid_devnet()
@@ -5971,6 +5975,8 @@ impl Params {
             && match self.palw_tx_profile {
                 None => p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
                 Some(profile) => self.is_paid_devnet() && profile.matches_schedule(p)
+                    && profile.external_lock.is_none_or(|l| self.genesis.hash == l.genesis
+                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
                     && self.palw_common_admission_active_at(p.activation_daa)
                     && self.isolated_gc2_profile_at(p.activation_daa).is_some()
                     && self.palw_fast_final600.is_some_and(|f| f.active_at(p.activation_daa) && f.validate_native_activation().is_ok()),

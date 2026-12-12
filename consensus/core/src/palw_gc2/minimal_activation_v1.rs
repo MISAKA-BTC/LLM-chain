@@ -81,7 +81,8 @@ fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option
         let canonical = serde_json::from_slice(&serde_json::to_vec(&file).map_err(invalid)?).map_err(invalid)?;
         known_json_fields(&raw, &canonical)?;
         file.minimal.validate()?;
-        if !file.tx.matches_schedule(&file.minimal.schedule) {
+        if !file.tx.matches_schedule(&file.minimal.schedule)
+            || file.tx.external_lock.is_some_and(|l| l.network != file.minimal.network || l.genesis != file.minimal.genesis) {
             return Err(invalid("TX policy differs from the committed schedule"));
         }
         Ok((file.minimal, Some(file.tx)))

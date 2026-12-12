@@ -12050,6 +12050,7 @@ pub(crate) mod private_moe2_settlement;
 pub mod moe3_award;
 pub mod exec_carrier;
 pub mod moe3_order;
+pub mod external_lock;
 mod moe3_migration;
 pub use private_moe2_settlement::{Moe2ExecAwardInputV1, Moe2ExecAwardV1, Moe2ExecCloseV1, Moe2ExecWorkerPayees, Moe2QuoteAnchorV1};
 mod evm_replay_settlements_owned_v2;
@@ -17126,6 +17127,7 @@ fn apply_palw_transition_v7_inner(
     if let Some(claim) = tx_final {
         exec_carrier::tx_budget::issue(&mut builder, claim, true, ctx.daa_score)?;
     }
+    external_lock::fold(&mut builder, ctx, &extras.external_locks)?;
     if let Some(close) = &extras.private_moe2_exec_close {
         private_moe2_settlement::fold_exec_close_v1(&mut builder, parent, ctx, close)?;
     }
@@ -17228,6 +17230,7 @@ fn apply_palw_transition_v7_inner(
     minimal_review::check_delta(&delta)?;
     minimal_selection::check_delta(&delta)?;
     exec_carrier::tx_budget::check_delta(&delta)?;
+    external_lock::check_delta(&delta)?;
     let materials =
         PositiveAssignmentMaterialOutcomeV2 { records: builder.assignment_materials, case_records: builder.assignment_case_materials };
     materials.validate_v2(&delta.entries)?;
@@ -22166,6 +22169,7 @@ pub struct PalwTransitionExtrasV1 {
     pub pq_authority_profile: Option<crate::pq_accounts::LaunchRules>,
     pub pq_authority_carriers: Vec<Vec<u8>>,
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
+    pub external_locks: Vec<external_lock::AcceptedLock>,
     pub private_moe3_orders: Vec<moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<crate::palw_model_pause_v1::carrier::FundedControl>,
     /// Node-owned planning declaration selected at this block's inclusion DAA.
@@ -24630,6 +24634,7 @@ pub(crate) fn replay_delta_owned_v1(
     minimal_review_fee::check_delta(delta)?;
     minimal_selection::check_delta(delta)?;
     exec_carrier::tx_budget::check_delta(delta)?;
+    external_lock::check_delta(delta)?;
     if revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;

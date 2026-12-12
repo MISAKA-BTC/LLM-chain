@@ -1060,6 +1060,22 @@ pub trait ConsensusApi: Send + Sync {
         Err("MAD2 authority state unavailable".into())
     }
 
+    /// Isolated external-lock V1. Returns the local publication generation,
+    /// latest selected ledger and verified, contiguous protected prefix.
+    fn market_lock_publication_v1(&self) -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    /// Pin the previously observed publication for one short local receipt
+    /// operation. The action must never reenter consensus or call a network
+    /// service. An error from the action may follow a committed receipt.
+    fn with_market_lock_publication_v1(
+        &self, _generation: u64, _tip: BlockHash, _confirmed: BlockHash,
+        _action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     fn moe3_position_view(
         &self, _parent: BlockHash, _model: Hash64, _owner: Hash64, _spender: Hash64,
         _bond: Option<crate::palw_state_v2::PalwBondKeyV2>,

@@ -16,6 +16,7 @@ struct Ledger {
     fault: bool,
     orphan: Option<Hash64>,
     missing: bool,
+    fail_pin: bool,
 }
 
 impl Ledger {
@@ -53,6 +54,7 @@ impl Ledger {
             fault: false,
             orphan: None,
             missing: false,
+            fail_pin: false,
         }
     }
 }
@@ -83,6 +85,12 @@ impl ConsensusApi for Ledger {
 }
 
 impl GuardedLedger for Ledger {
+    fn with_publication(&self, p: Publication, action: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+        if self.fail_pin || self.publication()? != p {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        action()
+    }
     fn chain(&self) -> &dyn ConsensusApi {
         self
     }
@@ -196,4 +204,35 @@ fn tx07_publication_change_during_lookup_and_safety_fault_never_deliver() {
     ledger.fault = false;
     assert_eq!(fulfill(dir.path(), request, &ledger, &mut service).unwrap(), Status::SafetyStop);
     assert_eq!(service.sent, 0);
+}
+
+#[test]
+fn tx07_isolated_receiver_is_guarded_and_shared_across_reopened_journals() {
+    use super::super::isolated::LocalReceiver;
+    let journal = tempfile::tempdir().unwrap();
+    let replica = tempfile::tempdir().unwrap();
+    let receiver = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::new();
+    let request = ledger.reservation.request;
+    let attempt = |path: &Path, ledger: &Ledger| {
+        let mut target = LocalReceiver { dir: receiver.path(), request };
+        fulfill(path, request, ledger, &mut target)
+    };
+    ledger.p.settled = point(15);
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::Held);
+    ledger.p.settled = point(30);
+    ledger.fail_pin = true;
+    assert_eq!(attempt(journal.path(), &ledger).unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 0);
+    ledger.fail_pin = false;
+    let Status::Fulfilled(receipt) = attempt(journal.path(), &ledger).unwrap() else { panic!("protected delivery missing") };
+    assert_eq!(attempt(replica.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::Fulfilled(receipt));
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
+    ledger.orphan = Some(id(30));
+    ledger.p.settled = point(45);
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
+    ledger.orphan = None;
+    assert_eq!(attempt(journal.path(), &ledger).unwrap(), Status::SafetyStop);
+    assert_eq!(std::fs::read_dir(receiver.path()).unwrap().count(), 1);
 }

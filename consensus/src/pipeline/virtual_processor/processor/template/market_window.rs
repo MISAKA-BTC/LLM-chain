@@ -117,7 +117,10 @@ impl VirtualStateProcessor {
         };
         let mut window = MarketWindowV1::new(limits, checkpoint)?;
         replay.consume(0, 1)?;
+        // Include empty blocks in the retained suffix. Reserve one slot for this template.
+        let mut slots = limits.max_blocks.checked_sub(1)?;
         while cursor != prefix {
+            slots = slots.checked_sub(1)?;
             let parent = self.gc2_security_parent_inner_checked_v1(cursor).ok()?;
             if parent == cursor {
                 return None;

@@ -17,14 +17,20 @@ pub struct TxProfile {
     pub provisional: bool,
     pub market: MarketLimitsV1,
     pub recovery: RecoveryPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_lock: Option<crate::market_external_v1::LockPolicy>,
 }
 
 impl TxProfile {
     pub fn id(&self) -> Hash64 {
+        self.external_lock.map_or_else(|| self.base_id(), |lock| lock.profile_id())
+    }
+
+    pub fn base_id(&self) -> Hash64 {
         Hash64::from_bytes(
             Sha3_512::new()
                 .chain_update(b"MISAKA/PALW/TX-PROFILE/v1")
-                .chain_update(borsh::to_vec(self).expect("fixed-size TX policy"))
+                .chain_update(borsh::to_vec(&(self.activation_daa, self.permits, self.provisional, self.market, self.recovery)).expect("fixed-size TX policy"))
                 .finalize()
                 .into(),
         )
@@ -34,6 +40,8 @@ impl TxProfile {
             && tx_policy_id(self.permits, self.provisional).is_some()
             && self.market.valid()
             && self.recovery.valid()
+            && self.external_lock.is_none_or(|lock| lock.valid() && lock.activation_daa == self.activation_daa
+                && lock.tx_profile == self.base_id() && lock.max_bytes <= self.market.max_disk_bytes)
     }
     pub fn matches_schedule(&self, policy: &SchedulePolicy) -> bool {
         self.valid()

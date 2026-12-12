@@ -14,7 +14,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod isolated;
 mod native;
+pub use isolated::{IsolatedLedger, SourceLocator, fulfill_isolated};
 pub use native::{Accepted, Delivery, GuardedLedger, Publication, Reservation, fulfill};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -52,6 +54,8 @@ pub enum Status {
 
 #[derive(BorshSerialize, BorshDeserialize)]
 struct Entry {
+    key: Hash64,
+    protected_at: Prefix,
     request: Request,
     receipt: Option<Receipt>,
 }
@@ -117,7 +121,10 @@ fn run_journal(dir: &Path, request: Request, relayer: &mut impl Relayer) -> io::
         if existing.as_ref().is_some_and(|row| row.request != request) {
             return Ok(Status::Held);
         }
-        let mut row = existing.unwrap_or(Entry { request, receipt: None });
+        let mut row = existing.unwrap_or(Entry { key, protected_at: lock.prefix, request, receipt: None });
+        if row.key != key || row.protected_at.block == Hash64::default() || row.protected_at.root == Hash64::default() {
+            return halt();
+        }
         let mut found = relayer.lookup(key)?;
         if let Some(receipt) = row.receipt {
             if found != Some(receipt) {

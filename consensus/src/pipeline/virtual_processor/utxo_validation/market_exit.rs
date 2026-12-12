@@ -1,19 +1,31 @@
 //! Settlement is computed from the selected parent, never from the local
 //! gossip index, virtual head or a relayer's irreversible side effects.
 use super::*;
+use kaspa_consensus_core::{
+    market_external_v1::{LOCK_TAG, LockPolicy},
+    palw_state_v2::external_lock::AcceptedLock,
+};
 use kaspa_consensus_core::{palw_gc2::profile::Gc2Profile, palw_state_v2::moe3_order::Order};
 use kaspa_math::Uint512;
+
+pub(super) fn touches_lock(tx: &ValidatedTransaction<'_>, policy: LockPolicy) -> bool {
+    let escrow = policy.escrow_script();
+    tx.tx.payload.starts_with(LOCK_TAG)
+        || tx.tx.outputs.iter().any(|o| o.script_public_key == escrow)
+        || tx.entries.iter().any(|e| e.block_daa_score >= policy.activation_daa && e.script_public_key == escrow)
+}
 
 pub(super) struct ExitGate {
     /// None holds all new coinbases when no protected prefix can be opened
     /// within the configured resource window.
     pending: Option<BlockHashSet>,
+    protected_before: Option<u64>,
     _lease: Option<NativeDemandLeaseV1>,
 }
 
 impl ExitGate {
     fn held() -> Self {
-        Self { pending: None, _lease: None }
+        Self { pending: None, protected_before: None, _lease: None }
     }
 
     pub(super) fn prepare(
@@ -41,12 +53,18 @@ impl ExitGate {
                 let mut work = Uint512::ZERO;
                 for _ in 0..limit {
                     if at == manifest.bootstrap.block {
-                        return Ok(Some(pending));
+                        return Ok(Some((
+                            pending,
+                            processor.headers_store.get_daa_score(at).map_err(crate::consensus::reader_store_io_error)?,
+                        )));
                     }
                     if let Some(weight) = weights.get(&at) {
                         // A confirmed anchor's own weight never confirms itself.
                         if depth >= manifest.confirmation_depth && work >= profile.confirmation_work() {
-                            return Ok(Some(pending));
+                            return Ok(Some((
+                                pending,
+                                processor.headers_store.get_daa_score(at).map_err(crate::consensus::reader_store_io_error)?,
+                            )));
                         }
                         let (next, overflow) = work.overflowing_add(*weight);
                         if overflow {
@@ -69,7 +87,8 @@ impl ExitGate {
         if let Some(owner) = &lease {
             owner.materialized_v1();
         }
-        Ok(Self { pending, _lease: lease })
+        let (pending, protected_before) = pending.unzip();
+        Ok(Self { pending, protected_before, _lease: lease })
     }
 
     pub(super) fn filter(
@@ -80,8 +99,12 @@ impl ExitGate {
         score: u64,
         current_market: bool,
         current_coinbase: TransactionId,
+        state: Option<&PalwChainStateV2>,
+        prior: &[AcceptedLock],
+        staged: &mut Vec<AcceptedLock>,
     ) {
         let before = txs.len();
+        let policy = processor.native_redemption_params_v33.market_lock_policy_at(score);
         txs.retain(|(tx, _)| {
             let mut held = 0u128;
             for (input, entry) in tx.tx.inputs.iter().zip(&tx.entries) {
@@ -92,6 +115,25 @@ impl ExitGate {
                 if source == current_coinbase || self.pending.as_ref().is_none_or(|ids| ids.contains(&source)) {
                     held += u128::from(entry.amount);
                 }
+            }
+            if let Some(policy) = policy.filter(|p| touches_lock(tx, *p)) {
+                // The watermark is obtained only from a work/depth-protected
+                // selected ancestor. Exclude equal-DAA spends conservatively.
+                let Some((state, bound)) = state.zip(self.protected_before) else { return false };
+                if held > 0
+                    || tx
+                        .entries
+                        .iter()
+                        .any(|entry| entry.block_daa_score >= bound || entry.script_public_key == policy.escrow_script())
+                {
+                    return false;
+                }
+                let Ok(lock) = AcceptedLock::open(policy, tx) else { return false };
+                if !lock.admits(state, prior, staged).unwrap_or(false) {
+                    return false;
+                }
+                staged.push(lock);
+                return true;
             }
             // Even when a buy also has change, all held cash must enter the
             // authenticated sink. Refunds return through the same payout gate.

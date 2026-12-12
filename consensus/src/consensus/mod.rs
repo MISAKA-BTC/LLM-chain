@@ -3221,6 +3221,17 @@ impl ConsensusApi for Consensus {
         state.mad2_admission_authority().map(Some).ok_or_else(|| "MAD2 assigned authority not enrolled".into())
     }
 
+    fn market_lock_publication_v1(&self) -> std::io::Result<(u64, BlockHash, BlockHash)> {
+        self.virtual_processor.checked_lock_publication_v1(None, &mut || Ok(()))
+    }
+
+    fn with_market_lock_publication_v1(
+        &self, generation: u64, tip: BlockHash, confirmed: BlockHash,
+        action: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.virtual_processor.checked_lock_publication_v1(Some((generation, tip, confirmed)), action).map(|_| ())
+    }
+
     fn moe3_position_view(
         &self, parent: BlockHash, model: BlockHash, owner: BlockHash, spender: BlockHash,
         bond: Option<kaspa_consensus_core::palw_state_v2::PalwBondKeyV2>,

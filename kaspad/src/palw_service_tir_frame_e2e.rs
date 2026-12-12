@@ -916,9 +916,9 @@ async fn step_ready(node: &Node, chain: &mut Chain, floats: &mut [Funding], fixt
 }
 
 /// The TFP1-framed free-prompt claims producer card 0 carried in the actual blocks (the envelope's pledge names the claim).
-fn framed_claims(chain: &Chain) -> Vec<Hash64> {
+fn framed_claims_since(chain: &Chain, start: usize) -> Vec<Hash64> {
     chain
-        .history
+        .history[start..]
         .iter()
         .flat_map(|b| b.transactions.iter())
         .filter_map(|t| kaspa_consensus_core::palw_tir_public_fp_envelope_v1::PalwTirPublicFpEnvelopeV1::decode_v1(&t.payload).ok())
@@ -932,17 +932,69 @@ async fn anchor_block(chain: &mut Chain) {
     chain.insert(anchor).await;
 }
 
+/// Give a subsequent service claim the same real draw and preparation opportunity as the first.
+/// The production services own every debit, grant and licence. The harness only paces its accelerated
+/// clock while they submit carriers, without moving any deadline or inspecting a receipt ticket.
+async fn prepare_followup(
+    node: &Node,
+    chain: &mut Chain,
+    floats: &mut [Funding],
+    fixture: &TirFixture,
+    ready_at: &mut u64,
+    claim: Hash64,
+    deadline: std::time::Instant,
+) {
+    let mut preparation_until = 0;
+    chain
+        .tc
+        .palw_tir_public_read_v1(&mut |state| {
+            if let Some(frame) = kaspa_consensus_core::palw_tir_public_claim_v1::palw_tir_public_claim_v1(state, claim) {
+                preparation_until = frame.plan_v1().preparation_until_daa;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let slot = chain.view(claim).accepted_daa + chain.bundle.panel.anchor_delay();
+    fixture.refresh_readiness(chain, floats).await;
+    *ready_at = chain.daa();
+    while chain.daa() < slot && std::time::Instant::now() < deadline {
+        step_ready(node, chain, floats, fixture, ready_at).await;
+    }
+    if chain.daa() < slot || chain.daa() > preparation_until {
+        return;
+    }
+    anchor_block(chain).await;
+    while chain.daa() <= preparation_until && std::time::Instant::now() < deadline {
+        match chain.view(claim).phase {
+            PalwClaimPhaseV2::ReceiptLicensed { .. } | PalwClaimPhaseV2::Final { .. } | PalwClaimPhaseV2::Voided { .. } => break,
+            _ => {}
+        }
+        // Allow the other seats in the same round to finish after the first submission.
+        // With no submission the clock must still advance, including through an expiry.
+        let until = deadline.min(std::time::Instant::now() + Duration::from_secs(45));
+        while std::time::Instant::now() < until {
+            let (pending, _) = node.pool.clone().get_all_transactions(TransactionQuery::TransactionsOnly).await;
+            if !pending.is_empty() {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        step_ready(node, chain, floats, fixture, ready_at).await;
+    }
+    eprintln!("[service-tir-frame] follow-up {claim} at DAA {}: {:?}", chain.daa(), chain.view(claim).phase);
+}
+
 /// Heartbeats carry transactions and advance DAA, but never supply a receipt
 /// beacon. Add an actual executed attempt for each newly matured set of slots.
 /// The attempt's own class lottery is solved normally; no receipt ticket is
 /// inspected while selecting the block, and a slot is never rerolled on a loss.
-async fn supply_receipt_beacon(chain: &mut Chain, fixture: &TirFixture, supplied: &mut BTreeSet<u64>) {
-    let candidates = framed_claims(chain);
+async fn supply_receipt_beacon(chain: &mut Chain, fixture: &TirFixture, candidates: &[Hash64], supplied: &mut BTreeSet<u64>) {
     let mut due = BTreeSet::new();
     chain
         .tc
         .palw_tir_public_read_v1(&mut |state| {
-            for candidate in &candidates {
+            for candidate in candidates {
                 let Some(claim) = state.claim(candidate) else { continue };
                 let PalwClaimPhaseV2::Final { final_daa } = claim.phase else { continue };
                 let Ok(clock) = kaspa_consensus_core::palw_rfc0018_v1::palw_fp_receipt_clock_v2(
@@ -1554,10 +1606,13 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
         claim
     } else {
         loop {
-            assert!(std::time::Instant::now() < deadline, "the producer service carried no TFP1 claim");
+            if std::time::Instant::now() >= deadline {
+                node.finish().await;
+                panic!("the producer service carried no TFP1 claim");
+            }
             step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
             if let Some(claim) =
-                framed_claims(&chain).into_iter().find(|c| chain.tc.palw_tir_public_frame_v1(*c).ok().flatten().is_some())
+                framed_claims_since(&chain, 0).into_iter().find(|c| chain.tc.palw_tir_public_frame_v1(*c).ok().flatten().is_some())
             {
                 break claim;
             }
@@ -1748,8 +1803,17 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
             rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
         }
     }
+    // The service files at 200-DAA intervals. Its next frames must be prepared while
+    // the first claim waits out its court. At the first receipt draw their doors have closed.
+    const MAX_FOLLOWUPS: usize = 8;
+    let mut followups = BTreeSet::new();
+    let mut cursor = chain.history.len();
+    let mut latest_accepted = frame.accepted_daa;
     loop {
-        assert!(std::time::Instant::now() < deadline, "no outcome: {:?}", chain.view(claim));
+        if std::time::Instant::now() >= deadline {
+            node.finish().await;
+            panic!("no outcome: {:?}", chain.view(claim));
+        }
         // The owner's acquisition, dissection and filing run on its own loop (tens of moves, seconds each in this debug build): through
         // the frame's collection door the harness paces one DAA per 2 s (a testnet-12 DAA is 120 s).
         if forged && chain.daa() <= collect_until {
@@ -1762,6 +1826,23 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
             // colluders, leaving card 0 to the real producer service.
             let scripted_cards = rail.is_none().then_some(colluders.as_slice());
             rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
+        }
+        if !forged && rail.is_none() && followups.len() < MAX_FOLLOWUPS {
+            // Revisit the last carrier in case it was folded by this step's first block.
+            let new_claims = framed_claims_since(&chain, cursor.saturating_sub(1));
+            cursor = chain.history.len();
+            for candidate in new_claims {
+                if candidate == claim || followups.contains(&candidate) || followups.len() >= MAX_FOLLOWUPS {
+                    continue;
+                }
+                let Some(next) = chain.tc.palw_tir_public_frame_v1(candidate).unwrap() else { continue };
+                if next.producer != producer_bond {
+                    continue;
+                }
+                followups.insert(candidate);
+                latest_accepted = latest_accepted.max(next.accepted_daa);
+                prepare_followup(&node, &mut chain, &mut floats, &fixture, &mut ready_at, candidate, deadline).await;
+            }
         }
         let view = chain.view(claim);
         match &view.phase {
@@ -1841,13 +1922,19 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
         assert!(*quanta >= 1 && spent.is_empty() && pwu > 0, "the Final claim holds unspent priced quanta: {source:?} pwu {pwu}");
         let mut paid = None;
         let mut beacon_slots = BTreeSet::new();
-        for _ in 0..1_800 {
-            assert!(std::time::Instant::now() < deadline, "no honest framed claim paid before the test deadline");
-            supply_receipt_beacon(&mut chain, &fixture, &mut beacon_slots).await;
+        // Preserve the observation budget for the last prepared frame too. Scan only new
+        // carriers on each step, so waiting for more draws does not rescan the entire prefix.
+        let mut candidates = Vec::new();
+        let mut inspected = 0;
+        let observe_until = chain.daa() + latest_accepted.saturating_sub(frame.accepted_daa) + 1_800;
+        while chain.daa() <= observe_until && std::time::Instant::now() < deadline {
+            candidates.extend(framed_claims_since(&chain, inspected));
+            inspected = chain.history.len();
+            supply_receipt_beacon(&mut chain, &fixture, &candidates, &mut beacon_slots).await;
             let (_, state) = chain.tc.palw_state_v2_store.read().load_tip(&chain.bundle.state).unwrap().unwrap();
             let mut finalized = 0usize;
             let mut mature = 0usize;
-            for candidate in framed_claims(&chain) {
+            for &candidate in &candidates {
                 let Some(row) = state.claim(&candidate) else { continue };
                 let PalwClaimPhaseV2::Final { final_daa } = row.phase else { continue };
                 finalized += 1;
@@ -1867,15 +1954,16 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
                     mature += 1;
                 }
             }
-            for candidate in framed_claims(&chain) {
-                if matches!(chain.view(candidate).phase, PalwClaimPhaseV2::Final { .. })
-                    && let Some(block) = spend_one_quantum(&mut chain, 0, candidate).await
-                {
-                    paid = Some((candidate, block));
-                    break;
-                }
-            }
-            if paid.is_some() {
+            // Scan once across losing frames. Recheck a winner before constructing its actual spend.
+            if mature > 0
+                && let Some(win) = chain.tc.palw_fp_spendable_v3(producer_bond.0).into_iter().find(|q| {
+                    q.wins
+                        && candidates.contains(&q.claim_id)
+                        && state.claim(&q.claim_id).is_some_and(|row| matches!(row.phase, PalwClaimPhaseV2::Final { .. }))
+                })
+                && let Some(block) = spend_one_quantum(&mut chain, 0, win.claim_id).await
+            {
+                paid = Some((win.claim_id, block));
                 break;
             }
             if chain.daa() % 50 == 0 {
@@ -1887,7 +1975,15 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
             }
             step_ready(&node, &mut chain, &mut floats, &fixture, &mut ready_at).await;
         }
-        let (paid_claim, block) = paid.expect("T-N1 requires an actual quantum spend, not only a payment right");
+        let Some((paid_claim, block)) = paid else {
+            node.finish().await;
+            panic!(
+                "T-N1 requires an actual quantum spend, not only a payment right (DAA {}, follow-ups attempted {}, beacon slots {:?})",
+                chain.daa(),
+                followups.len(),
+                beacon_slots
+            );
+        };
         let paid_frame = chain.tc.palw_tir_public_frame_v1(paid_claim).unwrap().expect("the paid claim has its ORIGINAL frame");
         if declared {
             assert_eq!(paid_frame.header.job_context.runtime_manifest_hash, Hash64::from_u64_word(0x02B2));

@@ -122,3 +122,131 @@ mod tests {
         assert_eq!(Funds { debits: 100, ..funds }.available(), 0);
     }
 }
+
+pub const LOCK_TAG: &[u8; 8] = b"MXLOCK01";
+pub const LOCK_LEN: usize = 480;
+
+fn digest(domain: &[u8], value: &impl BorshSerialize) -> Hash64 {
+    let mut hash = blake2b_simd::Params::new().hash_length(64).to_state();
+    hash.update(domain).update(&borsh::to_vec(value).expect("fixed-size market identifiers"));
+    Hash64::from_bytes(*hash.finalize().as_array())
+}
+
+impl Request {
+    pub fn source_id(outpoint: &crate::tx::TransactionOutpoint) -> Hash64 {
+        digest(b"MISAKA/market/external/source/v1", &(outpoint.transaction_id, outpoint.index))
+    }
+    pub fn payload(&self) -> std::io::Result<Vec<u8>> {
+        self.id()?;
+        if self.amount > u128::from(crate::constants::MAX_SOMPI) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let mut bytes = LOCK_TAG.to_vec();
+        BorshSerialize::serialize(self, &mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BorshSerialize, BorshDeserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockPolicy {
+    pub network: Hash64,
+    pub genesis: Hash64,
+    pub tx_profile: Hash64,
+    pub activation_daa: u64,
+    pub service: Hash64,
+    pub asset: Hash64,
+    pub destination: Hash64,
+    pub escrow: Hash64,
+    pub max_amount: u64,
+    pub max_pending: u32,
+    pub max_rows: u32,
+    pub max_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct LockRow {
+    pub request: Request,
+    pub source_tx: Hash64,
+    pub intent_tx: Hash64,
+    pub block: Hash64,
+    pub daa: u64,
+}
+
+impl LockPolicy {
+    pub fn id(&self) -> Hash64 {
+        digest(b"MISAKA/market/external/policy/v1", self)
+    }
+    pub fn profile_id(&self) -> Hash64 {
+        digest(b"MISAKA/market/external/profile/v1", &(self.tx_profile, self.id()))
+    }
+    pub fn valid(&self) -> bool {
+        let ids = [self.network, self.genesis, self.tx_profile, self.service, self.asset, self.destination, self.escrow];
+        ids.iter().enumerate().all(|(i, id)| *id != Hash64::default() && !ids[..i].contains(id))
+            && (1..u64::MAX).contains(&self.activation_daa)
+            && (1..=crate::constants::MAX_SOMPI).contains(&self.max_amount)
+            && self.max_pending > 0 && self.max_pending <= self.max_rows
+            // The summary plus one primary row and two indexes per hold.
+            && self.max_bytes >= 640 + u64::from(self.max_rows) * 1280
+    }
+    pub fn escrow_script(&self) -> crate::tx::ScriptPublicKey {
+        crate::mldsa87_primitives::p2pkh_mldsa87_spk(&self.escrow.as_bytes())
+    }
+    pub fn matches(&self, req: &Request) -> bool {
+        self.valid()
+            && req.id().is_ok()
+            && req.policy == self.id()
+            && req.owner != self.escrow
+            && req.network == self.network
+            && req.genesis == self.genesis
+            && req.asset == self.asset
+            && req.destination == self.destination
+            && req.amount <= u128::from(self.max_amount)
+    }
+    /// Structural inspection only. Never use the unsigned result for admission.
+    pub fn inspect(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+        use std::io::ErrorKind::InvalidInput;
+        let raw = tx.tx();
+        if raw.subnetwork_id != crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+            || raw.payload.len() != LOCK_LEN
+            || !raw.payload.starts_with(LOCK_TAG)
+            || raw.inputs.len() != 2
+            || raw.inputs[0].previous_outpoint == raw.inputs[1].previous_outpoint
+            || !(1..=2).contains(&raw.outputs.len())
+        {
+            return Err(InvalidInput.into());
+        }
+        let req: Request = borsh::from_slice(&raw.payload[LOCK_TAG.len()..])?;
+        let source = tx.utxo(0).ok_or(InvalidInput)?;
+        let fee = tx.utxo(1).ok_or(InvalidInput)?;
+        if !self.matches(&req)
+            || req.source != Request::source_id(&raw.inputs[0].previous_outpoint)
+            || crate::mldsa87_primitives::p2pkh_mldsa87_payload(&source.script_public_key) != Some(req.owner)
+            || fee.script_public_key != source.script_public_key
+            || fee.amount == 0
+            || u128::from(source.amount) != req.amount
+            || raw.outputs[0].value != source.amount
+            || raw.outputs[0].script_public_key != self.escrow_script()
+            || raw
+                .outputs
+                .get(1)
+                .is_some_and(|c| c.script_public_key != source.script_public_key || c.value == 0 || c.value >= fee.amount)
+        {
+            return Err(InvalidInput.into());
+        }
+        Ok(req)
+    }
+    pub fn open(&self, tx: &impl crate::tx::VerifiableTransaction) -> std::io::Result<Request> {
+        let request = self.inspect(tx)?;
+        for index in 0..2 {
+            if crate::mldsa87_primitives::authenticated_payer_key_at(tx, index).map(|pair| pair.0) != Some(request.owner) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        Ok(request)
+    }
+}
+
+#[cfg(test)]
+#[path = "market_external_v1/tests.rs"]
+mod lock_tests;
