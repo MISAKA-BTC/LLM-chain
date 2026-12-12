@@ -27,6 +27,43 @@ def outstanding(lifetime, horizon, period):
     return min(horizon, (lifetime + period - 1) // period)
 
 
+
+def stock_bound(prior, carried, additions, capacity, cycles, period):
+    # Cycle 0 is the pre-run snapshot. The first inflow is at t=0 and
+    # cycle n samples after arrivals at t=(n-1)*period. An obligation that
+    # reaches its exclusive release boundary at a sample frees room first.
+    def held(cycle, *, include_unresolved=True):
+        elapsed = max(0, cycle - 1) * period
+        carry = sum(amount for amount, remaining in carried
+                    if (remaining is None and include_unresolved)
+                    or (remaining is not None and elapsed < remaining))
+        new = sum(amount * outstanding(lifetime, cycle, period) for amount, lifetime in additions
+                  if include_unresolved or lifetime is not None)
+        return prior + carry + new
+
+    # Arrivals are monotone between carried releases. Only search the start
+    # and interval ends, so long observation horizons need no per-cycle scan.
+    segment_ends = sorted({0, cycles, *(outstanding(remaining, cycles, period) for _, remaining in carried)})
+    peak_cycle, peak = max(((cycle, held(cycle)) for cycle in segment_ends), key=lambda entry: (entry[1], -entry[0]))
+    if capacity is None or peak <= capacity:
+        return peak, held(cycles), peak_cycle, None, False
+
+    first, first_over = 0, None
+    for end in segment_ends:
+        if held(end) > capacity:
+            low, high = first, end
+            while low < high:
+                middle = (low + high) // 2
+                if held(middle) > capacity:
+                    high = middle
+                else:
+                    low = middle + 1
+            first_over = low
+            break
+        first = end + 1
+    known_peak = max(held(cycle, include_unresolved=False) for cycle in segment_ends)
+    return peak, held(cycles), peak_cycle, first_over, known_peak <= capacity
+
 def resource_bound(spec, rates, cycles, period):
     kind = spec['kind']
     if kind not in ('stock', 'service'):
@@ -52,9 +89,11 @@ def resource_bound(spec, rates, cycles, period):
         if kind == 'stock':
             unresolved |= lifetime is None and new > 0
             additions.append((new, lifetime))
-    first_over = None
+    first_over = peak_stock_cycle = end_stock = prior_at_checkpoint = None
     depends_on_tail = False
     if kind == 'service':
+        if spec.get('priorObligations'):
+            raise ValueError('priorObligations are allowed only for stock')
         # Backlog is measured immediately before/after service in the last
         # cycle. Report the peak also when an initial backlog drains.
         if capacity is None:
@@ -66,30 +105,36 @@ def resource_bound(spec, rates, cycles, period):
             after = max(0, prior + cycles * growth)
         exceeds = capacity is not None and per_cycle > capacity
     else:
-        def held(cycle):
-            return prior + sum(new * outstanding(lifetime, cycle, period) for new, lifetime in additions)
-
-        peak, after = held(cycles), None
-        exceeds = capacity is not None and peak > capacity
-        if exceeds:
-            released_or_fixed = prior + sum(new * outstanding(lifetime, cycles, period) for new, lifetime in additions if lifetime is not None)
-            depends_on_tail = released_or_fixed <= capacity
-            # Stock is monotone for steady arrivals and fixed exclusive release times.
-            low, high = 0, cycles
-            while low < high:
-                middle = (low + high) // 2
-                if held(middle) > capacity:
-                    high = middle
-                else:
-                    low = middle + 1
-            first_over = low
+        # `prior` remains the persistent baseline for older inputs. Enter a
+        # distinct observed custody cohort here only if it is outside that
+        # baseline; award buckets and the native UTXO must not be summed twice.
+        carried = []
+        for item in spec.get('priorObligations', []):
+            remaining = natural(item['remainingHoldSeconds'], 'remainingHoldSeconds', optional=True)
+            if remaining == 0:
+                continue
+            amount = natural(item['amount'], 'carried amount', optional=True)
+            if amount is None:
+                unknown.append('carried')
+                unresolved |= remaining is None
+            else:
+                unresolved |= remaining is None and amount > 0
+                carried.append((amount, remaining))
+        prior_at_checkpoint = prior + sum(amount for amount, _ in carried)
+        peak, end_stock, peak_stock_cycle, first_over, depends_on_tail = stock_bound(
+            prior, carried, additions, capacity, cycles, period,
+        )
+        after = None
+        exceeds = first_over is not None
     status = ('exceeds-if-tail-persists' if exceeds and depends_on_tail else 'exceeds' if exceeds
               else 'unknown' if unknown or capacity is None or unresolved
               else 'within-aggregate-bound')
     return dict(resource=spec['resource'], unit=spec['unit'], kind=kind, scope=spec['scope'],
                 basis=spec['basis'], status=status, capacity=capacity, addedPerCycleLowerBound=per_cycle,
                 peakUnderScenario=peak, endServiceBacklogUnderScenario=after, unknownCosts=unknown,
-                unresolvedTail=unresolved, firstStockExcessCycleUnderScenario=first_over)
+                unresolvedTail=unresolved, firstStockExcessCycleUnderScenario=first_over,
+                priorStockAtCheckpointLowerBound=prior_at_checkpoint,
+                endStockUnderScenario=end_stock, peakStockCycleUnderScenario=peak_stock_cycle)
 
 
 def analyze(data):

@@ -33,9 +33,13 @@
 
 ### 通常クライアントで配送を観測する
 
-Minerの通常系列が呼ぶprovider uploadと、観測者の `palw trace-cache fetch`／`collect` が、TCP接続試行ごとに `paid-archive-tcp-attempt-v1` を標準エラーへ出す。成功・失敗、genesis・Claim、接続元と接続先、開始UTCミリ秒、PID、経過マイクロ秒、読み書きしたTCPストリームのbytesを照合できる。経過は単調時計で、接続、署名・検証、ディスク処理を含む当該操作の所要時間。read/writeのbytesはアプリのフレームを含み、OSによる再送・ACKやリンク層ヘッダーは含まない。[TCP計測](../../misaka/apps/cli/src/paid_submission/panel_archive/tcp_meter.rs)
+Minerの通常系列が呼ぶprovider uploadと、観測者の `palw trace-cache fetch`／`collect` が、TCP接続試行ごとに `paid-archive-tcp-attempt-v1` を標準エラーへ出す。成功・失敗、genesis・Claim、接続元と接続先、開始UTCミリ秒、PID、経過マイクロ秒、読み書きしたTCPストリームのbytesを照合できる。経過は単調時計で、接続、署名・検証、ディスク処理を含む当該操作の所要時間。read/writeのbytesはアプリのフレームを含む。アプリの値にOSによる再送・ACKやリンク層ヘッダーは入らない。[TCP計測](../../misaka/apps/cli/src/paid_submission/panel_archive/tcp_meter.rs)
 
 uploadの `initialProviderReceipt` は選択済みproviderの署名を検証した最初の受領記録。両offsetがゼロなら新規、途中offsetならその位置から再開、completeならproviderで既に検証済み。最初の有効な受領記録より前に失敗した場合はnull。読み取り側のTRACE fetch/collectは毎回全量を取得して検証する。成功結果の `verifiedCacheAlreadyPresent` は比較対象の有効なローカルコピーの有無を示す。OSページキャッシュ、受信者の永続コピー、転送再開は個別に記録する。[通常upload](../../misaka/apps/cli/src/paid_submission/panel_archive.rs)・[TRACE取得](../../misaka/apps/cli/src/paid_submission/trace_cache.rs)
+
+配布候補向け追加差分では、同じ記録の `kernelTcp` に、自分の接続ソケットの交換前後と差分を追加する。Linuxは `TCP_INFO`、macOSは `TCP_CONNECTION_INFO` を使う。kernelが返した長さに含まれる送信・受信bytesとローカル再送bytesを個別に採取し、欠落値とカウンターの逆転は `null` とする。uploadでは送信元側の再送を読める。downloadのリモート送信元側の再送を知るには、その送信元が同じ接続の自分のソケットで計測する必要がある。交換前後の差分は終了スナップショットまでで、TCP handshakeや終了後の再送、IP・リンク層overhead、他接続の通信は含まない。専用集計はOS別、成功・失敗別に有効なカウンター件数を残し、旧ログの欠測をゼロにしない。[ソケット計測](../../misaka/apps/cli/src/paid_submission/panel_archive/tcp_socket_stats.rs)・[Linux UAPI](https://github.com/torvalds/linux/blob/master/include/uapi/linux/tcp.h)・[XNUの接続統計](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/tcp.h)
+
+今回確認した保存資料の範囲には、公開Court転送のpacket原票と対応するOS socket counterが見つからなかった。macOSの自己所有loopback試験では、アプリとkernel差分がともに送受信5 B、ローカル再送0 B、交換全体366 µs。Linuxの構造体offsetはx86-64、arm64、x86の生成済みUAPI定義と照合した。公開回線での実測とLinux上での接続実行は未取得。
 
 物理配送の実測は、別ホストを結ぶ経路で同期した観測を行い、接続4-tuple・開始時刻と突き合わせる。取得interface・方向・link type・offload条件、カーネルやキャプチャでの欠測、再送を記録し、観測した層のパケット長を合計する。OSのloopbackやTCPストリームだけで物理回線の利用可能帯域を認定できない。
 
@@ -58,3 +62,36 @@ uploadの `initialProviderReceipt` は選択済みproviderの署名を検証し�
 隔離8ノード会期 `35932d9e…` の資源観測は707点。Macの物理RAMは34,359,738,368 B、観測したNodeの合計RSSの最大は7,601,209,344 Bだった。RSSにはプロセス間で共有するページが重複し得る。最小SSD空き24,804,450,304 Bに対する停止基準は24,719,239,750 Bで、余裕は85,210,554 Bだった。新規Claimは0件なので、ここには2件分の新規資料・独立再実行・未決Courtのピークは含まれない。[資源観測の原本](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/resources-and-native-cuts.ndjson)
 
 保持容量・支払元ごとの計算出力 `firstStockExcessCycleUnderScenario` は、指定した流入・保持期間で既知の拘束額が供給を初めて超す周期。0は開始時超過。解除時刻不明の義務は観測期間中すべて残る条件を置く。容量・単価未確定の場合は判定対象の未計測項目も参照する。
+
+### 公開ブロック上で見た共有Massの上限
+
+IBMで確認済みの公開選択枝DAA 23,484〜23,579の記録を、両Mass列について再集計した。193ブロックのうちcoinbase以外を含むものは23件、取引48件。1ブロックの観測最大はcompute 145,663、transient 496,972で、transientの余裕は最小3,028。同じ取引を元の位置に残し、TB1 94,407／249,108、Court 1件52,203／165,972、通常送金1件18,998／30,312を、当該形状の追加需要として引いた。既存取引を入れ替えず、GC2へ残りを渡す場合の上限である。標本SHA-256は `107e1185660c2f39cdb9da937e1d1fd5cd79b96bedbc889677d4ca202a40818d`。[保存済み公開原票](/Users/wata/Downloads/palw-testnet-work/claims-evidence/tb1-block-mass-23484-23579.json)・[専用集計](../../scripts/drills/testnet12_public_capacity.py)
+
+| 同一位置に仮定した追加負荷 | 元取引が空の位置でGC2などに残るcompute／transient | 既存取引も残して両列が非負の位置 | 42 DAA窓当たりの同位置数 |
+| --- | ---: | ---: | ---: |
+| TB1 | 405,593／250,892 | 172／193 | 72〜77 |
+| TB1＋Court 1件 | 353,390／84,920 | 170／193 | 72〜75 |
+| TB1＋Court 1件＋通常送金1件 | 334,392／54,608 | 170／193 | 72〜75 |
+| TB1＋Court 1件＋通常送金2件 | 315,394／24,296 | 170／193 | 72〜75 |
+| TB1＋Court 2件 | 301,187／−81,052 | 0／193 | 0 |
+
+窓は両端のDAAが標本で欠け得るため除いた53個。同じDAAの別ブロックも数えた。Court 1件を加えた各例の170位置は全て元の非coinbase取引が空で、台帳に収録されたGC2はこの標本にない。Court 1件＋通常送金2件のtransient残余24,296は、係数4なら追加carrierの課金サイズ6,074 B以下という必要条件になる。符号化・署名・取引全体・検証専用枠が未確定のため、GC2の許可payloadや収録保証には使えない。候補のGC2取引の両Massを取得できた場合は、同じ集計に `--gc2-mass COMPUTE TRANSIENT` を渡して位置ごとの残余と比較できる。marker、carrier bytes、storage Mass、検証、論理I/O、保持、搬送はnative quoteの同じ署名期限と選択親で別途照合する。[GC2のnative計数](../../consensus/core/src/palw_tb1/winner_capacity/gc2_budget.rs)
+
+別の公開選択点DAA 23,689には旧契約21行があり、受付DAAは21,613〜22,921、通常hard deadlineは24,733〜26,041、予約hard deadlineは31,613〜32,921、1手は42 DAA。位相はreceipt licensed 13、voided 7、panel bound 1。21行の存在と21件の同時申立て・搬送需要は区別する。また、別の公開標本DAA 23,968〜24,064では64 DAAの66窓が、ヘッダー時刻で10,021.092〜10,372.341秒だった。両標本は連続していない。180 DAAの実窓、4相720 DAAの全競合、物理回線の実転送をこれらから埋めることはできない。[旧Court時計](../evidence/palw/testnet12-legacy-court-clocks-23689.json)・[別の公開ヘッダー標本](../evidence/palw/testnet12-post-final-clock-24064.json)
+
+専用集計は保存ファイルだけを読み、`--tcp-log FILE --genesis GENESIS` を加えると成功・失敗、loopbackか両端が非loopbackか、初回受領offsetの区分ごとに接続試行のbytesと単調時計の経過を合計する。重複ログ行は除く。出力のbytes/秒は試行時間の総和を分母にした方向別の値で、同時試行が消費したリンク帯域やpacket-levelのwire throughputとは定義が異なる。確認した保存ログには公開genesisでCourt・TB1・GC2が重なるこの形式の配送計測が無く、当該帯域の欄は未計測。現時点で記録できる値は、既存公開位置の二つのMassと仮定した追加需要との差までである。
+
+### 通常経路での位置分離と不足時の判定
+
+上の「TB1＋Court 2件を同じブロックに載せられない」という計算に対し、公開P2 V2が発効した選択状態では、各Courtに重複しない収録位置の範囲を割り当てる。各位置で必要な両Massと元の期限を満たす候補がなければ予約を拒否する。元の契約による未決義務は計数に残る。
+
+| 通常入口 | 位置・期限と資源の検査 |
+| --- | --- |
+| 署名前の登録見積もりと複数Jobの確認 | `paid_registration` の完全な選択P2見積もりと `follow_on_capacity` の同一選択親の合算は、EXEC受付と同じ `preview_shared_court_admission` を使う。候補ごとのcomputeとtransientを、旧TB1と通常枠を控除した上限に比較する。別位相を割り当てるCourtのMassは位置ごとに検査し、検証量と保持量は生きている義務を合計する。選出・受理位置が決まっていないJobには `future-demands-pending` を返す。見積もり自体は予約を作らない。[登録見積もり](../../misaka/apps/cli/src/paid_registration.rs:904)・[複数Job](../../misaka/apps/cli/src/paid_submission/follow_on_capacity.rs:217)・[EXEC受付](../../consensus/core/src/palw_state_v2/private_moe2_settlement.rs:125) |
+| Courtの位相選定とcarrier受付 | `preview_court_with_dealer` が既存予約の位相を除外し、`match_public_batch` が公開V2と旧幅の実DAA範囲の交差を調べる。`placement_after` は予定または既存TB1 closeの後に必要数の完全な窓を探し、最終窓の末端が各段階の署名済み期限に収まり、段階期限がhard期限以下の候補だけを残す。実carrierも元Claimのmarkerと期限を再照合する。未計数の旧serviceは排他扱いで、未決post-Finalの責任は元の保持条件に従う。[共有Court見積もり](../../consensus/core/src/palw_winner_service_vector_fold_v1.rs:702)・[公開V2の交差検査](../../consensus/core/src/palw_state_v2/gc2_shared_phase/calendar.rs:80)・[署名済み窓](../../consensus/core/src/palw_tb1/winner_capacity/deadline_calendar.rs:81)・[実Court受付](../../consensus/core/src/palw_state_v2/qf1_terminal_court.rs:4148) |
+| TB1後継の見積もり | `tb1-handover-preview` の認可レビューは `Allocation::review` を呼ぶ。分割後のcarrierが入るか検査し、未決Courtのmarkerとclose、既存dealer、追加後のTB1それぞれのcompute、transient、検証、I/O、搬送、保持を比較する。既存義務を壊す場合は `CourtMarkerConflict` または `SharedResources` 等で拒否する。[承認前の入口](../../consensus/core/src/palw_tb1/common_role/handover/authorization.rs:206)・[TB1の割当](../../consensus/core/src/palw_tb1/stage_capacity.rs:859)・[既存dealer/Court控除](../../consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/shared_supply.rs:211) |
+| GC2予約・実ブロック組み立て | 位置を予約する契約は既存Court位相と元のstage期限から残りを探し、元位置を維持する。条件付きPLAN6が保有するのは有償の保持枠と有限の処理単位。実candidateで予約済みTB1/Court、通常枠、6軸、I/O、搬送に残りがあるか検査してsourceを選ぶ。空きがなければtemplateからcarrierを外し、native受付も候補を再検査する。ブロック本体はcompute・transientを全取引で合計し、各 `max_block_mass` 超過を拒否する。[予約と条件付き受付](../../consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/shared_supply.rs:627)・[実位置の空き](../../consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/shared_supply.rs:917)・[通常template](../../consensus/src/pipeline/virtual_processor/processor/template.rs:1035)・[native候補再検査](../../consensus/src/pipeline/virtual_processor/processor/palw_candidate_v3.rs:900)・[両Mass上限](../../consensus/src/pipeline/body_processor/body_validation_in_isolation.rs:204) |
+
+二つのCourtを別位置に置き、各位置に仮定のTB1負荷が重なる場合、各位置のtransient需要は415,080、残りは84,920。予約器が別位相を選べても、実際の物理ブロックの出現、GC2の残余、元期限までの通信は別条件として残る。今回のソース監査では、位置が見つからない場合に通常見積もりが既存の拒否を返す経路を確認した。
+
+既存の回帰は混在幅の実DAA交差と署名済み終端（`mixed_widths_compare_interior_daa_and_signed_endpoints_with_one_budget`）、旧Courtの原期限（`public_quote_preserves_legacy_marker_through_its_original_deadline`）、候補の独立した各残余（`native_group_must_fit_all_independent_residual_limits`）を対象にしている。今回はソースを追跡し、固定候補のリビルドや試験会期の操作は行っていない。[位相の回帰](../../consensus/core/src/palw_state_v2/gc2_shared_phase/calendar.rs:165)・[旧期限の回帰](../../consensus/core/src/palw_winner_service_vector_fold_v1.rs:1353)・[残余の回帰](../../consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/shared_supply.rs:1072)
