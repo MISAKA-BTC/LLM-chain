@@ -707,6 +707,9 @@ impl Params {
         if self.palw_current_protocol_v1 == Some(ForkActivation::never()) {
             self.palw_current_protocol_v1 = None;
         }
+        if self.palw_common_role_release_v2.is_some_and(|v| v.activation_daa == u64::MAX) {
+            self.palw_common_role_release_v2 = None;
+        }
         if self.palw_tb1_common_roles_v1 == Some(ForkActivation::never()) {
             self.palw_tb1_common_roles_v1 = None;
         }
@@ -1268,6 +1271,7 @@ impl Params {
             paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
+            palw_common_role_release_v2,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
@@ -1855,6 +1859,9 @@ impl Params {
         if let Some(value) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
             fences.push(("palw_public_minimal_gc2", Some(ForkActivation::new(value.activation_daa))));
         }
+        if let Some(value) = palw_common_role_release_v2 {
+            fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
+        }
         fences
     }
 
@@ -2436,6 +2443,9 @@ impl Params {
         if let Some(at) = self.palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_t12_initial_recovery_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(value) = &self.palw_common_role_release_v2 {
+            value.write_fingerprint(&mut h);
         }
         self.hash_winner_terms(&mut h);
         if let Some(at) = self.palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {
@@ -3399,6 +3409,7 @@ impl Params {
             paid_devnet: _, // The genesis hash commits the complete public manifest.
             palw_mainnet_paid_tb1: _,
             palw_tb1_common_roles_v1,
+            palw_common_role_release_v2,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule,
@@ -4530,6 +4541,9 @@ impl Params {
         {
             fork(at, visit);
         }
+        if let Some(value) = palw_common_role_release_v2.as_mut() {
+            visit(&mut value.activation_daa);
+        }
         if let Some(at) = palw_tb1_common_roles_v1.as_mut()
             && *at != ForkActivation::never()
         {
@@ -5161,6 +5175,7 @@ impl Params {
             paid_devnet: _, // Authenticated by the hashed genesis header.
             palw_mainnet_paid_tb1,
             palw_tb1_common_roles_v1,
+            palw_common_role_release_v2,
             palw_t12_initial_recovery_v1,
             palw_winner_difficulty: _,
             palw_exec_schedule: _,
@@ -6032,6 +6047,9 @@ impl Params {
         if let Some(at) = palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never()) {
             h.write(b"palw_t12_initial_recovery_v1");
             h.write(at.daa_score().to_le_bytes());
+        }
+        if let Some(value) = palw_common_role_release_v2 {
+            value.write_fingerprint(&mut h);
         }
         self.hash_winner_terms(&mut h);
         if let Some(at) = palw_ticket_qualified_panel_v1.filter(|f| *f != ForkActivation::never()) {

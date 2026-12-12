@@ -17206,6 +17206,7 @@ fn apply_palw_transition_v7_inner(
     fast_cycle::validate_state(&builder.state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 completed lease: {error}")))?;
     let delta = PalwStateDeltaV2 { point: *ctx, entries: builder.entries };
+    bmr1::common_tb1::finish_delta(&builder.state, &delta, false)?;
     fast_jobs::finish_delta(&builder.state,&delta)?;
     minimal_review_fee::finish_delta(&builder.state,&delta)?;
     minimal_review::finish_delta(&builder.state,&delta)?;
@@ -22101,6 +22102,8 @@ pub struct PalwTransitionExtrasV1 {
     pub g14_consent: Option<crate::palw_bmr1_consent::VerifiedConsent>,
     /// Assigned RFC-0007 role on an isolated genesis and its active technical contract.
     pub private_common_admission: bool,
+    /// Select the version at acceptance. Existing duties keep their original queue.
+    pub common_role_release_v2: bool,
     /// First DAA requiring an explicit genesis or MAD2 decision for new work.
     pub current_protocol_cut: Option<u64>,
     /// DAA at which a reservation is a BMR1 lot. `Some(0)` is a private profile that
@@ -24795,6 +24798,7 @@ pub(crate) fn replay_delta_owned_v1(
     state.validate_public_verification_delta_v1(&delta.entries, revert)?;
     court6h::finish_delta(&state, delta)?;
     fast_cycle::finish_delta(&state, delta)?;
+    bmr1::common_tb1::finish_delta(&state, delta, revert)?;
     fast_jobs::finish_delta(&state, delta)?;
     minimal_review_fee::finish_delta(&state, delta)?;
     minimal_review::finish_delta(&state, delta)?;
@@ -27986,6 +27990,7 @@ impl PalwStateCarriageV2 {
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored clock: {error}")))?;
         fast_cycle::validate_state(&state)
             .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 restored lease: {error}")))?;
+        bmr1::common_tb1::validate_restored_state(&state)?;
         fast_jobs::validate_state(&state)?;
         minimal_review_fee::validate_state(&state)?;
         fast_vss::validate_restored_state(&state)?;

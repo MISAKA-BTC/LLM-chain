@@ -123,7 +123,7 @@ impl CommonRecovery {
         {
             return Err("invalid or expired common-duty recovery terms");
         }
-        Ok(())
+        self.terms.check_release_storage_at(params, daa)
     }
 }
 

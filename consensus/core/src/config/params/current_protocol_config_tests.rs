@@ -20,6 +20,7 @@ pub(crate) fn funded_court_fixture(cut: u64) -> super::CommonDutySettings {
         winner_capacity::{LocalEvidencePolicy, SplitFilingPolicy}};
     let target = crate::palw_qf1::private_paid::TARGET;
     super::CommonDutySettings {
+        common_role_release_v2: None,
         recovery_daa: cut, winner_registration_daa: cut, difficulty_snapshot: crate::Hash64::from_u64_word(17),
         target_high: target[0], target_low: target[1..].try_into().unwrap(),
         court_clock: crate::palw_tb1::winner_clock::Policy {

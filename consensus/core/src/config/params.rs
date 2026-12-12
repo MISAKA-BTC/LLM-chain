@@ -18,6 +18,8 @@ use crate::{
 /// a deliberate, visible break rather than a silent one.
 const CONSENSUS_FINGERPRINT_DOMAIN_V1: &[u8] = b"misaka/consensus-fingerprint/v1";
 
+mod common_role_release_v2;
+pub use common_role_release_v2::CommonRoleReleaseV2;
 mod fast_final600;
 
 use kaspa_addresses::Prefix;
@@ -272,6 +274,10 @@ impl BlockrateParams {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommonDutySettings {
+    /// A separately adopted, network-bound successor. An older reader must reject
+    /// this field rather than ignore it, hence its placement inside this strict object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common_role_release_v2: Option<CommonRoleReleaseV2>,
     pub recovery_daa: u64,
     pub winner_registration_daa: u64,
     pub difficulty_snapshot: crate::Hash64,
@@ -297,6 +303,7 @@ impl CommonDutySettings {
     fn from_params(params: &Params) -> Option<Self> {
         let (difficulty_snapshot, [target_high, target_low @ ..]) = params.palw_winner_difficulty?;
         Some(Self {
+            common_role_release_v2: params.palw_common_role_release_v2,
             recovery_daa: params.palw_tb1_common_roles_cut()?,
             winner_registration_daa: params.palw_ticket_qualified_panel_v1?.daa_score(),
             difficulty_snapshot, target_high, target_low,
@@ -2601,6 +2608,8 @@ pub struct Params {
     pub palw_mainnet_paid_tb1: Option<(crate::Hash64, std::sync::Arc<crate::palw_tb1::paid_profile::PaidTb1Profile>)>,
     /// Testnet-12 transition from dedicated TB1 enrollment to common bonded duties.
     pub palw_tb1_common_roles_v1: Option<ForkActivation>,
+    /// Applies only to new assignments at their original acceptance DAA.
+    pub palw_common_role_release_v2: Option<CommonRoleReleaseV2>,
     /// Initial TB1 recovery and registered HEX64 boundary on testnet-12. Dormant unless adopted.
     pub palw_t12_initial_recovery_v1: Option<ForkActivation>,
     /// Difficulty snapshot and strict threshold authenticated at the funded registration cut.
@@ -7017,6 +7026,14 @@ impl Params {
     }
 
     pub fn override_params(mut self, overrides: OverrideParams) -> Result<Self, String> {
+        let release = overrides.palw_common_duty.and_then(|duty| duty.common_role_release_v2);
+        let installed_release = self.palw_common_role_release_v2;
+        if installed_release.is_some() && release.is_some() && installed_release != release {
+            return Err("an installed common ROLE release contract cannot be replaced".into());
+        }
+        // Configure and authenticate predecessors in their original order before
+        // applying the separately pinned, prospective ROLE-only overlay.
+        self.palw_common_role_release_v2 = None;
         let installed_minimal = self.palw_public_gc2.and_then(|p| p.public_minimal_activation());
         let public_minimal = overrides.palw_public_minimal_gc2.or(installed_minimal);
         if installed_minimal.is_some() && installed_minimal != public_minimal {
@@ -7032,7 +7049,8 @@ impl Params {
         let public_predecessor = if public_activation.is_some() {
             let base = self.public_gc2_predecessor().cloned().unwrap_or_else(|| self.clone());
             Some(if let Some(prior) = &overrides.palw_public_gc2_predecessor {
-                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() || prior.palw_public_minimal_gc2.is_some() {
+                if prior.palw_public_gc2.is_some() || prior.palw_public_gc2_predecessor.is_some() || prior.palw_public_minimal_gc2.is_some()
+                    || prior.palw_common_duty.is_some_and(|duty| duty.common_role_release_v2.is_some()) {
                     return Err("public GC2 predecessor overlay cannot contain a nested activation".into());
                 }
                 base.override_params(prior.as_ref().clone())?
@@ -7231,6 +7249,7 @@ impl Params {
             palw_full_protocol_v1: self.palw_full_protocol_v1,
             palw_current_protocol_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_current_protocol_v1),
             palw_tb1_common_capacity: self.palw_tb1_common_capacity,
+            palw_common_role_release_v2: None,
             palw_tb1_common_roles_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_tb1_common_roles_v1),
             palw_t12_initial_recovery_v1: overrides.palw_common_duty.map(|p| ForkActivation::new(p.recovery_daa)).or(self.palw_t12_initial_recovery_v1),
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
@@ -7460,6 +7479,9 @@ impl Params {
         }
         if let Some(capacity) = prospective_capacity {
             configured.install_gc2_capacity(capacity)?;
+        }
+        if let Some(value) = release.or(installed_release) {
+            configured.install_common_role_release_v2(value)?;
         }
         Ok(configured)
     }
@@ -8489,6 +8511,7 @@ pub const MAINNET_PARAMS: Params = Params {
     isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
@@ -8905,6 +8928,7 @@ pub const TESTNET_PARAMS: Params = Params {
     isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
@@ -9303,6 +9327,7 @@ pub const SIMNET_PARAMS: Params = Params {
     isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
@@ -12319,6 +12344,7 @@ pub fn palw_t12_pre_model_panel_one_params_v1() -> Params {
     params.palw_current_protocol_v1 = None;
     params.palw_tb1_common_capacity = None;
     params.palw_tb1_common_roles_v1 = None;
+    params.palw_common_role_release_v2 = None;
     params.palw_t12_initial_recovery_v1 = None;
     params.palw_winner_difficulty = None;
     params.palw_exec_schedule = None;
@@ -15128,6 +15154,7 @@ pub const DEVNET_PARAMS: Params = Params {
     isolated_gc2: None,
     palw_mainnet_paid_tb1: None,
     palw_tb1_common_roles_v1: None,
+    palw_common_role_release_v2: None,
     palw_t12_initial_recovery_v1: None,
     palw_winner_difficulty: None,
     palw_exec_schedule: None,

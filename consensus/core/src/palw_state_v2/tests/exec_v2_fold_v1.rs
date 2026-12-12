@@ -2938,6 +2938,190 @@ mod amendment_1 {
     }
 
     #[test]
+    fn common_role_retained_prefix_expiry_and_replay() {
+        use crate::palw_state_v2::bmr1::common_tb1;
+        let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let mut setup = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
+        setup.private_common_admission = true;
+        let (state, _) = step_with(&parent, &p, 50, 120, &[], &setup).unwrap();
+        let seats = [20, 21, 5, 6].map(|n| {
+            let bond = bond_key(n);
+            (state.bond(&bond).unwrap().operator_id, bond)
+        });
+        let id = Hash64::from_u64_word(521);
+        let second = Hash64::from_u64_word(522);
+        let case = Hash64::from_u64_word(523);
+        let mut old = xx();
+        old.private_common_admission = true;
+        old.testnet_common_tb1 = true;
+        assert!(!old.common_role_release_v2);
+        let active = PalwTransitionExtrasV1 { common_role_release_v2: true, ..old.clone() };
+        let bind = |rules: &PalwTransitionExtrasV1, disputed: bool| {
+            let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, rules);
+            common_tb1::bind(&mut b, &ctx(51, 120, 51), id, &seats, 140, 145, 1).unwrap();
+            common_tb1::bind(&mut b, &ctx(51, 120, 51), second, &seats, 142, 146, 2).unwrap();
+            if disputed {
+                common_tb1::evidence_case(&mut b, 144, id, 0, case, true).unwrap();
+            }
+            b.state
+        };
+        let replay_and_fold = |s: &PalwChainStateV2, word, daa, rules: &PalwTransitionExtrasV1| {
+            let point = ctx(word, daa, word);
+            let mut budget = PalwOrderedReplayBudgetV1::new_v1(
+                s, &p, point,
+                PalwOrderedReplayRulesV1 { unavailable_abstains: true, capability_bound: false, uncertified_weightless: false, da_court: false },
+                PalwOrderedReplayLimitsV1 { passes: 1, candidate_visits: 1 },
+            ).unwrap();
+            let prefix = palw_v2_replay_accepted_prefix_v1(
+                &mut budget, &[], PalwBlockWorkV3::None, &[], Hash64::default(), rules,
+            ).unwrap();
+            // step_with includes apply/revert delta and a Borsh carriage round-trip.
+            let (after, delta) = step_with(s, &p, word, daa, &[], rules).unwrap();
+            assert_eq!(
+                borsh::to_vec(&delta.entries[..prefix.journal_len_v1()]).unwrap(),
+                borsh::to_vec(&prefix.builder.entries).unwrap(),
+            );
+            let rehearsal = palw_v2_pre_object_base_v1(s, &p, &point, true, false, false, false, rules).unwrap();
+            for (_, bond) in seats {
+                let amount = after.tb1_holder_balance(bond).unwrap();
+                assert_eq!(prefix.state_v1().tb1_holder_balance(bond).unwrap(), amount);
+                if rules.common_role_release_v2 {
+                    assert_eq!(rehearsal.tb1_holder_balance(bond).unwrap(), amount);
+                    for assignment in [id, second] {
+                        let lot = after.gc2_held_service_lot(assignment, bond);
+                        assert_eq!(prefix.state_v1().gc2_held_service_lot(assignment, bond), lot);
+                        assert_eq!(rehearsal.gc2_held_service_lot(assignment, bond), lot);
+                    }
+                } else {
+                    // The archived profile deliberately retains its historical discrepancy.
+                    assert_eq!(rehearsal.tb1_holder_balance(bond).unwrap(), 2);
+                }
+            }
+            after
+        };
+        // At the fork old and new assignments can share the same four bonds.
+        let mixed = {
+            let mut b = TransitionBuilder::new(&state, &p, false, false, false, false, &old);
+            common_tb1::bind(&mut b, &ctx(51, 120, 51), id, &seats, 140, 145, 1).unwrap();
+            common_tb1::evidence_case(&mut b, 120, id, 0, case, true).unwrap();
+            let prior = b.state;
+            let (at_cut, _) = step_with(&prior, &p, 52, 121, &[], &active).unwrap();
+            let mut b = TransitionBuilder::new(&at_cut, &p, false, false, false, false, &active);
+            common_tb1::bind(&mut b, &ctx(53, 121, 53), second, &seats, 142, 146, 2).unwrap();
+            common_tb1::evidence_case(&mut b, 121, id, 0, case, false).unwrap();
+            assert_eq!(b.state.tb1_common_service_release_v2(id).unwrap(), None);
+            assert_eq!(b.state.tb1_common_service_release_v2(second).unwrap().unwrap().0, 121);
+            b.state
+        };
+        let mixed_due = replay_and_fold(&mixed, 54, 145, &active);
+        let mixed_after = replay_and_fold(&mixed_due, 55, 146, &active);
+        let mixed_repeat = replay_and_fold(&mixed_after, 56, 150, &active);
+        for (_, bond) in seats {
+            assert_eq!(mixed_due.tb1_holder_balance(bond).unwrap(), 3);
+            let prior = state.bmr1_source(bond).unwrap().reserved;
+            for s in [&mixed_after, &mixed_repeat] {
+                assert_eq!(s.tb1_holder_balance(bond).unwrap(), 1);
+                assert_eq!(s.bmr1_source(bond).unwrap().reserved, prior + 1);
+                assert!(s.gc2_held_service_lot(id, bond).is_some());
+                assert!(s.gc2_held_service_lot(second, bond).is_none());
+            }
+        }
+        let mut inconsistent = bind(&active, false);
+        let key = [common_tb1::OPEN_CASE, id.as_byte_slice(), &[0], case.as_byte_slice()].concat();
+        let table = crate::palw_state_v2::qf1_terminal_court::TABLE;
+        inconsistent.kernel_route.as_mut().unwrap().aux.insert((table, key), borsh::to_vec(&case).unwrap());
+        assert!(palw_v2_pre_object_base_v1(&inconsistent, &p, &ctx(52, 145, 52), true, false, false, false, &active).is_err());
+        assert!(apply_palw_transition_v2_with_extras(&inconsistent, &p, &ctx(52, 145, 52), &[], None,
+            true, false, false, false, &active).is_err());
+        let mut bad_version = mixed.clone();
+        let version_key = [common_tb1::VERSION_V2, second.as_byte_slice()].concat();
+        bad_version.kernel_route.as_mut().unwrap().aux.get_mut(&(table, version_key)).unwrap()[0] ^= 1;
+        assert!(common_tb1::validate_restored_state(&bad_version).is_err());
+        let mut missing_index = mixed.clone();
+        let due_key = [common_tb1::DUE_V2, &146u64.to_be_bytes(), second.as_byte_slice(), &[2]].concat();
+        assert!(missing_index.kernel_route.as_mut().unwrap().aux.remove(&(table, due_key)).is_some());
+        assert!(common_tb1::validate_restored_state(&missing_index).is_err());
+        let legacy = replay_and_fold(&bind(&old, false), 52, 145, &old);
+        let before = replay_and_fold(&bind(&active, false), 52, 144, &active);
+        let at = replay_and_fold(&before, 53, 145, &active);
+        let repeat = replay_and_fold(&at, 54, 145, &active);
+        let finished = replay_and_fold(&repeat, 55, 146, &active);
+        let backlog = replay_and_fold(&bind(&active, false), 52, 147, &active);
+        let drained = replay_and_fold(&backlog, 53, 147, &active);
+        for (_, bond) in seats {
+            for (s, expected) in [
+                (&legacy, 3), (&before, 3), (&at, 2), (&repeat, 2), (&finished, 0), (&backlog, 2), (&drained, 0),
+            ] {
+                assert_eq!(s.tb1_holder_balance(bond).unwrap(), expected);
+                assert_eq!(s.tb1_common_service_duty(id).unwrap().unwrap().seats, seats);
+                assert_eq!(s.gc2_held_service_lot(id, bond).is_some(), expected == 3);
+                assert_eq!(s.gc2_held_service_lot(second, bond).is_some(), expected != 0);
+            }
+        }
+        let disputed = replay_and_fold(&bind(&active, true), 52, 145, &active);
+        assert!(disputed.tb1_common_court_lot(id, 0, case).unwrap().is_some());
+        for (i, &(_, bond)) in seats.iter().enumerate() {
+            assert_eq!(disputed.tb1_holder_balance(bond).unwrap(), if i == 0 { 3 } else { 2 });
+        }
+        let mut b = TransitionBuilder::new(&disputed, &p, false, false, false, false, &active);
+        common_tb1::evidence_case(&mut b, 145, id, 0, case, false).unwrap();
+        let closed = replay_and_fold(&b.state, 53, 145, &active);
+        assert_eq!(closed.tb1_holder_balance(seats[0].1).unwrap(), 2);
+        let ref_bond = seats[0].1;
+        let prior = state.bmr1_source(ref_bond).unwrap().reserved;
+        assert_eq!(finished.bmr1_source(ref_bond).unwrap().reserved, prior);
+        assert_eq!(drained.bmr1_source(ref_bond).unwrap().reserved, prior);
+    }
+
+
+    #[test]
+    fn common_role_release_v2_keeps_the_original_recovery_and_never_debits_twice() {
+        use crate::palw_state_v2::bmr1::{common_tb1, qf1};
+        use crate::palw_tb1::release_batch_carrier::common_conflict::{VerifiedConflict, TAG, offence_id};
+        let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);
+        let mut setup = xx_slices(slices.iter().map(|k| k.covered.clone()).collect());
+        setup.private_common_admission = true;
+        let (s, _) = step_with(&parent, &p, 50, 120, &[], &setup).unwrap();
+        let rules = PalwTransitionExtrasV1 { private_common_admission: true, testnet_common_tb1: true,
+            common_role_release_v2: true, ..xx() };
+        let roster = [20, 21, 5, 6].map(|n| {
+            let b = bond_key(n);
+            (s.bond(&b).unwrap().operator_id, b)
+        });
+        let id = Hash64::from_u64_word(601);
+        let point = ctx(51, 120, 51);
+        let bond = roster[0].1;
+        let old = s.bond(&bond).unwrap();
+        let before = s.bmr1_source(bond).unwrap().reserved;
+        for (backing, paid) in [(None, 0), (Some(old.collateral + old.slashed), 100)] {
+            let mut b = TransitionBuilder::new(&s, &p, false, false, false, false, &rules);
+            common_tb1::bind(&mut b, &point, id, &roster, 140, 145, 100).unwrap();
+            common_tb1::evidence_case(&mut b, 120, id, 0, point.block, true).unwrap();
+            let verified = VerifiedConflict { block: point.block, parent: s.last_point().unwrap().block,
+                assignment: id, seat: 0, transaction: Hash64::from_u64_word(604), payload: TAG.to_vec(),
+                filing_payer: None, backing_value: backing };
+            qf1::settle_release_conflict(&mut b, &point, &verified).unwrap();
+            let table = crate::palw_state_v2::qf1_terminal_court::TABLE;
+            let filing = [crate::palw_state_v2::qf1_terminal_court::COMMON_CONFLICT_FILING, id.as_byte_slice(), &[0]].concat();
+            let conflict = [b"TB1/common-release-conflict/v1/".as_slice(), id.as_byte_slice(), &[0]].concat();
+            b.write_kernel_row_encoded_v1(table, &filing, Some(&(verified.transaction, verified.payload))).unwrap();
+            b.write_kernel_row_encoded_v1(table, &conflict, Some(&point.block)).unwrap();
+            let offence = offence_id(id, 0);
+            assert_eq!(b.state.qf1_bmr1_recovery(offence).unwrap().principal_debit, paid);
+            let (at, _) = step_with(&b.state, &p, 52, 145, &[], &rules).unwrap();
+            let (again, _) = step_with(&at, &p, 53, 146, &[], &rules).unwrap();
+            for state in [&at, &again] {
+                assert_eq!(state.tb1_holder_balance(bond).unwrap(), 0);
+                assert_eq!(state.bmr1_source(bond).unwrap().reserved, before);
+                assert_eq!(state.bond(&bond).unwrap().collateral, old.collateral - paid);
+                assert_eq!(state.qf1_bmr1_recovery(offence).unwrap().principal_debit, paid);
+                assert!(state.gc2_held_service_lot(id, bond).is_none());
+                assert_eq!(state.tb1_common_release_filing(id, 0).unwrap(), Some((verified.transaction, vec![])));
+            }
+        }
+    }
+
+    #[test]
     fn common_tb1_term_keeps_only_the_disputed_seat_and_preserves_prior_lots() {
         use crate::palw_state_v2::bmr1::common_tb1;
         let (p, parent, _, slices, _) = session_with(1_000, ClaimStateV1::Final { final_daa: 105 }, false, None);

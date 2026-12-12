@@ -176,13 +176,9 @@ impl Params {
         )
     }
 
-    fn validate_palw_v2_inner(
-        &self,
-        private_rule_e: bool,
-        records: &[crate::palw_g14_gates_v1::PalwG14ArmingRecordV1],
-        cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
-        kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
-    ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+    // These capabilities pin the complete historical profile. A later ROLE
+    // descriptor must not enter the earlier GC2 bootstrap/adoption hashes.
+    fn validate_gc2_predecessor_pins(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
         match (self.palw_public_gc2, self.public_gc2_predecessor()) {
             (None, None) => {}
             (Some(profile), Some(predecessor)) => {
@@ -234,6 +230,24 @@ impl Params {
                     "isolated GC2 profile no longer matches the paid genesis and legacy rule pins",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    fn validate_palw_v2_inner(
+        &self,
+        private_rule_e: bool,
+        records: &[crate::palw_g14_gates_v1::PalwG14ArmingRecordV1],
+        cost_records: &[crate::palw_tir_frame_cost_v1::PalwTirFrameCostRecordV1],
+        kernel_records: &[crate::palw_kernel_route_arming_v1::PalwKernelRouteArmingRecordV1],
+    ) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        if let Some(release) = self.palw_common_role_release_v2 {
+            let mut prior = self.clone();
+            prior.palw_common_role_release_v2 = None;
+            release.validate_predecessor(&prior)?;
+            prior.validate_gc2_predecessor_pins()?;
+        } else {
+            self.validate_gc2_predecessor_pins()?;
         }
         if let Some(profile) = self.palw_fast_final600 {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;

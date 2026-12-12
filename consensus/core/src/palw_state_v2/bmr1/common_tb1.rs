@@ -1,6 +1,8 @@
 //! Shared-bond duties for a verified independent ROLE assignment. Only native
 //! selection may bind the four seats. No holder lease transaction is involved.
 use super::*;
+mod release_v2;
+pub(in crate::palw_state_v2) use release_v2::{DUE_V2, VERSION_V2, finish_delta, validate_restored_state, validate_snapshot};
 
 pub(in crate::palw_state_v2) const ASSIGNMENT: &[u8] = b"TB1/common-service/v1/";
 pub(in crate::palw_state_v2) const DUE: &[u8] = b"TB1/common-service-due/v1/";
@@ -15,8 +17,8 @@ pub struct CommonServiceDuty {
     pub exposure_sompi: u64,
 }
 
-fn due(end: u64, id: Hash64, seat: u8) -> Vec<u8> {
-    [DUE, &end.to_be_bytes(), id.as_byte_slice(), &[seat]].concat()
+fn due(v2: bool, end: u64, id: Hash64, seat: u8) -> Vec<u8> {
+    [if v2 { DUE_V2 } else { DUE }, &end.to_be_bytes(), id.as_byte_slice(), &[seat]].concat()
 }
 
 impl PalwChainStateV2 {
@@ -107,8 +109,10 @@ pub(in crate::palw_state_v2) fn bind(
     }
     let duty = CommonServiceDuty { seats: *seats, service_until_exclusive, evidence_until_exclusive, exposure_sompi };
     builder.write_kernel_row_encoded_v1(TABLE, &[ASSIGNMENT, id.as_byte_slice()].concat(), Some(&duty))?;
+    let v2 = builder.extras.common_role_release_v2;
+    if v2 { release_v2::record(builder, id, point.daa_score, &duty)?; }
     for seat in 0..4 {
-        builder.write_kernel_row_encoded_v1(TABLE, &due(evidence_until_exclusive, id, seat), Some(&(id, seat)))?;
+        builder.write_kernel_row_encoded_v1(TABLE, &due(v2, evidence_until_exclusive, id, seat), Some(&(id, seat)))?;
     }
     Ok(())
 }
@@ -133,7 +137,8 @@ pub(in crate::palw_state_v2) fn evidence_case(
     if route.aux.contains_key(&(TABLE, key.clone())) == open {
         return Err(INVALID);
     }
-    let index_key = due(duty.evidence_until_exclusive, id, seat);
+    let v2 = release_v2::case_namespace(route, id, seat, duty.evidence_until_exclusive, builder.extras.common_role_release_v2)?;
+    let index_key = due(v2, duty.evidence_until_exclusive, id, seat);
     builder.write_kernel_row_encoded_v1(TABLE, &key, open.then_some(&case))?;
     if open {
         builder.write_kernel_row(TABLE, index_key, None)
@@ -157,17 +162,35 @@ pub(in crate::palw_state_v2) fn evidence_case(
 /// Drain up to one roster per transition. Open cases are absent from the
 /// release queue. Each frozen row remains available for historical replay.
 pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: u64) -> Result<(), PalwStateV2Error> {
-    let end = due(daa, Hash64::from_bytes([255; 64]), u8::MAX);
+    let v2 = builder.extras.common_role_release_v2;
+    let end = due(v2, daa, Hash64::from_bytes([255; 64]), u8::MAX);
+    let mut start = if v2 { DUE_V2 } else { DUE }.to_vec();
     for _ in 0..4 {
         let Some(route) = builder.state.kernel_route.as_ref() else { return Ok(()) };
-        let Some(((_, key), value)) = route.aux.range((TABLE, DUE.to_vec())..=(TABLE, end.clone())).next() else { return Ok(()) };
+        let Some(((_, key), value)) = route.aux.range((TABLE, start.clone())..=(TABLE, end.clone())).next() else { return Ok(()) };
         let (id, seat) = borsh::from_slice(value).map_err(|_| INVALID)?;
         let duty = builder.state.tb1_common_service_duty(id)?.ok_or(INVALID)?;
-        let index_key = due(duty.evidence_until_exclusive, id, seat);
+        let index_key = due(v2, duty.evidence_until_exclusive, id, seat);
         if *key != index_key || daa < duty.evidence_until_exclusive {
             return Err(INVALID);
         }
         let &(operator, bond) = duty.seats.get(usize::from(seat)).ok_or(INVALID)?;
+        let remaining = if v2 {
+            match release_v2::release_amount(&builder.state, id, seat, daa)? {
+                Some(amount) => amount,
+                None => {
+                    // Keep the original queue row while an associated supply
+                    // duty remains open. Inspect at most four rows in this block.
+                    start = index_key;
+                    start.push(0);
+                    continue;
+                }
+            }
+        } else {
+            let offence = crate::palw_tb1::release_batch_carrier::common_conflict::offence_id(id, seat);
+            let debit = builder.state.qf1_bmr1_recovery(offence).map_or(0, |receipt| receipt.principal_debit);
+            duty.exposure_sompi.checked_sub(debit).ok_or(INVALID)?
+        };
         let filing = [super::super::qf1_terminal_court::COMMON_CONFLICT_FILING, id.as_byte_slice(), &[seat]].concat();
         if let Some(raw) = route.aux.get(&(TABLE, filing.clone())) {
             let (tx, payload): (Hash64, Vec<u8>) = borsh::from_slice(raw).map_err(|_| INVALID)?;
@@ -180,9 +203,7 @@ pub(in crate::palw_state_v2) fn sweep(builder: &mut TransitionBuilder<'_>, daa: 
             // and evidence window close. The write participates in branch undo.
             builder.write_kernel_row_encoded_v1(TABLE, &filing, Some(&(tx, Vec::<u8>::new())))?;
         }
-        let offence = crate::palw_tb1::release_batch_carrier::common_conflict::offence_id(id, seat);
-        let debit = builder.state.qf1_bmr1_recovery(offence).map_or(0, |receipt| receipt.principal_debit);
-        release_service_seat(builder, id, operator, bond, duty.exposure_sompi.checked_sub(debit).ok_or(INVALID)?)?;
+        release_service_seat(builder, id, operator, bond, remaining)?;
         builder.write_kernel_row(TABLE, index_key, None)?;
     }
     Ok(())

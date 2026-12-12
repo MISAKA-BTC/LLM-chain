@@ -4225,6 +4225,8 @@ impl VirtualStateProcessor {
             testnet_winner_contracts: testnet_common_tb1
                 && self.native_redemption_params_v33.palw_ticket_qualified_panel_active_at(daa_score),
             private_common_admission: common_admission && point.block != self.genesis.hash,
+            common_role_release_v2: testnet_common_tb1 && point.block != self.genesis.hash
+                && self.native_redemption_params_v33.palw_common_role_release_v2_active_at(daa_score),
             current_protocol_cut: self.native_redemption_params_v33.palw_current_protocol_cut(),
             winner_service_capacity: self.native_redemption_params_v33.palw_winner_service_capacity_at(daa_score),
             winner_tb1_mass_partition: self.native_redemption_params_v33.palw_shared_winner_mass_at(daa_score),

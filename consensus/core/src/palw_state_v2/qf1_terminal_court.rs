@@ -764,6 +764,7 @@ pub(crate) fn check_winner_stock_snapshot(route: &crate::palw_kernel_route_v1::P
     super::court6h::validate_snapshot(route)?;
     super::gc2_fault_receipt::validate_snapshot(route)?;
     super::bmr1::qf1::check_suspensions(route)?;
+    super::bmr1::common_tb1::validate_snapshot(route)?;
     supplier_turn::validate_retries(route)?;
     split_cases::validate_snapshot(route)?;
     split_duties::validate_snapshot(route)?;
@@ -1501,6 +1502,14 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     }
     if key.strip_prefix(super::bmr1::common_tb1::ASSIGNMENT).is_some_and(|k| k.len() == 64) {
         return CommonServiceDuty::scan_native_wire_v1(frame);
+    }
+    if let Some(k) = key.strip_prefix(super::bmr1::common_tb1::VERSION_V2) {
+        if k.len() != 64 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        return <(u64, [u64; 4], Hash64)>::scan_native_wire_v1(frame);
+    }
+    if let Some(k) = key.strip_prefix(super::bmr1::common_tb1::DUE_V2) {
+        if k.len() != 73 || k[72] >= 4 { return Err(std::io::ErrorKind::InvalidData.into()); }
+        return <(Hash64, u8)>::scan_native_wire_v1(frame);
     }
     if key.strip_prefix(super::bmr1::common_tb1::DUE).is_some_and(|k| k.len() == 73) {
         return <(Hash64,u8)>::scan_native_wire_v1(frame);

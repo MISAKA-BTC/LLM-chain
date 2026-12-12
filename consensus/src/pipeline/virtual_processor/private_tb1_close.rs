@@ -1155,6 +1155,11 @@ impl VirtualStateProcessor {
             }
             b"TB1CRA01" => {
                 let Some(freeze) = frozen else { return Ok(None) };
+                // This freeze can predate the release contract. Only the block
+                // accepting the assignment determines whether it needs the index.
+                if freeze.terms.check_release_storage_at(params, candidate.header.daa_score).is_err() {
+                    return Ok(None);
+                }
                 let Ok(batch) = <[u8; 64]>::try_from(data) else { return Ok(None) };
                 let batch = Hash64::from_bytes(batch);
                 if cut != freeze.ready_cut || !self.headers_store.has(batch).map_err(unavailable)? || !(schedule.release_from_daa..schedule.deadline_exclusive_daa).contains(&candidate.header.daa_score)

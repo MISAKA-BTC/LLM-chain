@@ -127,6 +127,7 @@ pub(crate) fn gc2_dealer_carrier_minima() -> [(u16, u64, u64); 7] {
 // Two retained cuts (round, cut, four optional ends and holder masks) and
 // the separate PREPARED row (assignment, ROLE round, marker).
 const JOINT_READY_STATE_BYTES: u64 = 3 * 64 + 2 * (2 * 64 + 4 * (1 + 2 * 64) + 4) + 3 * 64;
+pub const COMMON_ROLE_RELEASE_V2_BYTES: u64 = 207;
 const ROLE_FREEZE_BYTES: u64 = 8 + 64 + 2 * 64 + 4 * 8 + 4;
 
 impl Policy {
@@ -153,10 +154,18 @@ impl Policy {
         self.reserves_public_evidence_with_role_rows(max_candidates, FOUR_CONSENT_ROWS)
     }
 
+    const SCHEDULE_ROWS: u64 = 4 * (1 + 4 + 8 + 64 + 1 + 4 + 64)
+        + 1 + 4 + 8 + 64 + 4 + super::split_contract::default_schedule::PROPOSAL_BYTES as u64;
+
     pub(crate) fn reserves_schedule_consents(&self, max_candidates: u32) -> bool {
-        const FOUR_CONSENT_ROWS: u64 = 4 * (1 + 4 + 8 + 64 + 1 + 4 + 64);
-        const OPENING_ROW: u64 = 1 + 4 + 8 + 64 + 4 + super::split_contract::default_schedule::PROPOSAL_BYTES as u64;
-        self.reserves_public_evidence_with_role_rows(max_candidates, FOUR_CONSENT_ROWS + OPENING_ROW)
+        self.reserves_public_evidence_with_role_rows(max_candidates, Self::SCHEDULE_ROWS)
+    }
+
+    /// Keep the original reservation size. A prospective assignment has to fit
+    /// the release index in addition to every retained row its policy allows.
+    pub fn reserves_common_role_release_v2(&self, max_candidates: u32) -> bool {
+        let extra_role = if self.original_window { Self::SCHEDULE_ROWS } else { 0 };
+        self.reserves_public_evidence_with_role_rows(max_candidates, extra_role + COMMON_ROLE_RELEASE_V2_BYTES)
     }
 
     fn reserves_public_evidence_with_role_rows(&self, max_candidates: u32, extra_role: u64) -> bool {
@@ -1332,6 +1341,27 @@ mod joint_ready_storage_tests {
         assert!(!policy.reserves_split_consents(4));
         policy.phases[2][8].0[5] += 1;
         assert!(policy.reserves_split_consents(4));
+    }
+
+    #[test]
+    fn release_index_does_not_spend_legacy_or_successor_storage_twice() {
+        for mut policy in [TESTNET12_INITIAL_POLICY, ORIGINAL_WINDOW_POLICY] {
+            let covered = |p: &Policy| {
+                if p.original_window { p.reserves_schedule_consents(4) } else { p.reserves_public_evidence(4) }
+            };
+            let (mut low, mut high) = (0, policy.phases[2][8].0[5]);
+            while low < high {
+                let middle = low + (high - low) / 2;
+                policy.phases[2][8].0[5] = middle;
+                if covered(&policy) { high = middle; } else { low = middle + 1; }
+            }
+            policy.phases[2][8].0[5] = low + 206;
+            assert!(covered(&policy));
+            assert!(!policy.reserves_common_role_release_v2(4));
+            policy.phases[2][8].0[5] += 1;
+            assert!(policy.reserves_common_role_release_v2(4));
+            assert!(!policy.reserves_common_role_release_v2(5));
+        }
     }
 
     #[test]
