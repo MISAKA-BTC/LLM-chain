@@ -18,14 +18,14 @@ fn hint(tx: &Transaction) -> Option<(Hash64, Option<Hash64>)> {
 
 #[derive(Default)]
 struct Group {
-    indices: [Option<usize>; 4],
+    indices: [Vec<usize>; 4],
     registration: Option<Hash64>,
     ambiguous: bool,
 }
 
 /// Keep the original scan, output and authentication bounds. A position
 /// within each role's independent arrival order is not a shared Claim ID.
-pub fn shortlist_originals(rows: [Vec<Arc<Transaction>>; 4], daa: u64) -> Vec<Arc<Transaction>> {
+pub fn shortlist_originals(rows: [Vec<Arc<Transaction>>; 4], turn: u64) -> Vec<Arc<Transaction>> {
     if rows.iter().any(|role| role.is_empty() || role.len() > MAX_SCAN_PER_ROLE) {
         return Vec::new();
     }
@@ -44,47 +44,52 @@ pub fn shortlist_originals(rows: [Vec<Arc<Transaction>>; 4], daa: u64) -> Vec<Ar
                 continue;
             };
             let group = groups.entry(claim).or_default();
-            if group.indices[role].replace(index).is_some() {
-                group.ambiguous = true;
+            let indices = &mut group.indices[role];
+            if role == OriginalTemplateRole::Original as usize && indices.is_empty() {
+                order.push(claim);
             }
+            group.ambiguous |= !indices.is_empty();
+            indices.push(index);
             if let Some(id) = registration {
                 if group.registration.replace(id).is_some_and(|previous| previous != id) {
                     group.ambiguous = true;
                 }
             }
-            if role == OriginalTemplateRole::Original as usize {
-                order.push(claim);
-            }
         }
     }
-    let complete: Vec<_> = order
-        .iter()
-        .filter_map(|claim| {
-            let group = &groups[claim];
-            if group.ambiguous {
-                return None;
-            }
-            let [Some(a), Some(b), Some(c), Some(d)] = group.indices else {
-                return None;
-            };
-            Some([a, b, c, d])
-        })
-        .collect();
-    if complete.is_empty() {
-        return ordinary();
+    let mut complete = Vec::new();
+    let mut contested = Vec::new();
+    for key in order {
+        let group = &groups[&key];
+        if group.indices.iter().any(|role| role.is_empty() || role.len() > MAX_ROWS_PER_ROLE) {
+            continue;
+        }
+        if group.ambiguous {
+            // Unauthenticated duplicate hints cannot disqualify a winner.
+            // Let native review see every alternative together on its own turn.
+            contested.push(group);
+        } else {
+            complete.push(group);
+        }
     }
-
-    // Page by the selected ledger's score. Leave an ordinary turn for
-    // unwrapped legacy groups, including groups without a GC2 annex.
     let pages = complete.len().div_ceil(MAX_ROWS_PER_ROLE);
-    let page = (daa % (pages + usize::from(mixed)) as u64) as usize;
-    if page == pages {
+    let total = pages + contested.len() + usize::from(mixed);
+    if total == 0 {
         return ordinary();
     }
-    let selected = &complete[page * MAX_ROWS_PER_ROLE..];
+    let page = (turn % total as u64) as usize;
+    let selected = if page < pages {
+        &complete[page * MAX_ROWS_PER_ROLE..complete.len().min((page + 1) * MAX_ROWS_PER_ROLE)]
+    } else if let Some(group) = contested.get(page - pages) {
+        std::slice::from_ref(group)
+    } else {
+        return ordinary();
+    };
     let mut result = Vec::with_capacity(MAX_ROWS_PER_ROLE * 4);
     for (role, members) in rows.iter().enumerate() {
-        result.extend(selected.iter().take(MAX_ROWS_PER_ROLE).map(|group| members[group[role]].clone()));
+        for group in selected {
+            result.extend(group.indices[role].iter().map(|&index| members[index].clone()));
+        }
     }
     result
 }
@@ -172,8 +177,8 @@ mod tests {
         for count in [2usize, 4, 8, 9, 16, 32] {
             let rows = window(count);
             let mut seen = HashSet::new();
-            for daa in 0..count.div_ceil(MAX_ROWS_PER_ROLE) {
-                let page = shortlist_originals(rows.clone(), daa as u64);
+            for turn in 0..count.div_ceil(MAX_ROWS_PER_ROLE) {
+                let page = shortlist_originals(rows.clone(), turn as u64);
                 assert!(!page.is_empty() && page.len() <= MAX_ROWS_PER_ROLE * 4);
                 let mut sets =
                     page.chunks_exact(page.len() / 4).map(|part| part.iter().map(|tx| hint(tx).unwrap().0).collect::<HashSet<_>>());
@@ -208,9 +213,14 @@ mod tests {
         *supplier = wrong[3].clone();
         rows[1].retain(|tx| hint(tx).unwrap().0 != claim(2));
         rows[2].push(packet(3, 4)[2].clone());
-        let page = shortlist_originals(rows, 0);
+        let page = shortlist_originals(rows.clone(), 0);
         assert_eq!(page.len(), 7 * 4);
         assert!(page.iter().all(|tx| ![claim(1), claim(2), claim(3)].contains(&hint(tx).unwrap().0)));
+        for (turn, id, expected) in [(1, 1, 4), (2, 3, 5)] {
+            let competing = shortlist_originals(rows.clone(), turn);
+            assert_eq!(competing.len(), expected);
+            assert!(competing.iter().all(|tx| hint(tx).unwrap().0 == claim(id)));
+        }
         assert!(shortlist_originals(window(33), 0).is_empty());
     }
 }

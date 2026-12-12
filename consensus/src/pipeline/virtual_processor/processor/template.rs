@@ -456,8 +456,7 @@ impl VirtualStateProcessor {
             let parent = self.gc2_template_security_parent(&warm_virtual).map_err(RuleError::LocalNativeCapacityUnavailable)?;
             // Keep the same candidate IDs for warm-up and review, even if
             // another winner arrives while the anchor is being restored.
-            let rows = warmed_rows.insert(selector_factory.map(|factory|
-                factory.funded_original_candidates_at(warm_virtual.daa_score)).unwrap_or_default());
+            let rows = warmed_rows.insert(selector_factory.map(|factory| factory.funded_original_candidates()).unwrap_or_default());
             match prepared.state.as_ref() {
                 Some((_, state)) => Some(self.gc2_warm_original_contexts_v1(state, parent, rows.iter().map(|tx| tx.as_ref()))
                     .map_err(RuleError::LocalNativeCapacityUnavailable)?),

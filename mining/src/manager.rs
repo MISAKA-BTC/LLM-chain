@@ -71,6 +71,9 @@ pub(crate) struct PalwCarrierSweepV1 {
 }
 
 pub struct MiningManager {
+    // Node-local search cursor. Repeated template attempts must visit every
+    // page even when the selected DAA score stalls or advances by two.
+    original_turn: std::sync::atomic::AtomicU64,
     config: Arc<Config>,
     block_template_cache: BlockTemplateCache,
     mempool: RwLock<Mempool>,
@@ -107,13 +110,10 @@ impl TemplateTransactionSelectorFactory for MiningSelectorFactory<'_> {
     }
 
     fn funded_original_candidates(&self) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
-        self.funded_original_candidates_at(0)
-    }
-
-    fn funded_original_candidates_at(&self, daa: u64) -> Vec<Arc<kaspa_consensus_core::tx::Transaction>> {
         // Drop the pool read lock before decoding bounded routing hints.
         let rows = self.manager.mempool.read().funded_original_window();
-        kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::shortlist_originals(rows, daa)
+        let turn = self.manager.original_turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        kaspa_consensus_core::palw_tb1::qf1_original_carrier::template_packet::shortlist_originals(rows, turn)
     }
 
     fn build_selector_with_funded_original(
@@ -244,7 +244,7 @@ impl MiningManager {
         // by `evm_tx_admission_receiver()`. Dropping the initial receiver is fine —
         // `send` with no receivers is a harmless `Err` we ignore at the fire site.
         let (evm_tx_admission_tx, _) = broadcast::channel(EVM_TX_ADMISSION_CHANNEL_CAP);
-        Self { config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
+        Self { original_turn: Default::default(), config, block_template_cache, mempool, evm_mempool, evm_fee_recipient, counters, evm_tx_admission_tx }
     }
 
     /// kaspa-pq EVM Lane v0.4 (§16): admit a raw EIP-2718 EVM transaction into
