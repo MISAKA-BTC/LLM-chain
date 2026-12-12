@@ -112,6 +112,13 @@ pub(super) fn quote_group(config: &Config, fees: &[Funding], payloads: &[Vec<u8>
     if fees.len() != 3 || payloads.len() != fees.len() {
         return Err("canonical model proposal requires three separately funded carriers".into());
     }
+    quote_carriers(config, fees, payloads)
+}
+
+pub(super) fn quote_carriers(config: &Config, fees: &[Funding], payloads: &[Vec<u8>]) -> Result<serde_json::Value, Error> {
+    if !(2..=3).contains(&fees.len()) || payloads.len() != fees.len() {
+        return Err("each model carrier requires its own fee input".into());
+    }
     let quotes = fees.iter().zip(payloads).map(|(funding, payload)| {
         let entry = UtxoEntry::new(funding.output.value, funding.output.script_public_key.clone(), funding.accepting_daa, false);
         kaspa_pq_validator_core::palw_carrier::quote_holder_carrier(

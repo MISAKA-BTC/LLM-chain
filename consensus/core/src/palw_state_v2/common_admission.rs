@@ -92,7 +92,7 @@ impl PalwChainStateV2 {
         self.kernel_route.as_ref()?.aux_row(TABLE, &retirement_key(b"BMR1/retired-model/", model))
     }
 
-    fn retired_artifact(&self, root: Hash64) -> bool {
+    pub fn retired_artifact(&self, root: Hash64) -> bool {
         self.kernel_route.as_ref().is_some_and(|r| r.aux.contains_key(&(TABLE, retirement_key(b"BMR1/retired-root/", root))))
     }
 

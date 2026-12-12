@@ -5,6 +5,8 @@ use std::io::Read;
 #[path = "paid_hex64_packet_journal.rs"]
 mod packet_journal;
 mod canonical_work;
+mod fresh;
+pub(crate) use fresh::{FreshCandidate, check_fresh_candidate_disclosure, parse_fresh_candidate};
 use misaka_palw_remote::registered_artifact;
 pub use misaka_palw_remote::registered_artifact::ModelFetchPending;
 use kaspa_consensus_core::{
@@ -1863,6 +1865,10 @@ struct ProposalRequest {
 
 
 pub fn inspect_proposal_candidate(bytes: &[u8], network: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(candidate) = parse_fresh_candidate(bytes)? {
+        if candidate.network != network { return Err("model candidate network differs from input plan".into()); }
+        return Ok(());
+    }
     let candidate: ProposalCandidate = serde_json::from_slice(bytes)?;
     if candidate.network != network { return Err("model candidate network differs from input plan".into()); }
     Ok(())
@@ -1890,8 +1896,12 @@ pub fn prepare_proposal_at(
     };
 
     let point = state.last_point().ok_or("missing selected parent")?;
-    let candidate: ProposalCandidate = serde_json::from_slice(&read(candidate_path, 1 << 20)?)?;
+    let bytes = read(candidate_path, 1 << 20)?;
     let request: ProposalRequest = serde_json::from_slice(&read(request_path, 64 << 10)?)?;
+    if let Some(candidate) = parse_fresh_candidate(&bytes)? {
+        return fresh::prepare(params, state, intake_daa, candidate, request);
+    }
+    let candidate: ProposalCandidate = serde_json::from_slice(&bytes)?;
     let mut fees = Vec::from(request.fees);
     if let Some(work) = &request.canonical_work { fees.push(work.disclosure_fee.clone()); }
     check_fee_inputs(state, &fees)?;

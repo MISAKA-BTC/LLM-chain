@@ -7482,48 +7482,13 @@ impl VirtualStateProcessor {
         // **RFC-0002 Phase F: an IR registration is signed over its own message**, which carries the
         // class (program, layout, tokenizer) in the profile's place, under its own context — so
         // neither form's signature can be lifted onto the other.
-        if let kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 {
-            class_id,
-            share_permille,
-            admission,
-            activation_daa,
-            artifact_root,
-            slash_value_per_pwu,
-            initial_target,
-            pwu_rule,
-        } = object
-        {
-            let registrant = state
-                .bond(&admission.registrant_bond)
-                .ok_or_else(|| format!("IR class {class_id} is registered under a bond this chain does not have"))?;
-            if !matches!(registrant.status, kaspa_consensus_core::palw_state_v2::PalwBondStatusV2::Active) {
-                return Err(format!("IR class {class_id} is registered under a bond that is not Active"));
-            }
-            let message = kaspa_consensus_core::palw_tir_class_v1::palw_tir_class_registration_message_v1(
-                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
-                    self.network_id_bytes.as_slice(),
-                    Some(self.genesis.hash),
-                ),
-                *class_id,
-                *share_permille,
-                *activation_daa,
-                &admission.registrant_bond,
-                *artifact_root,
-                *slash_value_per_pwu,
-                *initial_target,
-                pwu_rule,
-                &admission.canonical,
-                &admission.class,
+        if matches!(object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { .. }) {
+            return kaspa_consensus_core::palw_tb1::mad2_admission::registration::verify_candidate_signature(
+                state,
+                object,
+                kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(self.network_id_bytes.as_slice(), Some(self.genesis.hash)),
+                Self::verify_mldsa87_with_context_bool,
             );
-            if !Self::verify_mldsa87_with_context_bool(
-                &registrant.pubkey,
-                message.as_byte_slice(),
-                &admission.signature,
-                kaspa_consensus_core::palw_tir_class_v1::PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1,
-            ) {
-                return Err(format!("IR class {class_id}'s registration is not signed by the bond it names"));
-            }
-            return Ok(());
         }
         // **RFC-0003: a generative registration is signed over its own message** (the pipeline class
         // in the profile's place, no canonical job), under its own context.

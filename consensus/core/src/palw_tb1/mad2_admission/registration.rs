@@ -47,7 +47,7 @@ impl AdmissionProposal {
     }
 }
 
-const CANDIDATE_TAG: &[u8; 8] = b"MAD2CD01";
+pub const CANDIDATE_TAG: &[u8; 8] = b"MAD2CD01";
 
 /// A technical disclosure accompanying the opening. It carries the exact future
 /// registration but its own transaction cannot perform that registration.
@@ -177,7 +177,6 @@ fn compatible_base(
     signed: impl FnOnce(&crate::palw_state_v2::PalwChainStateV2, &PalwConsensusObjectV2) -> bool,
 ) -> Option<RegistrationOpening> {
     use crate::palw_mode_v2::PalwConsensusMode;
-    use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
     use crate::palw_state_v2::PalwCertifiedLaneV1;
     let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else { return None };
     let kernel = active_kernel(params, daa)?;
@@ -195,17 +194,7 @@ fn compatible_base(
         return open_registered_hex64(proposal, state, wire, params, daa).map(|_| RegistrationOpening::RegisteredHex64);
     }
     let bytes = super::carrier(transactions, CANDIDATE_TAG)?;
-    // Lifecycle tag 61 is the existing TIR registration. Reject other object
-    // kinds before walking nested collections, and scan lengths before decoding.
-    if bytes.first() != Some(&61) || bytes.len() as u64 > params.max_block_mass {
-        return None;
-    }
-    let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
-    let shape = PalwConsensusObjectV2::scan_native_wire_v1(&mut frame).ok()?;
-    if frame.remaining() != 0 || shape.heap > params.max_block_mass {
-        return None;
-    }
-    let object = borsh::from_slice(bytes).ok()?;
+    let object = decode_candidate(bytes, params)?;
     if !signed(state, &object) {
         return None;
     }
@@ -213,4 +202,75 @@ fn compatible_base(
     crate::palw_tir_registration_dispatch_v1::palw_tir_registration_preflight_selected_at_v1(params, bundle, &object, daa, &families)
         .ok()?;
     proposal.matches_registration(&object, kernel).then_some(RegistrationOpening::NewRegistration)
+}
+
+/// The bytes following MAD2CD01, with the same native budget as block acceptance.
+pub fn decode_candidate(bytes: &[u8], params: &Params) -> Option<PalwConsensusObjectV2> {
+    decode_candidate_bounded(bytes, params.max_block_mass)
+}
+
+pub fn decode_candidate_bounded(bytes: &[u8], max_mass: u64) -> Option<PalwConsensusObjectV2> {
+    use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
+    // Lifecycle tag 61 is the existing TIR registration. Reject other object
+    // kinds before walking nested collections, and scan lengths before decoding.
+    if bytes.first() != Some(&61) || bytes.len() as u64 > max_mass {
+        return None;
+    }
+    let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
+    let shape = PalwConsensusObjectV2::scan_native_wire_v1(&mut frame).ok()?;
+    if frame.remaining() != 0 || shape.heap > max_mass {
+        return None;
+    }
+    borsh::from_slice(bytes).ok()
+}
+
+/// Check exactly the TIR bond, domain and signed fields used by the node.
+/// The caller supplies the normal ML-DSA verifier to avoid a txscript dependency cycle.
+pub fn verify_candidate_signature(
+    state: &crate::palw_state_v2::PalwChainStateV2,
+    object: &PalwConsensusObjectV2,
+    network: Hash64,
+    verify: impl FnOnce(&[u8], &[u8], &[u8], &[u8]) -> bool,
+) -> Result<(), String> {
+    if let crate::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 {
+        class_id,
+        share_permille,
+        admission,
+        activation_daa,
+        artifact_root,
+        slash_value_per_pwu,
+        initial_target,
+        pwu_rule,
+    } = object
+    {
+        let registrant = state
+            .bond(&admission.registrant_bond)
+            .ok_or_else(|| format!("IR class {class_id} is registered under a bond this chain does not have"))?;
+        if !matches!(registrant.status, crate::palw_state_v2::PalwBondStatusV2::Active) {
+            return Err(format!("IR class {class_id} is registered under a bond that is not Active"));
+        }
+        let message = crate::palw_tir_class_v1::palw_tir_class_registration_message_v1(
+            network,
+            *class_id,
+            *share_permille,
+            *activation_daa,
+            &admission.registrant_bond,
+            *artifact_root,
+            *slash_value_per_pwu,
+            *initial_target,
+            pwu_rule,
+            &admission.canonical,
+            &admission.class,
+        );
+        if !verify(
+            &registrant.pubkey,
+            message.as_byte_slice(),
+            &admission.signature,
+            crate::palw_tir_class_v1::PALW_TIR_CLASS_REGISTRATION_MLDSA87_CONTEXT_V1,
+        ) {
+            return Err(format!("IR class {class_id}'s registration is not signed by the bond it names"));
+        }
+        return Ok(());
+    }
+    Err("expected TIR registration".into())
 }

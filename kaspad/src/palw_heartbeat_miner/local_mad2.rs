@@ -11,7 +11,7 @@ use kaspa_consensus_core::{
     block::BlockTemplate,
     coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
     hashing::tx::hash,
-    palw_tb1::mad2_admission::{AdmissionProposal, PROPOSAL_TAG, registration::HEX64_TAG},
+    palw_tb1::mad2_admission::{AdmissionProposal, PROPOSAL_TAG, registration::{self, CANDIDATE_TAG, HEX64_TAG}},
     subnets::{SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
     tx::Transaction,
 };
@@ -54,7 +54,7 @@ struct SinglePacket {
     transaction: kaspa_rpc_core::RpcTransaction,
 }
 
-/// A signed stage written by register-paid-hex64 or paid-hex64.
+/// A signed CLI stage pinned to its reviewed source and mining parent.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PaidPacket {
@@ -65,6 +65,7 @@ struct PaidPacket {
     public_final: Option<kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms>,
     #[serde(default)]
     model_admission: Option<kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1>,
+    fresh_commitment: Option<Hash64>,
     transactions: Vec<kaspa_rpc_core::RpcTransaction>,
 }
 
@@ -97,7 +98,18 @@ impl PaidPacket {
         if has_canonical != self.model_admission.is_some() {
             return Err(io::Error::other("canonical model mining packet requires its typed reviewed admission terms"));
         }
-        let (commitment, deadline) = if let Some(terms) = self.model_admission {
+        let has_fresh = transactions.iter().any(|tx| tx.payload.starts_with(CANDIDATE_TAG));
+        if has_fresh != self.fresh_commitment.is_some() {
+            return Err(io::Error::other("fresh TIR disclosure requires its reviewed commitment"));
+        }
+        let (commitment, deadline) = if let Some(marker) = self.fresh_commitment {
+            if self.model_admission.is_some() || self.public_final.is_some() || self.g14_approval.is_some()
+                || self.source_parent == Hash64::default() || self.pinned_block == Hash64::default() || marker == Hash64::default()
+            {
+                return Err(io::Error::other("fresh TIR proposal conflicts with another stage or lacks reviewed scope"));
+            }
+            (marker, fresh_proposal(&transactions, params, daa)?.deadline_exclusive)
+        } else if let Some(terms) = self.model_admission {
             if self.public_final.is_some() || self.g14_approval.is_some() {
                 return Err(io::Error::other("canonical model mining packet conflicts with another stage"));
             }
@@ -155,6 +167,34 @@ impl PaidPacket {
         };
         Ok(LocalMad2 { parent: self.pinned_block, reviewed_parent: self.source_parent, deadline, commitment, native_marker:false, transactions })
     }
+}
+
+/// PaidPacket already requires separate, single-input lifecycle carriers.
+fn fresh_proposal(transactions: &[Transaction], params: &Params, daa: u64) -> io::Result<AdmissionProposal> {
+    use kaspa_consensus_core::{mldsa87_primitives::MLDSA87_SIGNATURE_LEN, palw_state_v2::PalwConsensusObjectV2};
+    let [first, second] = transactions else { return Err(io::Error::other("expected exactly two TIR proposal carriers")) };
+    let body = first.payload.strip_prefix(PROPOSAL_TAG).ok_or_else(|| io::Error::other("missing paid MAD2 proposal"))?;
+    let proposal = AdmissionProposal::try_from_slice(body)?;
+    let bytes = second.payload.strip_prefix(CANDIDATE_TAG).ok_or_else(|| io::Error::other("missing TIR disclosure"))?;
+    if transactions.iter().any(|tx| !tx.id_is_current() || tx.inputs.first().is_none_or(|i| i.signature_script.is_empty()))
+        || !params.palw_common_admission_active_at(daa)
+        || params.public_model_profile_at(daa).is_some_and(|profile| profile.policy_id != proposal.policy)
+        || daa >= proposal.deadline_exclusive || proposal.deadline_exclusive == u64::MAX
+    {
+        return Err(io::Error::other("invalid TIR proposal funding, policy or deadline"));
+    }
+    let kernel = registration::active_kernel(params, daa).ok_or_else(|| io::Error::other("inactive TIR kernel"))?;
+    let object = registration::decode_candidate(bytes, params)
+        .ok_or_else(|| io::Error::other("invalid MAD2 TIR registration disclosure"))?;
+    // The selected-state native marker also requires the active registrant bond,
+    // its valid signature, the current committee term and technical preflight.
+    if !matches!(&object, PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. }
+        if admission.signature.len() == MLDSA87_SIGNATURE_LEN)
+        || !proposal.matches_registration(&object, kernel)
+    {
+        return Err(io::Error::other("TIR disclosure differs from the signed MAD2 proposal"));
+    }
+    Ok(proposal)
 }
 
 /// Versioned resident groups are selected through the existing explicitly
@@ -388,7 +428,15 @@ impl LocalMad2 {
         Some(body.iter().filter(|tx| !removed.contains(&tx.id())).cloned().collect())
     }
 
+    fn is_fresh_proposal(&self) -> bool {
+        self.transactions.get(1).is_some_and(|tx| tx.payload.starts_with(CANDIDATE_TAG))
+    }
+
     fn exact_carriers(&self, body: &[Transaction]) -> bool {
+        // Recheck the adapted template, including the final reread before submission.
+        if self.is_fresh_proposal() && body.iter().filter(|tx| tx.subnetwork_id != SUBNETWORK_ID_NATIVE).count() != 2 {
+            return false;
+        }
         self.transactions.iter().all(|expected| {
             let mut copies = body.iter().filter(|tx| tx.id() == expected.id());
             copies.next().is_some_and(|tx| hash(tx) == hash(expected)) && copies.next().is_none()
@@ -497,6 +545,18 @@ impl super::PalwHeartbeatMinerService {
             return Ok(None);
         }
         let Some(selected) = packet.combined_selection(&ordinary.block.transactions[1..]) else { return Ok(None) };
+        if packet.is_fresh_proposal() {
+            // The template builder assumes the manager already checked transaction
+            // isolation. This local pair bypasses insertion into the mempool.
+            let carriers = packet.transactions.clone();
+            session.clone().spawn_blocking(move |native| {
+                for tx in carriers {
+                    let mut checked = kaspa_consensus_core::tx::MutableTransaction::from_tx(tx);
+                    native.validate_mempool_transaction(&mut checked, &Default::default()).map_err(|e| e.to_string())?;
+                }
+                Ok::<_, String>(())
+            }).await?;
+        }
         let Some((candidate, earliest)) = self.checked_local_template(session, ordinary, miner_data, selected).await? else {
             return Ok(None);
         };
@@ -629,7 +689,7 @@ mod tests {
                 transactions.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
             PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent,
-                source_parent: Hash64::from_u64_word(1), g14_approval: None, public_final: None, model_admission: None, transactions }
+                source_parent: Hash64::from_u64_word(1), g14_approval: None, public_final: None, model_admission: None, fresh_commitment: None, transactions }
         };
         // Envelope framing only. The native validator verifies every member consent.
         let mut body = mad2_authority::BOND_CONSENT_TAG.to_vec();
@@ -691,7 +751,7 @@ mod tests {
                 txs.push(kaspa_rpc_core::RpcTransaction::from(&tx));
             }
             PaidPacket { genesis: kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash, pinned_block: parent, g14_approval: None, public_final: None,
-                source_parent: Hash64::from_u64_word(1), model_admission: None, transactions: txs }
+                source_parent: Hash64::from_u64_word(1), model_admission: None, fresh_commitment: None, transactions: txs }
         };
         let local = packet(1).into_local(&palw_t12_shipped_params(), 8).unwrap();
         assert!(local.matches_admission(parent, 19, Some(closure.commitment(parent)), &local.transactions));
@@ -811,3 +871,6 @@ mod tests {
         assert!(!packet.exact_carriers(&[proposal, disclosure]));
     }
 }
+
+#[cfg(test)]
+mod candidate_tests;

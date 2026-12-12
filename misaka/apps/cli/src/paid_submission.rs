@@ -48,6 +48,8 @@ struct SignedStage {
     public_final: Option<kaspa_consensus_core::palw_tb1::qf1_work_carrier::FinalPacketTerms>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_admission: Option<kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fresh_commitment: Option<Hash64>,
     transactions: Vec<RpcTransaction>,
 }
 
@@ -61,6 +63,7 @@ fn check_work_group_mass(params: &kaspa_consensus_core::config::params::Params, 
     use kaspa_consensus_core::{mass::MassCalculator, palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
     if !group.iter().any(|tx| Moe2AwardReference::is_carrier(tx) || tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::registration::CANDIDATE_TAG)
         || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG)
         || tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG)) { return Ok(()); }
     let calculator = MassCalculator::new_with_consensus_params(params);
@@ -81,6 +84,46 @@ fn check_work_group_mass(params: &kaspa_consensus_core::config::params::Params, 
                 return Err(error(format!("paid group {axis} Mass {sum} exceeds block limit {}", params.max_block_mass)));
             }
         }
+    }
+    Ok(())
+}
+
+/// The saved marker and the two signed carriers travel together. Native admission
+/// rechecks the authority, generation, signature and active kernel at intake.
+fn check_fresh_group(
+    params: &kaspa_consensus_core::config::params::Params, native: &[Transaction], marker: Option<Hash64>,
+    review_daa: Option<u64>, conflicting_stage: bool,
+) -> CliResult {
+    use kaspa_consensus_core::{palw_tb1::mad2_admission::{AdmissionProposal, PROPOSAL_TAG, registration},
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+    let has_candidate = native.iter().any(|tx| tx.payload.starts_with(registration::CANDIDATE_TAG));
+    if !has_candidate && marker.is_none() { return Ok(()); }
+    if marker.is_none_or(|hash| hash == Hash64::default()) || conflicting_stage || native.len() != 2 {
+        return Err(error("fresh TIR stage requires its reviewed commitment and exactly two dedicated carriers"));
+    }
+    for (tx, tag) in native.iter().zip([PROPOSAL_TAG, registration::CANDIDATE_TAG]) {
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !tx.payload.starts_with(tag)
+            || tx.inputs.len() != 1 || tx.inputs[0].signature_script.is_empty() || !tx.id_is_current()
+        {
+            return Err(error("fresh TIR stage changes proposal order, disclosure or signed funding"));
+        }
+    }
+    let proposal: AdmissionProposal = borsh::from_slice(&native[0].payload[PROPOSAL_TAG.len()..]).map_err(error)?;
+    let object = registration::decode_candidate(&native[1].payload[registration::CANDIDATE_TAG.len()..], params)
+        .ok_or_else(|| error("invalid bounded fresh TIR disclosure"))?;
+    let daa = review_daa.ok_or_else(|| error("fresh TIR stage lacks its native review clock"))?;
+    if !params.palw_common_admission_active_at(daa) || !params.palw_current_protocol_active_at(daa)
+        || params.public_model_profile_at(daa).is_some_and(|profile| profile.policy_id != proposal.policy)
+        || daa >= proposal.deadline_exclusive || proposal.deadline_exclusive == u64::MAX
+    {
+        return Err(error("inactive fresh TIR policy or invalid proposal deadline"));
+    }
+    let kernel = registration::active_kernel(params, daa).ok_or_else(|| error("inactive TIR kernel"))?;
+    if !matches!(&object, kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2::ClassRegisteredTirV1 { admission, .. }
+        if admission.signature.len() == kaspa_consensus_core::mldsa87_primitives::MLDSA87_SIGNATURE_LEN)
+        || !proposal.matches_registration(&object, kernel)
+    {
+        return Err(error("fresh TIR proposal differs from its exact signed registration"));
     }
     Ok(())
 }
@@ -110,6 +153,16 @@ pub fn save(path: &Path, pinned_block: Hash64, params: &kaspa_consensus_core::co
     let public_final = result.get("publicFinal").cloned().map(serde_json::from_value).transpose().map_err(error)?;
     let model_admission: Option<kaspa_consensus_core::palw_canonical_ccu_v1::admission::ModelAdmissionPacketTermsV1> =
         result.get("modelAdmission").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    let fresh_commitment: Option<Hash64> = result.get("freshCommitment").cloned().map(serde_json::from_value).transpose().map_err(error)?;
+    check_fresh_group(params, &native, fresh_commitment, result["reviewDaa"].as_u64(),
+        common_panel_close.is_some() || g14_approval.is_some() || public_final.is_some() || model_admission.is_some())?;
+    if let Some(marker) = fresh_commitment {
+        if pinned_block == source_parent || pinned_block == Hash64::default() || source_parent == Hash64::default() {
+            return Err(error("fresh TIR proposal lacks its pinned block and reviewed parent"));
+        }
+        let reviewed: Hash64 = serde_json::from_value(result["commitment"].clone()).map_err(error)?;
+        if marker != reviewed { return Err(error("fresh TIR marker differs from reviewed native opening")); }
+    }
     let has_canonical = native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
     if has_canonical != model_admission.is_some() {
         return Err(error("canonical model stage requires its typed reviewed admission terms"));
@@ -124,7 +177,7 @@ pub fn save(path: &Path, pinned_block: Hash64, params: &kaspa_consensus_core::co
         if marker != terms.commitment { return Err(error("canonical model marker differs from reviewed native opening")); }
     }
     let stage = SignedStage { genesis: params.genesis.hash, pinned_block, source_parent, common_panel_close,
-        g14_approval, public_final, model_admission, transactions };
+        g14_approval, public_final, model_admission, fresh_commitment, transactions };
     write_new_json(path, &stage)
 }
 
@@ -2458,6 +2511,8 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
         return Err(error("stage has no funded lifecycle group"));
     }
     check_work_group_mass(&node.params, &native)?;
+    check_fresh_group(&node.params, &native, stage.fresh_commitment, Some(head.daa_score),
+        stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some() || stage.model_admission.is_some())?;
     let has_canonical = native.iter().any(|tx| tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG));
     if has_canonical != stage.model_admission.is_some()
         || (stage.model_admission.is_some() && (stage.common_panel_close.is_some() || stage.g14_approval.is_some() || stage.public_final.is_some()))
@@ -2600,8 +2655,17 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
         );
         let (_, intake_daa) = lifecycle_inclusion_clock(&node, &header, tx).await?;
         if let Some(terms) = stage.model_admission { terms.check_group(&node.params, &native, intake_daa).map_err(error)?; }
-        let (marker, update) = live.state.common_admission_update(&native, network.as_bytes(), intake_daa, &node.params, |_, _| false)
-            .ok_or_else(|| error("MAD2 packet no longer admissible"))?;
+        let (marker, update) = live.state.common_admission_update(&native, network.as_bytes(), intake_daa, &node.params, |state, object| {
+            stage.fresh_commitment.is_some() && mad2_admission::registration::verify_candidate_signature(state, object, network,
+                |pk, msg, sig, ctx| kaspa_txscript::verify_mldsa87_with_context(pk, msg, sig, ctx).unwrap_or(false)).is_ok()
+        }).ok_or_else(|| error("MAD2 packet no longer admissible"))?;
+        if let Some(expected) = stage.fresh_commitment {
+            if expected.as_bytes() != marker || !matches!(&update,
+                Qf1TerminalUpdate::CommonOpening(_, mad2_admission::registration::RegistrationOpening::NewRegistration))
+            {
+                return Err(error("fresh TIR marker or registration changed at the actual native intake parent"));
+            }
+        }
         if stage.model_admission.is_some_and(|terms| terms.commitment.as_bytes() != marker) {
             return Err(error("canonical model marker changed at the actual native intake parent"));
         }
@@ -2940,9 +3004,12 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
     if require_pinned_tip && tip != stage.pinned_block {
         return Err(error("worker submission requires its reviewed selected tip"));
     }
-    // A proposal's HEX64 and MWACCU01 companions must reach the same block.
+    // A proposal and its reviewed disclosure carriers must reach the same block.
     // Individual RPC acceptance provides no atomic group guarantee, so these
     // exact reviewed bytes use the existing operator-local heartbeat path.
+    if stage.fresh_commitment.is_some() {
+        return Err(error("fresh TIR admission requires atomic inclusion. Use the saved packet as MISAKA_HEARTBEAT_MAD2_PACKET and observe the native opening receipt"));
+    }
     if stage.model_admission.is_some() {
         return Err(error("canonical model admission cannot use individual transaction RPC submission; use mining prepare-mad2-model-proposal --output-packet with the exact .json path configured as MISAKA_HEARTBEAT_MAD2_PACKET on the heartbeat node, then observe its native opening receipt; do not submit the three carriers separately"));
     }
@@ -3075,6 +3142,33 @@ mod tests {
         assert_eq!(serde_json::from_value::<SignedStage>(encoded.clone()).unwrap().model_admission, Some(terms));
         encoded["model_admission"]["uncheckedCarrier"] = json!(true);
         assert!(serde_json::from_value::<SignedStage>(encoded).is_err());
+    }
+
+    #[test]
+    fn fresh_tir_stage_requires_dedicated_carriers_and_a_reviewed_marker() {
+        use kaspa_consensus_core::{config::params::TESTNET_PARAMS, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+            palw_tb1::mad2_admission::{PROPOSAL_TAG, registration::{CANDIDATE_TAG, HEX64_TAG}}};
+        let h = Hash64::from_u64_word;
+        let legacy = json!({"genesis":h(1),"pinned_block":h(2),"source_parent":h(3),"transactions":[]});
+        let mut stage: SignedStage = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(stage.fresh_commitment, None);
+        assert_eq!(serde_json::to_value(&stage).unwrap(), legacy);
+        stage.fresh_commitment = Some(h(4));
+        let encoded = serde_json::to_value(&stage).unwrap();
+        assert_eq!(encoded["fresh_commitment"], json!(h(4)));
+        assert_eq!(serde_json::from_value::<SignedStage>(encoded).unwrap().fresh_commitment, Some(h(4)));
+
+        let tx = |tag: &[u8]| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec());
+        let params = TESTNET_PARAMS;
+        let registered = [tx(PROPOSAL_TAG), tx(HEX64_TAG)];
+        assert!(check_fresh_group(&params, &registered, None, None, false).is_ok());
+        assert!(check_fresh_group(&params, &registered, Some(h(4)), Some(1), false).is_err());
+        let group = [tx(PROPOSAL_TAG), tx(CANDIDATE_TAG)];
+        assert!(check_fresh_group(&params, &group, None, Some(1), false).is_err());
+        assert!(check_fresh_group(&params, &group, Some(h(4)), Some(1), true).is_err());
+        assert!(check_fresh_group(&params, &group[1..], Some(h(4)), Some(1), false).is_err());
+        group[1].set_mass(kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS + 1);
+        assert!(check_work_group_mass(&params, &group).is_err());
     }
 
     #[test]
