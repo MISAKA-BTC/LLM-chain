@@ -337,7 +337,7 @@ def database_usage(nodes):
 def disk_report(run, inputs, nodes=None):
     import hashlib
     import os
-    nodes=configured_nodes(run,candidate) if nodes is None else nodes
+    nodes=configured_nodes(run) if nodes is None else nodes
     posted=read(run/'two-fresh-job-inputs.json')
     model=read(run/'smol-devnet-candidate.json')
     acq=run/'model-acquisition-preparation'

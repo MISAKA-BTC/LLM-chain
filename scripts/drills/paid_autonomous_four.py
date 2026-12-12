@@ -65,6 +65,11 @@ def check_role_release_argv(argv, role_args):
     require((not role_args and not offsets)
             or (bool(role_args) and len(offsets) == 1 and argv[offsets[0]:offsets[0] + 3] == role_args),
             'node argv omits or changes the exact ROLE release pin')
+    if role_args:
+        conflicting = {'--paid-devnet-node', '--print-paid-devnet-genesis', '--gc2-isolated-profile',
+                       '--gc2-capacity', '--minimal-gc2-activation', '--gc2-bootstrap-sources'}
+        require(not any(arg.split('=', 1)[0] in conflicting for arg in argv[5:]),
+                'node argv contains an additional profile selector')
 
 
 def check_role_release_metadata(native, expected):

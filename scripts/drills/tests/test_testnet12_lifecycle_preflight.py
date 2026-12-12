@@ -266,6 +266,38 @@ class CandidateFleet(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'outside the isolated fleet'):
                     preflight.candidate_connections(peers,candidate,4)
 
+    def test_candidate_metadata_applies_the_role_release_overlay(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve()
+            for name in ('wire', 'economics', 'node', 'cli'):
+                (root/name).write_text(name)
+            genesis='01'*64
+            descriptor=dict(genesis=genesis, prior_params_id='2'*64, prior_schedule_id='3'*64, activation_daa=41)
+            role=root/'role.json'
+            role.write_text(json.dumps(descriptor))
+            def pin(path):
+                return dict(path=str(path),sha256=preflight.sha256_file(path))
+            profile=['devnet-1', str(root/'wire'), pin(root/'wire')['sha256'], str(root/'economics')]
+            candidate=dict(workspace=str(root), sourceCommit='4'*40, nodeBinary=pin(root/'node'),
+                           cliBinary=pin(root/'cli'), profile=profile, genesis=genesis, params='5'*64,
+                           schedule='6'*64, roleReleaseV2=pin(role))
+            native=dict(network=profile[0], manifestSha256=profile[2], genesis=genesis,
+                        consensusParamsId=candidate['params'], consensusScheduleId=candidate['schedule'],
+                        build=dict(sourceCommit=candidate['sourceCommit'],privateIntegrationConfig=True),
+                        commonRoleReleaseV2=dict(descriptor=descriptor,inputSha256=pin(role)['sha256']))
+            def output(argv, **_):
+                if 'rev-parse' in argv or '--version' in argv:
+                    return candidate['sourceCommit']
+                self.assertEqual(argv,[root/'node','--print-paid-devnet-genesis',*profile,
+                                       '--common-role-release-v2',str(role),pin(role)['sha256']])
+                return json.dumps(native)
+            with patch.object(preflight.subprocess,'check_output',side_effect=output), patch.object(preflight.subprocess,'run'):
+                self.assertEqual(preflight.inspect_candidate(candidate)['genesis'],genesis)
+                native.pop('commonRoleReleaseV2')
+                with self.assertRaisesRegex(ValueError,'native metadata differs'):
+                    preflight.inspect_candidate(candidate)
+
     def test_configured_nodes_requires_one_identical_role_release_pin(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t).resolve()
