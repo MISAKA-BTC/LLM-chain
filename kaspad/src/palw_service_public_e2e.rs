@@ -246,7 +246,9 @@ impl Chain {
         self.tc.get_virtual_daa_score()
     }
     pub(super) fn view(&self, claim: Hash64) -> PalwLegacyDisputeViewV1 {
-        self.tc.palw_legacy_dispute_v1(claim).unwrap()
+        self.tc
+            .palw_legacy_dispute_v1(claim)
+            .unwrap_or_else(|| panic!("claim {claim} is absent from the selected dispute state at DAA {}", self.daa()))
     }
     pub(super) async fn insert(&mut self, block: MutableBlock) -> Block {
         let block = block.to_immutable();
@@ -2108,6 +2110,23 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
     let one_block_per_tick = case.staged_tokenizer()
         || case.native_prefix()
         || matches!(recovery_mode, Some(recovery::RecoveryMode::Network | recovery::RecoveryMode::NetworkVerifier));
+    // Once the verifier reserves the registered legacy claim it must run
+    // disclosure, replay and the producer and Panel commit/evidence/reveal
+    // steps before their original deadlines. The Panel scan visits a 64-block
+    // accepted-history page per two-second service tick. A 16-block test
+    // batch gives that scan room to catch up while advancing retry clocks.
+    // Setup and any explicit advances to fixed DAA fences stay unpaced.
+    let paced_registered_replay = matches!(
+        case,
+        PublicCase::TiledPrefixInitial
+            | PublicCase::TiledPrefixInherited
+            | PublicCase::TiledConstraintForbidden
+            | PublicCase::TiledConstraintStop
+            | PublicCase::TiledConstraintBeaten
+    );
+    const REGISTERED_REPLAY_BLOCKS_PER_TICK: usize = 16;
+    let worker_tick = Duration::from_secs(2);
+    let fast_poll = Duration::from_millis(100);
     let service_start = chain.history.len();
     let mut next_da_progress = chain.daa() + 100;
     let paced_socket = recovery.as_ref().is_some_and(|r| r.socket_transport()) && case.reacquire_honest();
@@ -2877,10 +2896,12 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
                         }
                     }
                     if panels.len() != all_seats.len() {
-                        for _ in 0..10 {
+                        let blocks = if paced_registered_replay { REGISTERED_REPLAY_BLOCKS_PER_TICK } else { 10 };
+                        for _ in 0..blocks {
                             pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
                         }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let pause = if paced_registered_replay { worker_tick } else { fast_poll };
+                        tokio::time::sleep(pause).await;
                         continue;
                     }
                     if let Some(best) = &producer_reward {
@@ -3173,7 +3194,8 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
             // Keep the original hard clock and the real-Honest/release assertions.
             pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
         } else if demanded {
-            for _ in 0..50 {
+            let blocks = if paced_registered_replay { REGISTERED_REPLAY_BLOCKS_PER_TICK } else { 50 };
+            for _ in 0..blocks {
                 pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
             }
         } else if reserved {
@@ -3185,7 +3207,8 @@ async fn fresh_public_service_with_recovery_inner(case: PublicCase, recovery_mod
             // producing before the target reserves, including while another claim is pursued.
             pool_heartbeat_observed(&mut chain, &manager, &pool, claim, &mut recovery, &mut running).await;
         }
-        tokio::time::sleep(if one_block_per_tick { Duration::from_secs(2) } else { Duration::from_millis(100) }).await;
+        let pause = if one_block_per_tick || (paced_registered_replay && reserved) { worker_tick } else { fast_poll };
+        tokio::time::sleep(pause).await;
     }
     if let Some(recovery) = recovery.as_mut() {
         recovery.finish(&chain, claim, service_start).await;

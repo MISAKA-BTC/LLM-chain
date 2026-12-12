@@ -95,3 +95,23 @@ IBMで確認済みの公開選択枝DAA 23,484〜23,579の記録を、両Mass列
 二つのCourtを別位置に置き、各位置に仮定のTB1負荷が重なる場合、各位置のtransient需要は415,080、残りは84,920。予約器が別位相を選べても、実際の物理ブロックの出現、GC2の残余、元期限までの通信は別条件として残る。今回のソース監査では、位置が見つからない場合に通常見積もりが既存の拒否を返す経路を確認した。
 
 既存の回帰は混在幅の実DAA交差と署名済み終端（`mixed_widths_compare_interior_daa_and_signed_endpoints_with_one_budget`）、旧Courtの原期限（`public_quote_preserves_legacy_marker_through_its_original_deadline`）、候補の独立した各残余（`native_group_must_fit_all_independent_residual_limits`）を対象にしている。今回はソースを追跡し、固定候補のリビルドや試験会期の操作は行っていない。[位相の回帰](../../consensus/core/src/palw_state_v2/gc2_shared_phase/calendar.rs:165)・[旧期限の回帰](../../consensus/core/src/palw_winner_service_vector_fold_v1.rs:1353)・[残余の回帰](../../consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/shared_supply.rs:1072)
+
+Linux x86_64の既存試験機（kernel 6.8.0-147-generic）上で、自己所有のloopbackソケットを用いてTCP_INFOの該当3項目を照合した。送信5 B、受信5 B、ローカル再送0 B、取得間隔185,545 ns。これはカーネルcounter読み出しの実測で、Linux版CLIの転送や公開Court帯域は未計測。[Linux実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/linux/own-socket-linux.json)
+
+### 公開選択枝の180 DAA各相と720 DAA周期
+
+RFC-0014の原点0に合わせ、移行前の公開4台照合点DAA 28,669より下で直近の完全周期となる `[27,360, 28,080)` を選んだ。採取はIBMの通常JSON wRPCに限定し、同時1要求、発行間隔0.215秒以上とした。選択親をたどり、範囲の上下に観測ブロックを残す。各DAA境界を初めて満たす選択ブロックのヘッダー時刻の差を秒で示す。過去のブロックについて同期した独立壁時計の観測は無いため、この物理時間欄はヘッダー時計による測定である。 [RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#L428)・[観測コード](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/collect.py)
+
+以前の原票と同じ、非coinbase取引ごとの `[transactionId, subnetworkId, compute, transient]` を記録した。computeはRPCの `verboseData.computeMass` を正規の課金式と照合した。transientはRPCの `mass` から取らず、署名済み取引の項目長から正規の課金サイズを再計算して4倍した。coinbaseの二軸は正規式で0。取引・必要項目の欠測は0に置き換えない。残余は各ブロックのcompute／transient上限500,000から軸ごとの使用量を引く。両軸を別々に照合し、位置間の容量の合計は一つのcarrierに使える値として扱わない。 [正規Mass計算](../../consensus/core/src/mass/mod.rs#L273)・[ブロック検査](../../consensus/src/pipeline/body_processor/body_validation_in_isolation.rs#L203)・[既存の集計](../../scripts/drills/testnet12_public_capacity.py)
+
+| DAA範囲 `[開始, 終了)` | ヘッダー経過秒 | 選択ブロック／非coinbase取引 | 観測最小残余 compute／transient | TB1＋Court 1件＋送金2件を加えて両軸が非負の位置 |
+| --- | ---: | ---: | ---: | ---: |
+| 27,360–27,540 | 29,016.481 | 360／82 | 369,468／63,552 | 304 |
+| 27,540–27,720 | 28,588.723 | 360／82 | 370,041／65,844 | 291 |
+| 27,720–27,900 | 28,884.835 | 360／83 | 361,563／31,932 | 291 |
+| 27,900–28,080 | 28,359.001 | 360／84 | 370,140／66,240 | 290 |
+| **27,360–28,080** | **114,849.040** | **1,440／331** | **361,563／31,932** | **1,176** |
+
+移行前照合点からDAA 27,359までの2,620ブロックで親の連続性と選択状態を照合した。照合点と下端外側のブロックは終了時に再読し、IBD/import識別子とgenesis・params・scheduleは前後で一致した。2,626要求で最短発行間隔0.233696秒。対象内のMass欠測、ヘッダー時刻の逆転は0件だった。上表の軸別最小値はそれぞれの最小で、両方が同じ位置で発生したとは限らない。 [採取記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/collection.json)・[相別集計と原票SHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/summary.json)
+
+同じ位置にTB1とCourt 2件を重ねる仮定では4相すべて0位置だった。Court 1件＋送金2件を加えた場合、各相のtransient最小残余は順に−412,152、−409,860、−443,772、−409,464。両軸が非負の位置でも、GC2実需要、元の予約markerと期限、検証・保持・搬送の制約は別に残る。これは既存公開取引を動かさない仮定の余裕であり、新プロファイル発効後の同時受理・収録は未観測。 [位置ごとの原票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/selected-blocks.ndjson)

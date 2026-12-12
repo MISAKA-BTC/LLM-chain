@@ -46,3 +46,20 @@ archiveの新規可否は、受理前に確保する原子的なClaim予約で�
 `paid_cycle_capacity.py` のstock入力は照合時点から固定の `prior` に加えて、個別の既存拘束を `priorObligations` に指定できる。各行に同一単位の `amount` と、同じ時計の `remainingHoldSeconds` を指定する。時間が確定できない既存拘束には `null` を使い、保守シナリオ全体に残す。元DAAや選択条件から壁時計への換算を保証できない場合もこの扱いとする。金額が不明なら判定に不足を残す。基準点の在庫、観測期間内の最大値と周期、末尾在庫、最初の超過を別々に記録する。初回batchは時刻0に加算し、同じ時刻に期限が来る拘束は加算前に外す。ここで使う金額・解放予定は同じ選択点を根拠とし、`prior` との重複計上を避ける。将来の受賞や買付を支出可能な資金として前借りする機能はない。 [周期容量計算](../../scripts/drills/paid_cycle_capacity.py)・[回帰](../../scripts/drills/tests/test_paid_cycle_capacity.py)
 
 既存の周期容量入力では未成熟受賞の金額・解放時刻が未観測のまま残る。今回の作業は実装経路と入力モデルの確認であり、固定候補の実走から経済成熟、実fill、解放を追加確認していない。 [既存の容量入力](../evidence/palw/testnet12-cycle-capacity-input.json)
+
+## 公開calendarの180 DAAと同一Minerの600秒周期
+
+公開GC2 calendar V2の区画幅は180 DAA、相は4つ、起点はDAA 0。区画は半開区間で、同じ相の区画の**先頭同士**が720 DAA離れる。これは共有予約・Court搬送を計算する時計である。各Jobの推論開始時刻に180または720 DAAを加算する規則はない。隔離実走の初回・後継EXEC close（Blue 2962、3642）の差680は、その会期の選択枝と指定した後継割当の値である。公開受付には採択済みprofileの正規発効と公開descriptorも要る。 [RFC-0014の600秒周期と公開calendar](../rfc/0014-exec-schedule-and-capacity.md)・[公開calendarの固定値と発効照合](../../consensus/core/src/palw_gc2/public_activation.rs)
+
+| 通常の実行単位 | 開始を制限する条件と並行できる範囲 |
+| --- | --- |
+| 別Jobの先行準備 | 実Ready前に候補snapshot、StaticJob、採択済みモデル資材、料金・担保・保持上限、許容Ready範囲と元期限を用意できる。実Readyを受理して初めて後続の正規EXEC closeに結合できる。複数offerを同じcarrierに収容できても、適合する実offer集合、profile件数上限、payload・Mass、全行の再導出を満たす必要がある。準備済み件数は推論開始件数に含めない。 [RFC-0014の実EXEC結合](../rfc/0014-exec-schedule-and-capacity.md#事前署名jobから実execへの結合) |
+| 同一通常Minerのseries | 各行の登録・採掘を順に待つため、この実行入口で同時推論は最大1件。先行Originalの受理、自然落選または元期限での終端を経て次行へ進む。先行archive配送・Panel・Courtは並行可能。後継指定には選択枝で実在した前任割当が必要。独立した指定行も各自の認可、資金、準備と実窓が必要。通常seriesの4,096行、有限follow-onの64行は入力件数上限である。 [seriesの検査・実行](../../misaka/apps/cli/src/paid_submission/miner_series.rs) |
+| 実際の開始点 | 認証されたEXEC close、slot、証明書を照合する。GC2付き登録では選択親に対するOriginal役務のRPCも推論前に確認する。条件付き予約が存在すれば、その元stageのDAA窓、close Blue、receipt、実残容量、支払原資の照合が効く。窓の終了後に次の同相が来ても元期限済みのJobは復活しない。実推論後に唯一Ticketを評価し、自然受賞の成否を記録する。 [Miner](../../misaka/apps/cli/src/paid_submission.rs#L2138)・[Nodeの候補照合](../../consensus/src/consensus/mod.rs#L1945)・[予約と実容量](../../consensus/core/src/palw_state_v2/gc2_dealer_lifecycle/shared_supply.rs#L976) |
+| 複数の仕事が重なる場合 | 別の適格JobやMinerが同じ区画内や境界の前後で開始する可能性はある。条件は各Jobの独立した登録・資金、実roundと役務席、元予約と一意の試行、CPU/GPU・保持・転送余力。全体の実並列数は選択親上の残量と同時責任の最小制約で決まる。共有native markerは候補blockあたり最大1。calendarの探索上限128 positionsは同時Claim認可数を表さない。 [通常資源の上限](../rfc/0014-exec-schedule-and-capacity.md)・[calendarの探索上限](../../consensus/core/src/palw_gc2/public_activation.rs#L36) |
+
+公開選択枝の実測では180 DAAに約28,359秒を要した。保存ヘッダーの一例はDAA 28363→28543、Blue 117897→118261、選択親を360回辿った両端の時刻差28,357.609秒。同区間の平均速度で600秒は約3.81 DAA・約7.62選択枝ブロック、720 DAAは約31時間30分になる。これはヘッダー時刻の標本であり、壁時計上の確定した待ち時間や保証容量に換算できない。 [公開選択枝のヘッダー記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/anchor-path.ndjson)
+
+仮に対象Minerが180 DAAにつき一度しか正規のEXEC・Original機会を得ないなら、この標本速度での平均開始間隔は約7時間53分。720 DAAにつき一度なら約31時間30分となる。同じ速度が続く仮定で平均600秒に必要な開始機会は、180 DAAにつき48件以上、720 DAAにつき190件以上。これらは運用密度の必要条件であり、平均を満たしても個々の開始間隔は600秒を超え得る。他Minerの開始を足して同一Minerの目標達成にはできない。適格な仕事、自然選出、通信や選択枝の進行が途切れた場合の待機時間に、600秒という絶対上限はない。
+
+判定時には同一Minerの新規2件それぞれの準備完了、実Ready、EXEC closeと証明書、Original役務の初回適格候補、実推論開始の単調時計、各Original・自然受賞を結ぶ。長い待機があれば、実Jobの原期限・区画、選出の有無、予約の競合、ローカル計算時間を個別に照合する。今回の公開ヘッダー標本には公開GC2での同一Minerの実推論開始2件の証跡は含まれていない。
