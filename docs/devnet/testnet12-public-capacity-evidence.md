@@ -45,6 +45,9 @@ uploadの `initialProviderReceipt` は選択済みproviderの署名を検証し�
 
 ### 600秒周期で義務が重なる場合の算定
 
+
+[公開前のLifecycle Preflight](../../scripts/drills/testnet12_lifecycle_preflight.py)に `--cycle-capacity-input` を渡すと、`cycleCapacityEvidence` に比較入力のSHA-256、対象model・profile、流入条件、各資源の測定根拠と結果が出る。Qwen3-8Bの比較入力では600秒に1件から生成・完全再実行がいずれも `exceeds` となり、body保存先の供給は `unknown` と表示される。この計算は私設QF1の実測を使った条件付き比較で、公開600秒周期の判定 `public600SecondQualification` は `unmeasured` のまま。Preflightの `startAuthorized` は元の起動前検査で判定し、通常Minerの実測開始間隔と公開継続運転の容量評価はそれぞれ実運転の証拠で確認する。[Qwen比較入力](../evidence/palw/testnet12-cycle-capacity-qwen8b.json)・[原測定](../evidence/palw/pgm1-qf1-runtime/max-combined-8192.json)
+
 [周期別の計算入力](../evidence/palw/testnet12-cycle-capacity-input.json)を[容量計算](../../scripts/drills/paid_cycle_capacity.py)に渡すと、個々の支払元・worker・保持者ごとに流入、既存予約を含むピーク、処理後の待ち量を再計算できる。条件は各入力の `basis` と `scope` に記録した。異なる契約の値を公開設定として採用する用途には使えない。
 
 | 毎周期に加わるClaim／Court | 観測する期間 | 6時間分の短Smol資料（1コピー） | 冷間全量搬送の下限、1宛先あたり | 1台が全Claimを担当すると仮定した再実行時間／周期 |
@@ -99,6 +102,8 @@ IBMで確認済みの公開選択枝DAA 23,484〜23,579の記録を、両Mass列
 Linux x86_64の既存試験機（kernel 6.8.0-147-generic）上で、自己所有のloopbackソケットを用いてTCP_INFOの該当3項目を照合した。送信5 B、受信5 B、ローカル再送0 B、取得間隔185,545 ns。これはカーネルcounter読み出しの実測で、Linux版CLIの転送や公開Court帯域は未計測。[Linux実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/linux/own-socket-linux.json)
 
 ### 公開選択枝の180 DAA各相と720 DAA周期
+
+各相の境界ブロック、ヘッダー時刻、評価した取引形状と残余Massをリポジトリに収録した。[4相の機械可読計測値](../evidence/palw/testnet12-public-capacity-27360-28080.json)
 
 RFC-0014の原点0に合わせ、移行前の公開4台照合点DAA 28,669より下で直近の完全周期となる `[27,360, 28,080)` を選んだ。採取はIBMの通常JSON wRPCに限定し、同時1要求、発行間隔0.215秒以上とした。選択親をたどり、範囲の上下に観測ブロックを残す。各DAA境界を初めて満たす選択ブロックのヘッダー時刻の差を秒で示す。過去のブロックについて同期した独立壁時計の観測は無いため、この物理時間欄はヘッダー時計による測定である。 [RFC-0014](../rfc/0014-exec-schedule-and-capacity.md#L428)・[観測コード](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/collect.py)
 

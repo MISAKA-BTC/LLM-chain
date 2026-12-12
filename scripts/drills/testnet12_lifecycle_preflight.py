@@ -5,6 +5,7 @@ available. Exit 2 means a prerequisite is missing, refused, or currently unobser
 No node startup, wallet signing, inference, reservation, or submission is requested.
 """
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from misaka_wrpc_json import WsRpc
 from paid_autonomous_four import (
     check_role_release_argv, check_role_release_metadata, checked_file, observation_indices, prepare, read, role_release_pin,
 )
+from paid_cycle_capacity import analyze as analyze_cycle_capacity
 from palw_devnet_live import native_view
 from palw_fleet_pin import identity, selected as selected_header
 from protected_claim_observation import hash64
@@ -785,7 +787,22 @@ def inspect_launch(manifest_path,candidate):
     return launch,nodes,miners[0][1],workers,details
 
 
-def audit(run,candidate_path,launch_path=None,offline=False):
+def cycle_capacity_report(path):
+    report = dict(public600SecondQualification='unmeasured', comparisonStatus='not-supplied')
+    if path is None:
+        return report
+    source = Path(path)
+    try:
+        raw = source.read_bytes()
+        result = analyze_cycle_capacity(json.loads(raw))
+        require(result['cycleSeconds'] == 600, 'comparison must use a 600-second cycle')
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return dict(report, comparisonStatus='invalid', source=str(source), reason=str(exc))
+    return dict(report, comparisonStatus='conditional-comparison', source=str(source),
+                sourceSha256=hashlib.sha256(raw).hexdigest(), comparison=result)
+
+
+def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_input=None):
     run=Path(run).resolve(strict=True)
     checks=Checks()
     candidate=read(candidate_path)
@@ -934,7 +951,7 @@ def audit(run,candidate_path,launch_path=None,offline=False):
                 ledgerAttempts=tries,finishedAtUnixNs=time.time_ns(),candidateLockSha256=sha256_file(Path(candidate_path)),
                 launchManifestSha256=sha256_file(Path(launch_path)) if launch_path and Path(launch_path).is_file() else None,
                 signing=False,submission=False,startAuthorized=not any(r['status']=='blocked' for r in checks.rows),
-                checks=checks.rows)
+                cycleCapacityEvidence=cycle_capacity_report(cycle_capacity_input),checks=checks.rows)
 
 
 def main():
@@ -943,9 +960,11 @@ def main():
     parser.add_argument('--candidate',type=Path,required=True)
     parser.add_argument('--launch-manifest',type=Path)
     parser.add_argument('--offline',action='store_true')
+    parser.add_argument('--cycle-capacity-input',type=Path,help='optional 600-second scenario evidence for comparison')
     args=parser.parse_args()
     try:
-        result=audit(args.run_directory,args.candidate,args.launch_manifest,args.offline)
+        result=audit(args.run_directory,args.candidate,args.launch_manifest,args.offline,
+                     cycle_capacity_input=args.cycle_capacity_input)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         result=dict(schemaVersion=1,startAuthorized=False,checks=[dict(check='inputs',phase='static',status='blocked',reason=str(exc))])
     print(json.dumps(result,indent=2,ensure_ascii=False))

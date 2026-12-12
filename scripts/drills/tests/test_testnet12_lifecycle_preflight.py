@@ -8,6 +8,24 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import testnet12_lifecycle_preflight as preflight
 
 
+class CycleCapacityEvidence(unittest.TestCase):
+    def test_qwen_measurement_reports_overload_and_unmeasured_capacity(self):
+        source = preflight.ROOT / 'docs/evidence/palw/testnet12-cycle-capacity-qwen8b.json'
+        report = preflight.cycle_capacity_report(source)
+        self.assertEqual(report['public600SecondQualification'], 'unmeasured')
+        self.assertEqual(report['comparisonStatus'], 'conditional-comparison')
+        for scenario in report['comparison']['scenarios']:
+            resources = {row['resource']: row for row in scenario['resources']}
+            self.assertEqual(resources['Miner execution']['status'], 'exceeds')
+            self.assertEqual(resources['Panel execution']['status'], 'exceeds')
+            self.assertEqual(resources['Body spool stock illustration']['status'], 'unknown')
+            self.assertIn('max-combined-8192.json', resources['Panel execution']['basis'])
+
+    def test_missing_comparison_is_unmeasured(self):
+        self.assertEqual(preflight.cycle_capacity_report(None),
+                         dict(public600SecondQualification='unmeasured', comparisonStatus='not-supplied'))
+
+
 class InitialVssHistory(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
