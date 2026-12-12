@@ -164,11 +164,28 @@ fn resident_state(state: &PalwChainStateV2) -> io::Result<Value> {
         "activeLeases":leases.iter().map(lease_view).collect::<Vec<_>>(),
         "activeLeasesComplete":true,"historicalLeasesEnumerated":false,"rowLimit":MAX_ROWS}))
 }
+fn global_offers(
+    lease: Hash64, local: impl Iterator<Item = Hash64>, members: &[(Hash64, Hash64)],
+) -> io::Result<Value> {
+    bounded(members.len(), "global offers exceed observation bound")?;
+    if !local.eq(members.iter().filter_map(|&(id, owner)| (owner == lease).then_some(id))) {
+        return Err(bad("global and lease offer indexes disagree"));
+    }
+    Ok(Value::Array(members.iter().map(|(id, owner)| json!({"id":id,"lease":owner})).collect()))
+}
+
 fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Result<Option<Value>> {
     let Some(lease) = state.fast_cycle_lease(lease_id)? else { return Ok(None); };
     check_sequence(&lease, sequence)?;
     let offers = state.fast_cycle_collected_offers(lease_id, sequence)?;
     bounded(offers.len(), "collected offers exceed observation bound")?;
+    let global = if lease.profile.max_jobs_per_cycle <= MAX_ROWS as u64 {
+        let members = state.fast_cycle_profile_occupancy(&lease.profile, sequence, MAX_ROWS)?;
+        Some(global_offers(lease_id, offers.iter().map(|row| row.id()), &members)?)
+    } else {
+        // Retain the old per-lease diagnostic when the full bound is too large.
+        None
+    };
     let queue = state.fast_cycle_queue(lease_id, sequence)?;
     if let Some(q) = &queue { bounded(q.inner_offer_ids.len(), "frozen offers exceed observation bound")?; }
     let cycle_id = cycle_id(lease_id, sequence);
@@ -215,6 +232,7 @@ fn cycle(state: &PalwChainStateV2, lease_id: Hash64, sequence: u64) -> io::Resul
         "parent":e.close.parent,"clockMs":e.clock_ms.to_string(),"slots":originals}));
     Ok(Some(json!({"lease":lease_view(&lease),"sequence":sequence.to_string(),"cycle":cycle_id,
         "cycleStartMs":lease.profile.cycle_start(sequence).map_err(other)?.to_string(),"queue":queue,
+        "profileOffers":global,
         "offers":offers.iter().map(|r| offer_view(state, r)).collect::<io::Result<Vec<_>>>()?,"offersComplete":true,"preparation":preparation,
         "ready":ready,"certificates":certificates,"exec":exec,"rowLimit":MAX_ROWS,
         "reviewRandomnessLocation":"the exact Claim view contains independent post-Original G14 and GateC certificates"})))
@@ -405,6 +423,18 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dag_global_offers_bind_the_exact_local_subset() {
+        let members = [(h(1), h(10)), (h(2), h(20)), (h(3), h(10))];
+        let result = global_offers(h(10), [h(1), h(3)].into_iter(), &members).unwrap();
+        assert_eq!(result[1], json!({"id":h(2),"lease":h(20)}));
+        assert!(global_offers(h(10), [h(1)].into_iter(), &members).is_err());
+        assert!(global_offers(h(10), [h(3), h(1)].into_iter(), &members).is_err());
+        assert!(global_offers(h(20), [h(1)].into_iter(), &members).is_err());
+        assert!(global_offers(h(30), std::iter::empty(), &members).is_ok());
+        assert!(global_offers(h(30), std::iter::empty(), &[(h(1), h(10)); MAX_ROWS + 1]).is_err());
+    }
+
     fn h(n:u64)->Hash64 { Hash64::from_u64_word(n) }
     #[test]
     fn stop_review_is_bounded_and_binds_optional_fee_outpoint() {

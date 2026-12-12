@@ -14,7 +14,7 @@ pub(super) struct Plan{
 pub(super) struct Worker{
     pub(super) archive_controller:Option<std::sync::Arc<std::sync::Mutex<super::super::managed_gc::Controller>>>,
     root:PathBuf,settings:Settings,id:Hash64,successors:Option<super::successor_scope::SignedPublication>,groups:Vec<Saved>,retained:u64,claims:VecDeque<Hash64>,
-    defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:usize,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
+    defer_stale:bool,claim_cursor:Option<Hash64>,cycle_cursor:usize,job_cursor:Option<Hash64>,supply_cursor:Option<Hash64>,turn:u8,new_payload_admission:bool,
     fault_page:VecDeque<Hash64>,fault_cursor:Option<Hash64>,fault_checks:BTreeMap<Hash64,Cursor>,fault_pending:Option<(Hash64,Vec<Vec<u8>>)> ,
 }
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
@@ -70,6 +70,29 @@ fn saved_final_available(
     Ok(ready)
 }
 
+// A stable cursor over local offers avoids giving another owner a polling
+// turn when the native pending list changes. No inference or funding here.
+fn next_owned_offer<'a>(
+    after: Option<Hash64>, owner: &[u8],
+    offers: impl Iterator<Item = (Hash64, Hash64, &'a [u8])>,
+    explicitly_configured: impl Fn(Hash64) -> bool,
+) -> io::Result<Option<(Hash64, Hash64)>> {
+    let mut next = None;
+    for (id, lease, actual) in offers {
+        if actual != owner {
+            if explicitly_configured(id) {
+                return Err(invalid("configured Original differs from the authorized Job owner"));
+            }
+            continue;
+        }
+        let key = (after.is_some_and(|cursor| id.as_bytes() <= cursor.as_bytes()), id.as_bytes());
+        if next.as_ref().is_none_or(|(best, _)| key < *best) {
+            next = Some((key, (id, lease)));
+        }
+    }
+    Ok(next.map(|(_, offer)| offer))
+}
+
 fn active_priority(defer_stale: &mut bool, current: bool) -> bool {
     if current {
         *defer_stale = false;
@@ -115,7 +138,7 @@ impl Worker{
         // The extension consumes the original journal and group/byte limits.
         // Its payer signature is checked at the funding boundary; no new ID
         // resets already spent local or monetary authority.
-        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:0,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
+        let mut me=Self{archive_controller:None,root:root.into(),settings:cfg,id,successors,groups:Vec::new(),retained:0,claims:VecDeque::new(),defer_stale:false,claim_cursor:None,cycle_cursor:0,job_cursor:None,supply_cursor:None,turn:0,new_payload_admission:false,fault_page:VecDeque::new(),fault_cursor:None,fault_checks:BTreeMap::new(),fault_pending:None};
         let mut missing=false;
         for i in 0..me.settings.maximum_groups{
             match bounded_packet(&root.join(format!("resident-mining-group-{id}-{i}")),me.settings.maximum_retained_bytes.min(64<<20)as usize)?{
@@ -299,17 +322,40 @@ impl Worker{
         }
         if self.turn==2{
             if !self.allows(3){return Ok(None)}
-            let mut jobs=None;native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{jobs=Some(state.fast_cycle_pending_jobs()?);Ok(())})?;
-            let jobs=jobs.ok_or(io::ErrorKind::WouldBlock)?;if jobs.is_empty(){return Ok(None)}
-            self.job_cursor%=jobs.len();let job=&jobs[self.job_cursor];let offer=job.id();self.job_cursor=(self.job_cursor+1)%jobs.len();
-            if !self.permits_lease(native,tip,epoch,job.offer.lease)?{return Ok(None);}
-            if !self.new_payload_admission&&!misaka_palw_remote::tb1_exposure::minimal_producer::has_started_original(params,offer,&self.root)?{return Ok(None)}
-            if misaka_palw_remote::tb1_exposure::minimal_producer::poll_local_original(native,params,tip,offer,&self.root,|bytes| {
+            use kaspa_consensus_core::palw_fast_worker_v1::producer::pending_producer_slot;
+            use misaka_palw_remote::tb1_exposure::minimal_producer;
+            let mut jobs = None;
+            native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
+                let mut rows = state.fast_cycle_pending_jobs()?;
+                rows.retain(|r| pending_producer_slot(r).is_some()
+                    && (self.successors.is_some() || self.settings.leases.contains(&r.offer.lease)));
+                jobs = Some(rows);
+                Ok(())
+            })?;
+            let jobs = jobs.ok_or(io::ErrorKind::WouldBlock)?;
+            if jobs.is_empty() { return Ok(None) }
+            let mut cursor = self.job_cursor;
+            let packet = minimal_producer::poll_selected_original(native, params, tip, &self.root, |owner, explicit| {
+                let pending = jobs.iter().map(|r| (r.id(), r.offer.lease, r.offer.job.owner.as_slice()));
+                let fixed = explicit.iter().map(|j| j.offer).collect::<std::collections::BTreeSet<_>>();
+                let Some((id, lease)) = next_owned_offer(cursor, owner, pending, |id| fixed.contains(&id))?
+                    else { return Ok(None) };
+                cursor = Some(id);
+                if !self.permits_lease(native, tip, epoch, lease)?
+                    || (!self.new_payload_admission && !minimal_producer::has_started_original(params, id, &self.root)?) {
+                    return Ok(None);
+                }
+                handover_votes::current(native, tip, epoch)?;
+                Ok(Some(id))
+            }, |bytes| {
                 let Some(gc) = &self.archive_controller else { return Ok(false) };
                 let Ok(mut gc) = gc.try_lock() else { return Ok(false) };
                 gc.admit_original(bytes)
-            })?.is_none(){return Ok(None)}
-            return self.preview(native,params,tip,epoch,3,offer)
+            })?;
+            self.job_cursor = cursor;
+            let Some(packet) = packet else { return Ok(None) };
+            if Some(packet.offer) != cursor { return Err(invalid("Original polling returned another Job")) }
+            return self.preview(native, params, tip, epoch, 3, packet.offer)
         }
         if self.turn==1{
             if !self.allows(1){return Ok(None)}
@@ -383,6 +429,27 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn dag_original_turn_ignores_other_owners_and_rotates_on_a_changing_page() {
+        let h = Hash64::from_u64_word;
+        let local = &[1u8; 32][..];
+        let other = &[2u8; 32][..];
+        for n in [2, 4, 8, 16, 32] {
+            let mut jobs: Vec<_> = (1..=n).map(|i| (h(i), h(100+i), other)).collect();
+            assert_eq!(next_owned_offer(None, local, jobs.iter().copied(), |_| false).unwrap(), None);
+            assert!(next_owned_offer(None, local, jobs.iter().copied(), |id| id == h(1)).is_err());
+            jobs.last_mut().unwrap().2 = local;
+            let a = next_owned_offer(None, local, jobs.iter().copied(), |_| false).unwrap().unwrap();
+            assert_eq!(a, (h(n), h(100+n)));
+            jobs[0].2 = local;
+            jobs.reverse();
+            let b = next_owned_offer(Some(a.0), local, jobs.iter().copied(), |_| false).unwrap().unwrap();
+            assert_eq!(b, (h(1), h(101)));
+            jobs.pop();
+            assert_eq!(next_owned_offer(Some(b.0), local, jobs.into_iter(), |_| false).unwrap(), Some(a));
+        }
+    }
+
     #[test]
     fn dag_sibling_switch_keeps_new_turns_available_without_displacing_current_packet() {
         let mut defer = false;

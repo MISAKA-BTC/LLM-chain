@@ -8,10 +8,19 @@ use crate::{
 };
 use std::io;
 fn invalid(s:impl std::fmt::Display)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s.to_string())}
+/// Cheap scheduling filter on an already enumerated native offer. Certificate,
+/// funding, authority and tip must still be verified by the producer.
+pub fn pending_producer_slot(row: &AcceptedJobOfferV1) -> Option<(Hash64, u64, Hash64)> {
+    if row.offer.version != 2 || row.offer.review.is_none() || row.original_fee_paid.is_some() || row.original_fee_released {
+        return None;
+    }
+    let JobPhaseV1::ExecBound { close, slot, reservation } = row.phase else { return None };
+    Some((close, slot, reservation))
+}
+
 pub fn producer_locator(state:&PalwChainStateV2,offer:Hash64)->io::Result<Option<(Hash64,u64,Hash64)>>{
     let Some(row)=state.fast_cycle_offer(offer)? else{return Ok(None)};
-    if row.offer.version!=2||row.offer.review.is_none()||row.original_fee_paid.is_some()||row.original_fee_released{return Ok(None)}
-    let JobPhaseV1::ExecBound{close,slot,reservation}=row.phase else{return Ok(None)};
+    let Some((close,slot,reservation)) = pending_producer_slot(&row) else { return Ok(None) };
     if state.fast_exec_certificate(close)?.is_none(){return Ok(None)}
     Ok(Some((close,slot,reservation)))
 }

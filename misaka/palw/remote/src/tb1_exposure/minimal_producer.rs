@@ -168,18 +168,31 @@ impl Running {
 
 pub fn poll_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path,
     admit:impl FnOnce(u64)->io::Result<bool>)->io::Result<Option<PreparedOriginalV2>>{
-    poll_inner(native,params,tip,offer,root,Some(admit))
+    poll_selected_original(native, params, tip, root, |_, _| Ok(Some(offer)), admit)
+}
+
+/// Choose at most one offer after checking the original three-party authority.
+/// The selector sees only the public owner and the authorized job entries.
+/// Its choice is a hint, never an authorization or a numerical result.
+pub fn poll_selected_original(
+    native: &dyn ConsensusApi, params: &Params, tip: Hash64, root: &Path,
+    select: impl FnOnce(&[u8], &[Job]) -> io::Result<Option<Hash64>>,
+    admit: impl FnOnce(u64) -> io::Result<bool>,
+) -> io::Result<Option<PreparedOriginalV2>> {
+    poll_inner(native, params, tip, root, select, Some(admit))
 }
 pub fn retained_local_original(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path)->io::Result<Option<PreparedOriginalV2>>{
-    poll_inner(native,params,tip,offer,root,None::<fn(u64)->io::Result<bool>>)
+    poll_inner(native,params,tip,root,|_, _| Ok(Some(offer)),None::<fn(u64)->io::Result<bool>>)
 }
-fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,offer:Hash64,root:&Path,
+fn poll_inner(native:&dyn ConsensusApi,params:&Params,tip:Hash64,root:&Path,
+    select:impl FnOnce(&[u8], &[Job])->io::Result<Option<Hash64>>,
     admit:Option<impl FnOnce(u64)->io::Result<bool>>)->io::Result<Option<PreparedOriginalV2>>{
     let Some(raw)=optional_file(&root.join("minimal-original-producer-v2.json"),8<<20)? else{return Ok(None)};
     let cfg:Settings=serde_json::from_slice(&raw)?;
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
     let daa=native.get_virtual_daa_score().max(native.get_header(tip).map_err(io::Error::other)?.daa_score);
     let(auth,keys,authority)=verify_policy(root,params,&cfg,&raw,daa)?;
+    let Some(offer) = select(keys[0].verification_key.as_slice(), &cfg.jobs)? else { return Ok(None) };
     let dynamic;
     let job=if let Some(job)=cfg.jobs.iter().find(|j|j.offer==offer){job}else{
         dynamic=template::selected(native,params,tip,epoch,offer,root,&cfg,&auth.terms,authority,&keys)?;
