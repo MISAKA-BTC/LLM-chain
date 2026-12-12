@@ -14,8 +14,10 @@ mod duty_keys;
 mod schedule;
 mod release_packets;
 mod handover_votes;
+mod timing;
 
 use super::{read_configuration, read_key, vss_exchange::TimedStream};
+use dealer_routes::{IngressTurn, IngressTurns};
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
@@ -25,6 +27,7 @@ use kaspa_consensus_core::{
 use libcrux_ml_dsa::ml_dsa_87;
 use libcrux_ml_dsa::ml_dsa_65;
 use misaka_palw_remote::tb1_exposure::successor_dealer::SuccessorReleaseJournals;
+use timing::PollTiming;
 use std::{
     fs::OpenOptions,
     io::{self, Read, Write},
@@ -167,7 +170,8 @@ pub(super) struct Exchange {
     routes: dealer_routes::Outbound,
     done: [bool; 120],
     transfer_history: [TransferHistory; 3],
-    accept_first: bool,
+    ingress_turns: IngressTurns,
+    previous_timed_poll: Option<Instant>,
     last_warning: Option<Instant>,
     common_public_cuts: [[[Option<Hash64>; 4]; 3]; 3],
     ready_cuts: [[Option<Hash64>; 4]; 3],
@@ -277,7 +281,8 @@ impl Exchange {
             routes: Default::default(),
             done: [false; 120],
             transfer_history: Default::default(),
-            accept_first: true,
+            ingress_turns: IngressTurns::default(),
+            previous_timed_poll: None,
             last_warning: None,
             common_public_cuts: Default::default(),
             ready_cuts: [[None; 4]; 3],
@@ -314,15 +319,22 @@ impl Exchange {
 
     pub(super) fn poll(&mut self, native: &dyn ConsensusApi, measure_transfer: bool) -> Option<Duration> {
         let sample = measure_transfer.then(|| (self.done, Instant::now()));
-        if let Err(e) = self.tick(native) {
+        let mut timing = PollTiming::start(&mut self.previous_timed_poll);
+        let result = self.tick(native, &mut timing);
+        let completed = sample.and_then(|(before, started)| {
+            self.done.iter().zip(before).any(|(&now, old)| now && !old).then(|| started.elapsed())
+        });
+        if let Some(timing) = timing {
+            timing.finish(result.is_ok());
+        }
+        if let Err(e) = result {
             if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 kaspa_core::warn!("[palw-tb1-holder] successor dealer exchange: {e}");
                 self.last_warning = Some(Instant::now());
             }
             return None;
         }
-        let (before, started) = sample?;
-        self.done.iter().zip(before).any(|(&now, old)| now && !old).then(|| started.elapsed())
+        completed
     }
 
     /// The preparation fixes the exact close blue score. A skipped score has no close.
@@ -523,13 +535,15 @@ impl Exchange {
         Ok(Some(handover_votes::Ballot { directory, statement, opening, own_vote: vote }))
     }
 
-    fn tick(&mut self, native: &dyn ConsensusApi) -> io::Result<()> {
+    fn tick(&mut self, native: &dyn ConsensusApi, timing: &mut Option<PollTiming>) -> io::Result<()> {
         let (status, stable) = native.pruning_import_status().map_err(io::Error::other)?;
         if !stable || status.active.is_some() || status.utxos_started || status.utxos_imported {
             return Ok(());
         }
         let tip = native.get_sink();
+        PollTiming::view(timing, tip, status.epoch);
         if let Some(worker) = &mut self.fast_cycle {
+            PollTiming::mark(timing, "resident-cycle");
             if let Err(error) = worker.poll(native, tip, status.epoch, &self.settings)
                 && self.last_warning.is_none_or(|t|t.elapsed()>=Duration::from_secs(30)) {
                 kaspa_core::warn!("[palw-minimal-gc2] resident cycle: {error}");
@@ -537,6 +551,7 @@ impl Exchange {
             }
         }
         if let Some(worker) = &mut self.minimal_review {
+            PollTiming::mark(timing, "court-confirmed-relay");
             if let Err(error) = worker.poll_credit(native, tip, status.epoch)
                 && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                 kaspa_core::warn!("[palw-minimal-gc2] Court-confirmed relay: {error}");
@@ -545,6 +560,7 @@ impl Exchange {
         }
         let mut incoming = None;
         if self.schedule.enabled() {
+            PollTiming::mark(timing, "schedule-poll");
             if let Err(e) = self.schedule.poll(native, tip, status.epoch, &self.root, &self.settings) {
                 if self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
                     kaspa_core::warn!("[palw-tb1] SCHEDULE round: {e}");
@@ -552,36 +568,51 @@ impl Exchange {
                 }
             }
         }
+        PollTiming::mark(timing, "gc2-poll");
         if let Err(e) = self.gc2.poll(native, (tip, status.epoch), &self.root, &self.settings)
             && self.last_warning.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
         {
             kaspa_core::warn!("[palw-tb1-holder] GC2 dealer exchange: {e}");
             self.last_warning = Some(Instant::now());
         }
-        self.accept_first = !self.accept_first;
-        if self.schedule.enabled() || self.gc2.active() || self.accept_first {
+        let ingress_turn = self.ingress_turns.next(self.schedule.enabled() || self.gc2.active());
+        if ingress_turn == IngressTurn::LocalOnly {
+            PollTiming::mark(timing, "reserved-local-turn");
+        }
+        if ingress_turn == IngressTurn::Early {
+            PollTiming::mark(timing, "early-ingress");
             match self.listener.accept() {
                 Ok((socket, _)) => {
                     let mut stream = TimedStream::new(socket, Duration::from_secs(2))?;
                     let mut header = [0; 4];
                     stream.read_exact(&mut header)?;
-                    if (&header == minimal_review::TAG || &header == minimal_review::MINER_TAG) {
-                        return self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
-                            .receive(native,tip,status.epoch,&header,&mut stream);
-                    }
-                    if &header == fast_cycle::LEASE_TAG {
-                        return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
-                            .receive_lease(native,tip,status.epoch,&mut stream);
-                    }
-                    if &header == fast_cycle::TAG {
-                        return self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
-                            .receive(native,tip,status.epoch,&self.settings,&mut stream);
-                    }
-                    if self.schedule.enabled() && &header == schedule::TAG {
-                        return self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream);
-                    }
-                    if gc2::handles(&header) {
-                        return self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream);
+                    let handled = if &header == minimal_review::TAG || &header == minimal_review::MINER_TAG {
+                        PollTiming::mark(timing, "review-ingress");
+                        Some(self.minimal_review.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"minimal collector is not configured"))?
+                            .receive(native,tip,status.epoch,&header,&mut stream))
+                    } else if &header == fast_cycle::LEASE_TAG {
+                        PollTiming::mark(timing, "lease-ingress");
+                        Some(self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident lease worker is not configured"))?
+                            .receive_lease(native,tip,status.epoch,&mut stream))
+                    } else if &header == fast_cycle::TAG {
+                        PollTiming::mark(timing, "cycle-ingress");
+                        Some(self.fast_cycle.as_mut().ok_or_else(||io::Error::new(io::ErrorKind::WouldBlock,"resident cycle is not configured"))?
+                            .receive(native,tip,status.epoch,&self.settings,&mut stream))
+                    } else if self.schedule.enabled() && &header == schedule::TAG {
+                        PollTiming::mark(timing, "schedule-ingress");
+                        Some(self.schedule.receive(native, tip, status.epoch, &self.root, &mut stream))
+                    } else if gc2::handles(&header) {
+                        PollTiming::mark(timing, "gc2-ingress");
+                        Some(self.gc2.receive(native, (tip, status.epoch), &self.root, &self.settings, &header, &mut stream))
+                    } else {
+                        None
+                    };
+                    if let Some(result) = handled {
+                        if result.is_ok() {
+                            // Leave the next connection in the listener backlog for one poll.
+                            self.ingress_turns.handled_early();
+                        }
+                        return result;
                     }
                     incoming = Some((stream, header));
                 }
@@ -589,6 +620,7 @@ impl Exchange {
                 Err(e) => return Err(e),
             }
         }
+        PollTiming::mark(timing, "retained-mining-duty");
         let common = self.common_journals.observe(native, &self.root);
         let previous_slot = match &self.settings {
             Settings::Pinned(p) => Some(p.slot),
@@ -623,6 +655,7 @@ impl Exchange {
                 self.last_warning = Some(Instant::now());
             }
         }
+        PollTiming::mark(timing, "selected-common-duty");
         let Some(RoleSource::Common(ref epoch)) = active else { return Ok(()) };
         let ready = if epoch.uses_authenticated_policy(self.authenticated_policy)? {
             epoch.authenticated_at(native, tip)?
@@ -664,6 +697,7 @@ impl Exchange {
                 }
             }
         }
+        PollTiming::mark(timing, "common-public-phases");
         let result = self.prepare_common_public_phases(native, tip, &head, epoch, slot, &key, &storage);
         let directory = common::directory(&self.root, epoch);
         let purpose = RecoveryPurpose::Role;
@@ -683,7 +717,9 @@ impl Exchange {
         }
         let cuts = epoch.plan.rounds.each_ref().map(|r| (r.vss_and_freeze_blue[0], r.release_from_daa));
         let open = dealer_routes::open_deadlines(cuts, head.blue_score, head.daa_score);
+        PollTiming::route_windows(timing, head.blue_score, head.daa_score, open);
         let current = || handover_votes::current(native, tip, status.epoch);
+        PollTiming::mark(timing, "common-freeze-vote-release-relay");
         let freeze = self.freeze_exchange.poll(&self.root, (tip,status.epoch), epoch.assignment, slot, &peers, &epoch.keys, false, &current);
         let mut result = result.and(freeze);
         if let Some(ballot) = &self.ballot && self.last_ballot_tip == Some((tip,status.epoch)) {
@@ -692,8 +728,9 @@ impl Exchange {
         let closes = self.relay_closes(native, tip, epoch, false)?;
         result = result.and(self.release_exchange.poll(&self.root, native, (tip,status.epoch), epoch, slot, &peers, false, &closes));
         // A pending incoming exchange takes this poll without charging an outbound turn.
+        PollTiming::mark(timing, "common-route-selection");
         let next = if incoming.is_none() { self.routes.next(slot, &self.done, open) } else { None };
-        let socket = if incoming.is_none() && next.is_none() && !self.accept_first && !self.schedule.enabled() && !self.gc2.active() {
+        let socket = if incoming.is_none() && next.is_none() && ingress_turn == IngressTurn::Late {
             match self.listener.accept() {
                 Ok((s, _)) => Some(s),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
@@ -704,13 +741,16 @@ impl Exchange {
         };
         let timeout = Duration::from_secs(2);
         let (mut stream, header, index) = if let Some((stream,h)) = incoming {
+            PollTiming::mark(timing, "common-ingress-pending");
             (stream,h,None)
         } else if let Some(socket) = socket {
+            PollTiming::mark(timing, "common-ingress-late");
             let mut stream = TimedStream::new(socket, timeout)?;
             let mut h = [0u8; 4];
             stream.read_exact(&mut h)?;
             (stream, h, None)
         } else if let Some(i) = next {
+            PollTiming::mark(timing, "vss-outbound-connect");
             let peer = i % 4;
             let (sender, recipient) = if i % 8 < 4 { (slot, peer) } else { (peer, slot) };
             let h = [((i % 24) / 8) as u8, sender as u8, recipient as u8, (i / 24) as u8];
@@ -766,6 +806,14 @@ impl Exchange {
             return Err(io::Error::other("invalid or closed successor dealer route"));
         }
         let purpose = RecoveryPurpose::ORDERED[p];
+        PollTiming::mark(timing, match (index.is_some(), purpose) {
+            (true, RecoveryPurpose::Exec) => "vss-exec-outbound",
+            (true, RecoveryPurpose::Panel) => "vss-panel-outbound",
+            (true, RecoveryPurpose::Role) => "vss-role-outbound",
+            (false, RecoveryPurpose::Exec) => "vss-exec-inbound",
+            (false, RecoveryPurpose::Panel) => "vss-panel-inbound",
+            (false, RecoveryPurpose::Role) => "vss-role-inbound",
+        });
         let keys = [self.common_channel(native, epoch, purpose, sender)?, self.common_channel(native, epoch, purpose, r)?];
         let local = ml_dsa_87::generate_key_pair(read_key(&self.root.join(format!("common-87-keys/common-channel-{}-87.seed", purpose.name())))?);
         // Resolving a cold channel key may read its block and fsync its opening.

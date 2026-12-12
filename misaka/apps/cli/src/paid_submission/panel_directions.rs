@@ -196,6 +196,11 @@ async fn call(signer: Signer, request: &Request) -> Result<Vec<u8>, CliError> {
     payee_session::exchange(&signer.program, &signer.args, signer.session, serde_json::to_vec(request).map_err(error)?).await
 }
 
+pub(super) enum Attachment {
+    Complete,
+    SelectedTipChanged(crate::CliError),
+}
+
 pub(super) async fn attach_journaled(
     node: &wallet::NodeView,
     state: &PalwChainStateV2,
@@ -205,7 +210,7 @@ pub(super) async fn attach_journaled(
     packet: &mut serde_json::Value,
     signers: Vec<Signer>,
     journal: Option<&signing_journal::Journal>,
-) -> CliResult {
+) -> Result<Attachment, crate::CliError> {
     let mut wire: Vec<RpcTransaction> = serde_json::from_value(packet["transactions"].clone()).map_err(error)?;
     let mut native = wire.iter().cloned().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
     let close = ExecCloseCarrier::decode(
@@ -295,7 +300,9 @@ pub(super) async fn attach_journaled(
     for (name, request, fee, reply) in validated {
         let sink = super::worker_sink(node).await?;
         if sink != parent {
-            return Err(error(format!("PANEL before funding {name}: requested parent {parent}, selected tip {sink}")));
+            return Ok(Attachment::SelectedTipChanged(error(format!(
+                "PANEL before funding {name}: requested parent {parent}, selected tip {sink}"
+            ))));
         }
         let tx = if let Some(journal) = journal {
             match journal.begin(&name, &request, 512 << 10)? {
@@ -318,7 +325,7 @@ pub(super) async fn attach_journaled(
             .collect::<Vec<_>>()
     );
     packet["transactions"] = serde_json::json!(wire);
-    Ok(())
+    Ok(Attachment::Complete)
 }
 
 pub(crate) fn check_coverage(

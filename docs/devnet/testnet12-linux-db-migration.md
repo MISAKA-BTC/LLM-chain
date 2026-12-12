@@ -1,5 +1,11 @@
 # Testnet12 通常Linux配布と既存DB移行
 
+12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](../evidence/palw/testnet12-public-accounting-28701.json)
+
+2026-12-12 16:51 JST、稼働中の公開4台でDAA 28,669（Blue 118,517）のgenesis・params・schedule・PALW・UTXO commitment・親state rootが一致した。4台のvirtual DAAは28,673、選択先端も一致。各サービスのPIDと実行ファイルSHAは観測前後で一致した。Host95のpruning pointと非選択tip集合には差がある。これは更新前の基準点であり、12月4日の停止DBを候補で開いた結果は今後照合する。[公開4台の基準点](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/migration-plan/public-fleet-baseline-20261212T075112924916Z.json)
+
+**18:01 JST時点のLinuxビルド対象は `beec6b7f0a612e6837460d37ed032bbc1c37052a`。** ソースtreeとCargo.lockを固定し、通常x86_64 muslのビルド入力を照合した。先行版 `86908e665` のRust回帰を集計中。共用のMacで後継版の回帰、隔離会期、Linuxビルドを順に実施する。IBM・host95の停止DB作業コピーとSeat5・Seat7の保存ファイルを照合済み。候補のLinux起動、移行前後のroot・債務、再起動後の一致は未検証。[固定ビルド入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/court-repairs-verification-beec6b7f0-final/linux/preflight.json)・[移行検証手順](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/migration-plan/offline_db_migration.py)
+
 2026-12-12 13時台 JST の確認。隔離実走版は `1c2f9459d3fa435eb52ca5c002548467aa8bf708`、tree は `ee6a37135608ceacab78653e1365c3eb7127e340`。検証親ディレクトリを以下では `V=/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P` とする。固定ソースを `$V/role-v2-integration-01/exec-window` の clean HEAD と照合した。この版のMac隔離成果物は `private6/isolated.json` に記録されている。Linux通常版のビルド・既存DB移行は未実施。
 
 ## 既存の移行入力
@@ -12,6 +18,10 @@
 | host95 | `host95/stopped-database.vw7vqcbr` | 959 | 6,563,663,976 | `4d5d4114582fb343a6096069abe457743aab8fa68aea077b5f5b1ddfd6d11961` |
 
 ルートは `/Users/wata/Downloads/palw-testnet-work/rollout-backups/2b67d21d6`。各 `datadir` は consensus、meta、utxoindex を含む。Seat5・Seat7にも停止時の照合票が残っている。12月4日の停止DBがカバーする高さと、更新直前までの公開履歴の範囲は個別に記録する。
+
+12月4日15:51 JSTの再起動直後に観測された4台は、選択先端DAA 24,339／Blue 108,910、genesis、params、scheduleが一致した。IBM・host95の停止DBのmanifest SHA-256と、この先端の親・PALW／UTXO commitment・親state rootを移行試験の期待値に記録した。停止時の各DBにこの先端が保存されたかは旧版の独立コピー起動で照合する。先端が異なる場合は候補の比較に進む前に各バックアップの採取境界を確認する。[12月4日の照合入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/migration-plan/dec04-stopped-db-expected-checkpoint.json)
+
+移行runnerは旧版初回、候補初回、候補再起動、旧版コピーへの復帰の各起動で同じ親stateを全ページ読み、総長とSHA-256を照合する。2ページのfixtureで全bytesの一致と途中のroot変更の拒否を確認した。候補Linuxバイナリを用いた4回の起動は未実施。
 
 ### 内容照合済みの作業コピーを作る
 
@@ -86,3 +96,5 @@ Seat5の旧GNU手順 `contrib/t12-deploy-kit/build-release-5104.sh` は5実行�
 `112afdd45d0f8d40668e1e5b6030c11afa42f75a` のclean treeと40桁埋め込み検査を照合した。通常Linux x86_64 musl用のソース、Cargo.lock、EVM機能、空き容量・停止基準を固定した。配布物のハッシュと旧DBコピーでの起動・復旧は未確認。[Linuxビルドの入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-series-verification-2hhae4ey/linux/preflight.json)
 
 IBM停止DBのAPFS作業コピーを独立inodeで作成し、953ファイル全6,548,965,088 BのSHA-256を保存manifestと照合した。候補で最初に開く前の移行入力として保管した。[コピーの照合結果](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-series-verification-2hhae4ey/db-copy/verified-db-dtnss364/copy-verified.json)
+
+host95についても独立inodeの作業コピーを作成し、959ファイル全6,563,663,976 Bが固定manifestと一致した。累積枠修正を含む後継候補は `57c0a6aaa`。移行後のroot・会計・復旧は未判定。[host95作業コピー](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/migration-input/verified-db-o7mmhc0b/copy-verified.json)・[候補版のLinuxビルド入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/linux/preflight.json)

@@ -1,8 +1,30 @@
 # Testnet12 残作業と次のCodexへの引き継ぎ
 
+12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](../evidence/palw/testnet12-public-accounting-28701.json)
+
+17:25 JST時点で、2種類の失敗を固定バイナリで個別再現した。native prefixは親bundleの制御取引を子seedで絞っていた。登録型prefixとtiledの対象では空ブロック生成がworkerの履歴走査を追い越し、判定前に元Claimが選択状態から消えた。親→子の正規署名列、実予約後のworker処理能力に合わせたfixtureを `beec6b7f0` に固定。旧版全回帰の終了後に結果を照合し、残る別原因も統合する。新候補は未ビルド・未実走。[修正版のソース一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/court-fixture-repairs.json)・[native診断](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/inherited-prefix-diagnostic.log)・[登録型診断](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/registered-prefix-diagnostic.log)
+
+## 16:56 JST　旧Court回帰で隔離開始条件を満たさず
+
+固定候補 `86908e665` の `fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians` は通常役務の搬送と通報を実行した後に失敗。全回帰は続行中で、失敗理由と件数は終了ログで確定する。修正後の検証と容量検査を通すまで新genesis枠は未使用。[回帰ログ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/private-regression.log)
+
+隔離会期で検証する固定版は `86908e665`。後続差分 `b7daab75d` に通常CLIの接続別TCP統計と、未解放義務を含む周期容量の集計を保存した。Macの自己所有loopbackで送受信各5 B、再送0 Bの記録を確認した。Linux実接続、Courtの実資料搬送、後続差分を含む最終統合ビルドは未検証。隔離会期の成果は起動票のバイナリに対応付ける。[固定した7ファイル](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/post-session-observability.json)
+
+公開入力で測ったサイズのTB1とCourt 2件が同一位置に重なるとtransient Massが81,052不足する。公開入力193ブロックの再集計を保存し、期限内の複数位置への振り分けを通常の共有予約で検査する。経済容量には運転開始時点の既存拘束と解放時刻を加え、期間内ピークと終端残を分けて評価する。実測したClaim・受賞・拘束額は次会期の台帳と突き合わせる。[公開枠の計算](testnet12-public-capacity-evidence.md)・[経済の観測先](testnet12-cycle-dependencies.md)
+
 ## 次のCodexが引き継ぐ600秒周期の検証
 
-固定版の署名対象と既存証跡を照合する。未承認の追加genesisは開始しない。下記の3資料を使い、Minerの配送と次Job、同時Courtと後継VSS、同一支払元の未解放lotを同じ枝で追う。各資源の実測上限と未測定項目を公開判定に引き継ぐ。 [状態遷移と依存](testnet12-cycle-dependencies.md)・[モデル別実測](testnet12-model-throughput.md)・[公開枠と累積義務](testnet12-public-capacity-evidence.md)
+固定版の署名対象と既存証跡を照合する。今回の追加1会期は、下記のビルド・回帰・容量条件を満たしてから開始する。下記の3資料を使い、Minerの配送と次Job、同時Courtと後継VSS、同一支払元の未解放lotを同じ枝で追う。各資源の実測上限と未測定項目を公開判定に引き継ぐ。 [状態遷移と依存](testnet12-cycle-dependencies.md)・[モデル別実測](testnet12-model-throughput.md)・[公開枠と累積義務](testnet12-public-capacity-evidence.md)
+
+管理GCは保持中と記帳済みのClaimをIDで重複排除して累積枠を数え、未完了記録だけを起動時に復元する。元の累積承認枠を使い切ると新規受付が止まる。署名済み世代の切替、稼働中に複数受付が集中する境界、元期限における実解放は実走で確認する。配送並行化と累積枠の修正は `57c0a6aaa` で統合し、現在の検証候補 `86908e665` に含まれる。固定候補のRust回帰・Mac通常版・Linux配布物の結果は個別に記録する。[固定候補の入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/linux/preflight.json)
+
+追加の隔離8ノードは条件付きで1会期承認済み。ソースのビルド・回帰・容量確認後に独立genesisを生成する。最大2 Job、setup 3,000秒、全体7,200秒、新規ROLE V2発効DAA 41、8台ACK・47,500ms・100倍上限。実行枠は未使用。[承認された費目別上限](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/approval.json)
+
+通常運転のPython側は `14cd9b1f423b314255ca804964344bb2982ab3c1` に固定。ROLE descriptorのdigestをPreflight・8台のNode・Miner/Panel/受賞確認に渡す接続を変更し、関連回帰44件（23＋21）が通過。全区間47,500msの時計はsetup 0.920実秒・引継ぎ後0.475実秒。時計のオフライン回帰12件が通過。実走開始は未実施。[固定スクリプトのSHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/drill-profile-source.json)・[接続回帰](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/ordinary-drill-regression-final.log)
+
+先行候補 `d2aab30c4` のNode全回帰は1,199成功・88失敗・1 ignored。CLI 411件・ライブラリ25件は別実行で成功。通常の通知socketは短いtempパスで単独成功した。旧G14・private factoryの発効順、Panel/producerの実装配線監査、Cargo既定メンバーの整合を調査・修正して候補に統合する。新genesis・資金操作は未実行。[Node回帰](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/private-regression.log)・[CLI回帰](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/separate-misaka.log)・[モデル実測](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/duty-close-verification-wbdavjab/retained-memory-direct.log)
+
+88件の失敗を分類し、旧private/G14 profileの発効依存、実行経路の監査、既定ビルドに必要な2 crateを修正。新候補は `86908e665a50f7816b13d6e531495822007667a8`。短い隔離tempで全対象回帰を開始した。旧G14 FullのDAA 0/40は計費recordがなく拒否される。Fullの正検査は既存recordのある18,400、RouteOnlyは0/40で確認する。公開用記録表の新規発効は含まない。承認済み会期は回帰・実モデル・容量が揃うまで未使用。[固定候補のcommit照合](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/actual-commit.log)・[一括回帰ログ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/private-regression.log)
 
 ## 2026-12-12 14:55 JST　隔離35932d9e終了、新規Claim 0/2
 

@@ -5,6 +5,41 @@ use std::cmp::Reverse;
 type Cut = (u64, u64);
 type Windows = [Option<Cut>; 3];
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum IngressTurn {
+    Early,
+    Late,
+    LocalOnly,
+}
+
+pub(super) struct IngressTurns {
+    accept_first: bool,
+    local_next: bool,
+}
+
+impl Default for IngressTurns {
+    fn default() -> Self {
+        Self { accept_first: true, local_next: false }
+    }
+}
+
+impl IngressTurns {
+    pub(super) fn next(&mut self, always_accept_first: bool) -> IngressTurn {
+        self.accept_first = !self.accept_first;
+        if std::mem::take(&mut self.local_next) {
+            IngressTurn::LocalOnly
+        } else if always_accept_first || self.accept_first {
+            IngressTurn::Early
+        } else {
+            IngressTurn::Late
+        }
+    }
+
+    pub(super) fn handled_early(&mut self) {
+        self.local_next = true;
+    }
+}
+
 pub(crate) fn open_deadlines(cuts: [Cut; 3], blue: u64, daa: u64) -> Windows {
     cuts.map(|cut| (blue < cut.0 && daa < cut.1).then_some(cut))
 }
@@ -58,6 +93,32 @@ pub(crate) fn after_transfer(work: Option<std::time::Duration>) -> std::time::Du
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn always_early_ingress_leaves_every_second_turn_for_ready_vss() {
+        let mut ingress = IngressTurns::default();
+        let mut outbound = Outbound::default();
+        let mut done = [false; 120];
+        for _ in 0..3 {
+            assert_eq!(ingress.next(true), IngressTurn::Early);
+            ingress.handled_early();
+            assert_eq!(ingress.next(true), IngressTurn::LocalOnly);
+            let route = outbound.next(0, &done, [Some((10, 5)), None, None]).unwrap();
+            assert!(!std::mem::replace(&mut done[route], true));
+        }
+        assert_eq!(ingress.next(true), IngressTurn::Early);
+    }
+
+    #[test]
+    fn reserved_turn_expires_even_when_no_local_route_can_run() {
+        let mut ingress = IngressTurns::default();
+        assert_eq!(ingress.next(false), IngressTurn::Late);
+        assert_eq!(ingress.next(false), IngressTurn::Early);
+        ingress.handled_early();
+        assert_eq!(ingress.next(false), IngressTurn::LocalOnly);
+        assert_eq!(ingress.next(false), IngressTurn::Early);
+        assert_eq!(ingress.next(false), IngressTurn::Late);
+    }
 
     #[test]
     fn fresh_transfer_keeps_a_minimum_period_and_never_borrows_time() {

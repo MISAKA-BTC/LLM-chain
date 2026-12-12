@@ -3,8 +3,8 @@
 //! the selected PREPARED, original PANEL close and unchanged signed outbox.
 use super::super::{
     SignedStage, assignment::Assignment, check_paid_profile, contains_signed_group, error,
-    fund_panel_close, prepare_panel_assignments, qf1_source_body, read_with_transport_retry,
-    selected_carriage, selected_panel_intake, selected_replay, signing_journal, submit_saved_stage, worker_sink,
+    fund_panel_close, qf1_source_body, read_with_transport_retry, selected_carriage, selected_panel_intake, selected_replay,
+    PanelMaterial, sign_panel_assignments, signing_journal, submit_saved_stage, validate_panel_archive, worker_sink,
     write_new_json,
 };
 use crate::{CliError, CliResult, node::Ctx, wallet};
@@ -14,12 +14,13 @@ use kaspa_consensus_core::{
 };
 use kaspa_rpc_core::{RpcHeader, api::rpc::RpcApi};
 use misaka_cli::paid_hex64::Funding;
+use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::{payload_retirement, provider_archive::ProviderArchiveV1};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    os::{fd::AsRawFd, unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}},
+    os::{fd::AsRawFd, unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt}},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -245,6 +246,68 @@ struct Row {
     binding: Option<Binding>,
     last_progress: Option<Progress>,
     last_submit: Option<(Instant, Progress)>,
+    verified: HashMap<Hash64, VerifiedArchive>,
+}
+
+#[derive(Eq, PartialEq)]
+struct ArchiveAuthority {
+    genesis: Hash64,
+    policy: Hash64,
+    close: Hash64,
+    slot: u64,
+    original: Hash64,
+    registration: Hash64,
+    funding: Hash64,
+    deadline: u64,
+    cache_until: Option<u64>,
+}
+
+struct VerifiedArchive {
+    authority: ArchiveAuthority,
+    manifest: Hash64,
+    material: PanelMaterial,
+    files: Vec<ArchiveExtent>,
+}
+
+struct ArchiveExtent {
+    path: PathBuf,
+    handle: File,
+    stamp: ArchiveStamp,
+    directory: bool,
+}
+
+#[derive(Eq, PartialEq)]
+struct ArchiveStamp {
+    identity: (u64, u64),
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl ArchiveStamp {
+    fn read(meta: fs::Metadata, directory: bool) -> Option<Self> {
+        (if directory { meta.is_dir() } else { meta.is_file() }).then(|| Self {
+            identity: (meta.dev(), meta.ino()), bytes: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()), changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+impl ArchiveExtent {
+    fn open(path: PathBuf, bytes: Option<u64>) -> Result<Self, CliError> {
+        let directory = bytes.is_none();
+        let handle = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).map_err(error)?;
+        let stamp = ArchiveStamp::read(handle.metadata().map_err(error)?, directory)
+            .filter(|stamp| bytes.is_none_or(|bytes| stamp.bytes == bytes))
+            .ok_or_else(|| error("PANEL archive differs from its declared extent"))?;
+        Ok(Self { path, handle, stamp, directory })
+    }
+
+    fn unchanged(&self) -> bool {
+        let held = self.handle.metadata().ok().and_then(|meta| ArchiveStamp::read(meta, self.directory));
+        let named = self.path.symlink_metadata().ok().and_then(|meta| ArchiveStamp::read(meta, self.directory));
+        held.as_ref() == Some(&self.stamp) && named.as_ref() == Some(&self.stamp)
+    }
 }
 
 pub(super) struct Worker {
@@ -301,7 +364,7 @@ impl Worker {
             rows.push(Row {
                 selector: grant.assignment, funding, funding_digest, fee_point,
                 until: grant.watch_until_daa, directory: dir, binding,
-                last_progress: None, last_submit: None,
+                last_progress: None, last_submit: None, verified: HashMap::new(),
             });
         }
         Ok(Self { genesis, rows, _lease: guard })
@@ -344,6 +407,12 @@ impl Worker {
                         Ok(progress) => progress,
                         Err(why) => Progress::Blocked { reason: why.msg },
                     };
+                    // Keep verified descriptors only while this grant still needs its
+                    // close signature. Completed or superseded grants must not keep
+                    // retired archive extents alive on disk through open descriptors.
+                    if !matches!(progress, Progress::AwaitingPanelWindow { .. } | Progress::MaterialIncomplete { .. }) {
+                        row.verified.clear();
+                    }
                     repoll |= progress.repoll();
                     if row.last_progress.as_ref() != Some(&progress) {
                         println!("{}", serde_json::json!({"worker":"panel_provider","assignment":assignment,
@@ -441,27 +510,97 @@ impl Row {
         let rounds = view.state.tb1_prepared_mining_pair(receipt.preparation, view.parent).map_err(error)?
             .ok_or_else(|| error("missing provider PREPARED mining pair"))?;
         let panel = rounds.panel();
-        match window(head.blue_score, head.daa_score, panel.close_blue_score, panel.release_from_daa, self.until) {
-            Window::Before => return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score }),
-            Window::Expired(deadline) => return Ok(Progress::DeadlineExpired { deadline }),
-            Window::Due => (),
-        }
+        let before_close = match window(head.blue_score, head.daa_score, panel.close_blue_score, panel.release_from_daa, self.until) {
+            Window::Before => true,
+            Window::Expired(deadline) => {
+                self.verified.clear();
+                return Ok(Progress::DeadlineExpired { deadline });
+            }
+            Window::Due => false,
+        };
         if view.state.tb1_exec_certificate(close).is_none() {
+            self.verified.clear();
             return Ok(Progress::AwaitingCertificate);
         }
         let review = selected_panel_intake(node, &view.state, head, close, head.daa_score, None).await?;
         if review.target_blue != panel.close_blue_score { return Err(error("provider close differs from selected PREPARED")); }
+        if review.rows.len() > kaspa_consensus_core::palw_tb1::panel_policy::MAX_ORIGINALS {
+            return Err(error("PANEL provider intake exceeds archive verification capacity"));
+        }
+        self.verified.retain(|claim, entry| entry.authority.close == close && entry.authority.policy == review.policy
+            && review.rows.iter().any(|(_, admitted, row)| admitted == claim && row.original_block == entry.authority.original));
+        let already_signed = !before_close && sealed(&signed_path, 128 << 10)?.is_some();
         let mut missing = 0;
         let mut materials = Vec::with_capacity(review.rows.len());
-        for (_, claim, original) in &review.rows {
-            let path = archives.join(claim.to_string()).join(original.original_block.to_string()).join("manifest.json");
-            if let Some(bytes) = regular_bytes(&path, 4096)? {
-                materials.push((*claim, original.original_block, digest(&bytes)));
-            } else { missing += 1; }
+        let mut supplied = Vec::with_capacity(review.rows.len());
+        for (slot, claim, row) in &review.rows {
+            let directory = archives.join(claim.to_string()).join(row.original_block.to_string());
+            let Some(bytes) = regular_bytes(&directory.join("manifest.json"), 4096)? else {
+                self.verified.remove(claim);
+                missing += 1;
+                continue;
+            };
+            let manifest_digest = digest(&bytes);
+            materials.push((*claim, row.original_block, manifest_digest));
+            if already_signed { continue; }
+            payload_retirement::require_available(&directory, *claim).map_err(error)?;
+            if !view.state.qf1_panel_intake_slot_matches(close, *slot, *claim, row.original_block) {
+                self.verified.remove(claim);
+                missing += 1;
+                continue;
+            }
+            if !view.state.qf1_material_required_at_tip(*claim).map_err(error)? {
+                self.verified.remove(claim);
+                return Err(error("selected Original no longer has a live material duty"));
+            }
+            let authority = ArchiveAuthority {
+                genesis: node.params.genesis.hash, policy: review.policy, close, slot: *slot,
+                original: row.original_block, registration: row.registration, funding: row.funding_ref, deadline: row.deadline,
+                cache_until: view.state.qf1_local_evidence_policy(*claim).and_then(|_| view.state.qf1_hard_end(*claim)),
+            };
+            if let Some(entry) = self.verified.get(claim)
+                && entry.authority == authority && entry.manifest == manifest_digest
+                && entry.files.iter().all(ArchiveExtent::unchanged)
+            {
+                supplied.push(entry.material);
+                continue;
+            }
+            self.verified.remove(claim);
+            let manifest: ProviderArchiveV1 = serde_json::from_slice(&bytes).map_err(error)?;
+            let mut files = vec![ArchiveExtent::open(directory.clone(), None)?];
+            for (suffix, file) in [("jsonl", Some(&manifest.journal)), ("tiles", manifest.tiles.as_ref())] {
+                if let Some(file) = file {
+                    files.push(ArchiveExtent::open(directory.join(format!("original-{claim}.{suffix}")), Some(file.bytes))?);
+                }
+            }
+            // No durable signing intent exists while payloads are being read.
+            let material = validate_panel_archive(node, view, head, close, *slot, *claim, row.original_block,
+                &directory, manifest).await?;
+            if !files.iter().all(ArchiveExtent::unchanged)
+                || regular_bytes(&directory.join("manifest.json"), 4096)?.as_deref() != Some(bytes.as_slice())
+            {
+                return Err(error("PANEL archive changed during verification"));
+            }
+            self.verified.insert(*claim, VerifiedArchive { authority, manifest: manifest_digest, material, files });
+            supplied.push(material);
         }
         if missing != 0 { return Ok(Progress::MaterialIncomplete { missing_archives: missing }); }
+        if before_close { return Ok(Progress::AwaitingPanelWindow { close_blue: panel.close_blue_score }); }
+
         if worker_sink(node).await? != head.hash {
             return Ok(Progress::Reorganized { original_parent: head.hash, current_tip: worker_sink(node).await? });
+        }
+        if !already_signed {
+            for (claim, original, manifest_digest) in &materials {
+                let directory = archives.join(claim.to_string()).join(original.to_string());
+                payload_retirement::require_available(&directory, *claim).map_err(error)?;
+                if !self.verified.get(claim).is_some_and(|entry| entry.files.iter().all(ArchiveExtent::unchanged))
+                    || regular_bytes(&directory.join("manifest.json"), 4096)?.is_none_or(|bytes| digest(&bytes) != *manifest_digest)
+                {
+                    self.verified.remove(claim);
+                    return Err(error("PANEL archive changed before signing"));
+                }
+            }
         }
         let expected = Binding {
             genesis: node.params.genesis.hash, assignment, pinned_block: head.hash, source_parent: view.parent,
@@ -481,13 +620,13 @@ impl Row {
         let journal = provider_journal(&self.directory, self.binding.is_some(), &plan)?;
         retain(&self.directory.join("binding.json"), &expected)?;
         self.binding = Some(expected.clone());
-        if sealed(&signed_path, 128 << 10)?.is_none() {
+        if !already_signed {
             match journal.begin::<Vec<u8>>("assignments", &plan, 768 << 10)? {
                 signing_journal::Step::Saved(bytes) => {
                     super::super::persist_new(&signed_path, |file| file.write_all(&bytes).map_err(error))?;
                 }
                 signing_journal::Step::Fresh(pending) => {
-                    prepare_panel_assignments(ctx, head.hash, close, None, Some(archives), provider_seed, &signed_path).await?;
+                    sign_panel_assignments(node, view, head, close, review, supplied, provider_seed, &signed_path).await?;
                     let bytes = regular_bytes(&signed_path, 128 << 10)?.ok_or_else(|| error("signed PANEL output was not retained"))?;
                     pending.complete(&bytes)?;
                 }
@@ -632,6 +771,24 @@ async fn observe_saved(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_archive_extent_rejects_mutation_and_same_size_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let payload = directory.path().join("payload");
+        fs::write(&payload, b"original").unwrap();
+        let verified = ArchiveExtent::open(payload.clone(), Some(8)).unwrap();
+        assert!(verified.unchanged());
+
+        let replacement = directory.path().join("replacement");
+        fs::write(&replacement, b"original").unwrap();
+        fs::rename(replacement, &payload).unwrap();
+        assert!(!verified.unchanged());
+
+        let verified = ArchiveExtent::open(payload.clone(), Some(8)).unwrap();
+        fs::write(&payload, b"longer payload").unwrap();
+        assert!(!verified.unchanged());
+    }
 
     fn binding() -> Binding {
         let id = Hash64::from_u64_word;

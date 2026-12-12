@@ -120,3 +120,7 @@ RFC-0014の原点0に合わせ、移行前の公開4台照合点DAA 28,669より
 移行前照合点からDAA 27,359までの2,620ブロックで親の連続性と選択状態を照合した。照合点と下端外側のブロックは終了時に再読し、IBD/import識別子とgenesis・params・scheduleは前後で一致した。2,626要求で最短発行間隔0.233696秒。対象内のMass欠測、ヘッダー時刻の逆転は0件だった。上表の軸別最小値はそれぞれの最小で、両方が同じ位置で発生したとは限らない。 [採取記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/collection.json)・[相別集計と原票SHA-256](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/summary.json)
 
 同じ位置にTB1とCourt 2件を重ねる仮定では4相すべて0位置だった。Court 1件＋送金2件を加えた場合、各相のtransient最小残余は順に−412,152、−409,860、−443,772、−409,464。両軸が非負の位置でも、GC2実需要、元の予約markerと期限、検証・保持・搬送の制約は別に残る。これは既存公開取引を動かさない仮定の余裕であり、新プロファイル発効後の同時受理・収録は未観測。 [位置ごとの原票](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/selected-blocks.ndjson)
+
+## 公開4台の未成熟報酬と決済境界の短時間観測
+
+12月12日18:07:25から18:17:48 JSTまでの622.925秒に、公開4台は両時点とも同じ先端・会計を返した。IBMの選択親7本をたどり、DAA 28,701／Blue 118,581 から DAA 28,705／Blue 118,589 への連続性を確認した。未払18,852,985,889,712 sompi、未成熟報酬68行、pending anchors 15、safe frontier DAA 18,348は両端で一致した。期間内の流入・解放を個別に追跡していないため、収支が同じでも処理件数や長期累積率は未確定。通常Job・Courtが継続して発生する負荷条件の測定が残る。[両時点の会計と親ヘッダー](../evidence/palw/testnet12-public-accounting-28701.json)

@@ -2,6 +2,23 @@
 
 対象は公開候補worktreeの基点 `5262e95ee17374b18310115d6e678c88ef8b32a8` と調査時点の作業差分。通常の有償Miner series、選出Panel担当、TB1 holder、Nodeの選択枝処理を静的に照合した。隔離GC2/P2の明示的な決済追跡と、最小検証GC2の採択済み周期規則には各契約の発効条件を適用する。
 
+## 2 Jobの実走を支配する経路（12月12日18時台）
+
+最後の正式会期は `1c2f9459d`。以下の経過秒には実壁時計を使い、BlueとDAAの条件は各行で別に扱う。固定版候補への取り込み、Rust回帰、実走による再検証は別工程である。
+
+| 工程と後続を待たせる条件 | 直近会期の実測・資源・原期限 | 通常経路での対応と実走で見る境界 |
+| --- | --- | --- |
+| setup、資本の実効化、起動Preflight | setup 1,363.795秒、別集計の台帳進行待ち4,759.245秒。実行枠7,200秒に両方を算入。4台で資本実効DAA 1,452 | 2 Jobを同じ選択点で見積もる。各Jobの下限はcompute Mass 87,622、transient Mass 200,460、検証量27,473,540,849、保持20,089,560 B。仮に両方が重なる保持量は40,179,120 B、当時の在庫枠134,217,728 B。後継の受付・物理ディスク・他のCourt／TB1枠を実際の親で再照合する。 |
+| 初回VSS、EXEC登録、選択親での署名、Miner開始 | 通常worker起動から最初の推論開始まで54.311秒、開始時の全体残り1,022.649秒。別世代に対する署名再利用は不可 | 選択親が動いた場合の登録journal回復を修正し、同じ親と同じ署名済み登録が再選択された場合のみ処理を再開する。初回推論終了後に自然落選。落選は対象Jobの終端で、後継ROLEを自動進行する条件を追跡する。 |
+| 推論、資料とTicket、Originalの選択枝への収録 | 実モデルの推論17.147秒（初回Job）。実資料つき固定入力試験は343,216,384 B／1コピー。自然受賞・Original収録・次回推論開始間隔は未測定 | 同じMinerは先行JobのOriginal受理、自然落選、元窓終了のいずれかを待つ。後継自身の推論に先行Finalや経済成熟を要求するコードはない。署名済みOriginalと配送予定の保存間の再起動を含めて確認する。 |
+| Provider配送、Panel close、完全再実行、G14 Final | Providerで同一受信口の転送は直列。1ファイル・1パケットのタイムアウトは転送全体の締切ではない。必要な選択Blueを過ぎると元のcloseを新しい親に移せない | 異なる提供先への配送を最大2件並行にし、同じ提供先では順番を保持する実装を追加。元の親への固定前に通常の資料検証を行い、署名直前に選択先端を再照合する。選出Panelのモデル準備完了を同じtipでも再検査する。完全再実行・4台Final・受賞と報酬拘束は今回の実走で未到達。 |
+| 先行Court、GC2、TB1と後継ROLE・VSS・EXEC | 前会期でROLE Ready 16/16の後、空heartbeatがBlue 3172を消費し後継freeze欠落。正規EXEC間のブロック実時刻差761.148秒。後継の推論開始なし | 通常Nodeの同一holderでGC2／SCHEDULE受信と後継VSS・freezeが競合する。選択枝に元のBlueが存在すること、受信混雑下で期限内に送信機会があること、Court・GC2・TB1の実予約が両Mass／保持／検証枠に収まることをそれぞれ確認する。 |
+| 資金拘束と後継Job | 追加会期の配賦＋分割料412.22 BILI、委員担保806.61332052、モデル資本201.65333013、ROLE 8、2 Claim担保責任合計71,533.22890026が各上限 | 個々のUTXOと署名主体を同じ選択親で確認。初回の未成熟報酬を後継の支払いに算入しない。後継Job自身の資金と元予約で受理できる場合に並行する。 |
+
+固定Blue方式でOriginalがPANEL closeの1 Blue前に初めて収録されると、その後のヘッダーが認証する親stateにOriginalが現れた時点で受付窓が終わる。2 Blue前に収録した場合にも、最後の1区間に配送とprovider側の検査、署名、収録を要する。343,216,384 Bの資料を転送するだけでも、残時間を1秒と仮定すれば最低2.746 Gbit/sを要する。これは生データ1コピーの下限で、実効帯域と残時間は未測定。時計の更新刻みを実ブロック間隔と同一視しない。現在の通常経路は元のOriginal・provider割当を選択枝で認証するため、遅い収録の場合は失効を記録する。受付時の採択契約がfast closeを使う場合は固有の受付述語を用いる。 [Original受付](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs)・[通常の選択状態と配送](../../misaka/apps/cli/src/paid_submission/panel_archive.rs)
+
+[正式会期のsetup時間](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/setup-timing.json)・[起動時の2 Job見積もり](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/fresh-eight-exec-window-01/runtime-eight-1797047687349469000/lifecycle-admitted.json)・[モデル規模別の計測](testnet12-model-throughput.md)・[公開Mass・帯域の実測と未測定範囲](testnet12-public-capacity-evidence.md)
+
 | 遷移 | 入力・権限・共有資源 | 保存・観測および再開 | 根拠と実装 |
 | --- | --- | --- | --- |
 | 採択・採掘設定 → EXEC登録 | 採択済みmodel/rule、Miner認可、選択枝の正規準備と登録窓、予約に使う実UTXOと署名、空きMassとCourt・資料容量。初回setupでは鍵・費用入力・元窓・仕事入力を検査し、起動後は選択親の実残量と元契約を照合する。 | 静的な重複入力チェック、選択枝のunsigned quote、候補blue/DAA、登録署名journal。登録前に選択点が変われば再照合。 | [RFC-0004](../rfc/0004-fow1-execution-and-ticket.md)・[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md)・[登録worker](../../misaka/apps/cli/src/paid_submission.rs#L1709) |
@@ -16,6 +33,8 @@
 通常seriesには、選択Originalの受理後に先行Jobのarchive配送完了を待つ直列処理があった。配送は再送と元PANEL窓の終端まで続く場合がある。変更後は配送専用スレッドとTokio I/O driverで同期推論中もネットワーク配送を進める。配送は引き続き直列とし、キューの上限を検証済みmanifestの件数に固定する。復元と新規配送を合わせて、各行から最大1件を送る。ローカル結果の永続化前に停止した場合は、受付窓内の再送でprovider側の認証済み完了またはoffsetを照合する。受付窓を過ぎた再開は元契約に従って期限切れを記録する。Nodeの通常carrier、Bond、既存Court予約、署名、元期限は既存の入口で照合する。FastFinal600のresident Nodeは別途、既存の署名グループを優先しつつEXEC・Final・Original・資料供給・証拠処理を巡回する。署名済みcarrierが実際に枠を占有する場合は共有搬送の制約として観測する。[residentの選定処理](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining.rs#L173)
 
 回帰 `a_pending_archive_does_not_block_the_next_miner_job` は、Minerのスレッドを意図的にブロックして、配送の開始通知、キューの明示上限、先行配送を保留したままの2件目投入、先行配送の失敗後の2件目配送と最終失敗報告を検査する。 `pending_archive_is_restored_from_its_immutable_job_binding` は、配送予定の永続化後の再開、固定provider、元Original SHA-256、結果未作成を検査する。既存の `resumed_archive_outcome_binds_the_original_and_provider` は、保存済み結果を同一Originalとproviderに束縛する。固定候補でこれらのCLI回帰を実行する。Rustビルドと実網検証は未実施。
+
+固定BlueのPANEL providerは、選択済みOriginalの完成archiveをclose前に検証する。署名時は、選択intake、元policyと資料保持期限、manifestのダイジェスト、退役記録、開いたディレクトリとpayloadのファイル同一性・サイズ・変更時刻を再照合する。検証結果はプロセス内で当該intakeの行数まで保持し、再起動後や照合不一致時は資料を再検証する。合意上のOriginalはPANEL close Blueの直前まで受理され得る。通常CLIの配送開始には選択tipの親状態にOriginal receiptが必要なので、連続するBlueでcloseの1つ前に受理されたOriginalは配送可能になる前に受付窓が閉じる。2つ前の受理でも最終の1区間に配送・必要な検証・署名・提出が収まる必要がある。この制約は固定Blueの契約に適用される。[Provider](../../misaka/apps/cli/src/paid_submission/panel_archive/follow.rs)・[配送受付](../../misaka/apps/cli/src/paid_submission/panel_archive.rs#L43)・[Original受付境界](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs#L218)
 
 隔離統合では先行Original、実配送開始から終了までの記録、後続の正規EXEC registration・実推論開始、先行元期限と予約、双方の自然当選結果を同じrunへひも付ける。配送の遅延と中断・復旧、先行元責任が残る状態での次Job、配賦容量不足による正規拒否、4台の枝一致を記録する。今回の静的確認から600秒周期の達成は判定できない。
 

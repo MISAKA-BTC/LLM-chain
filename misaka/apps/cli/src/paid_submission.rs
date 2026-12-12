@@ -956,53 +956,73 @@ pub async fn review_g14_claim(ctx: &Ctx, pinned: Hash64, claim: Hash64, require_
     Ok(())
 }
 
+use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ProviderArchiveV1;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PanelMaterial { claim: Hash64, original_block: Hash64, material: Hash64 }
+
+async fn validate_panel_archive(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    head: &kaspa_rpc_core::RpcHeader, close: Hash64, slot: u64, claim: Hash64, original: Hash64,
+    directory: &Path, manifest: ProviderArchiveV1,
+) -> Result<PanelMaterial, CliError> {
+    use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork;
+    if manifest.genesis != node.params.genesis.hash || manifest.close != close || manifest.slot != slot
+        || manifest.claim != claim || manifest.original_block != original
+        || !view.state.qf1_panel_intake_slot_matches(close, slot, claim, original) {
+        return Err(error("material manifest differs from the selected PANEL intake"));
+    }
+    let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let close_body = qf1_source_body(node, &view.state, close).await?;
+    let origin = qf1_source_body(node, &view.state, original).await?;
+    let work = HistoryWork::from_original(chain, &view.state, claim, &origin, &close_body)
+        .map_err(error)?.ok_or_else(|| error("selected Original material is unavailable"))?;
+    let directory = directory.to_path_buf();
+    let material = tokio::task::spawn_blocking(move || {
+        manifest.validate(&directory, Hash64::from_bytes(chain), &work)?;
+        Ok::<_, std::io::Error>(manifest.commitment())
+    }).await.map_err(error)?.map_err(error)?;
+    Ok(PanelMaterial { claim, original_block: original, material })
+}
+
 pub async fn prepare_panel_assignments(
     ctx: &Ctx, pinned: Hash64, close: Hash64, materials: Option<&Path>, received: Option<&Path>, provider_seed: &Path, output: &Path,
 ) -> CliResult {
-    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy_by_id};
-    use libcrux_ml_dsa::ml_dsa_87;
-    use misaka_cli::paid_hex64::{randomness, read, seed};
-    use std::io::Write;
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Material { claim: Hash64, original_block: Hash64, material: Hash64 }
-
     let node = wallet::connect(ctx).await?;
     let (view, head) = selected_carriage(&node, pinned).await?;
-    let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
     let review = selected_panel_intake(&node, &view.state, &head, close, head.daa_score, None).await?;
-    let policy = public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
-    let intake = review.rows;
-    let supplied: Vec<Material> = if let Some(directory) = received {
-        use kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork;
-        use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_archive::ProviderArchiveV1;
-
-        let close_body = qf1_source_body(&node, &view.state, close).await?;
-        let mut supplied = Vec::with_capacity(intake.len());
-        for (slot, claim, row) in &intake {
+    let supplied = if let Some(directory) = received {
+        let mut supplied = Vec::with_capacity(review.rows.len());
+        for (slot, claim, row) in &review.rows {
             let directory = directory.join(claim.to_string()).join(row.original_block.to_string());
-            let manifest: ProviderArchiveV1 =
-                serde_json::from_slice(&read(&directory.join("manifest.json"), 4096).map_err(error)?).map_err(error)?;
-            if manifest.genesis != node.params.genesis.hash || manifest.close != close || manifest.slot != *slot
-                || manifest.claim != *claim || manifest.original_block != row.original_block
-                || !view.state.qf1_panel_intake_slot_matches(close, *slot, *claim, row.original_block) {
-                return Err(error("material manifest differs from the selected PANEL intake"));
-            }
-            let origin = qf1_source_body(&node, &view.state, row.original_block).await?;
-            let work = HistoryWork::from_original(chain, &view.state, *claim, &origin, &close_body)
-                .map_err(error)?.ok_or_else(|| error("selected Original material is unavailable"))?;
-            let material = tokio::task::spawn_blocking(move || {
-                manifest.validate(&directory, Hash64::from_bytes(chain), &work)?;
-                Ok::<_, std::io::Error>(manifest.commitment())
-            }).await.map_err(error)?.map_err(error)?;
-            supplied.push(Material { claim: *claim, original_block: row.original_block, material });
+            let bytes = misaka_cli::paid_hex64::read(&directory.join("manifest.json"), 4096).map_err(error)?;
+            let manifest = serde_json::from_slice(&bytes).map_err(error)?;
+            supplied.push(validate_panel_archive(&node, &view, &head, close, *slot, *claim, row.original_block,
+                &directory, manifest).await?);
         }
         supplied
     } else {
         let path = materials.ok_or_else(|| error("PANEL preparation requires received archives or an external commitment list"))?;
-        serde_json::from_slice(&read(path, 64 << 10).map_err(error)?).map_err(error)?
+        serde_json::from_slice(&misaka_cli::paid_hex64::read(path, 64 << 10).map_err(error)?).map_err(error)?
     };
+    sign_panel_assignments(&node, &view, &head, close, review, supplied, provider_seed, output).await
+}
+
+async fn sign_panel_assignments(
+    node: &wallet::NodeView, view: &kaspa_consensus_core::palw_state_carriage_rpc_v1::PalwStateCarriageVerifiedV1,
+    head: &kaspa_rpc_core::RpcHeader, close: Hash64,
+    review: kaspa_consensus_core::palw_tb1::panel_policy::SelectedPanelIntake,
+    supplied: Vec<PanelMaterial>, provider_seed: &Path, output: &Path,
+) -> CliResult {
+    use kaspa_consensus_core::palw_tb1::panel_policy::{MATERIAL_DOMAIN, public_panel_policy_by_id};
+    use libcrux_ml_dsa::ml_dsa_87;
+    use misaka_cli::paid_hex64::{randomness, seed};
+    use std::io::Write;
+    let pinned = head.hash;
+    let (_, chain) = panel_policy_context(&node.params, head.daa_score)?;
+    let policy = public_panel_policy_by_id(&node.params, review.policy).map_err(error)?;
+    let intake = review.rows;
     if supplied.len() != intake.len()
         || node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
         return Err(error("PANEL policy, assignment count or selected tip differs"));
@@ -1023,7 +1043,7 @@ pub async fn prepare_panel_assignments(
     }
     let rows: Vec<_> = signatures.iter().map(|(material, sig)| (*material, sig)).collect();
     let packet = policy.carrier(close, &rows);
-    let target = selected_panel_intake(&node, &view.state, &head, close, head.daa_score, Some(&packet)).await?.target_blue;
+    let target = selected_panel_intake(node, &view.state, head, close, head.daa_score, Some(&packet)).await?.target_blue;
     if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned { return Err(error("PANEL intake changed")); }
     let dir = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
@@ -1729,6 +1749,7 @@ async fn mine_authorized_assignment(
     let mut inputs_checked = false;
     let mut last_tip = None;
     let mut prepared = None;
+    let mut reserved_parent = None;
     loop {
         let tip = worker_sink(&node).await?;
         if last_tip == Some(tip) {
@@ -1778,6 +1799,9 @@ async fn mine_authorized_assignment(
         if let Some(stage) = registration_resume::restore(journal, registration_output)? {
             return registration_resume::drive(ctx, &node, stage, selector, assignment, registration_output, miner, original_output, checkpoint, &route).await;
         }
+        if reserved_parent.is_none() {
+            reserved_parent = miner_signing::Registration::retained_parent(journal)?;
+        }
         let ready = view.state.tb1_common_joint_ready(assignment).map_err(error)?;
         if ready.is_none()
             && let Some(exec) = selected_unready_exec(&view.state, view.parent, assignment)?
@@ -1789,26 +1813,38 @@ async fn mine_authorized_assignment(
                 "blueLimit":exec.vss_and_freeze_blue[5],"daaLimit":exec.release_from_daa,"nextAction":"stop"}));
             return Err(expired);
         }
+        if let Some(guard) = guard { guard.record_assignment(&view.state, assignment)?; }
+        if head.daa_score >= intent.deadline() {
+            if worker_sink(&node).await? != tip { continue; }
+            return Err(expired_mining_window("registration", serde_json::json!(assignment), &head, view.parent, None, Some(intent.deadline())));
+        }
+        if reserved_parent.is_some_and(|parent| parent != tip) {
+            if let Some(ready) = &ready
+                && let Some(pair) = view.state.tb1_prepared_mining_pair(ready.block, view.parent).map_err(error)?
+                && !pair.exec().registration_open_at(head.blue_score, head.daa_score)
+            {
+                if worker_sink(&node).await? != tip { continue; }
+                return Err(expired_mining_window("exec_close", serde_json::json!(assignment), &head, view.parent,
+                    Some(pair.exec().close_blue_score), Some(pair.exec().release_from_daa)));
+            }
+            // The completed base packet may resume if its parent is selected
+            // again. Its authorization remains consumed on every other parent.
+            continue;
+        }
         let fresh_admission = if let Some(guard) = guard {
-            guard.record_assignment(&view.state, assignment)?;
             guard.at_parent(&node, &view, &head, Some(assignment), true).await?
         } else {
             follow_on::Decision::Admit
         };
         if fresh_admission == follow_on::Decision::Stop { return Ok(()); }
-        // A tip change while confirming expiry can precede the first input check.
         if !inputs_checked {
             check_new_miner_output(original_output)?;
             checked_miner_job(&intent, &miner)?;
-            if head.daa_score < intent.deadline() && let Some(ref mut group) = signers {
+            if let Some(ref mut group) = signers {
                 panel_directions::warm(group, journal).await?;
                 eprintln!("miner native payee setup finished after {} ms", started.elapsed().as_millis());
             }
             inputs_checked = true;
-        }
-        if head.daa_score >= intent.deadline() {
-            if worker_sink(&node).await? != tip { continue; }
-            return Err(expired_mining_window("registration", serde_json::json!(assignment), &head, view.parent, None, Some(intent.deadline())));
         }
         if model.is_none() {
             match intent.preload(&node.params, &view.state, head.daa_score) {
@@ -1948,10 +1984,21 @@ async fn mine_authorized_assignment(
         };
         let stages = reserved.ok_or_else(|| error("missing miner signing reservation"))?.complete(&packet)?;
         eprintln!("EXEC registration retained {} ms after candidate", accepted_clock.elapsed().as_millis());
-        if let Some(signers) = signers {
-            let sink = worker_sink(&node).await?;
-            if sink != tip { return Err(error(format!("EXEC retained before PANEL: requested parent {tip}, selected tip {sink}"))); }
-            panel_directions::attach_journaled(&node, &view.state, assignment, tip, daa, &mut packet, signers, Some(&stages)).await?;
+        reserved_parent = Some(tip);
+        if signers.is_some() && worker_sink(&node).await? != tip {
+            last_tip = None;
+            continue;
+        }
+        if let Some(group) = signers.take() {
+            if let panel_directions::Attachment::SelectedTipChanged(why) =
+                panel_directions::attach_journaled(&node, &view.state, assignment, tip, daa, &mut packet, group, Some(&stages)).await?
+            {
+                eprintln!("{}", why.msg);
+                signers = signer_bytes.as_deref().map(panel_directions::from_bytes).transpose()?;
+                inputs_checked = false;
+                last_tip = None;
+                continue;
+            }
             eprintln!("EXEC payee group retained {} ms after candidate", accepted_clock.elapsed().as_millis());
         }
         check_miner_registration_packet(&node.params, &view.state, &miner, &packet)?;

@@ -1,5 +1,5 @@
 //! One miner's finite authorizations. Other participants follow selected state independently.
-use super::{assignment::Assignment, follow_on::{self, AssignmentPin, JobGuard, RoleInputs, Target}, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment, signing_journal};
+use super::{assignment::Assignment, follow_on::{self, AssignmentPin, JobGuard, RoleInputs, Target}, MinerInputs, PaidCheckpointPin, error, mine_authorized_assignment, registration_resume, signing_journal};
 use crate::{CliResult, node::Ctx};
 use kaspa_consensus_core::{Hash64, tx::TransactionOutpoint};
 use serde::{Deserialize, Serialize};
@@ -137,6 +137,18 @@ impl ArchiveDelivery {
         signing_journal::retain(&Self::intent_path(&self.directory), &self.binding, 4096)
     }
 
+    fn record(
+        directory: PathBuf, miner: PathBuf, genesis: Hash64, manifest: Hash64,
+        assignment: Assignment, provider: std::net::SocketAddr, original_sha256: String,
+    ) -> Result<Self, crate::CliError> {
+        let delivery = Self {
+            miner, directory,
+            binding: ArchiveBinding { version: 1, genesis, manifest, assignment, provider, original_sha256 },
+        };
+        delivery.retain()?;
+        Ok(delivery)
+    }
+
     fn restore(
         directory: PathBuf, miner: PathBuf, genesis: Hash64, manifest: Hash64,
         assignment: Assignment, provider: std::net::SocketAddr,
@@ -175,6 +187,68 @@ impl ArchiveDelivery {
     }
 }
 
+/// A process can stop after Original submission and before recording the
+/// archive handoff. Authenticate it without driving or signing any miner job.
+async fn selected_archive_original(
+    ctx: &Ctx, directory: &Path, miner: &Path, genesis: Hash64, selector: Assignment,
+    inputs: &MinerInputs, checkpoint: Option<PaidCheckpointPin>,
+) -> Result<Option<String>, crate::CliError> {
+    use kaspa_consensus_core::{
+        hashing::tx::hash, palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+        palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG, tx::Transaction,
+    };
+    let output = directory.join("original.json");
+    let bytes = misaka_cli::paid_hex64::read(&output, 64 << 20).map_err(error)?;
+    let stage: super::SignedStage = serde_json::from_slice(&bytes).map_err(error)?;
+    let native = stage.transactions.into_iter().map(Transaction::try_from).collect::<Result<Vec<_>, _>>().map_err(error)?;
+    let job = Moe2AwardReference::from_transactions(&native).map_err(|why| error(why.reason()))?;
+    let node = crate::wallet::connect(ctx).await?;
+    super::check_paid_profile(&node).await?;
+    if stage.genesis != genesis || node.params.genesis.hash != genesis || job.slot != inputs.miner.slot() {
+        return Err(error("saved archive Original differs from the series genesis or slot"));
+    }
+    let anchor = match checkpoint { Some(pin) => Some(pin.open(&node).await?), None => None };
+    let registration = directory.join("registration.json");
+    loop {
+        let tip = super::worker_sink(&node).await?;
+        let (view, _) = super::selected_carriage(&node, tip).await?;
+        if let Some(anchor) = anchor { anchor.check(&node).await?; }
+        if super::worker_sink(&node).await? != tip { continue; }
+        let Some((block, _)) = view.state.qf1_original_receipt(job.claim) else { return Ok(None) };
+        let Some(assignment) = selector.resolve(&view.state, genesis, &registration)? else { return Ok(None) };
+        let (receipt, certificate) = view.state.read_certified_exec(view.parent, job.close).map_err(error)?;
+        if receipt.preparation_for(job.close).and_then(|block| view.state.tb1_common_preparation_assignment(block)) != Some(assignment) {
+            return Err(error("selected archive Original differs from its authorized assignment"));
+        }
+        let journal = registration_resume::journal_path(&registration, genesis, assignment, miner,
+            &inputs.registration_bytes, &inputs.miner_bytes, inputs.signer_bytes.as_deref(), inputs.route.shared())?;
+        let registration_stage = registration_resume::restore(&journal, &registration)?
+            .ok_or_else(|| error("saved archive Original lacks its signed registration"))?;
+        let signed = registration_stage.transactions.into_iter().map(Transaction::try_from)
+            .collect::<Result<Vec<_>, _>>().map_err(error)?;
+        let mut closes = signed.iter().filter(|tx| tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG));
+        let close = closes.next().ok_or_else(|| error("missing signed archive EXEC registration"))?;
+        if closes.next().is_some() || registration_stage.genesis != genesis
+            || registration_stage.pinned_block != receipt.selected_parent()
+        {
+            return Err(error("saved archive registration differs from the selected EXEC"));
+        }
+        let attempt = registration_resume::CertifiedAttempt::recorded(&registration, genesis, hash(close), job.slot)?
+            .ok_or_else(|| error("saved archive Original lacks its certified miner attempt"))?;
+        if (attempt.close, attempt.certificate) != (job.close, certificate.certificate()) {
+            return Err(error("saved archive Original differs from the certified miner attempt"));
+        }
+        let original = super::qf1_source_body(&node, &view.state, block).await?;
+        if !view.state.qf1_panel_intake_slot_matches(job.close, job.slot, job.claim, block)
+            || !super::contains_signed_group(&original.transactions, &native)
+            || Moe2AwardReference::from_transactions(original.transactions.iter()).ok() != Some(job)
+        {
+            return Err(error("selected archive receipt differs from the signed Original group"));
+        }
+        if super::worker_sink(&node).await? == tip { return Ok(Some(follow_on::sha(&bytes))); }
+    }
+}
+
 async fn with_archive_deliveries<Mine, Mining, Deliver, Delivery>(
     jobs: usize,
     mine: Mine,
@@ -184,24 +258,52 @@ where
     Mine: FnOnce(tokio::sync::mpsc::Sender<ArchiveDelivery>) -> Mining,
     Mining: std::future::Future<Output = CliResult>,
     Deliver: FnMut(ArchiveDelivery) -> Delivery + Send + 'static,
-    Delivery: std::future::Future<Output = CliResult>,
+    Delivery: std::future::Future<Output = CliResult> + 'static,
 {
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<ArchiveDelivery>(jobs);
     // The CLI's current-thread runtime can be blocked by synchronous inference.
-    // Give the serial archive queue its own thread and async I/O driver.
+    // Keep transfer progress independent of synchronous inference. A slow
+    // provider may occupy one transfer, while another serves the next job.
     let archive = tokio::task::spawn_blocking(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(error)?;
-        runtime.block_on(Box::pin(async {
+        let tasks = tokio::task::LocalSet::new();
+        tasks.block_on(&runtime, async move {
+            const MAX_ACTIVE_PROVIDERS: usize = 2;
+            let mut pending = std::collections::VecDeque::<ArchiveDelivery>::new();
+            let mut active = HashSet::new();
+            let mut transfers = tokio::task::JoinSet::new();
+            let mut input_open = true;
             let mut result = Ok(());
-            while let Some(job) = receiver.recv().await {
-                let directory = job.directory.clone();
-                if let Err(why) = deliver(job).await {
-                    eprintln!("PANEL archive delivery failed for {}: {}", directory.display(), why.msg);
-                    result = result.and(Err(why));
+            loop {
+                while active.len() < MAX_ACTIVE_PROVIDERS {
+                    let Some(index) = pending.iter().position(|job| !active.contains(&job.binding.provider)) else { break };
+                    let job = pending.remove(index).expect("queued archive index");
+                    let provider = job.binding.provider;
+                    active.insert(provider);
+                    let directory = job.directory.clone();
+                    let transfer = deliver(job);
+                    transfers.spawn_local(async move { (provider, directory, transfer.await) });
+                }
+                if !input_open && transfers.is_empty() {
+                    break;
+                }
+                tokio::select! {
+                    next = receiver.recv(), if input_open => match next {
+                        Some(job) => pending.push_back(job),
+                        None => input_open = false,
+                    },
+                    Some(completed) = transfers.join_next(), if !transfers.is_empty() => {
+                        let (provider, directory, outcome) = completed.map_err(error)?;
+                        active.remove(&provider);
+                        if let Err(why) = outcome {
+                            eprintln!("PANEL archive delivery failed for {}: {}", directory.display(), why.msg);
+                            result = result.and(Err(why));
+                        }
+                    }
                 }
             }
             result
-        }))
+        })
     });
     let mining = Box::pin(mine(sender)).await;
     let archived = archive.await.map_err(error)?;
@@ -394,7 +496,7 @@ pub(crate) async fn run(
         // loop, so an older registration wait cannot prevent their recovery.
         let mut recovered = HashSet::new();
         let mut recorded_prior = Vec::with_capacity(pending.len());
-        for (index, (selector, miner, _, provider, _)) in pending.iter().enumerate() {
+        for (index, (selector, miner, inputs, provider, _)) in pending.iter().enumerate() {
             let dir = root.join(selector.directory_name());
             if ArchiveDelivery::intent_path(&dir).try_exists().map_err(error)? {
                 let assignment = selector.resolve(index, &recorded_prior)?;
@@ -404,6 +506,18 @@ pub(crate) async fn run(
                     .ok_or_else(|| error("recorded archive duty disappeared"))?;
                 archives.try_send(delivery).map_err(error)?;
                 recovered.insert(index);
+            } else if let Some(provider) = provider
+                && dir.join("original.json").try_exists().map_err(error)?
+                && !dir.join("expired.json").try_exists().map_err(error)?
+            {
+                let assignment = selector.resolve(index, &recorded_prior)?;
+                if let Some(digest) = selected_archive_original(ctx, &dir, miner, series.genesis, assignment, inputs, checkpoint).await? {
+                    let delivery = ArchiveDelivery::record(
+                        dir.clone(), miner.clone(), series.genesis, manifest_digest, assignment, *provider, digest,
+                    )?;
+                    archives.try_send(delivery).map_err(error)?;
+                    recovered.insert(index);
+                }
             }
             recorded_prior.push(JobGuard::recorded_assignment(&dir, series.genesis)?);
         }
@@ -454,13 +568,10 @@ pub(crate) async fn run(
             }
             prior.push(JobGuard::recorded_assignment(&dir,series.genesis)?);
             if let Some(provider) = provider && !recovered.contains(&index) && output.try_exists().map_err(error)? {
-                let original_sha256 = ArchiveDelivery::original_digest(&dir).await?;
-                let delivery = ArchiveDelivery {
-                    miner, directory: dir,
-                    binding: ArchiveBinding { version: 1, genesis: series.genesis, manifest: manifest_digest,
-                        assignment, provider, original_sha256 },
-                };
-                delivery.retain()?;
+                let digest = ArchiveDelivery::original_digest(&dir).await?;
+                let delivery = ArchiveDelivery::record(
+                    dir, miner, series.genesis, manifest_digest, assignment, provider, digest,
+                )?;
                 archives.try_send(delivery).map_err(error)?;
             }
         }
@@ -535,7 +646,10 @@ mod tests {
                 assert!(queue.try_send(archive_job(PathBuf::from("first"))).is_ok());
                 // Deliberately block the Miner runtime as synchronous inference does.
                 archive_started.recv_timeout(timeout).unwrap();
-                assert!(queue.try_send(archive_job(PathBuf::from("second"))).is_ok());
+                let mut second = archive_job(PathBuf::from("second"));
+                second.binding.provider.set_port(1235);
+                assert!(queue.try_send(second).is_ok());
+                tokio::time::timeout(timeout, delivered).await.unwrap().unwrap();
                 advanced.send(()).unwrap();
                 Ok(())
             },
@@ -556,22 +670,23 @@ mod tests {
             },
         )).await.expect("both worker paths must progress");
         assert_eq!(result.unwrap_err().msg, "first archive failed");
-        delivered.await.unwrap();
     }
 
     #[tokio::test]
     async fn pending_archive_is_restored_from_its_immutable_job_binding() {
         let directory = tempfile::tempdir().unwrap();
-        fs::write(directory.path().join("original.json"), b"original").unwrap();
-        let job = archive_job(directory.path().to_owned());
-        job.retain().unwrap(); // Simulate termination before enqueue or delivery.
-        let provider = job.binding.provider;
-        drop(job);
-
+        let provider = "127.0.0.1:1234".parse().unwrap();
         let restore = |provider| ArchiveDelivery::restore(
             directory.path().to_owned(), PathBuf::from("miner"),
             Hash64::default(), Hash64::default(), Assignment::Exact(Hash64::default()), provider,
         );
+        fs::write(directory.path().join("original.json"), b"original").unwrap();
+        assert!(restore(provider).unwrap().is_none());
+        // Record the verified bytes before either enqueue or delivery.
+        ArchiveDelivery::record(
+            directory.path().to_owned(), PathBuf::from("miner"), Hash64::default(), Hash64::default(),
+            Assignment::Exact(Hash64::default()), provider, follow_on::sha(b"original"),
+        ).unwrap();
         let restored = restore(provider).unwrap().unwrap();
         assert_eq!(ArchiveDelivery::original_digest(&restored.directory).await.unwrap(), restored.binding.original_sha256);
         assert!(restore("127.0.0.1:4321".parse().unwrap()).is_err());

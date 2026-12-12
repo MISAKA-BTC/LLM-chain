@@ -203,7 +203,11 @@ async fn assemble_stages(
     transactions.extend(programs.values().map(|tx| kaspa_rpc_core::RpcTransaction::from(*tx)));
     let mut packet = serde_json::json!({"point":view.parent,"transactions":transactions});
     let signers = panel_directions::from_bytes(&read(signers, 64 << 10).map_err(error)?)?;
-    panel_directions::attach_journaled(&node, &view.state, epoch.assignment, tip, daa, &mut packet, signers, journal.as_ref()).await?;
+    if let panel_directions::Attachment::SelectedTipChanged(why) =
+        panel_directions::attach_journaled(&node, &view.state, epoch.assignment, tip, daa, &mut packet, signers, journal.as_ref()).await?
+    {
+        return Err(why);
+    }
     let payees = packet["panelPayees"].as_array().ok_or_else(|| error("missing verified shared PANEL payees"))?;
     if payees.len() != policy.candidates.len() {
         return Err(error("shared EXEC requires signed payee directions covering the selected PANEL"));

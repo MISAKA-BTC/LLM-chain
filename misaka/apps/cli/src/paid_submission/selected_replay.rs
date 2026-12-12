@@ -343,6 +343,8 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, r
                     Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue,
                     Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                         eprintln!("{e}");
+                        // The local model fetch can finish while the selected tip is unchanged.
+                        last_tip = None;
                         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                         continue;
                     }

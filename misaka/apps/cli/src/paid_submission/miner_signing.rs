@@ -6,6 +6,7 @@ use super::{
     signing_journal::{self, Journal, Pending, Step, digest},
 };
 use crate::CliError;
+use kaspa_consensus_core::Hash64;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -17,6 +18,19 @@ pub(super) struct Registration {
 }
 
 impl Registration {
+    pub(super) fn retained_parent(path: &Path) -> Result<Option<Hash64>, CliError> {
+        let Some(request) = signing_journal::read::<Value>(&path.with_extension("reserved"), 4096)? else {
+            return Ok(None);
+        };
+        let binding = serde_json::from_value(request["binding"].clone()).map_err(error)?;
+        let parent = serde_json::from_value(request["pin"]["parent"].clone()).map_err(error)?;
+        let journal = Journal::resume(&path.with_extension("stages"), binding)?;
+        if journal.inspect::<Value>(NAME, &request, LIMIT)?.is_none() {
+            return Err(error("protected stop: miner reservation lost its signed result"));
+        }
+        Ok(Some(parent))
+    }
+
     pub(super) fn reserve(path: &Path, pin: &Value, report: &Value) -> Result<(Self, Option<Value>), CliError> {
         // The existing journal's filename already commits to genesis, assignment,
         // route, working directory, authorization files and signer list.
@@ -85,5 +99,19 @@ mod tests {
         assert!(Registration::reserve(&path, &pin, &pin).is_err());
         std::fs::remove_dir_all(path.with_extension("stages")).unwrap();
         assert!(Registration::reserve(&path, &pin, &pin).is_err());
+    }
+
+    #[test]
+    fn completed_reservation_identifies_its_original_parent_on_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("grant.json");
+        let parent = Hash64::from_u64_word(7);
+        let pin = json!({"parent":parent,"blue":2962,"daa":1475});
+        assert_eq!(Registration::retained_parent(&path).unwrap(), None);
+        let (reservation, _) = Registration::reserve(&path, &pin, &pin).unwrap();
+        assert!(Registration::retained_parent(&path).is_err());
+        reservation.complete(&json!({"transactions":[{"signatureScript":"aabbcc"}]})).unwrap();
+        assert_eq!(Registration::retained_parent(&path).unwrap(), Some(parent));
+        assert!(Registration::reserve(&path, &json!({"parent":Hash64::default()}), &pin).is_err());
     }
 }
