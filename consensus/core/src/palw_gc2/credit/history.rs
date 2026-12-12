@@ -140,6 +140,77 @@ mod tests {
     }
 
     #[test]
+    fn parallel_winners_credit_only_their_execution_anchors_and_never_multiply_depth() {
+        use crate::palw_gc2::attestation::tests::verified_credit_fixture;
+
+        let bootstrap = id(1);
+        let common = id(2);
+        let provisional = id(3);
+        let first = id(10);
+        let child = id(50);
+        let mut parents = BTreeMap::from([(common, bootstrap), (provisional, common), (child, first)]);
+        let mut base = CertifiedCreditIndex::default();
+        let (work, subject, cert) = verified_credit_fixture(common, 1, id(1000), false);
+        base.apply(&cert, &work, &subject).unwrap().unwrap();
+        let (later, later_subject, later_cert) = verified_credit_fixture(child, 2, id(1001), false);
+
+        // The signed fixture gives each distinct slot and numerical input one unit of work.
+        // Reuse the same certificates for duplicate delivery, reversed arrival and undo.
+        for siblings in [false, true] {
+            let winners: Vec<_> = (0..32u64)
+                .map(|i| {
+                    let anchor = if siblings { id(10 + i) } else { first };
+                    parents.insert(anchor, provisional);
+                    verified_credit_fixture(anchor, 3 + i, id(1002 + i), false)
+                })
+                .collect();
+            let read = |hash| Ok::<_, ()>(parents.get(&hash).copied());
+            let head = |index: &CertifiedCreditIndex| index.secure_head(bootstrap, parents.len(), read).unwrap();
+            let frontier = |index: &CertifiedCreditIndex, tip, weight: u64, depth| {
+                index.confirmation_frontier(tip, bootstrap, Uint512::from(weight), depth, parents.len(), read).unwrap()
+            };
+            for count in [2, 4, 8, 16, 32] {
+                let batch = &winners[..count];
+                let mut index = base.clone();
+                let mut reverse = base.clone();
+                let mut undos = Vec::new();
+                for (work, subject, cert) in batch {
+                    undos.push(index.apply(cert, work, subject).unwrap().unwrap());
+                    assert_eq!(index.apply(cert, work, subject), Ok(None));
+                }
+                for (work, subject, cert) in batch.iter().rev() {
+                    reverse.apply(cert, work, subject).unwrap().unwrap();
+                }
+                assert_eq!(index.root().unwrap(), reverse.root().unwrap());
+                let per_branch = if siblings { 1 } else { count as u64 };
+                for (work, _, _) in batch {
+                    assert_eq!(index.own(work.execution_anchor), Uint512::from(per_branch));
+                }
+                let best = head(&index);
+                let expected = batch.iter().map(|(w, _, _)| w.execution_anchor)
+                    .max_by(|a, b| a.as_byte_slice().cmp(b.as_byte_slice())).unwrap();
+                assert_eq!((best.anchor, best.score), (expected, Uint512::from(1 + per_branch)));
+                assert_eq!(head(&reverse), best);
+                assert_eq!(frontier(&index, best.anchor, per_branch, 1), common);
+                assert_eq!(frontier(&index, best.anchor, per_branch + 1, 1), bootstrap);
+                assert_eq!(frontier(&index, best.anchor, 1, 2), bootstrap);
+
+                // A real credited descendant adds exactly one step on its own branch.
+                let undo = index.apply(&later_cert, &later, &later_subject).unwrap().unwrap();
+                assert_eq!(head(&index), SecurityAnchorOrder { anchor: child, score: Uint512::from(2 + per_branch) });
+                assert_eq!(frontier(&index, child, per_branch + 1, 2), common);
+                assert_eq!(frontier(&index, child, 1, 3), bootstrap);
+                index.undo(&undo).unwrap();
+                assert_eq!(head(&index), best);
+                for undo in undos.iter().rev() {
+                    index.undo(undo).unwrap();
+                }
+                assert_eq!(index, base);
+            }
+        }
+    }
+
+    #[test]
     fn sums_shared_history_once_per_candidate_through_uncredited_parents() {
         let bootstrap = id(1);
         let mut index = CertifiedCreditIndex::default();

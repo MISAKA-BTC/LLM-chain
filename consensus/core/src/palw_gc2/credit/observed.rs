@@ -182,6 +182,29 @@ mod tests {
         assert_eq!(forward.checked_index().unwrap().own(h(2)), Uint512::from(1u64));
     }
     #[test]
+    fn gc2_conflicting_attempt_hides_all_parallel_credits_in_either_order() {
+        let profile = fixture_profile(h(1));
+        let independent = parts(profile, h(2), 1, h(10), false);
+        let a = parts(profile, h(2), 2, h(11), false);
+        let b = parts(profile, h(2), 2, h(12), false);
+        assert_eq!(a.1.attempt, b.1.attempt);
+        assert_ne!(a.1.work_key, b.1.work_key);
+        for (first, second) in [(a, b), (b, a)] {
+            let mut observed = ObservedCreditIndex::new(profile).unwrap();
+            for (work, subject, certificate) in [independent, first] {
+                assert!(observed.insert_parts(&certificate, &work, &subject).unwrap());
+            }
+            assert_eq!(observed.checked_index().unwrap().own(h(2)), Uint512::from(2u64));
+            let (work, subject, certificate) = second;
+            assert!(matches!(
+                observed.insert_parts(&certificate, &work, &subject),
+                Err(ObservedCreditError::SafetyFault(CreditError::AttemptAlreadyCredited))
+            ));
+            assert!(matches!(observed.checked_index(), Err(ObservedCreditError::Poisoned)));
+        }
+    }
+
+    #[test]
     fn gc2_conflicting_verified_identities_never_expose_a_prefix_winner() {
         let profile = fixture_profile(h(1));
         let (a, sa, ca) = parts(profile, h(2), 1, h(3), false);

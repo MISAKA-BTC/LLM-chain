@@ -7,6 +7,19 @@ use kaspa_consensus_core::palw_gc2::{certificate::{CertificateEnvelope,VerifiedO
 use std::io::{self,Error,ErrorKind};
 fn invalid(s:impl std::fmt::Display)->Error {Error::new(ErrorKind::InvalidData,s.to_string())}
 fn pending(s:impl std::fmt::Display)->Error {Error::new(ErrorKind::WouldBlock,s.to_string())}
+// Never yield a Rayon worker holding the archive lock to unrelated jobs.
+// A private pair is shared by all scans. A caller already inside Rayon,
+// or a host without worker capacity, uses the original serial path.
+fn verification_pair() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    if rayon::current_thread_index().is_some() { return None; }
+    POOL.get_or_init(|| {
+        if std::thread::available_parallelism().ok()?.get() < 2 { return None; }
+        rayon::ThreadPoolBuilder::new().num_threads(2).stack_size(64 << 20)
+            .thread_name(|i| format!("gc2-history-{i}")).build().ok()
+    }).as_ref()
+}
+
 impl VirtualStateProcessor {
     fn gc2_relay_profile_v1(&self,id:Hash64)->io::Result<Gc2Profile> {
         let profile=self.native_redemption_params_v33.isolated_gc2_profile().ok_or(ErrorKind::Unsupported)?;
@@ -140,24 +153,70 @@ impl VirtualStateProcessor {
         Ok(checked)
     }
     pub(crate) fn gc2_observed_index_v1(&self,profile:Gc2Profile)->io::Result<ObservedCreditIndex> {
+        self.gc2_checked_history_read_v1(|| {
+            if self.gc2_certificate_archive.lock().metadata_count(profile).map_err(reader_store_io_error)? >= 2
+                && let Some(pool) = verification_pair()
+            {
+                match self.gc2_rebuild_observed_v1(profile, Some(pool)) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => (), // release both reservations before retry
+                    result => return result,
+                }
+            }
+            self.gc2_rebuild_observed_v1(profile, None)
+        })
+    }
+
+    fn gc2_checked_observation_v1<'a>(&self, profile: Gc2Profile, id: Hash64, original: Hash64,
+        bytes: &'a [u8]) -> io::Result<VerifiedObservedEnvelope<'a>> {
+        let (envelope, _) = self.gc2_authenticate_with_source_v1(profile, original, bytes, Some(id))?;
+        if envelope.certificate().certificate_id() != id {
+            return Err(invalid("GC2 archive key differs from verified historical certificate"));
+        }
+        Ok(envelope)
+    }
+
+    fn gc2_rebuild_observed_v1(&self, profile: Gc2Profile, pool: Option<&rayon::ThreadPool>)
+        -> io::Result<ObservedCreditIndex> {
         use kaspa_consensus_core::palw_gc2::credit::observed::ObservedCreditError;
         fn observed_error(e:ObservedCreditError)->io::Error{match e{
             ObservedCreditError::Resource(why)=>pending(why), ObservedCreditError::Limit=>pending("GC2 observed index limit"),
             other=>invalid(format!("GC2 observed index safety fault: {other:?}"))
         }}
         let mut index=ObservedCreditIndex::new(profile).map_err(observed_error)?;
-        let mut fail=None;
-        let result=self.gc2_certificate_archive.lock().for_each(profile,|id,original,bytes|{
-            let checked=self.gc2_authenticate_with_source_v1(profile,original,bytes,Some(id)).and_then(|(envelope,_)|{
-                if envelope.certificate().certificate_id()!=id{return Err(invalid("GC2 archive key differs from verified historical certificate"));}
-                index.observe(&envelope).map_err(observed_error)?;
+        let mut first: Option<(Hash64, CertificateFrameV1)> = None;
+        let mut fail = None;
+        let archive = self.gc2_certificate_archive.lock();
+        let result = archive.for_each(profile, |id, original, bytes| {
+            let checked = (|| -> io::Result<()> {
+                let right = || self.gc2_checked_observation_v1(profile, id, original, bytes);
+                if let Some(pool) = pool {
+                    // One leased copy plus the borrowed iterator row. Results
+                    // enter the index in archive order, never completion order.
+                    let Some((key, frame)) = first.take() else {
+                        first = Some((id, CertificateFrameV1::copy_from(profile, original, bytes)?));
+                        return Ok(());
+                    };
+                    let left = || self.gc2_checked_observation_v1(profile, key, frame.original_block(), frame.bytes());
+                    let (a, b) = pool.install(|| rayon::join(left, right));
+                    index.observe(&a?).map_err(observed_error)?;
+                    index.observe(&b?).map_err(observed_error)?;
+                } else {
+                    index.observe(&right()?).map_err(observed_error)?;
+                }
                 Ok(())
-            });
-            if let Err(e)=checked{fail=Some(e);return Err(StoreError::LocalResourceUnavailable("GC2 observation suspended".into()));}
+            })();
+            if let Err(e) = checked {
+                fail = Some(e);
+                return Err(StoreError::LocalResourceUnavailable("GC2 observation suspended".into()));
+            }
             Ok(())
         });
-        if let Some(e)=fail{return Err(e);}
+        if let Some(e) = fail { return Err(e); }
         result.map_err(reader_store_io_error)?;
+        if let Some((id, frame)) = first {
+            let verified = self.gc2_checked_observation_v1(profile, id, frame.original_block(), frame.bytes())?;
+            index.observe(&verified).map_err(observed_error)?;
+        }
         Ok(index)
     }
     pub(crate) fn gc2_submit_certificate_v1(&self, original:Hash64,bytes:&[u8])->io::Result<CertificateSubmitV1> {

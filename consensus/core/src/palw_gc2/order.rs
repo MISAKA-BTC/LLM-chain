@@ -300,6 +300,39 @@ mod tests {
     }
 
     #[test]
+    fn dag_parallel_fan_in_is_order_independent_and_never_truncates_a_declared_merge() {
+        let parent = header(vec![h(1)], 10);
+        let profile = fixture_profile(parent.hash);
+        for size in [2u64, 4, 8, 16, 32] {
+            let nodes: BTreeMap<_, _> = (0..size).map(|i| {
+                let mut side = header(vec![h(1)], 11);
+                let inner = Arc::make_mut(&mut side);
+                inner.nonce = 100 + i;
+                inner.finalize();
+                (side.hash, side)
+            }).collect();
+            let plan = |raw: &[Hash64]| effective_acceptance_order(
+                profile, parent.hash, raw, |b| Ok::<_, ()>(nodes.get(&b).cloned()),
+                |b, _| Ok(Some(b == h(1))),
+            );
+            let mut raw = vec![parent.hash];
+            raw.extend(nodes.keys().copied());
+            if size == 32 {
+                // The fixture admits 32 groups inclusive of the SecurityParent.
+                assert!(matches!(plan(&raw), Err(OrderError::Limit)));
+                raw.pop();
+            }
+            let a = plan(&raw).unwrap();
+            raw.reverse();
+            let b = plan(&raw).unwrap();
+            assert_eq!(a.blocks(), b.blocks());
+            assert_eq!(a.blocks().len(), raw.len());
+            assert_eq!(a.blocks()[0], parent.hash);
+            assert!(a.blocks()[1..].windows(2).all(|p| p[0].as_bytes() < p[1].as_bytes()));
+        }
+    }
+
+    #[test]
     fn gc2_effective_order_uses_original_parents_and_byte_order() {
         let parent = header(vec![h(1)], 10);
         let a = header(vec![parent.hash], 11);

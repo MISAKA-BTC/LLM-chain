@@ -19,6 +19,35 @@ pub(super) struct Worker{
 }
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn digest(raw:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(raw).as_array())}
+// Bound the amount of disclosure work per Final turn. Only retain one plan.
+// Cursor mutation happens after every preview has succeeded on the same view.
+fn select_final<T>(
+    queue: &mut VecDeque<Hash64>,
+    mut preview: impl FnMut(Hash64) -> io::Result<Option<(u64, T)>>,
+) -> io::Result<Option<T>> {
+    let mut best = None;
+    let mut ready = Vec::new();
+    let n = queue.len().min(8);
+    for &claim in queue.iter().take(n) {
+        if let Some((deadline, plan)) = preview(claim)? {
+            ready.push(claim);
+            let key = (deadline, claim.as_bytes());
+            if best.as_ref().is_none_or(|(k, _, _)| key < *k) {
+                best = Some((key, claim, plan));
+            }
+        }
+    }
+    queue.drain(..n);
+    if let Some((_, chosen, plan)) = best {
+        // Revisit the other ready claims before paging. Always preview anew.
+        for claim in ready.into_iter().rev().filter(|id| *id != chosen) {
+            queue.push_front(claim);
+        }
+        return Ok(Some(plan));
+    }
+    Ok(None)
+}
+
 impl Worker{
     pub(super) fn open(root:&Path,params:&Params)->io::Result<Option<Self>>{
         let Some(raw)=bounded_packet(&root.join("resident-mining-publication-v2.json"),16384)? else{return Ok(None)};
@@ -232,8 +261,12 @@ impl Worker{
                 if page.len()>256{return Err(invalid("native Original page exceeds resident polling bound"));}
                 self.claim_cursor=next;self.claims.extend(page.into_iter().map(|(claim,_)|claim));
             }
-            if let Some(claim)=self.claims.pop_front(){return self.preview(native,params,tip,epoch,1,claim)}
-            return Ok(None);
+            let mut queue = std::mem::take(&mut self.claims);
+            let choice = select_final(&mut queue, |claim| {
+                Ok(self.preview(native, params, tip, epoch, 1, claim)?.map(|plan| (plan.deadline, plan)))
+            });
+            self.claims = queue;
+            return choice;
         }
         if !self.allows(0){return Ok(None)}
         let mut cycles=None;
@@ -282,6 +315,28 @@ impl Worker{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn dag_final_turn_skips_unready_and_rechecks_other_ready_work() {
+        let h = Hash64::from_u64_word;
+        let mut queue: VecDeque<_> = (1..=32).map(h).collect();
+        let before = queue.clone();
+        let failed = select_final(&mut queue, |id| {
+            if id == h(7) { return Err(io::ErrorKind::WouldBlock.into()); }
+            Ok(Some((20, id)))
+        });
+        assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(queue, before);
+        let mut calls = 0;
+        let choice = select_final(&mut queue, |id| {
+            calls += 1;
+            Ok(if id == h(5) { Some((12, id)) } else if id == h(3) { Some((18, id)) } else { None })
+        }).unwrap();
+        assert_eq!((calls, choice), (8, Some(h(5))));
+        assert_eq!(queue.front(), Some(&h(3)));
+        assert_eq!(select_final(&mut queue, |id| Ok((id == h(9)).then_some((15,id)))).unwrap(), Some(h(9)));
+        assert_eq!(queue.front(), Some(&h(16)));
+    }
+
     fn configuration()->serde_json::Value{
         let h=Hash64::from_u64_word;
         serde_json::json!({"version":2,"genesis":h(1),"profile":h(2),"packetName":"mining.json","leases":[h(3)],

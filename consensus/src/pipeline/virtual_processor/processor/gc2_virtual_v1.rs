@@ -3,6 +3,7 @@
 //! extend the execution ledger only after the ordinary UTXO/native fold succeeds.
 use super::*;
 mod market_safety;
+mod parallel;
 use crate::model::stores::gc2_ledger::{self, DbGc2LedgerStore, Gc2VirtualSidecarV1, Gc2VirtualSidecarV2};
 use kaspa_consensus_core::palw_gc2::{credit::CertifiedCreditIndex,profile::Gc2Profile};
 
@@ -145,15 +146,15 @@ impl VirtualStateProcessor {
         }
         provisional.sort_unstable_by(|a,b|b.0.cmp(&a.0).then_with(||a.1.cmp(&b.1)));
         let mut choice=None;
-        for (_,candidate) in provisional{
+        for &(_,candidate) in &provisional{
             let mut diff=previous.utxo_diff.clone().to_reversed();
             let mut bonds=self.initial_active_bond_view();
             let tip=self.calculate_utxo_state_relatively_inner_v1(&virtual_read,&mut diff,&mut bonds,previous_tip,candidate,true)?;
             if tip!=candidate || !self.gc2_is_chain_ancestor_inner_checked_v1(winner,tip).map_err(local)?{continue}
-            let parents=vec![tip];
-            let raw=self.ghostdag_manager.ghostdag(&parents);
-            if !profile.active_at(self.window_manager.block_daa_window(&raw).map_err(local)?.daa_score){continue}
             let native=self.palw_historical_state_checked_v1(tip).map_err(local)?;
+            let (parents,raw)=self.gc2_parallel_parents(profile,&native,
+                provisional.iter().map(|&(_,id)|id))?;
+            if !profile.active_at(self.window_manager.block_daa_window(&raw).map_err(local)?.daa_score){continue}
             let multiset=self.utxo_multisets_store.get(tip).map_err(local)?;
             let parent_utxo=multiset.clone().finalize();
             let parent_evm=self.gc2_executed_evm_root_v1(tip)?;
