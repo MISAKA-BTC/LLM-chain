@@ -910,7 +910,7 @@ impl DbPalwStateV2Store {
             self.pruning_snapshot_bytes_decoded.fetch_add(record.carriage_borsh.len() as u64, std::sync::atomic::Ordering::Relaxed);
             let state =
                 self.materialize_native_fields_v1(record.block, record.state_root, record.carriage_borsh, params, "pruning snapshot")?;
-            let served = Arc::new(state.try_carriage_v1().map_err(|e| StoreError::LocalResourceUnavailable(e.to_string()))?);
+            let served = Arc::new(state.into_snapshot_carriage_v1());
             *self.pruning_snapshot_cache.lock() = Some((record.block, record.state_root, Arc::clone(&served)));
             Ok(Some(served))
         })
@@ -1117,6 +1117,19 @@ impl DbPalwStateV2Store {
         if let Some(why) = kaspa_consensus_core::palw_state_v2::palw_carriage_version_refusal_v1(canonical) {
             return Err(StoreError::DataInconsistency(format!("palw v2 {label}: {why}")));
         }
+        // Local measurements only. Do not pass allocator details or row data to peers.
+        let observe = |stage: &str, error: &StoreError| {
+            if label == "pruning snapshot" && matches!(error, StoreError::LocalResourceUnavailable(_)) {
+                let budget = kaspa_core::memory_budget::global_memory_budget().snapshot();
+                kaspa_core::warn!(
+                    "[palw-snapshot] local refusal point={block} stage={stage} wire={} limit={} reserved={} pending={}",
+                    canonical.len(),
+                    budget.limit_bytes,
+                    budget.reserved_bytes,
+                    budget.pending_bytes
+                );
+            }
+        };
         let mut restored = retain_native_carriage_decode_with_preflight_error_v1(
             block,
             canonical,
@@ -1147,14 +1160,20 @@ impl DbPalwStateV2Store {
                 })
             },
         )
-        .map_err(|why| match why {
-            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Resource(e) => {
-                StoreError::LocalResourceUnavailable(e.to_string())
-            }
-            kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1::Decode(e) => e,
+        .map_err(|why| {
+            use kaspa_consensus_core::palw_native_resource_v1::NativeDecodeErrorV1;
+            let (stage, error) = match why {
+                NativeDecodeErrorV1::Resource(e) => ("wire_admission", StoreError::LocalResourceUnavailable(e.to_string())),
+                NativeDecodeErrorV1::Decode(e) => ("restore", e),
+            };
+            observe(stage, &error);
+            error
         })?;
-        self.check_native39_frontier_context_v1(&restored)?;
-        restored.release_decode_workspace_v1().map_err(|why| StoreError::LocalResourceUnavailable(why.to_string()))?;
+        self.check_native39_frontier_context_v1(&restored).inspect_err(|e| observe("frontier", e))?;
+        restored
+            .release_decode_workspace_v1()
+            .map_err(|why| StoreError::LocalResourceUnavailable(why.to_string()))
+            .inspect_err(|e| observe("workspace", e))?;
         Ok(restored)
     }
 }
@@ -1736,7 +1755,9 @@ mod tests {
         for _ in 0..CALLS {
             answers.push(store.load_pruning_snapshot_carriage_cached(&p, c1.block).unwrap().expect("the snapshot is there"));
         }
-        let first_carriage = store.pruning_snapshot_record().unwrap().unwrap().carriage_borsh.len() as u64;
+        let persisted = store.pruning_snapshot_record().unwrap().unwrap().carriage_borsh;
+        assert_eq!(borsh::to_vec(&*answers[0]).unwrap(), persisted);
+        let first_carriage = persisted.len() as u64;
         assert_eq!(
             store.pruning_snapshot_bytes_decoded(),
             first_carriage,
