@@ -1534,11 +1534,37 @@ fn court_filing_kind(payload: &[u8]) -> Option<CourtFilingKind> {
         .map(|_| CourtFilingKind::SuppliedOpening)
 }
 
+// wRPC currently carries this RuleError as server text. Only a G14 reply
+// template read can wait here, never a submission or a different local fault.
+fn g14_template_retry_ms(payload: &[u8], reason: &kaspa_rpc_core::error::RpcError, attempt: usize) -> Option<u64> {
+    use kaspa_consensus_core::{errors::block::RuleError, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1};
+    let kaspa_rpc_core::error::RpcError::RpcSubsystem(message) = reason else { return None };
+    if !payload.starts_with(kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG)
+        || message != &RuleError::LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable).to_string()
+    {
+        return None;
+    }
+    [50, 100, 200].get(attempt).copied()
+}
+
 async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
     -> Result<kaspa_consensus_core::block::Block, CliError> {
     let change = tx.outputs.first().ok_or_else(|| error("missing funded carrier change output"))?;
     let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
-    let template = node.client.get_block_template(address, Vec::new()).await.map_err(error)?;
+    let mut attempt = 0;
+    let template = loop {
+        match node.client.get_block_template(address.clone(), Vec::new()).await {
+            Ok(template) => break template,
+            Err(reason) => {
+                let Some(ms) = g14_template_retry_ms(&tx.payload, &reason, attempt) else { return Err(error(reason)) };
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                // A changed sink requires a fresh duty and deadline review by
+                // the follower using the saved packet and original acceptance pin.
+                if worker_sink(node).await? != tip { return Err(error(reason)); }
+            }
+        }
+    };
     let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
     if !template.is_synced || !block.header.direct_parents().contains(&tip) {
         return Err(error("funded carrier requires a synchronized template containing the reviewed tip"));
@@ -3196,6 +3222,20 @@ async fn submit_connected(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn g14_template_retry_is_bounded_and_specific_to_missing_history() {
+        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG;
+        use kaspa_rpc_core::error::RpcError;
+        let message = "local native context unavailable; virtual resolution was not completed: own bootstrap selected-chain history is unavailable";
+        let history = RpcError::RpcSubsystem(message.into());
+        assert_eq!([0, 1, 2, 3].map(|i| g14_template_retry_ms(TAG, &history, i)), [Some(50), Some(100), Some(200), None]);
+        assert_eq!(g14_template_retry_ms(b"other", &history, 0), None);
+        assert_eq!(g14_template_retry_ms(TAG, &RpcError::General(message.into()), 0), None);
+        assert_eq!(g14_template_retry_ms(TAG, &RpcError::RpcSubsystem(format!("carrier rejected: {message}")), 0), None);
+        assert_eq!(g14_template_retry_ms(TAG, &RpcError::RpcSubsystem(message.replace(
+            "own bootstrap selected-chain history is unavailable", "own native store/context is unreadable")), 0), None);
+    }
 
     #[test]
     fn committee_retry_is_only_for_a_stale_complete_read_before_fee_signing() {
