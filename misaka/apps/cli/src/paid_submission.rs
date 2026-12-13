@@ -2542,33 +2542,59 @@ async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -
 // A node can evict a carrier from its mempool before the accepting child
 // becomes visible. Only a selected acceptance *after* this review can clear
 // that uncertainty. A transaction ID omits signatures and storage mass.
-fn selected_carrier_group(
-    chain: &kaspa_rpc_core::GetVirtualChainFromBlockResponse, pin: Hash64, sink: Hash64, id: Hash64,
-) -> Result<Option<(Hash64, usize)>, CliError> {
-    let added = &chain.added_chain_block_hashes;
-    if !chain.removed_chain_block_hashes.is_empty() || added.contains(&pin) {
-        return Err(error("carrier review block left the selected chain"));
+// The RPC limits both added blocks and merged blocks per page. Cap local
+// work per attempt and retain only block hashes and one matching ID set.
+const MAX_CARRIER_PAGES: usize = 64;
+
+struct CarrierScan {
+    cursor: Hash64,
+    sink: Hash64,
+    seen: std::collections::HashSet<Hash64>,
+    selected: Option<(Hash64, kaspa_rpc_core::RpcAcceptedTransactionIds)>,
+    pages: usize,
+}
+
+fn carrier_unconfirmed(reason: &'static str) -> CliError {
+    CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, reason)
+}
+
+impl CarrierScan {
+    fn new(pin: Hash64, sink: Hash64) -> Self {
+        Self { cursor: pin, sink, seen: [pin].into(), selected: None, pages: 0 }
     }
-    if added.len() != chain.accepted_transaction_ids.len()
-        || added.iter().collect::<std::collections::HashSet<_>>().len() != added.len()
-    {
-        return Err(error("incomplete or repeated selected carrier acceptance groups"));
-    }
-    let mut parent = pin;
-    let mut found = None;
-    for (index, (block, group)) in added.iter().zip(&chain.accepted_transaction_ids).enumerate() {
-        if group.accepting_block_hash != *block {
-            return Err(error("carrier acceptance group differs from selected path"));
+
+    fn advance(&mut self, page: kaspa_rpc_core::GetVirtualChainFromBlockResponse, ids: &[Hash64]) -> CliResult {
+        if !page.removed_chain_block_hashes.is_empty() {
+            return Err(error("carrier review block or page cursor left the selected chain"));
         }
-        for accepted in &group.accepted_transaction_ids {
-            if *accepted == id && found.replace((parent, index)).is_some() {
-                return Err(error("duplicate selected carrier acceptance"));
+        let added = page.added_chain_block_hashes;
+        if added.len() != page.accepted_transaction_ids.len() {
+            return Err(error("incomplete selected carrier acceptance groups"));
+        }
+        if added.is_empty() && self.cursor != self.sink {
+            return Err(carrier_unconfirmed("selected carrier path stopped before the pinned sink"));
+        }
+        for (block, group) in added.into_iter().zip(page.accepted_transaction_ids) {
+            if self.cursor == self.sink {
+                return Err(carrier_unconfirmed("selected carrier path advanced beyond the pinned sink"));
             }
+            if !self.seen.insert(block) || group.accepting_block_hash != block {
+                return Err(error("repeated block or mismatched carrier acceptance group on selected path"));
+            }
+            if group.accepted_transaction_ids.iter().any(|id| ids.contains(id)) {
+                if self.selected.is_some() || ids.iter().any(|id| group.accepted_transaction_ids.iter().filter(|x| *x == id).count() > 1) {
+                    return Err(error("duplicate or split selected carrier acceptance"));
+                }
+                self.selected = Some((self.cursor, group));
+            }
+            self.cursor = block;
         }
-        parent = *block;
+        self.pages += 1;
+        if self.pages >= MAX_CARRIER_PAGES && self.cursor != self.sink {
+            return Err(carrier_unconfirmed("selected carrier path exceeds the reconciliation page budget"));
+        }
+        Ok(())
     }
-    // A truncated page or a moving sink is not a complete observation.
-    Ok(if parent == sink { found } else { None })
 }
 
 fn signed_carrier_in_source(txs: &[Transaction], expected: &Transaction) -> Result<bool, CliError> {
@@ -2606,31 +2632,10 @@ fn check_claim_group_acceptance(expected: &[Transaction], accepted: &[Hash64], t
     Ok(())
 }
 
-async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &[Transaction]) -> Result<bool, CliError> {
-    use kaspa_consensus_core::{header::Header, merkle::chained_accepted_id_root};
-    let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
-    let sink = worker_sink(node).await?;
-    let read_error = |why: kaspa_rpc_core::RpcError| {
-        if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
-            CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
-        } else {
-            error(why)
-        }
-    };
-    let chain = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(pin, true, None)).await.map_err(read_error)?;
-    let mut selected = None;
-    for tx in expected {
-        if let Some(position) = selected_carrier_group(&chain, pin, sink, tx.id())? {
-            selected.get_or_insert(position);
-        }
-    }
-    if expected.len() > 1 && chain.added_chain_block_hashes.last().copied().unwrap_or(pin) != sink {
-        return Err(CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, "incomplete selected path during claim group reconciliation"));
-    }
-    let Some((parent, index)) = selected else { return Ok(false) };
-    let group = &chain.accepted_transaction_ids[index];
-    let accepting = group.accepting_block_hash;
-    let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
+fn checked_carrier_header(
+    block: kaspa_rpc_core::RpcBlock, parent: Hash64, accepting: Hash64,
+) -> Result<(kaspa_consensus_core::header::Header, kaspa_rpc_core::RpcBlockVerboseData), CliError> {
+    use kaspa_consensus_core::header::Header;
     let header = Header::try_from(&block.header).map_err(error)?;
     let verbose = block.verbose_data.ok_or_else(|| error("carrier acceptance lacks selected context"))?;
     let parent_matches = if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
@@ -2643,6 +2648,48 @@ async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expecte
     {
         return Err(error("carrier accepting header differs from selected path"));
     }
+    Ok((header, verbose))
+}
+
+async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &[Transaction]) -> Result<bool, CliError> {
+    use kaspa_consensus_core::merkle::chained_accepted_id_root;
+    let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
+    let sink = worker_sink(node).await?;
+    let read_error = |why: kaspa_rpc_core::RpcError| {
+        if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
+            CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
+        } else {
+            error(why)
+        }
+    };
+    let ids = expected.iter().map(Transaction::id).collect::<Vec<_>>();
+    let mut scan = CarrierScan::new(pin, sink);
+    loop {
+        let cursor = scan.cursor;
+        let page = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(cursor, true, None))
+            .await.map_err(read_error)?;
+        let first_added = page.added_chain_block_hashes.first().copied();
+        scan.advance(page, &ids)?;
+        // A resumed page must start at the selected child of the previous
+        // cursor, even when the carrier matched on a different page.
+        if cursor != pin && let Some(child) = first_added {
+            let block = read_with_transport_retry(|| node.client.get_block(child, false)).await.map_err(read_error)?;
+            checked_carrier_header(block, cursor, child)?;
+        }
+        if scan.cursor == sink { break; }
+        if worker_sink(node).await? != sink {
+            return Err(carrier_unconfirmed("selected tip moved between carrier pages"));
+        }
+    }
+    let Some((parent, group)) = scan.selected else {
+        if worker_sink(node).await? != sink {
+            return Err(carrier_unconfirmed("selected tip moved during carrier reconciliation"));
+        }
+        return Ok(false);
+    };
+    let accepting = group.accepting_block_hash;
+    let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
+    let (header, verbose) = checked_carrier_header(block, parent, accepting)?;
     let mut sources = verbose.merge_set_blues_hashes;
     sources.extend(verbose.merge_set_reds_hashes);
     sources.push(parent);
@@ -2670,8 +2717,10 @@ async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expecte
     let stable = worker_sink(node).await? == sink;
     if expected.len() > 1 {
         check_claim_group_acceptance(expected, &group.accepted_transaction_ids, together, stable)?;
+    } else if !stable || together != 1 {
+        return Err(carrier_unconfirmed("selected carrier lacks a stable authenticated source"));
     }
-    Ok(together == expected.len() && stable)
+    Ok(true)
 }
 
 // Keep the one-shot submission JSON contract. A follower that recovered an
@@ -3361,9 +3410,12 @@ mod tests {
         let group = |block, ids| RpcAcceptedTransactionIds { accepting_block_hash: block, accepted_transaction_ids: ids };
         let mut chain = GetVirtualChainFromBlockResponse::new(vec![], vec![parent, tip],
             vec![group(parent, vec![]), group(tip, vec![id])]);
-        let check = |path: &GetVirtualChainFromBlockResponse| selected_carrier_group(path, pin, tip, id);
-        assert_eq!(check(&chain).unwrap(), Some((parent, 1)));
-        assert_eq!(selected_carrier_group(&chain, pin, parent, id).unwrap(), None);
+        let check = |path: &GetVirtualChainFromBlockResponse| {
+            let mut scan = CarrierScan::new(pin, tip);
+            scan.advance(path.clone(), &[id]).map(|()| scan.selected.map(|(p, group)| (p, group.accepting_block_hash)))
+        };
+        assert_eq!(check(&chain).unwrap(), Some((parent, tip)));
+        assert_eq!(CarrierScan::new(pin, parent).advance(chain.clone(), &[id]).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
         chain.accepted_transaction_ids[1].accepted_transaction_ids.clear();
         assert_eq!(check(&chain).unwrap(), None);
         chain.accepted_transaction_ids[1].accepted_transaction_ids = vec![id, id];
@@ -3373,6 +3425,57 @@ mod tests {
         chain.accepted_transaction_ids[1] = group(tip, vec![id]);
         chain.removed_chain_block_hashes.push(pin);
         assert!(check(&chain).is_err());
+    }
+
+    fn carrier_page(block: Hash64, ids: &[Hash64]) -> kaspa_rpc_core::GetVirtualChainFromBlockResponse {
+        kaspa_rpc_core::GetVirtualChainFromBlockResponse::new(vec![], vec![block], vec![kaspa_rpc_core::RpcAcceptedTransactionIds {
+            accepting_block_hash: block, accepted_transaction_ids: ids.to_vec(),
+        }])
+    }
+
+    #[test]
+    fn carrier_recovery_keeps_the_matching_parent_across_pages() {
+        let [pin, middle, tip, id] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        for (first, last, matched) in [
+            (vec![id], vec![], Some((pin, middle))),
+            (vec![], vec![id], Some((middle, tip))),
+            (vec![], vec![], None),
+        ] {
+            let mut scan = CarrierScan::new(pin, tip);
+            scan.advance(carrier_page(middle, &first), &[id]).unwrap();
+            assert_eq!(scan.cursor, middle);
+            scan.advance(carrier_page(tip, &last), &[id]).unwrap();
+            assert_eq!(scan.cursor, tip);
+            assert_eq!(scan.selected.map(|(p, g)| (p, g.accepting_block_hash)), matched);
+        }
+    }
+
+    #[test]
+    fn carrier_recovery_rejects_cross_page_conflicts_and_gaps_even_after_a_match() {
+        let [pin, middle, tip, id, sibling] = [1, 2, 3, 4, 5].map(Hash64::from_u64_word);
+        let mut removed = carrier_page(tip, &[]);
+        removed.removed_chain_block_hashes.push(middle);
+        let mut incomplete = carrier_page(tip, &[]);
+        incomplete.accepted_transaction_ids.clear();
+        for page in [removed, incomplete, carrier_page(pin, &[]), carrier_page(middle, &[]),
+                     carrier_page(tip, &[id]), carrier_page(tip, &[sibling])] {
+            let mut scan = CarrierScan::new(pin, tip);
+            scan.advance(carrier_page(middle, &[id]), &[id, sibling]).unwrap();
+            assert!(scan.advance(page, &[id, sibling]).is_err());
+        }
+    }
+
+    #[test]
+    fn carrier_recovery_stops_on_stalled_or_exhausted_pages() {
+        let [pin, tip, id] = [1, 2, 3].map(Hash64::from_u64_word);
+        let empty = kaspa_rpc_core::GetVirtualChainFromBlockResponse::new(vec![], vec![], vec![]);
+        CarrierScan::new(pin, pin).advance(empty.clone(), &[id]).unwrap();
+        let mut scan = CarrierScan::new(pin, tip);
+        assert_eq!(scan.advance(empty, &[id]).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        for page in 1..MAX_CARRIER_PAGES {
+            scan.advance(carrier_page(Hash64::from_u64_word(10 + page as u64), &[]), &[id]).unwrap();
+        }
+        assert_eq!(scan.advance(carrier_page(id, &[id]), &[id]).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
     }
 
     #[test]

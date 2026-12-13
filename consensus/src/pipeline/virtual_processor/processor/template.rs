@@ -654,6 +654,7 @@ impl VirtualStateProcessor {
             self.native_redemption_params_v33.palw_split_filing_policy_at(marker_daa).is_some(),
         );
         let mut primary_kept = false;
+        let mut paid_primary_kept = false;
         // Common ROLE keys and their handover are singletons even beside
         // non-primary lifecycle rows. Preserve selection across refills.
         let mut role_selection = common_role::RoleSelection::new(
@@ -896,6 +897,19 @@ impl VirtualStateProcessor {
             !exec_packet_gate || PaidExecTemplatePacket::permits(exec_packet.as_ref(), tx)
         };
         let defer_court_now = court_off_turn(&txs, &[]);
+        // These primary markers compete for one slot. Keep their candidate
+        // rows charged to the selector until the last refill, when their
+        // independently relayed supporting transactions can be authenticated.
+        // The first primary still excludes every other transition family.
+        let legacy_award = kaspa_consensus_core::coinbase::private_moe2_award_marker(&miner_data.extra_data)
+            .is_ok_and(|marker| marker.is_some());
+        let conditional = prepared.state.as_ref().is_some_and(|(_, state)| state.gc2_known_conditional_slots());
+        let work_gate = self.palw_fow1_public_final_active_at(marker_daa) && (marker_gate || conditional);
+        let g14_gate = conditional || (marker_gate && paid_params.palw_bmr1_policy.is_some_and(|p| marker_daa >= p.from_daa));
+        let paid_primary = |tx: &Transaction| {
+            !legacy_award && prepared.state.is_some()
+                && ((g14_gate && g14_packet::reply(tx)) || (work_gate && work_packet::kind(tx).is_some()))
+        };
         let original_packet_permits = |tx: &Transaction| {
             !original_packet_gate || FundedOriginalTemplatePacket::permits(original_packet.as_ref(), tx)
         };
@@ -909,7 +923,8 @@ impl VirtualStateProcessor {
                     let primary = primary_tx(tx);
                     if !original_packet_permits(tx) || !exec_packet_permits(tx) || exec_waiting(tx) || (booked_reply.is_none() && hold_court(tx, defer_court_now))
                         || role_selection.conflicts(tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
-                        || (primary && primary_kept) || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
+                        || (primary && primary_kept && !(paid_primary_kept && paid_primary(tx)))
+                        || booked_reply.is_some_and(|pair| pair.conflicts(tx, primary)) {
                         marker_deferred_ids.insert(tx.id());
                         tx_selector.reject_selection_for_refill(tx.id());
                     } else if !batch_slot_due(tx) {
@@ -931,7 +946,7 @@ impl VirtualStateProcessor {
                         &mut dropped_attestation_shards,
                     ) {
                         if tokenizer_room_for(tx) {
-                            if primary { primary_kept = true; }
+                            if primary { primary_kept = true; paid_primary_kept = paid_primary(tx); }
                             role_selection.kept(tx);
                             calculated_fees.push(fee);
                         } else {
@@ -992,7 +1007,8 @@ impl VirtualStateProcessor {
                         let primary = primary_tx(&tx);
                         if !original_packet_permits(&tx) || !exec_packet_permits(&tx) || exec_waiting(&tx) || (booked_reply.is_none() && hold_court(&tx, defer_court_refill))
                             || role_selection.conflicts(&tx, booked_reply.is_some() || original_packet.is_some() || exec_packet.is_some())
-                            || (primary && primary_kept) || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {
+                            || (primary && primary_kept && !(paid_primary_kept && paid_primary(&tx)))
+                            || booked_reply.is_some_and(|pair| pair.conflicts(&tx, primary)) {
                             tx_selector.reject_selection_for_refill(tx.id());
                             has_rejections = true;
                         } else if !batch_slot_due(&tx) {
@@ -1015,7 +1031,7 @@ impl VirtualStateProcessor {
                             &mut dropped_attestation_shards,
                         ) {
                             if tokenizer_room_for(&tx) {
-                                if primary { primary_kept = true; }
+                                if primary { primary_kept = true; paid_primary_kept = paid_primary(&tx); }
                                 role_selection.kept(&tx);
                                 txs.push(tx);
                                 calculated_fees.push(fee);
@@ -1123,12 +1139,7 @@ impl VirtualStateProcessor {
         // After all refills, remove stray work disclosures before checking
         // the GC2 background budget. Preserve the reference of a retained
         // reply until its selected duty and required consent are checked.
-        let legacy_award = kaspa_consensus_core::coinbase::private_moe2_award_marker(&miner_data.extra_data)
-            .is_ok_and(|marker| marker.is_some());
-        if self.palw_fow1_public_final_active_at(marker_daa)
-            && let Some((parent, state)) = prepared.state.as_ref()
-            && (marker_gate || state.gc2_known_conditional_slots())
-        {
+        if work_gate && let Some((parent, state)) = prepared.state.as_ref() {
             work_packet::retain_complete(
                 &mut txs, &mut calculated_fees, &primary_tag, legacy_award,
                 |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
@@ -1136,10 +1147,7 @@ impl VirtualStateProcessor {
             )?;
         }
 
-        if let Some((parent, state)) = prepared.state.as_ref()
-            && (state.gc2_known_conditional_slots()
-                || (marker_gate && paid_params.palw_bmr1_policy.is_some_and(|p| marker_daa >= p.from_daa)))
-        {
+        if g14_gate && let Some((parent, state)) = prepared.state.as_ref() {
             g14_packet::retain_complete(
                 &mut txs, &mut calculated_fees, &primary_tag,
                 |claim| !legacy_award && state.qf1_panel_draw(claim).is_some() && state.qf1_panel_approval_block(claim).is_none(),

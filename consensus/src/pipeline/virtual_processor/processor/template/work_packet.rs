@@ -22,7 +22,7 @@ pub(super) enum Kind {
     Award,
 }
 
-fn kind(tx: &Transaction) -> Option<Kind> {
+pub(super) fn kind(tx: &Transaction) -> Option<Kind> {
     if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE {
         return None;
     }
@@ -43,7 +43,7 @@ pub(super) fn retain_complete(
     primary: impl Fn(&Transaction) -> Option<[u8; 8]>,
     legacy_award: bool,
     paid_claim: impl Fn(Hash64) -> bool,
-    eligible: impl FnOnce(Kind, Moe2AwardSource<'_>, &[u8]) -> Result<bool, RuleError>,
+    mut eligible: impl FnMut(Kind, Moe2AwardSource<'_>, &[u8]) -> Result<bool, RuleError>,
 ) -> Result<(), RuleError> {
     let mut requests = txs.iter().filter_map(|tx| kind(tx).map(|k| (k, tx)));
     let request = requests.next();
@@ -57,6 +57,25 @@ pub(super) fn retain_complete(
         && let Ok(wire) = work_disclosure(txs)
         && eligible(stage, source, wire)?
     {
+        // A partial G14 may share this selector batch. The authenticated
+        // work group owns the only reference in this body.
+        super::defer_packet_rows(txs, fees, |tx| super::g14_packet::reply(tx) || super::g14_packet::consent(tx));
+        return Ok(());
+    }
+
+    // A source and disclosure are independently funded. When both stages
+    // are in flight, the award is tied to this one subsidy parent. Prefer
+    // it only if exactly one authenticated pairing exists for its marker.
+    if request.is_some() && !legacy_award
+        && (txs.iter().filter(|tx| kind(tx).is_some()).count() > 1
+            || txs.iter().filter(|tx| Moe2AwardReference::is_carrier(tx)).count() > 1
+            || txs.iter().filter(|tx| disclosure(tx)).count() > 1)
+        && let Some(ids) = select_competing(txs, eligible)?
+    {
+        super::defer_packet_rows(txs, fees, |tx| {
+            (kind(tx).is_some() || disclosure(tx) || Moe2AwardReference::is_carrier(tx)) && !ids.contains(&tx.id())
+                || super::g14_packet::reply(tx) || super::g14_packet::consent(tx)
+        });
         return Ok(());
     }
 
@@ -72,6 +91,40 @@ pub(super) fn retain_complete(
                 && (had_request || Moe2AwardReference::from_transactions([tx]).is_ok_and(|r| paid_claim(r.claim))))
     });
     Ok(())
+}
+
+fn select_competing(
+    txs: &[Transaction],
+    mut eligible: impl FnMut(Kind, Moe2AwardSource<'_>, &[u8]) -> Result<bool, RuleError>,
+) -> Result<Option<[kaspa_consensus_core::tx::TransactionId; 3]>, RuleError> {
+    // A marker is just a tag. Neither its ID nor the change address binds a
+    // Claim. Multiple markers of the same kind cannot safely be assigned to
+    // their signed groups by sorting, arrival order or fee payer.
+    let mut checks = 32usize;
+    let sources = txs.iter().filter_map(|tx| Moe2AwardSource::from_transactions([tx]).ok().map(|s| (tx, s)));
+    let mut counts = std::collections::HashMap::new();
+    for (_, source) in sources.clone() { *counts.entry(source.reference.claim).or_insert(0usize) += 1; }
+    for stage in [Kind::Award, Kind::Final] {
+        let mut markers = txs.iter().filter(|tx| kind(tx) == Some(stage));
+        let Some(marker) = markers.next() else { continue };
+        if markers.next().is_some() || marker.payload.len() != 8 { continue; }
+        let mut winner = None;
+        for (carrier, source) in sources.clone() {
+            if counts[&source.reference.claim] != 1 {
+                continue;
+            }
+            for row in txs.iter().filter(|tx| disclosure(tx)) {
+                let Ok(wire) = work_disclosure(std::slice::from_ref(row)) else { continue };
+                if checks == 0 { return Ok(None); }
+                checks -= 1;
+                if eligible(stage, source, wire)? && winner.replace([marker.id(), carrier.id(), row.id()]).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        if winner.is_some() { return Ok(winner); }
+    }
+    Ok(None)
 }
 
 impl VirtualStateProcessor {
@@ -200,10 +253,74 @@ mod tests {
     }
 
     #[test]
+    fn mixed_final_and_award_retain_the_unique_funded_source_or_the_complete_final() {
+        let a = reference();
+        let b = Moe2AwardReference { claim: Hash64::from_u64_word(9), ..a };
+        let batch = [
+            row(FINAL_TAG, 1), row(b"TB1QFW01\x08", 6), row(&a.encode(), 2), row(b"other", 7),
+            row(moe3_award::TAG, 4), row(b"TB1QFW01\x07", 3), row(&b.encode_with_registration(&[1]).unwrap(), 5),
+        ];
+        for reverse in [false, true] {
+            for missing in 0..=6 {
+                let mut txs: Vec<_> = batch.iter().filter(|tx| tx.lock_time != missing).cloned().collect();
+                if reverse { txs.reverse(); }
+                let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
+                let before = fees.clone();
+                retain_complete(
+                    &mut txs, &mut fees,
+                    |tx| transaction_primary_tag(tx, true, true, true, true, true).copied(),
+                    false, |_| true,
+                    |kind, source, wire| Ok(match kind {
+                        Kind::Final => source.reference == a && wire == [7],
+                        Kind::Award => source.reference == b && wire == [8],
+                    }),
+                ).unwrap();
+                let expected: Vec<_> = before.into_iter().filter(|&n| n == 7 || ((n <= 3) == (missing > 3))).collect();
+                assert_eq!(fees, expected);
+                assert_eq!(fees, txs.iter().map(|tx| tx.lock_time).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn unbound_same_stage_markers_and_conflicting_claim_references_wait() {
+        let a = reference();
+        let b = Moe2AwardReference { claim: Hash64::from_u64_word(9), ..a };
+        let conflict = Moe2AwardReference { slot: 8, ..a };
+        for (kind, tag) in [(Kind::Final, FINAL_TAG), (Kind::Award, moe3_award::TAG)] {
+            let mut rows = vec![row(tag, 1), row(&a.encode(), 2), row(b"TB1QFW01\x07", 3)];
+            rows.push(row(&conflict.encode(), 4));
+            assert!(select(&rows, Some(kind), false).is_empty());
+            rows.pop();
+            rows.extend([row(tag, 5), row(&b.encode(), 6), row(b"TB1QFW01\x07", 7)]);
+            assert!(select(&rows, Some(kind), false).is_empty());
+        }
+    }
+
+    #[test]
+    fn mixed_replay_and_work_leave_exactly_one_eligible_primary() {
+        let other = Moe2AwardReference { claim: Hash64::from_u64_word(9), ..reference() };
+        let primary = |tx: &Transaction| transaction_primary_tag(tx, true, true, true, true, true).copied();
+        for work_ready in [true, false] {
+            let mut txs = vec![
+                row(panel_reply_carrier::TAG, 1), row(FINAL_TAG, 4), row(&other.encode(), 2),
+                row(b"TB1QFW01\x07", 6), row(b"G14LOT01", 3), row(&reference().encode(), 5),
+            ];
+            let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
+            retain_complete(&mut txs, &mut fees, primary, false, |_| true,
+                |_, source, _| Ok(work_ready && source.reference == reference())).unwrap();
+            super::super::g14_packet::retain_complete(&mut txs, &mut fees, primary, |_| true, |_| true,
+                |job, _, body| Ok(job == other && body.len() == 3)).unwrap();
+            assert_eq!(fees, if work_ready { [4, 6, 5] } else { [1, 2, 3] });
+            assert_eq!(fees, txs.iter().map(|tx| tx.lock_time).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn standalone_work_cannot_consume_approval_or_court_references() {
         let source = row(&reference().encode(), 2);
         let work = row(b"TB1QFW01\x07", 3);
-        for tag in [panel_reply_carrier::TAG, panel_material::REQUEST_TAG, qf1_original_carrier::TAG] {
+        for tag in [panel_reply_carrier::TAG, panel_material::REQUEST_TAG, panel_material::REPLY_TAG, qf1_original_carrier::TAG] {
             assert_eq!(select(&[source.clone(), work.clone(), row(tag, 4)], None, false), [12, 14]);
         }
         assert_eq!(select(&[source.clone(), work.clone()], None, true), [12, 13]);
