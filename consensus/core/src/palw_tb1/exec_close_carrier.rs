@@ -994,7 +994,7 @@ mod registered_hex64_policy_tests {
             assert!(row.accepts_mining_policy(early_check, None, None));
             assert!(!row.accepts_mining_policy(!early_check, None, None));
             assert!(row.ticket_qualifies(&[0; 32]).unwrap());
-            assert!(!row.ticket_qualifies(target[1..].try_into().unwrap()).unwrap());
+            assert!(!row.ticket_qualifies(row.target[1..].try_into().unwrap()).unwrap());
             assert!(!row.ticket_qualifies(&[255; 32]).unwrap());
             keys.push(key);
         }
