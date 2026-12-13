@@ -1,8 +1,11 @@
 //! Prepare the separately authorized committee bond consents for a funded enrollment.
+use super::reviewed_enrollment_profile;
 use crate::paid_hex64::{randomness, read, seed};
 use kaspa_consensus_core::{
     config::params::Params, palw_attempt_v2::palw_network_domain_v2_for, palw_state_v2::{PalwBondKeyV2, PalwChainStateV2},
-    palw_tb1::{mad2_admission::control, mad2_authority, mad2_profile::ModelGovernanceProfile, mad2_quorum::Witness},
+    palw_tb1::{
+        mad2_admission::control, mad2_authority, mad2_profile::ModelGovernanceProfile, mad2_quorum::Witness,
+    },
     tx::TransactionOutpoint,
 };
 use libcrux_ml_dsa::ml_dsa_87::{self, MLDSA87Signature, MLDSA87VerificationKey};
@@ -50,8 +53,10 @@ struct Member {
     message: [u8; 64],
 }
 
-fn members(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path) -> Result<(Vec<u8>, Vec<Member>)> {
-    let profile: ModelGovernanceProfile = params.public_model_profile_at(daa).ok_or("funded MAD2 profile is inactive")?;
+fn members(
+    params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path,
+) -> Result<(ModelGovernanceProfile, Vec<u8>, Vec<Member>)> {
+    let profile = reviewed_enrollment_profile(params, state, daa)?.ok_or("funded MAD2 profile is inactive")?;
     if daa >= profile.service_until_exclusive || state.mad2_admission_authority().is_some() {
         return Err("committee already enrolled or service term expired".into());
     }
@@ -89,12 +94,12 @@ fn members(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path)
         || seats.iter().any(|s| state.bond(&s.bond).is_none_or(|b| role_keys.contains(b.pubkey.as_slice()))) {
         return Err("service keys differ from dedicated profile assignments".into());
     }
-    Ok((enrollment, seats))
+    Ok((profile, enrollment, seats))
 }
 
 pub fn sign(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, slot: u32,
     approved_message: kaspa_consensus_core::Hash64, owner: &Path) -> Result<SignedConsent> {
-    let (_, seats) = members(params, state, daa, manifest)?;
+    let (_, _, seats) = members(params, state, daa, manifest)?;
     let row = seats.get(slot as usize).ok_or("seat outside roster")?;
     if approved_message.as_bytes() != row.message { return Err("reviewed bond consent differs".into()); }
     let key = ml_dsa_87::generate_key_pair(seed(owner)?);
@@ -107,8 +112,7 @@ pub fn sign(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path
 }
 
 pub fn review(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path) -> Result<serde_json::Value> {
-    let (_, seats) = members(params, state, daa, manifest)?;
-    let p = params.public_model_profile_at(daa).ok_or("missing funded profile")?;
+    let (p, _, seats) = members(params, state, daa, manifest)?;
     let rows: Vec<_> = seats.iter().enumerate().map(|(slot, seat)| serde_json::json!({
         "slot":slot, "bond":seat.bond.0, "message":kaspa_consensus_core::Hash64::from_bytes(seat.message)
     })).collect();
@@ -118,7 +122,7 @@ pub fn review(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Pa
 
 /// Consume one independently verified owner signature per slot in its fixed order.
 pub fn payload(params: &Params, state: &PalwChainStateV2, daa: u64, manifest: &Path, signatures: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
-    let (enrollment, seats) = members(params, state, daa, manifest)?;
+    let (_, enrollment, seats) = members(params, state, daa, manifest)?;
     let mut rows: Vec<SignedConsent> = serde_json::from_slice(&read(signatures, 2 << 20)?)?;
     if rows.len() != seats.len() { return Err("missing committee bond consent".into()); }
     rows.sort_by_key(|s| s.slot);

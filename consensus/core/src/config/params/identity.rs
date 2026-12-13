@@ -9,10 +9,17 @@ impl Params {
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
         // Rows keep the actual writer's exact preimage across all staged cuts.
+        if let Some(stage) = self.palw_mad2_first {
+            if write_daa < stage.activation_daa && let Some(prior) = self.mad2_first_predecessor() {
+                return prior.consensus_params_id_at_role_cut(write_daa);
+            }
+        }
         if let Some(stage) = self.palw_public_court {
             if write_daa < stage.activation_daa && let Some(prior) = self.public_court_predecessor() {
                 return prior.consensus_params_id();
             }
+        }
+        if self.palw_public_court.is_some() || self.palw_mad2_first.is_some() {
             if let Some(p) = self.palw_public_gc2 {
                 if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
                     return prior.consensus_params_id();
@@ -64,6 +71,8 @@ impl Params {
         // The immutable public capability carries its schedule with it. Drop it
         // only from this identity-only clone; a future deployment must still peer
         // with its predecessor before activation. Full params/schedule retain it.
+        self.palw_mad2_first = None;
+        self.palw_mad2_first_predecessor = None;
         if self.palw_public_court.take().is_some() {
             self.palw_public_court_predecessor = None;
             self.palw_fast_final600 = None;
@@ -1509,6 +1518,8 @@ impl Params {
             palw_public_gc2: _,
             palw_public_court: _,
             palw_public_court_predecessor: _,
+            palw_mad2_first: _,
+            palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
         } = self;
         let mut fences = vec![
@@ -1897,6 +1908,9 @@ impl Params {
         // original schedule and legacy iteration order.
         if let Some(value) = self.palw_public_gc2.and_then(|p| p.public_minimal_activation()) {
             fences.push(("palw_public_minimal_gc2", Some(ForkActivation::new(value.activation_daa))));
+        }
+        if let Some(value) = self.palw_mad2_first {
+            fences.push(("palw_mad2_first", Some(ForkActivation::new(value.activation_daa))));
         }
         if let Some(value) = palw_common_role_release_v2 {
             fences.push(("palw_common_role_release_v2", Some(ForkActivation::new(value.activation_daa))));
@@ -3276,6 +3290,10 @@ impl Params {
         }
         // Unset contributes no bytes: historical T12 and isolated identities remain exact.
         // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(stage) = self.palw_mad2_first {
+            h.write(b"palw_mad2_first_enrollment_v1");
+            h.write(stage.id().expect("installed MAD2 first enrollment is validated").as_byte_slice());
+        }
         if let Some(stage) = self.palw_public_court {
             h.write(b"palw_public_court_cycle_v1");
             h.write(stage.id().expect("installed public Court is validated").as_byte_slice());
@@ -3675,6 +3693,8 @@ impl Params {
             palw_public_gc2,
             palw_public_court,
             palw_public_court_predecessor: _,
+            palw_mad2_first,
+            palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
         } = self;
 
@@ -3687,6 +3707,10 @@ impl Params {
         // Report the independently validated capability's fence to schedule and
         // readiness visitors. Do not rewrite its signed descriptor; identity-only
         // normalization removes the whole prospective capability above.
+        if let Some(stage) = *palw_mad2_first {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
         if let Some(stage) = *palw_public_court {
             let mut at = stage.activation_daa;
             visit(&mut at);
@@ -5447,6 +5471,8 @@ impl Params {
             palw_public_gc2: _,
             palw_public_court: _,
             palw_public_court_predecessor: _,
+            palw_mad2_first: _,
+            palw_mad2_first_predecessor: _,
             palw_public_gc2_predecessor: _,
         } = self;
 
@@ -7155,6 +7181,10 @@ impl Params {
 
         // Unset contributes no bytes: historical T12 and isolated identities remain exact.
         // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(stage) = self.palw_mad2_first {
+            h.write(b"palw_mad2_first_enrollment_v1");
+            h.write(stage.id().expect("installed MAD2 first enrollment is validated").as_byte_slice());
+        }
         if let Some(stage) = self.palw_public_court {
             h.write(b"palw_public_court_cycle_v1");
             h.write(stage.id().expect("installed public Court is validated").as_byte_slice());

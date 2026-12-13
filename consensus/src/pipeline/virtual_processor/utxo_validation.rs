@@ -3049,7 +3049,10 @@ impl VirtualStateProcessor {
                     | Object::ClassRegisteredGenV1 { class_id, artifact_root, .. } => Some((*class_id, *artifact_root)),
                     _ => None,
                 }).collect();
-                let funded = if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(header.daa_score) {
+                let Ok(profile) = kaspa_consensus_core::palw_tb1::mad2_first::enrollment_profile(
+                    &self.native_redemption_params_v33, state, header.daa_score,
+                ) else { return Ok(None) };
+                let funded = if let Some(profile) = profile {
                     let Some(roster) = kaspa_consensus_core::palw_tb1::mad2_authority::funded_roster(
                         &candidate.transactions, profile, self.palw_network_domain_v2().as_bytes(), receipt, state,
                         header.daa_score, |outpoint| funding_view.get(outpoint).map(|entry| entry.amount),

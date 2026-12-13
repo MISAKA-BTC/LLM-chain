@@ -4257,6 +4257,7 @@ impl VirtualStateProcessor {
             gc2_dealer_stage: None, gc2_dealer_stage_transfer: None, gc2_idle_source: None, gc2_claim_quota: None,
             gc2_dealer_stage_debits: Vec::new(), gc2_panel_enrollments: Vec::new(), gc2_selected_frames: Vec::new(),
             fast_job_original_proposal:None, fast_job_original_debits:Vec::new(), minimal_review_fee_debits:Vec::new(),
+            mad2_first_activation: self.native_redemption_params_v33.palw_mad2_first,
             public_court_activation: self.native_redemption_params_v33.palw_public_court,
             gc2_protocol_profile: self.native_redemption_params_v33.isolated_gc2_profile_at(daa_score),
             gc2_selected_certification: None,

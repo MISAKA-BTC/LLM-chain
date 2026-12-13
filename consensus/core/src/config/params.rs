@@ -19,6 +19,7 @@ use crate::{
 const CONSENSUS_FINGERPRINT_DOMAIN_V1: &[u8] = b"misaka/consensus-fingerprint/v1";
 
 mod common_role_release_v2;
+mod mad2_first;
 mod public_court;
 pub use common_role_release_v2::CommonRoleReleaseV2;
 mod fast_final600;
@@ -329,6 +330,10 @@ pub struct OverrideParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_common_duty: Option<CommonDutySettings>,
 
+    /// Explicit public T12 MAD2 first enrollment. Unset on all shipped presets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
+
     /// Pre-P2 Court supply. Canonical, disabled on every shipped preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palw_public_court: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
@@ -422,6 +427,7 @@ impl From<Params> for OverrideParams {
             palw_common_duty: CommonDutySettings::from_params(&p),
             palw_exec_schedule: p.palw_exec_schedule,
             palw_tx_profile: p.palw_tx_profile,
+            palw_mad2_first: p.palw_mad2_first,
             palw_public_court: p.palw_public_court,
             palw_public_gc2: p.palw_public_gc2.and_then(|profile| profile.public_activation()),
             palw_public_minimal_gc2: p.palw_public_gc2.and_then(|profile| profile.public_minimal_activation()),
@@ -2610,6 +2616,10 @@ pub struct Params {
     pub isolated_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Validated public T12 capability, supplied only through explicit adoption.
     pub palw_public_gc2: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// One-time public T12 MAD2 enrollment, enabled only by an adopted descriptor.
+    pub palw_mad2_first: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
+    /// Exact pre-enrollment settings authenticated by the adopted descriptor.
+    pub palw_mad2_first_predecessor: Option<Box<Params>>,
     pub palw_public_court: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
     /// Exact pre-Court configuration, validated against all committed predecessor identifiers.
     pub palw_public_court_predecessor: Option<Box<Params>>,
@@ -5731,6 +5741,7 @@ impl Params {
         configured.palw_public_gc2_predecessor = Some(Box::new(predecessor));
         activation.validate_current(&configured)
             .map_err(|e| format!("public GC2 profile differs from the prospective configuration: {e:?}"))?;
+        configured.validate_mad2_first_predecessor().map_err(|err| err.to_string())?;
         *self = configured;
         Ok(())
     }
@@ -7089,6 +7100,10 @@ impl Params {
         // Configure and authenticate predecessors in their original order before
         // applying the separately pinned, prospective ROLE-only overlay.
         self.palw_common_role_release_v2 = None;
+        let mad2_first = overrides.palw_mad2_first.or(self.palw_mad2_first);
+        if self.palw_mad2_first.is_some() && mad2_first != self.palw_mad2_first {
+            return Err("an installed MAD2 first enrollment cannot be replaced".into());
+        }
         let stage = overrides.palw_public_court.or(self.palw_public_court);
         if self.palw_public_court.is_some() && stage != self.palw_public_court {
             return Err("a public Court activation cannot be replaced".into());
@@ -7127,7 +7142,7 @@ impl Params {
         }
         // A paid-duty/public-GC2 overlay on the unchanged public genesis retains
         // historical fences. Native parameter experiments keep their existing rules.
-        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some() || stage.is_some())
+        let keep_public_fences = (overrides.palw_common_duty.is_some() || public_activation.is_some() || prospective_capacity.is_some() || stage.is_some() || mad2_first.is_some())
             && (self.is_palw_testnet12_genesis() || self.is_paid_devnet()) && overrides.matches_native_params(&self);
         let mut configured = Self {
             dns_seeders: self.dns_seeders,
@@ -7314,6 +7329,8 @@ impl Params {
             palw_winner_difficulty: overrides.palw_common_duty.map(|p| p.difficulty()).or(self.palw_winner_difficulty),
             palw_exec_schedule: overrides.palw_exec_schedule.or(self.palw_exec_schedule),
             palw_tx_profile: overrides.palw_tx_profile.or(self.palw_tx_profile),
+            palw_mad2_first: self.palw_mad2_first,
+            palw_mad2_first_predecessor: self.palw_mad2_first_predecessor.clone(),
             palw_public_court: self.palw_public_court,
             palw_public_court_predecessor: self.palw_public_court_predecessor.clone(),
             palw_public_gc2: self.palw_public_gc2,
@@ -7534,12 +7551,20 @@ impl Params {
             evm_pq_launch: self.evm_pq_launch,
         };
         if let (Some(activation), Some(predecessor)) = (public_activation, public_predecessor) {
+            if mad2_first.is_some() && mad2_first != predecessor.palw_mad2_first {
+                return Err("MAD2 first enrollment must be installed in the exact public P2 predecessor".into());
+            }
             if stage.is_some() && stage != predecessor.palw_public_court {
                 return Err("Court must be installed in the exact public P2 predecessor".into());
             }
             configured.install_public_gc2_profile(activation, predecessor)?;
-        } else if let Some(stage) = stage {
-            configured.install_public_court_activation(stage)?;
+        } else {
+            if let Some(value) = mad2_first {
+                configured.install_mad2_first_activation(value)?;
+            }
+            if let Some(stage) = stage {
+                configured.install_public_court_activation(stage)?;
+            }
         }
         if let Some(minimal) = public_minimal {
             configured.install_public_minimal_activation(minimal)?;
@@ -8588,6 +8613,8 @@ pub const MAINNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
     palw_public_court: None,
     palw_public_court_predecessor: None,
     palw_public_gc2: None,
@@ -9008,6 +9035,8 @@ pub const TESTNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
     palw_public_court: None,
     palw_public_court_predecessor: None,
     palw_public_gc2: None,
@@ -9410,6 +9439,8 @@ pub const SIMNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
     palw_public_court: None,
     palw_public_court_predecessor: None,
     palw_public_gc2: None,
@@ -15244,6 +15275,8 @@ pub const DEVNET_PARAMS: Params = Params {
     palw_winner_difficulty: None,
     palw_exec_schedule: None,
     palw_tx_profile: None,
+    palw_mad2_first: None,
+    palw_mad2_first_predecessor: None,
     palw_public_court: None,
     palw_public_court_predecessor: None,
     palw_public_gc2: None,

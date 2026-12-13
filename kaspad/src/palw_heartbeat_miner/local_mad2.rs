@@ -120,21 +120,22 @@ impl PaidPacket {
         } else if transactions[0].payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG) {
             use kaspa_consensus_core::{
                 palw_attempt_v2::palw_network_domain_v2_for,
-                palw_tb1::mad2_authority,
+                palw_tb1::{mad2_authority, mad2_first},
             };
             if self.public_final.is_some() || self.g14_approval.is_some() || transactions.len() != 2
                 || mad2_authority::consent_outpoints(&transactions[1].payload).is_none() {
                 return Err(io::Error::other("expected the committee enrollment and its funded bond consents"));
             }
-            let profile = params.public_model_profile_at(daa)
-                .ok_or_else(|| io::Error::other("funded MAD2 profile is inactive"))?;
+            let profile = mad2_first::carrier_profile(params, daa)
+                .ok_or_else(|| io::Error::other("funded MAD2 profile is inactive or enrollment is closed"))?;
             let domain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(self.genesis));
             let (marker, policy, _) = mad2_authority::assigned_enrollment(&transactions, profile.admission_plan, domain.as_bytes())
                 .ok_or_else(|| io::Error::other("enrollment differs from the public committee plan"))?;
             if policy != profile.policy_id || daa >= profile.service_until_exclusive {
                 return Err(io::Error::other("funded MAD2 policy differs or service term expired"));
             }
-            // The native template also verifies the selected UTXOs, reservations and owner signatures.
+            // The native template resolves the enrollment contract against its
+            // selected parent and verifies UTXOs, reservations and owner signatures.
             (Hash64::from_bytes(marker), profile.service_until_exclusive)
         } else if let Some(terms) = self.public_final {
             terms.check_group(&transactions).map_err(io::Error::other)?;
@@ -809,7 +810,10 @@ mod tests {
 
     #[test]
     fn funded_enrollment_and_consent_travel_in_the_same_native_template() {
-        use kaspa_consensus_core::palw_tb1::mad2_authority;
+        use kaspa_consensus_core::{
+            palw_gc2::capacity_v1::CapacityAnchorV1,
+            palw_tb1::{mad2_authority, mad2_first::FirstEnrollmentV1},
+        };
         let manifest: serde_json::Value = serde_json::from_str(include_str!(
             "../../../docs/evidence/palw/testnet12-mad2-enrollment-public.json"
         )).unwrap();
@@ -858,8 +862,25 @@ mod tests {
         assert_eq!(packet.deadline, profile.service_until_exclusive);
         assert_eq!(packet.transactions.len(), 2);
         assert!(!packet.exact_carriers(&packet.transactions[..1]));
+
+        let activation_daa = profile.service_until_exclusive + 10;
+        let anchor = CapacityAnchorV1 {
+            block: parent,
+            daa_score: activation_daa - 1,
+            blue_score: activation_daa - 2,
+            palw_state: Hash64::from_u64_word(6),
+        };
+        let first = FirstEnrollmentV1::new(&params, activation_daa, anchor).unwrap();
+        params.install_mad2_first_activation(first).unwrap();
+        assert_eq!(stage(body.clone()).into_local(&params, daa).unwrap().deadline, profile.service_until_exclusive);
+        assert!(stage(body.clone()).into_local(&params, activation_daa - 1).is_err());
+        let packet = stage(body.clone()).into_local(&params, activation_daa).unwrap();
+        assert_eq!(packet.deadline, activation_daa + 4_096);
+        assert_eq!(packet.transactions.len(), 2);
+        assert!(!packet.exact_carriers(&packet.transactions[..1]));
+        assert!(stage(body.clone()).into_local(&params, activation_daa + 4_096).is_err());
         body.pop();
-        assert!(stage(body).into_local(&params, daa).is_err());
+        assert!(stage(body).into_local(&params, activation_daa).is_err());
     }
 
     #[test]

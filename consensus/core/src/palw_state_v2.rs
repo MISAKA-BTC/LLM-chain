@@ -12022,6 +12022,7 @@ pub use common_admission::{Mad2BallotDuty, Mad2SignedVote};
 mod gc2_state_rows;
 pub mod gc2_original_receipt;
 pub mod gc2_protocol_profile;
+mod mad2_first;
 pub mod gc2_certification;
 pub mod court6h;
 pub mod fast_cycle;
@@ -16317,6 +16318,7 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    mad2_first::fold(&mut builder, parent, ctx, extras.mad2_first_activation)?;
     gc2_protocol_profile::fold_stage(&mut builder, parent, ctx, extras.public_court_activation)?;
     gc2_protocol_profile::fold_capacity(&mut builder, parent, ctx, extras.gc2_protocol_profile)?;
     if let Some(witness) = retirement_witness {
@@ -22156,6 +22158,7 @@ pub struct PalwTransitionExtrasV1 {
     /// stream has an independent authenticated input.
     pub gc2_protocol_profile: Option<crate::palw_gc2::profile::Gc2Profile>,
     /// Full configured scope, including pre-boundary blocks and the stage before P2.
+    pub mad2_first_activation: Option<crate::palw_tb1::mad2_first::FirstEnrollmentV1>,
     pub public_court_activation: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
     pub gc2_selected_certification: Option<crate::palw_gc2::attestation::VerifiedSelectedReceipt>,
     pub gc2_selected_frames: Vec<(crate::palw_gc2::attestation::VerifiedSelectedReceipt,Option<crate::palw_gc2::certificate::VerifiedPanelEvidenceV2>)>,
@@ -24594,6 +24597,7 @@ pub(crate) fn apply_delta_prefix_v2(
     params: &PalwStateParamsV2,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
+    mad2_first::replay(parent, delta, false)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;
     let mut state = parent.clone();
     for (index, entry) in entries.iter().enumerate() {
@@ -24629,6 +24633,7 @@ pub(crate) fn replay_delta_owned_v1(
     params: &PalwStateParamsV2,
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
+    mad2_first::replay(&state, delta, revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, revert)?;
     court6h::check_delta(&state, delta, revert)?;
     fast_cycle::check_delta(&state, delta, revert)?;
@@ -24837,6 +24842,7 @@ pub(crate) fn replay_delta_owned_v1(
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
+    mad2_first::replay(&state, delta, !revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, !revert)?;
     Ok(state)
 }

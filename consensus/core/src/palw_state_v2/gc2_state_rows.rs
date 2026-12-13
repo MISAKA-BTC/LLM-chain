@@ -66,6 +66,20 @@ wire_struct!(IsolatedCapacityV1; u16, Hash64, Hash64, Hash64, u64, CapacityAncho
 use crate::palw_gc2::public_court_activation_v1::{self, PublicCourtActivationV1};
 // Read the discriminator explicitly so an unknown Court layout never inherits
 // V1's shape or accounting. Native rows contain the unframed Borsh body.
+impl NativeWireScanV1 for crate::palw_tb1::mad2_first::FirstEnrollmentV1 {
+    fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+        frame.step()?;
+        frame.step()?;
+        if frame.short()? != 1 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown MAD2 first enrollment row"));
+        }
+        <(Hash64, Hash64, u64)>::scan_native_wire_v1(frame)?
+            .merge(CapacityAnchorV1::scan_native_wire_v1(frame)?)?
+            .merge(<(kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash)>::scan_native_wire_v1(frame)?)?
+            .merge(Hash64::scan_native_wire_v1(frame)?)
+    }
+}
+
 impl NativeWireScanV1 for PublicCourtActivationV1 {
     fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
         frame.step()?;

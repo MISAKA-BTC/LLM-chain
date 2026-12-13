@@ -24,6 +24,7 @@ impl PalwChainStateV2 {
     }
 
     pub fn check_gc2_configured_state(&self, params: &crate::config::params::Params) -> io::Result<()> {
+        self.check_mad2_first(params.palw_mad2_first)?;
         self.check_public_court(params.palw_public_court)?;
         self.check_gc2_protocol_profile(params.isolated_gc2_profile())
     }

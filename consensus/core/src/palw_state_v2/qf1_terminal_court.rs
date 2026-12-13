@@ -54,7 +54,7 @@ const COHORT_CERTIFICATE: &[u8; 8] = b"TB1CCP01";
 const INITIAL_SUCCESSOR_KEYS: &[u8] = b"TB1/init-successor-keys/v3/";
 const COMMON_RECOVERY_KEY: &[u8] = b"TB1/testnet12/common-recovery/v2";
 const TB1_RECOVERY_KEY: &[u8] = b"TB1/testnet12/initial-recovery/v1";
-const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
+pub(super) const MAD2_AUTHORITY_KEY: &[u8] = b"mad2-authority";
 
 pub(crate) const TABLE: u8 = 212;
 
@@ -1582,6 +1582,12 @@ pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReade
     if key.strip_prefix(COMMON_JOINT_READY).is_some_and(|id| id.len() == 64) { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_JOINT_READY { return JointReadyReceipt::scan_native_wire_v1(frame); }
     if key == TB1_RECOVERY_KEY { return RecoveryReceipt::scan_native_wire_v1(frame); }
+    if key == super::mad2_first::CUT {
+        return crate::palw_tb1::mad2_first::FirstEnrollmentV1::scan_native_wire_v1(frame);
+    }
+    if key == super::mad2_first::REGISTERED {
+        return <(Hash64, Hash64, u64)>::scan_native_wire_v1(frame);
+    }
     if key == MAD2_AUTHORITY_KEY {
         return AdmissionAuthorityReceipt::scan_native_wire_v1(frame);
     }
@@ -4275,6 +4281,7 @@ pub(super) fn fold_terminal_court(
             if funded.is_some() != builder.extras.model_review_limit_daa.is_some() {
                 return Err(mismatch("MAD2 enrollment outside its service profile"));
             }
+            super::mad2_first::record(builder, point, funded.as_ref())?;
             if let Some(roster) = funded {
                 if roster.authority != receipt { return Err(mismatch("MAD2 service consent differs from roster")); }
                 super::bmr1::model_service::bind(builder, point, &roster)?;
@@ -4289,6 +4296,9 @@ pub(super) fn fold_terminal_court(
             return builder.write_kernel_row(TABLE, MAD2_AUTHORITY_KEY.to_vec(), Some(borsh::to_vec(&receipt).expect("fixed authority")));
         }
         Qf1TerminalUpdate::AdmissionAuthority(authority) if authority.block == point.block => {
+            if builder.state.mad2_first_boundary().map_err(|_| mismatch("malformed MAD2 boundary"))?.is_some() {
+                return Err(mismatch("MAD2 first enrollment requires all funded owner consents"));
+            }
             super::palw_kernel_route_fold_v1::ensure_route_header(builder, point)?;
             if builder.state.mad2_admission_authority().is_some() {
                 return Ok(());

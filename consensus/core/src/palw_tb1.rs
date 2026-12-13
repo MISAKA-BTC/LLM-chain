@@ -19,6 +19,7 @@ pub mod exec_registration;
 pub mod freeze;
 pub mod mad2_admission;
 pub mod mad2_authority;
+pub mod mad2_first;
 pub mod mad2_profile;
 pub mod paid_profile;
 pub mod mad2_rotation;

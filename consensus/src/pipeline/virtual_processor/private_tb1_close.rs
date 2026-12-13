@@ -718,11 +718,17 @@ impl VirtualStateProcessor {
                     self.palw_network_domain_v2().as_bytes(),
                 )
             {
-                if let Some(profile) = self.native_redemption_params_v33.public_model_profile_at(daa) {
+                let params = &self.native_redemption_params_v33;
+                if params.public_model_profile_at(daa).is_some() {
                     use crate::model::stores::virtual_state::VirtualStateStoreReader;
-                    use kaspa_consensus_core::utxo::utxo_view::UtxoView;
+                    use kaspa_consensus_core::{palw_tb1::mad2_first, utxo::utxo_view::UtxoView};
                     let parent = template.selected_parent_hash;
                     let state = self.tb1_template_parent_state(parent)?;
+                    let Some(profile) = mad2_first::enrollment_profile(params, &state, daa)
+                        .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?
+                    else {
+                        return Ok(());
+                    };
                     let stores = self.virtual_stores.read();
                     let view = stores.state.get().map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?;
                     let parents = template.block.header.direct_parents();
