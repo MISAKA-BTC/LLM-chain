@@ -2,6 +2,8 @@
 
 2026年12月13日時点の公開4台に対応する配布物は [`testnet12-palw-24618`](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-palw-24618) です。GitHubでは **Pre-release** と表示されます。自動選択の Latest は別の版を返すことがあります。ソースは `2b67d21d62e08d232139eed1afa4c9e1469e9e29`、対象は Linux x86-64 です。新しい候補の発効状況は[更新記録](../operations/releases/release-notes-pending.md)で確認してください。
 
+> **新規同期に既知の障害があります。** 12月13日の空DB試験では公開2台に接続できましたが、初回同期中に受信上限を超え、DAA 0 で停止しました。以下は配布物と起動設定の確認用です。既存DBを消さず、同期完了と台帳の照合まで署名・送金を保留してください。[実測と更新状況](../operations/releases/release-notes-pending.md)
+
 ## 1. 配布物を検証する
 
 GitHub CLI、Bash、GNU coreutils と tar がある環境で実行します。新規の作業用ディレクトリを使います。検査に失敗した場合はその場で中止してください。
@@ -41,11 +43,12 @@ do
 done
 [[ ${#args[@]} -eq 3 ]]
 ./kaspad --testnet --netsuffix=12 --utxoindex --appdir="$PWD/data" \
+  --addpeer=169.58.232.113:26311 --addpeer=169.58.39.220:26311 \
   --override-params-file="$PWD/profile.json" "${args[@]}" \
   --rpclisten-json=127.0.0.1:26314 --rpclisten-borsh=127.0.0.1:26313
 ```
 
-RPC はローカルに限定します。クラス宣言とモデルの重みは別ファイルです。採掘・完全再実行には照合済みのモデル資材、選出・割当、担保などの[参加条件](mining.md)が必要です。上の例では採掘・署名・支払いを設定しません。
+試験環境でDNSシードを解決できなかったため、公開P2P接続先を2件指定しています。接続成功だけでは同期完了を確認できません。初回起動で宣言の対象クラスが見つからない場合も、同期後に各IDの登録を照合してください。RPC はローカルに限定します。クラス宣言とモデルの重みは別ファイルです。採掘・完全再実行には照合済みのモデル資材、選出・割当、担保などの[参加条件](mining.md)が必要です。上の例では採掘・署名・支払いを設定しません。
 
 ## 3. 同期後に確認する
 

@@ -12,6 +12,8 @@ Addresses keep the `misaka` technical prefix (`misakaâ€¦` mainnet, `misakatestâ€
 
 ## Testnet-12
 
+**New nodes may stall during initial sync.** On December 13, 2026 the deployed build connected to two peers but a headers proof exceeded its receive limit. Keep existing databases and wait for verified sync before signing. [Observed limits](docs/operations/releases/release-notes-pending.md)
+
 Use the [`testnet12-palw-24618` Linux x86-64 pre-release](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-palw-24618) with its matching
 `profile.json` and three class declarations. Follow the [verification and startup guide](docs/getting-started/run-node.md).
 The repository's [release.json](release.json) describes an earlier configuration.

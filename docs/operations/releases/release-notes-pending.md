@@ -4,6 +4,12 @@
 
 [公開版 testnet12-palw-24618](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-palw-24618) は DAA 24,618 の設定を含みます。Linux x86-64 のノード、profile、3件のクラス宣言を同じ配布単位で使います。[導入と照合](../../getting-started/run-node.md) · [切替記録](../../evidence/palw/testnet12-candidate-2b67d21/public-node-cutover.json)
 
+### 12月13日の新規同期試験
+
+Linux x86-64 で空のDBを使い、現行配布版の genesis・params・schedule が公開値と一致することを確認しました。公開P2Pの2台に接続後、ヘッダー証明を要求した段階で 502,155,152 バイトの応答が受信上限 335,544,320 バイトを超えました。試験終了時は DAA 0、未同期です。過去の同期成功後も履歴量は増えています。既存の台帳と復旧用コピーを保全してください。
+
+同日17:41 JST に公開1台の選択親を128ブロックさかのぼると全件が Heartbeat でした。これは特定区間の観測です。最初の切り替えで新規 P2 受付や隔離用 EXEC_TX 100枠は開きません。Claim 数だけから Heartbeat の比率は予測できません。[観測内容](../../evidence/palw/testnet12-join-20261213.json)
+
 ## 次の候補は未配備
 
 **DAA 29,413 は候補です。切り替えの予定は確定していません。** 4台共通の virtual DAA 29,213 に200を加えた値です。条件未成立なら現行版を維持し、後からその高さに遡って発効しません。
