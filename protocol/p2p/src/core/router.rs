@@ -282,6 +282,11 @@ impl Router {
         self.into()
     }
 
+    /// Set before PeerClosing is enqueued, even if the remote closes during initialization.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.mutable_state.lock().shutdown_signal.is_none()
+    }
+
     /// Indicates whether this connection is an outbound connection
     pub fn is_outbound(&self) -> bool {
         self.is_outbound

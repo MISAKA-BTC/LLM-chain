@@ -39,6 +39,12 @@ impl Hub {
                     HubEvent::NewPeer(new_router) => {
                         // If peer is outbound then connection initialization was already performed as part of the connect logic
                         if new_router.is_outbound() {
+                            // The receive task can send PeerClosing before connect() queues NewPeer.
+                            // A late insertion would retain the closed router and its outgoing socket.
+                            // A close after this check is handled by the same serial event loop.
+                            if new_router.is_closed() {
+                                continue;
+                            }
                             info!("P2P Connected to outgoing peer {} (outbound: {})", new_router, self.peers_query(true) + 1);
                             self.insert_new_router(new_router).await;
                         } else {

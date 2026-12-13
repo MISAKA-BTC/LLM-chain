@@ -749,6 +749,42 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn outbound_close_before_hub_registration_releases_both_routers() {
+        struct EarlyClose(AnchorProbeInitializer);
+
+        #[async_trait::async_trait]
+        impl ConnectionInitializer for EarlyClose {
+            async fn initialize_connection(&self, router: Arc<Router>) -> Result<(), ProtocolError> {
+                self.0.initialize_connection(router.clone()).await?;
+                // Reproduce the exact event order independently of the OS scheduler:
+                // PeerClosing is queued before the connector can submit NewPeer.
+                assert!(router.close().await);
+                Ok(())
+            }
+        }
+
+        let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+        let addr = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+        let peer = Arc::new(AnchorProbeInitializer::new(&params));
+        let server = Adaptor::bidirectional(addr.into(), Hub::new(), peer.clone(), Default::default()).unwrap();
+        let early = Arc::new(EarlyClose(AnchorProbeInitializer::new(&params)));
+        let client = Adaptor::client_only(Hub::new(), early.clone(), Default::default());
+        tokio::task::yield_now().await;
+        timeout(Duration::from_secs(8), client.connect_peer(addr.to_string())).await.unwrap().unwrap();
+        let local = early.0.router.get().unwrap();
+        let remote = peer.router.get().unwrap();
+        timeout(Duration::from_secs(3), async {
+            while local.upgrade().is_some() || remote.upgrade().is_some() || client.has_peers() || server.has_peers() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("late NewPeer retained a closed probe");
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
     async fn anchor_probe_releases_quiet_peer_after_success_rejection_and_timeout() {
         // Keep the inbound handshake quiet after Ready, so unrelated traffic cannot
         // accidentally clean up a missed outbound close. Delay Ready in the last case.
