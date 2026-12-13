@@ -861,12 +861,14 @@ MacとLinuxでbinary hashが異なることは当然にあり得る。比較対�
 
 [RFC-0014](0014-exec-schedule-and-capacity.md#palw-exec-tx-expansion)、[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)、[RFC-0016](0016-position-market-and-rewards.md#provisional-market-replay)、[RFC-0018](0018-storage-pruning-and-ibd.md#bounded-provisional-market-storage)の採択済み新profileの発効に必要な追加試験。既存T12公開条件、旧署名・元期限、既存600秒推論周期試験を削除・置換しない。対象testnetと発効点は別途確定し、稼働中のprofileへ無断適用しない。
 
+2026年12月13日改訂。Testnet12公開前はTX-01の100枠と事前固定した発行時点の単一設定でTX-01〜09を判定する。100・200・300・600枠と発行時点2通りの比較は今回省略し、公開の必須条件から除外する。他設定に合格実績を転用しない。消費・失効の一回性、成熟時の重複発行防止、復帰時間、負荷・安全性の実測は維持する。公開網の設定や発効条件に変更はない。
+
 | ID | 隔離通常経路の検証 | 合格条件 |
 | --- | --- | --- |
 | TX-01 | 実モデル・正規Finalから100 EXEC_TX permitを予約・消費 | PALW受賞・報酬・認証仕事は一回、TX上限内、SLICE/Ticket/新規推論権増加なし。新block種別なし |
 | TX-02 | 過去EXEC A/B交互使用、同一Workの別carrier/署名subset、重複index、期限前後、別枝、restart | 無限延伸、再発行、権利復活、付替えなし。競合枝の枠を合算せず二重署名証跡を保全 |
-| TX-03 | 暫定Final発行対成熟時発行、Court不成功、slot競合、model stop | 無効な新規permit拒否、未使用枠失効、既存反証・責任保全、成熟時二重発行なし |
-| TX-04 | 100/200/300/600枠、実Final間隔、空振り、複数モデル、TB1/GC2/Court同時負荷 | global上限・全Mass等・既存予約/期限保全、健全な同一Minerの600秒開始間隔を従来条件で別判定。認証weight/depth/frontierはTX数で増加しない |
+| TX-03 | 固定した発行時点の前後と経済成熟の境界、Court不成功、slot競合、model stop | 無効な新規permit拒否、未使用枠失効、既存反証・責任保全、成熟時二重発行なし |
+| TX-04 | TX-01と同一設定、実Final間隔、空振り、複数モデル、TB1/GC2/Court同時負荷 | global上限・全Mass等・既存予約/期限保全、健全な同一Minerの600秒開始間隔を従来条件で別判定。認証weight/depth/frontierはTX数で増加しない |
 | TX-05 | 正常時、Final不足、SCHEDULE停止、全モデル停止、partition/再合流と復旧 | 正常時はPALW/EXEC主体。Heartbeat/BASEは最小限の復旧・時計用途で、無推論高BPS/weight/報酬/成熟を作らない。正規回復後は通常運転へ戻る |
 | TX-06 | Aの競合入金→B/CへのPOSITION移転・売買→Dの別モデル購入、多段swap/allowance/EVM、burn・creator fee・報酬配分 | 同一枝二重消費なし。旧枝派生残高/価格/reserve/fee/burn除去。署名・許容価格を保全。4観測Nodeの全rootと保存則一致 |
 | TX-07 | 暫定入金/売却益/報酬からの送金・bridge・API/モデル利用、出金競合・再送・crash | 暫定資産の外部流出0、保護済み同一要求の外部履行1回、未成熟採掘報酬支出なし。深いreorg/SafetyFaultで確定保留・既払いjournal維持 |

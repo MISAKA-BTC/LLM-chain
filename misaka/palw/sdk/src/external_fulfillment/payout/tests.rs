@@ -44,7 +44,9 @@ fn journal_preserves_first_clock_and_excludes_reused_source_nonce_or_fee() {
     Journal::initialize(&dir, p).unwrap();
     let session = Journal::open(&dir, p, plan, 100).unwrap();
     assert!(Journal::open(&dir, p, plan, 101).is_err());
+    assert!(session.created_here());
     drop(session);
+    assert!(!Journal::open(&dir, p, plan, 100).unwrap().created_here());
     let v = Journal::open(&dir, p, plan, 200).unwrap().report().unwrap();
     assert_eq!(v["firstRequestMs"], 100);
     let mut other = plan;

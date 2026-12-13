@@ -62,6 +62,9 @@ pub struct Journal {
     guard: File,
     book: Book,
     index: usize,
+    // Only the invocation that durably created the row can emit the initial
+    // monotonic request event. This is deliberately absent from Book.
+    created_here: bool,
 }
 
 pub enum Action {
@@ -136,6 +139,7 @@ impl Journal {
         if book.policy != policy {
             return Err(InvalidInput.into());
         }
+        let previous_len = book.records.len();
         let index = if let Some(i) = book.records.iter().position(|r| r.plan == plan) {
             i
         } else {
@@ -154,7 +158,10 @@ impl Journal {
             persist(dir, &guard, &book)?;
             book.records.len() - 1
         };
-        Ok(Self { dir: dir.into(), guard, book, index })
+        Ok(Self { dir: dir.into(), guard, book, index, created_here: index == previous_len })
+    }
+    pub fn created_here(&self) -> bool {
+        self.created_here
     }
     fn row(&self) -> &Record {
         &self.book.records[self.index]

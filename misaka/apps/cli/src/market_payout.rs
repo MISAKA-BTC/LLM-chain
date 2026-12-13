@@ -177,7 +177,24 @@ async fn read(node: &wallet::NodeView, j: &Journal, p: PayoutPolicy, identity: &
     Ok(response)
 }
 
+fn trace_payout(plan: &Plan, phase: &str, tx: Option<String>, ns: Option<u64>) {
+    use std::io::Write;
+    let mut log = std::io::stderr().lock();
+    if let (Some(ns), Ok(id)) = (ns, plan.request.id()) {
+        let event = serde_json::json!({
+            "phase": phase, "request": id.to_string(), "source": plan.request.source.to_string(),
+            "genesis": plan.request.genesis.to_string(), "sompi": plan.request.amount.to_string(),
+            "tx": tx, "ns": ns,
+        });
+        let _ = writeln!(log, "TX09_PAYOUT {event}");
+    } else {
+        let _ = writeln!(log, "TX09_CLOCK_UNAVAILABLE phase={phase}");
+    }
+}
+
 pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
+    let tracing = std::env::var("MISAKA_TX09_GENERATED").as_deref() == Ok("1");
+    let first_ns = tracing.then(misaka_palw_remote::host_monotonic_ns).flatten();
     let started = millis()?;
     let params = ctx.paid_devnet.as_deref().ok_or_else(|| error("pinned paid Devnet profile required"))?;
     let p = params
@@ -218,6 +235,9 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
         return Err(error("signer differs from policy"));
     }
     let mut journal = Journal::open(&args.journal, p, plan, started).map_err(error)?;
+    if tracing && journal.created_here() {
+        trace_payout(&plan, "request", None, first_ns);
+    }
     let mut nodes = Vec::new();
     let mut ids = Vec::new();
     for endpoint in endpoints {
@@ -254,6 +274,10 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Command) -> CliResult {
             Action::Received => "recipientObserved",
             Action::Settled => "payoutProtected",
             Action::Submit(ref tx) => {
+                if tracing {
+                    let phase = if tx.payload.starts_with(LOCK_TAG) { "lock" } else { "payout" };
+                    trace_payout(&plan, phase, Some(tx.id().to_string()), misaka_palw_remote::host_monotonic_ns());
+                }
                 match nodes[0].client.submit_transaction(RpcTransaction::from(tx), false).await {
                     Ok(id) if id != tx.id() => return journal.stop().map_err(error),
                     Ok(_) => "submitted",

@@ -451,7 +451,7 @@ V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4
 
 ### 発行と一回性
 
-隔離試験で比較する第一案は最小検証GC2のG14と独立Gate Cの一致承認、正規Final、唯一Ticket、元責任、資料供給・反証保護予約が選択親で成立した時点で取消可能なEXEC_TX搬送予算を一度設定する方式。I17の経済成熟時にのみ発行する方式と比較する。発行時点と枠数の公開値は未決定。暫定方式を採用しても6時間Court確認、確認Work/depth、経済成熟、SLICEその他の資格は前倒ししない。I17成熟時は既発行TX予算を参照し、同じ仕事からさらに100枠を出さない。元Final不成功・停止・取消・失効時は適用scopeの未使用枠を失効させ、元責任と未決Courtを保全する。
+隔離試験の第一案は最小検証GC2のG14と独立Gate Cの一致承認、正規Final、唯一Ticket、元責任、資料供給・反証保護予約が選択親で成立した時点で取消可能なEXEC_TX搬送予算を一度設定する方式。I17の経済成熟時にのみ発行する方式もある。Testnet12公開前には一つの発行時点を事前に固定し、両方式の比較を省く。発行時点と枠数の公開値は未決定。暫定方式を採用しても6時間Court確認、確認Work/depth、経済成熟、SLICEその他の資格は前倒ししない。I17成熟時は既発行TX予算を参照し、同じ仕事からさらに100枠を出さない。元Final不成功・停止・取消・失効時は適用scopeの未使用枠を失効させ、元責任と未決Courtを保全する。
 
 予算キーはnetwork/genesis、発効profile、正規WorkKey、元EXEC/ExecutionAnchor、用途EXEC_TXに結合し、元Final receiptも検査する。別Final包装、署名subset、carrier、再送で別予算を作らない。子permitは予算キーとindex（0以上N未満）で一意。既存TB1 SCHEDULEの事前固定集合・独立乱数・未来slot割当を利用する。集合・slot範囲を乱数公開前に固定し、子permitを区別する版付きcredit_set/allocation commitmentを定義する。旧codecに多重の意味を与えない。署名はpermit、ScheduleId、元権限、slot、親、payloadを束縛し、署名journalをreorgでも保存する。
 
@@ -459,7 +459,7 @@ V2設定の受理時に、元Courtの `notice/filing/inclusion` がそれぞれ4
 
 ### BPSと保護容量
 
-global slot 1000ms・最大1本の共通carrier設計を維持。N=100、ネット全体の適格Finalが平均600秒に1件ならTX供給は約0.1667 BPS（受賞・control等は別）。100枠を1 BPS保証と表示しない。TX単独で1 BPSには600枠/600秒相当を要するが、100/200/300/600枠を比較し実Final間隔・無当選・空きslot・予約・物理容量で採択値を決める。600秒の推論開始周期と自然当選/Final間隔は別計測。
+global slot 1000ms・最大1本の共通carrier設計を維持。N=100、ネット全体の適格Finalが平均600秒に1件ならTX供給は約0.1667 BPS（受賞・control等は別）。100枠を1 BPS保証と表示しない。TX単独で1 BPSには600枠/600秒相当を要するが、公開前は[TX-01〜04](0020-devnet-release-and-migration.md#palw-exec-tx-market-acceptance)の100枠で実Final間隔・無当選・空きslot・予約・物理容量を確認する。追加の枠数比較は任意とし、公開値の決定は別に扱う。600秒の推論開始周期と自然当選/Final間隔は別計測。
 
 Court、GC2、TB1、EXEC/ROLE close、元の保護予約、通常取引・復旧容量を先に確保する。TX枠は残余slot・compute/transient/storage Mass・署名検査・RAM/IO/帯域・暫定状態保存上限に収まる範囲で割り当てる。予約不能な子permitは未割当又は失効とし、既存義務を奪わず、次の採掘を前の市場決済に依存させない。
 

@@ -143,6 +143,11 @@ class LatencyTests(unittest.TestCase):
     def test_raw_producer_and_cli_logs_take_first_attempt(self):
         run, reports = fixture()
         lines = ['[INFO ] TX09_GENERATED ' + json.dumps(r) for r in run.pop('generated')]
+        for report in reports:
+            report['latency']['accepted'][3]['acceptedTransactionIds'].append(h(109))
+        for phase, tx, ns in [('request', None, 100*S), ('lock', h(109), 101*S), ('payout', h(38), 699*S)]:
+            lines.append('TX09_PAYOUT ' + json.dumps(dict(request=h(35), source=h(36), phase=phase, tx=tx, ns=ns,
+                                                        genesis=run['genesis'], sompi='100')))
         for order in run['orders']:
             ns = order.pop('submittedNs')
             for t in (ns+1, ns):
@@ -157,6 +162,11 @@ class LatencyTests(unittest.TestCase):
                                                                registrantSompi=94, netSompi=8836))
             with self.assertRaises(ValueError):
                 attach_logs(run, [path, path])
+            for bad in (lines + [lines[4]], [l for l in lines if '"phase": "request"' not in l],
+                        [l.replace('"sompi": "100"', '"sompi": "101"') for l in lines]):
+                path.write_text('\n'.join(bad))
+                with self.assertRaises(ValueError):
+                    attach_logs(run, [path])
             path.write_text('\n'.join(lines[:-2]))
             with self.assertRaises(ValueError):
                 attach_logs(run, [path])
@@ -188,6 +198,8 @@ class LatencyTests(unittest.TestCase):
                          paymentToLastReadNs=S, totalNs=600*S))
         self.assertEqual(result['exceeded'], [])
         self.assertEqual(result['recoveryNs'], 40*S)
+        self.assertEqual(result['recoveryPhases'], dict(totalNs=40*S, exhaustionToReservationNs=29*S,
+                                                       reservationToFirstUseNs=11*S))
         self.assertEqual(result['qualifyingRuns'], 0)
 
     def test_position_rejects_paid_gross_as_net_and_unbalanced_inventory(self):
@@ -282,6 +294,15 @@ class LatencyTests(unittest.TestCase):
         self.assertIn('safety', evaluate(run, reports)['errors'])
 
     def test_safety_and_competition(self):
+        run, reports = fixture()
+        run['faults']['reorg']['orphanPayments'] = [h(88)]
+        run['faults']['doubleSpend']['accepted'] = [h(65), h(66)]
+        run['audit'].update(doublePayments=1, deadlineViolations=1)
+        result = evaluate(run, reports)
+        self.assertEqual(result['status'], 'BLOCKED')
+        self.assertEqual(set(result['faultErrors']), {'auditAndLoad', 'reorg', 'doubleSpend'})
+        self.assertIn('deadlineViolations', result['errors']['safety'])
+        self.assertEqual(result['recoveryNs'], 40*S)
         for change in ('reorg', 'conflict', 'recovery', 'deadline', 'model', 'loss'):
             run, reports = fixture()
             if change == 'reorg':

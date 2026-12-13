@@ -27,7 +27,7 @@ def index(rows, key):
 
 def attach_logs(run, paths):
     """Read complete per-session producer logs and CLI stderr, before timing any fills."""
-    generated, submitted = {}, {}
+    generated, submitted, payouts = {}, {}, {}
     for path in paths:
         with path.open(encoding='utf-8') as lines:
             for line in lines:
@@ -42,6 +42,14 @@ def attach_logs(run, paths):
                     block = hash64(row['block'])
                     require(block not in generated, 'duplicate producer event')
                     generated[block] = row
+                elif 'TX09_PAYOUT ' in line:
+                    row = json.loads(line.split('TX09_PAYOUT ', 1)[1])
+                    request, phase = hash64(row['request']), row['phase']
+                    events = payouts.setdefault(request, {})
+                    require(phase in ('request', 'lock', 'payout') and phase not in events,
+                            'unexpected or duplicate payout event')
+                    require(hash64(row['genesis']) == run['genesis'], 'payout genesis mismatch')
+                    events[phase] = row
                 elif 'TX09_ORDER ' in line:
                     row = json.loads(line.split('TX09_ORDER ', 1)[1])
                     tx, ns = hash64(row['tx']), unsigned(row['submittedNs'])
@@ -53,7 +61,27 @@ def attach_logs(run, paths):
         ns = submitted[row['tx']]
         require('submittedNs' not in row or row['submittedNs'] == ns, 'later retry or wrong order time')
         orders.append(dict(row, submittedNs=ns))
-    return dict(run, generated=list(generated.values()), orders=orders)
+    requests = index(run['withdrawals'], 'request')
+    payments = index(run['payments'], 'request')
+    require(requests.keys() == payouts.keys() == payments.keys(), 'payout log coverage')
+    timed, dispatched = [], []
+    for key, request in requests.items():
+        events = payouts[key]
+        require(set(events) == {'request', 'lock', 'payout'}, 'incomplete payout trace')
+        payment = payments[key]
+        for event in events.values():
+            require(hash64(event['source']) == request['source']
+                    and event['sompi'] == str(unsigned(request['sompi'])), 'payout identity mismatch')
+        start, lock, pay = (unsigned(events[k]['ns']) for k in ('request', 'lock', 'payout'))
+        lock_tx = hash64(events['lock']['tx'])
+        require(events['request']['tx'] is None and lock_tx != payment['payment']
+                and hash64(events['payout']['tx']) == payment['payment']
+                and start <= lock <= pay and request.get('submittedNs', start) == start
+                and request.get('lockTx', lock_tx) == lock_tx and payment.get('paidNs', pay) == pay,
+                'payout attempt time or transaction mismatch')
+        timed.append(dict(request, submittedNs=start, lockTx=lock_tx, lockDispatchNs=lock))
+        dispatched.append(dict(payment, paidNs=pay))
+    return dict(run, generated=list(generated.values()), orders=orders, withdrawals=timed, payments=dispatched)
 
 
 def budget_delta(before, after):
@@ -324,6 +352,11 @@ def withdrawals(run, reports):
         for report in reports:
             trace = report['latency']
             selected = index(trace['accepted'], 'acceptingBlockHash')
+            if 'lockTx' in request:
+                accepted = [block for block, entry in selected.items() if request['lockTx'] in entry['acceptedTransactionIds']]
+                order = {row['block']: i for i, row in enumerate(trace['history'])}
+                require(len(accepted) == 1 and order[accepted[0]] < order[rows[0]['block']],
+                        'missing, repeated or late source lock')
             require(rows[0]['tx'] in selected[hash64(rows[0]['block'])]['acceptedTransactionIds'],
                     'payment absent from selected acceptance')
         start, paid = unsigned(request['submittedNs']), unsigned(payment['paidNs'])
@@ -333,7 +366,7 @@ def withdrawals(run, reports):
         for node, proof in request['protection'].items():
             require(hash64(proof['prefix']) == hash64(payment['prefix'])
                     and unsigned(proof['sourceProtectedNs']) <= start
-                    and start <= unsigned(proof['requestProtectedNs']) <= paid
+                    and start <= unsigned(request.get('lockDispatchNs', start)) <= unsigned(proof['requestProtectedNs']) <= paid
                     and proof['openHolds'] == [] and proof['safetyFault'] is False,
                     'unprotected or held LMC payout')
             protected_at.append(proof['requestProtectedNs'])
@@ -378,6 +411,10 @@ def withdrawals(run, reports):
 
 def check_reorg(run, reports):
     reorg = run['faults']['reorg']
+    require(hash64(reorg['oldTip']) != hash64(reorg['newTip']) and reorg['orphanPayments'] == []
+            and reorg['replayedRoots'] == reorg['canonicalRoots'], 'reorg inconsistency')
+    for key in ('utxo', 'market', 'evm'):
+        hash64(reorg['canonicalRoots'][key])
     old, new = reorg['oldTip'], reorg['newTip']
     witnessed = []
     for report in reports:
@@ -400,7 +437,11 @@ def check_reorg(run, reports):
 
 
 def check_conflict(run, reports):
-    fault = run['faults']['doubleSpend']
+    conflict = run['faults']['doubleSpend']
+    require(len(set(map(hash64, conflict['attempts']))) >= 2 and len(conflict['accepted']) <= 1
+            and set(conflict['accepted']) <= set(conflict['attempts'])
+            and len(conflict['payments']) <= len(conflict['accepted']), 'conflicting spends')
+    fault = conflict
     source = dict(transactionId=hash64(fault['sourceTx']), index=unsigned(fault['sourceIndex'], 32))
     expected = reports[0]['latency']['conflictSpends']
     require(len(expected) <= 1 and [row['tx'] for row in expected] == fault['accepted'],
@@ -419,11 +460,15 @@ def check_conflict(run, reports):
 
 def recovery(run, reports):
     """Measure a planned exhaustion, fresh supply and first selected consumption."""
-    fault = run['faults']['exhausted']
+    exhausted = run['faults']['exhausted']
+    require(unsigned(exhausted['available']) == 0 and unsigned(exhausted['consumed']) == 0
+            and unsigned(exhausted['recoveryCredits']) == 0 and exhausted['marketSubstitution'] is False
+            and run['endNs'] <= unsigned(exhausted['startNs']) < unsigned(exhausted['resumeNs']) <= run['evidenceEndNs'], 'invalid exhaustion recovery')
+    fault = exhausted
     empty, opened, resumed = (hash64(fault[field]) for field in ('emptyTip', 'reservedTip', 'resumedTip'))
     claim = hash64(fault['newClaim'])
     require(len({empty, opened, resumed}) == 3, 'recovery lacks three distinct states')
-    views, arrivals = [], []
+    views, arrivals, reserved_at = [], [], []
     for report in reports:
         trace = report['latency']
         path = [row['block'] for row in trace['history']]
@@ -451,16 +496,20 @@ def recovery(run, reports):
         require(len(carriers) == 1 and trace['history'][k]['blockKind'] == 'REAL' and trace['history'][k]['algo'] in (6, 9),
                 'missing first EXEC_TX covered by real PALW')
         views.append(([(s['tip'], s['daa'], s['inventory'], s['budgets']) for s in (a, b, c)], carriers))
+        reserved_at.append(b['observedMonotonicNs'])
         arrivals.append(c['observedMonotonicNs'])
     require(all(v == views[0] for v in views) and max(arrivals) == fault['resumeNs'], 'four-node recovery mismatch')
-    return max(arrivals) - fault['startNs']
+    return dict(totalNs=max(arrivals) - fault['startNs'],
+                exhaustionToReservationNs=max(reserved_at) - fault['startNs'],
+                reservationToFirstUseNs=max(arrivals) - max(reserved_at))
 
 
 def safety(run, evidence):
     # No permission to trade away deadlines or safety for performance.
-    for key in ('unexplainedOutflowSompi', 'doublePayments', 'prematurePayouts', 'deadlineViolations',
-                'recoveryMarketBlocks', 'unauthorizedPermits'):
-        require(unsigned(run['audit'][key]) == 0, key)
+    counters = ('unexplainedOutflowSompi', 'doublePayments', 'prematurePayouts', 'deadlineViolations',
+                'recoveryMarketBlocks', 'unauthorizedPermits')
+    violations = [key for key in counters if unsigned(run['audit'][key]) != 0]
+    require(not violations, ', '.join(violations))
     models = index(run['models'], 'model')
     require(len(models) >= 2 and all(hash64(order['model']) in models for order in run['orders']),
             'missing concurrent or traded model')
@@ -491,20 +540,6 @@ def safety(run, evidence):
             active[kind] += change
     else:
         raise ValueError('no measured EXEC_TX fill during concurrent model, Court and GC2 work')
-    fault = run['faults']
-    reorg = fault['reorg']
-    require(hash64(reorg['oldTip']) != hash64(reorg['newTip']) and reorg['orphanPayments'] == []
-            and reorg['replayedRoots'] == reorg['canonicalRoots'], 'reorg inconsistency')
-    for key in ('utxo', 'market', 'evm'):
-        hash64(reorg['canonicalRoots'][key])
-    conflict = fault['doubleSpend']
-    require(len(set(map(hash64, conflict['attempts']))) >= 2 and len(conflict['accepted']) <= 1
-            and set(conflict['accepted']) <= set(conflict['attempts'])
-            and len(conflict['payments']) <= len(conflict['accepted']), 'conflicting spends')
-    exhausted = fault['exhausted']
-    require(unsigned(exhausted['available']) == 0 and unsigned(exhausted['consumed']) == 0
-            and unsigned(exhausted['recoveryCredits']) == 0 and exhausted['marketSubstitution'] is False
-            and run['endNs'] <= unsigned(exhausted['startNs']) < unsigned(exhausted['resumeNs']) <= run['evidenceEndNs'], 'invalid exhaustion recovery')
 
 
 def evaluate(run, reports):
@@ -526,7 +561,7 @@ def evaluate(run, reports):
     measured, errors, withdrawal_phases, quotes = {}, {}, {}, {}
     for key, check in [('generation', lambda: normal_blocks(run, evidence, first)),
                        ('position', lambda: trades(run, evidence, first, last)),
-                       ('withdrawal', lambda: withdrawals(run, reports)), ('safety', lambda: safety(run, evidence))]:
+                       ('withdrawal', lambda: withdrawals(run, reports))]:
         try:
             result = check()
             if key == 'position':
@@ -535,19 +570,26 @@ def evaluate(run, reports):
             elif key == 'withdrawal':
                 withdrawal_phases = result
                 measured[key] = max(r['totalNs'] for r in result.values())
-            elif key != 'safety':
+            else:
                 measured[key] = result
         except (KeyError, ValueError, TypeError, IndexError, AttributeError, Pending, Violation) as error:
             errors[key] = str(error)
     exceeded = [k for k, value in measured.items() if value > (EXIT if k == 'withdrawal' else GAP)]
-    recovery_ns = None
-    if 'safety' not in errors:
+    # Reuse one four-node observation for independent fault checks. A blocked
+    # check must never suppress other diagnostics or permit a release.
+    recovery_phases, fault_errors = {}, {}
+    for name, check in [('auditAndLoad', lambda: safety(run, evidence)),
+                        ('reorg', lambda: check_reorg(run, reports)),
+                        ('doubleSpend', lambda: check_conflict(run, reports)),
+                        ('exhausted', lambda: recovery(run, reports))]:
         try:
-            check_reorg(run, reports)
-            check_conflict(run, reports)
-            recovery_ns = recovery(run, reports)
-        except (KeyError, ValueError, TypeError, IndexError, AttributeError) as error:
-            errors['safety'] = str(error)
+            result = check()
+            if name == 'exhausted':
+                recovery_phases = result
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError, Pending, Violation) as error:
+            fault_errors[name] = str(error)
+    if fault_errors:
+        errors['safety'] = ', '.join(f'{name}={reason}' for name, reason in fault_errors.items())
     phases = {}
     if 'generation' not in errors and 'position' not in errors:
         produced = {r['block']: r['ns'] for r in run['generated']}
@@ -559,7 +601,8 @@ def evaluate(run, reports):
                               submissionToGenerationNs=produced[carrier] - order['submittedNs'],
                               generationToFirstReadNs=first[covered] - produced[carrier],
                               firstToLastReadNs=last[covered] - first[covered])
-    return dict(status='BLOCKED' if errors or exceeded else 'WITHIN_LIMITS_PENDING_REVIEW', orderPhases=phases, tradeQuotes=quotes, recoveryNs=recovery_ns,
+    return dict(status='BLOCKED' if errors or exceeded else 'WITHIN_LIMITS_PENDING_REVIEW', orderPhases=phases, tradeQuotes=quotes,
+                recoveryNs=recovery_phases.get('totalNs'), recoveryPhases=recovery_phases, faultErrors=fault_errors,
                 withdrawalPhases=withdrawal_phases, elapsedNs=measured, exceeded=exceeded, errors=errors, qualifyingRuns=0)
 
 
