@@ -81,6 +81,22 @@ fn select_competing(
     requires: impl Fn(Hash64) -> bool,
     mut eligible: impl FnMut(Moe2AwardReference, bool, &[Transaction]) -> Result<bool, RuleError>,
 ) -> Result<Option<Vec<kaspa_consensus_core::tx::TransactionId>>, RuleError> {
+    // Index in original fee order. Only consent-bearing draws require a
+    // single actor. Legacy draws retain their original reply set encoding.
+    let mut by_actor = std::collections::HashMap::new();
+    for response in txs.iter().filter(|tx| reply(tx)) {
+        let Ok(bytes) = panel_reply_carrier::decode_panel_replies(&response.payload, 1) else { continue };
+        let Some((key, _)) = bytes.split_first_chunk() else { continue };
+        let actor = panel_reply_carrier::actor_id(&libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey::new(*key));
+        by_actor.entry(actor).or_insert_with(Vec::new).push(response);
+    }
+    let mut by_claim = std::collections::HashMap::new();
+    for lot in txs.iter().filter(|tx| consent(tx)) {
+        if let Some((claim, actor)) = kaspa_consensus_core::palw_bmr1_consent::template_claim_actor(&lot.payload) {
+            by_claim.entry(claim).or_insert_with(Vec::new).push((lot, actor));
+        }
+    }
+
     let mut checks = 32usize;
     let refs = txs.iter().filter_map(|tx| Moe2AwardReference::from_transactions([tx]).ok().map(|r| (tx, r)));
     let mut counts = std::collections::HashMap::new();
@@ -91,18 +107,21 @@ fn select_competing(
         }
         let needs = requires(reference.claim);
         let mut winner = None;
-        for response in txs.iter().filter(|tx| reply(tx)) {
-            let lots = txs.iter().filter(|tx| consent(tx)).map(Some).chain(std::iter::once(None));
-            for lot in lots.filter(|lot| lot.is_some() == needs) {
-                if checks == 0 { return Ok(None); }
-                checks -= 1;
-                let mut ids = vec![source.id(), response.id()];
-                if let Some(tx) = lot { ids.push(tx.id()); }
-                let body: Vec<_> = txs.iter().filter(|tx| !member(tx) || ids.contains(&tx.id())).cloned().collect();
-                if eligible(reference, needs, &body)? && winner.replace(ids).is_some() {
-                    // Two authenticated responses or consents for one duty.
-                    return Ok(None);
-                }
+        // Hints only exclude impossible pairs. The authoritative selected
+        // parent still authenticates every candidate, even on an exact hit.
+        let pairs = by_claim.get(&reference.claim).into_iter().flatten().flat_map(|&(lot, actor)| {
+            by_actor.get(&actor).into_iter().flatten().map(move |&response| (response, Some(lot)))
+        });
+        let legacy = txs.iter().filter(|tx| reply(tx)).map(|tx| (tx, None));
+        for (response, lot) in needs.then_some(pairs).into_iter().flatten().chain((!needs).then_some(legacy).into_iter().flatten()) {
+            if checks == 0 { return Ok(None); }
+            checks -= 1;
+            let mut ids = vec![source.id(), response.id()];
+            if let Some(tx) = lot { ids.push(tx.id()); }
+            let body: Vec<_> = txs.iter().filter(|tx| !member(tx) || ids.contains(&tx.id())).cloned().collect();
+            if eligible(reference, needs, &body)? && winner.replace(ids).is_some() {
+                // Two authenticated responses or consents for one duty.
+                return Ok(None);
             }
         }
         if winner.is_some() { return Ok(winner); }
@@ -172,14 +191,67 @@ mod tests {
         }
     }
 
+    // Real wire layout with inert signatures. These fixtures exercise
+    // routing only. The eligibility callback models the parent check.
+    fn routed(job: Moe2AwardReference, actor: u8, nonce: u64, wrapped: bool) -> [Transaction; 3] {
+        use kaspa_consensus_core::{palw_bmr1_consent::Responsibility, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
+        use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
+        let key = MLDSA87VerificationKey::new([actor; panel_reply_carrier::PANEL_REPLY_KEY_BYTES]);
+        let sig = MLDSA87Signature::new([0; panel_reply_carrier::PANEL_REPLY_SIGNATURE_BYTES]);
+        let actor = panel_reply_carrier::actor_id(&key);
+        let bond = PalwBondKeyV2(TransactionOutpoint::new(job.claim, 0));
+        let lot = Responsibility {
+            chain: [1; 64], profile: job.close, claim: job.claim, original_block: job.close, execution: job.close,
+            model: job.close, certificate: job.close, duty: [2; 64], actor, bond, lot: 1, cap: 1, until_exclusive: 100,
+        }.payload(&key, &sig, &sig);
+        let lot = if wrapped {
+            fast_court_consent::DutyTermsV1 {
+                version: 1, network: job.close, profile: job.close, cycle_terms: job.close, registration: job.close,
+                claim: job.claim, role: DutyRoleV1::Panel, actor, bond, lot: 1, principal: 1,
+                native_terms: fast_court_consent::native_terms(&lot), public_window_ms: 1, preserve_unresolved: true,
+            }.wrap(&lot, &[&sig, &sig]).unwrap()
+        } else { lot };
+        [
+            row(&panel_reply_carrier::encode_panel_replies(&[(&key, &sig)]), nonce),
+            row(&job.encode(), nonce + 1),
+            row(&lot, nonce + 2),
+        ]
+    }
+
+    #[test]
+    fn thirty_two_draws_share_the_existing_check_limit_without_cross_pairing() {
+        for shared_actor in [false, true] {
+            let mut txs = Vec::new();
+            for n in 1..=32u64 {
+                let job = Moe2AwardReference { claim: Hash64::from_u64_word(n), ..reference() };
+                txs.extend(routed(job, if shared_actor { 1 } else { n as u8 }, 3 * n, n % 2 == 0));
+            }
+            txs.reverse();
+            let mut checks = 0;
+            let chosen = select_competing(&txs, |_| true, |job, paid, body| {
+                checks += 1;
+                assert!(paid);
+                assert_eq!(job.claim, Hash64::from_u64_word(32));
+                assert_eq!(body.len(), 3);
+                assert_eq!(body[0].lock_time, 98);
+                Ok(body.iter().any(|tx| tx.lock_time == 96))
+            }).unwrap().unwrap();
+            assert_eq!(checks, if shared_actor { 32 } else { 1 });
+            assert!(txs[..3].iter().all(|tx| chosen.contains(&tx.id())));
+            assert!(select_competing(&txs, |_| true, |_, _, _| Ok(false)).unwrap().is_none());
+            if shared_actor {
+                assert!(select_competing(&txs, |_| true, |_, _, _| Ok(true)).unwrap().is_none());
+            }
+        }
+    }
+
     #[test]
     fn interleaved_duties_use_only_their_own_reply_and_lot_after_refill() {
         let a = reference();
         let b = Moe2AwardReference { claim: Hash64::from_u64_word(9), ..a };
-        let batch = [
-            row(panel_reply_carrier::TAG, 1), row(&b.encode(), 5), row(b"other", 7),
-            row(b"G14LOT01", 3), row(panel_reply_carrier::TAG, 4), row(&a.encode(), 2), row(b"FCMSPAN1", 6),
-        ];
+        let [ra, sa, la] = routed(a, 1, 1, false);
+        let [rb, sb, lb] = routed(b, 2, 4, true);
+        let batch = [ra, sb, row(b"other", 7), la, rb, sa, lb];
         for reverse in [false, true] {
             for missing in 0..=6 {
                 let mut txs: Vec<_> = batch.iter().filter(|tx| tx.lock_time != missing).cloned().collect();

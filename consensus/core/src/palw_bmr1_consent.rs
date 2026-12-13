@@ -48,6 +48,19 @@ impl Responsibility {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifiedConsent(pub(crate) Responsibility, pub(crate) Option<crate::palw_tb1::fast_court_consent::VerifiedDutyConsentV1>);
 
+/// Untrusted producer routing only. A valid lot binds exactly one claim
+/// and one reply actor, including inside a FastCourt wrapper. Never use
+/// this in place of verifying the draw, native signatures and extension.
+pub fn template_claim_actor(payload: &[u8]) -> Option<(Hash64, Hash64)> {
+    let raw = crate::palw_tb1::fast_court_consent::legacy_payload(payload).ok()?;
+    if raw.len() != Responsibility::PAYLOAD_BYTES {
+        return None;
+    }
+    let mut bytes = raw.strip_prefix(TAG)?;
+    let terms = Responsibility::deserialize(&mut bytes).ok()?;
+    Some((terms.claim, terms.actor))
+}
+
 pub fn verify(
     state: &PalwChainStateV2, draw: &PanelReplayDuty, transactions: &[Transaction],
 ) -> Result<VerifiedConsent, &'static str> {
