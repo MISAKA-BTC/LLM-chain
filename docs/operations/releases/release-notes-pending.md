@@ -16,6 +16,8 @@ Linux x86-64 で空のDBを使い、現行配布版の genesis・params・schedu
 
 [12月13日 17:13 JST の4台観測](../../evidence/palw/testnet12-staged-preflight-29226.json)で選択DAA 29,226、Blue 120,186 が一致しました。初回復旧・現任の引き継ぎは未成立です。MAD2 は旧受付終端 28,714 を越え、委員会が未登録です。候補席の存在だけでは登録・選出・投票は成立しません。
 
+[同日18:19 JST の再確認](../../evidence/palw/testnet12-staged-preflight-29250.json)でも4台は選択DAA 29,250、Blue 120,261 で一致しました。発効条件は引き続き未成立です。[Miner の POSITION 配分](../../getting-started/mining.md#採掘報酬の受け取り)は新契約の仕様で、今回の観測で実配分は確認していません。
+
 | 順序 | 変更範囲と発効条件 |
 | --- | --- |
 | 既存の役務 | 初回復旧・世代交代・後継の未署名状態を同じ親で再確認。MAD2 の初回登録には別の判断が必要 |
