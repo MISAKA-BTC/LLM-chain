@@ -948,6 +948,52 @@ async fn anchor_block(chain: &mut Chain) {
     chain.insert(anchor).await;
 }
 
+struct ServiceFollowups {
+    first: Hash64,
+    cursor: usize,
+    seen: BTreeSet<Hash64>,
+    latest_accepted: u64,
+}
+
+impl ServiceFollowups {
+    fn new(chain: &Chain, first: Hash64, latest_accepted: u64) -> Self {
+        Self { first, cursor: chain.history.len(), seen: BTreeSet::new(), latest_accepted }
+    }
+
+    async fn prepare_new(
+        &mut self,
+        node: &Node,
+        chain: &mut Chain,
+        floats: &mut [Funding],
+        fixture: &TirFixture,
+        ready_at: &mut u64,
+        deadline: std::time::Instant,
+    ) {
+        const MAX_FOLLOWUPS: usize = 8;
+        if self.seen.len() >= MAX_FOLLOWUPS {
+            return;
+        }
+        // Revisit the last carrier in case it was folded by this step's first block.
+        let new_claims = framed_claims_since(chain, self.cursor.saturating_sub(1));
+        self.cursor = chain.history.len();
+        for candidate in new_claims {
+            if self.seen.len() >= MAX_FOLLOWUPS || std::time::Instant::now() >= deadline {
+                break;
+            }
+            if candidate == self.first || self.seen.contains(&candidate) {
+                continue;
+            }
+            let Some(next) = chain.tc.palw_tir_public_frame_v1(candidate).unwrap() else { continue };
+            if next.producer != chain.bonds[0] {
+                continue;
+            }
+            self.seen.insert(candidate);
+            self.latest_accepted = self.latest_accepted.max(next.accepted_daa);
+            prepare_followup(node, chain, floats, fixture, ready_at, candidate, deadline).await;
+        }
+    }
+}
+
 /// Give a subsequent service claim the same real draw and preparation opportunity as the first.
 /// The production services own every debit, grant and licence. The harness only paces its accelerated
 /// clock while they submit carriers, without moving any deadline or inspecting a receipt ticket.
@@ -1833,12 +1879,7 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
                 rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
             }
         }
-        // The service files at 200-DAA intervals. Its next frames must be prepared while
-        // the first claim waits out its court. At the first receipt draw their doors have closed.
-        const MAX_FOLLOWUPS: usize = 8;
-        let mut followups = BTreeSet::new();
-        let mut cursor = chain.history.len();
-        let mut latest_accepted = frame.accepted_daa;
+        let mut followups = ServiceFollowups::new(&chain, claim, frame.accepted_daa);
         loop {
             if std::time::Instant::now() >= deadline {
                 panic!("no outcome: {:?}", chain.view(claim));
@@ -1856,22 +1897,8 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
                 let scripted_cards = rail.is_none().then_some(colluders.as_slice());
                 rail_colluders_answer(&mut chain, &mut floats, claim, reader, scripted_cards).await;
             }
-            if !forged && rail.is_none() && followups.len() < MAX_FOLLOWUPS {
-                // Revisit the last carrier in case it was folded by this step's first block.
-                let new_claims = framed_claims_since(&chain, cursor.saturating_sub(1));
-                cursor = chain.history.len();
-                for candidate in new_claims {
-                    if candidate == claim || followups.contains(&candidate) || followups.len() >= MAX_FOLLOWUPS {
-                        continue;
-                    }
-                    let Some(next) = chain.tc.palw_tir_public_frame_v1(candidate).unwrap() else { continue };
-                    if next.producer != producer_bond {
-                        continue;
-                    }
-                    followups.insert(candidate);
-                    latest_accepted = latest_accepted.max(next.accepted_daa);
-                    prepare_followup(&node, &mut chain, &mut floats, &fixture, &mut ready_at, candidate, deadline).await;
-                }
+            if !forged && rail.is_none() {
+                followups.prepare_new(&node, &mut chain, &mut floats, &fixture, &mut ready_at, deadline).await;
             }
             let view = chain.view(claim);
             match &view.phase {
@@ -1955,8 +1982,11 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
             // carriers on each step, so waiting for more draws does not rescan the entire prefix.
             let mut candidates = Vec::new();
             let mut inspected = 0;
-            let observe_until = chain.daa() + latest_accepted.saturating_sub(frame.accepted_daa) + 1_800;
+            let observe_until = chain.daa() + followups.latest_accepted.saturating_sub(frame.accepted_daa) + 1_800;
             while chain.daa() <= observe_until && std::time::Instant::now() < deadline {
+                // The default court can finish before the service files its second frame.
+                // Keep preparing later frames within the original, fixed observation window.
+                followups.prepare_new(&node, &mut chain, &mut floats, &fixture, &mut ready_at, deadline).await;
                 candidates.extend(framed_claims_since(&chain, inspected));
                 inspected = chain.history.len();
                 supply_receipt_beacon(&mut chain, &fixture, &candidates, &mut beacon_slots).await;
@@ -2008,7 +2038,7 @@ async fn tn1_node_with(forged: bool, declared: bool, producer_kind: Tn1ProducerV
                 panic!(
                     "T-N1 requires an actual quantum spend, not only a payment right (DAA {}, follow-ups attempted {}, beacon slots {:?})",
                     chain.daa(),
-                    followups.len(),
+                    followups.seen.len(),
                     beacon_slots
                 );
             };
