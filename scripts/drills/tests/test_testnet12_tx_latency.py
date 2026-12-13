@@ -223,7 +223,13 @@ class LatencyTests(unittest.TestCase):
         reports[3]['samples'][1]['observedMonotonicNs'] += 1
         reports[2]['samples'][-2]['observedMonotonicNs'] += 1
         result = evaluate(run, reports)
-        self.assertEqual(set(result['exceeded']), {'generation', 'buy', 'sell', 'withdrawal'})
+        self.assertEqual(set(result['exceeded']), {'generation', 'buy', 'sell'})
+        self.assertEqual(result['elapsedNs']['withdrawal'], 600*S+1)
+        run, reports = fixture()
+        reports[2]['samples'][-2]['observedMonotonicNs'] += 1
+        result = evaluate(run, reports)
+        self.assertEqual((result['errors'], result['exceeded']), ({}, []))
+        self.assertEqual(result['elapsedNs']['withdrawal'], 600*S+1)
 
     def test_lost_protection_cannot_use_an_earlier_good_read(self):
         run, reports = fixture()

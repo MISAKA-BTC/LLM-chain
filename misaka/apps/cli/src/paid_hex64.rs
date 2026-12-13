@@ -171,12 +171,40 @@ struct PanelResponsibilityFunding {
     fee: Funding,
 }
 
+// Local, unsigned authority only. The wire always carries a concrete u64.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum SupplierLot {
+    Fixed(u64),
+    Selected(NextSupplierLot),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NextSupplierLot {
+    NextSelected,
+}
+
+impl SupplierLot {
+    fn resolve(self, sequence: u64, shared_producer: bool) -> Result<u64, &'static str> {
+        // before_court reserves the producer first. An automatic offer must
+        // authorize a dedicated bond, never absorb another reservation.
+        let next = sequence.checked_add(if shared_producer { 2 } else { 1 }).ok_or("supplier lot overflow")?;
+        match self {
+            Self::Fixed(lot) if lot == next => Ok(lot),
+            Self::Fixed(_) => Err("fixed supplier lot differs from selected BMR1 sequence"),
+            Self::Selected(_) if shared_producer => Err("automatic supplier lot requires a distinct bond"),
+            Self::Selected(NextSupplierLot::NextSelected) => Ok(next),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SupplierOffer {
     signer_seed: PathBuf,
     bond: kaspa_consensus_core::tx::TransactionOutpoint,
-    lot: u64,
+    lot: SupplierLot,
     principal: u64,
     maximum_total_fee: u64,
     max_until_exclusive: u64,
@@ -187,6 +215,15 @@ struct SupplierOffer {
     response_fees: [u64; 2],
     reuse_response_change: bool,
     publication_fee: Funding,
+}
+
+impl SupplierOffer {
+    fn reviewed_lot(&self, state: &PalwChainStateV2, producer: PalwBondKeyV2) -> Result<u64, Box<dyn std::error::Error>> {
+        let bond = PalwBondKeyV2(self.bond);
+        state.bond(&bond).ok_or("missing supplier bond")?;
+        let sequence = state.bmr1_source_checked_v1(bond)?.map_or(0, |source| source.sequence);
+        Ok(self.lot.resolve(sequence, bond == producer)?)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -709,7 +746,7 @@ impl MinerAuthorization {
 
     pub fn inspect_funding(&self, registration_owner: Hash64, spent: &mut std::collections::HashSet<TransactionOutpoint>)
         -> Result<Hash64, Box<dyn std::error::Error>> {
-        let Operation::Mine { owner_seed, producer_seed, supplier, fees, .. } = &self.request.operation else {
+        let Operation::Mine { owner_seed, producer_seed, producer_bond, supplier, fees } = &self.request.operation else {
             return Err("expected miner authorization".into());
         };
         let owner = ml_dsa_87::generate_key_pair(seed(owner_seed)?);
@@ -717,6 +754,10 @@ impl MinerAuthorization {
         let producer = ml_dsa_87::generate_key_pair(seed(producer_seed)?);
         for fee in fees { fee.inspect_payer(spent)?; }
         if let Some(offer) = supplier {
+            if matches!(offer.lot, SupplierLot::Selected(_)) && *producer_bond == offer.bond {
+                return Err("automatic supplier lot requires a distinct bond".into());
+            }
+            if matches!(offer.lot, SupplierLot::Fixed(0)) { return Err("zero supplier lot".into()); }
             seed(&offer.signer_seed)?;
             offer.publication_fee.inspect_payer(spent)?;
             for input in offer.response_inputs {
@@ -763,6 +804,18 @@ impl MinerAuthorization {
             if point == *producer_bond || supplier.is_some_and(|offer| point == offer.bond)
                 || state.bond(&PalwBondKeyV2(point)).is_some() || state.qf1_supplier_input_reserved(point) {
                 return Err("miner funding input is a bond or reserved for Court");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_supplier_sequence(&self, params: &Params, state: &PalwChainStateV2, daa: u64)
+        -> Result<(), Box<dyn std::error::Error>> {
+        if let Operation::Mine { supplier: Some(offer), producer_bond, .. } = &self.request.operation {
+            if params.palw_bmr1_policy.is_some_and(|p| daa >= p.from_daa) {
+                offer.reviewed_lot(state, PalwBondKeyV2(*producer_bond))?;
+            } else if matches!(offer.lot, SupplierLot::Selected(_)) {
+                return Err("automatic supplier lot requires active BMR1".into());
             }
         }
         Ok(())
@@ -1475,7 +1528,14 @@ fn prepare_with_tip(
                     spent.contains(input) || state.bond(&PalwBondKeyV2(*input)).is_some() || state.qf1_supplier_input_reserved(*input)) {
                     return Err("supplier response inputs overlap an Original fee, bond or existing supplier reservation".into());
                 }
-                let terms = SupplierTerms { bond: PalwBondKeyV2(offer.bond), lot: offer.lot, principal: offer.principal,
+                let lot = if params.palw_bmr1_policy.is_some_and(|p| close.header.daa_score >= p.from_daa) {
+                    offer.reviewed_lot(state, key)?
+                } else if let SupplierLot::Fixed(lot) = offer.lot {
+                    lot
+                } else {
+                    return Err("automatic supplier lot requires active BMR1".into());
+                };
+                let terms = SupplierTerms { bond: PalwBondKeyV2(offer.bond), lot, principal: offer.principal,
                     maximum_total_fee: offer.maximum_total_fee, max_until_exclusive: offer.max_until_exclusive };
                 let funding = SupplierFunding { attribution, inputs: offer.response_inputs, fees: offer.response_fees,
                     reuse_response_change: offer.reuse_response_change };
@@ -2239,6 +2299,21 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn supplier_lot_keeps_fixed_authority_and_resolves_only_explicit_unsigned_requests() {
+        let next: SupplierLot = serde_json::from_value(json!("next_selected")).unwrap();
+        let fixed: SupplierLot = serde_json::from_value(json!(2)).unwrap();
+        assert_eq!(next.resolve(1, false), Ok(2));
+        assert_eq!(fixed.resolve(1, false), Ok(2));
+        assert_eq!(next.resolve(2, false), Ok(3));
+        assert_eq!(next.resolve(7, false), Ok(8));
+        assert!(fixed.resolve(2, false).is_err());
+        assert!(next.resolve(u64::MAX, false).is_err());
+        assert!(next.resolve(1, true).is_err());
+        assert!(serde_json::from_value::<SupplierLot>(json!("next")).is_err());
+        assert!(serde_json::from_value::<SupplierLot>(json!(null)).is_err());
+    }
 
     #[test]
     fn key06_insufficient_fee_cap_does_not_enter_authorization_or_touch_journal() {

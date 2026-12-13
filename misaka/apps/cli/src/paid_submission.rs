@@ -2003,6 +2003,7 @@ async fn mine_authorized_assignment(
             }
             if worker_sink(&node).await? != tip { continue; }
         }
+        miner.check_supplier_sequence(&node.params, &view.state, daa).map_err(error)?;
         if let Some(ref mut group) = signers { panel_directions::check_sessions(group)?; }
         let pin = serde_json::json!({"genesis":node.params.genesis.hash, "assignment":assignment, "preparation":ready.block,
             "parent":tip, "stateAt":view.parent, "root":view.committed_root, "blue":blue, "daa":daa,
@@ -2465,21 +2466,32 @@ async fn submit_selected_claim(ctx: &Ctx, stage: &SignedStage, tip: Hash64, pare
     let mut current = stage.clone();
     current.pinned_block = tip;
     current.source_parent = parent;
-    submit_saved_stage(ctx, &current).await
+    // Revalidate against the live tip, but search acceptance from the original
+    // signature review. Replacing both pins loses already accepted carriers.
+    submit_saved_from(ctx, &current, None, stage.pinned_block).await
 }
 
 async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
     submit_saved_using(ctx, stage, None).await
 }
 
-async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>) -> CliResult {
+async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, first: Option<&wallet::NodeView>) -> CliResult {
+    submit_saved_from(ctx, stage, first, stage.pinned_block).await
+}
+
+async fn submit_saved_from(
+    ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>, acceptance_pin: Hash64,
+) -> CliResult {
     let mut delays = [250, 500, 1000].into_iter();
     loop {
         // First send may share the authenticated connection. Transport retries
         // still reconnect, revalidate the profile and submit exactly the saved bytes.
         let result = match first.take() {
-            Some(node) => submit_connected(node, stage.clone(), true).await,
-            None => submit_stage(ctx, stage.clone(), true).await,
+            Some(node) => submit_connected(node, stage.clone(), true, acceptance_pin).await,
+            None => {
+                let node = wallet::connect(ctx).await?;
+                submit_connected(&node, stage.clone(), true, acceptance_pin).await
+            }
         };
         match result {
             Err(e) if e.code == exit::PAID_SUBMISSION_UNCONFIRMED => {
@@ -2493,10 +2505,110 @@ async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, mut first: Option<&w
 
 async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
     let node = wallet::connect(ctx).await?;
-    submit_connected(&node, stage, require_pinned_tip).await
+    let pin = stage.pinned_block;
+    submit_connected(&node, stage, require_pinned_tip, pin).await
 }
 
-async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
+// A node can evict a carrier from its mempool before the accepting child
+// becomes visible. Only a selected acceptance *after* this review can clear
+// that uncertainty. A transaction ID omits signatures and storage mass.
+fn selected_carrier_group(
+    chain: &kaspa_rpc_core::GetVirtualChainFromBlockResponse, pin: Hash64, sink: Hash64, id: Hash64,
+) -> Result<Option<(Hash64, usize)>, CliError> {
+    let added = &chain.added_chain_block_hashes;
+    if !chain.removed_chain_block_hashes.is_empty() || added.contains(&pin) {
+        return Err(error("carrier review block left the selected chain"));
+    }
+    if added.len() != chain.accepted_transaction_ids.len()
+        || added.iter().collect::<std::collections::HashSet<_>>().len() != added.len()
+    {
+        return Err(error("incomplete or repeated selected carrier acceptance groups"));
+    }
+    let mut parent = pin;
+    let mut found = None;
+    for (index, (block, group)) in added.iter().zip(&chain.accepted_transaction_ids).enumerate() {
+        if group.accepting_block_hash != *block {
+            return Err(error("carrier acceptance group differs from selected path"));
+        }
+        for accepted in &group.accepted_transaction_ids {
+            if *accepted == id && found.replace((parent, index)).is_some() {
+                return Err(error("duplicate selected carrier acceptance"));
+            }
+        }
+        parent = *block;
+    }
+    // A truncated page or a moving sink is not a complete observation.
+    Ok(if parent == sink { found } else { None })
+}
+
+fn signed_carrier_in_source(txs: &[Transaction], expected: &Transaction) -> Result<bool, CliError> {
+    let mut found = false;
+    for tx in txs.iter().filter(|tx| tx.id() == expected.id()) {
+        if tx != expected || found {
+            return Err(error(format!("ambiguous or different signed carrier {} in selected source", expected.id())));
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
+async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &Transaction) -> Result<bool, CliError> {
+    use kaspa_consensus_core::{header::Header, merkle::chained_accepted_id_root};
+    let sink = worker_sink(node).await?;
+    let read_error = |why: kaspa_rpc_core::RpcError| {
+        if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
+            CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", expected.id()))
+        } else {
+            error(why)
+        }
+    };
+    let chain = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(pin, true, None)).await.map_err(read_error)?;
+    let Some((parent, index)) = selected_carrier_group(&chain, pin, sink, expected.id())? else { return Ok(false) };
+    let group = &chain.accepted_transaction_ids[index];
+    let accepting = group.accepting_block_hash;
+    let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
+    let header = Header::try_from(&block.header).map_err(error)?;
+    let verbose = block.verbose_data.ok_or_else(|| error("carrier acceptance lacks selected context"))?;
+    let parent_matches = if header.version == kaspa_consensus_core::header::GC2_HEADER_VERSION {
+        header.gc2_extension.security_parent == parent
+    } else {
+        header.direct_parents().contains(&parent)
+    };
+    if block.header.hash != accepting || kaspa_consensus_core::hashing::header::hash(&header) != accepting
+        || verbose.hash != accepting || !verbose.is_chain_block || verbose.selected_parent_hash != parent || !parent_matches
+    {
+        return Err(error("carrier accepting header differs from selected path"));
+    }
+    let mut sources = verbose.merge_set_blues_hashes;
+    sources.extend(verbose.merge_set_reds_hashes);
+    sources.push(parent);
+    sources.sort_unstable();
+    sources.dedup();
+    if sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound() {
+        return Err(error("carrier acceptance exceeds the merge set limit"));
+    }
+    let mut found = false;
+    for source in sources {
+        let body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, source).await
+            .map_err(|why| match why.downcast::<kaspa_rpc_core::RpcError>() {
+                Ok(rpc) => read_error(*rpc),
+                Err(other) => error(other),
+            })?;
+        if source == parent && chained_accepted_id_root(body.header.accepted_id_merkle_root, group.accepted_transaction_ids.clone())
+            != header.accepted_id_merkle_root
+        {
+            return Err(error("carrier acceptance differs from the committed accepted ID root"));
+        }
+        // The same signed carrier may be propagated in several merged blocks.
+        // Every occurrence of this ID must be byte-identical.
+        found |= signed_carrier_in_source(&body.transactions, expected)?;
+    }
+    Ok(found && worker_sink(node).await? == sink)
+}
+
+async fn submit_connected(
+    node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
+) -> CliResult {
     check_paid_profile(node).await?;
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
@@ -3015,6 +3127,14 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
     }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
+        // A watcher may be one selected header ahead of its PALW receipt.
+        // Reconcile each previously accepted carrier before any repeat send.
+        if acceptance_pin != stage.pinned_block {
+            if selected_carrier_accepted(node, acceptance_pin, expected).await? { continue; }
+            if worker_sink(node).await? != stage.pinned_block {
+                return Err(error("selected tip changed during carrier reconciliation"));
+            }
+        }
         if exec_group {
             let sink = worker_sink(node).await?;
             if sink != stage.pinned_block {
@@ -3025,17 +3145,36 @@ async fn submit_connected(node: &wallet::NodeView, stage: SignedStage, require_p
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),
             Err(reason) => {
-                let live = read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await;
-                if let Ok(entry) = live {
-                    let tx = Transaction::try_from(entry.transaction).map_err(error)?;
-                    if hash(&tx) != hash(expected) {
-                        return Err(error(format!("mempool carrier {id} differs from the saved signatures")));
+                // The rejection text selects a read-only recovery path, never success.
+                let duplicate = reason.to_string().contains("was already accepted by the consensus");
+                if !duplicate {
+                    let live = read_with_transport_retry(|| node.client.get_mempool_entry(id, false, false)).await;
+                    if let Ok(entry) = live {
+                        let tx = Transaction::try_from(entry.transaction).map_err(error)?;
+                        if &tx != expected {
+                            return Err(error(format!("mempool carrier {id} differs from the saved signatures")));
+                        }
+                        continue;
                     }
-                } else if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) {
-                    return Err(CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED,
-                        format!("carrier {id} submission unconfirmed at {}: {reason}", stage.pinned_block)));
-                } else {
-                    return Err(error(format!("carrier {id}: {reason}")));
+                    if !kaspa_wrpc_client::error::rpc_error_is_transient_transport(&reason) {
+                        return Err(error(format!("carrier {id}: {reason}")));
+                    }
+                }
+                let mut delays = [250, 500, 1000].into_iter();
+                // A consensus duplicate must never enter the transport resend loop.
+                loop {
+                    match selected_carrier_accepted(node, acceptance_pin, expected).await {
+                        Ok(true) => break,
+                        Ok(false) => (),
+                        Err(e) if duplicate && e.code == exit::PAID_SUBMISSION_UNCONFIRMED => (),
+                        Err(e) => return Err(e),
+                    }
+                    let Some(ms) = delays.next() else {
+                        let code = if duplicate { exit::NOT_READY } else { exit::PAID_SUBMISSION_UNCONFIRMED };
+                        return Err(CliError::new(code,
+                            format!("carrier {id} submission unconfirmed after {acceptance_pin}: {reason}")));
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 }
             }
         }
@@ -3088,6 +3227,43 @@ mod tests {
         assert!(exec_publication_expired(20, 20, false));
         assert!(!exec_publication_expired(20, 20, true));
         assert!(!exec_publication_expired(25, 20, true));
+    }
+
+    #[test]
+    fn carrier_recovery_requires_a_unique_selected_acceptance_after_review() {
+        use kaspa_rpc_core::{GetVirtualChainFromBlockResponse, RpcAcceptedTransactionIds};
+        let [pin, parent, tip, id] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let group = |block, ids| RpcAcceptedTransactionIds { accepting_block_hash: block, accepted_transaction_ids: ids };
+        let mut chain = GetVirtualChainFromBlockResponse::new(vec![], vec![parent, tip],
+            vec![group(parent, vec![]), group(tip, vec![id])]);
+        let check = |path: &GetVirtualChainFromBlockResponse| selected_carrier_group(path, pin, tip, id);
+        assert_eq!(check(&chain).unwrap(), Some((parent, 1)));
+        assert_eq!(selected_carrier_group(&chain, pin, parent, id).unwrap(), None);
+        chain.accepted_transaction_ids[1].accepted_transaction_ids.clear();
+        assert_eq!(check(&chain).unwrap(), None);
+        chain.accepted_transaction_ids[1].accepted_transaction_ids = vec![id, id];
+        assert!(check(&chain).is_err());
+        chain.accepted_transaction_ids[1] = group(parent, vec![id]);
+        assert!(check(&chain).is_err());
+        chain.accepted_transaction_ids[1] = group(tip, vec![id]);
+        chain.removed_chain_block_hashes.push(pin);
+        assert!(check(&chain).is_err());
+    }
+
+    #[test]
+    fn carrier_recovery_checks_signatures_and_mass_even_when_id_matches() {
+        use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::TransactionInput};
+        let signed = |byte| Transaction::new(0, vec![TransactionInput::new(Default::default(), vec![byte], 0, 1)],
+            vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![7]);
+        let expected = signed(1);
+        assert!(signed_carrier_in_source(&[signed(1)], &expected).unwrap());
+        assert!(!signed_carrier_in_source(&[], &expected).unwrap());
+        assert_eq!(expected.id(), signed(2).id());
+        assert!(signed_carrier_in_source(&[signed(2)], &expected).is_err());
+        let changed = signed(1);
+        changed.set_mass(1);
+        assert_eq!(expected.id(), changed.id());
+        assert!(signed_carrier_in_source(&[changed], &expected).is_err());
     }
 
     #[test]

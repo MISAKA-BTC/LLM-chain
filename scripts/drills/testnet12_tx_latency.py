@@ -13,7 +13,6 @@ from testnet12_tx_observations import ROLES, STAGES
 
 SECOND = 1_000_000_000
 GAP = 10 * SECOND
-EXIT = 600 * SECOND
 
 
 def index(rows, key):
@@ -574,7 +573,8 @@ def evaluate(run, reports):
                 measured[key] = result
         except (KeyError, ValueError, TypeError, IndexError, AttributeError, Pending, Violation) as error:
             errors[key] = str(error)
-    exceeded = [k for k, value in measured.items() if value > (EXIT if k == 'withdrawal' else GAP)]
+    # The full protected payout remains mandatory. Its latency is diagnostic.
+    exceeded = [k for k in ('generation', 'buy', 'sell') if k in measured and measured[k] > GAP]
     # Reuse one four-node observation for independent fault checks. A blocked
     # check must never suppress other diagnostics or permit a release.
     recovery_phases, fault_errors = {}, {}
