@@ -13134,8 +13134,15 @@ impl VirtualStateProcessor {
         let receipt = source.candidate(tip,anchor,body,policy).map_err(error)?;
         if let Some(spend) = receipt.spend() {
             let window = source.inclusion_window(tip,None,body.header.daa_score,policy).map_err(error)?;
-            if !window.admits_merged_slot(spend.slot,policy) {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside accepting slot window"));
+            let admitted = if self.native_redemption_params_v33.isolated_gc2_profile_at(body.header.daa_score)
+                .is_some_and(|p| p.exec_annex_at(body.header.daa_score)) {
+                // A new EXEC is signed in its own slot. The later ordinary
+                // importer separately requires a strictly later control slot.
+                tip == anchor && body.header.direct_parents() == [anchor]
+                    && window.permits_signing_slot(spend.slot, policy.permit_lifetime_slots)
+            } else { window.admits_merged_slot(spend.slot, policy) };
+            if !admitted {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,"signed permit outside carrier slot window"));
             }
         }
         Ok(())
@@ -13195,12 +13202,17 @@ impl VirtualStateProcessor {
         if !lane.activation.is_active(virtual_state.daa_score) {
             return None;
         }
-        let sink = virtual_state.ghostdag_data.selected_parent;
-        let anchor = self
-            .ghostdag_store
-            .get_selected_parent(sink)
-            .ok()
-            .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
+        let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+            .is_some_and(|p| p.exec_annex_at(virtual_state.daa_score));
+        let (sink, anchor) = if annex {
+            let parent = self.gc2_template_security_parent(&virtual_state).ok()?;
+            (parent, parent)
+        } else {
+            let sink = virtual_state.ghostdag_data.selected_parent;
+            let anchor = self.ghostdag_store.get_selected_parent(sink).ok()
+                .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))?;
+            (sink, anchor)
+        };
         let span_daa = lane.schedule_span_daa_at(virtual_state.daa_score);
         let span = kaspa_consensus_core::palw_execution_lane_v1::palw_execution_span_v1(
             self.headers_store.get_daa_score(anchor).ok()?,

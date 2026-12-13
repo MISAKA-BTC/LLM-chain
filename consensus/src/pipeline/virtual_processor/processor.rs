@@ -1467,6 +1467,7 @@ mod moe3_maturity_restore;
 mod gc2_history_v1;
 mod gc2_certificate_relay_v1;
 mod gc2_virtual_v1;
+mod gc2_exec_annex;
 mod gc2_ancestry_v1;
 mod gc2_maturity_rewind_v1;
 mod minimal_reward_source_v1;
@@ -2686,36 +2687,33 @@ impl VirtualStateProcessor {
                     let header = self.headers_store.get_header(current).unwrap();
                     let mergeset_data = self.ghostdag_store.get_data(current).unwrap();
                     let pov_daa_score = header.daa_score;
-                    let gc2_order = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score)
-                        .map(|profile| self.gc2_effective_order(profile, selected_parent, header.direct_parents())).transpose()?;
-                    // RFC-0008 v2: past the EXEC payload fence the EXEC blocks this block accepts are the ones its coinbase anchor
-                    // covers. A wrong count or root, a malformed trailer or an anchor on a lane block disqualifies the block from the
-                    // chain like any commitment fault. A block without a trailer, and every block below the fence, is unchanged.
-                    let (mergeset_data, exec_resolved) =
-                        match if gc2_order.is_some() {
-                            // The legacy PXA2 lane is outside the raw DAG. It
-                            // needs its separate authenticated GC2 annex plan;
-                            // never append undeclared groups to this order.
-                            let body = self.block_transactions_store.get(current).map_err(native_store_capacity_v1)?;
-                            if let Some(coinbase) = body.first() {
-                                match kaspa_consensus_core::palw_exec_v2_anchor::palw_exec_v2_anchor_split(&coinbase.payload) {
-                                    Ok((_, Some(_))) => return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                                        "GC2 external EXEC acceptance", "PXA2 annex requires its independently authenticated effective order").into()),
-                                    Ok((_, None)) => (),
-                                    Err(why) => return Err(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
-                                        "GC2 external EXEC acceptance", &why.to_string()).into()),
-                                }
+                    let profile = self.native_redemption_params_v33.isolated_gc2_profile_at(pov_daa_score);
+                    let (gc2_order, mergeset_data, exec_resolved) = if let Some(profile) = profile {
+                        let raw = self.gc2_effective_order(profile, selected_parent, header.direct_parents())?;
+                        let body = self.block_transactions_store.get(current).map_err(gc2_virtual_v1::local)?;
+                        let coinbase = body.first().ok_or_else(|| gc2_virtual_v1::local("missing GC2 body"))?;
+                        let state = palw_state.as_deref().ok_or_else(|| gc2_virtual_v1::local("missing GC2 parent state"))?;
+                        match self.annex_plan(profile, &header, &coinbase.payload, raw, Some((state, stores, diff, bond_view))) {
+                            Ok((order, resolved)) => (Some(order), mergeset_data, resolved),
+                            Err(e) if e.kind() != std::io::ErrorKind::InvalidData => return Err(gc2_virtual_v1::local(e)),
+                            Err(e) => {
+                                info!("Block {current} disqualified by GC2 EXEC annex: {e}");
+                                self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
+                                chain_disqualified_counter += 1;
+                                continue;
                             }
-                            Ok((mergeset_data, None))
-                        } else { self.palw_exec_v2_augment(current, &header, palw_state.as_deref(), mergeset_data) } {
-                            Ok(pair) => pair,
+                        }
+                    } else {
+                        match self.palw_exec_v2_augment(current, &header, palw_state.as_deref(), mergeset_data) {
+                            Ok((data, resolved)) => (None, data, resolved),
                             Err(exec_error) => {
                                 info!("Block {} is disqualified from virtual chain (EXEC anchor): {}", current, exec_error);
                                 self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                                 chain_disqualified_counter += 1;
                                 continue;
                             }
-                        };
+                        }
+                    };
 
                     let selected_parent_multiset_hash = self.utxo_multisets_store.get(selected_parent).unwrap();
                     let selected_parent_multiset_hash =
@@ -2745,6 +2743,12 @@ impl VirtualStateProcessor {
                     })?;
                     let non_daa = self.palw_exec_v2_non_daa(mergeset_non_daa.as_ref(), &ctx.ghostdag_data, pov_daa_score);
                     self.populate_palw_candidate_context_v3(&mut ctx, palw_state.as_deref(), &header, &non_daa)?;
+                    if profile.is_some() && exec_resolved.as_ref().is_some_and(|r| !Self::annex_permitted(&ctx, r)) {
+                        info!("Block {current} disqualified by ungranted GC2 EXEC attachment");
+                        self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
+                        chain_disqualified_counter += 1;
+                        continue;
+                    }
                     // Lane SCAN: node-local telemetry of each judged round block (never read by consensus).
                     if let Some(verdicts) = ctx.palw_round_verdicts.as_ref() {
                         self.palw_record_round_verdicts(verdicts);

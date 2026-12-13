@@ -15,12 +15,14 @@ use kaspa_consensus_core::{
 use serde_json::{Value, json};
 use std::io;
 
+mod payout;
 const MAX_ROWS: usize = 64;
 const MAX_CONFIRMATIONS: u32 = 64;
 const MAX_JSON_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Query {
+    Payout(kaspa_rpc_core::market_payout::Query),
     State { tip: Hash64 },
     Stop { tip: Hash64, model: Hash64, cause: Hash64, deadline: u64, fee: Option<kaspa_consensus_core::tx::TransactionOutpoint> },
     Cycle { tip: Hash64, lease: Hash64, sequence: u64 },
@@ -28,10 +30,10 @@ pub(crate) enum Query {
 }
 impl Query {
     pub(crate) fn tip(self) -> Hash64 {
-        match self { Self::Stop { tip, .. } | Self::State { tip } | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip }
+        match self { Self::Payout(q) => q.tip, Self::Stop { tip, .. } | Self::State { tip } | Self::Cycle { tip, .. } | Self::Claim { tip, .. } => tip }
     }
     fn kind(self) -> &'static str {
-        match self { Self::Stop { .. } => "mad2-model-stop-v1", Self::State { .. } => "minimal-resident-state-v1",
+        match self { Self::Payout(_) => kaspa_rpc_core::market_payout::VIEW, Self::Stop { .. } => "mad2-model-stop-v1", Self::State { .. } => "minimal-resident-state-v1",
             Self::Cycle { .. } => "minimal-resident-cycle-v1", Self::Claim { .. } => "minimal-resident-claim-v1" }
     }
 }
@@ -47,6 +49,7 @@ fn id(text: &str) -> io::Result<Hash64> {
     Ok(value)
 }
 pub(crate) fn parse(view: &str, key: &str) -> io::Result<Query> {
+    if view == kaspa_rpc_core::market_payout::VIEW { return kaspa_rpc_core::market_payout::Query::decode(key).map(Query::Payout); }
     if view == "mad2-model-stop-v1" {
         let malformed = || io::Error::new(io::ErrorKind::InvalidInput, "invalid stop review key");
         if key.len() > 4 * 128 + 5 + 20 + 10 { return Err(malformed()); }
@@ -367,6 +370,11 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
     let header = native.get_header(tip).map_err(other)?;
     if header.hash != tip || hash(&header) != tip { return Err(bad("resident observation header differs from actual selected block")); }
     if native.get_block_status(tip) != Some(BlockStatus::StatusUTXOValid) { return Err(pending("resident observation selected block is not natively accepted")); }
+    if let Query::Payout(q) = query {
+        let answer = payout::observe(native, params, header.daa_score, q)?;
+        check_point(tip, native.get_checked_sink_v1().map_err(other)?, epoch, import_epoch(native)?)?;
+        return Ok((header.daa_score, true, json!({"kind":query.kind(),"key":q.encode()?,"observation":answer.encode()?})));
+    }
     let mut result = None;
     native.palw_tb1_read_schedule_state(tip, tip, &mut |state| {
         if result.is_some() { return Err(bad("resident observation callback repeated")); }
@@ -397,7 +405,7 @@ pub(crate) fn inspect(native: &dyn ConsensusApi, params: &Params, query: Query) 
             (_,None) => None,
         };
         let body = match query {
-            Query::Stop { .. } => return Err(bad("unexpected stop request in resident view")),
+            Query::Payout(_) | Query::Stop { .. } => return Err(bad("unexpected stop request in resident view")),
             Query::State { .. } => Some(resident_state(state)?),
             Query::Cycle { lease,sequence,.. } => cycle(state,lease,sequence)?,
             Query::Claim { claim:id,.. } => claim(state,id)?,

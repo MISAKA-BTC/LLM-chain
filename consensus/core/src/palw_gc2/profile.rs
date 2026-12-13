@@ -10,6 +10,7 @@ use std::io;
 pub const MANIFEST_MAGIC: &[u8; 8] = b"MSKGC201";
 pub const MANIFEST_VERSION: u16 = 1;
 pub const PANEL_V2_MANIFEST_MAGIC: &[u8; 8] = b"MSKGC202";
+pub const EXEC_ANNEX_MAGIC: &[u8; 8] = b"MSKGC203";
 pub const MAX_MANIFEST_BYTES: usize = 4096;
 pub const MATURITY_RULES_DOMAIN: &[u8] = b"MISAKA/PALW/MOE3/maturity-sweep/v1";
 
@@ -110,8 +111,10 @@ pub struct CertificationRules {
 
 /// All values are supplied by the isolated adoption authority. No public or
 /// shipped preset supplies defaults. Old paid-genesis bytes remain untouched.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IsolatedGc2Manifest {
+    /// Inner service protocol. The annex envelope retains P2 semantics.
+    pub exec_annex: Option<ExecAnnexV1>,
     pub version: u16,
     pub network: Hash64,
     pub genesis: Hash64,
@@ -126,6 +129,42 @@ pub struct IsolatedGc2Manifest {
     /// Independent prospective G05 sweep; None leaves the old state/root path.
     pub maturity: Option<MaturityRules>,
     pub forfeiture: Option<ForfeitureRules>,
+}
+
+/// MSKGC203 extends the exact MSKGC202 body. History bounds are shared.
+/// Keep the old inline encodings byte-for-byte, including nested retained rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct ExecAnnexV1 {
+    pub version: u16,
+    pub activation_daa: u64,
+    pub tx_profile: Hash64,
+    pub schedule_id: Hash64,
+}
+
+impl BorshSerialize for IsolatedGc2Manifest {
+    fn serialize<W: io::Write>(&self, w: &mut W) -> io::Result<()> {
+        if !matches!(self.version, 1 | 2) || self.exec_annex.is_some() && self.version != 2 {
+            return Err(profile_io(ProfileError::Version));
+        }
+        let wire = if self.exec_annex.is_some() { 3u16 } else { self.version };
+        (wire, self.network, self.genesis, self.header_version, self.activation_daa, self.bootstrap,
+            self.history, self.certification, self.dealer, self.confirmation_work_le, self.confirmation_depth,
+            self.maturity, self.forfeiture).serialize(w)?;
+        if let Some(annex) = self.exec_annex { annex.serialize(w)?; }
+        Ok(())
+    }
+}
+
+impl BorshDeserialize for IsolatedGc2Manifest {
+    fn deserialize_reader<R: io::Read>(r: &mut R) -> io::Result<Self> {
+        let wire = u16::deserialize_reader(r)?;
+        if !matches!(wire, 1..=3) { return Err(profile_io(ProfileError::Version)); }
+        let (network, genesis, header_version, activation_daa, bootstrap, history, certification, dealer,
+            confirmation_work_le, confirmation_depth, maturity, forfeiture) = BorshDeserialize::deserialize_reader(r)?;
+        let exec_annex = if wire == 3 { Some(ExecAnnexV1::deserialize_reader(r)?) } else { None };
+        Ok(Self { version: if wire == 3 { 2 } else { wire }, network, genesis, header_version, activation_daa,
+            bootstrap, history, certification, dealer, confirmation_work_le, confirmation_depth, maturity, forfeiture, exec_annex })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,6 +212,15 @@ impl IsolatedGc2Manifest {
         {
             return Err(ProfileError::Bootstrap);
         }
+        if let Some(annex) = self.exec_annex {
+            if self.version != 2 || annex.version != 1 || self.genesis == crate::config::genesis::PALW_T12_GENESIS.hash
+                || annex.activation_daa <= self.activation_daa || annex.activation_daa >= self.dealer.enroll_until_daa
+                || annex.tx_profile == Hash64::default() || annex.schedule_id == Hash64::default()
+                || self.history.max_merge_groups < 2
+            {
+                return Err(ProfileError::Boundary);
+            }
+        }
         let bounds = self.history;
         if bounds.max_merge_groups == 0
             || bounds.max_accepted_transactions == 0
@@ -217,6 +265,7 @@ impl IsolatedGc2Manifest {
         self.validate()?;
         let domain: &[u8] = match self.version {
             1 => b"MISAKA/PALW/GC2/isolated-protocol-profile/v1",
+            2 if self.exec_annex.is_some() => b"MISAKA/PALW/GC2/isolated-protocol-profile/v3",
             2 => b"MISAKA/PALW/GC2/isolated-protocol-profile/v2",
             _ => return Err(ProfileError::Version),
         };
@@ -235,9 +284,15 @@ impl IsolatedGc2Manifest {
         self.forfeiture.as_ref().map(ForfeitureRules::terms_id).transpose()
     }
 
+    fn magic(&self) -> &'static [u8; 8] {
+        if self.exec_annex.is_some() { EXEC_ANNEX_MAGIC }
+        else if self.version == 2 { PANEL_V2_MANIFEST_MAGIC }
+        else { MANIFEST_MAGIC }
+    }
+
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         self.validate().map_err(profile_io)?;
-        let mut bytes = if self.version == 2 { PANEL_V2_MANIFEST_MAGIC } else { MANIFEST_MAGIC }.to_vec();
+        let mut bytes = self.magic().to_vec();
         bytes.extend(borsh::to_vec(self)?);
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(profile_io(ProfileError::Encoding));
@@ -246,12 +301,12 @@ impl IsolatedGc2Manifest {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() > MAX_MANIFEST_BYTES || !(bytes.starts_with(MANIFEST_MAGIC) || bytes.starts_with(PANEL_V2_MANIFEST_MAGIC)) {
+        if bytes.len() > MAX_MANIFEST_BYTES || !(bytes.starts_with(MANIFEST_MAGIC) || bytes.starts_with(PANEL_V2_MANIFEST_MAGIC) || bytes.starts_with(EXEC_ANNEX_MAGIC)) {
             return Err(profile_io(ProfileError::Encoding));
         }
         let manifest: Self = borsh::from_slice(&bytes[MANIFEST_MAGIC.len()..])?;
         manifest.validate().map_err(profile_io)?;
-        if (manifest.version == 2) != bytes.starts_with(PANEL_V2_MANIFEST_MAGIC) { return Err(profile_io(ProfileError::Version)); }
+        if !bytes.starts_with(manifest.magic()) { return Err(profile_io(ProfileError::Version)); }
         Ok(manifest)
     }
 }
@@ -275,6 +330,13 @@ pub struct Gc2Profile {
     public_minimal: Option<super::public_minimal_activation_v1::PublicMinimalActivationV1>,
 }
 impl Gc2Profile {
+    pub fn exec_annex_at(&self, daa: u64) -> bool {
+        self.public_activation_id.is_none() && self.manifest.exec_annex.is_some_and(|a| {
+            daa >= a.activation_daa && self.minimal_activation.is_some_and(|m| m.activation_daa == a.activation_daa
+                && m.base_profile_id == self.id && m.schedule.purpose_domain == a.tx_profile && m.profile.carrier_policy == a.schedule_id)
+        })
+    }
+
     /// Reopen only an already accepted immutable Original under its retained
     /// native manifest. This is not a Config adoption or activation entry point
     /// and is deliberately unavailable to RPC/worker callers.
@@ -449,7 +511,8 @@ crate::palw_native_resource_v1::native_struct!(BootstrapCommitments; block, daa_
 crate::palw_native_resource_v1::native_struct!(HistoryLimits; max_merge_groups, max_accepted_transactions, max_parent_reads, max_parent_edges);
 crate::palw_native_resource_v1::native_struct!(CertificationRules; faults, max_positions, max_population, max_reservations_per_panel,
     minimum_liability_per_position, max_replay_window_daa, max_certificate_bytes, max_certificates_per_block, max_observed_certificates);
-crate::palw_native_resource_v1::native_struct!(IsolatedGc2Manifest; version, network, genesis, header_version, activation_daa,
+crate::palw_native_resource_v1::native_struct!(ExecAnnexV1; version, activation_daa, tx_profile, schedule_id);
+crate::palw_native_resource_v1::native_struct!(IsolatedGc2Manifest; exec_annex, version, network, genesis, header_version, activation_daa,
     bootstrap, history, certification, dealer, confirmation_work_le, confirmation_depth, maturity, forfeiture);
 
 #[cfg(test)]
@@ -458,6 +521,7 @@ pub(crate) fn fixture_profile(bootstrap: Hash64) -> Gc2Profile {
     let mut confirmation = [0; 64];
     confirmation[0] = 1;
     let manifest = IsolatedGc2Manifest {
+        exec_annex: None,
         version: 1,
         network: h(1),
         genesis: h(2),
@@ -524,6 +588,23 @@ pub(crate) fn fixture_minimal_profile(bootstrap: Hash64) -> Gc2Profile {
     });
     profile.id = profile.manifest.contract_id().unwrap();
     profile
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_exec_annex_profile() -> Gc2Profile {
+    let (mut profile, mut activation) = super::minimal_activation_v1::fixture();
+    activation.schedule.allocation_policy =
+        crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id(100, false).unwrap();
+    let schedule_id = Params::fast_final600_schedule_id(&activation.schedule);
+    activation.profile.carrier_policy = schedule_id;
+    activation.profile.review.as_mut().unwrap().clock_policy = schedule_id;
+    activation.profile.retarget.as_mut().unwrap().clock_policy = schedule_id;
+    profile.manifest.exec_annex = Some(ExecAnnexV1 {
+        version: 1, activation_daa: activation.activation_daa, tx_profile: activation.schedule.purpose_domain, schedule_id,
+    });
+    profile.id = profile.manifest.contract_id().unwrap();
+    activation.base_profile_id = profile.id;
+    profile.with_minimal_activation(activation).unwrap()
 }
 
 #[cfg(test)]
@@ -625,6 +706,52 @@ mod tests {
         crossed=old_bytes;
         crossed[..8].copy_from_slice(&new_bytes[..8]);
         assert!(IsolatedGc2Manifest::from_bytes(&crossed).is_err());
+    }
+
+    #[test]
+    fn exec_annex_is_versioned_in_both_envelopes_and_nested_rows() {
+        use crate::palw_native_resource_v1::{NativeWireReaderV1, NativeWireScanV1};
+        let h = Hash64::from_u64_word;
+        let (mut profile, mut activation) = super::super::minimal_activation_v1::fixture();
+        let old = profile.manifest.to_bytes().unwrap();
+        activation.schedule.allocation_policy =
+            crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy_id(100, false).unwrap();
+        let schedule_id = Params::fast_final600_schedule_id(&activation.schedule);
+        activation.profile.carrier_policy = schedule_id;
+        activation.profile.review.as_mut().unwrap().clock_policy = schedule_id;
+        activation.profile.retarget.as_mut().unwrap().clock_policy = schedule_id;
+        let annex = ExecAnnexV1 { version: 1, activation_daa: activation.activation_daa,
+            tx_profile: activation.schedule.purpose_domain, schedule_id };
+        profile.manifest.exec_annex = Some(annex);
+        let raw = profile.manifest.to_bytes().unwrap();
+        assert_eq!(&raw[..8], EXEC_ANNEX_MAGIC);
+        assert_eq!(&raw[10..old.len()], &old[10..]);
+        assert_eq!(raw.len(), old.len() + 138);
+        assert_eq!(IsolatedGc2Manifest::from_bytes(&raw).unwrap(), profile.manifest);
+        for data in [&raw, &old] {
+            let mut frame = NativeWireReaderV1::new(&data[8..], (data.len() - 8) as u64);
+            IsolatedGc2Manifest::scan_native_wire_v1(&mut frame).unwrap();
+            assert_eq!(frame.remaining(), 0);
+        }
+        let mut crossed = raw.clone();
+        crossed[..8].copy_from_slice(PANEL_V2_MANIFEST_MAGIC);
+        assert!(IsolatedGc2Manifest::from_bytes(&crossed).is_err());
+        assert!(IsolatedGc2Manifest::from_bytes(&raw[..old.len()]).is_err());
+        assert!(!profile.exec_annex_at(u64::MAX));
+        let id = profile.manifest.contract_id().unwrap();
+        assert_ne!(profile.id, id);
+        activation.base_profile_id = id;
+        profile.id = id;
+        let active = profile.with_minimal_activation(activation).unwrap();
+        assert!(!active.exec_annex_at(annex.activation_daa - 1));
+        assert!(active.exec_annex_at(annex.activation_daa));
+        for bad in [ExecAnnexV1 { schedule_id: h(992), ..annex }, ExecAnnexV1 { tx_profile: h(993), ..annex },
+                    ExecAnnexV1 { activation_daa: annex.activation_daa + 1, ..annex }] {
+            let changed = IsolatedGc2Manifest { exec_annex: Some(bad), ..profile.manifest };
+            activation.base_profile_id = changed.contract_id().unwrap();
+            assert_ne!(activation.base_profile_id, id);
+            assert!(activation.validate_for_profile(&changed).is_err());
+        }
     }
 
     #[test]

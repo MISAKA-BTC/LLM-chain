@@ -93,6 +93,18 @@ impl VirtualStateProcessor {
         }
         let previous_tip=self.gc2_virtual_ledger_tip_v1(&previous)?;
         let mut tips=tips;
+        // Lane tips can hide an ordinary body tip. They are never candidates
+        // for a ledger link or a provisional chain distance.
+        if profile.manifest().exec_annex.is_some() {
+            for tip in &mut tips {
+                let h = self.headers_store.get_header(*tip).map_err(local)?;
+                if h.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
+                    *tip = self.ghostdag_store.get_selected_parent(*tip).map_err(local)?;
+                }
+            }
+            tips.sort_unstable();
+            tips.dedup();
+        }
         // A challenger does not first need to win the global credit comparison
         // to have its ordinary bodies executed and published C1 frames observed.
         // These are detached per-block commits. The canonical state is committed

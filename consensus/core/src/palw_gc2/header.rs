@@ -54,6 +54,18 @@ fn check_profile(profile: Gc2Profile, header: &Header) -> Result<(), HeaderBindi
     if !header.direct_parents().contains(&header.gc2_extension.security_parent) {
         return Err(HeaderBindingError::Parent);
     }
+    if header.pow_algo_id == crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
+        if !profile.exec_annex_at(header.daa_score) || header.direct_parents().len() != 1 {
+            return Err(HeaderBindingError::Profile);
+        }
+        let envelope = crate::palw_exec_v2::PalwExecV2Envelope::decode(&header.palw_commitment)
+            .map_err(|_| HeaderBindingError::Shape)?;
+        if envelope.validate_shape().is_err() || envelope.tx_permit.is_none() || envelope.work_slice.is_some()
+            || envelope.anchor != header.gc2_extension.security_parent || envelope.network_domain != profile.manifest().network
+            || envelope.expected_payload_root(header.hash_merkle_root) != Some(envelope.payload_root) {
+            return Err(HeaderBindingError::Shape);
+        }
+    }
     if committed_palw_parent_root(header).is_none() {
         return Err(HeaderBindingError::UncommittedParentState);
     }
@@ -120,6 +132,10 @@ impl<'a> PinnedGc2Header<'a> {
     /// Publication belongs after every ordinary consensus check and the
     /// atomic execution delta. This compares real fold results, not declarations.
     pub fn bind_accepted_fold(&self, fold: &SecurityParentFold<'_>) -> Result<Gc2AcceptedLink, HeaderBindingError> {
+        // An EXEC header carries a check-only fold. It cannot become a ledger parent.
+        if self.header.pow_algo_id == crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1 {
+            return Err(HeaderBindingError::Parent);
+        }
         if fold.order.profile() != self.profile.id() {
             return Err(HeaderBindingError::Profile);
         }
@@ -281,6 +297,39 @@ mod tests {
         let joined=prefix.join(verified).unwrap();
         assert_eq!((joined.tip(),joined.child(),joined.anchor()),(h(5),link(3,2),link(2,1)));
         assert!(prefix.finish(link(2,1)).is_none());
+    }
+
+    #[test]
+    fn gc2_exec_annex_header_can_never_publish_an_accepted_link() {
+        use crate::{palw_exec_v2::*, palw_execution_lane_v1::{PALW_EXEC_MLDSA87_PUBKEY_LEN, PALW_EXEC_MLDSA87_SIGNATURE_LEN}};
+        let p = crate::palw_gc2::profile::fixture_exec_annex_profile();
+        let parent = h(42);
+        let daa = p.manifest().exec_annex.unwrap().activation_daa;
+        let order = effective_acceptance_order(p, parent, &[parent], |_| Ok::<_, ()>(None), |_, _| Ok(Some(false))).unwrap();
+        let groups = [MergesetBlockAcceptanceData {
+            block_hash: parent, accepted_transactions: vec![AcceptedTxEntry { transaction_id: h(43), index_within_block: 0 }],
+        }];
+        let fold = SecurityParentFold { order: &order, parent_palw_commitment: h(48), utxo_commitment: h(46), acceptance: &groups };
+        let e = PalwExecV2Envelope {
+            version: PALW_EXEC_V2_WIRE_VERSION, network_domain: p.manifest().network, anchor: parent,
+            subtype: PalwExecSubtypeV2::Tx, tx_permit: Some(PalwExecTxPermitV2 { round: 42, permit_index: 0 }),
+            work_slice: None, payload_root: h(44),
+            executor_bond: crate::palw_state_v2::PalwBondKeyV2(crate::tx::TransactionOutpoint::new(h(8), 0)),
+            pubkey: vec![5; PALW_EXEC_MLDSA87_PUBKEY_LEN], signature: vec![6; PALW_EXEC_MLDSA87_SIGNATURE_LEN],
+        };
+        let mut header = Header::new_finalized(GC2_HEADER_VERSION, vec![vec![parent]].try_into().unwrap(),
+            h(44), h(45), h(46), 100, 0x207fffff, 17, crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+            daa, 0u64.into(), 20, h(47)).with_palw_state_root(h(48)).with_palw_commitment(e.encode());
+        finalize_template(p, &mut header, &fold).unwrap();
+        let pinned = PinnedGc2Header::read(p, &header, header.hash).unwrap();
+        assert_eq!(pinned.bind_accepted_fold(&fold), Err(HeaderBindingError::Parent));
+        header.palw_state_root = Hash64::default();
+        header.finalize();
+        assert!(PinnedGc2Header::read(p, &header, header.hash).is_err());
+        header.palw_state_root = h(48);
+        header.parents_by_level.set_direct_parents(vec![parent, h(99)]);
+        header.finalize();
+        assert!(PinnedGc2Header::read(p, &header, header.hash).is_err());
     }
 
     #[test]

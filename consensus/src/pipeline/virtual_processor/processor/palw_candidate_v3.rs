@@ -212,8 +212,10 @@ impl VirtualStateProcessor {
             .transpose()
             .map_err(|why| fault(&format!("{why:?}")))?
             .unwrap_or_default();
-        ctx.palw_round_verdicts =
-            state.map(|s| self.palw_round_verdicts_at_v1(s, &ctx.ghostdag_data, daa, (!producer).then_some(header.hash))).transpose()?.flatten();
+        let permit_view = ctx.annex_fee_view();
+        ctx.palw_round_verdicts = state.map(|s| self.palw_round_verdicts_at_v1(
+            s, permit_view.as_ref().unwrap_or(&ctx.ghostdag_data), daa, (!producer).then_some(header.hash),
+        )).transpose()?.flatten();
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
@@ -1060,6 +1062,7 @@ impl VirtualStateProcessor {
             extras.gc2_selected_frames=gc2_selected_frames;
             extras.pq_authority_carriers.clone_from(&ctx.pq_authority_carriers);
             extras.external_locks.clone_from(&ctx.external_locks);
+            extras.external_payouts.clone_from(&ctx.external_payouts);
             extras.private_moe3_orders.clone_from(&ctx.private_moe3_orders);
             extras.private_model_burns.clone_from(&ctx.private_model_burns);
             if kaspa_consensus_core::palw_state_v2::included_replay::protected_bound_panel_present_v1(state) {
@@ -1405,7 +1408,7 @@ impl VirtualStateProcessor {
             // Rehearsal owns no persistent delta. Only the successful
             // authoritative fold below may publish state and UTXO effects.
         }
-        if transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
+        if transition_extras.pq_authority_carriers != ctx.pq_authority_carriers || transition_extras.private_model_burns != ctx.private_model_burns || transition_extras.external_locks != ctx.external_locks || transition_extras.external_payouts != ctx.external_payouts || transition_extras.private_moe3_orders != ctx.private_moe3_orders {
             return Err(NativeCoverageV1::unsupported::<Self>("model burn", "UTXO replay changed accepted governance charges").into());
         }
         let moe3 = if projecting { None } else {

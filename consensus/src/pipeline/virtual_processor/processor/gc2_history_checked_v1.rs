@@ -174,6 +174,12 @@ impl VirtualStateProcessor {
         let record = DbGc2LedgerStore::new(self.db.clone()).accepted_record(block).map_err(reader_store_io_error)?
             .ok_or_else(|| pending("accepted GC2 link sidecar is missing"))?;
         let order = self.gc2_effective_order_inner_checked_v1(profile, pinned.declared_security_parent(), header.direct_parents())?;
+        let order = if profile.exec_annex_at(header.daa_score) {
+            let body = self.block_transactions_store.get(block).map_err(reader_store_io_error)?;
+            let coinbase = body.first().ok_or_else(|| pending("GC2 annex history missing coinbase"))?;
+            if calc_hash_merkle_root(body.iter()) != header.hash_merkle_root { return Err(invalid("GC2 restored body differs")); }
+            self.annex_plan(profile, &header, &coinbase.payload, order, None)?.0
+        } else { order };
         let inner_root = self.gc2_palw_inner_root_checked_v1(order.security_parent())?;
         let parent_header = self.headers_store.get_header(order.security_parent()).map_err(reader_store_io_error)?;
         let parent_root = record.verify_parent(&self.native_redemption_params_v33, &parent_header, inner_root)

@@ -58,7 +58,7 @@ pub(super) fn known_json_fields(raw: &serde_json::Value, canonical: &serde_json:
     Ok(())
 }
 
-/// Optional v2 file envelope. The v1 on-chain row keeps its original codec.
+/// Optional v2 (legacy or receipt) or v3 (isolated payout) file envelope. The v1 on-chain row keeps its original codec.
 /// Its purpose_domain and carrier_policy bind the entire new policy.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,12 +76,14 @@ pub fn load_isolated_policy(path: &Path, pin: &str) -> Result<(IsolatedMinimalAc
 fn parse_policy(bytes: &[u8]) -> io::Result<(IsolatedMinimalActivationV1, Option<TxProfile>)> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES { return Err(invalid("policy size")); }
     let raw: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
-    if raw.get("version").and_then(|v| v.as_u64()) == Some(2) {
+    if matches!(raw.get("version").and_then(|v| v.as_u64()), Some(2 | 3)) {
         let file: TxEnvelope = serde_json::from_slice(bytes).map_err(invalid)?;
         let canonical = serde_json::from_slice(&serde_json::to_vec(&file).map_err(invalid)?).map_err(invalid)?;
         known_json_fields(&raw, &canonical)?;
         file.minimal.validate()?;
-        if !file.tx.matches_schedule(&file.minimal.schedule)
+        if (file.version == 3) != file.tx.external_payout.is_some()
+            || file.tx.external_payout.is_some_and(|p| p.network != file.minimal.network || p.genesis != file.minimal.genesis)
+            || !file.tx.matches_schedule(&file.minimal.schedule)
             || file.tx.external_lock.is_some_and(|l| l.network != file.minimal.network || l.genesis != file.minimal.genesis) {
             return Err(invalid("TX policy differs from the committed schedule"));
         }
@@ -119,6 +121,12 @@ impl IsolatedMinimalActivationV1 {
     pub fn validate_for_profile(&self, manifest: &IsolatedGc2Manifest) -> io::Result<()> {
         self.validate()?;
         manifest.validate().map_err(|e| invalid(format!("{e:?}")))?;
+        if manifest.exec_annex.is_some_and(|a| a.activation_daa != self.activation_daa
+            || a.tx_profile != self.schedule.purpose_domain || a.schedule_id != self.profile.carrier_policy
+            || crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::tx_policy(self.schedule.allocation_policy).is_none())
+        {
+            return Err(invalid("EXEC annex differs from the initial Minimal TX profile or SCHEDULE"));
+        }
         if manifest.version != 2 || manifest.genesis != self.genesis || manifest.network != self.network
             || manifest.contract_id().map_err(|e| invalid(format!("{e:?}")))? != self.base_profile_id
             || self.adoption_anchor.daa_score < manifest.activation_daa
@@ -150,6 +158,9 @@ impl IsolatedMinimalActivationV1 {
     fn validate_candidate(&self, prior: &Params, tx: Option<TxProfile>) -> Result<(), String> {
         let base = prior.isolated_gc2_profile().ok_or("MinimalGC2 requires the installed isolated P2 capability")?;
         self.validate_for_profile(base.manifest()).map_err(|e| e.to_string())?;
+        if base.manifest().exec_annex.is_some_and(|a| tx.is_none_or(|p| p.id() != a.tx_profile || !p.matches_schedule(&self.schedule))) {
+            return Err("EXEC annex requires its pinned TX policy at first adoption".into());
+        }
         self.check_predecessor_fingerprints(prior)?;
         // Keep the authenticated P2 predecessor immutable. Evaluate only the
         // proposed schedule against the new cycle and its complete TX policy.
@@ -254,6 +265,21 @@ impl Params {
         value.validate_candidate(&prior, self.palw_tx_profile)?;
         prior.validate_palw_v2().map_err(|e| format!("invalid MinimalGC2 predecessor: {e}"))?;
         Ok(Some(prior))
+    }
+
+    /// Staged predecessor inspection needs the bare P2 manifest. Running a
+    /// node or a paid CLI operation needs the complete initial binding.
+    pub fn check_isolated_exec_annex_binding(&self) -> Result<(), String> {
+        let Some(profile) = self.isolated_gc2_profile() else { return Ok(()) };
+        let Some(annex) = profile.manifest().exec_annex else { return Ok(()) };
+        if !profile.exec_annex_at(annex.activation_daa)
+            || !self.palw_tx_profile_at(annex.activation_daa).is_some_and(|tx|
+                tx.id() == annex.tx_profile && self.palw_exec_schedule.is_some_and(|schedule|
+                    tx.matches_schedule(&schedule) && Params::fast_final600_schedule_id(&schedule) == annex.schedule_id))
+        {
+            return Err("GC2 EXEC annex requires the pinned initial MinimalGC2 TX activation".into());
+        }
+        Ok(())
     }
 
     pub fn install_isolated_minimal_activation(&mut self, value: IsolatedMinimalActivationV1) -> Result<(), String> {

@@ -303,6 +303,12 @@ fn run(raw: Vec<String>) -> Result<(), String> {
                 "maturityRulesId": profile.manifest().maturity_rules_id().map_err(|e| format!("{e:?}"))?.map(|id| id.to_string()),
             });
         }
+        if let Some(annex) = params.isolated_gc2_profile().and_then(|p| p.manifest().exec_annex) {
+            summary["isolatedGc2"]["execAnnex"] = serde_json::json!({
+                "version": annex.version, "activationDaa": annex.activation_daa,
+                "txProfileId": annex.tx_profile.to_string(), "scheduleId": annex.schedule_id.to_string(),
+            });
+        }
         if let Some((path, pin)) = minimal_input {
             let (value, tx) = kaspa_consensus_core::palw_gc2::minimal_activation_v1::load_isolated_policy(&path, &pin)?;
             params.install_isolated_minimal_with_tx(value, tx)?;
@@ -346,6 +352,7 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             "privateIntegrationClock": cfg!(feature = "private-integration-clock"),
         });
         if mode == "--paid-devnet-node" {
+            params.check_isolated_exec_annex_binding()?;
             let argv = std::iter::once(program.clone()).chain(options.iter().cloned());
             let mut args = Args::parse(argv).map_err(|e| e.to_string())?;
             if !args.devnet || args.testnet || args.simnet { return Err("paid Devnet requires --devnet".into()); }

@@ -141,7 +141,7 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
     for permits in [100, 200, 300, 600] {
         for provisional in [false, true] {
             let tx = TxProfile {
-                external_lock: None,
+                external_lock: None, external_payout: None,
                 activation_daa: value.activation_daa, permits, provisional,
                 recovery: RecoveryPolicy { idle_ms: 3000, interval_ms: 2000, burst_limit: 2, cooldown_ms: 7000, max_inactivity_ms: 9000 },
                 market: MarketLimitsV1 {
@@ -178,6 +178,33 @@ fn tx_profile_envelope_binds_every_comparison_and_keeps_v1_readable() {
             };
             bind(&mut isolated);
             assert_eq!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).unwrap(), (isolated.minimal,Some(isolated.tx)));
+            for legacy in [tx, isolated.tx] {
+                let old = borsh::to_vec(&(legacy.activation_daa, legacy.permits, legacy.provisional, legacy.market,
+                    legacy.recovery, legacy.external_lock)).unwrap();
+                assert_eq!(borsh::to_vec(&legacy).unwrap(), old);
+                assert_eq!(borsh::from_slice::<TxProfile>(&old).unwrap(), legacy);
+            }
+            let mut payout = TxEnvelope { version: 3, minimal: value, tx };
+            payout.tx.external_payout = Some(crate::market_external_v2::PayoutPolicy {
+                network: value.network, genesis: value.genesis, tx_profile: tx.base_id(),
+                activation_daa: value.activation_daa, service: h(5101), asset: h(5102),
+                destination: h(5103), escrow: h(5104), owner: h(5106), max_amount: 100, max_lock_fee: 2,
+                max_payout_fee: 3, max_pending: 4, max_rows: 8, max_bytes: 65536,
+            });
+            bind(&mut payout);
+            assert_ne!(payout.tx.id(), isolated.tx.id());
+            assert_eq!(parse_policy(&serde_json::to_vec(&payout).unwrap()).unwrap(), (payout.minimal, Some(payout.tx)));
+            assert_eq!(borsh::from_slice::<TxProfile>(&borsh::to_vec(&payout.tx).unwrap()).unwrap(), payout.tx);
+            payout.version = 2;
+            assert!(parse_policy(&serde_json::to_vec(&payout).unwrap()).is_err());
+            payout.version = 3;
+            payout.tx.external_lock = isolated.tx.external_lock;
+            assert!(borsh::to_vec(&payout.tx).is_err());
+            assert!(parse_policy(&serde_json::to_vec(&payout).unwrap()).is_err());
+            payout.tx.external_lock = None;
+            payout.tx.external_payout.as_mut().unwrap().genesis = h(5105);
+            bind(&mut payout);
+            assert!(parse_policy(&serde_json::to_vec(&payout).unwrap()).is_err());
             isolated.tx.external_lock.as_mut().unwrap().genesis = h(5105);
             bind(&mut isolated);
             assert!(parse_policy(&serde_json::to_vec(&isolated).unwrap()).is_err());

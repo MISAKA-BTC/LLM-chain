@@ -32,6 +32,10 @@ pub struct EffectiveAcceptanceOrder {
     parent: Hash64,
     raw_parents: Arc<[Hash64]>,
     blocks: Arc<[Hash64]>,
+    edges: u32,
+    reads: u32,
+    annex: Option<(u32, Hash64)>,
+    _annex_owner: Option<Arc<crate::palw_native_resource_v1::NativeDemandLeaseV1>>,
     // Clones share both immutable arrays and their one allocation owner.
     _owner: Option<Arc<crate::palw_native_resource_v1::NativeDemandLeaseV1>>,
 }
@@ -47,7 +51,7 @@ impl std::fmt::Debug for EffectiveAcceptanceOrder {
 }
 impl PartialEq for EffectiveAcceptanceOrder {
     fn eq(&self, other: &Self) -> bool {
-        (self.profile, self.parent, &self.raw_parents, &self.blocks)
+        self.annex == other.annex && (self.profile, self.parent, &self.raw_parents, &self.blocks)
             == (other.profile, other.parent, &other.raw_parents, &other.blocks)
     }
 }
@@ -66,6 +70,55 @@ impl EffectiveAcceptanceOrder {
         &self.blocks
     }
 
+    pub fn exec_blocks(&self) -> &[Hash64] {
+        let n = self.annex.map_or(0, |(n, _)| n as usize);
+        &self.blocks[self.blocks.len() - n..]
+    }
+
+    /// Remaining security-chain steps after charging both direct references
+    /// and the EXEC-to-anchor edges, in addition to all raw DAG work.
+    pub fn annex_path_budget(&self, profile: Gc2Profile, count: u32) -> Option<u32> {
+        let bounds = profile.manifest().history;
+        let direct = count.checked_mul(2)?;
+        let edges = bounds.max_parent_edges.checked_sub(self.edges)?.checked_sub(direct)?;
+        let reads = bounds.max_parent_reads.checked_sub(self.reads)?.checked_sub(direct)?;
+        Some(edges.min(reads))
+    }
+
+    /// Append only an independently resolved, direct TX closure. Never use
+    /// this order as GHOSTDAG input, or expand any raw group's own trailer.
+    pub fn with_exec_annex(
+        mut self, profile: Gc2Profile, daa: u64,
+        anchor: &crate::palw_exec_v2_anchor::PalwExecV2AnchorV1,
+        closure: &crate::palw_exec_v2_anchor::PalwExecV2ClosureV1,
+    ) -> Result<Self, OrderError<std::convert::Infallible>> {
+        use crate::palw_exec_v2_anchor::{PalwExecV2MemberKeyV1, palw_exec_v2_anchor_verify};
+        if !profile.exec_annex_at(daa) || self.profile != profile.id() || self.annex.is_some()
+            || anchor.validate_shape().is_err() || anchor.count as usize != anchor.heads.len()
+            || closure.members.len() != anchor.heads.len() || !closure.dropped.is_empty()
+            || closure.members.windows(2).any(|w| w[0] >= w[1])
+            || closure.members.iter().any(|m| !matches!(m.key, PalwExecV2MemberKeyV1::Tx { .. })
+                || self.blocks.contains(&m.hash) || anchor.heads.binary_search(&m.hash).is_err())
+            || closure.members.iter().map(|m| m.hash).collect::<BTreeSet<_>>().len() != anchor.heads.len()
+            || palw_exec_v2_anchor_verify(anchor, closure).is_err()
+        {
+            return Err(OrderError::AcceptanceGroups);
+        }
+        let bounds = profile.manifest().history;
+        let size = self.blocks.len().checked_add(anchor.heads.len()).ok_or(OrderError::Limit)?;
+        if size > bounds.max_merge_groups as usize
+            || self.annex_path_budget(profile, anchor.count).is_none() {
+            return Err(OrderError::Limit);
+        }
+        let lease = crate::palw_native_resource_v1::reserve_native_pending_requests_v1(4096 + size as u64 * 128)
+            .map_err(|_| OrderError::NativeUnavailable)?;
+        self.blocks = self.blocks.iter().copied().chain(closure.members.iter().map(|m| m.hash)).collect();
+        self.annex = Some((anchor.count, anchor.root));
+        self._annex_owner = lease.map(Arc::new);
+        if let Some(owner) = &self._annex_owner { owner.materialized_v1(); }
+        Ok(self)
+    }
+
     pub fn commitment(
         &self,
         profile: Gc2Profile,
@@ -80,32 +133,39 @@ impl EffectiveAcceptanceOrder {
             return Err(OrderError::AcceptanceGroups);
         }
         let count = u32::try_from(accepted.len()).map_err(|_| OrderError::Limit)?;
+        let raw = count.checked_sub(self.annex.map_or(0, |(n, _)| n)).ok_or(OrderError::Limit)?;
+        let domain: &[u8] = if self.annex.is_some() {
+            if !profile.exec_annex_at(candidate_daa) { return Err(OrderError::AcceptanceGroups); }
+            b"MISAKA/PALW/GC2/isolated-exec-annex/v1"
+        } else { b"MISAKA/PALW/GC2/effective-acceptance-order/v1" };
         let mut hasher = Sha3_512::new()
-            .chain_update(b"MISAKA/PALW/GC2/effective-acceptance-order/v1")
+            .chain_update(domain)
             .chain_update(self.profile.as_byte_slice())
             .chain_update(self.parent.as_byte_slice())
-            .chain_update(count.to_le_bytes());
-        // The pinned successor applies only to this isolated population. Empty
-        // blocks also commit the new schedule; pre-fence bytes remain identical.
-        if super::court_schedule::active(profile, candidate_daa) {
-            hasher.update(super::court_schedule::id_for_profile(profile).as_byte_slice());
-        }
-        if super::shared_court_schedule::active(profile, candidate_daa) {
-            hasher.update(super::shared_court_schedule::id_for_profile(profile).as_byte_slice());
-        }
-        if crate::palw_tb1::split_contract::active_profile(profile, candidate_daa) {
-            hasher.update(crate::palw_tb1::split_contract::family_for_profile(profile).as_byte_slice());
-        }
-        if let Some(capacity) = profile.capacity_at(candidate_daa) {
-            hasher.update(b"MISAKA/PALW/GC2/prospective-capacity-order/v1");
-            hasher.update(capacity.id().map_err(|_| OrderError::Limit)?.as_byte_slice());
-        }
-        use crate::palw_state_v2::gc2_dealer_lifecycle::{plan2, selected_history};
-        // The event-based successor is committed by its authenticated TB1 epoch.
-        if let Some((from, checkpoint)) = selected_history::activation(profile, candidate_daa, plan2::SELECTED_VERSION) {
-            hasher.update(b"MISAKA/isolated/GC2/selected-calendar/v4");
-            hasher.update(from.to_le_bytes());
-            hasher.update(checkpoint.as_byte_slice());
+            .chain_update(raw.to_le_bytes());
+        if self.annex.is_none() {
+            // The pinned successor applies only to this isolated population. Empty
+            // blocks also commit the new schedule; pre-fence bytes remain identical.
+            if super::court_schedule::active(profile, candidate_daa) {
+                hasher.update(super::court_schedule::id_for_profile(profile).as_byte_slice());
+            }
+            if super::shared_court_schedule::active(profile, candidate_daa) {
+                hasher.update(super::shared_court_schedule::id_for_profile(profile).as_byte_slice());
+            }
+            if crate::palw_tb1::split_contract::active_profile(profile, candidate_daa) {
+                hasher.update(crate::palw_tb1::split_contract::family_for_profile(profile).as_byte_slice());
+            }
+            if let Some(capacity) = profile.capacity_at(candidate_daa) {
+                hasher.update(b"MISAKA/PALW/GC2/prospective-capacity-order/v1");
+                hasher.update(capacity.id().map_err(|_| OrderError::Limit)?.as_byte_slice());
+            }
+            use crate::palw_state_v2::gc2_dealer_lifecycle::{plan2, selected_history};
+            // The event-based successor is committed by its authenticated TB1 epoch.
+            if let Some((from, checkpoint)) = selected_history::activation(profile, candidate_daa, plan2::SELECTED_VERSION) {
+                hasher.update(b"MISAKA/isolated/GC2/selected-calendar/v4");
+                hasher.update(from.to_le_bytes());
+                hasher.update(checkpoint.as_byte_slice());
+            }
         }
         let mut total = 0u32;
         let memory = u64::from(profile.manifest().history.max_accepted_transactions)
@@ -116,6 +176,10 @@ impl EffectiveAcceptanceOrder {
             crate::palw_native_resource_v1::reserve_native_pending_requests_v1(memory).map_err(|_| OrderError::NativeUnavailable)?;
         let mut ids = BTreeSet::new();
         for (group_index, group) in accepted.iter().enumerate() {
+            if let Some((n, root)) = self.annex && group_index == raw as usize {
+                hasher.update(n.to_le_bytes());
+                hasher.update(root.as_byte_slice());
+            }
             let count = u32::try_from(group.accepted_transactions.len()).map_err(|_| OrderError::Limit)?;
             total = total
                 .checked_add(count)
@@ -262,6 +326,10 @@ pub fn effective_acceptance_order<E>(
         parent: security_parent,
         raw_parents: Arc::from(raw_parents),
         blocks: Arc::from(blocks),
+        edges,
+        reads,
+        annex: None,
+        _annex_owner: None,
         _owner: retained_owner.map(Arc::new),
     };
     if let Some(lease) = &plan._owner {
@@ -388,6 +456,47 @@ mod tests {
         let mut changed = groups.clone();
         changed[1].accepted_transactions[0].index_within_block = 2;
         assert_ne!(left.commitment(profile, profile.manifest().activation_daa, &groups).unwrap(), left.commitment(profile, profile.manifest().activation_daa, &changed).unwrap());
+    }
+
+    #[test]
+    fn gc2_exec_annex_commits_direct_tx_order_and_retains_empty_groups() {
+        use crate::palw_exec_v2_anchor::*;
+        let profile = crate::palw_gc2::profile::fixture_exec_annex_profile();
+        let daa = profile.manifest().exec_annex.unwrap().activation_daa;
+        let parent = h(42);
+        let raw = effective_acceptance_order(profile, parent, &[parent], |_| Ok::<_, ()>(None), |_, _| Ok(Some(false))).unwrap();
+        let tx = |round, hash| PalwExecV2MemberV1 { hash, key: PalwExecV2MemberKeyV1::Tx { round, permit_index: 0 } };
+        let closure = PalwExecV2ClosureV1 { members: vec![tx(1, h(9)), tx(2, h(8))], dropped: Default::default() };
+        let anchor = PalwExecV2AnchorV1::of_closure(&[h(9), h(8)], &closure).unwrap();
+        let attach = |daa, a: &PalwExecV2AnchorV1, c: &PalwExecV2ClosureV1| raw.clone().with_exec_annex(profile, daa, a, c);
+        assert!(attach(daa-1, &anchor, &closure).is_err());
+        let plan = attach(daa, &anchor, &closure).unwrap();
+        assert_eq!(plan.blocks(), &[parent, h(9), h(8)]);
+        assert_eq!(plan.raw_parents(), &[parent]);
+        assert_eq!(plan.exec_blocks(), &[h(9), h(8)]);
+        let mut groups: Vec<_> = plan.blocks().iter().map(|&block_hash| MergesetBlockAcceptanceData {
+            block_hash, accepted_transactions: Vec::new(),
+        }).collect();
+        groups[0].accepted_transactions.push(AcceptedTxEntry { transaction_id: h(17), index_within_block: 0 });
+        let expected = Sha3_512::new().chain_update(b"MISAKA/PALW/GC2/isolated-exec-annex/v1")
+            .chain_update(profile.id().as_byte_slice()).chain_update(parent.as_byte_slice()).chain_update(1u32.to_le_bytes())
+            .chain_update(parent.as_byte_slice()).chain_update(1u32.to_le_bytes()).chain_update(0u32.to_le_bytes())
+            .chain_update(h(17).as_byte_slice()).chain_update(2u32.to_le_bytes()).chain_update(anchor.root.as_byte_slice())
+            .chain_update(h(9).as_byte_slice()).chain_update(0u32.to_le_bytes())
+            .chain_update(h(8).as_byte_slice()).chain_update(0u32.to_le_bytes()).finalize();
+        assert_eq!(plan.commitment(profile, daa, &groups).unwrap(), Hash64::from_bytes(expected.into()));
+        assert!(plan.commitment(profile, daa, &groups[..2]).is_err());
+        assert!(plan.commitment(profile, daa-1, &groups).is_err());
+        groups[2].accepted_transactions.push(AcceptedTxEntry { transaction_id: h(17), index_within_block: 1 });
+        assert!(plan.commitment(profile, daa, &groups).is_err());
+        let mut changed = closure.clone();
+        changed.members.reverse();
+        assert!(attach(daa, &anchor, &changed).is_err());
+        changed.members = vec![tx(1, h(9)), tx(2, h(9))];
+        assert!(attach(daa, &anchor, &changed).is_err());
+        changed.members = vec![tx(1, h(9)), tx(2, parent)];
+        let overlap = PalwExecV2AnchorV1::of_closure(&[h(9), parent], &changed).unwrap();
+        assert!(attach(daa, &overlap, &changed).is_err());
     }
 
     #[test]

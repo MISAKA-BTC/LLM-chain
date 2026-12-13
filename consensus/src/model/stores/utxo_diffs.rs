@@ -95,6 +95,7 @@ impl UtxoDiffsStore for DbUtxoDiffsStore {
 }
 
 pub(crate) struct UtxoArchiveViewV2<'a> {
+    added: &'a [u8],
     removed: &'a [u8],
 }
 
@@ -115,13 +116,27 @@ impl ArchiveUtxoEntryV2<'_> {
 
 impl<'a> UtxoArchiveViewV2<'a> {
     fn new(mut raw: &'a [u8]) -> Result<Self, StoreError> {
+        let added = raw;
         visit_utxo_map_v2(&mut raw, |_, _| Ok(()))?;
         let removed = raw;
         visit_utxo_map_v2(&mut raw, |_, _| Ok(()))?;
         if !raw.is_empty() {
             return Err(malformed_utxo_archive());
         }
-        Ok(Self { removed })
+        Ok(Self { added, removed })
+    }
+
+    /// Read only the pinned maps. Later creation, spending or replacement
+    /// prevents opening a latest input at the requested protected prefix.
+    pub(crate) fn touches_any_v2(&self, points: &[TransactionOutpoint]) -> Result<bool, StoreError> {
+        let mut changed = false;
+        for mut raw in [self.added, self.removed] {
+            visit_utxo_map_v2(&mut raw, |at, _| {
+                changed |= points.contains(&at);
+                Ok(())
+            })?;
+        }
+        Ok(changed)
     }
 
     pub(crate) fn find_removed_v2(&self, point: TransactionOutpoint) -> Result<Option<ArchiveUtxoEntryV2<'a>>, StoreError> {
@@ -193,6 +208,9 @@ mod tests {
         diff.remove.insert(removed, entry.clone());
         let raw = bincode::serialize(&diff).unwrap();
         let view = UtxoArchiveViewV2::new(&raw).unwrap();
+        assert!(view.touches_any_v2(&[added]).unwrap());
+        assert!(view.touches_any_v2(&[removed]).unwrap());
+        assert!(!view.touches_any_v2(&[TransactionOutpoint::new(hash(1), 1)]).unwrap());
         assert!(view.find_removed_v2(added).unwrap().is_none());
         assert_eq!(view.find_removed_v2(removed).unwrap().unwrap().to_entry_v2(), entry);
         assert!(UtxoArchiveViewV2::new(&raw[..raw.len() - 1]).is_err());

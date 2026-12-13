@@ -129,7 +129,7 @@ impl PublicActivationV1 {
         self.manifest.validate()?;
         let r = &self.rules;
         let s = &r.shared;
-        if !matches!(self.version, VERSION | VERSION_V2) || r.version != self.version || self.manifest.version != 2
+        if !matches!(self.version, VERSION | VERSION_V2) || r.version != self.version || self.manifest.version != 2 || self.manifest.exec_annex.is_some()
             || r.default_rules_version != crate::palw_tb1::split_contract::default_schedule::RULES_VERSION
         {
             return Err(ProfileError::Version);

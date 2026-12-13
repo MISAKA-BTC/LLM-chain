@@ -5,7 +5,9 @@ use kaspa_hashes::{Hash, Hash64, HasherBase};
 /// The parent PALW state root authenticated by the canonical header hash.
 pub(crate) fn committed_palw_parent_root(header: &Header) -> Option<Hash64> {
     ((crate::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id)
-        || header.pow_algo_id == crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID)
+        || header.pow_algo_id == crate::palw_heartbeat_v1::PALW_HEARTBEAT_ALGO_ID
+        || (header.version == crate::header::GC2_HEADER_VERSION
+            && header.pow_algo_id == crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1))
         && header.palw_state_root != kaspa_hashes::ZERO_HASH64)
         .then_some(header.palw_state_root)
 }
@@ -293,6 +295,25 @@ mod parent_run_cache;
 mod tests {
     use super::*;
     use crate::{BlueWorkType, blockhash};
+
+    #[test]
+    fn gc2_exec_annex_hashes_parent_in_every_pow_preimage_only_at_v3() {
+        let id = Hash64::from_u64_word;
+        for version in [1, 2, crate::header::GC2_HEADER_VERSION] {
+            let mut h = Header::new_finalized(version, vec![vec![id(1)]].try_into().unwrap(),
+                id(2), id(3), id(4), 123, 42, 7, crate::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1,
+                12, 0.into(), 3, Default::default());
+            let legacy = h.clone();
+            h.palw_state_root = id(5);
+            let active = version == crate::header::GC2_HEADER_VERSION;
+            assert_eq!(hash(&legacy) != hash(&h), active);
+            assert_eq!(pre_pow_hash_64(&legacy) != pre_pow_hash_64(&h), active);
+            assert_eq!(hash_override_nonce_time(&legacy, 0, 0) != hash_override_nonce_time(&h, 0, 0), active);
+            assert_eq!(hash_override_nonce_time_64(&legacy, 0, 0) != hash_override_nonce_time_64(&h, 0, 0), active);
+            assert_eq!(hash_with_parent_run_cache(&h), hash(&h));
+            assert_eq!(pre_pow_hash_with_parent_run_cache(&h), pre_pow_hash_64(&h));
+        }
+    }
 
     #[test]
     fn test_header_hashing() {

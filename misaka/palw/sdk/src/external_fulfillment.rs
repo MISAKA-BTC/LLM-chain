@@ -231,3 +231,6 @@ mod tests {
         assert_eq!(entry.receipt, service.receipt);
     }
 }
+
+#[cfg(feature = "native-rpc")]
+pub mod payout;

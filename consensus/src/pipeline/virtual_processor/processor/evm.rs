@@ -1007,13 +1007,29 @@ impl VirtualStateProcessor {
         let Some(lane) = self.palw_execution_lane.filter(|lane| lane.activation.is_active(virtual_state.daa_score)) else {
             return Err(RuleError::UnknownPowAlgoId(POW_ALGO_ID_PALW_ROUND_V1));
         };
-        let sink = virtual_state.ghostdag_data.selected_parent;
-        let anchor = self
-            .ghostdag_store
-            .get_selected_parent(sink)
-            .ok()
-            .filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))
-            .ok_or_else(|| RuleError::BadRoundLaneParents("the sink has no chain block beneath it to anchor a round block".into()))?;
+        let annex = self.native_redemption_params_v33.isolated_gc2_profile_at(virtual_state.daa_score)
+            .filter(|p| p.exec_annex_at(virtual_state.daa_score) && round.is_some());
+        let anchor = if annex.is_some() {
+            let parent = self.gc2_template_security_parent(&virtual_state).map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            if template.selected_parent_hash != parent {
+                return Err(RuleError::InvalidGc2Header("EXEC parent changed before signing".into()));
+            }
+            parent
+        } else {
+            self.ghostdag_store.get_selected_parent(virtual_state.ghostdag_data.selected_parent)
+                .ok().filter(|anchor| !kaspa_consensus_core::blockhash::BlockHashExtensions::is_origin(anchor))
+                .ok_or_else(|| RuleError::BadRoundLaneParents("the sink has no chain block beneath it to anchor a round block".into()))?
+        };
+        let check_fold = if annex.is_some() {
+            let stores = self.virtual_stores.read();
+            let observed = stores.state.get().map_err(|e| gc2_virtual_v1::local(e).into_rule_error_v1())?;
+            if !Arc::ptr_eq(&observed, &virtual_state) {
+                return Err(RuleError::InvalidGc2Header("EXEC virtual generation changed".into()));
+            }
+            let reverse = virtual_state.utxo_diff.clone().to_reversed();
+            Some(self.annex_lane_fold(&stores, anchor, &[], &reverse, &self.initial_active_bond_view())
+                .map_err(|e| gc2_virtual_v1::local(e).into_rule_error_v1())?)
+        } else { None };
         // §7.2: the width in force at the anchor. The round block's own DAA score is at least the
         // anchor's and widths only grow, so a mergeset bounded by this passes the header's bound.
         let round_width = lane.width_at_daa(self.headers_store.get_daa_score(anchor).unwrap_or_default());
@@ -1057,6 +1073,7 @@ impl VirtualStateProcessor {
             }
             all
         };
+        if annex.is_some() { round_tips.clear(); }
         for (_, tip) in round_tips {
             if parents_with_anchor(&parents).len() >= max_block_parents {
                 break;
@@ -1122,11 +1139,16 @@ impl VirtualStateProcessor {
         }
         // Match check_header_version at the lane's own DAA. Neither TX nor
         // SLICE can reuse the standard template's GC2 order after reparenting.
-        let version = exec_lane_template_version(
+        let version = if let Some(profile) = annex {
+            if !profile.exec_annex_at(daa_window.daa_score) || !self.palw_exec_v2_active_at(daa_window.daa_score) {
+                return Err(RuleError::InvalidGc2Header("EXEC lane crossed its contract boundary".into()));
+            }
+            kaspa_consensus_core::header::GC2_HEADER_VERSION
+        } else { exec_lane_template_version(
             daa_window.daa_score,
             self.evm_activation_daa_score,
             self.native_redemption_params_v33.isolated_gc2_profile_at(daa_window.daa_score).is_some(),
-        )?;
+        )? };
         // This header can fall on a different side of transport activation
         // than the virtual DAA used during initial transaction selection.
         if round.is_some()
@@ -1221,8 +1243,16 @@ impl VirtualStateProcessor {
             ghostdag.blue_score,
             header_pruning_point,
         );
-        if version >= kaspa_consensus_core::constants::EVM_HEADER_VERSION {
+        if daa_window.daa_score >= self.evm_activation_daa_score {
             header = header.with_evm_payload_hash(evm_payload.payload_hash());
+        }
+        if let (Some(profile), Some((root, utxo, ids, order))) = (annex, check_fold) {
+            header.palw_state_root = root;
+            header.utxo_commitment = utxo;
+            header.accepted_id_merkle_root = ids;
+            header = header.with_gc2_extension(kaspa_consensus_core::header::Gc2HeaderExtension {
+                contract_id: profile.id(), security_parent: anchor, ordered_acceptance_root: order,
+            }).map_err(|e| RuleError::InvalidGc2Header(e.to_string()))?;
         }
         let calculated_fees =
             if template.calculated_fees.len() + 1 == transactions.len() { template.calculated_fees } else { Vec::new() };

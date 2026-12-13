@@ -86,6 +86,9 @@ impl HeaderProcessor {
             }
         }
         if header.pow_algo_id == round_id {
+            if self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score)) && (any_round || non_round != 1) {
+                return Err(RuleError::BadRoundLaneParents("GC2 EXEC requires a single ordinary SecurityParent".into()));
+            }
             if non_round > 1 {
                 return Err(RuleError::BadRoundLaneParents(format!(
                     "a round block names at most one parent that is not a round block (its anchor); this one names {non_round}"
@@ -240,7 +243,9 @@ impl HeaderProcessor {
         // hash-INVISIBLE, so a non-zero value there is block-hash malleability (two serialized
         // headers, one identity) and is refused at the door. This also closes the pre-ADR-0060
         // gap: nothing previously refused a stuffed root on an algo-1..5 header at all.
-        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open;
+        let root_committing_lane = kaspa_consensus_core::pow_layer0::is_palw_v2_algo_id(header.pow_algo_id) || heartbeat_open
+            || (header.pow_algo_id == kaspa_consensus_core::pow_layer0::POW_ALGO_ID_PALW_ROUND_V1
+                && self.isolated_gc2_profile.is_some_and(|p| p.exec_annex_at(header.daa_score)));
         if !root_committing_lane && header.palw_state_root != kaspa_hashes::ZERO_HASH64 {
             return Err(RuleError::UncommittedPalwStateRoot(header.pow_algo_id));
         }

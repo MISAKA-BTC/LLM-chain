@@ -1,0 +1,522 @@
+//! Isolated V2. A primary record changes exactly once. Its three indexes
+//! survive payment, so neither a nonce nor a source can be recycled.
+use super::qf1_terminal_court::TABLE;
+use super::*;
+use crate::market_external_v2::{LockRow, PAY_TAG, Payment, Payout, PayoutPolicy, Prefix, Request};
+use crate::palw_native_resource_v1::native_struct;
+use crate::tx::{TransactionOutpoint as Point, VerifiableTransaction};
+use std::io::{self, ErrorKind::InvalidData};
+
+native_struct!(Request; network, genesis, owner, asset, amount, destination, nonce, source, policy);
+native_struct!(PayoutPolicy; network, genesis, tx_profile, activation_daa, service, asset, destination, escrow, owner, max_amount, max_lock_fee, max_payout_fee, max_pending, max_rows, max_bytes);
+native_struct!(AcceptedPayout; policy, row);
+native_struct!(LockRow; request, source_tx, source_index, fee_tx, fee_index, fee, paid, intent_tx, block, daa);
+native_struct!(Payment; tx, block, daa, fee_tx, fee_index, prefix, fee);
+native_struct!(Prefix; block, root);
+
+const ROOT: &[u8] = b"MXLOCK02/";
+const TOTAL: &[u8] = b"MXLOCK02/total";
+const ROW: &[u8] = b"MXLOCK02/r";
+fn primary(id: Hash64) -> Vec<u8> {
+    [ROW, id.as_byte_slice()].concat()
+}
+fn escrow(tx: Hash64) -> Vec<u8> {
+    [b"MXLOCK02/e".as_slice(), tx.as_byte_slice()].concat()
+}
+fn unique(r: &Request) -> [Vec<u8>; 2] {
+    [
+        [b"MXLOCK02/s".as_slice(), r.source.as_byte_slice()].concat(),
+        [b"MXLOCK02/n".as_slice(), r.owner.as_byte_slice(), &r.nonce.to_le_bytes()].concat(),
+    ]
+}
+fn keys(row: &LockRow) -> [Vec<u8>; 3] {
+    let [s, n] = unique(&row.request);
+    [s, n, escrow(row.intent_tx)]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, borsh::BorshSerialize, borsh::BorshDeserialize)]
+struct Totals {
+    rows: u32,
+    pending: u32,
+    held: u128,
+    paid: u128,
+    fees: u128,
+}
+impl Totals {
+    fn valid(self, p: &PayoutPolicy) -> bool {
+        let n = u128::from(self.rows);
+        let pending = u128::from(self.pending);
+        p.valid()
+            && self.rows <= p.max_rows
+            && self.pending <= p.max_pending
+            && pending <= n
+            && (pending..=pending * u128::from(p.max_amount)).contains(&self.held)
+            && (n - pending..=(n - pending) * u128::from(p.max_amount)).contains(&self.paid)
+            && (2 * n - pending..=n * u128::from(p.max_lock_fee) + (n - pending) * u128::from(p.max_payout_fee)).contains(&self.fees)
+    }
+    fn apply(&mut self, row: &LockRow) -> io::Result<()> {
+        if let Some(paid) = row.paid {
+            self.pending = self.pending.checked_sub(1).ok_or(InvalidData)?;
+            self.held = self.held.checked_sub(row.request.amount).ok_or(InvalidData)?;
+            self.paid = self.paid.checked_add(row.request.amount).ok_or(InvalidData)?;
+            self.fees = self.fees.checked_add(paid.fee.into()).ok_or(InvalidData)?;
+        } else {
+            self.rows = self.rows.checked_add(1).ok_or(InvalidData)?;
+            self.pending = self.pending.checked_add(1).ok_or(InvalidData)?;
+            self.held = self.held.checked_add(row.request.amount).ok_or(InvalidData)?;
+            self.fees = self.fees.checked_add(row.fee.into()).ok_or(InvalidData)?;
+        }
+        Ok(())
+    }
+}
+fn decode(bytes: &[u8]) -> io::Result<(PayoutPolicy, Totals)> {
+    let (p, t): (PayoutPolicy, Totals) = borsh::from_slice(bytes)?;
+    if t.rows == 0 || !t.valid(&p) {
+        return Err(InvalidData.into());
+    }
+    Ok((p, t))
+}
+fn valid(p: &PayoutPolicy, row: &LockRow) -> bool {
+    let source = Point::new(row.source_tx, row.source_index);
+    let fee = Point::new(row.fee_tx, row.fee_index);
+    p.matches(&row.request)
+        && row.daa >= p.activation_daa
+        && (1..=p.max_lock_fee).contains(&row.fee)
+        && source != fee
+        && row.request.source == Request::source_id(&source)
+        && ![row.source_tx, row.fee_tx, row.block, row.intent_tx].contains(&Hash64::default())
+        && ![row.source_tx, row.fee_tx].contains(&row.intent_tx)
+        && row.paid.is_none_or(|m| {
+            m.daa >= row.daa
+                && m.block != row.block
+                && ![m.tx, m.block, m.fee_tx, m.prefix.block, m.prefix.root].contains(&Hash64::default())
+                && ![row.intent_tx, row.source_tx, row.fee_tx, m.fee_tx].contains(&m.tx)
+                && ![source, fee, Point::new(row.intent_tx, 0)].contains(&Point::new(m.fee_tx, m.fee_index))
+                && (1..=p.max_payout_fee).contains(&m.fee)
+        })
+}
+
+impl PalwChainStateV2 {
+    fn payout_value(&self, key: &[u8]) -> io::Result<Option<&[u8]>> {
+        Ok(self.kernel_route.as_ref().ok_or(InvalidData)?.aux.get(&(TABLE, key.to_vec())).map(Vec::as_slice))
+    }
+    fn payout_totals(&self, p: &PayoutPolicy) -> io::Result<Totals> {
+        let Some(bytes) = self.payout_value(TOTAL)? else { return Ok(Totals::default()) };
+        let (stored, t) = decode(bytes)?;
+        if stored != *p {
+            return Err(InvalidData.into());
+        }
+        Ok(t)
+    }
+    pub fn external_payout_reserved(&self, point: &Point) -> io::Result<bool> {
+        Ok(point.index == 0 && self.payout_value(&escrow(point.transaction_id))?.is_some())
+    }
+    pub fn external_payout_conflicts(&self, points: &[Point]) -> io::Result<bool> {
+        Ok(points.iter().any(|&pt| self.qf1_supplier_input_reserved(pt) || self.bond(&PalwBondKeyV2(pt)).is_some())
+            || self.funded_escrows_v1().values().any(|e| e.settled_by.is_none() && points.contains(&e.funding_outpoint))
+            || self.gc2_native_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
+            || self.fast_job_locked_fee_outpoints()?.iter().any(|pt| points.contains(pt))
+            || self.minimal_review_fee_locked_outpoints()?.iter().any(|pt| points.contains(pt)))
+    }
+    pub fn external_payout_lock(&self, id: Hash64) -> io::Result<Option<LockRow>> {
+        let Some(bytes) = self.payout_value(&primary(id))? else { return Ok(None) };
+        let row: LockRow = borsh::from_slice(bytes)?;
+        let (p, _) = decode(self.payout_value(TOTAL)?.ok_or(InvalidData)?)?;
+        if !valid(&p, &row) || row.request.id()? != id {
+            return Err(InvalidData.into());
+        }
+        for key in keys(&row) {
+            if self.payout_value(&key)? != Some(id.as_byte_slice()) {
+                return Err(InvalidData.into());
+            }
+        }
+        Ok(Some(row))
+    }
+    pub fn external_payout_available(&self, p: &PayoutPolicy, r: &Request) -> io::Result<bool> {
+        let t = self.payout_totals(p)?;
+        let [s, n] = unique(r);
+        Ok(p.matches(r)
+            && t.pending < p.max_pending
+            && t.rows < p.max_rows
+            && self.payout_value(&primary(r.id()?))?.is_none()
+            && self.payout_value(&s)?.is_none()
+            && self.payout_value(&n)?.is_none())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptedPayout {
+    policy: PayoutPolicy,
+    row: LockRow,
+}
+impl AcceptedPayout {
+    pub fn transaction(&self) -> Hash64 {
+        self.row.paid.map_or(self.row.intent_tx, |m| m.tx)
+    }
+    /// Caller supplies a selected, authenticated historical state after
+    /// checking confirmed ancestry and opening both UTXOs at this prefix.
+    pub fn open(
+        policy: PayoutPolicy,
+        tx: &impl VerifiableTransaction,
+        latest: &PalwChainStateV2,
+        protected: &PalwChainStateV2,
+    ) -> io::Result<Self> {
+        let raw = tx.tx();
+        let prefix = protected.last_point().ok_or(InvalidData)?;
+        if raw.inputs.len() != 2 || prefix.daa_score < policy.activation_daa {
+            return Err(InvalidData.into());
+        }
+        let source = raw.inputs[0].previous_outpoint;
+        let fee_input = raw.inputs[1].previous_outpoint;
+        if latest.external_payout_reserved(&fee_input)? || protected.external_payout_reserved(&fee_input)? {
+            return Err(InvalidData.into());
+        }
+        let fee = tx.utxo(1).ok_or(InvalidData)?.amount.checked_sub(raw.outputs.get(1).map_or(0, |o| o.value)).ok_or(InvalidData)?;
+        let row = if raw.payload.starts_with(PAY_TAG) {
+            let pay = Payout::parse(&raw.payload)?;
+            if prefix.block != pay.prefix.block || protected.state_root() != pay.prefix.root {
+                return Err(InvalidData.into());
+            }
+            let mut row = protected.external_payout_lock(pay.request)?.ok_or(InvalidData)?;
+            if latest.external_payout_lock(pay.request)? != Some(row) {
+                return Err(InvalidData.into());
+            }
+            policy.open_payout(tx, &row)?;
+            row.paid = Some(Payment {
+                tx: raw.id(),
+                block: Hash64::default(),
+                daa: 0,
+                fee_tx: fee_input.transaction_id,
+                fee_index: fee_input.index,
+                prefix: pay.prefix,
+                fee,
+            });
+            row
+        } else {
+            let request = policy.open(tx)?;
+            if !latest.external_payout_available(&policy, &request)? || latest.external_payout_reserved(&source)? {
+                return Err(InvalidData.into());
+            }
+            LockRow {
+                request,
+                source_tx: source.transaction_id,
+                source_index: source.index,
+                fee_tx: fee_input.transaction_id,
+                fee_index: fee_input.index,
+                fee,
+                intent_tx: raw.id(),
+                block: Hash64::default(),
+                daa: 0,
+                paid: None,
+            }
+        };
+        let points = [
+            Point::new(row.source_tx, row.source_index),
+            Point::new(row.fee_tx, row.fee_index),
+            Point::new(row.intent_tx, 0),
+            fee_input,
+        ];
+        if latest.external_payout_conflicts(&points)? || protected.external_payout_conflicts(&points)? {
+            return Err(InvalidData.into());
+        }
+        Ok(Self { policy, row })
+    }
+    pub fn admits(&self, state: &PalwChainStateV2, prior: &[Self], batch: &[Self]) -> io::Result<bool> {
+        let mut t = state.payout_totals(&self.policy)?;
+        for old in prior.iter().chain(batch) {
+            if old.policy != self.policy
+                || old.row.request.source == self.row.request.source
+                || old.row.request.nonce == self.row.request.nonce
+                || old.transaction() == self.transaction()
+            {
+                return Ok(false);
+            }
+            t.apply(&old.row)?;
+        }
+        t.apply(&self.row)?;
+        Ok(t.valid(&self.policy))
+    }
+}
+pub(super) fn fold(
+    builder: &mut TransitionBuilder<'_>,
+    ctx: &PalwBlockContextV2,
+    batch: &[AcceptedPayout],
+) -> Result<(), PalwStateV2Error> {
+    let Some(first) = batch.first() else { return Ok(()) };
+    let p = first.policy;
+    let bad = PalwStateV2Error::DeltaMismatch("invalid isolated payout");
+    let profile = builder.extras.gc2_protocol_profile.ok_or(bad.clone())?;
+    let activation = profile.minimal_activation_at(ctx.daa_score).ok_or(bad.clone())?;
+    if profile.public_activation_id().is_some()
+        || activation.network != p.network
+        || activation.genesis != p.genesis
+        || activation.schedule.purpose_domain != p.profile_id()
+        || builder.state.gc2_consensus_fault_receipt(profile.id()).map_err(|_| bad.clone())?.is_some()
+        || !builder.extras.private_common_admission
+        || !builder
+            .extras
+            .exec_schedule_policy
+            .as_ref()
+            .is_some_and(|s| s.activation_daa == p.activation_daa && s.purpose_domain == p.profile_id())
+    {
+        return Err(bad);
+    }
+    let mut t = builder.state.payout_totals(&p).map_err(|_| bad.clone())?;
+    for a in batch {
+        let mut row = a.row;
+        let id = row.request.id().map_err(|_| bad.clone())?;
+        let points = [
+            Point::new(row.source_tx, row.source_index),
+            Point::new(row.fee_tx, row.fee_index),
+            Point::new(row.intent_tx, 0),
+            row.paid.map_or(Point::new(row.fee_tx, row.fee_index), |m| Point::new(m.fee_tx, m.fee_index)),
+        ];
+        // Catch a new hold or a fault introduced by this same transition.
+        if a.policy != p || builder.state.external_payout_conflicts(&points).map_err(|_| bad.clone())? {
+            return Err(bad);
+        }
+        if let Some(payment) = &mut row.paid {
+            payment.block = ctx.block;
+            payment.daa = ctx.daa_score;
+            if builder.state.external_payout_lock(id).map_err(|_| bad.clone())? != Some(LockRow { paid: None, ..row }) {
+                return Err(bad);
+            }
+        } else {
+            row.block = ctx.block;
+            row.daa = ctx.daa_score;
+            if builder.state.payout_value(&primary(id)).map_err(|_| bad.clone())?.is_some() {
+                return Err(bad);
+            }
+            for key in keys(&row) {
+                if builder.state.payout_value(&key).map_err(|_| bad.clone())?.is_some() {
+                    return Err(bad);
+                }
+                builder.write_kernel_row_encoded_v1(TABLE, &key, Some(&id))?;
+            }
+        }
+        t.apply(&row).map_err(|_| bad.clone())?;
+        if !valid(&p, &row) || !t.valid(&p) {
+            return Err(bad);
+        }
+        builder.write_kernel_row_encoded_v1(TABLE, &primary(id), Some(&row))?;
+    }
+    builder.write_kernel_row_encoded_v1(TABLE, TOTAL, Some(&(p, t)))
+}
+
+pub(crate) fn check_snapshot(route: &crate::palw_kernel_route_v1::PalwKernelRouteStateV1) -> io::Result<()> {
+    let mut rows = route.aux.range((TABLE, ROOT.to_vec())..).take_while(|((t, k), _)| *t == TABLE && k.starts_with(ROOT)).peekable();
+    if rows.peek().is_none() {
+        return Ok(());
+    }
+    let (p, expected) = decode(route.aux.get(&(TABLE, TOTAL.to_vec())).ok_or(InvalidData)?)?;
+    let mut t = Totals::default();
+    let mut count = 0u64;
+    let mut inputs = std::collections::HashSet::new();
+    for ((_, key), bytes) in rows {
+        count += 1;
+        if count > 1 + 4 * u64::from(expected.rows) {
+            return Err(InvalidData.into());
+        }
+        if !key.starts_with(ROW) {
+            continue;
+        }
+        let row: LockRow = borsh::from_slice(bytes)?;
+        let id = row.request.id()?;
+        if !valid(&p, &row)
+            || *key != primary(id)
+            || keys(&row).iter().any(|k| route.aux.get(&(TABLE, k.clone())).map(Vec::as_slice) != Some(id.as_byte_slice()))
+        {
+            return Err(InvalidData.into());
+        }
+        for point in [
+            Some(Point::new(row.source_tx, row.source_index)),
+            Some(Point::new(row.fee_tx, row.fee_index)),
+            row.paid.map(|m| Point::new(m.fee_tx, m.fee_index)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !inputs.insert(point) || (point.index == 0 && route.aux.contains_key(&(TABLE, escrow(point.transaction_id)))) {
+                return Err(InvalidData.into());
+            }
+        }
+        t.apply(&LockRow { paid: None, ..row })?;
+        if row.paid.is_some() {
+            t.apply(&row)?;
+        }
+    }
+    if t != expected || count != 1 + 4 * u64::from(t.rows) {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+pub(super) fn check_delta(delta: &PalwStateDeltaV2) -> Result<(), PalwStateV2Error> {
+    validate_delta(delta).map_err(|_| PalwStateV2Error::DeltaMismatch("isolated payout replay"))
+}
+fn validate_delta(delta: &PalwStateDeltaV2) -> io::Result<()> {
+    let mut changes = std::collections::BTreeMap::new();
+    let mut ordered = Vec::new();
+    for entry in &delta.entries {
+        let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry else { continue };
+        if !key.starts_with(ROOT) {
+            continue;
+        }
+        if *table != TABLE || changes.insert(key.as_slice(), (old.as_deref(), new.as_deref().ok_or(InvalidData)?)).is_some() {
+            return Err(InvalidData.into());
+        }
+        if key.starts_with(ROW) {
+            ordered.push(key.as_slice());
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let (prior, bytes) = changes.remove(TOTAL).ok_or(InvalidData)?;
+    let (p, expected) = decode(bytes)?;
+    let (prev, mut t) = prior.map(decode).transpose()?.unwrap_or((p, Totals::default()));
+    if p != prev || ordered.is_empty() {
+        return Err(InvalidData.into());
+    }
+    for key in ordered {
+        let (old, new) = changes.remove(key).ok_or(InvalidData)?;
+        let row: LockRow = borsh::from_slice(new)?;
+        let id = row.request.id()?;
+        if !valid(&p, &row) || key != primary(id).as_slice() {
+            return Err(InvalidData.into());
+        }
+        let point = if let Some(m) = row.paid {
+            if borsh::from_slice::<LockRow>(old.ok_or(InvalidData)?)? != (LockRow { paid: None, ..row }) {
+                return Err(InvalidData.into());
+            }
+            (m.block, m.daa)
+        } else {
+            if old.is_some() || keys(&row).iter().any(|k| changes.remove(k.as_slice()) != Some((None, id.as_byte_slice()))) {
+                return Err(InvalidData.into());
+            }
+            (row.block, row.daa)
+        };
+        t.apply(&row)?;
+        if point != (delta.point.block, delta.point.daa_score) || !t.valid(&p) {
+            return Err(InvalidData.into());
+        }
+    }
+    if !changes.is_empty() || t != expected {
+        return Err(InvalidData.into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    #[test]
+    fn tx09_payment_replay_rejects_duplicate_preserves_indexes_and_reverses_every_atom() {
+        let h = Hash64::from_u64_word;
+        let p = PayoutPolicy {
+            network: h(1),
+            genesis: h(2),
+            tx_profile: h(3),
+            activation_daa: 4,
+            service: h(5),
+            asset: h(6),
+            destination: h(7),
+            escrow: h(8),
+            owner: h(9),
+            max_amount: 100,
+            max_lock_fee: 5,
+            max_payout_fee: 7,
+            max_pending: 1,
+            max_rows: 2,
+            max_bytes: 8192,
+        };
+        let request = Request {
+            network: p.network,
+            genesis: p.genesis,
+            owner: p.owner,
+            asset: p.asset,
+            amount: 70,
+            destination: p.destination,
+            nonce: 1,
+            source: Request::source_id(&Point::new(h(10), 1)),
+            policy: p.id(),
+        };
+        let id = request.id().unwrap();
+        let row = LockRow {
+            request,
+            source_tx: h(10),
+            source_index: 1,
+            fee_tx: h(10),
+            fee_index: 2,
+            fee: 3,
+            intent_tx: h(11),
+            block: h(12),
+            daa: 10,
+            paid: None,
+        };
+        let mut state = PalwChainStateV2::genesis();
+        state.kernel_route = Some(PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(1), h(2)), None, Default::default()));
+        let before = state.state_root();
+        let make = |key, old, new| PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new: Some(new) };
+        let mut entries = vec![make(primary(id), None, borsh::to_vec(&row).unwrap())];
+        for k in keys(&row) {
+            entries.push(make(k, None, borsh::to_vec(&id).unwrap()));
+        }
+        let held = borsh::to_vec(&(p, Totals { rows: 1, pending: 1, held: 70, paid: 0, fees: 3 })).unwrap();
+        entries.push(make(TOTAL.to_vec(), None, held.clone()));
+        let lock = PalwStateDeltaV2 { point: PalwBlockContextV2 { block: h(12), daa_score: 10, blue_score: 10, subsidy: 0 }, entries };
+        check_delta(&lock).unwrap();
+        for e in &lock.entries {
+            apply_delta_entry(&mut state, e, false).unwrap();
+        }
+        let locked = state.state_root();
+        assert!(state.external_payout_reserved(&Point::new(h(11), 0)).unwrap());
+        assert!(!state.external_payout_reserved(&Point::new(h(11), 1)).unwrap());
+        let payment = Payment {
+            tx: h(14),
+            block: h(15),
+            daa: 15,
+            fee_tx: h(13),
+            fee_index: 1,
+            fee: 6,
+            prefix: Prefix { block: h(12), root: locked },
+        };
+        let paid = LockRow { paid: Some(payment), ..row };
+        let settled = borsh::to_vec(&(p, Totals { rows: 1, pending: 0, held: 0, paid: 70, fees: 9 })).unwrap();
+        let mut pay = PalwStateDeltaV2 {
+            point: PalwBlockContextV2 { block: h(15), daa_score: 15, blue_score: 15, subsidy: 0 },
+            entries: vec![
+                make(primary(id), Some(borsh::to_vec(&row).unwrap()), borsh::to_vec(&paid).unwrap()),
+                make(TOTAL.to_vec(), Some(held), settled),
+            ],
+        };
+        check_delta(&pay).unwrap();
+        for e in &pay.entries {
+            apply_delta_entry(&mut state, e, false).unwrap();
+        }
+        check_snapshot(state.kernel_route.as_ref().unwrap()).unwrap();
+        assert_eq!(state.external_payout_lock(id).unwrap(), Some(paid));
+        assert!(!state.external_payout_available(&p, &Request { nonce: 2, ..request }).unwrap());
+        assert!(!state.external_payout_available(&p, &Request { source: h(18), ..request }).unwrap());
+        assert!(state.external_payout_available(&p, &Request { source: h(18), nonce: 2, ..request }).unwrap());
+        for e in pay.entries.iter().rev() {
+            apply_delta_entry(&mut state, e, true).unwrap();
+        }
+        assert_eq!(state.state_root(), locked);
+        for e in lock.entries.iter().rev() {
+            apply_delta_entry(&mut state, e, true).unwrap();
+        }
+        assert_eq!(state.state_root(), before);
+        if let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut pay.entries[0] {
+            *old = Some(borsh::to_vec(&paid).unwrap());
+        }
+        assert!(check_delta(&pay).is_err());
+        if let PalwDeltaEntryV2::KernelRouteRow { old, .. } = &mut pay.entries[0] {
+            *old = Some(borsh::to_vec(&row).unwrap());
+        }
+        if let PalwDeltaEntryV2::KernelRouteRow { new, .. } = &mut pay.entries[1] {
+            *new = Some(borsh::to_vec(&(p, Totals { rows: 1, pending: 0, held: 0, paid: 69, fees: 9 })).unwrap());
+        }
+        assert!(check_delta(&pay).is_err());
+    }
+}

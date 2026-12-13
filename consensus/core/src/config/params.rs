@@ -5941,6 +5941,15 @@ impl Params {
             })
     }
 
+    pub fn market_external_payout_policy(&self, daa: u64) -> Option<crate::market_external_v2::PayoutPolicy> {
+        let tx = self.palw_tx_profile_at(daa)?;
+        let policy = tx.external_payout?;
+        let profile = self.isolated_gc2_profile_at(daa)?;
+        let activation = profile.minimal_activation_at(daa)?;
+        (profile.public_activation_id().is_none() && tx.matches_schedule(&activation.schedule)
+            && policy.genesis == self.genesis.hash && policy.network == activation.network).then_some(policy)
+    }
+
     pub fn market_lock_policy_at(&self, daa: u64) -> Option<crate::market_external_v1::LockPolicy> {
         self.palw_tx_profile_at(daa)?.external_lock
     }
@@ -5975,6 +5984,8 @@ impl Params {
             && match self.palw_tx_profile {
                 None => p.allocation_policy == crate::palw_unified_carrier_and_eligibility_v1::schedule::allocation::rank_pair_policy_id(),
                 Some(profile) => self.is_paid_devnet() && profile.matches_schedule(p)
+                    && profile.external_payout.is_none_or(|l| self.genesis.hash == l.genesis
+                        && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
                     && profile.external_lock.is_none_or(|l| self.genesis.hash == l.genesis
                         && self.palw_fast_final600.is_some_and(|f| f.network == l.network))
                     && self.palw_common_admission_active_at(p.activation_daa)

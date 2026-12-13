@@ -89,6 +89,57 @@ impl VirtualStateProcessor {
         }
     }
 
+    fn admit_external_payouts_v2(&self, state: &Arc<VirtualState>, txs: &[MutableTransaction], results: &mut [TxResult<()>]) {
+        let Some(policy) = self.native_redemption_params_v33.market_external_payout_policy(state.daa_score) else { return };
+        let relevant = |tx: &MutableTransaction| Self::market_payout_candidate_v2(tx, policy);
+        if !txs.iter().zip(results.iter()).any(|(tx, r)| r.is_ok() && relevant(tx)) {
+            return;
+        }
+        let publication = (|| {
+            let heads = self.checked_lock_publication_v1(None, &mut || Ok(())).ok()?;
+            if self.gc2_template_security_parent(state).ok()? != heads.1 {
+                return None;
+            }
+            Some((heads, self.palw_historical_state_checked_v1(heads.1).ok()?))
+        })();
+        let refusal = || {
+            kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(
+                kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
+                    "isolated market payout relay",
+                    "unprotected input, conflict, invalid payout or unavailable history",
+                ),
+            )
+        };
+        let mut batch = Vec::new();
+        for (tx, result) in txs.iter().zip(results.iter_mut()) {
+            if result.is_err() || !relevant(tx) {
+                continue;
+            }
+            let event = publication.as_ref().and_then(|(heads, selected)| {
+                if !tx.is_verifiable() {
+                    return None;
+                }
+                self.open_market_payout_v2(policy, &tx.as_verifiable(), selected.state(), heads.2, &[], &batch).ok()?
+            });
+            if let Some(event) = event {
+                batch.push(event);
+            } else {
+                *result = Err(refusal());
+            }
+        }
+        if !publication.is_some_and(|(heads, selected)| {
+            self.check_palw_historical_state_v1(&selected).is_ok()
+                && self.checked_lock_publication_v1(Some(heads), &mut || Ok(())).is_ok()
+                && self.virtual_stores.read().state.get().is_ok_and(|latest| Arc::ptr_eq(&latest, state))
+        }) {
+            for (tx, result) in txs.iter().zip(results) {
+                if result.is_ok() && relevant(tx) {
+                    *result = Err(refusal());
+                }
+            }
+        }
+    }
+
     /// Run once per authenticated batch, outside the virtual UTXO lock.
     /// Preserve the original relay order even after parallel script checks.
     pub(in crate::pipeline::virtual_processor::processor) fn admit_market_mempool_v1(
@@ -98,6 +149,7 @@ impl VirtualStateProcessor {
         results: &mut [TxResult<()>],
     ) {
         self.admit_external_locks_v1(state, txs, results);
+        self.admit_external_payouts_v2(state, txs, results);
         if self.native_redemption_params_v33.palw_tx_profile_at(state.daa_score).is_none()
             || !txs.iter().zip(results.iter()).any(|(tx, result)| result.is_ok() && is_order(&tx.tx))
         {

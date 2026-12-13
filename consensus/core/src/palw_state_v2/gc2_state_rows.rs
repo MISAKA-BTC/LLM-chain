@@ -22,8 +22,27 @@ wire_struct!(CertificationRules; u16, u16, u32, u16, u64, u64, u32, u16, u32);
 wire_struct!(MaturityRules; u64, u64, u64, u64);
 wire_struct!(ForfeitureRules; u16, u64);
 wire_struct!(fold::IsolatedDealerDescriptor; u64, u64, u16, u32, Hash64);
-wire_struct!(IsolatedGc2Manifest; u16, Hash64, Hash64, u16, u64, BootstrapCommitments, HistoryLimits,
-    CertificationRules, fold::IsolatedDealerDescriptor, [u8; 64], u32, Option<MaturityRules>, Option<ForfeitureRules>);
+wire_struct!(crate::palw_gc2::profile::ExecAnnexV1; u16, u64, Hash64, Hash64);
+impl NativeWireScanV1 for IsolatedGc2Manifest {
+    fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+        frame.step()?;
+        frame.step()?; // the original u16 scan
+        let version = frame.short()?;
+        if !matches!(version, 1..=3) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown isolated GC2 manifest"));
+        }
+        let mut sum = NativeWireShapeV1::default();
+        macro_rules! fields {
+            ($($ty:ty),*) => { $(sum = sum.merge(<$ty>::scan_native_wire_v1(frame)?)?;)* };
+        }
+        fields!(Hash64, Hash64, u16, u64, BootstrapCommitments, HistoryLimits, CertificationRules,
+            fold::IsolatedDealerDescriptor, [u8; 64], u32, Option<MaturityRules>, Option<ForfeitureRules>);
+        if version == 3 {
+            fields!(crate::palw_gc2::profile::ExecAnnexV1);
+        }
+        Ok(sum)
+    }
+}
 wire_struct!(super::gc2_protocol_profile::ProtocolProfileRow; u16, IsolatedGc2Manifest);
 use crate::palw_gc2::public_activation::{PublicActivationV1, PublicServiceRulesV1};
 wire_struct!(PublicServiceRulesV1; u16, Hash64, Hash64, u64, u64,

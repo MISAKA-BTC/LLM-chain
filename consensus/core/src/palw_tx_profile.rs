@@ -8,7 +8,7 @@ use crate::{
 };
 use sha3::{Digest, Sha3_512};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, borsh::BorshSerialize, borsh::BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TxProfile {
     pub activation_daa: u64,
@@ -19,10 +19,46 @@ pub struct TxProfile {
     pub recovery: RecoveryPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_lock: Option<crate::market_external_v1::LockPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_payout: Option<crate::market_external_v2::PayoutPolicy>,
+}
+
+// Tags 0 and 1 are the original Borsh Option<LockPolicy> encoding.
+// Tag 2 is unambiguous even when a TxProfile is embedded in a larger row.
+#[derive(borsh::BorshSerialize, borsh::BorshDeserialize)]
+enum ExitTerms {
+    None,
+    Receipt(crate::market_external_v1::LockPolicy),
+    Payout(crate::market_external_v2::PayoutPolicy),
+}
+
+impl borsh::BorshSerialize for TxProfile {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        let exit = match (self.external_lock, self.external_payout) {
+            (None, None) => ExitTerms::None,
+            (Some(policy), None) => ExitTerms::Receipt(policy),
+            (None, Some(policy)) => ExitTerms::Payout(policy),
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "mixed market exit versions")),
+        };
+        borsh::BorshSerialize::serialize(&(self.activation_daa, self.permits, self.provisional, self.market, self.recovery, exit), writer)
+    }
+}
+
+impl borsh::BorshDeserialize for TxProfile {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let (activation_daa, permits, provisional, market, recovery, exit) = borsh::BorshDeserialize::deserialize_reader(reader)?;
+        let (external_lock, external_payout) = match exit {
+            ExitTerms::None => (None, None),
+            ExitTerms::Receipt(policy) => (Some(policy), None),
+            ExitTerms::Payout(policy) => (None, Some(policy)),
+        };
+        Ok(Self { activation_daa, permits, provisional, market, recovery, external_lock, external_payout })
+    }
 }
 
 impl TxProfile {
     pub fn id(&self) -> Hash64 {
+        if let Some(policy) = self.external_payout { return policy.profile_id(); }
         self.external_lock.map_or_else(|| self.base_id(), |lock| lock.profile_id())
     }
 
@@ -40,6 +76,9 @@ impl TxProfile {
             && tx_policy_id(self.permits, self.provisional).is_some()
             && self.market.valid()
             && self.recovery.valid()
+            && !(self.external_lock.is_some() && self.external_payout.is_some())
+            && self.external_payout.is_none_or(|policy| policy.valid() && policy.activation_daa == self.activation_daa
+                && policy.tx_profile == self.base_id() && policy.max_bytes <= self.market.max_disk_bytes)
             && self.external_lock.is_none_or(|lock| lock.valid() && lock.activation_daa == self.activation_daa
                 && lock.tx_profile == self.base_id() && lock.max_bytes <= self.market.max_disk_bytes)
     }

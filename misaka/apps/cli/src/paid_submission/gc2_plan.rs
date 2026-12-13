@@ -733,6 +733,7 @@ pub(super) mod tests {
         let mut confirmation = [0; 64];
         confirmation[0] = 1;
         let manifest = IsolatedGc2Manifest {
+        exec_annex: None,
             version: 1, network: h(1), genesis: h(2), header_version: GC2_HEADER_VERSION, activation_daa: 20,
             bootstrap: BootstrapCommitments {
                 block: h(42), daa_score: 10, blue_score: 10, palw_state: h(3), utxo_state: h(4), evm_state: Hash64::default(),

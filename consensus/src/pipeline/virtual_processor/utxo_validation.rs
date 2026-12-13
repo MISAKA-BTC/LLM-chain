@@ -273,6 +273,7 @@ pub(super) struct UtxoProcessingContext<'a> {
     /// Accepted control receipts whose burns were withheld in this UTXO pass.
     pub pq_authority_carriers: Vec<Vec<u8>>,
     pub external_locks: Vec<kaspa_consensus_core::palw_state_v2::external_lock::AcceptedLock>,
+    pub external_payouts: Vec<kaspa_consensus_core::palw_state_v2::external_payout::AcceptedPayout>,
     pub private_moe3_orders: Vec<kaspa_consensus_core::palw_state_v2::moe3_order::AcceptedOrder>,
     pub private_model_burns: Vec<kaspa_consensus_core::palw_model_pause_v1::carrier::FundedControl>,
     /// Actual accepted carrier fee remaining after mandatory released-bond burn.
@@ -566,6 +567,7 @@ impl<'a> UtxoProcessingContext<'a> {
         self.private_model_burns.clear();
         self.pq_authority_carriers.clear();
         self.external_locks.clear();
+        self.external_payouts.clear();
         self.private_moe3_orders.clear();
         self.palw_v2_accepted_tx_fees.clear();
         self.palw_v2_rent_available_fees.clear();
@@ -623,6 +625,7 @@ impl<'a> UtxoProcessingContext<'a> {
             palw_v2_bond_burns: Default::default(),
             pq_authority_carriers: Vec::new(),
             external_locks: Vec::new(),
+            external_payouts: Vec::new(),
             private_moe3_orders: Vec::new(),
             private_model_burns: Vec::new(),
             palw_v2_accepted_tx_fees: Default::default(),
@@ -653,6 +656,17 @@ impl<'a> UtxoProcessingContext<'a> {
 
     pub(super) fn gc2_order(&self) -> Option<&kaspa_consensus_core::palw_gc2::order::EffectiveAcceptanceOrder> {
         self.gc2_order.as_ref()
+    }
+
+    /// Detached TX blocks are visible only to the permit and fee partition
+    /// readers. This temporary view never goes to GHOSTDAG or the DAA window.
+    pub(super) fn annex_fee_view(&self) -> Option<GhostdagData> {
+        let order = self.gc2_order().filter(|o| !o.exec_blocks().is_empty())?;
+        let mut view = (*self.ghostdag_data).clone();
+        view.selected_parent = order.security_parent();
+        kaspa_consensus_core::blockhash::BlockHashes::make_mut(&mut view.mergeset_reds)
+            .extend(order.exec_blocks().iter().copied());
+        Some(view)
     }
 
     pub(super) fn require_gc2_order_v1(&self, profile: Option<BlockHash>) -> Result<(), NativeCoverageV1> {
@@ -1522,13 +1536,15 @@ impl VirtualStateProcessor {
                 self.validate_transactions_with_muhash_in_parallel(txs, &composed_view, pov_daa_score, registry, validation_flags, bond_filter);
 
             let mut staged_locks = Vec::new();
+            let mut staged_payouts = Vec::new();
             // Before charging fees or publishing any acceptance, hold
             // provisional coinbase proceeds at the same boundary as spends
             // from merge blocks. The candidate owns this branch-local scan.
             if let Some(policy) = self.native_redemption_params_v33.palw_tx_profile_at(pov_daa_score)
                 && validated_transactions.iter().any(|(tx, _)| tx.entries.iter()
                     .any(|entry| entry.is_coinbase && entry.block_daa_score >= policy.activation_daa)
-                    || policy.external_lock.is_some_and(|lock| market_exit::touches_lock(tx, lock)))
+                    || policy.external_lock.is_some_and(|lock| market_exit::touches_lock(tx, lock))
+                    || policy.external_payout.is_some_and(|p| market_exit::touches_payout(tx, p)))
             {
                 if market_exit.is_none() {
                     market_exit = Some(market_exit::ExitGate::prepare(
@@ -1537,7 +1553,7 @@ impl VirtualStateProcessor {
                 }
                 if let Some(gate) = &market_exit {
                     gate.filter(self, &mut validated_transactions, &mut inner_multiset, pov_daa_score, current_market, validated_coinbase_id,
-                        case_source_state, &ctx.external_locks, &mut staged_locks);
+                        case_source_state, &ctx.external_locks, &mut staged_locks, &ctx.external_payouts, &mut staged_payouts)?;
                 }
             }
 
@@ -1932,6 +1948,9 @@ impl VirtualStateProcessor {
                 ctx.mergeset_diff.add_transaction(validated_tx, pov_daa_score).unwrap();
                 if let Some(lock) = staged_locks.iter().find(|lock| lock.transaction() == validated_tx.tx.id()) {
                     ctx.external_locks.push(*lock);
+                }
+                if let Some(event) = staged_payouts.iter().find(|event| event.transaction() == validated_tx.tx.id()) {
+                    ctx.external_payouts.push(*event);
                 }
                 if self.palw_common_admission_active_at(pov_daa_score)
                     && let Some(order) = kaspa_consensus_core::palw_state_v2::moe3_order::Order::accepted_at(
@@ -2808,11 +2827,13 @@ impl VirtualStateProcessor {
                 state, ctx.selected_parent(), header.daa_score, &txs, ctx.palw_v2_escrow_withheld,
             ).map_err(Self::minimal_reward_error_v1)?;
         }
+        let fee_view = ctx.annex_fee_view();
+        let fee_view = fee_view.as_ref().unwrap_or(&ctx.ghostdag_data);
         self.verify_coinbase_transaction(
             &txs[0],
             header.daa_score,
             own_subsidy,
-            &ctx.ghostdag_data,
+            fee_view,
             &ctx.mergeset_rewards,
             &mergeset_non_daa,
             validator_reward_outputs.iter().chain(ctx.palw_v2_payout_outputs.iter()),
@@ -2821,7 +2842,7 @@ impl VirtualStateProcessor {
             ctx.palw_v2_escrow_withheld,
             &ctx.palw_v2_unentitled_blues,
             &ctx.palw_v2_merged_escrow_withheld,
-            &self.palw_round_blocks_of(&ctx.ghostdag_data),
+            &self.palw_round_blocks_of(fee_view),
             &ctx.palw_v2_receipt_v4_payouts,
             &minimal_sources,
         )?;

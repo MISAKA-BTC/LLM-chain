@@ -46,6 +46,12 @@ impl VirtualStateProcessor {
         if self.market_safety_stopped_v1()? {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        self.check_market_commitments_v2(confirmed)
+    }
+
+    /// The deterministic branch check does not read the local sticky
+    /// publication stop. The latter continues to fence relay and signing.
+    pub(crate) fn check_market_commitments_v2(&self, confirmed: BlockHash) -> io::Result<()> {
         let header = self.headers_store.get_header(confirmed).map_err(reader_store_io_error)?;
         let utxo = self.utxo_multisets_store.get(confirmed).map_err(reader_store_io_error)?.finalize();
         let evm = self.gc2_executed_evm_root_v1(confirmed).map_err(|why| io::Error::other(why.to_string()))?;
@@ -94,16 +100,20 @@ impl VirtualStateProcessor {
         }
         let params = &self.native_redemption_params_v33;
         let (generation, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
-        let policy = params.market_lock_policy_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
+        let policy = params.palw_tx_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
+        let (network, genesis) = match (policy.external_lock, policy.external_payout) {
+            (Some(v1), None) if v1.profile_id() == policy.id() => (v1.network, v1.genesis),
+            (None, Some(v2)) if v2.profile_id() == policy.id() => (v2.network, v2.genesis),
+            _ => return Err(ErrorKind::Unsupported.into()),
+        };
         let profile = params.isolated_gc2_profile_at(state.daa_score).ok_or(ErrorKind::Unsupported)?;
         if !params.is_paid_devnet() || profile.manifest().version != 2 {
             return Err(ErrorKind::Unsupported.into());
         }
         if self.market_safety_stopped_v1()?
             || !policy.valid()
-            || policy.network != profile.manifest().network
-            || policy.genesis != profile.manifest().genesis
-            || params.palw_tx_profile_at(state.daa_score).is_none_or(|tx| !tx.valid() || tx.id() != policy.profile_id())
+            || network != profile.manifest().network
+            || genesis != profile.manifest().genesis
         {
             return Err(ErrorKind::InvalidData.into());
         }
@@ -123,7 +133,7 @@ impl VirtualStateProcessor {
         let point = native.state().last_point().ok_or(ErrorKind::WouldBlock)?;
         if point.block != tip
             || point.daa_score < policy.activation_daa
-            || params.market_lock_policy_at(point.daa_score) != Some(policy)
+            || params.palw_tx_profile_at(point.daa_score) != Some(policy)
         {
             return Err(ErrorKind::WouldBlock.into());
         }

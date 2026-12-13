@@ -67,17 +67,38 @@ impl VirtualStateProcessor {
             return Err(unavailable("virtual generation or execution parent changed; rebuild the template"));
         }
         let params = self.palw_state_params_v2.as_ref().ok_or_else(|| unavailable("PALW parameters absent"))?;
+        let bond_view = self.initial_active_bond_view();
+        let mut attached = false;
+        if let Some(profile) = gc2
+            && let Some(coinbase) = template.block.transactions.first()
+            && let Some(payload) = self.pick_annex_payload(
+                profile, &template.block.header, &coinbase.payload, parent, &virtual_read, &warm, &bond_view,
+            )
+        {
+            template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let tx = &mut template.block.transactions[0];
+            tx.payload = payload;
+            tx.finalize();
+            template.block.header.hash_merkle_root = calc_hash_merkle_root(template.block.transactions.iter());
+            template.block.header.finalize();
+            attached = true;
+        }
         // The existing admitted template copy/export keeps the coinbase's
         // allocation owner with the immutable candidate for this entire pass.
         let candidate = template.try_clone_v2().and_then(BlockTemplate::into_immutable_v3)
             .map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let header = candidate.header.clone();
-        let gc2_order = if let Some(profile) = gc2 {
+        let (gc2_order, gc2_resolved) = if let Some(profile) = gc2 {
             kaspa_consensus_core::palw_gc2::header::PinnedGc2Header::read(profile, &header, header.hash)
                 .map_err(|why| unavailable(&format!("GC2 candidate identity: {why:?}")))?;
-            Some(self.gc2_effective_order(profile, *parent_hash, header.direct_parents())
-                .map_err(RuleError::LocalNativeCapacityUnavailable)?)
-        } else { None };
+            let raw = self.gc2_effective_order(profile, *parent_hash, header.direct_parents())
+                .map_err(RuleError::LocalNativeCapacityUnavailable)?;
+            let coinbase = candidate.transactions.first().ok_or_else(|| unavailable("GC2 coinbase absent"))?;
+            let (order, resolved) = self.annex_plan(profile, &header, &coinbase.payload, raw,
+                Some((parent, &virtual_read, &warm.utxo_diff.clone().to_reversed(), &bond_view)))
+                .map_err(|e| unavailable(&e.to_string()))?;
+            (Some(order), resolved)
+        } else { (None, None) };
         let inputs = match gc2_order.as_ref() {
             Some(order) => NativeManifestTemplateInputsV3::from_gc2_virtual_v1(&warm, &header, &candidate.evm_payload, order),
             None => NativeManifestTemplateInputsV3::from_virtual_v3(&warm, &header, &candidate.evm_payload),
@@ -87,9 +108,8 @@ impl VirtualStateProcessor {
         let parent_multiset = self.multiset_for_utxo_view_v2(parent_multiset, &virtual_read.utxo_set, &reverse_virtual, daa)
             .map_err(RuleError::LocalNativeCapacityUnavailable)?;
         let selected_parent_utxo_view = (&virtual_read.utxo_set).compose(&reverse_virtual);
-        let bond_view = self.initial_active_bond_view();
         let mut ghostdag = self.ghostdag_manager.ghostdag(header.direct_parents());
-        let exec_resolved = if self.palw_exec_v2_active_at(daa) {
+        let exec_resolved = if gc2.is_some() { gc2_resolved } else if self.palw_exec_v2_active_at(daa) {
             use kaspa_consensus_core::palw_exec_v2_anchor::{palw_exec_v2_anchor_split, palw_exec_v2_anchor_verify};
             let coinbase = candidate.transactions.first().ok_or_else(|| unavailable("coinbase absent"))?;
             match palw_exec_v2_anchor_split(&coinbase.payload).map_err(|why| unavailable(&why.to_string()))?.1 {
@@ -124,6 +144,9 @@ impl VirtualStateProcessor {
             ctx.palw_manifest_requests_v3 = self.preflight_manifest_candidate_v3(&ctx, parent, point, policy)?;
         }
         self.populate_palw_template_context_v1(&mut ctx, Some(parent), &header, &warm.mergeset_non_daa).map_err(local)?;
+        if gc2.is_some() && exec_resolved.as_ref().is_some_and(|r| !Self::annex_permitted(&ctx, r)) {
+            return Err(unavailable("ungranted EXEC in GC2 template"));
+        }
         ctx.positive_accepting_point = Some(point);
         if self.palw_tir_public_conviction_v1.is_some_and(|f| f.is_active(daa)) {
             ctx.palw_tfp1_history_accepting_point_v1 = Some(point);
@@ -199,13 +222,17 @@ impl VirtualStateProcessor {
         // rebound before it can be the actual body of the full Court fold.
         self.render_projected_coinbase_v1(&mut template, &header, &mut ctx, &bond_view, parent, &warm.mergeset_non_daa)?;
         let body_changed = template.block.header.hash_merkle_root != header.hash_merkle_root;
-        if body_changed {
+        if body_changed || attached {
             template.block.header.accepted_id_merkle_root =
                 self.calc_accepted_id_merkle_root(ctx.accepted_tx_ids.iter().copied(), *parent_hash);
             template.block.header.utxo_commitment = ctx.multiset_hash.clone().finalize();
             if let Some((payload, root)) = evm_roots {
                 template.block.header.evm_payload_hash = payload;
                 template.block.header.evm_commitment_root = root;
+            }
+            if gc2.is_some() && exec_resolved.is_some() {
+                self.finalize_projected_header_v1(&mut template.block.header, &ctx, parent)?;
+                return Ok(NeedsSignedWork(template));
             }
             // This is only a fee/body rebind request. Its old GC2 order
             // declaration is not sealed as an executed full fold. The next
@@ -307,12 +334,14 @@ impl VirtualStateProcessor {
             .map_err(|why| RuleError::BadPalwCommitmentShape(format!("coinbase decode: {why:?}")))?;
         let miner = self.coinbase_manager.deserialize_coinbase_payload(&old_coinbase.payload)
             .map_err(RuleError::BadCoinbasePayload)?.miner_data;
+        let fee_view = ctx.annex_fee_view();
+        let fee_view = fee_view.as_ref().unwrap_or(&ctx.ghostdag_data);
         let coinbase = self.coinbase_manager.expected_coinbase_transaction_with_minimal_sources_v1(
             header.daa_score, reward.own_subsidy, miner,
-            &ctx.ghostdag_data, &ctx.mergeset_rewards, non_daa,
+            fee_view, &ctx.mergeset_rewards, non_daa,
             reward.validator_reward_outputs.iter().chain(ctx.palw_v2_payout_outputs.iter()),
             reward.carve.as_ref(), reward.inclusion, ctx.palw_v2_escrow_withheld, &ctx.palw_v2_unentitled_blues, true,
-            &ctx.palw_v2_merged_escrow_withheld, &self.palw_round_blocks_of(&ctx.ghostdag_data), &ctx.palw_v2_receipt_v4_payouts,
+            &ctx.palw_v2_merged_escrow_withheld, &self.palw_round_blocks_of(fee_view), &ctx.palw_v2_receipt_v4_payouts,
             &reward.minimal_sources,
         ).map_err(|why| match why {
             kaspa_consensus_core::errors::coinbase::CoinbaseError::LocalNativeCapacityUnavailable(why) =>

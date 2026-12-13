@@ -29,7 +29,11 @@ impl VirtualStateProcessor {
             .earliest(prefix, || {
                 if !first {
                     // Lazy traversal avoids reading an extra parent at the history bound.
-                    cursor = self.ghostdag_store.get_selected_parent(cursor).map_err(|_| LookupError::Local(HistoryUnavailable))?;
+                    cursor = if params.isolated_gc2_profile_at(daa).is_some_and(|p| p.exec_annex_at(daa)) {
+                        self.gc2_security_parent_inner_checked_v1(cursor).map_err(|_| LookupError::Local(HistoryUnavailable))?
+                    } else {
+                        self.ghostdag_store.get_selected_parent(cursor).map_err(|_| LookupError::Local(HistoryUnavailable))?
+                    };
                 }
                 first = false;
                 if cursor == params.genesis.hash {
