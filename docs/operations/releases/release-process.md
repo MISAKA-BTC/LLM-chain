@@ -3,14 +3,18 @@
 > **適用時期の現行方針（2026-10-17 文書化）:** RFC-0003 の画像・動画と RFC-0004 のモデル改善は **mainnet 後へ延期・当面無効**。初期 mainnet の必須実装・提供・有効化に含めず、mainnet 開始による自動有効化もしない。共有のテキスト・固定登録・検証・会計は維持する。過去の Status・実装・試験・全面有効化計画はこの範囲の有効化承認ではない。[正式な範囲・無効化要求・再開条件](../../governance/post-mainnet-scope.md)。今回 node コードは変更しておらず、runtime の無効化は未確認。
 > 旧「全 RFC 完成」条件から延期範囲の肯定的完成・性能評価を外す。ただし対象経路の閉鎖確認、共有コードがテキスト・合意・認証・会計・回復に及ぼす問題は免除しない。
 
-**Operators run a tag, not `main`.** A release is a tag. It carries binaries for every supported
-platform, a checksum file, a Sigstore signature over that file, build-provenance attestations and
-an SBOM. The node's own startup lines remain the final check: the consensus params fingerprint
-and the fence schedule must match the release notes.
+## Testnet12 の移行と復元
 
-Status: the tooling below is in `.github/workflows/deploy.yaml`, but **no release has been cut with
-it yet**, and it has not had its first dry run (§2 step 3). testnet-12 shipped as commit `0e8ec984e` with no tag. The versioning and freeze rules in
-§1 are a proposal until the maintainers adopt them in [mainnet-readiness.md](mainnet-readiness.md).
+2026年12月13日現在の[公開配布物と実効設定](../../getting-started/run-node.md)を基準にします。[次版の発効条件](release-notes-pending.md)が成立するまで、稼働版とその設定を維持します。
+
+1. 更新前に4台の同じ選択点を固定し、genesis、params、schedule、親、DAA、Blue、PALW・UTXO commitment、未決義務を記録します。署名処理を停止し、各台の正常停止後にDB、設定、起動引数、旧バイナリ、鍵、署名・支出記録、期限付き資料と予約を保全します。鍵と非公開の記録は配布物に含めません。
+2. 複製で旧版復元と候補への移行を確認します。再起動、再編、Pruned・Archivalの初回同期、元契約の再生、未決Court・担保・報酬を照合します。旧版との混在可否も確認します。
+3. 確定したソース、配布物と設定のSHA-256、発効親と境界、復旧可能範囲を同じリリース記録に固定します。配備後は実行中のバイナリと設定、同期、選択枝と状態を4台で再確認します。発効前後の観測は分けます。
+4. 不一致時は署名と送信を止め、対象台の状態と証跡を保全します。旧版の検証可能範囲内に限って対応する停止時コピーを復元します。新規則の適用後は対応版で正規履歴を再同期します。古い署名記録で上書きせず、送信結果不明の取引はTxID・UTXOと選択枝で確認します。
+
+## 配布パイプラインの設計と過去の手順
+
+以下の汎用パイプラインの説明には提案と過去の実績が含まれます。公開Testnet12の同梱物と有効な識別子は対象タグの配布記録で確認してください。
 
 ## 1. Versions (proposed)
 

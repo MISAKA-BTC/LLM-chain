@@ -3083,6 +3083,12 @@ async fn submit_connected(
         if !selected_history::recognizes(&node.params, &view.state, head.daa_score, &tx.payload).map_err(error)? {
             return Err(error("signed selected calendar is outside the active rule at its pinned source parent"));
         }
+        use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2;
+        let public_plan = plan2::is_plan_payload(&tx.payload)
+            && node.params.palw_public_gc2.and_then(|p| p.public_activation()).is_some_and(|a| a.adoption_v2.is_some());
+        if public_plan && plan2::selected_packet_version(&tx.payload) != Some(plan2::EVENT_VERSION) {
+            return Err(error("new public P2 V2 admission requires PLAN6"));
+        }
         if let Some(parent)=view.state.gc2_admission_source_parent(&tx.payload).map_err(error)? {
             let template=lifecycle_template(&node,tip,tx).await?;
             if !selected_history::recognizes(&node.params, &view.state, template.header.daa_score, &tx.payload).map_err(error)? {
@@ -3090,6 +3096,9 @@ async fn submit_connected(
             }
             if native.len()!=1 || parent!=stage.pinned_block || tip!=parent || template.header.gc2_extension.security_parent!=parent
                 || worker_sink(&node).await?!=parent {return Err(error("GC2 signed admission parent changed before submission"));}
+            if public_plan {
+                gc2_plan::review_public_submission(node, parent, &tx.payload, template.header.blue_score, template.header.daa_score).await?;
+            }
         }
     }
     // Active P2 carriers must retain their reviewed sink. Earlier opaque

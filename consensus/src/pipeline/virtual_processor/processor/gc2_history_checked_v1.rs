@@ -26,7 +26,7 @@ fn invalid(why: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
 }
 /// Authenticate the key, payload and extension before using its DAA to
 /// choose legacy reachability or an accepted GC2 SecurityParent.
-fn check_history_header_v1(header: &Header, block: BlockHash) -> io::Result<()> {
+pub(super) fn check_history_header_v1(header: &Header, block: BlockHash) -> io::Result<()> {
     header.check_gc2_extension_shape().map_err(|error| invalid(format!("semantic history header shape: {error:?}")))?;
     if header.hash != block || kaspa_consensus_core::hashing::header::hash(header) != block {
         return Err(invalid("semantic history header identity differs"));
@@ -34,7 +34,7 @@ fn check_history_header_v1(header: &Header, block: BlockHash) -> io::Result<()> 
     Ok(())
 }
 
-fn reachability_error(error: ReachabilityError) -> Error {
+pub(super) fn reachability_error(error: ReachabilityError) -> Error {
     match error {
         ReachabilityError::StoreError(error) => reader_store_io_error(error),
         other => invalid(other),

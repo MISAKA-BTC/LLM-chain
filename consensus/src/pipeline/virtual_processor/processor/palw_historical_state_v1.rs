@@ -211,7 +211,7 @@ impl VirtualStateProcessor {
         {
             return Err(invalid("historical restored state point differs from request"));
         }
-        state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+        state.check_gc2_configured_state(&self.native_redemption_params_v33)
             .map_err(invalid)?;
         self.check_minimal_gc2_activation_history_v1(&state)?;
         if state.state_root() != expected_root {

@@ -57,7 +57,7 @@ impl VirtualStateProcessor {
         if parent.last_point().map(|p| p.block) != Some(order.security_parent()) {
             return Err(RuleError::LocalNativeCapacityUnavailable(pending("actual fold parent and SecurityParent differ")));
         }
-        parent.check_gc2_protocol_profile(Some(profile))
+        parent.check_gc2_configured_state(&self.native_redemption_params_v33)
             .map_err(|e| RuleError::LocalNativeCapacityUnavailable(pending(e.to_string())))?;
         let pinned = PinnedGc2Header::read(profile, header, header.hash).map_err(|e| RuleError::InvalidGc2Header(format!("{e:?}")))?;
         let link = pinned.bind_accepted_fold(&SecurityParentFold {
@@ -168,7 +168,7 @@ impl VirtualStateProcessor {
         {
             return Err(pending("GC2 virtual, native state and parent roots are not the same point"));
         }
-        native.check_gc2_protocol_profile(Some(profile)).map_err(|e| pending(e.to_string()))?;
+        native.check_gc2_configured_state(&self.native_redemption_params_v33).map_err(|e| pending(e.to_string()))?;
         Ok(parent)
     }
 

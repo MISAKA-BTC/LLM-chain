@@ -179,6 +179,7 @@ impl Params {
     // These capabilities pin the complete historical profile. A later ROLE
     // descriptor must not enter the earlier GC2 bootstrap/adoption hashes.
     fn validate_gc2_predecessor_pins(&self) -> Result<(), crate::palw_mode_v2::PalwModeV2Error> {
+        self.validate_public_court_predecessor()?;
         match (self.palw_public_gc2, self.public_gc2_predecessor()) {
             (None, None) => {}
             (Some(profile), Some(predecessor)) => {

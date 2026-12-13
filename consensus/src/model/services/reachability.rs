@@ -95,6 +95,12 @@ impl<T: ReachabilityStoreReader + ?Sized> MTReachabilityService<T> {
     pub fn new(store: Arc<RwLock<T>>) -> Self {
         Self { store }
     }
+
+    /// The activation anchor may be pruned, changing, or on another branch.
+    /// Validate ancestry and read the immediate selected child under one lock.
+    pub(crate) fn try_selected_child(&self, descendant: BlockHash, ancestor: BlockHash) -> Result<BlockHash> {
+        inquirer::get_next_chain_ancestor(self.store.read().deref(), descendant, ancestor)
+    }
 }
 
 impl<T: ReachabilityStoreReader + ?Sized> ReachabilityService for MTReachabilityService<T> {

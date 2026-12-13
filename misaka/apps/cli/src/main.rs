@@ -2125,7 +2125,7 @@ enum PalwCmd {
     #[cfg(all(unix, feature = "paid-devnet"))]
     #[command(subcommand)]
     MarketPayout(market_payout::Command),
-    /// Prepare or inspect an explicit public GC2 activation offline.
+    /// Encode, prepare or inspect public Court, P2 and Minimal GC2 activation inputs offline.
     #[command(subcommand)]
     Gc2Activation(public_gc2::PublicGc2Cmd),
     /// Prepare or inspect a new capacity contract without activating or signing it.

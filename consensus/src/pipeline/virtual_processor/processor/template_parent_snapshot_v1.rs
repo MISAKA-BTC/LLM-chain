@@ -201,7 +201,7 @@ impl VirtualStateProcessor {
                 {
                     return Err(PalwWeighFaultV2::StoreUnreadable);
                 }
-                state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+                state.check_gc2_configured_state(&self.native_redemption_params_v33)
                     .map_err(|_| PalwWeighFaultV2::StoreUnreadable)?;
                 if let Some(root) = self.template_parent_key_v1(target)?.root
                     && state.state_root() != root

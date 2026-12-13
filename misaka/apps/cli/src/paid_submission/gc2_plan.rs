@@ -8,7 +8,8 @@ use kaspa_rpc_core::api::rpc::RpcApi;
 use misaka_palw_sdk::state_carriage_rpc::{Gc2FenceView, gc2_fence_view};
 use clap::{Subcommand, ValueEnum};
 use kaspa_consensus_core::{
-    Hash64,
+    Hash64, config::{genesis::PALW_T12_GENESIS, params::Params},
+    palw_gc2::public_activation::{PublicActivationV1, PublicAdoptionV2},
     mldsa87_primitives::{MLDSA87_PUBKEY_LEN, MLDSA87_SIGNATURE_LEN},
     palw_gc2::{profile::{IsolatedGc2Manifest, MAX_MANIFEST_BYTES}, selected_calendar::{ConditionalQuota, SelectedAllocation, SelectedUnit}},
     palw_state_v2::{
@@ -45,13 +46,13 @@ pub(crate) enum Gc2PlanCmd {
         #[arg(long)] stages: PathBuf,
         /// Signed source block for the reservation.
         #[arg(long)] origin: Hash64,
-        /// Full isolated GC2 contract ID (128 hexadecimal digits).
+        /// Full GC2 contract ID (128 hexadecimal digits).
         #[arg(long)] profile: Hash64,
         /// Proposed acceptance DAA to review.
         #[arg(long)] accepted_daa: u64,
-        /// Selected calendar contract to quote. Use 4 for fixed positions or 6 for conditional service quotas.
-        #[arg(long, default_value_t = SELECTED_VERSION, value_parser = parse_calendar_version)]
-        calendar_version: u16,
+        /// Calendar version. Public P2 V2 requires 6 (conditional quotas). Other profiles default to 4 (fixed positions).
+        #[arg(long, value_parser = parse_calendar_version)]
+        calendar_version: Option<u16>,
         /// Require this exact selected tip when comparing quotes from separate nodes.
         #[arg(long)] tip: Option<Hash64>,
     },
@@ -284,12 +285,71 @@ fn write_json(path: &Path, value: &impl Serialize, limit: usize) -> CliResult {
     persist_new(path, |file| file.write_all(&raw).map_err(error))
 }
 
-fn check_capacity_context(ctx: &Ctx, spec: &PlanSpec) -> CliResult {
-    let Some(capacity) = spec.capacity else { return Ok(()); };
+pub(super) fn local_params(ctx: &Ctx) -> Result<Params, CliError> {
     let network = ctx.network.parse::<kaspa_consensus_core::network::NetworkId>().map_err(error)?;
-    let (params, _) = crate::wallet::chain_params(ctx, network)?;
-    if params.isolated_gc2_profile().and_then(|p| p.capacity()) != Some(capacity) {
-        return Err(error("draft capacity descriptor differs from the explicit local consensus configuration"));
+    crate::wallet::chain_params(ctx, network).map(|(params, _)| params)
+}
+
+fn calendar_version_for(public_v2: bool, requested: Option<u16>) -> Result<u16, CliError> {
+    match (public_v2, requested) {
+        (true, None | Some(EVENT_VERSION)) => Ok(EVENT_VERSION),
+        (true, _) => Err(error("configured public P2 V2 requires PLAN6")),
+        (false, version) => Ok(version.unwrap_or(SELECTED_VERSION)),
+    }
+}
+
+fn public_v2(params: &Params) -> Option<PublicActivationV1> {
+    params.palw_public_gc2.and_then(|p| p.public_activation()).filter(|a| a.adoption_v2.is_some())
+}
+
+// The public calendar binds the policy ID. It never replaces the policy ID
+// in FundingTerms, the grant, or the original five-party signature.
+fn check_public_schedule(
+    activation: &PublicActivationV1, schedule: &PublicSchedule<'_>, profile: Hash64, version: u16,
+    source: &kaspa_rpc_core::RpcHeader, accepted_daa: u64,
+) -> CliResult {
+    let adoption = activation.adoption_v2.ok_or_else(|| error("public P2 V2 calendar missing"))?;
+    let manifest = &activation.manifest;
+    let policy = schedule.policy.id().map_err(error)?;
+    let calendar_id = PublicAdoptionV2::funding_calendar_id(adoption.calendar, policy)
+        .map_err(|why| error(format!("invalid public funding calendar: {why:?}")))?;
+    let round = &schedule.grant.round;
+    let header = kaspa_consensus_core::header::Header::try_from(source).map_err(error)?;
+    if version != EVENT_VERSION || profile != manifest.contract_id().map_err(|why| error(format!("{why:?}")))?
+        || round.profile != manifest.dealer_profile_id().map_err(|why| error(format!("{why:?}")))?
+        || round.genesis != manifest.genesis || round.network != manifest.network
+        || policy != manifest.dealer.capacity_policy || calendar_id != adoption.funding_calendar_id
+        || schedule.policy.shared != activation.rules.shared {
+        return Err(error("PLAN6 differs from the configured public profile, funding policy, calendar or shared supply"));
+    }
+    if source.hash != schedule.origin || header.hash != schedule.origin
+        || header.version != manifest.header_version || header.gc2_extension.contract_id != profile
+        || header.daa_score < manifest.activation_daa || header.blue_score >= schedule.grant.exchange_from_blue
+        || accepted_daa < header.daa_score || accepted_daa >= manifest.dealer.enroll_until_daa
+        || accepted_daa >= round.release_from_daa
+        || schedule.stages.iter().any(|s| s.earliest_daa != header.daa_score || s.deadline_daa < accepted_daa) {
+        return Err(error("public PLAN6 source header or original service windows differ from the selected contract"));
+    }
+    Ok(())
+}
+
+fn check_capacity_context(params: &Params, spec: &PlanSpec) -> CliResult {
+    if let Some(capacity) = spec.capacity {
+        if params.isolated_gc2_profile().and_then(|p| p.capacity()) != Some(capacity) {
+            return Err(error("draft capacity descriptor differs from the explicit local consensus configuration"));
+        }
+    }
+    Ok(())
+}
+
+fn check_context(params: &Params, draft: &Draft, plan: &DealerPlan) -> CliResult {
+    if let Some(public) = public_v2(params) {
+        if draft.spec.capacity.is_some() { return Err(error("public PLAN6 cannot use an isolated capacity descriptor")); }
+        let selected = draft.derived.selected.ok_or_else(|| error("public P2 V2 requires a selected PLAN6 draft"))?;
+        let source = draft.spec.source_header.as_ref().ok_or_else(|| error("missing public PLAN6 source header"))?;
+        check_public_schedule(&public, &plan.into(), draft.derived.protocol_profile, selected.version, source, selected.accepted_daa)?;
+    } else if plan.funding.grant.round.genesis == PALW_T12_GENESIS.hash && params.palw_public_gc2.is_none() {
+        return Err(error("public GC2 requires the exact local --override-params-file"));
     }
     Ok(())
 }
@@ -412,13 +472,18 @@ fn load_draft(path: &Path) -> Result<(Draft, DealerPlan), CliError> {
     if draft.derived != expected { return Err(error("GC2 draft differs from its original derived IDs or signing message")); }
     Ok((draft, plan))
 }
-pub(super) fn conditional_draft(path:&Path) -> Result<(DealerPlan,Hash64,Option<SelectedConsent>),CliError> {
+pub(super) fn conditional_draft(path:&Path, params: &Params) -> Result<(DealerPlan,Hash64,Option<SelectedConsent>),CliError> {
     let (draft,plan)=load_draft(path)?;
+    check_context(params, &draft, &plan)?;
     if !draft.derived.conditional_daa {return Err(error("paid GC2 admission requires the signed conditional PLAN3 draft")); }
     Ok((plan,draft.derived.protocol_profile,draft.derived.selected))
 }
-pub(super) fn seal_conditional(path:&Path, approvals:&[PathBuf])->Result<Vec<u8>,CliError>{
+pub(super) fn seal_conditional(path: &Path, approvals: &[PathBuf], expected: &DealerPlan,
+    profile: Hash64, selected: Option<SelectedConsent>) -> Result<Vec<u8>,CliError> {
     let (draft,plan)=load_draft(path)?;
+    if &plan != expected || draft.derived.protocol_profile != profile || draft.derived.selected != selected {
+        return Err(error("GC2 draft changed after its funding review"));
+    }
     if !draft.derived.conditional_daa || approvals.len()!=5 {return Err(error("PLAN3 needs its five detached approvals"));}
     let rows=approvals.iter().map(|p|json(p,MAX_APPROVAL_BYTES)).collect::<Result<Vec<Approval>,_>>()?;
     seal(&plan,&draft.derived,&rows)
@@ -504,10 +569,59 @@ impl<'a> From<&'a DealerPlan> for PublicSchedule<'a> {
     }
 }
 
+/// A saved stage can enter submit without the draft. The caller first
+/// checks the native packet extent and fee count via gc2_admission_source_parent.
+fn reopen_public_plan(parent: Hash64, packet: &[u8], accepted_daa: u64)
+    -> Result<(DealerPlan, Hash64, SelectedConsent), CliError> {
+    use kaspa_consensus_core::palw_state_v2::gc2_dealer_lifecycle::plan2::TAG_V6;
+    if !packet.starts_with(TAG_V6) { return Err(error("expected a public PLAN6 carrier")); }
+    let end = packet.len().checked_sub(5 * MLDSA87_SIGNATURE_LEN).ok_or_else(|| error("short PLAN6 carrier"))?;
+    let (_, profile, version, commitment, plan): ([u8; 8], Hash64, u16, Hash64, DealerPlan) =
+        borsh::from_slice(&packet[..end]).map_err(error)?;
+    if version != EVENT_VERSION || plan.terms.parent != parent || plan.terms.capacity_policy != plan.funding.policy.id().map_err(error)? {
+        return Err(error("saved PLAN6 has a different version, source or funding policy"));
+    }
+    let consent = SelectedConsent { version, accepted_daa, commitment };
+    let message = plan.message_for_assignment(profile, true, Some(consent.assignment())).map_err(error)?;
+    for (seat, bytes) in packet[end..].chunks_exact(MLDSA87_SIGNATURE_LEN).enumerate() {
+        let signature: &[u8; MLDSA87_SIGNATURE_LEN] = bytes.try_into().map_err(error)?;
+        if !kaspa_txscript::verify_mldsa87_with_context(expected_key(&plan, seat as u8)?, message.as_byte_slice(),
+            signature, SIGNATURE_DOMAIN_V6).map_err(error)? {
+            return Err(error("invalid saved PLAN6 dealer or sponsor approval"));
+        }
+    }
+    Ok((plan, profile, consent))
+}
+
+pub(super) async fn review_public_submission(
+    node: &crate::wallet::NodeView, parent: Hash64, packet: &[u8], candidate_blue: u64, accepted_daa: u64,
+) -> CliResult {
+    let (plan, profile, consent) = reopen_public_plan(parent, packet, accepted_daa)?;
+    let quote = selected_quote(&node.client, &node.params, parent, (&plan).into(), profile, accepted_daa, consent.version).await?;
+    quote.authorize(consent)?;
+    if quote.current_candidate_blue != Some(candidate_blue) {
+        return Err(error("public PLAN6 candidate changed after template review"));
+    }
+    Ok(())
+}
+
 /// Ask the ordinary node for the allocation from its exact current selected state.
-pub(super) async fn selected_quote(client: &kaspa_wrpc_client::KaspaRpcClient, tip: Hash64,
+pub(super) async fn selected_quote(client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, tip: Hash64,
     schedule: PublicSchedule<'_>, profile: Hash64, accepted_daa: u64, version: u16) -> Result<SelectedQuote, CliError> {
     let origin = schedule.origin;
+    let public_header = if let Some(public) = public_v2(params) {
+        if tip != origin || !client.get_server_info().await.map_err(error)?.is_synced {
+            return Err(error("public PLAN6 requires a synchronized node at the signed source"));
+        }
+        let source = client.get_block(origin, false).await.map_err(error)?.header;
+        check_public_schedule(&public, &schedule, profile, version, &source, accepted_daa)?;
+        Some(source)
+    } else {
+        if schedule.grant.round.genesis == PALW_T12_GENESIS.hash && params.palw_public_gc2.is_none() {
+            return Err(error("public GC2 requires the exact local --override-params-file"));
+        }
+        None
+    };
     let input = borsh::to_vec(&(schedule.grant, schedule.policy, schedule.stages)).map_err(error)?;
     let response = gc2_fence_view(client, tip, Gc2FenceView::Quote {
         version, origin, acceptance_daa: accepted_daa, schedule_packet: &input,
@@ -532,6 +646,9 @@ pub(super) async fn selected_quote(client: &kaspa_wrpc_client::KaspaRpcClient, t
         let counts = std::array::from_fn(|i| schedule.policy.stage[i].units);
         let (Some(blue), Some(daa), Some(signable)) = (quote.current_candidate_blue, quote.current_candidate_daa, quote.signable_at_candidate)
             else { return Err(error("conditional quote omits its current candidate clocks")); };
+        if public_header.as_ref().is_some_and(|header| response.now_daa != header.daa_score || blue <= header.blue_score) {
+            return Err(error("public PLAN6 quote does not extend its signed source header"));
+        }
         if daa < response.now_daa || signable != (quote.adopted && quote.point == quote.origin && accepted_daa == daa
             && blue < schedule.grant.exchange_from_blue && daa < schedule.grant.round.release_from_daa) {
             return Err(error("conditional quote signing eligibility differs from the original contract or live clocks"));
@@ -568,14 +685,12 @@ pub(super) async fn selected_quote(client: &kaspa_wrpc_client::KaspaRpcClient, t
     Ok(quote)
 }
 
-async fn current_quote(ctx: &Ctx, pinned: Option<Hash64>, schedule: PublicSchedule<'_>, profile: Hash64,
+pub(super) async fn current_quote(ctx: &Ctx, params: &Params, pinned: Option<Hash64>, schedule: PublicSchedule<'_>, profile: Hash64,
     accepted_daa: u64, version: u16) -> Result<SelectedQuote, CliError> {
     let reader = crate::palw_derived::connect(ctx).await?;
     let result = async {
         // Quotes which authorize signatures use the same local/node fingerprint
         // check as the wallet, without requiring an unrelated UTXO index.
-        let network = ctx.network.parse::<kaspa_consensus_core::network::NetworkId>().map_err(error)?;
-        let (params, _) = crate::wallet::chain_params(ctx, network)?;
         if ctx.override_params_file.is_some() || params.is_paid_devnet() {
             let status = reader.client.get_palw_node_status().await.map_err(error)?;
             if status.genesis_hash != params.genesis.hash.to_string()
@@ -586,7 +701,7 @@ async fn current_quote(ctx: &Ctx, pinned: Option<Hash64>, schedule: PublicSchedu
         }
         let tip = reader.client.get_block_dag_info().await.map_err(error)?.sink;
         if pinned.is_some_and(|expected| expected != tip) { return Err(error("node has a different selected tip from the requested quote")); }
-        selected_quote(&reader.client, tip, schedule, profile, accepted_daa, version).await
+        selected_quote(&reader.client, params, tip, schedule, profile, accepted_daa, version).await
     }.await;
     let _ = reader.client.disconnect().await;
     result
@@ -620,12 +735,19 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
             let windows: [Window; 7] = json(&stages, MAX_POLICY_BYTES)?;
             let stages = windows.map(|window| StageWindow { earliest_daa: window.earliest_daa, deadline_daa: window.deadline_daa });
             let schedule = PublicSchedule { origin, grant: &grant, policy: &policy, stages: &stages };
-            let quote = current_quote(ctx, tip, schedule, profile, accepted_daa, calendar_version).await?;
+            let params = local_params(ctx)?;
+            let version = calendar_version_for(public_v2(&params).is_some(), calendar_version)?;
+            let quote = current_quote(ctx, &params, tip, schedule, profile, accepted_daa, version).await?;
             println!("{}", serde_json::to_string(&quote).map_err(error)?);
         }
         Gc2PlanCmd::Draft { spec, profile: path, profile_sha256, policy: policy_path, selected_at_daa, calendar_version, out } => {
             let spec: PlanSpec = json(&spec, MAX_SPEC_BYTES)?;
-            check_capacity_context(ctx, &spec)?;
+            let params = local_params(ctx)?;
+            check_capacity_context(&params, &spec)?;
+            let public = public_v2(&params);
+            if public.is_some() && (selected_at_daa.is_none() || spec.capacity.is_some()) {
+                return Err(error("public P2 V2 requires --selected-at-daa and cannot use isolated capacity"));
+            }
             let raw = bytes(&path, MAX_MANIFEST_BYTES)?;
             let manifest = profile(&raw, &profile_sha256)?;
             let policy_raw = bytes(&policy_path, MAX_POLICY_BYTES)?;
@@ -634,16 +756,17 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
                 if !spec.conditional_daa || spec.source_header.is_none() {
                     return Err(error("selected GC2 drafts require a conditional plan and its original source header"));
                 }
-                let version = calendar_version.unwrap_or(SELECTED_VERSION);
+                let version = calendar_version_for(public.is_some(), calendar_version)?;
                 let (provisional, original) = construct_for_calendar(&manifest, policy.clone(), &spec, version, None)?;
                 let pinned = (version == EVENT_VERSION).then_some(spec.parent);
-                let quote = current_quote(ctx, pinned, (&provisional).into(), original.protocol_profile, accepted_daa, version).await?;
+                let quote = current_quote(ctx, &params, pinned, (&provisional).into(), original.protocol_profile, accepted_daa, version).await?;
                 let consent = SelectedConsent { version: quote.version, accepted_daa, commitment: quote.commitment };
                 if version == EVENT_VERSION { quote.authorize(consent)?; }
                 construct_selected(&manifest, policy, &spec, Some(consent))?
             } else { construct(&manifest, policy, &spec)? };
             let draft = Draft { schema: DRAFT_SCHEMA.into(), profile_sha256: sha256(&raw),
                 profile_hex: faster_hex::hex_string(&raw), policy_hex: faster_hex::hex_string(&policy_raw), spec, derived };
+            check_context(&params, &draft, &plan)?;
             write_json(&out, &draft, MAX_DRAFT_BYTES)?;
             println!("{}", report(&draft, &plan)?);
         }
@@ -653,10 +776,12 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
         }
         Gc2PlanCmd::Sign { draft, party, key, journal, out } => {
             let (draft, plan) = load_draft(&draft)?;
-            check_capacity_context(ctx, &draft.spec)?;
+            let params = local_params(ctx)?;
+            check_capacity_context(&params, &draft.spec)?;
+            check_context(&params, &draft, &plan)?;
             if let Some(selected) = draft.derived.selected {
                 let pinned = (selected.version == EVENT_VERSION).then_some(plan.terms.parent);
-                let quote = current_quote(ctx, pinned, (&plan).into(), draft.derived.protocol_profile, selected.accepted_daa, selected.version).await?;
+                let quote = current_quote(ctx, &params, pinned, (&plan).into(), draft.derived.protocol_profile, selected.accepted_daa, selected.version).await?;
                 quote.authorize(selected)?;
             }
             let seat = party.seat();
@@ -691,6 +816,7 @@ pub(crate) async fn run(ctx: &Ctx, cmd: Gc2PlanCmd) -> CliResult {
         }
         Gc2PlanCmd::Seal { draft, approvals, out } => {
             let (draft, plan) = load_draft(&draft)?;
+            check_context(&local_params(ctx)?, &draft, &plan)?;
             if approvals.len() != 5 { return Err(error("PLAN2 requires exactly five approval files")); }
             let approvals = approvals.iter().map(|path| json(path, MAX_APPROVAL_BYTES)).collect::<Result<Vec<Approval>, _>>()?;
             let packet = seal(&plan, &draft.derived, &approvals)?;
@@ -733,7 +859,7 @@ pub(super) mod tests {
         let mut confirmation = [0; 64];
         confirmation[0] = 1;
         let manifest = IsolatedGc2Manifest {
-        exec_annex: None,
+            exec_annex: None,
             version: 1, network: h(1), genesis: h(2), header_version: GC2_HEADER_VERSION, activation_daa: 20,
             bootstrap: BootstrapCommitments {
                 block: h(42), daa_score: 10, blue_score: 10, palw_state: h(3), utxo_state: h(4), evm_state: Hash64::default(),
@@ -768,6 +894,96 @@ pub(super) mod tests {
         let (plan,derived)=construct(&manifest,policy,&spec).unwrap();
         (plan,derived.protocol_profile,keys)
     }
+    #[test]
+    fn public_calendar_defaults_to_plan6_only_for_configured_v2() {
+        assert_eq!(calendar_version_for(false, None).unwrap(), SELECTED_VERSION);
+        assert_eq!(calendar_version_for(false, Some(EVENT_VERSION)).unwrap(), EVENT_VERSION);
+        assert_eq!(calendar_version_for(true, None).unwrap(), EVENT_VERSION);
+        assert_eq!(calendar_version_for(true, Some(EVENT_VERSION)).unwrap(), EVENT_VERSION);
+        assert!(calendar_version_for(true, Some(SELECTED_VERSION)).is_err());
+    }
+
+    #[test]
+    fn public_plan6_keeps_raw_policy_and_checks_source_calendar_and_deadlines() {
+        use kaspa_consensus_core::{
+            header::Header, palw_gc2::{capacity_v1::CapacityAnchorV1,
+                public_activation::{PublicCalendarV2, PublicServiceRulesV1, VERSION_V2}},
+            palw_tb1::winner_clock::Policy,
+        };
+        // Codec fixture only. The configured public override and native quoted
+        // allocation additionally require the authenticated KEY06 generation.
+        let h = Hash64::from_u64_word;
+        let (mut manifest, mut policy, mut spec, signers) = inputs(1);
+        manifest.version = 2;
+        manifest.genesis = PALW_T12_GENESIS.hash;
+        manifest.network = kaspa_consensus_core::palw_attempt_v2::palw_network_domain_v2_for(
+            b"testnet-12", Some(manifest.genesis));
+        policy.shared.total[1] = policy.shared.total[3] / kaspa_consensus_core::constants::TRANSIENT_BYTE_TO_MASS_FACTOR;
+        policy.shared.ordinary = [0, 1, 1, 4, 1, 1];
+        for (stage, count) in policy.stage.iter_mut().zip([48, 16, 16, 16, 3, 1, 1]) { stage.units = count; }
+        manifest.dealer.capacity_policy = policy.id().unwrap();
+        let calendar = PublicCalendarV2::RULES;
+        let adoption = PublicAdoptionV2 {
+            calendar, prior_params_id: manifest.bootstrap.legacy_identity,
+            adoption_parent: CapacityAnchorV1 { block: manifest.bootstrap.block, daa_score: manifest.bootstrap.daa_score,
+                blue_score: manifest.bootstrap.blue_score, palw_state: manifest.bootstrap.palw_state },
+            funding_calendar_id: PublicAdoptionV2::funding_calendar_id(calendar, policy.id().unwrap()).unwrap(),
+        };
+        let activation = PublicActivationV1 { version: VERSION_V2, manifest, adoption_v2: Some(adoption),
+            rules: PublicServiceRulesV1 { version: VERSION_V2, first_assignment: h(2), predecessor_assignment: h(3),
+                predecessor_generation: 2, shared: policy.shared,
+                default_rules_version: kaspa_consensus_core::palw_tb1::split_contract::default_schedule::RULES_VERSION,
+                court: Policy { from_daa: manifest.activation_daa, notice: 1, hard: 6, material: 6, liability: 6, data: 1,
+                    reexecution: 1, filing: 1, adjudication: 1, inclusion: 1, daa_per_service_unit: 1, replay_units_per_daa: 1,
+                    network_stock_bytes: policy.shared.retained_bytes, evidence_bytes: 1, source_body_bytes: 1, max_position_tiles: 1 },
+            },
+        };
+        activation.validate().unwrap();
+        let mut header = Header::from_precomputed_hash(Hash64::default(), vec![spec.parent]);
+        header.version = GC2_HEADER_VERSION;
+        header.blue_score = 24;
+        header.daa_score = 25;
+        header.gc2_extension.contract_id = manifest.contract_id().unwrap();
+        header.gc2_extension.security_parent = spec.parent;
+        header.gc2_extension.ordered_acceptance_root = h(37);
+        header.try_finalize().unwrap();
+        let source = kaspa_rpc_core::RpcHeader::from(&header);
+        spec.parent = header.hash;
+        spec.conditional_daa = true;
+        spec.source_header = Some(source.clone());
+        for stage in &mut spec.stages { stage.earliest_daa = header.daa_score; }
+        let consent = SelectedConsent { version: EVENT_VERSION, accepted_daa: 26, commitment: h(48) };
+        let (plan, derived) = construct_selected(&manifest, policy, &spec, Some(consent)).unwrap();
+        assert_eq!(plan.terms.capacity_policy, manifest.dealer.capacity_policy);
+        assert_ne!(plan.terms.capacity_policy, adoption.funding_calendar_id);
+        assert_eq!(signature_domain(&derived), SIGNATURE_DOMAIN_V6);
+        let packet = seal(&plan, &derived, &approvals(&plan, &derived, &signers)).unwrap();
+        let restored = reopen_public_plan(spec.parent, &packet, consent.accepted_daa).unwrap();
+        assert_eq!(restored, (plan.clone(), derived.protocol_profile, consent));
+        assert!(reopen_public_plan(h(99), &packet, consent.accepted_daa).is_err());
+        let mut stale = packet.clone();
+        *stale.last_mut().unwrap() ^= 1;
+        assert!(reopen_public_plan(spec.parent, &stale, consent.accepted_daa).is_err());
+        let check = |a: &PublicActivationV1, p: &DealerPlan, v, src: &kaspa_rpc_core::RpcHeader, daa|
+            check_public_schedule(a, &p.into(), derived.protocol_profile, v, src, daa);
+        check(&activation, &plan, EVENT_VERSION, &source, 26).unwrap();
+        assert!(check(&activation, &plan, SELECTED_VERSION, &source, 26).is_err());
+        assert!(check(&activation, &plan, EVENT_VERSION, &source, 24).is_err());
+        assert!(check(&activation, &plan, EVENT_VERSION, &source, 30).is_err());
+        let mut changed = activation;
+        changed.adoption_v2.as_mut().unwrap().funding_calendar_id = manifest.dealer.capacity_policy;
+        assert!(check(&changed, &plan, EVENT_VERSION, &source, 26).is_err());
+        let mut changed = activation;
+        changed.rules.shared.retained_bytes += 1;
+        assert!(check(&changed, &plan, EVENT_VERSION, &source, 26).is_err());
+        let mut changed = plan.clone();
+        changed.funding.policy.minimum_admission_fee += 1;
+        assert!(check(&activation, &changed, EVENT_VERSION, &source, 26).is_err());
+        let mut changed = source;
+        changed.blue_score += 1;
+        assert!(check(&activation, &plan, EVENT_VERSION, &changed, 26).is_err());
+    }
+
     #[test]
     fn selected_plan6_signature_requires_live_original_candidate() {
         let h = Hash64::from_u64_word;

@@ -6,7 +6,7 @@ use sha3::{Digest, Sha3_512};
 use std::sync::LazyLock;
 
 pub const FROM_DAA: u64 = 1_972;
-const ORIGINAL_WINDOW_DAA: u64 = 64;
+pub(super) const ORIGINAL_WINDOW_DAA: u64 = 64;
 pub const REEXECUTION_DAA: u64 = 3_520;
 pub const NETWORK_STOCK_BYTES: u64 = 640 * 1024 * 1024;
 const OLD_REEXECUTION_DAA: u64 = 640;
@@ -98,7 +98,10 @@ pub(crate) fn check_profile_horizons(
 ) -> Result<(), &'static str> {
     // A new capacity contract funds its own complete horizon. The historical
     // R11 contract continues to use the exact original funded horizon.
-    let original = if profile.capacity_at(open).is_some() { updated } else { base };
+    // Public V2 carries the validated prospective clock. Unstaged V2
+    // requires identical material/liability, so its horizons remain unchanged.
+    let public_v2 = profile.public_activation().is_some_and(|a| a.adoption_v2.is_some() && open >= a.manifest.activation_daa);
+    let original = if public_v2 || profile.capacity_at(open).is_some() { updated } else { base };
     check_horizons(original, updated, open, end, funded)
 }
 

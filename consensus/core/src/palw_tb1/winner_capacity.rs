@@ -12,6 +12,7 @@ use crate::{
 mod local_evidence;
 mod deadline_calendar;
 pub mod gc2_budget;
+pub mod court_packing;
 pub mod fast_court;
 pub(super) use deadline_calendar::check_periodic_deadlines;
 pub use local_evidence::LocalEvidencePolicy;

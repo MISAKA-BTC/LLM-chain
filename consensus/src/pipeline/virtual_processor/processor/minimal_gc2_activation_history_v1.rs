@@ -1,4 +1,4 @@
-//! Reauthenticate the one prospective private activation from the same native
+//! Reauthenticate staged public and isolated activations from the same native
 //! accepted links and retained post-roots used by ordinary GC2 history. This
 //! storage-only check never enters state replay, obtains a historical owner,
 //! acquires virtual state again, or treats an incomplete import as stable.
@@ -56,7 +56,75 @@ impl VirtualStateProcessor {
         self.minimal_gc2_activation_history_in_capture_v1(state, true)
     }
 
+    /// A pre-P2 opening belongs to the legacy selected chain. If the caller
+    /// is already on P2, first authenticate the GC2 suffix up to its named
+    /// adoption parent. Never infer GC2 ancestry from GHOSTDAG reachability.
+    fn check_public_court_history_v1(&self, state: &PalwChainStateV2, restore: bool) -> io::Result<()> {
+        use super::gc2_history_checked_v1::{check_history_header_v1, reachability_error};
+        let params = &self.native_redemption_params_v33;
+        state.check_public_court(params.palw_public_court).map_err(invalid)?;
+        let Some(stage) = state.gc2_public_court()? else { return Ok(()) };
+        let tip = state.last_point().ok_or_else(|| invalid("public Court checkpoint has no native point"))?;
+        let a = stage.adoption_anchor;
+        let view = self.palw_historical_view_capture_v1()?;
+        view.check_minimal_activation_import_point_v1(tip.block)?;
+        let result = (|| {
+            let root = state.state_root();
+            let read = |block| {
+                let header = self.headers_store.get_header(block).map_err(reader_store_io_error)?;
+                check_history_header_v1(&header, block)?;
+                Ok::<_, io::Error>(header)
+            };
+            let top = read(tip.block)?;
+            let parent = read(a.block)?;
+            if (top.daa_score, top.blue_score) != (tip.daa_score, tip.blue_score)
+                || (parent.daa_score, parent.blue_score) != (a.daa_score, a.blue_score)
+                || self.gc2_palw_inner_root_checked_v1(tip.block)? != root
+                || self.gc2_palw_inner_root_checked_v1(a.block)? != a.palw_state
+            {
+                return Err(invalid("public Court checkpoint or anchor does not match retained native history"));
+            }
+            let legacy_tip = if let Some(profile) = params.isolated_gc2_profile_at(tip.daa_score) {
+                let edge = profile.public_activation().and_then(|p| p.adoption_v2)
+                    .ok_or_else(|| invalid("staged Court requires a public P2 V2 edge"))?.adoption_parent;
+                let header = read(edge.block)?;
+                let walk = || self.gc2_route_captured_v1(profile, edge.block, tip.block, false, view);
+                let route = if restore { drive_activation_slices_v1(walk, || self.is_consensus_exiting.load(Ordering::Acquire))? }
+                    else { walk()? };
+                if !route.distance.is_some_and(|n| n > 0)
+                    || (header.daa_score, header.blue_score) != (edge.daa_score, edge.blue_score)
+                    || self.gc2_palw_inner_root_checked_v1(edge.block)? != edge.palw_state
+                {
+                    return Err(invalid("staged P2 predecessor is outside accepted history"));
+                }
+                edge.block
+            } else { tip.block };
+            let successor = self.reachability_service.try_selected_child(legacy_tip, a.block).map_err(reachability_error)?;
+            let child = read(successor)?;
+            stage.check_child_daa(child.daa_score)?;
+            if self.gc2_security_parent_inner_checked_v1(successor)? != a.block || child.blue_score <= a.blue_score
+                || self.gc2_palw_inner_root_checked_v1(tip.block)? != root
+                || self.gc2_palw_inner_root_checked_v1(a.block)? != a.palw_state
+            {
+                return Err(invalid("public Court selected child or retained root changed"));
+            }
+            // The T12 predecessor uses a flat parent commitment. Refuse an
+            // unsupported commitment form rather than accepting an inner hash
+            // as an opening for a different historical rule.
+            kaspa_consensus_core::palw_fork_choice_rule_e_leaf_v3::palw_verify_committed_leaf_v2(
+                params, &child.palw_state_root,
+                &kaspa_consensus_core::palw_fork_choice_commitment_v1::PalwForkChoicePointV1 {
+                    block: a.block, daa_score: a.daa_score, blue_score: a.blue_score,
+                }, &[], &a.palw_state,
+            ).map_err(|_| invalid("public Court child does not authenticate its parent root"))?;
+            Ok(())
+        })();
+        self.check_palw_historical_capture_v1(&view)?;
+        result
+    }
+
     fn minimal_gc2_activation_history_in_capture_v1(&self, state: &PalwChainStateV2, restore: bool) -> io::Result<()> {
+        self.check_public_court_history_v1(state, restore)?;
         let configured = self.native_redemption_params_v33.isolated_gc2_profile();
         let retained = state.gc2_minimal_contract().map_err(invalid)?;
         let expected = state.last_point().and_then(|point| configured.and_then(|profile| MinimalContract::at(profile, point.daa_score)));

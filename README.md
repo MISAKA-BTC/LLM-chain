@@ -12,19 +12,22 @@ Addresses keep the `misaka` technical prefix (`misaka…` mainnet, `misakatest�
 
 ## Testnet-12
 
-The commands below build and run the source checkout. For a public node, use the approved binary and profile for the running fleet. [Current release checklist](docs/devnet/testnet12-release-remaining.md)
+**New nodes may stall during initial sync.** On December 13, 2026 the deployed build connected to two peers but a headers proof exceeded its receive limit. Keep existing databases and wait for verified sync before signing. [Observed limits](docs/operations/releases/release-notes-pending.md)
 
-```bash
-cargo build --release --locked -p kaspad --features evm --bin kaspad
-./target/release/kaspad --testnet --netsuffix=12 --utxoindex
-```
+Use the [`testnet12-palw-24618` Linux x86-64 pre-release](https://github.com/MISAKA-BTC/LLM-chain/releases/tag/testnet12-palw-24618) with its matching
+`profile.json` and three class declarations. Follow the [verification and startup guide](docs/getting-started/run-node.md).
+The repository's [release.json](release.json) describes an earlier configuration.
+
+The [next rollout](docs/operations/releases/release-notes-pending.md) is pending.
+DAA 29,413 is a candidate only. Keep the current profile until a release specifies the activation inputs.
+[Building from source](docs/getting-started/build.md) is a separate development workflow.
 
 ### Model governance and settlement
 
 - MAD2 admits a compatible model through a signed decision of its frozen roster. For `n = 3f + 1`, the quorum is `2f + 1` distinct members. DAG selection and individual claim approval have separate rules. [Model admission](docs/rfc/0007-bft-model-admission.md)
 - G14 assigns one eligible verifier other than the producer. The verifier checks the entire execution and signs the assignment. Public challengers can submit direct evidence. A prior claim keeps its original deadlines and liabilities. [G14](docs/rfc/0008-g14-panel-and-verification.md) · [Consensus credit](docs/rfc/0011-gate-c-and-consensus-credit.md)
 - Each admitted model has coefficient 1.0 and one MOE3 market. The issuance budget funds miner POSITION purchases (50%), permanent LP POSITION purchases (20%), LP cash (20%), Panel service (5%) and BFT service (5%). Use the RFC's integer formulas and eight-decimal POSITION units for reconciliation. [Markets and rewards](docs/rfc/0016-position-market-and-rewards.md)
-- For deployments, match the running network profile, schedule and binary digest to the approved rollout. The [release manifest](release.json) records a release configuration. The [Testnet12 release checklist](docs/devnet/testnet12-release-remaining.md) records the observed fleet and candidate validation status. [Award blocks and settlement](docs/rfc/0015-dag-blocks-and-settlement.md)
+- Before upgrading, verify the selected ledger, release digests and [restore procedure](docs/operations/releases/release-process.md). [Award blocks and settlement](docs/rfc/0015-dag-blocks-and-settlement.md)
 
 ## Quick start
 

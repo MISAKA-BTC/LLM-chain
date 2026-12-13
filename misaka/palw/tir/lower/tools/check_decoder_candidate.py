@@ -199,7 +199,8 @@ def measure(args, work, court_directory=None):
         record_hashes.append(record_digest(record))
         batch_records_hash.update(record_hashes[-1])
 
-    original = check_report(producer / "report.json", description, jobs, rows, args.spec, args.fixed_target, capture_producer)
+    original = check_report(producer / "report.json", description, jobs, rows, args.spec, args.fixed_target, capture_producer,
+                            artifact=model)
     def check_helper(role, metadata):
         if role not in helper_hashes:
             return
@@ -247,7 +248,8 @@ def measure(args, work, court_directory=None):
 
     # The replay worker compares each row to the submission and publishes its verified report.
     verified_hash = hashlib.sha256()
-    replay = check_report(panel / "report.json", description, jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash)
+    replay = check_report(panel / "report.json", description, jobs, rows, args.spec, args.fixed_target, check_panel, verified_hash,
+                          artifact=model)
     expected_positions = {"executed_prefill": sum(job["input_tokens"] for job in attempts),
                           "executed_decode": sum(len(job["output_ids"]) - 1 for job in attempts), "restored": 0}
     position_counts = {}
@@ -325,7 +327,7 @@ def measure(args, work, court_directory=None):
     return {
         "scope": "Local HEX64 technical trial of the supplied jobs. BFT decision, activation and chain credit are unmeasured.",
         "artifact_sha256": model_hash, "runtime_sha256": binary_hash, "tokenizer_sha256": tokenizer_sha256,
-        "jobs_sha256": jobs_hash, "frame_sha256": file_hash(frame), "decoder_spec": description,
+        "jobs_sha256": jobs_hash, "frame_sha256": file_hash(frame), "decoder_spec": original["decoder_spec"],
         "worker_limits": {**placement_limits, "kv_host_bytes": args.kv_host_bytes, "kv_disk_bytes": args.kv_disk_bytes,
                           "deadline_ms": args.deadline_ms, "retained_pool_bytes": args.retained_pool_bytes,
                           "rayon_num_threads": os.environ.get("RAYON_NUM_THREADS"), "record_resources": args.record_resources},

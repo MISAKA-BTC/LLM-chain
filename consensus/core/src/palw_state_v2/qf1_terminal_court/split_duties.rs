@@ -845,6 +845,148 @@ mod tests {
         assert!(borsh::from_slice::<PalwKernelRouteStateV1>(&borsh::to_vec(&missing_vote).unwrap()).is_err());
     }
 
+    // Retained rows only. Reconstruct the accepted generation-two authority
+    // using the normal statement derivation, without creating any signatures.
+    fn court_recovered_parent(stage: &crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1) -> PalwChainStateV2 {
+        use crate::palw_state_v2::bmr1::common_tb1::{ASSIGNMENT, CommonServiceDuty};
+        use crate::palw_tb1::{
+            common_rebootstrap::{CommonRecovery, CommonRecoveryReceipt, KEY_BOUND_DOMAIN, approval_id},
+            common_role::handover::authorization::{AUTHORITY, SUCCESSOR, Statement},
+        };
+        let mut f = schedule_fixture();
+        let mut plan = f.parent.plan.clone();
+        plan.roster = CommonRecovery::roster(&f.parent.seats);
+        let receipt = CommonRecoveryReceipt {
+            block: h(402), parent: h(401),
+            terms: CommonRecovery {
+                genesis: stage.genesis, ruleset: stage.recovery_ruleset, predecessor: h(403), generation: 1,
+                stable_anchor: h(404), valid_from_daa: 1, deadline_exclusive_daa: 2,
+                plan, terms: f.freeze.terms.clone(), seats: f.parent.seats,
+            },
+        };
+        let first = receipt.terms.assignment();
+        let keys = f.bindings.each_ref().map(|k| k.successor_key_commitment());
+        let authority = approval_id(KEY_BOUND_DOMAIN, &borsh::to_vec(&(&receipt.terms, keys)).unwrap());
+        let source = common_round_ref(first, RecoveryPurpose::Role);
+        f.freeze.round = source;
+        f.selected.round = source;
+        f.selected.freeze = f.freeze.id();
+        let current = f.selected.freeze;
+        let handover = Handover {
+            epoch_number: 2, block: h(910), parent: h(909), source_round: source, assignment: current,
+            plan: f.original.plan(&f.freeze.terms, &f.selected.seats).unwrap(), seats: f.selected.seats, opening: f.original.clone(),
+        };
+        let route = f.state.kernel_route.as_mut().unwrap();
+        route.aux.clear();
+        put(route, COMMON_RECOVERY_KEY.to_vec(), &receipt);
+        put(route, row_key(INITIAL_SUCCESSOR_KEYS, first), &keys);
+        put(route, row_key(AUTHORITY, first), &authority);
+        put(route, row_key(COMMON_ROLE_FREEZE, source), &f.freeze);
+        put(route, row_key(COMMON_ROLE_ASSIGNMENT, source), &f.selected);
+        let policy = &stage_capacity::TESTNET12_INITIAL_POLICY;
+        for (id, plan) in [(first, &receipt.terms.plan), (current, &handover.plan)] {
+            let duty = CommonServiceDuty {
+                seats: f.selected.seats.map(|s| (s.operator, s.bond)),
+                service_until_exclusive: plan.rounds[2].deadline_exclusive_daa + 1,
+                evidence_until_exclusive: plan.rounds[2].deadline_exclusive_daa + 341, exposure_sompi: 1,
+            };
+            put(route, row_key(ASSIGNMENT, id), &duty);
+            for binding in &f.bindings {
+                let binding = crate::palw_tb1::common_keys::CommonDutyKeyBinding { assignment: id, ..binding.clone() };
+                put(route, common_keys_row(id, binding.seat), &binding);
+                put(route, common_key_point_row(id, binding.seat), &(h(802), 800u64));
+            }
+            let windows: [[(u64, u64, stage_capacity::Resources); 9]; 3] = std::array::from_fn(|purpose| {
+                let round = &plan.rounds[purpose];
+                std::array::from_fn(|phase| {
+                    let (from, until) = match phase {
+                        0 => (500, round.vss_and_freeze_blue[0] + 1),
+                        1..=5 => (round.vss_and_freeze_blue[phase - 1] + 1, round.vss_and_freeze_blue[phase] + 1),
+                        6 | 7 => (round.release_from_daa, round.deadline_exclusive_daa),
+                        _ => (500, duty.evidence_until_exclusive),
+                    };
+                    (from, until, policy.phases[purpose][phase])
+                })
+            });
+            put(route, row_key(stage_capacity::RECORD, id), &(id, policy.id(), 500u64, 500u64, windows));
+        }
+        let statement = Statement::from_predecessor(stage.genesis, policy.id(), &f.state, &handover.opening, first, 1,
+            receipt.terms.plan.rounds[2].deadline_exclusive_daa).unwrap();
+        let route = f.state.kernel_route.as_mut().unwrap();
+        put(route, row_key(AUTHORITY, current), &statement.id());
+        put(route, row_key(SUCCESSOR, authority), &[current, statement.id(), h(909)]);
+        put(route, handover::CURRENT.to_vec(), &handover.round());
+        put(route, row_key(handover::RECORD, handover.round()), &handover);
+        let mut freeze = f.freeze;
+        freeze.round = handover.round();
+        freeze.terms = handover.opening.successor(&freeze.terms).unwrap().1;
+        f.selected.round = freeze.round;
+        f.selected.freeze = freeze.id();
+        put(route, row_key(COMMON_ROLE_FREEZE, freeze.round), &freeze);
+        put(route, row_key(COMMON_ROLE_ASSIGNMENT, freeze.round), &f.selected);
+        f.state
+    }
+
+    #[test]
+    fn public_court_predecessor_is_anchored_once_and_replayed_in_both_directions() {
+        use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, revert_delta_v2, PalwDeltaEntryV2, PalwStateDeltaV2};
+        let (_, mut stage) = crate::palw_gc2::public_court_activation_v1::fixture();
+        let mut parent = court_recovered_parent(&stage);
+        let a = stage.adoption_anchor;
+        parent.last_point = Some(PalwBlockContextV2 { block: a.block, daa_score: a.daa_score, blue_score: a.blue_score, subsidy: 0 });
+        stage.adoption_anchor.palw_state = parent.state_root();
+        let point = PalwBlockContextV2 { block: h(951), daa_score: stage.activation_daa, blue_score: a.blue_score + 1, subsidy: 0 };
+        let params = state_params();
+        let extras = crate::palw_state_v2::PalwTransitionExtrasV1::default();
+        let mut builder = TransitionBuilder::new(&parent, &params, false, false, false, false, &extras);
+        let mut wrong = stage;
+        wrong.adoption_anchor.palw_state = h(952);
+        assert!(gc2_protocol_profile::fold_stage(&mut builder, &parent, &point, Some(wrong)).is_err());
+        assert!(builder.entries.is_empty());
+        gc2_protocol_profile::fold_stage(&mut builder, &parent, &point, Some(stage)).unwrap();
+        assert_eq!(builder.entries.len(), 1);
+        builder.entries.push(PalwDeltaEntryV2::LastPoint { old: parent.last_point, new: Some(point) });
+        let mut delta = PalwStateDeltaV2 { point, entries: builder.entries };
+        let child = apply_delta_v2(&parent, &delta, &params).unwrap();
+        let restored = roundtrip(&child);
+        restored.check_public_court(Some(stage)).unwrap();
+        let first = restored.tb1_common_initial_recovery().unwrap().unwrap().terms.assignment();
+        let current = restored.tb1_common_handover(restored.tb1_current_common_handover().unwrap().unwrap()).unwrap().unwrap();
+        for key in [
+            COMMON_RECOVERY_KEY.to_vec(), row_key(INITIAL_SUCCESSOR_KEYS, first),
+            row_key(handover::authorization::AUTHORITY, first), row_key(handover::authorization::AUTHORITY, current.assignment),
+            common_keys_row(first, 1), common_keys_row(current.assignment, 2),
+        ] {
+            let mut lost = restored.clone();
+            lost.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key.clone()));
+            assert!(lost.check_public_court(Some(stage)).is_err());
+            let mut lost = parent.clone();
+            lost.kernel_route.as_mut().unwrap().aux.remove(&(TABLE, key));
+            let mut reanchored = stage;
+            reanchored.adoption_anchor.palw_state = lost.state_root();
+            assert!(reanchored.check_adoption_parent(&lost).is_err());
+        }
+        for changed in ["genesis", "ruleset", "generation"] {
+            let mut lost = restored.clone();
+            let mut receipt = lost.tb1_common_initial_recovery().unwrap().unwrap();
+            match changed {
+                "genesis" => receipt.terms.genesis = h(952),
+                "ruleset" => receipt.terms.ruleset = kaspa_hashes::Hash::from_bytes([0xab; 32]),
+                "generation" => receipt.terms.generation += 1,
+                _ => unreachable!(),
+            }
+            put(lost.kernel_route.as_mut().unwrap(), COMMON_RECOVERY_KEY.to_vec(), &receipt);
+            assert!(lost.check_public_court(Some(stage)).is_err());
+        }
+        assert!(restored.check_public_court(None).is_err());
+        assert!(restored.check_public_court(Some(wrong)).is_err());
+        assert!(restored.gc2_protocol_manifest().unwrap().is_none());
+        assert_eq!(revert_delta_v2(&restored, &delta, &params).unwrap(), parent);
+        delta.entries.insert(0, delta.entries[0].clone());
+        assert!(apply_delta_v2(&parent, &delta, &params).is_err());
+        assert!(revert_delta_v2(&child, &delta, &params).is_err());
+    }
+
     #[test]
     fn public_v2_adoption_checks_the_exact_parent_and_reopens_the_same_row() {
         use crate::palw_state_v2::{apply_delta_v2, gc2_protocol_profile, revert_delta_v2, PalwDeltaEntryV2, PalwStateDeltaV2};

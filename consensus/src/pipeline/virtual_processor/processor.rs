@@ -794,9 +794,8 @@ pub struct VirtualStateProcessor {
     pub(super) palw_work_priced_reward: Option<kaspa_consensus_core::config::params::ForkActivation>,
     /// ADR-0125: `Params::palw_execution_lane_fence` — the execution lane's activation and shape.
     pub(super) palw_execution_lane: Option<kaspa_consensus_core::config::params::PalwExecutionLaneV1>,
-    /// ADR-0126: `Params::palw_overlay_carve_fence` — the height from which the overlay's full split
-    /// pays validators a fifth and a claim escrows the tenth they gave up.
-    pub(super) palw_native_ruleset_id: kaspa_consensus_core::Hash,
+    /// Immutable native ruleset fingerprints for the original writers of snapshots and archived facts.
+    pub(super) native_rulesets: super::native_settlement::NativeRulesets,
     /// Exact network context for restored compact/pending settlement archives.
     /// **C4 round 3, F-C4R3-01: the kernel route's ruleset digest is the network's IDENTITY**, never `consensus_params_id`, which moves
     /// with every SCHEDULED fence: a stored route header binding it made the first node to take the next release disqualify every block
@@ -1793,7 +1792,7 @@ impl VirtualStateProcessor {
             native_relabel_class: Default::default(),
             #[cfg(test)]
             native_fact_override: Default::default(),
-            palw_native_ruleset_id: params.consensus_params_id(),
+            native_rulesets: super::native_settlement::NativeRulesets::new(params),
             palw_kernel_route_ruleset_id: params.consensus_identity_id(),
             palw_fence_schedule: params.fence_schedule_v1(),
             palw_panel_exposure_floor: params.palw_panel_exposure_floor_fence(),
@@ -3462,7 +3461,12 @@ impl VirtualStateProcessor {
         if self.evm_activation_daa_score == u64::MAX {
             return;
         }
-        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.dns_retired_at(daa)) {
+        // Never fall through to the legacy writer on a missing sink clock.
+        let Ok(sink_daa) = self.headers_store.get_daa_score(sink) else {
+            error!("[native-settlement] sink DAA unavailable; preserving prior evidence");
+            return;
+        };
+        if self.dns_retired_at(sink_daa) {
             let policy = self.palw_dns_retirement.expect("retirement is active").settlement.id();
             let previous_finalized = match self.evm_heads_store.read().native_snapshot() {
                 Ok(Some(s))
@@ -3489,6 +3493,10 @@ impl VirtualStateProcessor {
                 }
             };
             let snapshot = self.native_evm_settlement_snapshot(sink);
+            if snapshot.generation != sink || snapshot.ruleset_id != self.native_ruleset_at(sink_daa) {
+                error!("[native-settlement] cannot authenticate sink ruleset; preserving prior evidence");
+                return;
+            }
             if let Some(finalized) = snapshot.finalized {
                 // Never replace the alarm anchor with an older publication. This cannot veto selection.
                 let advances = publication
@@ -3511,7 +3519,7 @@ impl VirtualStateProcessor {
             store.set_batch(batch, heads).unwrap();
             return;
         }
-        if self.headers_store.get_daa_score(sink).is_ok_and(|daa| self.palw_current_protocol_active_at(daa)) {
+        if self.palw_current_protocol_active_at(sink_daa) {
             // The selected PALW state supplies the common safe prefix. Only an executed
             // member of that prefix can be published, including the pruning-point anchor.
             let executed = |block: BlockHash| {

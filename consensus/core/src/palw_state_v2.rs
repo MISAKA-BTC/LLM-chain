@@ -16317,6 +16317,7 @@ fn apply_palw_transition_v7_inner(
         review,
         retirement,
     )?;
+    gc2_protocol_profile::fold_stage(&mut builder, parent, ctx, extras.public_court_activation)?;
     gc2_protocol_profile::fold_capacity(&mut builder, parent, ctx, extras.gc2_protocol_profile)?;
     if let Some(witness) = retirement_witness {
         builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE,
@@ -22154,6 +22155,8 @@ pub struct PalwTransitionExtrasV1 {
     /// A verified branch-local GC2 observation. The global certificate
     /// stream has an independent authenticated input.
     pub gc2_protocol_profile: Option<crate::palw_gc2::profile::Gc2Profile>,
+    /// Full configured scope, including pre-boundary blocks and the stage before P2.
+    pub public_court_activation: Option<crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1>,
     pub gc2_selected_certification: Option<crate::palw_gc2::attestation::VerifiedSelectedReceipt>,
     pub gc2_selected_frames: Vec<(crate::palw_gc2::attestation::VerifiedSelectedReceipt,Option<crate::palw_gc2::certificate::VerifiedPanelEvidenceV2>)>,
     /// Activated common-duty TB1 / MAD2 carriers on testnet-12.

@@ -63,6 +63,25 @@ use crate::palw_gc2::capacity_v1::{CapacityAnchorV1, IsolatedCapacityV1};
 wire_struct!(CapacityAnchorV1; Hash64, u64, u64, Hash64);
 wire_struct!(IsolatedCapacityV1; u16, Hash64, Hash64, Hash64, u64, CapacityAnchorV1,
     kaspa_hashes::Hash, kaspa_hashes::Hash, PublicServiceRulesV1, u8, u64, Hash64);
+use crate::palw_gc2::public_court_activation_v1::{self, PublicCourtActivationV1};
+// Read the discriminator explicitly so an unknown Court layout never inherits
+// V1's shape or accounting. Native rows contain the unframed Borsh body.
+impl NativeWireScanV1 for PublicCourtActivationV1 {
+    fn scan_native_wire_v1<R: Read>(frame: &mut NativeWireReaderV1<R>) -> io::Result<NativeWireShapeV1> {
+        frame.step()?;
+        frame.step()?; // u16 version
+        if frame.short()? != public_court_activation_v1::VERSION {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unknown public Court activation row"));
+        }
+        let mut shape = NativeWireShapeV1::default();
+        macro_rules! fields {
+            ($($ty:ty),*) => { $(shape = shape.merge(<$ty>::scan_native_wire_v1(frame)?)?;)* };
+        }
+        fields!(Hash64, Hash64, u64, CapacityAnchorV1, kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash, kaspa_hashes::Hash,
+            crate::palw_tb1::winner_clock::Policy, calendar::SharedSupply, crate::palw_fast_final600::FastFinalProfileV1, SchedulePolicy);
+        Ok(shape)
+    }
+}
 use crate::palw_gc2::minimal_activation_v1::IsolatedMinimalActivationV1;
 use crate::palw_gc2::public_minimal_activation_v1::PublicMinimalActivationV1;
 wire_struct!(PublicMinimalActivationV1; IsolatedMinimalActivationV1, Hash64);
@@ -136,6 +155,12 @@ pub(super) fn scan<R: Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> io
         return super::gc2_fault_receipt::Gc2FaultReceipt::scan_native_wire_v1(frame);
     }
     if key == super::gc2_protocol_profile::PROFILE_KEY { return super::gc2_protocol_profile::ProtocolProfileRow::scan_native_wire_v1(frame); }
+    if key == super::gc2_protocol_profile::PUBLIC_COURT_KEY {
+        if frame.remaining() > (public_court_activation_v1::MAX_BYTES - public_court_activation_v1::MAGIC.len()) as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "oversized public Court activation row"));
+        }
+        return PublicCourtActivationV1::scan_native_wire_v1(frame);
+    }
     if key == super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY { return PublicActivationV1::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::CAPACITY_KEY { return IsolatedCapacityV1::scan_native_wire_v1(frame); }
     if key == super::gc2_protocol_profile::PUBLIC_MINIMAL_KEY { return PublicMinimalActivationV1::scan_native_wire_v1(frame); }
@@ -192,6 +217,28 @@ mod tests {
         assert!(!accepts(b"gc2/unassigned/v1", &raw));
         let legacy = [b"gc2/".as_slice(), &[0; 61]].concat();
         assert!(accepts(&legacy, h.as_byte_slice()));
+    }
+
+    #[test]
+    fn public_court_row_requires_its_exact_key_version_and_native_body() {
+        let key = super::super::gc2_protocol_profile::PUBLIC_COURT_KEY;
+        assert_eq!(key, b"gc2/public-court-cycle/v1");
+        let (_, value) = public_court_activation_v1::fixture();
+        let raw = borsh::to_vec(&value).unwrap();
+        assert!(accepts(key, &raw));
+        assert_eq!(PublicCourtActivationV1::from_native_bytes(&raw).unwrap(), value);
+        assert!(!accepts(b"gc2/public-court-cycle/v2", &raw));
+        assert!(!accepts(b"gc2/public-court-cycle/v1/", &raw));
+        assert!(!accepts(super::super::gc2_protocol_profile::PUBLIC_ACTIVATION_KEY, &raw));
+        let mut changed = raw.clone();
+        changed[0] += 1;
+        for bad in [changed, raw[..raw.len() - 1].to_vec(), [raw.as_slice(), &[0]].concat(), value.to_bytes().unwrap()] {
+            assert!(!accepts(key, &bad));
+            assert!(PublicCourtActivationV1::from_native_bytes(&bad).is_err());
+        }
+        let mut invalid = value;
+        invalid.shared.total[0] += 1;
+        assert!(PublicCourtActivationV1::from_native_bytes(&borsh::to_vec(&invalid).unwrap()).is_err());
     }
 
     #[test]

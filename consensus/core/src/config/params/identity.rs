@@ -8,6 +8,22 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        // Rows keep the actual writer's exact preimage across all staged cuts.
+        if let Some(stage) = self.palw_public_court {
+            if write_daa < stage.activation_daa && let Some(prior) = self.public_court_predecessor() {
+                return prior.consensus_params_id();
+            }
+            if let Some(p) = self.palw_public_gc2 {
+                if write_daa < p.manifest().activation_daa && let Some(prior) = self.public_gc2_predecessor() {
+                    return prior.consensus_params_id();
+                }
+                if p.public_minimal_activation().is_some_and(|a| write_daa < a.activation_daa)
+                    && let Some(mut prior) = self.public_minimal_predecessor() {
+                    prior.palw_common_role_release_v2 = None;
+                    return prior.consensus_params_id();
+                }
+            }
+        }
         if self.palw_common_role_release_v2_cut().is_some_and(|at| write_daa < at) {
             let mut prior = self.clone();
             prior.palw_common_role_release_v2 = None;
@@ -48,6 +64,11 @@ impl Params {
         // The immutable public capability carries its schedule with it. Drop it
         // only from this identity-only clone; a future deployment must still peer
         // with its predecessor before activation. Full params/schedule retain it.
+        if self.palw_public_court.take().is_some() {
+            self.palw_public_court_predecessor = None;
+            self.palw_fast_final600 = None;
+            self.palw_exec_schedule = None;
+        }
         if self.palw_public_gc2.is_some_and(|profile| profile.manifest().activation_daa != 0) {
             self.palw_public_gc2 = None;
             self.palw_public_gc2_predecessor = None;
@@ -1486,6 +1507,8 @@ impl Params {
             // Public capability is hashed separately in full; predecessor is audit-only
             // configuration whose exact consensus pins are already in that capability.
             palw_public_gc2: _,
+            palw_public_court: _,
+            palw_public_court_predecessor: _,
             palw_public_gc2_predecessor: _,
         } = self;
         let mut fences = vec![
@@ -1813,6 +1836,7 @@ impl Params {
             ("palw_tb1_common_roles_v1", palw_tb1_common_roles_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_t12_initial_recovery_v1", palw_t12_initial_recovery_v1.filter(|f| *f != ForkActivation::never())),
             ("palw_exec_schedule", palw_exec_schedule.filter(|p| p.activation_daa != u64::MAX).map(|p| ForkActivation::new(p.activation_daa))),
+            ("palw_public_court", self.palw_public_court.map(|a| ForkActivation::new(a.activation_daa))),
             ("palw_public_gc2", self.palw_public_gc2.map(|profile| ForkActivation::new(profile.manifest().activation_daa))),
             ("palw_gc2_capacity_v1", self.isolated_gc2_profile().and_then(|p| p.capacity()).map(|c| ForkActivation::new(c.activation_daa))),
             ("palw_public_gc2_maturity", self.palw_public_gc2.and_then(|profile|
@@ -3252,6 +3276,10 @@ impl Params {
         }
         // Unset contributes no bytes: historical T12 and isolated identities remain exact.
         // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(stage) = self.palw_public_court {
+            h.write(b"palw_public_court_cycle_v1");
+            h.write(stage.id().expect("installed public Court is validated").as_byte_slice());
+        }
         if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
             h.write(b"palw_public_gc2_activation_v1");
             h.write(id.as_byte_slice());
@@ -3645,6 +3673,8 @@ impl Params {
             // Public capability is hashed separately in full; predecessor is audit-only
             // configuration whose exact consensus pins are already in that capability.
             palw_public_gc2,
+            palw_public_court,
+            palw_public_court_predecessor: _,
             palw_public_gc2_predecessor: _,
         } = self;
 
@@ -3657,6 +3687,10 @@ impl Params {
         // Report the independently validated capability's fence to schedule and
         // readiness visitors. Do not rewrite its signed descriptor; identity-only
         // normalization removes the whole prospective capability above.
+        if let Some(stage) = *palw_public_court {
+            let mut at = stage.activation_daa;
+            visit(&mut at);
+        }
         if let Some(profile) = *palw_public_gc2 {
             let manifest = profile.manifest();
             for mut coordinate in [Some(manifest.activation_daa),
@@ -5411,6 +5445,8 @@ impl Params {
             // Public capability is hashed separately in full; predecessor is audit-only
             // configuration whose exact consensus pins are already in that capability.
             palw_public_gc2: _,
+            palw_public_court: _,
+            palw_public_court_predecessor: _,
             palw_public_gc2_predecessor: _,
         } = self;
 
@@ -7119,6 +7155,10 @@ impl Params {
 
         // Unset contributes no bytes: historical T12 and isolated identities remain exact.
         // A public activation pins its entire independently reviewed schedule and rules.
+        if let Some(stage) = self.palw_public_court {
+            h.write(b"palw_public_court_cycle_v1");
+            h.write(stage.id().expect("installed public Court is validated").as_byte_slice());
+        }
         if let Some(id) = self.palw_public_gc2.and_then(|profile| profile.public_activation_id()) {
             h.write(b"palw_public_gc2_activation_v1");
             h.write(id.as_byte_slice());

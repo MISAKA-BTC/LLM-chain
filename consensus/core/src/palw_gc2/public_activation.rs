@@ -171,23 +171,51 @@ impl PublicActivationV1 {
         {
             return Err(ProfileError::Boundary);
         }
+        Self::validate_supply(r.court, s)
+    }
+
+    pub(super) fn validate_supply(court: CourtPolicy, s: &SharedSupply) -> Result<(), ProfileError> {
+        if !court.valid() || s.retained_bytes != court.network_stock_bytes {
+            return Err(ProfileError::Limits);
+        }
+        Self::validate_shared_limits(s)
+    }
+
+    /// Validate physical bounds for offline diagnostics. Admission also
+    /// requires a valid matching Court policy and the selected liabilities.
+    pub fn validate_shared_limits(s: &SharedSupply) -> Result<(), ProfileError> {
         let minimum_positions: u32 = crate::palw_tb1::stage_capacity::gc2_dealer_carrier_minima()
             .into_iter().map(|(units, _, _)| u32::from(units)).sum();
-        if !r.court.valid()
-            || s.positions == 0 || u32::from(s.positions) < minimum_positions
+        if s.positions == 0 || u32::from(s.positions) < minimum_positions
             || s.positions > super::shared_court_schedule::UNIT_LIMIT
             || s.total[0] != 1 || s.ordinary[0] != 0
             || s.total.iter().any(|v| *v == 0 || *v == u64::MAX)
             || s.ordinary[1..].iter().any(|v| *v == 0 || *v == u64::MAX)
             || s.ordinary.iter().zip(s.total).any(|(ordinary, total)| *ordinary >= total)
             || [s.retained_bytes, s.io_available, s.transport_available].iter().any(|v| *v == 0 || *v == u64::MAX)
-            || s.retained_bytes != r.court.network_stock_bytes
             || s.total[1] > s.total[3] / crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR
             || s.ordinary[1] > s.ordinary[3] / crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR
         {
             return Err(ProfileError::Limits);
         }
         Ok(())
+    }
+
+    /// Compare two independently validated descriptors. This relationship is
+    /// identical in configured admission, native adoption and snapshot import.
+    pub(crate) fn validate_court_stage(
+        &self, stage: &super::public_court_activation_v1::PublicCourtActivationV1,
+    ) -> Result<(), ProfileError> {
+        let parent = self.adoption_v2.ok_or(ProfileError::Version)?.adoption_parent;
+        let at = self.manifest.activation_daa;
+        if stage.profile.activation_daa != at || parent.daa_score < stage.activation_daa
+            || self.manifest.bootstrap.daa_score < stage.activation_daa
+            || self.rules.shared != stage.shared || self.rules.court != (CourtPolicy { from_daa: at, ..stage.court })
+        {
+            return Err(ProfileError::LegacyRules);
+        }
+        crate::palw_state_v2::moe3_award::gc2_confirmation::validate_minimal_source_activation_v1(&self.manifest, at)
+            .map_err(|_| ProfileError::Limits)
     }
 
     /// The caller supplies the exact audited predecessor Params, with this
@@ -208,7 +236,22 @@ impl PublicActivationV1 {
             return Err(ProfileError::LegacyRules);
         }
         let at = self.manifest.activation_daa;
-        let old = base.palw_winner_court_clock.ok_or(ProfileError::Limits)?;
+        // The independent Court contract owns the prospective windows only.
+        // A P2 adoption still runs the original V2 checks below and must carry
+        // exactly the approved supply at its own opening boundary.
+        let old = if let Some(stage) = base.palw_public_court {
+            let prior = base.public_court_predecessor().ok_or(ProfileError::LegacyRules)?;
+            stage.validate_against_params(prior).map_err(|_| ProfileError::LegacyRules)?;
+            self.validate_court_stage(&stage)?;
+            if base.palw_fast_final600.is_some() || base.palw_exec_schedule.is_some()
+                || base.palw_winner_court_clock != prior.palw_winner_court_clock
+            {
+                return Err(ProfileError::LegacyRules);
+            }
+            stage.court
+        } else {
+            base.palw_winner_court_clock.ok_or(ProfileError::Limits)?
+        };
         let new = self.rules.court;
         let extra = new.reexecution.checked_sub(old.reexecution).ok_or(ProfileError::Limits)?;
         let hard = old.hard.checked_add(extra).ok_or(ProfileError::Limits)?;
@@ -253,6 +296,12 @@ impl PublicActivationV1 {
         }
         preserved.palw_public_gc2 = None;
         preserved.palw_public_gc2_predecessor = None;
+        if let Some(stage) = base.palw_public_court {
+            if current.palw_fast_final600 != Some(stage.profile) || current.palw_exec_schedule != Some(stage.schedule) {
+                return Err(ProfileError::LegacyRules);
+            }
+            preserved.palw_fast_final600 = base.palw_fast_final600;
+        }
         preserved.palw_exec_schedule = base.palw_exec_schedule;
         if !schedule_transition
             || current.consensus_identity_id() != base.consensus_identity_id()
@@ -315,7 +364,7 @@ impl PublicActivationV1 {
         self.check_unsigned_successor(state)
     }
 
-    pub(crate) fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
+    pub fn check_adoption_parent(&self, state: &PalwChainStateV2) -> io::Result<()> {
         let a = self.adoption_v2.ok_or_else(|| invalid("missing V2 adoption anchor"))?.adoption_parent;
         if state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((a.block, a.daa_score, a.blue_score))
             || state.state_root() != a.palw_state || state.gc2_protocol_manifest()?.is_some()
@@ -326,17 +375,12 @@ impl PublicActivationV1 {
     }
 
     fn check_unsigned_successor(&self, state: &PalwChainStateV2) -> io::Result<()> {
-        let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
-        let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
-        let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
-        let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| invalid("missing selected ROLE result"))?;
-        if parent.assignment != self.rules.predecessor_assignment
-            || parent.epoch_number != self.rules.predecessor_generation
-            || parent.round() != round || freeze.round != round || selected.round != round
-            || selected.freeze != self.rules.first_assignment || freeze.id() != self.rules.first_assignment
-            || !state.tb1_successor_is_unsigned(self.rules.first_assignment)?
-        {
-            return Err(invalid("first public successor is not the audited unsigned selection"));
+        if let Some(stage) = state.gc2_public_court()? {
+            self.validate_court_stage(&stage).map_err(invalid)?;
+        }
+        let (assignment, generation, successor) = unsigned_successor(state)?;
+        if (assignment, generation, successor) != (self.rules.predecessor_assignment, self.rules.predecessor_generation, self.rules.first_assignment) {
+            return Err(invalid("first public successor differs from the audited unsigned selection"));
         }
         Ok(())
     }
@@ -370,6 +414,19 @@ impl PublicActivationV1 {
         }
         Ok(view)
     }
+}
+
+pub(super) fn unsigned_successor(state: &PalwChainStateV2) -> io::Result<(Hash64, u64, Hash64)> {
+    let round = state.tb1_current_common_handover()?.ok_or_else(|| invalid("missing predecessor cohort"))?;
+    let parent = state.tb1_common_handover(round)?.ok_or_else(|| invalid("missing predecessor opening"))?;
+    let freeze = state.tb1_common_role_freeze(round)?.ok_or_else(|| invalid("missing selected ROLE freeze"))?;
+    let selected = state.tb1_common_role_assignment(round)?.ok_or_else(|| invalid("missing selected ROLE result"))?;
+    if parent.round() != round || freeze.round != round || selected.round != round
+        || selected.freeze != freeze.id() || !state.tb1_successor_is_unsigned(selected.freeze)?
+    {
+        return Err(invalid("first public successor is not the audited unsigned selection"));
+    }
+    Ok((parent.assignment, parent.epoch_number, selected.freeze))
 }
 
 // The existing normal override file carries one typed, bounded canonical value.

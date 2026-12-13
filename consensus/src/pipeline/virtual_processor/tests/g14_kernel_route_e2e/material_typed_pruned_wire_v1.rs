@@ -653,7 +653,7 @@ async fn round16_sync_phase(receiver: &Path, phase: Round16Phase) {
                     .broadcast(
                         pb::KaspadMessage {
                             payload: Some(pb::kaspad_message::Payload::RequestPruningPointProof(
-                                pb::RequestPruningPointProofMessage {},
+                                pb::RequestPruningPointProofMessage::default(),
                             )),
                             ..Default::default()
                         },

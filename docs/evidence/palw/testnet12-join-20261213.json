@@ -1,0 +1,40 @@
+{
+  "isolatedStartup": {
+    "startupSeconds": 59.822245339863,
+    "synced": false,
+    "network": "testnet-12",
+    "virtualDaa": 0,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669"
+  },
+  "oneNodeSelectedHistory": {
+    "at": "2026-12-13T08:41:58.783826+00:00",
+    "point": "6c7bd4de12102b186a611095a363dfc75e5182660d8ce0f4d4da92492918fc1cff7b6add2176ee780c6668171d04b66d96d1412d58e67a246af11d7b54e29ab1",
+    "virtualDaa": 29236,
+    "count": 128,
+    "algoCounts": {
+      "8": 128
+    },
+    "first": [
+      29172,
+      120016,
+      1797140919674
+    ],
+    "last": [
+      29236,
+      120218,
+      1797151159251
+    ]
+  },
+  "release": "testnet12-palw-24618",
+  "observedDateJST": "2026-12-13",
+  "freshDatabasePeerTrial": {
+    "connectedPublicPeers": 2,
+    "phase": "headers-proof-requested",
+    "responseBytes": 502155152,
+    "receiverLimitBytes": 335544320,
+    "synced": false,
+    "virtualDaa": 0
+  }
+}

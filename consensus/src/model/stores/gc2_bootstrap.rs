@@ -403,6 +403,7 @@ fn audit_one(
         return Err(invalid("bootstrap header, type, retained native root and original state differ"));
     }
     if let Some(activation) = profile.public_activation() {
+        state.check_public_court(legacy.palw_public_court)?;
         activation.check_bootstrap_state(&state)?;
     }
     inventory.event("nativeSource",Some(point),"verified",serde_json::json!({"consensusDb":source.consensus_db,"daa":header.daa_score,"blue":header.blue_score}),
@@ -548,11 +549,7 @@ pub fn audit_four_with_inventory(
         if legacy.isolated_gc2_profile() != Some(profile) {
             return Err(invalid("public bootstrap profile differs from the installed capability"));
         }
-        let predecessor = legacy.public_gc2_predecessor().ok_or_else(|| invalid("missing exact public predecessor configuration"))?;
-        if activation.adopt(predecessor).map_err(|why| invalid(format!("{why:?}")))? != profile {
-            return Err(invalid("public bootstrap capability differs from its exact predecessor"));
-        }
-        predecessor
+        legacy.verified_public_bootstrap_predecessor(profile).map_err(invalid)?
     } else {
         if !legacy.is_paid_devnet() || legacy.isolated_gc2_profile().is_some() || profile.manifest().version!=2 {
             return Err(invalid("four-DB predecessor audit requires original paid parameters or a validated public activation"));

@@ -15,6 +15,9 @@ use crate::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use std::io;
 
+mod public_court;
+pub(super) use public_court::fold_stage;
+pub const PUBLIC_COURT_KEY: &[u8] = b"gc2/public-court-cycle/v1";
 pub const PROFILE_KEY: &[u8] = b"gc2/protocol-profile/v1";
 pub const PUBLIC_ACTIVATION_KEY: &[u8] = b"gc2/public-activation/v1";
 pub const CAPACITY_KEY: &[u8] = b"gc2/isolated-capacity/v1";
@@ -131,6 +134,9 @@ pub(crate) fn read_minimal_contract(route: &crate::palw_kernel_route_v1::PalwKer
 pub(super) fn check_minimal_activation_journal(
     table: u8, key: &[u8], old: &Option<Vec<u8>>, new: &Option<Vec<u8>>,
 ) -> Result<(), PalwStateV2Error> {
+    if table == TABLE && key == PUBLIC_COURT_KEY {
+        public_court::decode_insertion(old, new)?;
+    }
     if table == TABLE && (key == MINIMAL_ACTIVATION_KEY || key == PUBLIC_MINIMAL_KEY) {
         if old.is_some() || new.is_none() {
             return Err(PalwStateV2Error::DeltaMismatch("MinimalGC2 activation journal must be an immutable insertion"));
@@ -153,7 +159,14 @@ pub(super) fn check_minimal_activation_replay_boundary(
 ) -> Result<(), PalwStateV2Error> {
     let bad = || PalwStateV2Error::DeltaMismatch("MinimalGC2 replay does not bind its actual adoption parent and child");
     let mut adopted = None;
+    let mut stage = None;
     for entry in &delta.entries {
+        if let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
+            && *table == TABLE && key.as_slice() == PUBLIC_COURT_KEY
+        {
+            if stage.is_some() { return Err(bad()); }
+            stage = Some(public_court::decode_insertion(old, new)?);
+        }
         if let PalwDeltaEntryV2::KernelRouteRow { table, key, old, new } = entry
             && *table == TABLE && (key.as_slice() == MINIMAL_ACTIVATION_KEY || key.as_slice() == PUBLIC_MINIMAL_KEY)
         {
@@ -163,6 +176,10 @@ pub(super) fn check_minimal_activation_replay_boundary(
             if raw.len() > crate::palw_gc2::minimal_activation_v1::MAX_BYTES { return Err(bad()); }
             adopted = Some(MinimalContract::decode(key, raw).map_err(|_| bad())?);
         }
+    }
+    if let Some(stage) = stage {
+        if adopted.is_some() { return Err(bad()); }
+        return public_court::check_boundary(stage, state, delta, expect_child);
     }
     let Some(value) = adopted else { return Ok(()) };
     if delta.point.daa_score < value.activation_daa
@@ -255,6 +272,11 @@ pub(super) fn validate_snapshot(
     let public = read_public_activation(route)?;
     read_capacity(route)?;
     read_minimal_contract(route)?;
+    if let Some(stage) = public_court::read_stage(route)? {
+        if profile.is_some() {
+            public.ok_or_else(invalid)?.validate_court_stage(&stage).map_err(|_| invalid())?;
+        }
+    }
     if profile.is_some_and(|row| row.manifest.genesis == crate::config::genesis::PALW_T12_GENESIS.hash)
         && public.is_none()
     {

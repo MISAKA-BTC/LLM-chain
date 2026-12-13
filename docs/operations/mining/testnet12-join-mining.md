@@ -1,8 +1,6 @@
-# Joining Testnet-12 as a PALW producer
+# Testnet-12 producer guide for historical releases
 
-> **版依存の資料です。** 今回CLI・稼働nodeを再検証していません。旧資格・旧数値を現在の設計へ流用せず、[状態](../../STATUS.md) と [画像・動画・改善の当面無効化](../../governance/post-mainnet-scope.md) を先に確認してください。
-
-> **Token identity & post-DAA 22,649 fence (2026-11-29):** The native token is **LLMarket coin** (ticker **LMC**). Build from `main` (ModelOne retention fence at DAA `22,649`, params fingerprint `241937dfd6e2f501…`, schedule ID `642f26da08a82b5d…`). Technical address prefixes (`misaka…` / `misakatest…`) and CLI binary names remain unchanged.
+> **旧版の記録。** 現在の公開版は[ノード起動と照合](../../getting-started/run-node.md)と[採掘・検証の参加条件](../../getting-started/mining.md)を参照してください。以下に記載された旧設定、担保額、識別子や当時の `main` は現行の起動手順から除外しています。
 
 **testnet-12 launched on 2026-09-25/26 JST** from release commit `0e8ec984e` (`rcore/int-3`, now
 `main`). The identity values below were checked against that release. Read

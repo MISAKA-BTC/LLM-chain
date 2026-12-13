@@ -1,0 +1,219 @@
+"""Offline diagnostic for the staged public T12 candidate. Never authorizes a cut."""
+import argparse
+from datetime import datetime
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import sys
+
+PROFILE_SHA256 = "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+BEFORE_SHA256 = "9d5a1bb205c8e88895086b9352da2bad3ce41794473eaced297ad0c052fffb04"
+IDENTITY = {
+    "genesis": ("a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f025"
+                "42a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23"),
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+}
+OLD_CUT = 24618
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate_json_key")
+    return obj
+
+
+def uint(n):
+    return type(n) is int and 0 <= n < 2**64
+
+
+def digest64(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{128}", value) and int(value, 16)
+
+
+def snapshot(report):
+    at = datetime.fromisoformat(report["observedAt"])
+    require(at.tzinfo is not None, "missing_timezone")
+    cp = report["checkpoint"]
+    require(uint(cp["daa"]) and uint(cp["blue"]), "invalid_selected_scores")
+    for field in ("block", "parent", "palwCommitment", "utxoCommitment", "parentStateRoot"):
+        require(digest64(cp[field]), "invalid_" + field)
+    require(cp["block"] != cp["parent"] and cp["parentStateRoot"] == cp["palwCommitment"],
+            "checkpoint_root_or_parent_mismatch")
+    nodes = report["nodes"]
+    require(isinstance(nodes, list) and len(nodes) == 4, "expected_four_nodes")
+    for row in [cp, *nodes]:
+        require(all(row[k] == value for k, value in IDENTITY.items()), "profile_identity_mismatch")
+    peers = {}
+    virtual = nodes[0]["virtualDaa"]
+    for node in nodes:
+        peer = node["peer"]
+        require(isinstance(peer, str) and peer.strip() and peer not in peers, "invalid_or_duplicate_peer")
+        require(uint(node["importEpoch"]), "invalid_import_epoch")
+        peers[peer] = node["importEpoch"]
+        require(node["sink"] == cp["block"], "sink_mismatch")
+        require(uint(node["virtualDaa"]) and cp["daa"] <= node["virtualDaa"] == virtual,
+                "virtual_daa_mismatch")
+    return at, peers, virtual
+
+
+def check_committee(live, cp, reasons):
+    facts = live["committedParent"]
+    require(isinstance(facts, list) and len(facts) == 4, "expected_four_parent_views")
+    require(len({json.dumps(row, sort_keys=True, allow_nan=False) for row in facts}) == 1,
+            "parent_views_disagree")
+    row = facts[0]
+    require(uint(row["count"]) and row["count"] > 0, "missing_committed_rows")
+    view = row["committee"]
+    require(view["network"] == "testnet-12" and view["commonRolesActivationDaa"] == OLD_CUT
+            and view["selectedTip"] == cp["block"] and view["selectedTipBlueScore"] == cp["blue"]
+            and view["nowDaa"] == cp["daa"], "committee_checkpoint_mismatch")
+    recovery = view["initialRecovery"]
+    if recovery["state"] != "authorized":
+        reasons.append("initial_recovery_not_authorized")
+    elif recovery.get("profile") != "commonBondDuties" or not digest64(recovery.get("authorizationBlock")):
+        reasons.append("common_recovery_receipt_missing")
+    if row["round"] is None:
+        reasons.append("current_handover_missing")
+    else:
+        require(digest64(row["round"]) and digest64(row["assignment"]) and uint(row["epoch"]),
+                "invalid_handover")
+    if row.get("freezePresent") is not True or row.get("selected") is not True:
+        reasons.append("selected_freeze_missing")
+    if not digest64(row.get("successor")) or row["successor"] == row.get("assignment") or (
+            row.get("keys") != [] or row.get("keyPoints") != [] or row.get("consents") != [] or row.get("commitments") != []):
+        reasons.append("unsigned_successor_unconfirmed")
+    return row
+
+
+def authority_summary(capture, identity, not_before, until, reasons):
+    # This is a separate observation. Never join UTXO eligibility or a vote
+    # to the older checkpoint, even if both observations have identical peers.
+    start, peers, virtual = snapshot(capture["before"])
+    end, after_peers, final_virtual = snapshot(capture["after"])
+    cp = capture["before"]["checkpoint"]
+    require(capture["diagnosticOnly"] is True and start >= not_before and end >= start
+            and virtual == final_virtual and peers == identity == after_peers
+            and cp == capture["after"]["checkpoint"], "authority_capture_changed")
+    views = capture["views"]
+    require(len(views) == 4 and len({json.dumps(v, sort_keys=True, allow_nan=False) for v in views}) == 1,
+            "authority_views_disagree")
+    view = views[0]
+    tb1, mad = view["tb1"], view["mad2"]
+    # palw_next_block_daa_for_reads prices admission at the next possible block.
+    next_daa = max(virtual, min(cp["daa"] + 1, 2**64 - 1))
+    require(tb1["nowDaa"] == mad["selectedDaa"] == cp["daa"] and mad["nowDaa"] == next_daa
+            and tb1["selectedTip"] == mad["selectedBlock"] == cp["block"]
+            and tb1["commonRolesActivationDaa"] == OLD_CUT and tb1["timingInput"] == "verified_plan"
+            and mad["kind"] == "palwMad2Admission", "authority_tip_or_plan_mismatch")
+    require(type(mad["authorityEnrolled"]) is bool and mad["authorityEnrolled"] == (mad["authority"] is not None),
+            "authority_enrollment_unavailable")
+    if not mad["authorityEnrolled"] and cp["daa"] >= until:
+        reasons.append("no_mad2_authority_before_original_expiry")
+    probes, matches = {}, {}
+    for exposure in ("1", "100000000"):
+        entry = view[exposure]
+        require(entry["active"] is True and uint(entry["seats"]) and entry["seats"] <= 4096
+                and re.fullmatch("[0-9a-f]{64}", entry["digest"]), "invalid_candidate_probe")
+        probes[exposure] = entry["seats"]
+        if "matchingProvisionalSeats" in entry:
+            seats = entry["matchingProvisionalSeats"]
+            require(all(uint(i) and i < 4 for i in seats) and len(set(seats)) == len(seats) <= entry["seats"],
+                    "invalid_provisional_seats")
+            matches[exposure] = sorted(seats)
+    return dict(observedAt=end.isoformat(), block=cp["block"], daa=cp["daa"], virtualDaa=virtual,
+                nextDaa=next_daa, recovery=tb1["initialRecovery"]["state"], enrolled=mad["authorityEnrolled"],
+                candidateCountsByExposureSompi=probes, matchedProvisionalSeats=matches, candidateSelectionProven=False)
+
+
+def diagnose(profile, before, live, authority=None):
+    duty = profile["palw_common_duty"]
+    require(duty["recovery_daa"] == duty["winner_registration_daa"] == OLD_CUT, "wrong_old_cut")
+    origin, fleet, base = snapshot(before)
+    require(before["checkpoint"]["daa"] == 29212 and base == 29213, "wrong_candidate_origin")
+    candidate = base + 200
+    require(live["diagnosticOnly"] is True, "expected_diagnostic_observation")
+    start, peers, virtual = snapshot(live["before"])
+    end, final_peers, final_virtual = snapshot(live["after"])
+    cp = live["before"]["checkpoint"]
+    require(origin <= start <= end and base <= virtual <= final_virtual, "observation_regressed")
+    require(fleet == peers == final_peers, "fleet_or_import_changed")
+    require(cp == live["after"]["checkpoint"], "checkpoint_changed")
+    reasons = []
+    if final_virtual >= candidate:
+        reasons.append("candidate_reached_reobserve_and_redecide")
+    row = check_committee(live, cp, reasons)
+    until = duty["model_governance"]["service_until_exclusive"]
+    if cp["daa"] >= until:
+        reasons.append("legacy_mad2_service_expired")
+    elif candidate >= until:
+        reasons.append("legacy_mad2_service_expires_before_cut")
+
+    # RFC-Public-T12-Staged-Cutover, serial worst case on this pinned profile.
+    # These lower bounds do not set deadlines or imply available shared supply.
+    clock, local, split = duty["court_clock"], duty["local_evidence"], duty["split_filing"]
+    period, width = 4, 180
+    span = period * width
+    cases = local["concurrent_cases"]
+    fragments = (split["witness_bytes"] + split["chunk_bytes"] - 1) // split["chunk_bytes"]
+    counts = dict(data=2 * cases * local["openings_per_case"],
+                  filing=cases * (local["parameter_pieces_per_case"] + 1) + split["cases_per_claim"] * fragments,
+                  adjudication=cases + split["cases_per_claim"])
+    court = {}
+    for phase, minimum in (("inclusion", span), ("daa_per_service_unit", span + duty["supplier_attribution"]["inclusion_delay_daa"])):
+        court[phase] = dict(legacyDaa=clock[phase], lowerBoundDaa=minimum)
+        if clock[phase] < minimum:
+            reasons.append("legacy_court_" + phase + "_insufficient")
+    for phase, opportunities in counts.items():
+        window = clock[phase]
+        minimum = opportunities * span + width - 1
+        court[phase] = dict(legacyDaa=window, serialOpportunities=opportunities, lowerBoundDaa=minimum)
+        if window < minimum:
+            reasons.append("legacy_court_" + phase + "_insufficient")
+    # The observer exports a selected snapshot, not ancestry or the native activation edge.
+    reasons.extend(["activation_parent_unverified", "public_supply_and_cycle_unverified",
+                    "activation_descriptor_unset"])
+    if authority is None and "views" in live:
+        authority = live
+    summary = authority_summary(authority, fleet, start if authority is live else end, until, reasons) if authority is not None else None
+    if summary and summary["virtualDaa"] >= candidate > final_virtual:
+        reasons.append("candidate_reached_reobserve_and_redecide")
+    return dict(candidateDaa=candidate, originVirtualDaa=base, observedAt=end.isoformat(), authorityObservation=summary,
+                selectedCheckpoint=cp, virtualDaa=final_virtual, serviceUntilExclusive=until,
+                committedView=row, court=court, reasons=reasons)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("profile", "before", "live"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--authority", type=Path)
+    paths = {k: v for k, v in vars(parser.parse_args()).items() if v is not None}
+    result = dict(diagnosticOnly=True, activationAllowed=False, sha256={})
+    try:
+        documents = {}
+        for name, path in paths.items():
+            raw = path.read_bytes()
+            fingerprint = sha256(raw).hexdigest()
+            result["sha256"][name] = fingerprint
+            expected = {"profile": PROFILE_SHA256, "before": BEFORE_SHA256}.get(name)
+            require(expected is None or fingerprint == expected, name + "_sha256_mismatch")
+            documents[name] = json.loads(raw, object_pairs_hook=unique_object)
+        result.update(diagnose(**documents), status="blocked")
+        output = json.dumps(result, sort_keys=True, allow_nan=False)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:
+        print(json.dumps(dict(diagnosticOnly=True, activationAllowed=False, status="invalid_evidence",
+                              reasons=[str(error)], sha256=result["sha256"])))
+        return 2
+    print(output)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

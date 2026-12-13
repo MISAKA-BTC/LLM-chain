@@ -42,6 +42,8 @@ impl CommonRoleReleaseV2 {
             || prior.palw_common_recovery_cut().is_none_or(|cut| at <= cut)
             || prior.palw_current_protocol_cut().is_none_or(|cut| at <= cut)
             || prior.isolated_gc2_profile().is_some_and(|p| at <= p.manifest().activation_daa)
+            || (prior.palw_public_court.is_some() && prior.palw_public_gc2.and_then(|p| p.public_minimal_activation())
+                .is_none_or(|minimal| at <= minimal.activation_daa))
             || !prior.palw_common_admission_active_at(at)
             || prior.palw_bmr1_policy.is_none_or(|policy| at <= policy.from_daa)
             || prior.palw_tb1_recovery_signing_profile().is_none()

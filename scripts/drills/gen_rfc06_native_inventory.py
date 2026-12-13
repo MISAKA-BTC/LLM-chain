@@ -454,6 +454,7 @@ OWNER_NATIVE_HEAP.update({
 # every field; regeneration must not create duplicate implementations or wire
 # formats for opaque process-local authorization capabilities.
 T12_OWNER_NATIVE_HEAP = {
+    'crate::palw_gc2::public_court_activation_v1::PublicCourtActivationV1',
     'crate::palw_gc2::panel::PanelEnrollmentTerms',
     'crate::palw_state_v2::gc2_dealer_funding::consent::FreezeFundingAuthorization',
     'crate::palw_tb1::publication::gc2::freeze_consent::FreezeConsentStatement',

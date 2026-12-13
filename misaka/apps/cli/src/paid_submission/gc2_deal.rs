@@ -280,16 +280,19 @@ async fn owners_at(
 }
 
 pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
-    let (plan, profile, selected) = gc2_plan::conditional_draft(&args.draft)?;
+    let params = gc2_plan::local_params(ctx)?;
+    let (plan, profile, selected) = gc2_plan::conditional_draft(&args.draft, &params)?;
     if let (Some(selected), Action::Quote { proposed_acceptance_daa }) = (selected, &args.action) {
-        let reader = crate::palw_derived::connect(ctx).await?;
-        let result = gc2_plan::selected_quote(&reader.client, args.parent, (&plan).into(), profile, *proposed_acceptance_daa, selected.version).await;
-        let _ = reader.client.disconnect().await;
-        let quote = result?;
+        let quote = gc2_plan::current_quote(ctx, &params, Some(args.parent), (&plan).into(), profile,
+            *proposed_acceptance_daa, selected.version).await?;
         println!("{}", serde_json::json!({"quote": quote, "matchesDraft": quote.commitment == selected.commitment}));
         return Ok(());
     }
     let node = wallet::connect(ctx).await?;
+    if node.params.consensus_params_id() != params.consensus_params_id()
+        || node.params.consensus_schedule_id() != params.consensus_schedule_id() {
+        return Err(error("local GC2 configuration changed after draft review"));
+    }
     let (view, head) = super::mad2_intake_carriage(&node, args.parent).await?;
     let grant = &plan.funding.grant;
     if node
@@ -353,10 +356,10 @@ pub(crate) async fn run(ctx: &Ctx, args: Args) -> CliResult {
     let owners = owners_at(&node, &view.state, &plan, args.parent, head.daa_score).await?;
     if let Action::FundPlan { approvals, payment } = args.action {
         if let Some(selected) = selected {
-            let quote = gc2_plan::selected_quote(&node.client, args.parent, (&plan).into(), profile, selected.accepted_daa, selected.version).await?;
+            let quote = gc2_plan::selected_quote(&node.client, &node.params, args.parent, (&plan).into(), profile, selected.accepted_daa, selected.version).await?;
             quote.authorize(selected)?;
         }
-        let packet = gc2_plan::seal_conditional(&args.draft, &approvals)?;
+        let packet = gc2_plan::seal_conditional(&args.draft, &approvals, &plan, profile, selected)?;
         return pay(
             ctx,
             &node,

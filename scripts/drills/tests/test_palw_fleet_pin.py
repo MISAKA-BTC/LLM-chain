@@ -52,6 +52,16 @@ class FleetPinTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not selected"):
             observe(self.nodes, h(2))
 
+    def test_parallel_observation_preserves_order_and_rechecks_selection(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(4) as pool:
+            result = observe(self.nodes, h(2), map_peers=pool.map)
+            self.assertEqual([n["peer"] for n in result["nodes"]], ["0", "1", "2", "3"])
+            changed = [Node(i) for i in range(4)]
+            changed[2].selected = iter([True, False])
+            with self.assertRaisesRegex(ValueError, "not selected"):
+                observe(changed, h(2), map_peers=pool.map)
+
     def test_initial_recovery_uses_maximum_live_daa_and_reserves_never_sentinel(self):
         from tb1_recovery_request import GENESIS
         report = observe(self.nodes, h(2))

@@ -1,0 +1,115 @@
+from contextlib import redirect_stdout
+from copy import deepcopy
+from hashlib import sha256
+from io import StringIO
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import testnet12_public_fence_preflight as gate
+from assemble_testnet12_paid_profile import assemble
+
+
+def snapshot(daa, virtual, block):
+    cp = dict(gate.IDENTITY, block=block, parent="b" * 128, blue=daa + 100,
+              daa=daa, palwCommitment="c" * 128, parentStateRoot="c" * 128, utxoCommitment="d" * 128)
+    nodes = [dict(gate.IDENTITY, peer=str(i), importEpoch=0, sink=block, virtualDaa=virtual)
+             for i in range(4)]
+    return dict(observedAt="2026-12-13T07:42:09+00:00", nodes=nodes, checkpoint=cp)
+
+
+class PublicFenceTests(unittest.TestCase):
+    def setUp(self):
+        manifest = Path(__file__).resolve().parents[2] / "docs/evidence/palw/testnet12-mad2-service-seats-public.json"
+        self.profile = assemble(24618, manifest.read_bytes())
+        self.before = snapshot(29212, 29213, "a" * 128)
+        current = snapshot(29214, 29214, "e" * 128)
+        committee = dict(network="testnet-12", commonRolesActivationDaa=24618, nowDaa=29214,
+                         selectedTip="e" * 128, selectedTipBlueScore=29314, initialRecovery={"state": "absent"})
+        fact = dict(round=None, count=91, committee=committee)
+        self.live = dict(before=current, after=deepcopy(current), diagnosticOnly=True,
+                         committedParent=[deepcopy(fact) for _ in range(4)])
+
+    def diagnose(self):
+        return gate.diagnose(self.profile, self.before, self.live)
+
+    def test_saved_state_blockers(self):
+        report = self.diagnose()
+        self.assertEqual(report["candidateDaa"], 29413)
+        for reason in ("initial_recovery_not_authorized", "current_handover_missing",
+                       "legacy_mad2_service_expired", "selected_freeze_missing", "unsigned_successor_unconfirmed"):
+            self.assertIn(reason, report["reasons"])
+        for phase, window, bound in (("data", 6872, 2474099), ("filing", 1144, 412019), ("adjudication", 8, 3059)):
+            self.assertEqual(report["court"][phase]["legacyDaa"], window)
+            self.assertEqual(report["court"][phase]["lowerBoundDaa"], bound)
+            self.assertIn("legacy_court_" + phase + "_insufficient", report["reasons"])
+
+    def test_moving_or_inconsistent_observation(self):
+        for key, value in (("peer", "1"), ("peer", "new"), ("params", "0" * 64),
+                           ("schedule", "1" * 64), ("genesis", "a" * 128), ("sink", "a" * 128),
+                           ("virtualDaa", 29215), ("importEpoch", 1)):
+            with self.subTest(key=key), patch.dict(self.live["after"]["nodes"][0], {key: value}):
+                with self.assertRaises(ValueError):
+                    self.diagnose()
+        self.live["after"]["checkpoint"]["blue"] += 1
+        with self.assertRaisesRegex(ValueError, "checkpoint_changed"):
+            self.diagnose()
+
+    def test_committee_disagreement_and_wrong_branch(self):
+        facts = self.live["committedParent"]
+        facts[0]["committee"]["selectedTip"] = "a" * 128
+        with self.assertRaisesRegex(ValueError, "parent_views_disagree"):
+            self.diagnose()
+        for fact in facts:
+            fact["committee"]["selectedTip"] = "a" * 128
+        with self.assertRaisesRegex(ValueError, "committee_checkpoint_mismatch"):
+            self.diagnose()
+
+    def test_no_rolling_candidate_or_signed_successor(self):
+        for node in self.live["after"]["nodes"]:
+            node["virtualDaa"] = 29413
+        for fact in self.live["committedParent"]:
+            fact.update(round="f" * 128, epoch=2, assignment="1" * 128, freezePresent=True, selected=True,
+                        successor="2" * 128, keys=[], keyPoints=[3])
+        result = self.diagnose()
+        self.assertEqual(result["candidateDaa"], 29413)
+        self.assertIn("candidate_reached_reobserve_and_redecide", result["reasons"])
+        self.assertIn("unsigned_successor_unconfirmed", result["reasons"])
+        self.assertNotIn("current_handover_missing", result["reasons"])
+
+    def test_distinct_authority_snapshot_never_silently_fills_the_activation_parent(self):
+        current = snapshot(29220, 29220, "7" * 128)
+        tb1 = dict(nowDaa=29220, selectedTip="7" * 128, commonRolesActivationDaa=24618,
+                   timingInput="verified_plan", initialRecovery={"state": "absent"})
+        mad = dict(nowDaa=29221, selectedDaa=29220, selectedBlock="7" * 128,
+                   kind="palwMad2Admission", authority=None, authorityEnrolled=False)
+        row = dict(tb1=tb1, mad2=mad)
+        for key in ("1", "100000000"):
+            row[key] = dict(seats=24, active=True, digest="9" * 64)
+        capture = dict(before=current, after=deepcopy(current), diagnosticOnly=True,
+                       views=[deepcopy(row) for _ in range(4)])
+        result = gate.diagnose(self.profile, self.before, self.live, capture)
+        self.assertEqual(result["court"]["inclusion"]["lowerBoundDaa"], 720)
+        self.assertEqual(result["court"]["daa_per_service_unit"]["lowerBoundDaa"], 721)
+        self.assertEqual(result["selectedCheckpoint"]["daa"], 29214)
+        self.assertEqual(result["authorityObservation"]["daa"], 29220)
+        self.assertIn("no_mad2_authority_before_original_expiry", result["reasons"])
+        capture["views"][0]["mad2"]["authorityEnrolled"] = True
+        with self.assertRaisesRegex(ValueError, "authority_views_disagree"):
+            gate.diagnose(self.profile, self.before, self.live, capture)
+
+    def test_cli_never_authorizes(self):
+        profile = (json.dumps(self.profile, indent=2) + "\n").encode()
+        before = json.dumps(self.before).encode()
+        live = json.dumps(self.live).encode()
+        argv = ["gate", "--profile", "profile", "--before", "before", "--live", "live"]
+        for inputs, code in (([profile, before, live], 1), ([profile + b" "], 2),
+                             ([profile, before + b" "], 2), ([profile, before, b'{"a":1,"a":2}'], 2)):
+            out = StringIO()
+            with patch("sys.argv", argv), patch.object(Path, "read_bytes", side_effect=inputs), \
+                    patch.object(gate, "BEFORE_SHA256", sha256(before).hexdigest()), redirect_stdout(out):
+                self.assertEqual(gate.main(), code)
+            report = json.loads(out.getvalue())
+            self.assertIs(report["activationAllowed"], False)
+            self.assertTrue(report["reasons"])

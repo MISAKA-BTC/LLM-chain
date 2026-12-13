@@ -135,7 +135,7 @@ pub(super) struct PositionBudget {
 }
 
 impl PositionBudget {
-    fn remaining(self) -> Result<Resources, &'static str> {
+    pub(super) fn remaining(self) -> Result<Resources, &'static str> {
         if self.total[0] > 1 {
             return Err("invalid Court marker capacity");
         }

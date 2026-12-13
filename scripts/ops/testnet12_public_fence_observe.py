@@ -1,0 +1,116 @@
+"""Collect one consistent, read-only four-node T12 diagnostic through local wRPC ports."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
+from hashlib import sha256, sha3_512
+import json
+from pathlib import Path
+import sys
+
+import testnet12_public_fence_preflight as gate
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/drills"))
+from misaka_wrpc_json import WsRpc
+from paid_devnet_resume import read_view, read_committed_court_rows
+from palw_fleet_pin import observe
+
+
+def pinned_document(name, expected):
+    data = (ROOT / "docs/evidence/palw" / name).read_bytes()
+    gate.require(sha256(data).hexdigest() == expected, "changed_public_input")
+    return json.loads(data, object_pairs_hook=gate.unique_object)
+
+
+def committed_parent(rows):
+    """Decode the public opening only. The exact native CLI still owns admission."""
+    current = rows.get(b"TB1/common-handover-current/v1")
+    info = dict(count=len(rows), round=None)
+    if current is None:
+        return info
+    gate.require(len(current) == 64 and any(current), "invalid_round")
+    record = rows[b"TB1/common-handover/v1/" + current]
+    gate.require(len(record) > 264, "short_handover")
+    freeze = rows.get(b"TB1CRF01" + current)
+    selected = rows.get(b"TB1CRA01" + current)
+    info.update(round=current.hex(), epoch=int.from_bytes(record[:8], "little"), assignment=record[200:264].hex(),
+                freezePresent=freeze is not None, selected=selected is not None)
+    if selected is None:
+        return info
+    gate.require(len(selected) == 256 + 4 * 132 and selected[128:192] == current,
+                 "invalid_assignment")
+    gate.require(freeze is not None and len(freeze) >= 489 and freeze[128:192] == current, "invalid_freeze")
+    # CommonRoleFreeze::id hashes the signed terms and Borsh candidate vector independently.
+    def digest(label, value):
+        return sha3_512(b"MISAKA/TB1/common-role/" + label + b"/v1" + value).digest()
+    count = int.from_bytes(freeze[485:489], "little")
+    gate.require(4 <= count <= 4096 and len(freeze) == 489 + count * 132, "invalid_freeze_census")
+    successor = digest(b"freeze", freeze[64:320] + digest(b"terms", freeze[321:485]) + digest(b"candidates", freeze[485:]))
+    gate.require(successor == selected[192:256], "wrong_successor")
+    def seats(prefix):
+        return [i for i in range(4) if prefix + successor + bytes([i]) in rows]
+    info.update(successor=successor.hex(), keys=seats(b"TB1/common-role/keys/v1/"),
+                keyPoints=seats(b"TB1/common-role/key-point/v1/"), consents=seats(b"TB1SCN01"),
+                commitments=[p.decode() for p in (b"TB1SCH06", b"TB1COA01", b"TB1CCP01",
+                             b"TB1/stage-capacity/v1/") if p + successor in rows])
+    return info
+
+
+def collect(peers):
+    plan = pinned_document("testnet12-tb1-predecessor-public.json",
+                           "324b91c4b6117adfd9e7310c2e30d5f4c1cb7d514e0bb174eb502167d7946380")
+    roster = pinned_document("testnet12-tb1-successor-public/candidate-bindings.json",
+                             "232d7121f9c9b378747583e8e104f632a63bb19a039f85c48e8bb1fa7e5ee841")
+    block = peers[0].call("getBlockDagInfo")["sink"]
+    with ThreadPoolExecutor(4) as pool:
+        before = observe(peers, block, map_peers=pool.map)
+    origin = gate.snapshot(before)
+
+    def identity(row):
+        return (row["operator"], row["transactionId"], row["index"])
+
+    def read(peer):
+        parent = committed_parent(read_committed_court_rows(peer, before["checkpoint"]))
+        tb1 = read_view(peer, "tb1-committee", plan["planBorshHex"])
+        parent["committee"] = {k: tb1[k] for k in ("commonRolesActivationDaa", "network", "nowDaa",
+                                "selectedTip", "selectedTipBlueScore", "initialRecovery")}
+        mad = read_view(peer, "mad2-admission")
+        view = dict(tb1={k: tb1[k] for k in ("nowDaa", "selectedTip", "initialRecovery", "bootstrapPreparation",
+                                                 "timingInput", "commonRolesActivationDaa")},
+                    mad2={k: mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa", "authorityEnrolled",
+                                              "authority")})
+        for exposure in ("1", "100000000"):
+            candidates = read_view(peer, "tb1-common-candidates", f"{block}/{exposure}/4096")
+            gate.require(candidates["point"] == block and candidates["exposureSompi"] == int(exposure)
+                         and candidates["maxCandidates"] == 4096, "candidate_probe_mismatch")
+            ids = {identity(r) for r in candidates["seats"]}
+            gate.require(len(ids) == len(candidates["seats"]), "duplicate_candidate")
+            view[exposure] = dict(seats=len(ids), active=candidates["commonRolesActive"],
+                                  matchingProvisionalSeats=[r["seat"] for r in roster["seats"] if identity(r) in ids],
+                                  digest=sha256(json.dumps(candidates, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+        return parent, view
+
+    with ThreadPoolExecutor(4) as pool:
+        facts = list(pool.map(read, peers))
+        after = observe(peers, block, map_peers=pool.map)
+    gate.require(origin[1:] == gate.snapshot(after)[1:] and before["checkpoint"] == after["checkpoint"],
+                 "observation_changed")
+    result = dict(diagnosticOnly=True, before=before, after=after, committedParent=[r[0] for r in facts],
+                  views=[r[1] for r in facts])
+    gate.check_committee(result, before["checkpoint"], [])
+    gate.authority_summary(result, origin[1], origin[0], 28714, [])
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ports", type=int, nargs=4, required=True)
+    args = parser.parse_args()
+    gate.require(len(set(args.ports)) == 4 and all(0 < p < 65536 for p in args.ports), "distinct_ports_required")
+    with ExitStack() as stack:
+        peers = [stack.enter_context(closing(WsRpc(port=port, timeout=120))) for port in args.ports]
+        print(json.dumps(collect(peers), sort_keys=True, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

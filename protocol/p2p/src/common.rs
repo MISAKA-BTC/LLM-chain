@@ -163,6 +163,7 @@ impl ProtocolError {
         matches!(
             self,
             Self::RuleError(RuleError::ConsensusExiting)
+                | Self::PruningImportError(PruningImportError::PruningValidationInterrupted)
                 | Self::PruningImportError(PruningImportError::PruningImportRuleError(RuleError::ConsensusExiting))
         )
     }
@@ -331,6 +332,10 @@ mod reject_classification_tests {
         let wrapped = ProtocolError::PruningImportError(PruningImportError::PruningImportRuleError(RuleError::ConsensusExiting));
         assert!(wrapped.is_local_consensus_exiting());
         assert!(wrapped.is_connection_closed_error());
+        let interrupted = ProtocolError::PruningImportError(PruningImportError::PruningValidationInterrupted);
+        assert!(interrupted.is_local_consensus_exiting());
+        assert!(interrupted.is_connection_closed_error());
+        assert!(!interrupted.is_local_native_resource_unavailable());
         assert!(!ProtocolError::Other("invalid block").is_local_consensus_exiting());
     }
 

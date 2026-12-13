@@ -120,6 +120,10 @@ impl TryFrom<Versioned<protowire::PruningPointProofMessage>> for PruningPointPro
     type Error = ConversionError;
     fn try_from(value: Versioned<protowire::PruningPointProofMessage>) -> Result<Self, Self::Error> {
         let Versioned(header_format, msg) = value;
+        // Pages must pass the ordered receiver before any native proof is exposed.
+        if msg.page.is_some() {
+            return Err(ConversionError::General);
+        }
         // The pruning proof can contain many duplicate headers (across levels), so we use a local cache in order
         // to make sure we hold a single Arc per header
         let mut cache: HashMap<BlockHash, Arc<Header>> = HashMap::with_capacity(4000);
@@ -131,8 +135,7 @@ impl TryFrom<Versioned<protowire::PruningPointProofMessage>> for PruningPointPro
                     .into_iter()
                     .map(|x| {
                         let header: Header = Versioned(header_format, x).try_into()?;
-                        // Clone the existing Arc if found
-                        Ok(cache.entry(header.hash).or_insert_with(|| Arc::new(header)).clone())
+                        super::pruning::intern_header(&mut cache, header)
                     })
                     .collect()
             })
@@ -368,7 +371,7 @@ mod fingerprint_bound_tests {
 
     /// **The handshake's fingerprint fields are bounded at the boundary** (audit3 H11).
     ///
-    /// The transport accepts messages up to `P2P_MAX_MESSAGE_SIZE` (1 GB) and the proto declares
+    /// The transport accepts messages up to `P2P_MAX_MESSAGE_SIZE` (320 MiB) and the proto declares
     /// these as plain `bytes` with no cap, so before this every one of them arrived unbounded and
     /// was rendered into a log line by an unauthenticated peer's choosing. A field wider than a
     /// `Hash64` is not a fingerprint this build understands, so refusing it is not a heuristic.

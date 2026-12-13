@@ -480,7 +480,7 @@ impl JobGuard {
             preparation=Some(row.preparation);
             let key=Hash64::from_bytes(Moe2ExecSlot::consent_ref(row.key,inputs.intent.slot()));slot=Some(key);
             if optional_record(&self.base.join(&self.role.plan_draft))?.is_some() {
-                let (plan,profile,selected)=super::gc2_plan::conditional_draft(&self.base.join(&self.role.plan_draft))?;
+                let (plan,profile,selected)=super::gc2_plan::conditional_draft(&self.base.join(&self.role.plan_draft), &node.params)?;
                 let selected=selected.filter(|s|s.version==EVENT_VERSION).ok_or_else(||error("finite follow-on requires ordinary event-based PLAN6"))?;
                 if plan.funding.grant.round.slot!=key || profile!=opening.review.source.profile
                     || plan.terms.bonds.map(|b|b.0)!=self.role.dealer_bonds

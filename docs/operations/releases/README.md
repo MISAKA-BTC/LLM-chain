@@ -1,11 +1,8 @@
-# operations / releases
+# Testnet12 リリース情報
 
-文書の適用版・対象・採用状態を確認してください。配置は採用・有効化ではありません。
+- [公開ノード用の配布物・起動設定・識別子](../../getting-started/run-node.md)
+- [次回の段階的発効と保留条件](release-notes-pending.md)
+- [移行・復元手順](release-process.md)
+- [Mainnet公開条件](mainnet-readiness.md)
 
-[総合入口](../../README.md) / [状態](../../STATUS.md)。
-
-## 資料
-
-- [mainnet-readiness.md](mainnet-readiness.md)
-- [release-process.md](release-process.md)
-- [release-notes-pending.md](release-notes-pending.md)
+[総合入口](../../README.md) / [状態](../../STATUS.md)

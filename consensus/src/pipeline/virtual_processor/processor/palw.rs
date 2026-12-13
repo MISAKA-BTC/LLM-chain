@@ -5686,7 +5686,7 @@ impl VirtualStateProcessor {
             .filter(|(at, _)| *at == sink).map(|(_, state)| Arc::clone(state));
         if let Some(state) = cached {
             restore_activation(&state)?;
-            state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+            state.check_gc2_configured_state(&self.native_redemption_params_v33)
                 .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             self.check_minimal_gc2_activation_history_v1(&state).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::InvalidData {
@@ -5706,7 +5706,7 @@ impl VirtualStateProcessor {
         restore_activation(&tip_state)?;
         self.validate_reader_native_checkpoint_v1(&tip_state, params, boundary_blue)?;
         if tip_block == sink {
-            tip_state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+            tip_state.check_gc2_configured_state(&self.native_redemption_params_v33)
                 .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
             // The common case: the store's own cache holds it; keep no second copy.
             *self.palw_reader_snapshot.lock() = None;
@@ -5729,7 +5729,7 @@ impl VirtualStateProcessor {
             Ok(state) => {
                 restore_activation(&state)?;
                 self.validate_reader_native_checkpoint_v1(&state, params, boundary_blue)?;
-                state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile())
+                state.check_gc2_configured_state(&self.native_redemption_params_v33)
                     .map_err(|e| kaspa_database::prelude::StoreError::DataInconsistency(e.to_string()))?;
                 let state = Arc::new(state);
                 *self.palw_reader_snapshot.lock() = Some((sink, Arc::clone(&state)));
@@ -5773,7 +5773,7 @@ impl VirtualStateProcessor {
         let store = self.palw_state_v2_store.read().clone();
         let (tip_block, tip_state) = store.load_tip_cached(params).ok().flatten()?;
         if tip_block == at {
-            tip_state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
+            tip_state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
             self.check_minimal_gc2_activation_history_v1(&tip_state).ok()?;
             return Some((tip_block, tip_state));
         }
@@ -5793,7 +5793,7 @@ impl VirtualStateProcessor {
                     removed.len(),
                     added.len()
                 );
-                state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
+                state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
                 self.check_minimal_gc2_activation_history_v1(&state).ok()?;
                 Some((at, Arc::new(state)))
             }
@@ -5813,7 +5813,7 @@ impl VirtualStateProcessor {
                             warn!(
                                 "PALW V2 state tip stands at {tip_block}, template selected parent is {at}, and the path between them cannot be walked ({e}); rebuilt the parent state from the pruning snapshot at {snap_block}"
                             );
-                            state.check_gc2_protocol_profile(self.native_redemption_params_v33.isolated_gc2_profile()).ok()?;
+                            state.check_gc2_configured_state(&self.native_redemption_params_v33).ok()?;
                             self.check_minimal_gc2_activation_history_v1(&state).ok()?;
                             Some((at, Arc::new(state)))
                         }

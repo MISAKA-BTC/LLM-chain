@@ -31,13 +31,12 @@ def selected(rpc, block):
                 palwCommitment=hash64(header["palwStateRoot"]), utxoCommitment=hash64(header["utxoCommitment"]))
 
 
-def observe(peers, block):
+def observe(peers, block, *, map_peers=map):
     hash64(block)
     require(len(peers) == 4, "exactly four nodes required")
-    nodes, common = [], None
-    for rpc in peers:
+
+    def first(rpc):
         node = identity(rpc)
-        require(all(prior["peer"] != node["peer"] for prior in nodes), "duplicate node identity")
         header = selected(rpc, block)
         page = rpc.call("getPalwStateCarriage", dict(blockHash=block, offset=0, limitBytes=1024))
         require(page["available"], f"node cannot reconstruct pinned state: {page.get('reason')}")
@@ -45,16 +44,23 @@ def observe(peers, block):
                 and page["offset"] == 0 and page["totalBytes"] > 0, "state carriage names a different checkpoint")
         at = dict(header, genesis=node["genesis"], params=node["params"], schedule=node["schedule"],
                   parentStateRoot=hash64(page["stateRoot"]))
-        require(common is None or at == common, "pinned ledger or consensus identity differs")
-        common = at
-        nodes.append(node)
+        return node, at
+
+    nodes, checkpoints = zip(*map_peers(first, peers))
+    common = checkpoints[0]
+    require(len({node["peer"] for node in nodes}) == 4, "duplicate node identity")
+    require(all(at == common for at in checkpoints), "pinned ledger or consensus identity differs")
+
     # A reorg or a pruning import while the remaining peers were read invalidates this observation.
-    for rpc, node in zip(peers, nodes):
+    def confirm(rpc, node):
         require(identity(rpc) == node, "peer or import generation changed")
         require(selected(rpc, block)["parent"] == common["parent"], "pinned parent changed")
         dag = rpc.call("getBlockDagInfo")
         node.update(sink=hash64(dag["sink"]), virtualDaa=dag["virtualDaaScore"])
-    return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=nodes)
+        return node
+
+    checked = list(map_peers(confirm, peers, nodes))
+    return dict(observedAt=datetime.now(timezone.utc).isoformat(), checkpoint=common, nodes=checked)
 
 
 RECOVERY_LEAD_DAA = 512
