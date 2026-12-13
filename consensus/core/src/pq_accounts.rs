@@ -371,6 +371,29 @@ mod tests {
     use misaka_palw_kernel::rows::LedgerScalarsV1;
 
     #[test]
+    fn snapshot_scans_only_exact_account_and_freeze_rows() {
+        use crate::palw_native_resource_v1::NativeWireReaderV1;
+        let accepts = |key: &[u8], bytes: &[u8]| {
+            let mut frame = NativeWireReaderV1::new(bytes, bytes.len() as u64);
+            crate::palw_state_v2::qf1_terminal_court::scan_row(key, &mut frame).is_ok() && frame.remaining() == 0
+        };
+        let owner = Hash64::from_u64_word(1);
+        let commitment = Hash64::from_u64_word(2);
+        let key = [PREFIX, &internal_address(commitment, owner)].concat();
+        let mut account = borsh::to_vec(&Record { owner, generation: 1, commitment, require_both: true }).unwrap();
+        let freeze = borsh::to_vec(&FreezeRecord { roster_generation: 1, signed_parent: owner, boundary: 42, decision: commitment }).unwrap();
+        for (k, row) in [(key.as_slice(), &account), (FREEZE, &freeze)] {
+            assert!(accepts(k, row));
+            assert!(!accepts(&k[..k.len() - 1], row));
+            assert!(!accepts(&[k, &[0]].concat(), row));
+            assert!(!accepts(k, &row[..row.len() - 1]));
+            assert!(!accepts(k, &[row.as_slice(), &[0]].concat()));
+        }
+        *account.last_mut().unwrap() = 2;
+        assert!(!accepts(&key, &account));
+    }
+
+    #[test]
     fn freeze_applies_at_boundary_and_rejects_replacement() {
         let network = Hash64::from_u64_word(1);
         let parent = Hash64::from_u64_word(2);

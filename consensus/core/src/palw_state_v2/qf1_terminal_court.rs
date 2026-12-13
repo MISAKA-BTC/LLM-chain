@@ -1197,6 +1197,14 @@ impl Qf1TerminalUpdate {
 }
 
 pub(crate) fn scan_row<R: std::io::Read>(key: &[u8], frame: &mut NativeWireReaderV1<R>) -> std::io::Result<NativeWireShapeV1> {
+    // Table 212 also stores PQ account policies and the immutable emergency freeze.
+    // Match the full key shape so a historical P + digest still takes its own route.
+    if key == crate::pq_accounts::FREEZE {
+        return <(u64, Hash64, u64, Hash64)>::scan_native_wire_v1(frame);
+    }
+    if key.strip_prefix(crate::pq_accounts::PREFIX).is_some_and(|address| address.len() == 20) {
+        return <(Hash64, u64, Hash64, bool)>::scan_native_wire_v1(frame);
+    }
     if let Some(result) = super::court6h::scan(key, frame) { return result; }
     if key.starts_with(super::fast_cycle::PREFIX) { return super::fast_cycle::scan_row(key, frame); }
     if key.starts_with(super::fast_jobs::PREFIX) { return super::fast_jobs::scan_row(key, frame); }
