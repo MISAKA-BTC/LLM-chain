@@ -92,6 +92,40 @@ pub(super) fn signed_job(directory: &Path, claim: Hash64, work: &HistoryWork) ->
     Ok(job.to_vec())
 }
 
+fn retained_tile(file: &mut impl Read, descriptor: Hash64, record: &Position, index: u32) -> io::Result<Vec<u8>> {
+    use kaspa_consensus_core::{palw_artifact::artifact_leaf_parts_v1, palw_qf1::hex64_tiles::{position_root, TILE_DOMAIN}};
+    let count = u32::try_from(record.tiles).map_err(invalid)?;
+    let mut stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("invalid tile index"))?;
+    let mut selected = None;
+    let mut bytes = Vec::new();
+    let mut payload = Vec::new();
+    for at in 0..count {
+        let mut len = [0; 2];
+        file.read_exact(&mut len)?;
+        let n = usize::from(u16::from_be_bytes(len));
+        if n > kaspa_consensus_core::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES {
+            return Err(invalid("oversized retained tile"));
+        }
+        bytes.resize(n, 0);
+        file.read_exact(&mut bytes)?;
+        let leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, &bytes);
+        stream.push(leaf);
+        if at == index {
+            selected = Some(leaf);
+            payload.extend(len);
+            payload.extend_from_slice(&bytes);
+        }
+    }
+    if stream.root().map(|root| position_root(&descriptor.as_bytes(), record.position, record.tiles, root)) != Some(record.root) {
+        return Err(invalid("tile archive differs from retained position"));
+    }
+    let leaf = selected.ok_or_else(|| invalid("missing retained tile"))?;
+    for hash in stream.single_hash_path(index, leaf).ok_or_else(|| invalid("missing tile path"))? {
+        payload.extend(hash.as_bytes());
+    }
+    Ok(payload)
+}
+
 pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: PublicOpening, model: Option<&Path>) -> io::Result<Vec<u8>> {
     let (header, mut reader) = header(directory, claim, work)?;
     if let Some(index) = query.tile {
@@ -99,7 +133,6 @@ pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: Publi
         if query.tree != TreeKind::Trace || query.index >= work.counts[3] - 1 { return Err(invalid("invalid nested opening")); }
         if work.local_cache_until.is_some() {
             use std::io::{Seek, SeekFrom};
-            use kaspa_consensus_core::{palw_artifact::artifact_leaf_parts_v1, palw_qf1::hex64_tiles::{position_root, TILE_DOMAIN}};
             let mut pos = 0;
             let record = loop {
                 let r: Position = row(&mut reader, 4096 + 8 * u64::from(work.decoder.spec.width))?;
@@ -113,29 +146,7 @@ pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: Publi
             if !file.metadata()?.is_file() { return Err(invalid("expected regular tile archive")); }
             let mut file = BufReader::new(file);
             file.seek(SeekFrom::Start(record.tile_offset.ok_or_else(|| invalid("missing tile offset"))?))?;
-            let mut stream = PalwArtifactMultiproofStreamV1::new(count, &[index]).ok_or_else(|| invalid("invalid tile index"))?;
-            let mut frontier = kaspa_consensus_core::palw_artifact::PalwArtifactMerkleFrontierV1::default();
-            let mut selected = None;
-            for at in 0..count {
-                let mut len = [0; 2];
-                file.read_exact(&mut len)?;
-                let n = usize::from(u16::from_be_bytes(len));
-                if n > kaspa_consensus_core::palw_tb1::panel_material::MAX_TRACE_RECORD_BYTES { return Err(invalid("oversized retained tile")); }
-                let mut bytes = vec![0; n];
-                file.read_exact(&mut bytes)?;
-                let leaf = artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, &bytes);
-                frontier.push(leaf);
-                stream.push(leaf);
-                if at == index { selected = Some((leaf, bytes)); }
-            }
-            if frontier.root().map(|root| position_root(&work.descriptor.as_bytes(), record.position, record.tiles, root)) != Some(record.root) {
-                return Err(invalid("tile archive differs from retained position"));
-            }
-            let (leaf, bytes) = selected.ok_or_else(|| invalid("missing retained tile"))?;
-            let mut payload = (bytes.len() as u16).to_be_bytes().to_vec();
-            payload.extend(bytes);
-            for hash in stream.single_hash_path(index, leaf).ok_or_else(|| invalid("missing tile path"))? { payload.extend(hash.as_bytes()); }
-            return Ok(payload);
+            return retained_tile(&mut file, work.descriptor, &record, index);
         }
         let artifact = TirArtifactV1::open(model.ok_or(io::ErrorKind::NotFound)?).map_err(invalid)?;
         let spec = DecoderSpec::from_artifact(&artifact, work.limit, work.eos).map_err(invalid)?;
@@ -225,4 +236,43 @@ pub fn opening(directory: &Path, claim: Hash64, work: &HistoryWork, query: Publi
     payload.extend(bytes);
     for sibling in path { payload.extend(sibling.as_bytes()); }
     Ok(payload)
+}
+
+#[cfg(test)]
+mod retained_tests {
+    use super::*;
+    use kaspa_consensus_core::{
+        palw_artifact::{PalwArtifactOperandV1, artifact_leaf_v1, artifact_root_v1, palw_artifact_multiproof_v1},
+        palw_qf1::hex64_tiles::{TILE_DOMAIN, position_root},
+    };
+
+    #[test]
+    fn retained_tile_bytes_match_materialized_paths_and_check_unselected_bytes() {
+        let descriptor = Hash64::from_u64_word(7);
+        let tiles: Vec<_> = [17, 1, 40, 2, 7].into_iter().map(|n| PalwArtifactOperandV1 {
+            tensor_name: TILE_DOMAIN.into(), layer: None, row_start: 0, bytes: vec![n as u8; n],
+        }).collect();
+        let leaves: Vec<_> = tiles.iter().map(artifact_leaf_v1).collect();
+        let mut archive = Vec::new();
+        for (i, tile) in tiles.iter().enumerate() {
+            archive.extend((tile.bytes.len() as u16).to_be_bytes());
+            archive.extend_from_slice(&tile.bytes);
+            let count = (i + 1) as u64;
+            let root = position_root(&descriptor.as_bytes(), 3, count, artifact_root_v1(&leaves[..=i]).unwrap());
+            let record = Position {
+                position: 3, token: 0, tiles: count, tile_offset: Some(0), root, readout_first_tile: None, readout_hex: None,
+            };
+            for (at, selected) in tiles[..=i].iter().enumerate() {
+                let proof = palw_artifact_multiproof_v1(&leaves[..=i], &[(at as u32, selected.clone())]).unwrap();
+                let mut expected = (selected.bytes.len() as u16).to_be_bytes().to_vec();
+                expected.extend_from_slice(&selected.bytes);
+                for sibling in proof.siblings { expected.extend(sibling.as_bytes()); }
+                assert_eq!(retained_tile(&mut archive.as_slice(), descriptor, &record, at as u32).unwrap(), expected);
+            }
+            assert!(retained_tile(&mut &archive[..archive.len() - 1], descriptor, &record, 0).is_err());
+            let mut bad = archive.clone();
+            *bad.last_mut().unwrap() ^= 1;
+            assert_eq!(retained_tile(&mut bad.as_slice(), descriptor, &record, 0).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
 }

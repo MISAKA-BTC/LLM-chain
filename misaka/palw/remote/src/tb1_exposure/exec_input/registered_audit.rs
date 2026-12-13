@@ -91,6 +91,14 @@ type AuthenticatedOpening = (Vec<u8>, Vec<[u8; 64]>);
 pub(super) fn acquire(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
     work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
     directory: Option<&Path>, query: PublicOpening) -> io::Result<Option<AuthenticatedOpening>> {
+    acquire_with_parent(native, tip, claim, work, directory, query, None)
+}
+
+/// A ticket assembly may already hold the authenticated Trace row for this
+/// position on this exact view. Never retain it beyond the current assembly.
+pub(super) fn acquire_with_parent(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
+    work: &kaspa_consensus_core::palw_tb1::qf1_terminal_carrier::HistoryWork,
+    directory: Option<&Path>, query: PublicOpening, parent: Option<&[u8]>) -> io::Result<Option<AuthenticatedOpening>> {
     use kaspa_consensus_core::palw_tb1::panel_material::{authenticate_direct_opening, material_reply_max_bytes, MAX_TRACE_PATH_DEPTH};
     if let Some(dir)=directory { super::opening_journal::payload_retirement::require_available(dir,claim)?; }
     if let Some(selected) = native.palw_qf1_public_opening(tip, claim, query)? { return Ok(Some(selected)); }
@@ -100,12 +108,11 @@ pub(super) fn acquire(native: &dyn ConsensusApi, tip: Hash64, claim: Hash64,
         None => format!("{}-{}.opening", query.tree as u8, query.index),
     };
     let path = directory.join(claim.to_string()).join(name);
-    let parent = if query.tile.is_some() {
+    let fetched = if query.tile.is_some() && parent.is_none() {
         acquire(native, tip, claim, work, Some(directory), PublicOpening { tile: None, ..query })?
     } else { None };
-    let authenticate = |bytes: &[u8]| {
-        authenticate_direct_opening(work, query, parent.as_ref().map(|p| p.0.as_slice()), bytes)
-    };
+    let parent = parent.or_else(|| fetched.as_ref().map(|p| p.0.as_slice()));
+    let authenticate = |bytes: &[u8]| authenticate_direct_opening(work, query, parent, bytes);
     let cap = material_reply_max_bytes(MAX_TRACE_PATH_DEPTH) as u64;
     let export = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
     if let Ok(file) = export
