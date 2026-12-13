@@ -131,7 +131,12 @@ const MAX_TCP_CONNS: usize = 512;
 const TCP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Parser, Debug)]
-#[command(name = "misaka-dnsseeder", version, about = "MISAKA (kaspa-pq) DNS seeder — serves live peer IPs over DNS")]
+#[command(
+    name = "misaka-dnsseeder",
+    version,
+    long_version = kaspa_utils::git::version_with_commit(),
+    about = "MISAKA (kaspa-pq) DNS seeder — serves live peer IPs over DNS"
+)]
 struct Args {
     /// Network id (e.g. testnet-10) the co-located node serves. Used to derive the default
     /// node wRPC Borsh port when `--node-wrpc-borsh` is not given (testnet-10 => 127.0.0.1:27210),
