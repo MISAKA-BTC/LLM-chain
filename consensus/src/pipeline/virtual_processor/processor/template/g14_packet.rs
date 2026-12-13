@@ -130,7 +130,7 @@ fn select_competing(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use kaspa_consensus_core::palw_tb1::candidate_carriage::transaction_primary_tag;
 
@@ -193,7 +193,7 @@ mod tests {
 
     // Real wire layout with inert signatures. These fixtures exercise
     // routing only. The eligibility callback models the parent check.
-    fn routed(job: Moe2AwardReference, actor: u8, nonce: u64, wrapped: bool) -> [Transaction; 3] {
+    pub(in super::super) fn routed(job: Moe2AwardReference, actor: u8, nonce: u64, wrapped: bool) -> [Transaction; 3] {
         use kaspa_consensus_core::{palw_bmr1_consent::Responsibility, palw_state_v2::PalwBondKeyV2, tx::TransactionOutpoint};
         use libcrux_ml_dsa::ml_dsa_87::{MLDSA87Signature, MLDSA87VerificationKey};
         let key = MLDSA87VerificationKey::new([actor; panel_reply_carrier::PANEL_REPLY_KEY_BYTES]);

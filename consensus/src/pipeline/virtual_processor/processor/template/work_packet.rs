@@ -302,9 +302,10 @@ mod tests {
         let other = Moe2AwardReference { claim: Hash64::from_u64_word(9), ..reference() };
         let primary = |tx: &Transaction| transaction_primary_tag(tx, true, true, true, true, true).copied();
         for work_ready in [true, false] {
+            let [reply, source, lot] = super::super::g14_packet::tests::routed(other, 1, 1, false);
             let mut txs = vec![
-                row(panel_reply_carrier::TAG, 1), row(FINAL_TAG, 4), row(&other.encode(), 2),
-                row(b"TB1QFW01\x07", 6), row(b"G14LOT01", 3), row(&reference().encode(), 5),
+                reply, row(FINAL_TAG, 4), source,
+                row(b"TB1QFW01\x07", 6), lot, row(&reference().encode(), 5),
             ];
             let mut fees: Vec<_> = txs.iter().map(|tx| tx.lock_time).collect();
             retain_complete(&mut txs, &mut fees, primary, false, |_| true,
