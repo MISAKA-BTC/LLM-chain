@@ -64,7 +64,7 @@ pub fn reviewed_enrollment_profile(
 ) -> Result<Option<ModelGovernanceProfile>, &'static str> {
     let profile = enrollment_profile(params, state, daa)?;
     if params.palw_mad2_first.is_some_and(|first| {
-        daa == first.activation_daa && state.last_point().is_some_and(|point| point.daa_score < first.activation_daa)
+        daa >= first.activation_daa && state.last_point().is_some_and(|point| point.daa_score < first.activation_daa)
     }) {
         return Err("MAD2 first enrollment awaits a selected header committing the boundary");
     }

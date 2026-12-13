@@ -863,6 +863,13 @@ mod tests {
         assert_eq!(packet.transactions.len(), 2);
         assert!(!packet.exact_carriers(&packet.transactions[..1]));
 
+        // Install against a complete predecessor, including its original common-duty settings.
+        let overrides = serde_json::from_slice(include_bytes!(
+            "../../../misaka/apps/cli/tests/fixtures/testnet12-paid-review-only.json"
+        )).unwrap();
+        let mut params = palw_t12_shipped_params().override_params(overrides).unwrap();
+        let daa = 100_000;
+        let profile = params.public_model_profile_at(daa).unwrap();
         let activation_daa = profile.service_until_exclusive + 10;
         let anchor = CapacityAnchorV1 {
             block: parent,

@@ -73,8 +73,13 @@ pub(super) struct NativeRulesets {
 impl NativeRulesets {
     pub(super) fn new(params: &Params) -> Self {
         let mut cuts = Vec::new();
+        if let Some(stage) = params.palw_mad2_first {
+            cuts.push(stage.activation_daa);
+        }
         if let Some(stage) = params.palw_public_court {
             cuts.push(stage.activation_daa);
+        }
+        if params.palw_public_court.is_some() || params.palw_mad2_first.is_some() {
             if let Some(profile) = params.palw_public_gc2 {
                 cuts.push(profile.manifest().activation_daa);
                 if let Some(minimal) = profile.public_minimal_activation() {
