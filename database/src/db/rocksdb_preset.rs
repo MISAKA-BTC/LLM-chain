@@ -106,18 +106,21 @@ impl RocksDbPreset {
         // 64 shards of 512 KB, and a cache never keeps an entry bigger than ONE shard: the PALW chain state's tip row is rewritten
         // at every virtual commit and is ~57 MB, so the data block that carries it (and the small rows that sort
         // beside it) was read from disk, 57 MB at a time, on EVERY point read that fell in it — measured at ten
-        // 60 MB `pread`s a second on the virtual-processor thread of the 5.104 seats. Every other table option
-        // stays RocksDB's default, so existing files, filters and indexes read exactly as before; only the cache
-        // changes, and it is filled lazily (the resident size is what the node actually reads).
+        // 60 MB `pread`s a second on the virtual-processor thread of the 5.104 seats.
+        // Existing tables without a filter still use exact key lookups.
         if let Some(cache_bytes) = cache_budget {
             use rocksdb::{BlockBasedOptions, Cache, LruCacheOptions};
             let mut cache_opts = LruCacheOptions::default();
             cache_opts.set_capacity(cache_bytes);
             cache_opts.set_num_shard_bits(BLOCK_CACHE_SHARD_BITS);
             let mut block_opts = BlockBasedOptions::default();
-            if *self == Self::PrivatePalw {
-                // Missing outpoints and optional rows must not inflate a large Court journal.
-                block_opts.set_bloom_filter(10.0, false);
+            // Header sync probes several append-only stores for a new hash before each
+            // batch. Avoid fetching a data block for most absent keys. A positive probe
+            // still requires the exact lookup, including when replaying an old database.
+            block_opts.set_bloom_filter(10.0, false);
+            if *self == Self::Default {
+                // Charge new indexes and filters to the configured cache, not per open SST.
+                block_opts.set_cache_index_and_filter_blocks(true);
             }
             block_opts.set_block_cache(&Cache::new_lru_cache_opts(&cache_opts));
             opts.set_block_based_table_factory(&block_opts);
@@ -249,6 +252,9 @@ impl RocksDbPreset {
         }
     }
 }
+
+#[cfg(test)]
+mod ibd_filter;
 
 #[cfg(test)]
 mod tests {
