@@ -74,6 +74,10 @@ fn members(
     if policy != profile.policy_id || ballot_keys.len() != manifest.service_seats.len() || !roster.quorum.is_empty() {
         return Err("committee policy or seat count differs from profile".into());
     }
+    let first = params.palw_mad2_first.is_some_and(|stage| daa >= stage.activation_daa);
+    if first && ballot_keys.len() != 4 {
+        return Err("first enrollment requires four committee seats".into());
+    }
     let mut seats = Vec::with_capacity(ballot_keys.len());
     let mut owners = HashSet::new();
     let mut role_keys: HashSet<Vec<u8>> = ballot_keys.clone().map(<[u8]>::to_vec).collect();
@@ -84,6 +88,17 @@ fn members(
         let resume = hex(&row.resume_key_hex)?;
         if !role_keys.insert(stop.clone()) || !role_keys.insert(resume.clone()) || !owners.insert(backing.operator_id) {
             return Err("committee roles or bond operators repeat".into());
+        }
+        if first {
+            use kaspa_consensus_core::{palw_mode_v2::PalwConsensusMode, palw_state_v2::{palw_bond_may_take_work_v2, palw_bond_headroom_v1}};
+            let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+                return Err("missing PALW committee bond policy".into());
+            };
+            if !palw_bond_may_take_work_v2(backing, bundle.state.min_collateral_sompi())
+                || palw_bond_headroom_v1(state, &bundle.state, &bond, daa, None) < u128::from(profile.service_bond_sompi)
+            {
+                return Err("insufficient committee service bond capacity".into());
+            }
         }
         let message = mad2_authority::bond_consent_message(profile, network, marker, slot as u64, &bond, key, &stop, &resume)
             .ok_or("invalid service role key length")?;

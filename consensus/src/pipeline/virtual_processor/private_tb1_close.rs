@@ -724,9 +724,8 @@ impl VirtualStateProcessor {
                     use kaspa_consensus_core::{palw_tb1::mad2_first, utxo::utxo_view::UtxoView};
                     let parent = template.selected_parent_hash;
                     let state = self.tb1_template_parent_state(parent)?;
-                    let Some(profile) = mad2_first::enrollment_profile(params, &state, daa)
-                        .map_err(|_| RuleError::LocalNativeStateContextUnavailable(HistoryUnavailable))?
-                    else {
+                    // An expired or duplicate proposal cannot contribute a marker.
+                    let Ok(Some(profile)) = mad2_first::enrollment_profile(params, &state, daa) else {
                         return Ok(());
                     };
                     let stores = self.virtual_stores.read();

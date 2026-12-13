@@ -32,6 +32,9 @@ const PAID_CONTEXT_BYTES: usize = super::exec_registration::QF1_PRIVATE_PAID_CON
     + 3 * 64 + 12 * 64 + 2592 + 32 + 33 + 4 * 4 + 3 * 8
     + super::exec_registration::MOE2_QUOTE_DOMAIN.len() + QUOTE_BYTES;
 
+const BALLOT_CONTEXT_BYTES: usize = PAID_CONTEXT_BYTES - super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN.len()
+    + super::exec_registration::QF1_BALLOT_CONTEXT_DOMAIN.len();
+
 const HEX64_CONTEXT_BYTES: usize = PAID_CONTEXT_BYTES - super::exec_registration::QF1_PRIVATE_PAID_CONTEXT_DOMAIN.len()
     + super::exec_registration::HEX64_PAID_CONTEXT_DOMAIN.len();
 
@@ -44,6 +47,14 @@ const SPLIT_CONTEXT_BYTES: usize = LOCAL_CONTEXT_BYTES + super::exec_registratio
 const POST_FINAL_CONTEXT_BYTES: usize = SPLIT_CONTEXT_BYTES + super::exec_registration::PostFinalTerms::WIRE_BYTES;
 
 const DEFERRED_AWARD_CONTEXT_BYTES: usize = POST_FINAL_CONTEXT_BYTES + super::exec_registration::DeferredAwardTerms::WIRE_BYTES;
+
+fn is_ballot_context(context: &[u8]) -> bool {
+    context.len() == BALLOT_CONTEXT_BYTES && context.starts_with(super::exec_registration::QF1_BALLOT_CONTEXT_DOMAIN)
+}
+
+fn valid_close_context_size(context: &[u8]) -> bool {
+    is_ballot_context(context) || valid_context_size(context)
+}
 
 pub(crate) fn valid_context_size(context: &[u8]) -> bool {
     match crate::palw_fast_final600::registration::split_wrapper(context) {
@@ -141,7 +152,7 @@ impl<'a> RecordBytes<'a> {
             return Err(Limit);
         }
         let (context, tail) = bytes.split_at_checked(len).ok_or(Encoding)?;
-        if !valid_context_size(context) {
+        if !valid_close_context_size(context) {
             return Err(Limit);
         }
         *bytes = tail;
@@ -156,8 +167,18 @@ impl<'a> RecordBytes<'a> {
 }
 
 impl<'a> ExecCloseCarrier<'a> {
-    pub(super) fn requires_paid_context_support(&self) -> bool {
-        self.records.iter().any(|r| r.context.len() > LEGACY_CONTEXT_LIMIT)
+    /// The isolated ballot-intent contract predates the general paid-context fence.
+    pub(super) fn supports_contexts_at(&self, config: &crate::config::params::Params, daa: u64) -> bool {
+        let current = config.palw_current_protocol_active_at(daa);
+        let mut ballot = false;
+        for row in &self.records {
+            if is_ballot_context(row.context) {
+                ballot = true;
+            } else if !current && row.context.len() > LEGACY_CONTEXT_LIMIT {
+                return false;
+            }
+        }
+        !ballot || config.private_mad2_exec_intent()
     }
 
     pub fn closure_from_block(block: &'a Block, max_bytes: usize) -> Result<Tb1MiningClosure, ExecCloseCarrierError> {
@@ -488,7 +509,7 @@ impl<'a> ExecCloseCarrier<'a> {
             let fast_size = context.checked_sub(crate::palw_fast_final600::registration::WRAPPER_OVERHEAD
                 + crate::palw_gc2::registration::WRAPPER_OVERHEAD)
                 .is_some_and(|base| matches!(base, POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES));
-            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !((matches!(context, PAID_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES) || gc2_size || fast_size) && consent) {
+            if !(1..=LEGACY_CONTEXT_LIMIT).contains(&context) && !((matches!(context, PAID_CONTEXT_BYTES | BALLOT_CONTEXT_BYTES | HEX64_CONTEXT_BYTES | TIMED_CONTEXT_BYTES | LOCAL_CONTEXT_BYTES | SPLIT_CONTEXT_BYTES | POST_FINAL_CONTEXT_BYTES | DEFERRED_AWARD_CONTEXT_BYTES) || gc2_size || fast_size) && consent) {
                 return Err(Limit);
             }
             let bytes = 8 + 64 + 2 + context + OWNER_SIGNATURE_BYTES + 1 + usize::from(consent) * FUNDER_SIGNATURE_BYTES;
@@ -560,7 +581,7 @@ impl<'a> ExecCloseCarrier<'a> {
     ) -> Result<Vec<u8>, ExecCloseCarrierError> {
         use ExecCloseCarrierError::*;
         let count = u16::try_from(records.len()).map_err(|_| Limit)?;
-        if records.len() > max_records || records.iter().any(|row| !valid_context_size(row.context)) {
+        if records.len() > max_records || records.iter().any(|row| !valid_close_context_size(row.context)) {
             return Err(Limit);
         }
         if closure.round.purpose != Tb1MiningPurpose::Exec {
@@ -859,23 +880,113 @@ mod registered_hex64_policy_tests {
         assert!(ExecRegistration::decode(&new, registration_key(&new)).is_err());
     }
 
+    fn quoted_context(domain: &[u8]) -> Vec<u8> {
+        let mut context = domain.to_vec();
+        context.resize(context.len() + 15 * 64 + 2592 + 32, 0);
+        let mut target = [0u8; 33];
+        target[32] = 1;
+        context.extend(target);
+        for n in [1u32, crate::palw_qf1::VOCAB, crate::palw_qf1::CONTEXT, 1] {
+            context.extend(n.to_be_bytes());
+        }
+        for n in [1u64, 1, 2] {
+            context.extend(n.to_be_bytes());
+        }
+        context.extend_from_slice(MOE2_QUOTE_DOMAIN);
+        context.resize(context.len() + QUOTE_BYTES, 0);
+        context
+    }
+
+    #[test]
+    fn ballot_intent_close_requires_exact_context_and_authorized_genesis() {
+        use super::*;
+        use crate::{
+            config::params::{ForkActivation, palw_t12_shipped_params},
+            palw_g14_gates_v1::{palw_private_mad2_exec_intent_genesis, palw_private_mad2_generation_genesis},
+            palw_tb1::{
+                bootstrap::Tb1BootstrapPlan,
+                exec_registration::{ExecRegistrationProfile, QF1_BALLOT_CONTEXT_DOMAIN},
+                freeze::Tb1MiningRound,
+            },
+        };
+
+        let context = quoted_context(QF1_BALLOT_CONTEXT_DOMAIN);
+        assert_eq!(context.len(), BALLOT_CONTEXT_BYTES);
+        assert!(context.len() > LEGACY_CONTEXT_LIMIT);
+        assert!(valid_close_context_size(&context));
+        assert!(!valid_context_size(&context));
+        assert!(!valid_close_context_size(&context[..context.len() - 1]));
+        let mut wrong_domain = context.clone();
+        wrong_domain[0] ^= 1;
+        assert!(!valid_close_context_size(&wrong_domain));
+
+        let mut wrapped = crate::palw_gc2::registration::CONTEXT_DOMAIN.to_vec();
+        wrapped.extend_from_slice(&(context.len() as u32).to_le_bytes());
+        wrapped.extend_from_slice(&context);
+        wrapped.resize(wrapped.len() + crate::palw_gc2::registration::RegistrationTerms::WIRE_BYTES, 0);
+        assert!(!valid_close_context_size(&wrapped));
+
+        let closure = Tb1MiningClosure {
+            round: Tb1MiningRound {
+                chain_id: [0; 64], roster_root: [0; 64], role_epoch: 1, logical_round: 1,
+                purpose: Tb1MiningPurpose::Exec, schedule_id: [0; 64], close_blue_score: 12,
+                release_from_daa: 10, deadline_exclusive_daa: 15,
+            },
+            qual_root: [0; 64], consumer_set_root: [0; 64], policy_root: [0; 64],
+        };
+        let signature = MLDSA87Signature::new([0; OWNER_SIGNATURE_BYTES]);
+        let ballot = SignedExecRegistration {
+            context: &context, owner_signature: &signature, slot: 0,
+            funding_ref: [0; 64], quote_consent: Some(&signature),
+        };
+        let hex64 = quoted_context(HEX64_PAID_CONTEXT_DOMAIN);
+        let ordinary_paid = SignedExecRegistration {
+            context: &hex64, owner_signature: &signature, slot: 1,
+            funding_ref: [0; 64], quote_consent: Some(&signature),
+        };
+        let prepare = Hash64::default();
+        let qualified = Hash64::default();
+        let encode = |rows: &[SignedExecRegistration<'_>]| ExecCloseCarrier::encode(&closure, prepare, qualified, rows, 2, 100_000);
+        let no_consent = SignedExecRegistration { quote_consent: None, ..ballot };
+        assert_eq!(encode(&[no_consent]), Err(ExecCloseCarrierError::Limit));
+        let rows = [ballot, ordinary_paid];
+        let bytes = encode(&rows[..1]).unwrap();
+        let mixed_bytes = encode(&rows).unwrap();
+        let decoded = ExecCloseCarrier::decode(&bytes, 2, 100_000).unwrap();
+        let mixed = ExecCloseCarrier::decode(&mixed_bytes, 2, 100_000).unwrap();
+        assert!(matches!(
+            decoded.proposed_registration(0).unwrap().1.profile, ExecRegistrationProfile::Qf1BallotIntent { .. }
+        ));
+
+        let mut public = palw_t12_shipped_params();
+        public.palw_current_protocol_v1 = Some(ForkActivation::new(20));
+        public.palw_model_market = Some(ForkActivation::new(1));
+        public.palw_model_tier_v1 = Some(crate::palw_model_tier_v1::PalwModelTierFenceV1::at(ForkActivation::new(1)));
+        assert!(!decoded.supports_contexts_at(&public, 20));
+        let base = public.genesis.clone();
+        let plan = Tb1BootstrapPlan {
+            isolation: Hash64::from_u64_word(3),
+            holder_keys: [[0; crate::mldsa87_primitives::MLDSA87_PUBKEY_LEN]; 4],
+            exchange_blue: 1, complaint_blue: 3, reveal_blue: 4, consistent_blue: 6, ready_blue: 9,
+            rounds: [[12, 10, 15], [20, 21, 30]],
+        };
+        let panel = Hash64::from_u64_word(4);
+        let mut private = public;
+        private.genesis = palw_private_mad2_generation_genesis(&base, &plan, panel).unwrap();
+        assert!(private.private_mad2_generations());
+        assert!(!decoded.supports_contexts_at(&private, 20));
+        private.genesis = palw_private_mad2_exec_intent_genesis(&base, &plan, panel).unwrap();
+        assert!(private.private_mad2_exec_intent());
+        assert!(decoded.supports_contexts_at(&private, 12));
+        assert!(!mixed.supports_contexts_at(&private, 12));
+        assert!(mixed.supports_contexts_at(&private, 20));
+    }
+
     #[test]
     fn signed_registration_distinguishes_policy_at_identical_target() {
         let mut keys = Vec::new();
         for (domain, early_check) in [(HEX64_PAID_CONTEXT_DOMAIN, false), (HEX64_TICKET_QUALIFIED_DOMAIN, true), (QF1_PRIVATE_PAID_CONTEXT_DOMAIN, false)] {
-            let mut context = domain.to_vec();
-            context.resize(context.len() + 15 * 64 + 2592 + 32, 0);
-            let mut target = [0u8; 33];
-            target[32] = 1;
-            context.extend(target);
-            for n in [1u32, crate::palw_qf1::VOCAB, crate::palw_qf1::CONTEXT, 1] {
-                context.extend(n.to_be_bytes());
-            }
-            for n in [1u64, 1, 2] {
-                context.extend(n.to_be_bytes());
-            }
-            context.extend_from_slice(MOE2_QUOTE_DOMAIN);
-            context.resize(context.len() + QUOTE_BYTES, 0);
+            let context = quoted_context(domain);
             assert!(valid_context_size(&context));
             let key = registration_key(&context);
             let row = ExecRegistration::decode(&context, key).unwrap();

@@ -63,6 +63,8 @@ fn check_work_group_mass(params: &kaspa_consensus_core::config::params::Params, 
     use kaspa_consensus_core::{mass::MassCalculator, palw_model_market_v1::moe2::award_reference::Moe2AwardReference};
     use kaspa_consensus_core::palw_tb1::exec_close_carrier::EXEC_CLOSE_CARRIER_TAG;
     if !group.iter().any(|tx| Moe2AwardReference::is_carrier(tx) || tx.payload.starts_with(EXEC_CLOSE_CARRIER_TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::TAG)
+        || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_authority::BOND_CONSENT_TAG)
         || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::registration::CANDIDATE_TAG)
         || tx.payload.starts_with(kaspa_consensus_core::palw_tb1::mad2_admission::control::SCOPED_TAG)
         || tx.payload.starts_with(kaspa_consensus_core::palw_canonical_ccu_v1::admission::TAG)) { return Ok(()); }
@@ -3620,9 +3622,12 @@ mod tests {
         use kaspa_consensus_core::{config::params::TESTNET_PARAMS, subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
             palw_canonical_ccu_v1::admission::TAG};
         let params = TESTNET_PARAMS;
-        let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, TAG.to_vec());
-        tx.set_mass(kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS + 1);
-        assert!(check_work_group_mass(&params, &[tx]).is_err());
+        use kaspa_consensus_core::palw_tb1::mad2_authority;
+        for tag in [TAG.as_slice(), mad2_authority::TAG.as_slice(), mad2_authority::BOND_CONSENT_TAG.as_slice()] {
+            let tx = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, tag.to_vec());
+            tx.set_mass(kaspa_consensus_core::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS + 1);
+            assert!(check_work_group_mass(&params, &[tx]).is_err());
+        }
     }
 
     #[test]
