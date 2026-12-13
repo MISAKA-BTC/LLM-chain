@@ -148,7 +148,13 @@ struct Args {
     /// UDP bind for the DNS server. Real delegation needs port 53 (root or cap_net_bind_service).
     #[arg(long, default_value = "0.0.0.0:53", env = "MISAKA_SEEDER_LISTEN")]
     listen: String,
-    /// Anchor peer IPv4s (comma-separated) ALWAYS served (the seed nodes), for bootstrap.
+    /// Public T12 node profile. Use the same file as kaspad and verify configured anchors only.
+    #[arg(long, requires = "network_id")]
+    override_params_file: Option<std::path::PathBuf>,
+    /// Print expected P2P identifiers and exit without opening sockets.
+    #[arg(long, requires = "network_id")]
+    check_profile: bool,
+    /// Anchor peer IPv4s (comma-separated). Only verified peers are served.
     #[arg(long, default_value = "", env = "MISAKA_SEEDER_ANCHORS")]
     anchors: String,
     /// Max A records per response (a random subset of the live set).
@@ -445,22 +451,58 @@ fn build_dns_response(query: &[u8], ips: &[Ipv4Addr], ttl: u32) -> Option<Vec<u8
     Some(resp)
 }
 
+fn discovery_params(network: NetworkId, profile: Option<&std::path::Path>) -> Result<Params, String> {
+    let Some(path) = profile else { return Ok(Params::from(network)) };
+    if network != NetworkId::with_suffix(NetworkType::Testnet, 12) {
+        return Err("--override-params-file is only supported on testnet-12".into());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let overrides: kaspa_consensus_core::config::params::OverrideParams =
+        serde_json::from_slice(&data).map_err(|e| format!("invalid T12 profile: {e}"))?;
+    if overrides.palw_common_duty.is_none() {
+        return Err("public T12 profile requires palw_common_duty".into());
+    }
+    let params = Params::from(network).override_params(overrides)?;
+    params.validate_palw_v2().map_err(|e| format!("invalid T12 rules: {e}"))?;
+    Ok(params)
+}
+
 #[tokio::main]
 async fn main() {
-    kaspa_core::log::init_logger(None, "info");
     let args = Args::parse();
-    let anchors = parse_anchors(&args.anchors);
-    let node_rpc = resolve_node_rpc(&args.network_id, &args.node_rpc);
-    let network = match args.network_id.as_deref() {
-        Some(value) => NetworkId::from_str(value).unwrap_or_else(|error| {
-            warn!("[dnsseeder] invalid --network-id {value}: {error}; falling back to devnet identity checks");
-            NetworkId::new(NetworkType::Devnet)
-        }),
-        None => NetworkId::new(NetworkType::Devnet),
-    };
-    let params = Params::from(network);
+    let network = args.network_id.as_deref().unwrap_or("devnet").parse::<NetworkId>().unwrap_or_else(|e| {
+        eprintln!("invalid --network-id: {e}");
+        std::process::exit(2)
+    });
+    let params = discovery_params(network, args.override_params_file.as_deref()).unwrap_or_else(|e| {
+        eprintln!("invalid seeder configuration: {e}");
+        std::process::exit(2)
+    });
     let expected_identity = AnchorIdentity::from_params(&params);
     let p2p_port = network.default_p2p_port();
+    if args.check_profile {
+        println!(
+            "{}",
+            serde_json::json!({
+                "network": network.to_string(), "p2pPort": p2p_port,
+                "genesis": bytes_hex(&expected_identity.genesis_hash),
+                "params": bytes_hex(&expected_identity.consensus_params_id),
+                "identity": bytes_hex(&expected_identity.consensus_identity_id),
+                "schedule": bytes_hex(&expected_identity.consensus_schedule_id)
+            })
+        );
+        return;
+    }
+    let anchors = parse_anchors(&args.anchors);
+    // The address manager alone does not attest an exact profile or the default P2P port.
+    if args.override_params_file.is_some()
+        && (!args.anchors_only || anchors.is_empty() || anchors.iter().any(|ip| !is_routable_v4(ip)))
+    {
+        eprintln!("a public T12 profile requires --anchors-only and public IPv4 --anchors");
+        std::process::exit(2);
+    }
+    kaspa_core::log::init_logger(None, "info");
+    let node_rpc = resolve_node_rpc(&args.network_id, &args.node_rpc);
     info!("[dnsseeder] co-located node wRPC Borsh: {node_rpc}");
     info!(
         "[dnsseeder] anchor verification identity: network={}, p2p_port={}, schedule={:?}",
@@ -706,6 +748,22 @@ mod tests {
             vec![Ipv4Addr::new(1, 2, 3, 4), Ipv4Addr::new(5, 6, 7, 8), Ipv4Addr::new(9, 9, 9, 9),]
         );
         assert!(parse_anchors("").is_empty());
+    }
+
+    #[test]
+    fn public_t12_profile_matches_live_rules_and_rejects_unconfigured_anchor() {
+        let t12 = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/t12-24618.json");
+        let params = discovery_params(t12, Some(&file)).unwrap();
+        let expected = AnchorIdentity::from_params(&params);
+        assert_eq!(bytes_hex(&expected.consensus_params_id), "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d");
+        assert_eq!(bytes_hex(&expected.consensus_schedule_id), "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669");
+        let advertised = AnchorProbeInitializer::new(&params, Arc::new(Mutex::new(None))).local_version();
+        validate_anchor_peer(&advertised, &expected).unwrap();
+        let old = AnchorIdentity::from_params(&discovery_params(t12, None).unwrap());
+        assert!(validate_anchor_peer(&advertised, &old).is_err());
+        assert!(discovery_params(NetworkId::new(NetworkType::Mainnet), Some(&file)).is_err());
+        assert!(discovery_params(t12, Some(&file.with_extension("missing"))).is_err());
     }
 
     #[test]
