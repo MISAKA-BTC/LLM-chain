@@ -1,5 +1,7 @@
 # LLMarket coin (LMC) documentation
 
+公開Testnet12の[起動・識別子](getting-started/run-node.md)と[発効状況](operations/releases/release-notes-pending.md)を確認できます。
+
 PALWの実行・検証・合意・経済・運用を、**RFC20本の設計**と**ADR20本の判断理由**に整理した文書群です。
 
 ## 読み始める場所

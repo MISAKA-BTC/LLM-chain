@@ -1,0 +1,110 @@
+{
+  "activationAllowed": false,
+  "authorityObservation": {
+    "block": "c06506f058175c69c62547feb2ca2970f5d2fcc1881ebb930f603acacd184cbe03d6a78ee03f799577674275c5d3e9eb286fb63532ecf485c8acba4861bf83ed",
+    "candidateCountsByExposureSompi": {
+      "1": 24,
+      "100000000": 24
+    },
+    "candidateSelectionProven": false,
+    "daa": 29226,
+    "enrolled": false,
+    "matchedProvisionalSeats": {
+      "1": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "100000000": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    "nextDaa": 29227,
+    "observedAt": "2026-12-13T08:13:20.436677+00:00",
+    "recovery": "absent",
+    "virtualDaa": 29226
+  },
+  "candidateDaa": 29413,
+  "committedView": {
+    "committee": {
+      "commonRolesActivationDaa": 24618,
+      "initialRecovery": {
+        "state": "absent"
+      },
+      "network": "testnet-12",
+      "nowDaa": 29226,
+      "selectedTip": "c06506f058175c69c62547feb2ca2970f5d2fcc1881ebb930f603acacd184cbe03d6a78ee03f799577674275c5d3e9eb286fb63532ecf485c8acba4861bf83ed",
+      "selectedTipBlueScore": 120186
+    },
+    "count": 91,
+    "round": null
+  },
+  "court": {
+    "adjudication": {
+      "legacyDaa": 8,
+      "lowerBoundDaa": 3059,
+      "serialOpportunities": 4
+    },
+    "daa_per_service_unit": {
+      "legacyDaa": 2,
+      "lowerBoundDaa": 721
+    },
+    "data": {
+      "legacyDaa": 6872,
+      "lowerBoundDaa": 2474099,
+      "serialOpportunities": 3436
+    },
+    "filing": {
+      "legacyDaa": 1144,
+      "lowerBoundDaa": 412019,
+      "serialOpportunities": 572
+    },
+    "inclusion": {
+      "legacyDaa": 32,
+      "lowerBoundDaa": 720
+    }
+  },
+  "diagnosticOnly": true,
+  "observedAt": "2026-12-13T08:13:20.436677+00:00",
+  "originVirtualDaa": 29213,
+  "reasons": [
+    "initial_recovery_not_authorized",
+    "current_handover_missing",
+    "selected_freeze_missing",
+    "unsigned_successor_unconfirmed",
+    "legacy_mad2_service_expired",
+    "legacy_court_inclusion_insufficient",
+    "legacy_court_daa_per_service_unit_insufficient",
+    "legacy_court_data_insufficient",
+    "legacy_court_filing_insufficient",
+    "legacy_court_adjudication_insufficient",
+    "activation_parent_unverified",
+    "public_supply_and_cycle_unverified",
+    "activation_descriptor_unset",
+    "no_mad2_authority_before_original_expiry"
+  ],
+  "selectedCheckpoint": {
+    "block": "c06506f058175c69c62547feb2ca2970f5d2fcc1881ebb930f603acacd184cbe03d6a78ee03f799577674275c5d3e9eb286fb63532ecf485c8acba4861bf83ed",
+    "blue": 120186,
+    "daa": 29226,
+    "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+    "palwCommitment": "3c56169dba6eb1035db74cc55e8480a316c0fdbaeb3e66e39d39b317f5f71e8e891664f4513edb9d74229be813cebdda1d0bb993d57d2b487579ee18421116b6",
+    "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+    "parent": "b5084393450f4b729a19ed5710d73298f3e5847fb28bf13978cb586a2225d0908dea850053bb85b6b1fa3f4be5ed240aba0c8e8ba8dd5aa0066888a7b0c4156b",
+    "parentStateRoot": "3c56169dba6eb1035db74cc55e8480a316c0fdbaeb3e66e39d39b317f5f71e8e891664f4513edb9d74229be813cebdda1d0bb993d57d2b487579ee18421116b6",
+    "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+    "utxoCommitment": "533dd03653fe4e5c3889391d82e8bee2c3f1b70ffc714af5d8511d2edf589d7cb16952604ba0527502e18c1d622296600025988c404061efaec035df0ed03d41"
+  },
+  "serviceUntilExclusive": 28714,
+  "sha256": {
+    "before": "9d5a1bb205c8e88895086b9352da2bad3ce41794473eaced297ad0c052fffb04",
+    "live": "3e59425bae1206c04e21d8d82c3fa71524e4874721e36e24853917cfb554a3f4",
+    "profile": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+  },
+  "status": "blocked",
+  "virtualDaa": 29226
+}
