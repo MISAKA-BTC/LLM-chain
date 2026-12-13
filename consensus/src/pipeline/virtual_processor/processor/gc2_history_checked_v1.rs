@@ -303,21 +303,35 @@ impl VirtualStateProcessor {
             }
             profile.active_at(from_daa.max(to_daa)).then_some(profile)
         } else { None };
-        // Legacy data has no GC2 profile bound. Two retained branches fit in
-        // twice the network pruning horizon. This is a local reader budget,
-        // never a new validity condition: exhaustion remains WouldBlock.
+        // Pruning depth bounds a local read slice, not the distance between
+        // the last resolved sink and the tip of a newly received body batch.
         let limit = match profile {
             Some(profile) => u64::from(profile.manifest().history.max_parent_reads),
             None => self.native_redemption_params_v33.pruning_depth()
                 .checked_mul(2).and_then(|n| n.checked_add(2))
                 .ok_or_else(|| pending("legacy historical read budget overflow"))?,
         };
-        checked_chain_path_v1(from, to, self.genesis.hash, limit, |block, backwards| {
+        let read_parent = |block, backwards: bool| {
             if candidate && !backwards {
                 self.gc2_declared_parent_inner_checked_v1(block)
             } else {
                 self.gc2_security_parent_inner_checked_v1(block)
             }
+        };
+        if !candidate || profile.is_some() || from == to {
+            return checked_chain_path_v1(from, to, self.genesis.hash, limit, read_parent);
+        }
+
+        // IBD waits on this validation future. Returning a partial result or
+        // dropping the walk at the first exhausted slice can strand the peer
+        // with the entire batch already stored and no new body to retry it.
+        // Keep the charged walk local to this writer. Short paths need no
+        // continuation, including during initial import.
+        let view = self.palw_historical_view_checked_v1();
+        legacy_candidate_path_v1(from, to, self.genesis.hash, limit, read_parent, || {
+            self.check_shutdown_boundary().map_err(|_| pending("shutdown during legacy history traversal"))?;
+            let epoch = view.as_ref().map_err(|_| pending("legacy history generation unavailable"))?;
+            self.check_palw_historical_view_v1(epoch)
         })
     }
 }
@@ -407,6 +421,26 @@ impl VirtualStateProcessor{
     }
 }
 
+/// Keep both sides and their native reservations until a verified join.
+/// No public reader or active GC2 profile may use this continuation.
+fn legacy_candidate_path_v1(
+    from: BlockHash, to: BlockHash, genesis: BlockHash, limit: u64,
+    mut parent: impl FnMut(BlockHash, bool) -> io::Result<BlockHash>,
+    mut check_view: impl FnMut() -> io::Result<()>,
+) -> io::Result<LedgerChainPathV1> {
+    if limit == 0 { return Err(pending("empty legacy history slice")); }
+    let mut walk = PathWalkV1::new(from, to)?;
+    if !walk.advance(genesis, limit, &mut parent)? {
+        check_view()?;
+        loop {
+            let done = walk.advance(genesis, limit, &mut parent);
+            check_view()?;
+            if done? { break; }
+        }
+    }
+    walk.finish()
+}
+
 fn checked_chain_path_v1(from:BlockHash,to:BlockHash,genesis:BlockHash,limit:u64,
     parent:impl FnMut(BlockHash,bool)->io::Result<BlockHash>)->io::Result<LedgerChainPathV1>{
     let mut walk=PathWalkV1::new(from,to)?;walk.advance(genesis,limit,parent)?;walk.finish()
@@ -483,6 +517,34 @@ mod checked_history_tests {
         assert_eq!(path.removed,vec![h(4),h(3)]);
         assert_eq!(path.added,vec![h(5),h(6)]);
     }
+    #[test]
+    fn legacy_ibd_retains_the_join_across_slices_and_rechecks_the_generation() {
+        let rows = graph();
+        let read = |block, _| rows.get(&block).copied().ok_or_else(|| pending("missing link"));
+        let mut calls = 0;
+        let path = legacy_candidate_path_v1(h(4), h(6), h(1), 2, read, || {
+            calls += 1;
+            Ok(())
+        }).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(path.removed, vec![h(4), h(3)]);
+        assert_eq!(path.added, vec![h(5), h(6)]);
+        for changed in [1, 2] {
+            let mut count = 0;
+            let error = legacy_candidate_path_v1(h(4), h(6), h(1), 2, read, || {
+                count += 1;
+                if count == changed { Err(pending("generation changed")) } else { Ok(()) }
+            }).err().unwrap();
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        }
+        let mut broken = rows.clone();
+        broken.remove(&h(5));
+        let missing = legacy_candidate_path_v1(h(4), h(6), h(1), 2,
+            |block, _| broken.get(&block).copied().ok_or_else(|| pending("missing link")), || Ok(()));
+        assert_eq!(missing.err().unwrap().kind(), ErrorKind::WouldBlock);
+        assert!(checked_chain_path_v1(h(4), h(6), h(1), 2, read).is_err());
+    }
+
     #[test]
     fn gc2_public_chain_delta_limits_only_the_verified_ascending_additions() {
         let rows = graph();
