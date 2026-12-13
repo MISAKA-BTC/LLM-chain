@@ -1493,7 +1493,7 @@ async fn checked_source_template(node: &wallet::NodeView, sink: Hash64, original
     // remains unchanged. Ask for its actual DAA before encoding the contract.
     let mut expiry_burn = node.params.moe3_market_burn_active(head.daa_score);
     if !expiry_burn && node.params.moe3_market_burn_active(u64::MAX) {
-        let ordinary = node.client.get_block_template(address.clone(), Vec::new()).await.map_err(error)?;
+        let ordinary = claim_template(node, sink, address.clone(), Vec::new()).await?;
         let header = &ordinary.block.header;
         if !ordinary.is_synced || !header.parents_by_level.first().is_some_and(|parents| parents.contains(&sink))
             || header.daa_score < head.daa_score || node.client.get_block_dag_info().await.map_err(error)?.sink != sink {
@@ -1507,7 +1507,7 @@ async fn checked_source_template(node: &wallet::NodeView, sink: Hash64, original
         moe3_award::source_template_request_at(genesis, job, expiry_burn)
     };
     let producer_request = serde_json::json!({"parent":sink,"extraData":std::str::from_utf8(&extra).map_err(error)?});
-    let template = node.client.get_block_template(address, extra).await.map_err(error)?;
+    let template = claim_template(node, sink, address, extra).await?;
     let block = Block::try_from(template.block.clone()).map_err(error)?;
     if !template.is_synced || !block.header.direct_parents().contains(&sink)
         || node.client.get_block_dag_info().await.map_err(error)?.sink != sink {
@@ -1534,29 +1534,22 @@ fn court_filing_kind(payload: &[u8]) -> Option<CourtFilingKind> {
         .map(|_| CourtFilingKind::SuppliedOpening)
 }
 
-// wRPC currently carries this RuleError as server text. Only a G14 reply
-// template read can wait here, never a submission or a different local fault.
-fn g14_template_retry_ms(payload: &[u8], reason: &kaspa_rpc_core::error::RpcError, attempt: usize) -> Option<u64> {
-    use kaspa_consensus_core::{errors::block::RuleError, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1};
-    let kaspa_rpc_core::error::RpcError::RpcSubsystem(message) = reason else { return None };
-    if !payload.starts_with(kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG)
-        || message != &RuleError::LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable).to_string()
-    {
-        return None;
-    }
-    [50, 100, 200].get(attempt).copied()
+// These are the only paid claim groups whose members must all travel
+// together through the ordinary submission path. References and disclosures
+// are shared with other transitions and cannot identify the group alone.
+fn claim_group_marker(payload: &[u8]) -> bool {
+    use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::{panel_reply_carrier, qf1_work_carrier}};
+    payload.starts_with(panel_reply_carrier::TAG) || payload == qf1_work_carrier::FINAL_TAG || payload == moe3_award::TAG
 }
 
-async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
-    -> Result<kaspa_consensus_core::block::Block, CliError> {
-    let change = tx.outputs.first().ok_or_else(|| error("missing funded carrier change output"))?;
-    let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+async fn claim_template(node: &wallet::NodeView, tip: Hash64, address: kaspa_addresses::Address, extra: Vec<u8>)
+    -> Result<kaspa_rpc_core::GetBlockTemplateResponse, CliError> {
     let mut attempt = 0;
-    let template = loop {
-        match node.client.get_block_template(address.clone(), Vec::new()).await {
-            Ok(template) => break template,
+    loop {
+        match node.client.get_block_template(address.clone(), extra.clone()).await {
+            Ok(template) => return Ok(template),
             Err(reason) => {
-                let Some(ms) = g14_template_retry_ms(&tx.payload, &reason, attempt) else { return Err(error(reason)) };
+                let Some(ms) = misaka_cli::paid_hex64::claim_template_retry_ms(&reason, attempt) else { return Err(error(reason)) };
                 attempt += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 // A changed sink requires a fresh duty and deadline review by
@@ -1564,6 +1557,17 @@ async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transacti
                 if worker_sink(node).await? != tip { return Err(error(reason)); }
             }
         }
+    }
+}
+
+async fn lifecycle_template(node: &wallet::NodeView, tip: Hash64, tx: &Transaction)
+    -> Result<kaspa_consensus_core::block::Block, CliError> {
+    let change = tx.outputs.first().ok_or_else(|| error("missing funded carrier change output"))?;
+    let address = kaspa_txscript::extract_script_pub_key_address(&change.script_public_key, node.params.prefix()).map_err(error)?;
+    let template = if claim_group_marker(&tx.payload) {
+        claim_template(node, tip, address, Vec::new()).await?
+    } else {
+        node.client.get_block_template(address, Vec::new()).await.map_err(error)?
     };
     let block = kaspa_consensus_core::block::Block::try_from(template.block).map_err(error)?;
     if !template.is_synced || !block.header.direct_parents().contains(&tip) {
@@ -2578,18 +2582,52 @@ fn signed_carrier_in_source(txs: &[Transaction], expected: &Transaction) -> Resu
     Ok(found)
 }
 
-async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &Transaction) -> Result<bool, CliError> {
+// A selected acceptance group may merge several source blocks. Each claim group needs
+// all signed members in one body as well as one committed accepted-ID set.
+fn signed_members_in_source(txs: &[Transaction], expected: &[Transaction]) -> Result<usize, CliError> {
+    let mut count = 0;
+    for tx in expected {
+        count += usize::from(signed_carrier_in_source(txs, tx)?);
+    }
+    Ok(count)
+}
+
+fn check_claim_group_acceptance(expected: &[Transaction], accepted: &[Hash64], together: usize, sink_stable: bool) -> CliResult {
+    if !sink_stable {
+        return Err(CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, "selected tip moved during claim group reconciliation"));
+    }
+    let ids = expected.iter().map(Transaction::id).collect::<std::collections::HashSet<_>>();
+    if !(2..=3).contains(&expected.len()) || ids.len() != expected.len() {
+        return Err(error("invalid signed claim group"));
+    }
+    if !ids.iter().all(|id| accepted.iter().filter(|other| *other == id).count() == 1) || together != expected.len() {
+        return Err(error(format!("partial or split selected claim group acceptance for {}. Preserve the signed group and check its receipt", expected[0].id())));
+    }
+    Ok(())
+}
+
+async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expected: &[Transaction]) -> Result<bool, CliError> {
     use kaspa_consensus_core::{header::Header, merkle::chained_accepted_id_root};
+    let first = expected.first().ok_or_else(|| error("empty carrier reconciliation"))?;
     let sink = worker_sink(node).await?;
     let read_error = |why: kaspa_rpc_core::RpcError| {
         if kaspa_wrpc_client::error::rpc_error_is_transient_transport(&why) {
-            CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", expected.id()))
+            CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, format!("carrier {} acceptance unreadable: {why}", first.id()))
         } else {
             error(why)
         }
     };
     let chain = read_with_transport_retry(|| node.client.get_virtual_chain_from_block(pin, true, None)).await.map_err(read_error)?;
-    let Some((parent, index)) = selected_carrier_group(&chain, pin, sink, expected.id())? else { return Ok(false) };
+    let mut selected = None;
+    for tx in expected {
+        if let Some(position) = selected_carrier_group(&chain, pin, sink, tx.id())? {
+            selected.get_or_insert(position);
+        }
+    }
+    if expected.len() > 1 && chain.added_chain_block_hashes.last().copied().unwrap_or(pin) != sink {
+        return Err(CliError::new(exit::PAID_SUBMISSION_UNCONFIRMED, "incomplete selected path during claim group reconciliation"));
+    }
+    let Some((parent, index)) = selected else { return Ok(false) };
     let group = &chain.accepted_transaction_ids[index];
     let accepting = group.accepting_block_hash;
     let block = read_with_transport_retry(|| node.client.get_block(accepting, false)).await.map_err(read_error)?;
@@ -2613,7 +2651,7 @@ async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expecte
     if sources.len() as u64 > node.params.mergeset_size_limit_history().upper_bound() {
         return Err(error("carrier acceptance exceeds the merge set limit"));
     }
-    let mut found = false;
+    let mut together = 0;
     for source in sources {
         let body = misaka_cli::paid_hex64::fetch_authenticated_body(&node.client, source).await
             .map_err(|why| match why.downcast::<kaspa_rpc_core::RpcError>() {
@@ -2627,9 +2665,19 @@ async fn selected_carrier_accepted(node: &wallet::NodeView, pin: Hash64, expecte
         }
         // The same signed carrier may be propagated in several merged blocks.
         // Every occurrence of this ID must be byte-identical.
-        found |= signed_carrier_in_source(&body.transactions, expected)?;
+        together = together.max(signed_members_in_source(&body.transactions, expected)?);
     }
-    Ok(found && worker_sink(node).await? == sink)
+    let stable = worker_sink(node).await? == sink;
+    if expected.len() > 1 {
+        check_claim_group_acceptance(expected, &group.accepted_transaction_ids, together, stable)?;
+    }
+    Ok(together == expected.len() && stable)
+}
+
+// Keep the one-shot submission JSON contract. A follower that recovered an
+// already accepted group waits silently for its selected lifecycle receipt.
+fn submission_report(group: &[Transaction], recovered_by_follower: bool) -> Option<serde_json::Value> {
+    (!recovered_by_follower).then(|| serde_json::json!({"transactionIds":group.iter().map(Transaction::id).collect::<Vec<_>>() }))
 }
 
 async fn submit_connected(
@@ -3160,12 +3208,29 @@ async fn submit_connected(
     if stage.model_admission.is_some() {
         return Err(error("canonical model admission cannot use individual transaction RPC submission; use mining prepare-mad2-model-proposal --output-packet with the exact .json path configured as MISAKA_HEARTBEAT_MAD2_PACKET on the heartbeat node, then observe its native opening receipt; do not submit the three carriers separately"));
     }
+    // Never fill in missing claim group members after a partial selected spend.
+    // Reconcile once before the first send, including retries of the original pin.
+    let atomic_group = native.iter().any(|tx| claim_group_marker(&tx.payload));
+    let report = |recovered| {
+        if let Some(value) = submission_report(&native, recovered && require_pinned_tip) {
+            println!("{value}");
+        }
+        Ok(())
+    };
+    if atomic_group {
+        if selected_carrier_accepted(node, acceptance_pin, &native).await? {
+            return report(true);
+        }
+        if worker_sink(node).await? != tip {
+            return Err(error("selected tip changed during claim group reconciliation"));
+        }
+    }
     for (wire, expected) in stage.transactions.into_iter().zip(&native) {
         let id = expected.id();
         // A watcher may be one selected header ahead of its PALW receipt.
         // Reconcile each previously accepted carrier before any repeat send.
-        if acceptance_pin != stage.pinned_block {
-            if selected_carrier_accepted(node, acceptance_pin, expected).await? { continue; }
+        if !atomic_group && acceptance_pin != stage.pinned_block {
+            if selected_carrier_accepted(node, acceptance_pin, std::slice::from_ref(expected)).await? { continue; }
             if worker_sink(node).await? != stage.pinned_block {
                 return Err(error("selected tip changed during carrier reconciliation"));
             }
@@ -3198,7 +3263,9 @@ async fn submit_connected(
                 let mut delays = [250, 500, 1000].into_iter();
                 // A consensus duplicate must never enter the transport resend loop.
                 loop {
-                    match selected_carrier_accepted(node, acceptance_pin, expected).await {
+                    let members = if atomic_group { native.as_slice() } else { std::slice::from_ref(expected) };
+                    match selected_carrier_accepted(node, acceptance_pin, members).await {
+                        Ok(true) if atomic_group => return report(true),
                         Ok(true) => break,
                         Ok(false) => (),
                         Err(e) if duplicate && e.code == exit::PAID_SUBMISSION_UNCONFIRMED => (),
@@ -3214,8 +3281,7 @@ async fn submit_connected(
             }
         }
     }
-    println!("{}", serde_json::json!({"transactionIds":native.iter().map(Transaction::id).collect::<Vec<_>>()}));
-    Ok(())
+    report(false)
 }
 
 #[cfg(test)]
@@ -3224,16 +3290,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn g14_template_retry_is_bounded_and_specific_to_missing_history() {
-        use kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG;
+    fn claim_group_marker_excludes_shared_supporting_and_unrelated_carriers() {
+        use kaspa_consensus_core::{palw_state_v2::moe3_award, palw_tb1::{panel_reply_carrier, qf1_work_carrier}};
+        assert!(claim_group_marker(&[panel_reply_carrier::TAG.as_slice(), &[1]].concat()));
+        assert!(claim_group_marker(qf1_work_carrier::FINAL_TAG));
+        assert!(claim_group_marker(moe3_award::TAG));
+        for tag in [b"MOE2REF1", b"MOE2REF2", b"G14LOT01", qf1_work_carrier::TAG, b"TB1OTHER"] {
+            assert!(!claim_group_marker(tag));
+        }
+    }
+
+    #[test]
+    fn claim_template_retry_is_bounded_and_specific_to_missing_history() {
+        use misaka_cli::paid_hex64::claim_template_retry_ms;
         use kaspa_rpc_core::error::RpcError;
         let message = "local native context unavailable; virtual resolution was not completed: own bootstrap selected-chain history is unavailable";
         let history = RpcError::RpcSubsystem(message.into());
-        assert_eq!([0, 1, 2, 3].map(|i| g14_template_retry_ms(TAG, &history, i)), [Some(50), Some(100), Some(200), None]);
-        assert_eq!(g14_template_retry_ms(b"other", &history, 0), None);
-        assert_eq!(g14_template_retry_ms(TAG, &RpcError::General(message.into()), 0), None);
-        assert_eq!(g14_template_retry_ms(TAG, &RpcError::RpcSubsystem(format!("carrier rejected: {message}")), 0), None);
-        assert_eq!(g14_template_retry_ms(TAG, &RpcError::RpcSubsystem(message.replace(
+        assert_eq!([0, 1, 2, 3].map(|i| claim_template_retry_ms(&history, i)), [Some(50), Some(100), Some(200), None]);
+        assert_eq!(claim_template_retry_ms(&RpcError::General(message.into()), 0), None);
+        assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(format!("carrier rejected: {message}")), 0), None);
+        assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(message.replace(
             "own bootstrap selected-chain history is unavailable", "own native store/context is unreadable")), 0), None);
     }
 
@@ -3313,6 +3389,31 @@ mod tests {
         changed.set_mass(1);
         assert_eq!(expected.id(), changed.id());
         assert!(signed_carrier_in_source(&[changed], &expected).is_err());
+    }
+
+    #[test]
+    fn claim_group_acceptance_requires_one_authenticated_source_and_one_accepted_set() {
+        use kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE;
+        let tx = |marker| Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![marker]);
+        let group = [tx(1), tx(2), tx(3)];
+        let ids = group.each_ref().map(Transaction::id);
+        assert_eq!(submission_report(&group, false), Some(json!({"transactionIds":ids})));
+        assert_eq!(submission_report(&group, true), None);
+        let members = |body: &[Transaction]| signed_members_in_source(body, &group).unwrap();
+        let complete = members(&[tx(3), tx(4), tx(1), tx(2)]);
+        assert!(check_claim_group_acceptance(&group, &ids, complete, true).is_ok());
+        assert!(check_claim_group_acceptance(&group[..2], &ids[..2], 2, true).is_ok());
+        for partial in [&ids[..1], &ids[1..], &ids[..2]] {
+            assert!(check_claim_group_acceptance(&group, partial, complete, true).is_err());
+        }
+        let split = members(&group[..1]).max(members(&group[1..]));
+        assert!(check_claim_group_acceptance(&group, &ids, split, true).is_err());
+        assert_eq!(check_claim_group_acceptance(&group, &ids[..1], split, false).unwrap_err().code, exit::PAID_SUBMISSION_UNCONFIRMED);
+        assert!(check_claim_group_acceptance(&group, &[ids[0], ids[1], ids[2], ids[2]], complete, true).is_err());
+        assert!(signed_members_in_source(&[tx(1), tx(1)], &group).is_err());
+        let changed = tx(3);
+        changed.set_mass(1);
+        assert!(signed_members_in_source(&[tx(1), tx(2), changed], &group).is_err());
     }
 
     #[test]

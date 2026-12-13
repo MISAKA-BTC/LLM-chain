@@ -645,12 +645,44 @@ impl std::fmt::Display for CandidateTipChanged {
 }
 impl std::error::Error for CandidateTipChanged {}
 
+/// wRPC carries this local template preparation fault as server text.
+/// Never classify capacity, unreadable storage or submission errors as retries.
+pub fn claim_template_retry_ms(reason: &kaspa_rpc_core::error::RpcError, attempt: usize) -> Option<u64> {
+    use kaspa_consensus_core::{errors::block::RuleError, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1};
+    let kaspa_rpc_core::error::RpcError::RpcSubsystem(message) = reason else { return None };
+    if message != &RuleError::LocalNativeStateContextUnavailable(PalwSourceBootstrapContextFaultV1::HistoryUnavailable).to_string() {
+        return None;
+    }
+    [50, 100, 200].get(attempt).copied()
+}
+
 pub async fn candidate_clock(
     client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+    reviewed_candidate_clock(client, params, header, fee, false).await
+}
+
+async fn reviewed_candidate_clock(
+    client: &kaspa_wrpc_client::KaspaRpcClient, params: &Params, header: &kaspa_rpc_core::RpcHeader, fee: &Funding,
+    claim_group: bool,
+) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     use kaspa_rpc_core::api::rpc::RpcApi;
     let address = kaspa_txscript::extract_script_pub_key_address(&fee.output.script_public_key, params.prefix())?;
-    let template = read_with_transport_retry(|| client.get_block_template(address.clone(), Vec::new())).await?;
+    let mut attempt = 0;
+    let template = loop {
+        match read_with_transport_retry(|| client.get_block_template(address.clone(), Vec::new())).await {
+            Ok(template) => break template,
+            Err(reason) if claim_group => {
+                let Some(ms) = claim_template_retry_ms(&reason, attempt) else { return Err(reason.into()) };
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != header.hash {
+                    return Err(CandidateTipChanged.into());
+                }
+            }
+            Err(reason) => return Err(reason.into()),
+        }
+    };
     let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
     if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != header.hash { return Err(CandidateTipChanged.into()); }
     if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
@@ -1040,7 +1072,8 @@ async fn prepare_online_request(
         _ => None,
     };
     let clock = if let Some(fee) = template_fee {
-        let (blue, daa) = candidate_clock(client, params, header, fee).await?;
+        let claim_group = matches!(&request.operation, Operation::Replay { .. } | Operation::Final { .. } | Operation::Award { .. });
+        let (blue, daa) = reviewed_candidate_clock(client, params, header, fee, claim_group).await?;
         InclusionClock { earliest_blue: Some(blue), daa }
     } else {
         InclusionClock::after(header.blue_score, header.daa_score)

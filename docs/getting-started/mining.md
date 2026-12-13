@@ -8,4 +8,17 @@
 4. 同じclaimについて資料義務、異議期限、Court終端、成功Finalを選択枝で確認する。旧契約の独立Gate Cは元の署名・期限・未決責任に限り維持する。[Court](../rfc/0009-court-and-claim-final.md) · [合意credit](../rfc/0011-gate-c-and-consensus-credit.md)
 5. Ticket当選、実ブロック、他ノード受理、一回消費、役務報酬の決済IDを追跡する。公開有効化と実証状況は対象commitとネットワークの記録で確認する。[DAG・決済](../rfc/0015-dag-blocks-and-settlement.md) · [仕様・実装の照合](../devnet/palw-testnet-spec-audit.md)
 
+## 採掘報酬の受け取り
+
+新規の [MOE3 契約](../rfc/0016-position-market-and-rewards.md)では、Miner は採掘対象モデルの **POSITION** を受け取ります。受賞時に原資を拘束し、適用される反証期間・Court・後続確認などの経済成熟条件を満たし、市場購入が成立した後に、モデルと受取人を特定して残高に加算します。fence 通過や Final だけでは支出可能になりません。旧契約は元の決済条件に従います。
+
+| 原資の名目割合 | 用途 |
+| --- | --- |
+| 50% と通貨の丸め残額 | Miner 等に渡す POSITION の購入 |
+| 20% | 流動性プール用の POSITION 購入 |
+| 20% | 流動性プールの LMC 側 |
+| 各 5% | Panel と BFT の役務報酬 |
+
+50% は購入予算です。獲得数量は約定条件で決まり、売却時の LMC 額は保証されません。市場購入が成立しなくても Miner 分が自動的に LMC 支払いに切り替わることはありません。公開網での実配分の確認状況は[更新記録](../operations/releases/release-notes-pending.md)を参照してください。
+
 旧リリースの起動例・担保額・fenceは[当時の参加記録](../operations/mining/testnet12-join-mining.md)にある。

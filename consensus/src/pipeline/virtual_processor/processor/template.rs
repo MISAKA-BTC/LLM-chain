@@ -3,7 +3,27 @@
 use super::*;
 
 mod common_role;
+mod g14_packet;
 mod market_window;
+mod work_packet;
+
+/// Selection has ended. A local deferral must leave the mempool alone and
+/// preserve the exact fee order of every remaining transaction.
+fn defer_packet_rows(txs: &mut Vec<Transaction>, fees: &mut Vec<u64>, defer: impl Fn(&Transaction) -> bool) {
+    assert_eq!(fees.len(), txs.len(), "template fee follows selected transaction");
+    let mut index = 0;
+    let mut retained = 0;
+    txs.retain(|tx| {
+        let keep = !defer(tx);
+        if keep {
+            fees[retained] = fees[index];
+            retained += 1;
+        }
+        index += 1;
+        keep
+    });
+    fees.truncate(retained);
+}
 
 pub(super) fn template_parent_fault_v1(why: PalwWeighFaultV2) -> RuleError {
     use kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1 as F;
@@ -1087,19 +1107,6 @@ impl VirtualStateProcessor {
                 }
             }
         }
-        if let Some((_, state)) = prepared.state.as_ref()
-            && state.gc2_known_conditional_slots()
-            && txs.iter().any(|tx| primary_tag(tx)==Some(*kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG))
-            && let Ok(source)=kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource::from_transactions(txs.iter())
-            && !state.gc2_g14_template_fits(&self.native_redemption_params_v33,source.reference.claim,batch_point.blue_score,marker_daa,&txs,
-                |outpoint| virtual_utxo_view.get(outpoint)).map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?
-        {
-            use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
-            (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|
-                primary_tag(tx)!=Some(*kaspa_consensus_core::palw_tb1::panel_reply_carrier::TAG)
-                && !Moe2AwardReference::is_carrier(tx)
-                && !(tx.subnetwork_id==kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(b"G14LOT01"))).unzip();
-        }
         if let Some(packet) = original_packet {
             if let Some((_,state))=prepared.state.as_ref()
                 && !packet.physical_template_fits(&self.native_redemption_params_v33,state,batch_point.blue_score,marker_daa,&txs,|o|virtual_utxo_view.get(o))
@@ -1111,6 +1118,53 @@ impl VirtualStateProcessor {
         }
         if let Some(packet) = exec_packet {
             packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
+        }
+
+        // After all refills, remove stray work disclosures before checking
+        // the GC2 background budget. Preserve the reference of a retained
+        // reply until its selected duty and required consent are checked.
+        let legacy_award = kaspa_consensus_core::coinbase::private_moe2_award_marker(&miner_data.extra_data)
+            .is_ok_and(|marker| marker.is_some());
+        if self.palw_fow1_public_final_active_at(marker_daa)
+            && let Some((parent, state)) = prepared.state.as_ref()
+            && (marker_gate || state.gc2_known_conditional_slots())
+        {
+            work_packet::retain_complete(
+                &mut txs, &mut calculated_fees, &primary_tag, legacy_award,
+                |claim| state.qf1_has_post_final_contract(claim) || state.qf1_panel_approval_block(claim).is_some(),
+                |kind, source, wire| self.paid_work_packet_eligible(state, *parent, marker_daa, kind, source, wire),
+            )?;
+        }
+
+        if let Some((parent, state)) = prepared.state.as_ref()
+            && (state.gc2_known_conditional_slots()
+                || (marker_gate && paid_params.palw_bmr1_policy.is_some_and(|p| marker_daa >= p.from_daa)))
+        {
+            g14_packet::retain_complete(
+                &mut txs, &mut calculated_fees, &primary_tag,
+                |claim| !legacy_award && state.qf1_panel_draw(claim).is_some() && state.qf1_panel_approval_block(claim).is_none(),
+                |claim| state.qf1_bmr1_requires_consent(claim),
+                |reference, has_consent, body| {
+                    use kaspa_consensus_core::{palw_bmr1_consent, palw_state_v2::Qf1CourtOutcome};
+                    let claim = reference.claim;
+                    let Some(draw) = state.qf1_bound_panel_draw(self.palw_network_domain_v2().as_bytes(), claim, *parent)
+                    else { return Ok(false) };
+                    if state.qf1_original_receipt(claim) != Some((draw.original_block, draw.deadline))
+                        || state.qf1_source_close(claim).is_some_and(|close| close != reference.close)
+                        || state.qf1_panel_approval_block(claim).is_some()
+                        || state.qf1_court_outcome(claim) != Some(Qf1CourtOutcome::Pending)
+                        || state.qf1_hard_end(claim).is_none_or(|end| marker_daa >= end)
+                        || draw.check_reply_group(body, marker_daa).is_err()
+                        || (has_consent && palw_bmr1_consent::verify(state, &draw, body).is_err())
+                    {
+                        return Ok(false);
+                    }
+                    if !state.gc2_known_conditional_slots() { return Ok(true); }
+                    state.gc2_g14_template_fits(paid_params, claim, batch_point.blue_score, marker_daa, body,
+                        |outpoint| virtual_utxo_view.get(outpoint))
+                        .map_err(|_| template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))
+                },
+            )?;
         }
 
         if market_deferred > 0 {
