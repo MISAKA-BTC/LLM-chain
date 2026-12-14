@@ -53,6 +53,7 @@ use std::{
 };
 use tokio::{sync::broadcast, time::sleep};
 
+use super::compact_headers::compact_headers;
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, order::ParentFirstHeaders, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
 
@@ -3185,7 +3186,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 .await?;
             let mut jobs = Vec::with_capacity(chunk.len());
 
-            for &hash in chunk.iter() {
+            for (&hash, blk_header) in chunk.iter().zip(compact_headers(consensus, chunk, &[]).await?) {
                 let msg = dequeue_with_timeout!(self.incoming_route, Payload::BlockBody)?;
                 // kaspa-pq EVM Lane v0.4 (§3.1): the body response carries the
                 // block's own EVM payload — without it a reassembled v2 block
@@ -3194,12 +3195,6 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 // commits to the payload hash, so a tampered payload is caught
                 // by body validation.
                 let (blk_body, evm_payload): (BlockBody, kaspa_consensus_core::evm::EvmExecutionPayload) = msg.try_into()?;
-                // TODO (relaxed): make header queries in a batch.
-                let blk_header = consensus.async_get_header(hash).await.map_err(|err| {
-                    // Conceptually this indicates local inconsistency, since we received the expected hashes via a local
-                    // get_missing_block_body_hashes call. However for now we fail gracefully and only disconnect from this peer.
-                    ProtocolError::OtherOwned(format!("syncee inconsistency: missing block header for {}, err: {}", hash, err))
-                })?;
                 if blk_body.is_empty() {
                     return Err(ProtocolError::OtherOwned(format!("sent empty block body for block {}", hash)));
                 }
@@ -3290,7 +3285,6 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         Ok(())
     }
     async fn sync_missing_block_bodies(&mut self, consensus: &ConsensusProxy, high: BlockHash) -> Result<(), ProtocolError> {
-        // TODO (relaxed): query consensus in batches
         let sleep_task = sleep(Duration::from_secs(2));
         let hashes_task = consensus.async_get_missing_block_body_hashes(high);
         tokio::pin!(sleep_task);
@@ -3318,7 +3312,11 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         // header phase and this body phase each have their OWN ProgressReporter (each starting at
         // 0% over its own DAA-score window), so a body percent below the header percent is normal.
         let low_header = consensus.async_get_header(*hashes.first().expect("hashes was non empty")).await?;
-        let high_header = consensus.async_get_header(*hashes.last().expect("hashes was non empty")).await?;
+        let high_header = if hashes.len() == 1 {
+            low_header.clone()
+        } else {
+            consensus.async_get_header(*hashes.last().expect("hashes was non empty")).await?
+        };
         info!(
             "IBD: {} missing block bodies to sync from peer {} (header sync complete; first {} DAA {}, last {} DAA {})",
             hashes.len(),
@@ -3330,13 +3328,14 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         );
         let mut progress_reporter = ProgressReporter::new(low_header.daa_score, high_header.daa_score, "block bodies");
 
+        let endpoints = [low_header, high_header];
         let mut iter = hashes.chunks(IBD_BATCH_SIZE);
         let QueueChunkOutput { jobs: mut prev_jobs, daa_score: mut prev_daa_score, timestamp: mut prev_timestamp } =
-            self.queue_block_processing_chunk(consensus, iter.next().expect("hashes was non empty")).await?;
+            self.queue_block_processing_chunk(consensus, iter.next().expect("hashes was non empty"), &endpoints).await?;
 
         for chunk in iter {
             let QueueChunkOutput { jobs: current_jobs, daa_score: current_daa_score, timestamp: current_timestamp } =
-                self.queue_block_processing_chunk(consensus, chunk).await?;
+                self.queue_block_processing_chunk(consensus, chunk, &endpoints).await?;
             let prev_chunk_len = prev_jobs.len();
             // Join the previous chunk so that we always concurrently process a chunk and receive another
             try_join_all(prev_jobs).await?;
@@ -3358,9 +3357,10 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         chunk: &[BlockHash],
+        endpoints: &[Arc<Header>],
     ) -> Result<QueueChunkOutput, ProtocolError> {
         if self.body_only_ibd_permitted {
-            self.queue_block_processing_chunk_body_only(consensus, chunk).await
+            self.queue_block_processing_chunk_body_only(consensus, chunk, endpoints).await
         } else {
             self.queue_block_processing_chunk_full_block(consensus, chunk).await
         }
@@ -3406,6 +3406,7 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
         &mut self,
         consensus: &ConsensusProxy,
         chunk: &[BlockHash],
+        endpoints: &[Arc<Header>],
     ) -> Result<QueueChunkOutput, ProtocolError> {
         storage_intake_open()?;
         let mut jobs = Vec::with_capacity(chunk.len());
@@ -3418,15 +3419,9 @@ staging selected tip ({}) is too small or negative. Aborting IBD...",
                 self.incoming_route.id()
             ))
             .await?;
-        for &expected_hash in chunk {
+        for (&expected_hash, blk_header) in chunk.iter().zip(compact_headers(consensus, chunk, endpoints).await?) {
             let msg = dequeue_with_timeout!(self.incoming_route, Payload::BlockBody).inspect_err(|e| {
                 warn!("IBD waiting for compact body {expected_hash} from {}: {e}", self.router);
-            })?;
-            // TODO (relaxed): make header queries in a batch.
-            let blk_header = consensus.async_get_header(expected_hash).await.map_err(|err| {
-                // Conceptually this indicates local inconsistency, since we received the expected hashes via a local
-                // get_missing_block_body_hashes call. However for now we fail gracefully and only disconnect from this peer.
-                ProtocolError::OtherOwned(format!("syncee inconsistency: missing block header for {}, err: {}", expected_hash, err))
             })?;
             // kaspa-pq EVM Lane v0.4 (§3.1): the body response carries the block's
             // own EVM payload (see sync_missing_trusted_bodies_no_headers).
