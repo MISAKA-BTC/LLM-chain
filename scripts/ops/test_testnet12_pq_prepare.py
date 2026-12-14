@@ -115,6 +115,64 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prep.market_summary(origin, bad)
 
+    def test_post_inventory_requires_child_and_unchanged_four_peers_at_same_daa(self):
+        origin, _ = setup_packet()
+        parent = snapshot(30039, 30039, "a" * 128)
+        child = snapshot(30039, 30039, "f" * 128)
+        child["checkpoint"].update(parent=origin["checkpoint"]["block"], blue=30140)
+        origin["vestingRoot"] = child["checkpoint"]["parentStateRoot"]
+        raw = b"post-state"
+        proof = dict(captureSha256=origin["captureSha256"], parent=parent, before=child, after=deepcopy(child),
+                     carriage=dict(parent="a" * 128, root=origin["vestingRoot"], bytes=len(raw),
+                                   sha256=sha256(raw).hexdigest()))
+        report = dict(version=1, selectedBlock="a" * 128, palwRoot=origin["vestingRoot"], daa=30039,
+                      models=[dict(line=digest(1), convertedAmounts=dict(
+                          holderAtoms="200000000", inventoryAtoms="1", issuedAtoms="200000004",
+                          retiredAtoms="3", realSompi="10", virtualSompi="0", lockedSeedSompi="10"))],
+                      legacyHoldings=[dict(line=digest(1), legacyOwner=digest(2), whole="2", atoms="200000000")],
+                      retainedClaims=[], queuedNativePayouts=[])
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "post-market.json").write_text(json.dumps(report))
+            (directory / "post.json").write_text(json.dumps(proof))
+            (directory / "post.borsh").write_bytes(raw)
+            origin2 = prep.attach_post_inventory(origin, directory)
+            form = prep.blank(origin2)
+            self.assertEqual(form["format"], "t12-offline-inventory-2")
+            right = form["assets"]["inventory"]["rights"][0]
+            self.assertEqual(right["owner"], digest(2))
+            self.assertEqual(right["quantity"], "200000000")
+            self.assertIn("assets.inventory.rights[0].terms", prep.gaps(origin2, form)["missingFields"])
+            for rights in ([], [right, right], [dict(right, quantity="2")], [dict(right, owner=digest(7))],
+                           [right, dict(right, owner=digest(7))]):
+                with self.assertRaises(ValueError):
+                    prep.check_positions(origin2, rights)
+            for change in (lambda d: d["before"]["nodes"][0].update(importEpoch=2),
+                           lambda d: d["parent"]["nodes"][1].update(peer="0"),
+                           lambda d: d["after"]["checkpoint"].update(parent=digest(7)),
+                           lambda d: d.update(captureSha256="e" * 64),
+                           lambda d: d["carriage"].update(root=digest(9))):
+                bad = deepcopy(proof)
+                change(bad)
+                (directory / "post.json").write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    prep.attach_post_inventory(origin, directory)
+            (directory / "post.json").write_text(json.dumps(proof))
+            (directory / "post.borsh").write_bytes(raw + b"x")
+            with self.assertRaisesRegex(ValueError, "post-state export mismatch"):
+                prep.attach_post_inventory(origin, directory)
+
+    def test_omission_on_both_sides_of_migration_does_not_pass(self):
+        origin, packet = setup_packet()
+        origin["postInventory"] = dict(legacyLines=[digest(10)], holdings=[
+            dict(owner=digest(8), asset=digest(10), quantity="200000000")])
+        packet.update(source=deepcopy(origin), format="t12-offline-inventory-2")
+        with self.assertRaisesRegex(ValueError, "POSITION"):
+            prep.review(origin, packet)
+        for side in ("inventory", "migration"):
+            packet["assets"][side]["rights"][1].update(kind="position", asset=digest(10), quantity="200000000")
+        self.assertEqual(prep.review(origin, packet)["assets"]["frozenRights"], 1)
+
     def test_native_reward_rows_and_totals(self):
         origin, packet = setup_packet()
         for k in ("migration", "inventory"):

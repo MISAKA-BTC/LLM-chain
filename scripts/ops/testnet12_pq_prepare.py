@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -61,7 +62,40 @@ def stable(record):
     return cp
 
 
-def capture_local(ports, dest):
+def capture_post(peers, out, origin):
+    from palw_devnet_spent import pinned_carriage
+    from palw_fleet_pin import observe
+
+    cp = origin["checkpoint"]
+
+    def successor(rpc):
+        page = rpc.call("getVirtualChainFromBlock", dict(startHash=cp["block"],
+                        includeAcceptedTransactionIds=False, minConfirmationCount=None))
+        gate.require(not page["removedChainBlockHashes"] and page["addedChainBlockHashes"],
+                     "selected child unavailable")
+        return page["addedChainBlockHashes"][0]
+
+    with ThreadPoolExecutor(4) as pool:
+        children = list(pool.map(successor, peers))
+        gate.require(len(set(children)) == 1, "different selected children")
+        child = children[0]
+        parent = observe(peers, cp["block"], map_peers=pool.map)
+        before = observe(peers, child, map_peers=pool.map)
+        gate.require(parent["checkpoint"] == cp and before["checkpoint"]["parent"] == cp["block"],
+                     "historical anchor changed")
+        rows = list(pool.map(lambda entry: pinned_carriage(entry[1], child, out if entry[0] == 0 else None),
+                             enumerate(peers)))
+        after = observe(peers, child, map_peers=pool.map)
+    gate.require(all(row == rows[0] for row in rows) and before["checkpoint"] == after["checkpoint"] and
+                 rows[0]["root"] == after["checkpoint"]["palwCommitment"] == origin["vestingRoot"] and
+                 rows[0]["parent"] == cp["block"], "different post-state exports")
+    gate.require(all((u["peer"], u["importEpoch"]) == (v["peer"], v["importEpoch"]) == (w["peer"], w["importEpoch"])
+                     for u, v, w in zip(parent["nodes"], before["nodes"], after["nodes"], strict=True)),
+                 "changed post-state observer")
+    return dict(captureSha256=origin["captureSha256"], parent=parent, before=before, after=after, carriage=rows[0])
+
+
+def capture_local(ports, dest, origin=None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "drills"))
     from misaka_wrpc_json import WsRpc
 
@@ -69,10 +103,10 @@ def capture_local(ports, dest):
     dest.mkdir(mode=0o700)
     with ExitStack() as stack:
         clients = [stack.enter_context(closing(WsRpc(port=p, timeout=120))) for p in ports]
-        with (dest / "parent.borsh").open("xb") as out:
-            record = capture(clients, out)
+        with (dest / ("post.borsh" if origin else "parent.borsh")).open("xb") as out:
+            record = capture_post(clients, out, origin) if origin else capture(clients, out)
     # A partial export has no completed capture and cannot be used as a template.
-    with (dest / "capture.json").open("x") as f:
+    with (dest / ("post.json" if origin else "capture.json")).open("x") as f:
         json.dump(record, f, indent=2, sort_keys=True, allow_nan=False)
         f.write("\n")
 
@@ -111,11 +145,74 @@ def source(directory):
                 vestingRoot=native["vestingStateRoot"], liveSompi=amounts["liveSompi"], liveRows=native["counts"]["liveRows"])
 
 
+def attach_post_inventory(origin, directory):
+    """Bind the old holdings to the accounting block via its selected child's commitment."""
+    proof, digest = load(directory / "post.json")
+    report, report_sha = load(directory / "post-market.json")
+    cp = origin["checkpoint"]
+    gate.require(proof["captureSha256"] == origin["captureSha256"]
+                 and encoded(proof["parent"]["checkpoint"]) == encoded(cp), "unrelated post-state capture")
+    child = proof["before"]["checkpoint"]
+    gate.require(encoded(child) == encoded(proof["after"]["checkpoint"]) and set(child) == set(cp)
+                 and child["parent"] == cp["block"] and child["blue"] > cp["blue"] and child["daa"] >= cp["daa"]
+                 and child["parentStateRoot"] == origin["vestingRoot"], "wrong post-state child")
+    views = []
+    times = []
+    for sample in (proof["parent"], proof["before"], proof["after"]):
+        # A historical anchor need not be today's sink. Check the recorded selected
+        # chain and observer identities separately from live cutover preflight.
+        at = datetime.fromisoformat(sample["observedAt"])
+        gate.require(at.tzinfo is not None, "missing post-state timezone")
+        times.append(at)
+        header = sample["checkpoint"]
+        gate.require(all(header[k] == v for k, v in gate.IDENTITY.items()) and
+                     gate.uint(header["daa"]) and gate.uint(header["blue"]) and
+                     all(gate.digest64(header[k]) for k in ("block", "parent", "utxoCommitment", "palwCommitment"))
+                     and header["palwCommitment"] == header["parentStateRoot"], "bad historical header")
+        peers = sample["nodes"]
+        gate.require(len(peers) == 4 and all(type(p["peer"]) is str and p["peer"].strip()
+                     and gate.uint(p["importEpoch"]) and gate.uint(p["virtualDaa"])
+                     and p["virtualDaa"] >= header["daa"] and gate.digest64(p["sink"])
+                     and all(p[k] == v for k, v in gate.IDENTITY.items()) for p in peers), "invalid post-state peers")
+        views.append({p["peer"]: p["importEpoch"] for p in peers})
+    gate.require(times[0] <= times[1] <= times[2], "reversed post-state observations")
+    gate.require(len(views[0]) == 4 and views[0] == views[1] == views[2], "post-state peer or import changed")
+    carriage = proof["carriage"]
+    gate.require(carriage["parent"] == cp["block"] and carriage["root"] == origin["vestingRoot"] and
+                 gate.uint(carriage["bytes"]) and 0 < carriage["bytes"] <= 64 << 20, "wrong post-state carriage")
+    with (directory / "post.borsh").open("rb") as stream:
+        raw = stream.read(carriage["bytes"] + 1)
+    gate.require(len(raw) == carriage["bytes"] and hashlib.sha256(raw).hexdigest() == carriage["sha256"],
+                 "post-state export mismatch")
+    market_summary(dict(origin, checkpoint=child), report)
+    gate.require(report["daa"] == cp["daa"], "wrong accounting point")
+    holdings = [dict(asset=r["line"], owner=r["legacyOwner"], quantity=r["atoms"]) for r in report["legacyHoldings"]]
+    return dict(origin, postInventory=dict(captureSha256=digest, marketSha256=report_sha,
+                child=child["block"], exportSha256=carriage["sha256"], holdings=holdings,
+                legacyLines=[m["line"] for m in report["models"] if m["convertedAmounts"] is not None]))
+
+
+def check_positions(origin, rights):
+    if "postInventory" not in origin:
+        return
+    legacy = set(origin["postInventory"]["legacyLines"])
+    expected = sorted((r["asset"], r["owner"], r["quantity"]) for r in origin["postInventory"]["holdings"])
+    actual = sorted((r["asset"], r["owner"], r["quantity"]) for r in rights
+                    if r["kind"] == "position" and r["asset"] in legacy)
+    gate.require(actual == expected, "missing, repeated or changed legacy POSITION")
+
+
 def blank(origin):
     data = recovery.template()
     genesis = origin["checkpoint"]["genesis"]
     data.update(network=recovery.network_id(bytes.fromhex(genesis)).hex(), genesis=genesis)
-    return dict(format="t12-offline-inventory-1", source=origin, recovery=data, assets=migration.template(),
+    assets = migration.template()
+    for holding in origin.get("postInventory", {}).get("holdings", []):
+        right = dict(holding, kind="position", id=None, terms=None)
+        assets["inventory"]["rights"].append(right)
+        assets["migration"]["rights"].append(dict(right, disposition=None, recipient=None))
+    version = 2 if "postInventory" in origin else 1
+    return dict(format=f"t12-offline-inventory-{version}", source=origin, recovery=data, assets=assets,
                 ownerRecords=[], enrollmentEvidence=None, inventoryEvidence=None)
 
 
@@ -136,6 +233,7 @@ def review(origin, packet):
         migration._hash(packet[field], 64, "missing independent evidence")
     gate.require(packet["enrollmentEvidence"] != packet["inventoryEvidence"], "distinct evidence required")
     rights = packet["assets"]["inventory"]["rights"]
+    check_positions(origin, rights)
     reward_rows = [r for r in rights if r["kind"] == "reward"]
     gate.require(len(reward_rows) == origin["liveRows"] and
                  sum(int(r["quantity"]) for r in reward_rows) == int(origin["liveSompi"]), "live native rewards differ")
@@ -181,8 +279,12 @@ def gaps(origin, packet):
                 visit(child, submitted[key], f"{prefix}.{key}" if prefix else key)
         elif isinstance(form, list):
             gate.require(type(submitted) is list, "invalid collection")
-            if form:  # Ordered seats. Empty rights/obligation lists require independent coverage.
+            if prefix == "recovery.seats":
                 gate.require(4 <= len(submitted) <= 64 and len(submitted) % 3 == 1, "invalid seat count")
+                for i, row in enumerate(submitted):
+                    visit(form[0], row, f"{prefix}[{i}]")
+            elif form and prefix in ("assets.inventory.rights", "assets.migration.rights"):
+                check_positions(origin, submitted)
                 for i, row in enumerate(submitted):
                     visit(form[0], row, f"{prefix}[{i}]")
         elif submitted is None:
@@ -254,8 +356,10 @@ def safe_reason(error):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--post-directory", type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture", nargs=4, type=int, metavar="PORT")
+    mode.add_argument("--capture-post", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--template", action="store_true")
     mode.add_argument("--commitments", type=Path)
     mode.add_argument("--check", type=Path)
@@ -267,12 +371,21 @@ def main():
         if args.capture:
             capture_local(args.capture, args.directory)
         origin = source(args.directory)
+        if args.capture_post:
+            gate.require(args.post_directory is not None, "new post directory required")
+            capture_local(args.capture_post, args.post_directory, origin)
+            result.update(scope="post_capture_only", captureSha256=origin["captureSha256"])
+            print(json.dumps(result, sort_keys=True))
+            return 0
+        if args.post_directory:
+            origin = attach_post_inventory(origin, args.post_directory)
         if args.template:
             print(json.dumps(blank(origin), indent=2, allow_nan=False))
             return 0
         if args.check:
             packet, digest = load(args.check)
-            result.update(review(origin, packet), inputSha256=digest)
+            gate.require("postInventory" in origin, "post-state inventory required for migration check")
+            result.update(review(origin, packet), inputSha256=digest, postInventoryCompared=True)
         elif args.gaps:
             packet, _ = load(args.gaps)
             result.update(gaps(origin, packet))

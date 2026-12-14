@@ -10,6 +10,14 @@
 
 この基準点は資料作り専用。先の DAA 30,036 の観測に基づく30,236には発効予約がない。再開時には4台で正規の選択状態、移行を認める期間、旧所有権、nonce、世代を取り直す。別枝・別世代・過去の記録を現在の許可に読み替えない。
 
+## 会計と同じブロックの旧POSITIONを照合する
+
+入力票第2版は、会計を読んだBlue 123,089の直後の選択子Blue 123,090が認証する状態を使用する。両者のDAAは30,039で同じ。ブロックID、選択親、PALW root、会計のvestingRootを照合した。4台から二度採取した資料のSHA-256は `3d3b93a0c0cfca73beea96f074034c45832f06152eb8cb32d5b56ca28c0af846` で一致。Rustで再検証した対象ブロックの7モデル行、旧持分2行、保持Claim 83行、Native支払待ち0行は、下記の親資料から変化していない。独立した全履歴の精算検査は残る。
+
+`post/post-market.json` の旧市場について、assetにモデル行ID、ownerに旧所有者ID、quantityに1単位あたり10の8乗の最小単位を使う。入力票には2市場の持分をあらかじめ記入した。権利ID・契約条件の参照・移行先・処置は未記入。同じ旧所有者IDの2行を同じモデルの残高として合算しない。移行しない場合は両側で同じ権利を保存し、処置をfreeze、recipientを当該ownerとする。記入値だけでは台帳の所有権は変わらない。
+
+前回の入力票は保管し、新しい照合には第2版を使用する。`--check` には子ブロックの証跡が必要。旧持分を両側から省いた場合も拒否する。旧市場の全件照合とは別に、他の資産・債務の独立した棚卸しを行う。
+
 ## 入力票と照合
 
 ローカル配布フォルダでは `SHA256SUMS` に照合用ファイルを列挙した。原本を保管し、作業用コピーで編集する。Python 3.11以降を使用する。リポジトリから実行する場合は `scripts/ops/testnet12_pq_prepare.py` と採取先ディレクトリを指定する。
@@ -18,16 +26,16 @@
 shasum -a 256 -c SHA256SUMS
 python3 -B testnet12_pq_prepare.py --directory data1 --market data1/market.json
 cp -n preparation.json working.json
-python3 -B testnet12_pq_prepare.py --directory data1 --gaps working.json
-python3 -B testnet12_pq_prepare.py --directory data1 --commitments working.json
-python3 -B testnet12_pq_prepare.py --directory data1 --check working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --gaps working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --commitments working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --check working.json
 ```
 
 - `preparation.json` の `source` は変更しない。`row-fields.json` は配列に入れる1行の書式見本。nullのまま提出しない。識別子は明示のない限り非ゼロの64バイトを小文字16進128桁で記す。SHA-256の参照は64桁。参照先の公開記録は独立に入手して検証する。
 - `--gaps` は未記入の欄を一括で表示する。空欄なしでも、入力の妥当性や権利の全件性は判定しない。
 - `--commitments` は復旧の版・世代・名簿・計画の入力後に、登録記録と比較するための未署名の2値を計算する。計算値だけで登録を証明できない。現物と照合した値を `recovery.roster_commitment` と `recovery.plan.commitment` に記入する。
 - `--check` は不足・矛盾があれば終了2。終了0も入力の構造と整合の確認に限る。署名、鍵所持、運営独立性、登録の正規履歴、全資産の網羅、予約の実在は別に検証する。`activationAllowed` と `signaturesVerified` は常に false。
-- 再採取にはリポジトリの通常の観測用依存が必要。許可済みの異なる4台へのローカル転送を用いて `--directory 新規保存先 --capture PORT1 PORT2 PORT3 PORT4` を実行する。前後で選択先端やimport世代が変わった記録は使えない。`--directory 新規保存先 --template` で入力票を作り直す。
+- 再採取にはリポジトリの通常の観測用依存が必要。許可済みの異なる4台へのローカル転送を用いて `--directory 新規保存先 --capture PORT1 PORT2 PORT3 PORT4` を実行する。前後で選択先端やimport世代が変わった記録は使えない。選択子が付いた後に `--directory 新規保存先 --post-directory 子の新規保存先 --capture-post PORT1 PORT2 PORT3 PORT4` を実行する。取得した `post.borsh` と子の親状態ルートでRustの市場照合を実行し、同じディレクトリの `post-market.json` に保存する。次に `--directory 新規保存先 --post-directory 子の新規保存先 --template` で入力票を作り直す。オフライン検査ではRust出力の独立した取得経路とダイジェストを照合する。
 - 同じ親の `palw-market-migration-audit --testnet12 parent.borsh 親PALWルート` の出力を `--directory data1 --market ファイル名` で照合できる。親のモデル、旧POSITION、残存Claim、支払キューの確認に限る。EVMの精算・次の子で実行する処理の完了は別途照合する。
 
 ## 復旧担当の登録資料
