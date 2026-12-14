@@ -2576,6 +2576,13 @@ mod tests {
         let input = EvmBlockInput { market: market_input(&view, true, &expected), ..input_v2(&short, &accepted) };
         let err = execute_block_evm(funded_seed(from, 0), &input).err().unwrap();
         assert!(matches!(err, EvmExecError::MarketSettlementMismatch(_)), "{err:?}");
+        let empty = EvmExecutionPayload::default();
+        let omitted = EvmBlockInput { market: market_input(&view, true, &expected), ..input_v2(&empty, &[]) };
+        let snapshot = Default::default();
+        assert!(matches!(
+            crate::snapshot::execute_block_from_snapshot(&snapshot, &omitted),
+            Err(EvmExecError::MarketSettlementMismatch(_))
+        ));
         let mut altered = expected;
         altered[1].escrow_sompi = 4;
         let altered = EvmExecutionPayload { system_ops: ops(&altered), ..payload.clone() };
