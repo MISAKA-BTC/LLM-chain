@@ -124,30 +124,7 @@ impl TransactionValidator {
     /// (e.g., BBT relies on mempool in isolation checks even though virtual daa score might have changed)   
     pub fn validate_tx_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_inputs_in_isolation(tx)?;
-        self.validate_after_input_shape(tx)
-    }
-
-    #[cfg(feature = "private-integration-config")]
-    pub(super) fn check_isolated_recovery_shape_v1(&self, tx: &Transaction) -> TxResult<()> {
-        self.check_transaction_inputs_count(tx)?;
-        // The fixed first witness and empty remaining scripts replace only
-        // the ordinary script-length check. All other isolation rules apply.
-        if !kaspa_consensus_core::pq_accounts::native::recovery_fee::is_isolated_v1_frame(tx) {
-            return Err(TxRuleError::PqInputUnauthorized(0));
-        }
-        self.validate_after_input_shape(tx)
-    }
-
-    fn validate_after_input_shape(&self, tx: &Transaction) -> TxResult<()> {
-        self.check_transaction_outputs_in_isolation(tx)?;
-        self.check_transaction_pq_output_classes(tx)?;
-        self.check_activation_sink_outputs_in_isolation(tx)?;
-        self.check_improvement_sink_outputs_in_isolation(tx)?;
-        self.check_coinbase_in_isolation(tx)?;
-
-        check_transaction_output_value_ranges(tx)?;
-        check_duplicate_transaction_inputs(tx)?;
-        check_gas(tx)?;
+        self.check_isolation_fields(tx)?;
         let payload = self.palw_fp_door_payload_v1(tx, None)?;
         if tx.subnetwork_id == SUBNETWORK_ID_PALW_FP_COMMITMENT {
             kaspa_consensus_core::palw_fp_constraint_job_v1::validate_palw_fp_commitment_tx_under_v9(
@@ -193,6 +170,39 @@ impl TransactionValidator {
             self.palw_fp_decode_constraint_fence.is_some(),
         )?;
         check_transaction_version(tx)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_recovery_shape_v1(&self, tx: &Transaction) -> TxResult<()> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::{
+            is_isolated_v1_frame,
+            isolated_v1::Witness,
+            ledger::{Operation, claimed_owner},
+        };
+        self.check_transaction_inputs_count(tx)?;
+        // Only this entry pairs the exact recovery payload with its first-input
+        // fee frame. Neither is a legacy lifecycle object. The selected parent
+        // independently authorizes the owner and the (possibly different) payer.
+        if !is_isolated_v1_frame(tx)
+            || claimed_owner(&tx.payload).is_none()
+            || !Witness::decode(&tx.inputs[0].signature_script).is_ok_and(|w| w.terms.operation == Operation::AuthRecover)
+        {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.check_isolation_fields(tx)?;
+        check_transaction_version(tx)
+    }
+
+    fn check_isolation_fields(&self, tx: &Transaction) -> TxResult<()> {
+        self.check_transaction_outputs_in_isolation(tx)?;
+        self.check_transaction_pq_output_classes(tx)?;
+        self.check_activation_sink_outputs_in_isolation(tx)?;
+        self.check_improvement_sink_outputs_in_isolation(tx)?;
+        self.check_coinbase_in_isolation(tx)?;
+
+        check_transaction_output_value_ranges(tx)?;
+        check_duplicate_transaction_inputs(tx)?;
+        check_gas(tx)
     }
 
     /// kaspa-pq PQ-only (ADR-0019 §7 / docs/design/pq/kaspa-pq-design-mldsa87.md): on a

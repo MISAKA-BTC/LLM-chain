@@ -31,6 +31,7 @@ impl TransactionValidator {
         let selected = parent.selected_parent();
         let raw = tx.tx();
         if params.net.network_type != NetworkType::Devnet
+            || !self.recovery_native_active_v1(params.evm_pq_launch.map(|p| p.activation_daa), containing_daa, accepting_daa)
             || !window.allows(params, selected, containing_daa, accepting_daa)
             || raw.payload.len() as u64 > PALW_STANDARD_TX_BYTES
         {
@@ -62,6 +63,17 @@ impl TransactionValidator {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
         Ok(verified)
+    }
+
+    fn recovery_native_active_v1(&self, launch: Option<u64>, containing_daa: u64, accepting_daa: u64) -> bool {
+        launch.is_some_and(|cut| {
+            cut != u64::MAX
+                && self.native_pq_from_daa == Some(cut)
+                && containing_daa >= cut
+                && accepting_daa >= cut
+                && self.resolved_script_policy(containing_daa).pq_only
+                && self.resolved_script_policy(accepting_daa).pq_only
+        })
     }
 
     fn recovery_native_fee_v1(
@@ -97,11 +109,11 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::{
         Hash64,
-        config::params::DEVNET_PARAMS,
+        config::params::{DEVNET_PARAMS, PqEnforcementMode},
         constants::TX_VERSION,
         mass::MassCalculator,
         mldsa87_primitives::p2pkh_mldsa87_spk,
-        pq_accounts::native::recovery_fee::isolated_v1::WITNESS_BYTES,
+        pq_accounts::native::recovery_fee::{isolated_v1::WITNESS_BYTES, ledger::PAYLOAD_BYTES},
         subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
         tx::{Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
     };
@@ -110,11 +122,14 @@ mod tests {
     // carries an authorization in these native precondition tests.
     fn fixture() -> (TransactionValidator, Transaction) {
         let mut validator = TransactionValidator::new_for_tests(4, 4, 16_384, 256, 100, 10, 32, Default::default())
-            .with_lifecycle_undecodable_tolerated_for_tests(true)
+            .with_lifecycle_undecodable_tolerated_for_tests(false)
             .with_native_pq_activation(Some(100));
+        validator.pq_enforcement = PqEnforcementMode::Consensus;
         validator.mass_calculator = MassCalculator::new_with_consensus_params(&DEVNET_PARAMS);
         let mut frame = b"RECOVERY_FEE/V1R".to_vec();
         frame.resize(WITNESS_BYTES, 0);
+        let mut payload = b"AUTH_RECOVER/V1".to_vec();
+        payload.resize(PAYLOAD_BYTES, 0);
         let point = TransactionOutpoint::new(Hash64::from_bytes([1; 64]), 0);
         let tx = Transaction::new(
             TX_VERSION,
@@ -123,7 +138,7 @@ mod tests {
             0,
             SUBNETWORK_ID_PALW_LIFECYCLE,
             0,
-            b"LMCAUTH1".to_vec(),
+            payload,
         );
         (validator, tx)
     }
@@ -135,11 +150,44 @@ mod tests {
         assert_eq!(validator.validate_tx_in_isolation(&tx), too_big);
         assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Ok(()));
         assert_eq!(validator.validate_tx_in_header_context_with_args(&tx, 99, 0), too_big);
+        assert_eq!(validator.validate_tx_in_header_context_with_args(&tx, 100, 0), Ok(()));
+        let mut ordinary = tx.clone();
+        ordinary.inputs[0].signature_script.clear();
+        assert!(matches!(
+            validator.validate_tx_in_isolation(&ordinary),
+            Err(TxRuleError::InvalidPalwLifecyclePayload(_))
+        ));
         tx.outputs[0].value = 0;
         assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Err(TxRuleError::TxOutZero(0)));
         tx.outputs[0].value = 1;
         tx.inputs[0].signature_script.pop();
         assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Err(TxRuleError::PqInputUnauthorized(0)));
+    }
+
+    #[test]
+    fn isolated_recovery_requires_matching_owner_payload_and_fee_operation() {
+        let (validator, mut tx) = fixture();
+        let invalid = Err(TxRuleError::PqInputUnauthorized(0));
+        tx.inputs[0].signature_script[b"RECOVERY_FEE/V1".len()] = b'A';
+        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), invalid);
+        tx.inputs[0].signature_script[b"RECOVERY_FEE/V1".len()] = b'R';
+        tx.payload.push(0);
+        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), invalid);
+        tx.payload.pop();
+        tx.payload[0] ^= 1;
+        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), invalid);
+    }
+
+    #[test]
+    fn isolated_recovery_requires_native_activation_at_both_clocks() {
+        let (validator, _) = fixture();
+        assert!(!validator.recovery_native_active_v1(None, 100, 100));
+        assert!(!validator.recovery_native_active_v1(Some(99), 100, 100));
+        assert!(!validator.recovery_native_active_v1(Some(100), 99, 100));
+        assert!(!validator.recovery_native_active_v1(Some(100), 100, 99));
+        assert!(validator.recovery_native_active_v1(Some(100), 100, 100));
+        let dormant = validator.with_native_pq_activation(None);
+        assert!(!dormant.recovery_native_active_v1(Some(100), 100, 100));
     }
 
     #[test]
