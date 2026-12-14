@@ -210,7 +210,36 @@ def sample_rows(spec):
             yield json.loads(line, object_pairs_hook=distinct)
 
 
-def report(runtime, node_samples=None, host_samples=None):
+def mac_resources(samples, nodes, binding, utc, session, closed_ns):
+    """Join the original sampler stream by executable, active manifest, PIDs and session bounds."""
+    hosts = []
+    lower = number(session['originUnixNs'], 1)
+    upper = min(closed_ns, number(session['absoluteStopUnixNs'], 1))
+    require(lower <= utc[0] < utc[1] <= upper, 'attempts outside sampler session')
+
+    def checked():
+        previous_host = None
+        for row in samples:
+            for key in ('sourceCommit', 'genesis'):
+                require(key not in row or row[key] == session[key], 'conflicting sampler identity')
+            timestamp = number(row['unixNs'], 1)
+            require(lower <= timestamp <= upper and (previous_host is None or previous_host < timestamp),
+                    'sample outside session or interleaved with host observation')
+            if 'host' in row:
+                host = row['host']
+                require(isinstance(host, dict) and 'index' not in host, 'unexpected host record')
+                previous_host = number(host['unixNs'], 1)
+                require(timestamp <= previous_host <= upper, 'host sample outside session')
+                hosts.append(dict(host, index=len(hosts)))
+            yield row
+
+    cuts = {'nodes': resource_cut(checked(), 'nodes', nodes, binding, utc)}
+    if hosts:
+        cuts['host'] = resource_cut(hosts, 'host', nodes, {}, utc)
+    return cuts
+
+
+def report(runtime, node_samples=None, host_samples=None, mac_samples=None):
     source = runtime/'ordinary-workers'
     base = stopped_miners(source)
     inputs = {'ordinary-workers/'+k: v for k, v in base['inputs'].items()}
@@ -282,6 +311,13 @@ def report(runtime, node_samples=None, host_samples=None):
                     'resource sample changed genesis, process set or total')
             rss.append(row['nativeNodeAggregateResidentBytes'])
     cuts = {}
+    if mac_samples is not None:
+        require(node_samples is None and host_samples is None, 'cannot mix raw and split samples')
+        session = load(runtime.parent/'one-shot-start.json')
+        require(all(session[k] == base[k] for k in ('sourceCommit', 'genesis')), 'wrong sampler session')
+        bound = dict(binarySha256=binary['sha256'], manifestSha256=inputs['active-processes.json'])
+        for kind, cut in mac_resources(sample_rows(mac_samples), nodes, bound, utc, session, end).items():
+            cuts[kind] = dict(sha256=mac_samples[1], **cut)
     for kind, spec in [('nodes', node_samples), ('host', host_samples)]:
         if spec is not None:
             binding = dict(sourceCommit=base['sourceCommit'], genesis=base['genesis'],
@@ -289,9 +325,10 @@ def report(runtime, node_samples=None, host_samples=None):
             if kind == 'nodes':
                 binding['binarySha256'] = binary['sha256']
             cut = resource_cut(sample_rows(spec), kind, nodes, binding, utc)
-            span = cut.get('sampledNs', 0) if kind == 'nodes' else (cut['loopback'] or {}).get('spanNs', 0)
-            require(span <= timing['intervalNs'], 'resource span exceeds monotonic inference interval')
             cuts[kind] = dict(sha256=spec[1], **cut)
+    for kind, cut in cuts.items():
+        span = cut['sampledNs'] if kind == 'nodes' else (cut['loopback'] or {}).get('spanNs', 0)
+        require(span <= timing['intervalNs'], 'resource span exceeds monotonic inference interval')
     return dict(diagnosticOnly=True, qualification=False, resources=cuts, nodeSha256=digest(binary['sha256'], 64),
                 genesis=base['genesis'], sourceCommit=base['sourceCommit'], clockMode=base['clockMode'],
                 workerSha256=base['workerSha256'], attempts=attempts, timing=timing, minerUploads=transfers, inputs=inputs,
@@ -303,6 +340,8 @@ if __name__ == '__main__':
     parser.add_argument('runtime', type=Path)
     parser.add_argument('--node-samples', nargs=2, metavar=('FILE', 'SHA256'))
     parser.add_argument('--host-samples', nargs=2, metavar=('FILE', 'SHA256'))
+    parser.add_argument('--mac-samples', nargs=2, metavar=('FILE', 'SHA256'),
+                        help='raw palw_macos_node_samples.py stream including optional host observations')
     args = parser.parse_args()
-    print(json.dumps(report(args.runtime.resolve(strict=True), args.node_samples, args.host_samples),
+    print(json.dumps(report(args.runtime.resolve(strict=True), args.node_samples, args.host_samples, args.mac_samples),
                      indent=2, allow_nan=False))

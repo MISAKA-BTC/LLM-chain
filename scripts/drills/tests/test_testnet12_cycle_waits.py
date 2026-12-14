@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from testnet12_cycle_waits import interval, log_ns, resource_cut, sample_rows, uploads
+from testnet12_cycle_waits import interval, log_ns, mac_resources, resource_cut, sample_rows, uploads
 
 
 def beat(n, seconds, text, h):
@@ -103,6 +103,33 @@ class CycleWaits(unittest.TestCase):
                 cut(rows)
         with self.assertRaises(ValueError):
             cut([row(1), row(3)])
+
+    def test_native_mac_stream_binds_manifest_and_preserves_sparse_host_observations(self):
+        manifest = [dict(node=i, pid=10+i) for i in range(8)]
+        session = dict(originUnixNs=1, absoluteStopUnixNs=60, genesis='g', sourceCommit='s')
+        binding = dict(binarySha256='b', manifestSha256='m')
+        rows = [dict(**binding, sample=i, unixNs=10*i, monotonicNs=10*i, elapsedNs=10,
+                     nodes=[dict(**n, startMachTicks=1, rssBytes=1, userDeltaNs=2, systemDeltaNs=0,
+                                 diskReadBytes=0, diskReadDeltaBytes=0, diskWriteBytes=0, diskWriteDeltaBytes=0)
+                            for n in manifest]) for i in range(1, 5)]
+
+        def cut():
+            return mac_resources(iter(rows), manifest, binding, [10, 41], session, 48)
+
+        self.assertNotIn('host', cut())
+        for i in (0, 2):
+            rows[i]['host'] = dict(scope='whole host', unixNs=10*i+11, elapsedNs=1, gpuDevicePercent=70,
+                                   lo0RxBytes=i*5, lo0TxBytes=i*7)
+        report = cut()
+        self.assertEqual(report['nodes']['sampledNs'], 30)
+        self.assertEqual(report['host']['loopback'], dict(spanNs=20, rxBytes=10, txBytes=14))
+        for key, value in [('manifestSha256', 'other'), ('binarySha256', 'other'), ('genesis', 'other'),
+                           ('unixNs', 49), ('host', dict(rows[0]['host'], unixNs=49))]:
+            before = rows[1]
+            rows[1] = dict(before, **{key: value})
+            with self.assertRaises(ValueError):
+                cut()
+            rows[1] = before
 
     def test_host_gaps_do_not_invent_zero_or_add_loopback_directions(self):
         def row(i, **details):
