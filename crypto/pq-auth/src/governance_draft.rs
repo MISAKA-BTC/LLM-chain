@@ -81,6 +81,7 @@ pub enum Rejection {
     InsufficientQuorum,
     InvalidVotes,
     InvalidSignature,
+    WrongRecoveryContext,
 }
 
 impl FrozenDecision<'_> {
@@ -181,6 +182,84 @@ impl FrozenDecision<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Resolved from the authorized plan before ML is stopped, never from votes.
+/// These are commitments, not suite IDs or permission to load arbitrary code.
+#[derive(Clone, Copy)]
+pub struct EmergencyPlan {
+    pub commitment: Hash64,
+    pub frozen_policy: Hash64,
+    pub successor_policy: Hash64,
+    pub successor_descriptor: Hash64,
+    pub minimum_notice: u64,
+}
+
+/// Temporary evidence of a valid freeze quorum. This is not ledger acceptance.
+/// The selected parent must also contain the same decision when the next
+/// certificate is checked. No method here can change assets or fork choice.
+pub struct VerifiedFreeze<'a> {
+    decision: FrozenDecision<'a>,
+    id: Hash64,
+    plan: EmergencyPlan,
+}
+
+impl EmergencyPlan {
+    pub fn verify_freeze<'a>(
+        self,
+        decision: FrozenDecision<'a>,
+        daa: u64,
+        votes: &[(u8, &[u8])],
+    ) -> Result<VerifiedFreeze<'a>, Rejection> {
+        if !matches!(decision.authority, Authority::FreezeMlDsa87 { plan } if plan == self.commitment)
+            || [self.commitment, self.frozen_policy, self.successor_policy, self.successor_descriptor].contains(&Hash64::default())
+            || self.frozen_policy == self.successor_policy
+            || [self.frozen_policy, self.successor_policy].contains(&decision.prior_policy)
+            || decision.minimum_notice < self.minimum_notice
+        {
+            return Err(Rejection::WrongRecoveryContext);
+        }
+        decision.verify_yes(daa, votes)?;
+        let id = decision.transcript()?.0;
+        Ok(VerifiedFreeze { decision, id, plan: self })
+    }
+}
+
+impl VerifiedFreeze<'_> {
+    /// `selected_freeze` comes from reversible state at the authenticated
+    /// parent. Never accept the certificate's own reference as that input.
+    pub fn verify_successor(
+        &self,
+        selected_freeze: Option<Hash64>,
+        next: &FrozenDecision<'_>,
+        daa: u64,
+        votes: &[(u8, &[u8])],
+    ) -> Result<(), Rejection> {
+        let prior = self.decision;
+        let Authority::ActivateRecovery { plan, freeze_decision, successor_policy, successor_descriptor } = next.authority else {
+            return Err(Rejection::WrongRecoveryContext);
+        };
+        if selected_freeze != Some(self.id)
+            || freeze_decision != self.id
+            || plan != self.plan.commitment
+            || successor_policy != self.plan.successor_policy
+            || successor_descriptor != self.plan.successor_descriptor
+            || next.prior_policy != self.plan.frozen_policy
+            || next.generation != prior.generation.checked_add(1).ok_or(Rejection::InvalidGeneration)?
+            || next.network != prior.network
+            || next.genesis != prior.genesis
+            || next.opens_daa < prior.activation_daa
+            || next.minimum_notice < self.plan.minimum_notice
+            || next.parent == prior.parent
+            || next.prerequisite_state == prior.prerequisite_state
+            || next.roster_generation != prior.roster_generation
+            || next.roster.len() != prior.roster.len()
+            || !next.roster.iter().zip(prior.roster).all(|(a, b)| (a.id, a.operator, a.keys) == (b.id, b.operator, b.keys))
+        {
+            return Err(Rejection::WrongRecoveryContext);
+        }
+        next.verify_yes(daa, votes)
     }
 }
 

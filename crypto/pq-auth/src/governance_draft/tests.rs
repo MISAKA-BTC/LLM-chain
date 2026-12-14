@@ -95,6 +95,15 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
         FrozenDecision { authority: Authority::FreezeMlDsa87 { plan: hash(11) }, proposal: hash(10), ..decision(&recovery_rows[..4]) };
     // Simulate a selected parent after the freeze took effect. The caller
     // supplies the authenticated snapshot, not the quorum verifier.
+    let freeze_id = freeze.transcript().unwrap().0;
+    let plan = EmergencyPlan {
+        commitment: hash(11),
+        frozen_policy: hash(17),
+        successor_policy: hash(13),
+        successor_descriptor: hash(14),
+        minimum_notice: 3,
+    };
+    let mut verified = None;
     let activate = FrozenDecision {
         parent: hash(15),
         prerequisite_state: hash(16),
@@ -106,7 +115,7 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
         activation_daa: 31,
         authority: Authority::ActivateRecovery {
             plan: hash(11),
-            freeze_decision: hash(12),
+            freeze_decision: freeze_id,
             successor_policy: hash(13),
             successor_descriptor: hash(14),
         },
@@ -132,7 +141,32 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
             })
             .collect();
         let votes: Vec<_> = indices.iter().copied().zip(sigs.iter().map(Vec::as_slice)).collect();
-        assert_eq!(ctx.verify_yes(daa, &votes), Ok(()));
+        match ctx.authority {
+            Authority::FreezeMlDsa87 { .. } => {
+                verified = Some(plan.verify_freeze(ctx, daa, &votes).unwrap());
+            }
+            Authority::ActivateRecovery { .. } => {
+                let proof = verified.as_ref().unwrap();
+                assert_eq!(proof.verify_successor(Some(freeze_id), &ctx, daa, &votes), Ok(()));
+                for absent in [None, Some(hash(44))] {
+                    assert_eq!(proof.verify_successor(absent, &ctx, daa, &votes), Err(Rejection::WrongRecoveryContext));
+                }
+                for replacement in [
+                    FrozenDecision { parent: freeze.parent, ..ctx },
+                    FrozenDecision { generation: freeze.generation, ..ctx },
+                    FrozenDecision { prior_policy: freeze.prior_policy, ..ctx },
+                    FrozenDecision { roster_generation: freeze.roster_generation + 1, ..ctx },
+                    FrozenDecision { opens_daa: freeze.activation_daa - 1, ..ctx },
+                    FrozenDecision { minimum_notice: 0, ..ctx },
+                ] {
+                    assert_eq!(
+                        proof.verify_successor(Some(freeze_id), &replacement, daa, &votes),
+                        Err(Rejection::WrongRecoveryContext)
+                    );
+                }
+            }
+            _ => assert_eq!(ctx.verify_yes(daa, &votes), Ok(())),
+        }
         assert_eq!(ctx.verify_yes(daa, &votes[..votes.len() - 1]), Err(Rejection::InsufficientQuorum));
         for other in [
             FrozenDecision { network: hash(55), ..ctx },
