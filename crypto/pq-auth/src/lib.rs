@@ -2,6 +2,7 @@
 pub mod account;
 pub mod evm;
 pub mod freeze;
+pub mod governance_draft;
 use fips205::{
     slh_dsa_shake_256s as slh,
     traits::{SerDes, Verifier},
