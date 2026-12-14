@@ -173,20 +173,41 @@ impl TransactionValidator {
     }
 
     #[cfg(feature = "private-integration-config")]
-    pub(super) fn check_isolated_recovery_shape_v1(&self, tx: &Transaction) -> TxResult<()> {
+    pub(super) fn check_isolated_fee_shape_v1(
+        &self,
+        tx: &Transaction,
+        expected: kaspa_consensus_core::pq_accounts::native::recovery_fee::ledger::Operation,
+    ) -> TxResult<()> {
         use kaspa_consensus_core::pq_accounts::native::recovery_fee::{
             is_isolated_v1_frame,
             isolated_v1::Witness,
             ledger::{Operation, claimed_owner},
+            transport::is_activation_payload,
         };
         self.check_transaction_inputs_count(tx)?;
-        // Only this entry pairs the exact recovery payload with its first-input
-        // fee frame. Neither is a legacy lifecycle object. The selected parent
-        // independently authorizes the owner and the (possibly different) payer.
-        if !is_isolated_v1_frame(tx)
-            || claimed_owner(&tx.payload).is_none()
-            || !Witness::decode(&tx.inputs[0].signature_script).is_ok_and(|w| w.terms.operation == Operation::AuthRecover)
+        // The entry point fixes the operation independently of the payer.
+        // Neither a matching fee frame nor a valid payload suffices alone.
+        let payload_matches = match expected {
+            Operation::AuthRecover => claimed_owner(&tx.payload).is_some(),
+            Operation::CryptoRecoveryActivate => is_activation_payload(&tx.payload),
+        };
+        if !payload_matches
+            || !is_isolated_v1_frame(tx)
+            || !Witness::decode(&tx.inputs[0].signature_script).is_ok_and(|w| w.terms.operation == expected)
         {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.check_isolation_fields(tx)?;
+        check_transaction_version(tx)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_freeze_shape_v1(&self, tx: &Transaction) -> TxResult<()> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport::is_freeze_payload;
+
+        // Before the freeze the payer still uses ordinary native inputs.
+        self.check_transaction_inputs_in_isolation(tx)?;
+        if tx.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !is_freeze_payload(&tx.payload) {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
         self.check_isolation_fields(tx)?;

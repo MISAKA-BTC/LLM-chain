@@ -7,10 +7,13 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::NativeCoverageV1,
     pq_accounts::native::recovery_fee::{
         acceptance::{self, Authority, VerifiedFee},
-        ledger::{Effect, OwnerView, Window},
+        ledger::{Effect, Operation, OwnerView, Window},
     },
     tx::{PopulatedTransaction, VerifiableTransaction},
 };
+
+mod decisions;
+pub use decisions::{ActivationLedger, FreezeLedger};
 
 /// Only the validator can publish a branch effect. Replacing this snapshot
 /// or accepting another operation requires an updated selected-state view.
@@ -84,6 +87,34 @@ impl TransactionValidator {
         accepting_daa: u64,
         mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<VerifiedFee> {
+        self.validate_isolated_fee_v1(
+            params,
+            window,
+            parent,
+            tx,
+            containing_daa,
+            past_median_time,
+            accepting_daa,
+            mass_and_feerate_threshold,
+            Operation::AuthRecover,
+            |_| Ok(()),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn validate_isolated_fee_v1(
+        &self,
+        params: &Params,
+        window: &Window,
+        parent: &(impl Authority + ?Sized),
+        tx: &(impl VerifiableTransaction + Sync),
+        containing_daa: u64,
+        past_median_time: u64,
+        accepting_daa: u64,
+        mass_and_feerate_threshold: Option<(u64, f64)>,
+        expected: Operation,
+        preflight: impl FnOnce(&PopulatedTransaction<'_>) -> TxResult<()>,
+    ) -> TxResult<VerifiedFee> {
         let selected = parent.selected_parent();
         let raw = tx.tx();
         if params.net.network_type != NetworkType::Devnet
@@ -93,7 +124,7 @@ impl TransactionValidator {
         {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
-        self.check_isolated_recovery_shape_v1(raw)?;
+        self.check_isolated_fee_shape_v1(raw, expected)?;
         self.validate_tx_in_header_context_with_args(raw, containing_daa, past_median_time)?;
 
         // Freeze the interior-mutable mass together with the exact entries
@@ -105,6 +136,7 @@ impl TransactionValidator {
         let populated = PopulatedTransaction::new(&snapshot, entries);
         let fee = self.recovery_native_fee_v1(params, &populated, accepting_daa, mass_and_feerate_threshold)?;
 
+        preflight(&populated)?;
         let unavailable = || {
             TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
                 "isolated recovery",
@@ -118,7 +150,7 @@ impl TransactionValidator {
         if verified.selected_parent() != selected || parent.selected_parent() != selected || raw.mass() != snapshot.mass() {
             return Err(unavailable());
         }
-        if verified.fee() != fee {
+        if verified.fee() != fee || verified.operation() != expected {
             return Err(TxRuleError::PqInputUnauthorized(0));
         }
         Ok(verified)
@@ -148,6 +180,18 @@ impl TransactionValidator {
         let fee = self.check_output_values_and_compute_fee(populated, total_in)?;
         self.check_mass_commitment(populated)?;
         Self::check_sequence_lock(populated, accepting_daa)?;
+        self.check_isolated_fee_mass_v1(params, populated, mass_and_feerate_threshold)?;
+        Self::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
+        self.check_input_script_classes(populated, accepting_daa)?;
+        Ok(fee)
+    }
+
+    fn check_isolated_fee_mass_v1(
+        &self,
+        params: &Params,
+        populated: &PopulatedTransaction<'_>,
+        mass_and_feerate_threshold: Option<(u64, f64)>,
+    ) -> TxResult<()> {
         let mass = self.mass_calculator.calc_non_contextual_masses(populated.tx()).max().max(populated.tx().mass());
         if mass == 0 || mass > params.max_block_mass.min(PALW_MIRRORED_STANDARD_TX_MASS) {
             return Err(TxRuleError::MassIncomputable);
@@ -156,10 +200,8 @@ impl TransactionValidator {
             if mass != expected || !threshold.is_finite() {
                 return Err(TxRuleError::FeerateTooLow);
             }
-            Self::check_feerate_threshold(fee, Some((mass, threshold)))?;
         }
-        self.check_input_script_classes(populated, accepting_daa)?;
-        Ok(fee)
+        Ok(())
     }
 }
 
@@ -207,17 +249,17 @@ mod tests {
         let (validator, mut tx) = fixture();
         let too_big = Err(TxRuleError::TooBigSignatureScript(0, 16_384));
         assert_eq!(validator.validate_tx_in_isolation(&tx), too_big);
-        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Ok(()));
+        assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), Ok(()));
         assert_eq!(validator.validate_tx_in_header_context_with_args(&tx, 99, 0), too_big);
         assert_eq!(validator.validate_tx_in_header_context_with_args(&tx, 100, 0), Ok(()));
         let mut ordinary = tx.clone();
         ordinary.inputs[0].signature_script.clear();
         assert!(matches!(validator.validate_tx_in_isolation(&ordinary), Err(TxRuleError::InvalidPalwLifecyclePayload(_))));
         tx.outputs[0].value = 0;
-        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Err(TxRuleError::TxOutZero(0)));
+        assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), Err(TxRuleError::TxOutZero(0)));
         tx.outputs[0].value = 1;
         tx.inputs[0].signature_script.pop();
-        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Err(TxRuleError::PqInputUnauthorized(0)));
+        assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), Err(TxRuleError::PqInputUnauthorized(0)));
     }
 
     #[test]
@@ -225,13 +267,13 @@ mod tests {
         let (validator, mut tx) = fixture();
         let invalid = Err(TxRuleError::PqInputUnauthorized(0));
         tx.inputs[0].signature_script[b"RECOVERY_FEE/V1".len()] = b'A';
-        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), invalid);
+        assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), invalid);
         tx.inputs[0].signature_script[b"RECOVERY_FEE/V1".len()] = b'R';
         tx.payload.push(0);
-        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), invalid);
+        assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), invalid);
         tx.payload.pop();
         tx.payload[0] ^= 1;
-        assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), invalid);
+        assert_eq!(validator.check_isolated_fee_shape_v1(&tx, Operation::AuthRecover), invalid);
     }
 
     #[test]
