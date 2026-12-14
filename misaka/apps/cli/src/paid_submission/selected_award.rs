@@ -13,7 +13,16 @@ use std::{
     path::Path,
 };
 
-/// A successful return always follows the directory sync, including when a
+fn matches_request(file: File, request: &serde_json::Value) -> Result<bool, CliError> {
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes).map_err(error)?;
+    if bytes.len() > 4096 {
+        return Err(error("oversize producer source request"));
+    }
+    Ok(serde_json::from_slice::<serde_json::Value>(&bytes).map_err(error)? == *request)
+}
+
+/// A successful installation always follows the directory sync, including when a
 /// concurrent writer or a previous process already installed the same record.
 fn install(directory: &Path, path: &Path, request: &serde_json::Value) -> Result<bool, CliError> {
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
@@ -22,12 +31,7 @@ fn install(directory: &Path, path: &Path, request: &serde_json::Value) -> Result
     let matches = match file.persist_noclobber(path) {
         Ok(_) => true,
         Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
-            let mut bytes = Vec::new();
-            File::open(path).map_err(error)?.take(4097).read_to_end(&mut bytes).map_err(error)?;
-            if bytes.len() > 4096 {
-                return Err(error("oversize producer source request"));
-            }
-            serde_json::from_slice::<serde_json::Value>(&bytes).map_err(error)? == *request
+            matches_request(File::open(path).map_err(error)?, request)?
         }
         Err(e) => return Err(error(e)),
     };
@@ -62,7 +66,19 @@ fn offer(authority: &SourceAuthority, genesis: Hash64, reservation: Hash64, pare
     }
     for index in 0..authority.max_requests {
         let grant = authority.directory.join(source_grant_name(genesis, reservation, index));
-        if install(&authority.directory, &grant, request)? {
+        let reserved = match File::open(&grant) {
+            Ok(file) => {
+                if !matches_request(file, request)? {
+                    continue;
+                }
+                // A recovered reservation must be durable before it is published.
+                directory.sync_all().map_err(error)?;
+                true
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => install(&authority.directory, &grant, request)?,
+            Err(e) => return Err(error(e)),
+        };
+        if reserved {
             install(&authority.directory, &path, request)?;
             return Ok(true);
         }
@@ -217,6 +233,26 @@ pub(super) async fn follow_tip(
 #[cfg(test)]
 mod source_grant_tests {
     use super::*;
+
+    #[test]
+    fn occupied_grants_preserve_contents_and_stop_at_the_first_invalid_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = SourceAuthority { directory: dir.path().to_owned(), max_requests: 3 };
+        let [genesis, job, parent, old_parent] = [1, 2, 3, 4].map(Hash64::from_u64_word);
+        let grant = |index| dir.path().join(source_grant_name(genesis, job, index));
+        let first = serde_json::to_vec(&serde_json::json!({"parent":old_parent})).unwrap();
+        std::fs::write(grant(0), &first).unwrap();
+        let request = serde_json::json!({"parent":parent});
+        let public = dir.path().join(format!("{parent}.json"));
+        for invalid in [b"{".to_vec(), vec![b' '; 4097]] {
+            std::fs::write(grant(1), &invalid).unwrap();
+            assert!(offer(&authority, genesis, job, parent, &request).is_err());
+            assert_eq!(std::fs::read(grant(0)).unwrap(), first);
+            assert_eq!(std::fs::read(grant(1)).unwrap(), invalid);
+            assert!(!grant(2).exists());
+            assert!(!public.exists());
+        }
+    }
 
     #[test]
     fn competing_builders_keep_the_losing_jobs_allowance() {
