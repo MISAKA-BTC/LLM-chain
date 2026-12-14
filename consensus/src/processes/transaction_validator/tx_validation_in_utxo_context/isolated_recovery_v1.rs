@@ -7,12 +7,33 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::NativeCoverageV1,
     pq_accounts::native::recovery_fee::{
         acceptance::{self, Authority, VerifiedFee},
-        ledger::Window,
+        ledger::{OwnerLedger, Window},
     },
     tx::{PopulatedTransaction, VerifiableTransaction},
 };
 
 impl TransactionValidator {
+    /// Apply only to a private branch overlay. Re-run native validation
+    /// with the acceptance clocks, even for a prechecked mempool transaction.
+    pub fn accept_isolated_owner_recovery_v1(
+        &self,
+        params: &Params,
+        ledger: &mut OwnerLedger<'_>,
+        tx: &(impl VerifiableTransaction + Sync),
+        containing_daa: u64,
+        past_median_time: u64,
+        accepting_daa: u64,
+    ) -> TxResult<()> {
+        let token = self.validate_isolated_recovery_v1(
+            params, ledger.window(), ledger, tx, containing_daa, past_median_time, accepting_daa, None,
+        )?;
+        ledger.apply(params, tx, containing_daa, accepting_daa, token).map_err(|_| {
+            TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
+                "isolated recovery", "selected recovery overlay changed or unavailable",
+            ))
+        })
+    }
+
     /// Validate the signed transaction against the caller's selected-parent
     /// authority. Only the mempool supplies a replacement fee threshold.
     /// The ledger must recheck the returned authorization at atomic commit.
