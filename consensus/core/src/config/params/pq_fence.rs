@@ -2,6 +2,8 @@
 //! network preset. This verifier neither mutates Params nor authorizes rollout.
 //! All roots must come from the authenticated selected-parent view, never RPC
 //! fields supplied by a transaction or the activation descriptor itself.
+pub mod market;
+
 use crate::{
     Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},
