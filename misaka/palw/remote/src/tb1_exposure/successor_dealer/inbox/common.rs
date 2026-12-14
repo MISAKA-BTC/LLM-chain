@@ -217,6 +217,45 @@ pub fn retained_ready(
     holder: usize,
     storage: &[u8; 32],
 ) -> io::Result<Option<Vec<u8>>> {
+    prepare_ready(native, tip, root, epoch, purpose, dealer, holder, storage)?
+        .map(PreparedReady::retain)
+        .transpose()
+        .map(Option::flatten)
+}
+
+/// Read-only result bound to its original branch, custody directory and key.
+/// Only the holder's ordered commit path may reserve the message and save the share.
+pub struct PreparedReady<'a> {
+    native: &'a dyn ConsensusApi,
+    tip: Hash64,
+    dir: std::path::PathBuf,
+    round: Hash64,
+    dealer: usize,
+    holder: usize,
+    end: Tb1VssEnd,
+    value: Tb1Field,
+    storage: &'a [u8; 32],
+}
+
+impl PreparedReady<'_> {
+    pub fn retain(self) -> io::Result<Option<Vec<u8>>> {
+        if self.native.get_sink() != self.tip {
+            return Ok(None);
+        }
+        retain_ready_output(&self.dir, self.round, self.dealer, self.holder, self.end, self.value, self.storage).map(Some)
+    }
+}
+
+pub fn prepare_ready<'a>(
+    native: &'a dyn ConsensusApi,
+    tip: Hash64,
+    root: &Path,
+    epoch: &CommonVssEpoch,
+    purpose: RecoveryPurpose,
+    dealer: usize,
+    holder: usize,
+    storage: &'a [u8; 32],
+) -> io::Result<Option<PreparedReady<'a>>> {
     if dealer >= 4 || holder >= 4 {
         return Err(invalid("unknown common duty seat"));
     }
@@ -231,10 +270,7 @@ pub fn retained_ready(
     let span = scores[4].checked_sub(scores[0]).ok_or_else(|| invalid("invalid common duty deadline"))?;
     let (_, outcome) = common_ready_share(native, tip, epoch, purpose, dealer, holder, &row, &column, &incoming, span)?;
     let Some((end, value)) = outcome else { return Ok(None) };
-    if native.get_sink() != tip {
-        return Ok(None);
-    }
-    retain_ready_output(&dir, round, dealer, holder, end, value, storage).map(Some)
+    Ok(Some(PreparedReady { native, tip, dir, round, dealer, holder, end, value, storage }))
 }
 
 fn retain_ready_output(
