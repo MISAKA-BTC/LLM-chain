@@ -192,6 +192,30 @@ def attach_post_inventory(origin, directory):
                 legacyLines=[m["line"] for m in report["models"] if m["convertedAmounts"] is not None]))
 
 
+def archive_pin(origin):
+    """A child-authenticated accounting point, never an authorization or a replacement for missing history."""
+    gate.require("postInventory" in origin, "selected child evidence required")
+    cp = origin["checkpoint"]
+    return dict({k: cp[k] for k in (*gate.IDENTITY, "block", "parent", "daa", "blue",
+                                     "utxoCommitment", "parentStateRoot")}, vestingStateRoot=origin["vestingRoot"])
+
+
+def archive_result(origin, report):
+    pin = archive_pin(origin)
+    fields = ("genesis", "params", "schedule", "block", "daa", "blue", "vestingStateRoot")
+    counters = ("openOrders", "unpaidRefunds", "unpaidSales", "unsettledLegs")
+    gate.require(type(report) is dict and set(report) == set(fields + counters) |
+                 {"reconciliation", "activationAllowed", "scope"}, "wrong archive output")
+    gate.require(report["scope"] == "recorded_market_liabilities_only" and report["activationAllowed"] is False
+                 and all(encoded(report[k]) == encoded(pin[k]) for k in fields), "wrong archive pin or scope")
+    gate.require(gate.digest64(report["reconciliation"]) and
+                 all(gate.uint(report[k]) and report[k] == 0 for k in counters), "market history not reconciled")
+    # The old fold's recorded liabilities are only one part of RFC-0020 §12.7.
+    # Never fill independent inventory, owner consent or EVM order counts from these counters.
+    return dict(scope=report["scope"], reconciliation=report["reconciliation"],
+                independentOrderAuditVerified=False, marketSettlementVerified=False)
+
+
 def attach_vesting(origin, directory):
     """Join separately authenticated native legs, keeping zero rows and reserves out of owner rights."""
     report, digest = load(directory / "post-vesting.json")
@@ -439,6 +463,8 @@ def main():
     mode.add_argument("--check", type=Path)
     mode.add_argument("--gaps", type=Path)
     mode.add_argument("--market", type=Path)
+    mode.add_argument("--archive-pin", action="store_true")
+    mode.add_argument("--archive-report", type=Path)
     args = parser.parse_args()
     result = dict(activationAllowed=False, signaturesVerified=False, ledgerWrites=False)
     try:
@@ -455,6 +481,9 @@ def main():
             origin = attach_post_inventory(origin, args.post_directory)
             if (args.post_directory / "post-vesting.json").exists():
                 origin = attach_vesting(origin, args.post_directory)
+        if args.archive_pin:
+            print(json.dumps(archive_pin(origin), indent=2, sort_keys=True))
+            return 0
         if args.template:
             print(json.dumps(blank(origin), indent=2, allow_nan=False))
             return 0
@@ -465,6 +494,9 @@ def main():
         elif args.gaps:
             packet, _ = load(args.gaps)
             result.update(gaps(origin, packet))
+        elif args.archive_report:
+            report, digest = load(args.archive_report)
+            result.update(archive_result(origin, report), archiveReportSha256=digest)
         elif args.market:
             report, digest = load(args.market)
             result.update(market_summary(origin, report), marketSha256=digest)

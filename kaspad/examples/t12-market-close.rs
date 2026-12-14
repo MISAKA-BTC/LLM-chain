@@ -1,4 +1,4 @@
-//! Offline only. Open the management-selected generation of a stopped archive read-only.
+//! Offline only. Use a fresh Linux overlay above a read-only stopped archive.
 //! The independent checkpoint and state root must describe this exact tip. No rollback,
 //! service startup, network access, profile fallback or adoption of the result.
 use kaspa_consensus::{
@@ -42,18 +42,55 @@ struct Pin {
     vesting_state_root: Hash64,
 }
 
-fn read_only(path: &Path) -> Result<Arc<DB>> {
+// Consensus::new writes transition flags even when genesis is skipped. Require
+// the fresh private overlay created by testnet12_offline_db_migration.overlay_copy.
+// Reject direct DB paths, stacked lower trees and nested mount points.
+fn scratch_overlay(root: &Path) -> Result<()> {
+    let mountinfo = fs::read_to_string("/proc/self/mountinfo")?;
+    let mut stopped = None;
+    for mount in mountinfo.lines() {
+        let (left, right) = mount.split_once(" - ").ok_or("missing mount separator")?;
+        let target = Path::new(left.split_whitespace().nth(4).ok_or("missing mountpoint")?);
+        if target != root {
+            if target.starts_with(root) {
+                return Err("nested archive mount".into());
+            }
+            continue;
+        }
+        let opts = right.strip_prefix("overlay overlay ").ok_or("expected private scratch overlay")?;
+        let option = |key: &str| opts.split(',').find_map(|s| s.strip_prefix(key)).ok_or("missing overlay option");
+        let lower = option("lowerdir=")?;
+        if lower.contains(':') || stopped.is_some() || fs::read_dir(option("upperdir=")?)?.next().is_some() {
+            return Err("expected a single archive and unused upper layer".into());
+        }
+        stopped = Some(Path::new(lower).parent().ok_or("missing backup mount")?);
+    }
+    let backup = stopped.ok_or("not a scratch overlay")?;
+    if !mountinfo.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.nth(4).is_some_and(|p| Path::new(p) == backup)
+            && fields.next().is_some_and(|opts| opts.split(',').any(|flag| flag == "ro"))
+    }) {
+        return Err("expected read-only archive backup mount".into());
+    }
+    Ok(())
+}
+
+fn open_db(path: &Path, metadata: bool) -> Result<Arc<DB>> {
     let guard = kaspa_utils::fd_budget::acquire_guard(64)?;
     let mut options = rocksdb::Options::default();
     options.set_max_open_files(64);
-    let inner = rocksdb::DBWithThreadMode::<rocksdb::MultiThreaded>::open_for_read_only(&options, path, false)?;
+    options.create_if_missing(false);
+    options.set_disable_auto_compactions(true);
+    type Rocks = rocksdb::DBWithThreadMode<rocksdb::MultiThreaded>;
+    let inner = if metadata { Rocks::open_for_read_only(&options, path, false)? } else { Rocks::open(&options, path)? };
     Ok(Arc::new(DB::new(inner, guard)))
 }
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [root, overrides, checkpoint] = args.as_slice() else {
-        return Err("expected STOPPED_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into());
+        return Err("expected FRESH_OVERLAY_DATADIR T12_OVERRIDE_JSON INDEPENDENT_PIN_JSON".into());
     };
     let pin: Pin = serde_json::from_slice(&fs::read(checkpoint)?)?;
     let overrides: OverrideParams = serde_json::from_slice(&fs::read(overrides)?)?;
@@ -68,20 +105,26 @@ fn main() -> Result<()> {
     {
         return Err("expected the pinned pre-cut T12 profile".into());
     }
-    let root = Path::new(root);
-    let management = MultiConsensusManagementStore::open_existing(read_only(&root.join("meta"))?);
+    let root = Path::new(root).canonicalize()?;
+    scratch_overlay(&root)?;
+    let management = MultiConsensusManagementStore::open_existing(open_db(&root.join("meta"), true)?);
     let directory = management.active_consensus_dir_name()?.ok_or("missing active consensus generation")?;
     let base = root.join("consensus").canonicalize()?;
     let active = base.join(&directory).canonicalize()?;
-    if active.parent() != Some(base.as_path()) || active.file_name() != Some(directory.as_ref()) {
+    if base != root.join("consensus") || active.parent() != Some(base.as_path()) || active.file_name() != Some(directory.as_ref()) {
         return Err("unexpected consensus generation path".into());
     }
-    let db = read_only(&active)?;
-    let tip = DbPalwStateV2Store::new(db.clone(), Empty).tip_record()?.ok_or("missing retained tip")?;
-    if (tip.block, tip.state_root) != (pin.block, pin.vesting_state_root) {
+    let db = open_db(&active, false)?;
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err("missing T12 state parameters".into());
+    };
+    let store = DbPalwStateV2Store::new(db.clone(), Empty);
+    let (block, state) = store.load_tip_retained_v1(&bundle.state)?.ok_or("missing retained tip")?;
+    if (block, state.state_root()) != (pin.block, pin.vesting_state_root) {
         return Err("independent post-state pin differs from the archive tip".into());
     }
-    drop(tip);
+    drop(state);
+    drop(store);
     let config = ConfigBuilder::new(params).skip_adding_genesis().set_archival().build();
     let (tx, _rx) = async_channel::unbounded();
     let consensus = Consensus::new(
@@ -99,7 +142,8 @@ fn main() -> Result<()> {
     if consensus.get_checked_sink_v1()? != pin.block
         || consensus.get_selected_parent_hash(pin.block)? != pin.parent
         || block.header.utxo_commitment != pin.utxo_commitment
-        || kaspa_consensus_core::hashing::header::committed_palw_parent_root(&block.header) != Some(pin.parent_state_root)
+        || kaspa_consensus_core::palw_state_proof_v1::state_root_of_pinned_header_v1(&block.header, pin.block).ok()
+            != Some(pin.parent_state_root)
     {
         return Err("archive selected path or commitment differs from pin".into());
     }

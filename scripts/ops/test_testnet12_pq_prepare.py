@@ -162,6 +162,23 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "post-state export mismatch"):
                 prep.attach_post_inventory(origin, directory)
 
+    def test_archival_record_cannot_promote_a_different_tip_or_authorize_a_cut(self):
+        origin, _ = setup_packet()
+        with self.assertRaisesRegex(ValueError, "child evidence"):
+            prep.archive_pin(origin)
+        origin.update(postInventory={"child": digest(77)}, vestingRoot=digest(78))
+        pin = prep.archive_pin(origin)
+        self.assertEqual(pin["block"], origin["checkpoint"]["block"])
+        report = {k: pin[k] for k in ("genesis", "params", "schedule", "block", "daa", "blue", "vestingStateRoot")}
+        report.update(scope="recorded_market_liabilities_only", activationAllowed=False, reconciliation=digest(79),
+                      openOrders=0, unpaidRefunds=0, unpaidSales=0, unsettledLegs=0)
+        self.assertFalse(prep.archive_result(origin, report)["marketSettlementVerified"])
+        for change in (dict(block=digest(77)), dict(blue=pin["blue"]+1), dict(vestingStateRoot=digest(80)),
+                       dict(scope="verified"), dict(activationAllowed=True), dict(openOrders=False),
+                       dict(unpaidRefunds=1), dict(unpaidSales=1), dict(unsettledLegs=1), dict(reconciliation="0"*128)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                prep.archive_result(origin, dict(report, **change))
+
     def test_omission_on_both_sides_of_migration_does_not_pass(self):
         origin, packet = setup_packet()
         origin["postInventory"] = dict(legacyLines=[digest(10)], holdings=[
