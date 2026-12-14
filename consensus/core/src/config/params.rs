@@ -20,6 +20,7 @@ const CONSENSUS_FINGERPRINT_DOMAIN_V1: &[u8] = b"misaka/consensus-fingerprint/v1
 
 mod common_role_release_v2;
 mod mad2_first;
+pub mod pq_fence;
 mod public_court;
 pub use common_role_release_v2::CommonRoleReleaseV2;
 mod fast_final600;

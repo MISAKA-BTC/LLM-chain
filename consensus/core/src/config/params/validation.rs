@@ -278,16 +278,15 @@ impl Params {
             profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
         if let Some(profile) = &self.evm_pq_launch {
-            if profile.legacy_reserved.windows(2).any(|a| a[0] >= a[1])
-                || profile.contracts.iter().any(|pin| profile.legacy_reserved.binary_search(&pin.address).is_ok())
-            {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ legacy reservations must be unique, sorted and disjoint from active fixed contracts"));
+            use crate::palw_mode_v2::PalwModeV2Error::Invalid;
+            profile.validate_pins().map_err(Invalid)?;
+            // Legacy LaunchRules cannot authorize the T12 cut on their own.
+            // No production T12 descriptor or activation values are installed.
+            if self.is_palw_testnet12_genesis() {
+                return Err(Invalid("T12 requires a dedicated PQ fence with authenticated migration and recovery"));
             }
-            if !misaka_pq_auth::freeze::valid_roster(profile.recovery_roster) {
-                return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ launch requires a fixed 3f+1 recovery roster with distinct SLH keys"));
-            }
-            let quorum = 2 * ((profile.recovery_roster.len() - 1) / 3) + 1;
-            let certificate_bytes = 16 + quorum as u64 * (1 + 29_792);
+            let certificate_bytes = pq_fence::quorum_cost(profile.recovery_roster.len(), self.mass_per_tx_byte)
+                .ok_or(Invalid("PQ certificate byte mass overflow"))?.freeze_carrier_bytes;
             if certificate_bytes.checked_mul(self.mass_per_tx_byte).is_none_or(|mass| mass >= self.max_block_mass) {
                 return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("PQ emergency certificate exceeds the per-block byte mass budget"));
             }
