@@ -57,6 +57,31 @@ python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --che
 - 再採取にはリポジトリの通常の観測用依存が必要。許可済みの異なる4台へのローカル転送を用いて `--directory 新規保存先 --capture PORT1 PORT2 PORT3 PORT4` を実行する。前後で選択先端やimport世代が変わった記録は使えない。選択子が付いた後に `--directory 新規保存先 --post-directory 子の新規保存先 --capture-post PORT1 PORT2 PORT3 PORT4` を実行する。取得した `post.borsh` と子の親状態ルートでRustの市場照合を実行し、同じディレクトリの `post-market.json` に保存する。次に `--directory 新規保存先 --post-directory 子の新規保存先 --template` で入力票を作り直す。オフライン検査ではRust出力の独立した取得経路とダイジェストを照合する。
 - 同じ親の `palw-market-migration-audit --testnet12 parent.borsh 親PALWルート` の出力を `--directory data1 --market ファイル名` で照合できる。親のモデル、旧POSITION、残存Claim、支払キューの確認に限る。EVMの精算・次の子で実行する処理の完了は別途照合する。
 
+## 分担して検査する手順
+
+入力票第3版の各担当は同じ `preparation.json` から作業を始める。検査ツール第3.1版で入力票の書式は変わらない。片方が未記入でも、もう一方の検査を先行できる。
+
+| 担当 | 記入する部分 | 検査オプション |
+|---|---|---|
+| 独立復旧担当 | `recovery` と `enrollmentEvidence` | `--check-enrollment` |
+| 旧資産照合担当 | `assets`、`rewardLinks`、`ownerRecords`、`inventoryEvidence` | `--check-migration` |
+
+```sh
+python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --check-enrollment working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --check-migration working.json
+```
+
+両者とも `source` と公開網の識別子を維持する。部分検査の出力には対象外の検査を false で記録する。両方の記入後に同じ入力票で `--check` を実施し、証跡の重複を含めて照合する。証跡の内容、実際の署名と所有権、公開台帳の登録状態、発効の可否は別途確認する。
+
+## 停止済みDBでの市場記録の照合
+
+`--directory data1 --post-directory post --archive-pin` が出力するJSONは選択子から確認した会計点の固定値。配布フォルダの `archive-pin.json` と比較する。DBの先端を使って期待値を作り直さない。
+
+1. Linuxでリポジトリの `kaspad` の例 `t12-market-close` を固定版からビルドする。通常サービスにはインストールしない。停止済みのアーカイブと、これに対応する外部profileを用意する。
+2. `scripts/drills/testnet12_offline_db_migration.py --market-archive --input 入力JSON --output-parent 独立作業領域` で事前検査する。入力は `backup`、`binary`、`profile`、`pin` の絶対パス、独立に確認した `backupManifestSha256`、`binarySha256`、`profileSha256`、`pinSha256` および `minimumFreeBytes`。作業領域はバックアップと分離する。実行にはLinuxの隔離機能とmount権限が必要。
+3. 同じ引数に `--execute` を加える。隔離したネットワークとマウント名前空間で元DBを読取専用にする。初期化書込みは使い捨ての上層に限定する。事前・事後のファイル検査と終了コード、`preserved.json` と `receipt.json` を確認する。先端不一致や履歴欠落で失敗した場合は移行を保留する。
+4. 同じ会計点の `market.json` を `--directory data1 --post-directory post --archive-report 結果ファイル` で照合する。親状態の `data1/market.json` とは別のファイルを使う。過去の会計点の成功を転用しない。旧台帳に記録された債務の履行を調べるもので、独立した全注文・EVM会計の検査は残る。
+
 ## 復旧担当の登録資料
 
 1. 認証済みの選択状態から `prior_policy`、`crypto_generation`、`roster_generation` を取得する。各席に登録順のseat ID、operator ID、SLH-DSA-SHAKE-256s公開鍵64バイト、所持証跡・独立管理証跡それぞれのHash64を記す。席・運営者・鍵・証跡の使い回しは拒否する。名簿全体の独立検証記録のSHA-256を `enrollmentEvidence` に記す。
