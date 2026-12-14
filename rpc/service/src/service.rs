@@ -1118,8 +1118,41 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let extra_data = if minimal_source{miner_extra}else{
             version().as_bytes().iter().chain(once(&(b'/'))).chain(&miner_extra).cloned().collect::<Vec<_>>()
         };
+        // The version prefix also occurs on Legacy/Expiry escrow requests.
+        // Only RPC knows whether the caller actually left the extra data empty.
+        let allow_panel_marker = funding_job.is_none() && request.extra_data.is_empty();
         let miner_data: MinerData = MinerData::new(script_public_key, extra_data);
-        let block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
+        let mut block_template = self.mining_manager.clone().get_block_template(&session, miner_data).await?;
+        if allow_panel_marker
+            && self.config.params.palw_tb1_panel_policy_at(block_template.block.header.daa_score).is_some()
+            && let Some(carrier) = panel_close_carrier(&block_template.block.transactions)
+        {
+            // Rebuild only a selected PANEL close. Return one complete candidate,
+            // never splice a marker from another parent or an earlier body.
+            let parent = block_template.selected_parent_hash;
+            let miner = MinerData::new(block_template.miner_data.script_public_key.clone(), Vec::new());
+            let rebuilt = self.mining_manager.clone().get_block_template(&session, miner).await?;
+            let header = &block_template.block.header;
+            let next = &rebuilt.block.header;
+            let retry = |message: String| {
+                let mut detail = RpcDiagnostic::new(DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange, message);
+                detail.parent = Some(parent);
+                RpcError::Diagnostic(Box::new(detail))
+            };
+            if rebuilt.selected_parent_hash != parent
+                || next.direct_parents() != header.direct_parents()
+                || next.daa_score != header.daa_score
+                || next.blue_score != header.blue_score
+                || rebuilt.miner_data.script_public_key != block_template.miner_data.script_public_key
+                || panel_close_carrier(&rebuilt.block.transactions) != Some(carrier)
+            {
+                return Err(retry("PANEL close template context changed".into()));
+            }
+            if !panel_close_marker_attached(&rebuilt.block.transactions, &rebuilt.miner_data.extra_data) {
+                return Err(retry("PANEL close template has no verified marker".into()));
+            }
+            block_template = rebuilt;
+        }
 
         if let Some((job, contract)) = funding_job {
             let parent = block_template.selected_parent_hash;
@@ -7817,6 +7850,59 @@ fn palw_claim_row_vesting_fields(
         out.vesting_eta_estimated = read.eta.estimated;
     }
     out
+}
+
+fn panel_close_carrier(txs: &[Transaction]) -> Option<(kaspa_consensus_core::TransactionId, kaspa_hashes::Hash64)> {
+    use kaspa_consensus_core::{
+        hashing::tx::hash,
+        palw_tb1::panel_policy::PANEL_CLOSE_TAG,
+        subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    };
+    let mut carriers = txs.iter().skip(1).filter(|tx| {
+        tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE && tx.payload.starts_with(PANEL_CLOSE_TAG)
+    });
+    let carrier = carriers.next()?;
+    (carriers.next().is_none() && carrier.id_is_current()).then(|| (carrier.id(), hash(carrier)))
+}
+
+fn panel_close_marker_attached(txs: &[Transaction], miner_extra: &[u8]) -> bool {
+    use kaspa_consensus_core::coinbase::{coinbase_payload_extra_data, palw_coinbase_marker};
+    let Ok(expected) = <[u8; 64]>::try_from(miner_extra) else { return false };
+    txs.first()
+        .filter(|tx| tx.is_coinbase() && tx.id_is_current())
+        .and_then(|tx| coinbase_payload_extra_data(&tx.payload))
+        .and_then(palw_coinbase_marker)
+        == Some(expected)
+}
+
+#[cfg(test)]
+#[test]
+fn panel_rpc_retry_checks_literal_carrier_and_coinbase_marker() {
+    use kaspa_consensus_core::{
+        constants::TX_VERSION,
+        palw_tb1::panel_policy::PANEL_CLOSE_TAG,
+        subnets::{SUBNETWORK_ID_COINBASE, SUBNETWORK_ID_NATIVE, SUBNETWORK_ID_PALW_LIFECYCLE},
+    };
+    let new_tx = |subnet, payload| Transaction::new(TX_VERSION, vec![], vec![], 0, subnet, 0, payload);
+    let version = [version().as_bytes(), b"/".as_slice()].concat();
+    let marker = [42; 64];
+    let coinbase = |extra: &[u8]| new_tx(SUBNETWORK_ID_COINBASE, [&[0; 19], extra].concat());
+    let carrier = new_tx(SUBNETWORK_ID_PALW_LIFECYCLE, PANEL_CLOSE_TAG.to_vec());
+    let ordinary = new_tx(SUBNETWORK_ID_NATIVE, PANEL_CLOSE_TAG.to_vec());
+
+    assert!(panel_close_carrier(&[coinbase(&version), ordinary]).is_none());
+    assert!(panel_close_carrier(&[coinbase(&version), carrier.clone(), carrier.clone()]).is_none());
+    let first = vec![coinbase(&version), carrier.clone()];
+    let changed = carrier.clone();
+    changed.set_mass(1);
+    assert_eq!(changed.id(), carrier.id());
+    assert_ne!(panel_close_carrier(&first), panel_close_carrier(&[coinbase(&marker), changed]));
+    let second = vec![coinbase(&marker), carrier];
+    assert_eq!(panel_close_carrier(&first), panel_close_carrier(&second));
+    assert!(panel_close_carrier(&first).is_some());
+    assert!(!panel_close_marker_attached(&first, &version));
+    assert!(!panel_close_marker_attached(&first, &marker));
+    assert!(panel_close_marker_attached(&second, &marker));
 }
 
 /// A 128-hex `Hash64` off the wire, or an error naming the field — a malformed id is a request
