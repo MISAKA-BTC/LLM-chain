@@ -86,6 +86,11 @@ pub struct QuorumCost {
     pub quorum: u64,
     pub dual_signature_bytes: u64,
     pub dual_byte_mass: u64,
+    pub dual_transient_mass: u64,
+    /// None means even a signature-only carrier cannot relay as a single tx.
+    /// Some is only a ceiling for all remaining fields, not relay approval.
+    pub dual_remaining_bytes: Option<u64>,
+    pub freeze_remaining_bytes: Option<u64>,
     pub freeze_carrier_bytes: u64,
 }
 
@@ -95,12 +100,55 @@ pub fn quorum_cost(seats: usize, mass_per_byte: u64) -> Option<QuorumCost> {
     }
     let quorum = 2 * ((seats as u64 - 1) / 3) + 1;
     let dual_signature_bytes = quorum.checked_mul(misaka_pq_auth::account::SIGNATURE_PAIR_BYTES as u64)?;
+    let freeze_carrier_bytes = 16 + quorum * (1 + 29_792);
+    let relay = crate::palw_mode_v2::PALW_STANDARD_TX_BYTES;
     Some(QuorumCost {
         quorum,
         dual_signature_bytes,
         dual_byte_mass: dual_signature_bytes.checked_mul(mass_per_byte)?,
-        freeze_carrier_bytes: 16 + quorum * (1 + 29_792),
+        dual_transient_mass: dual_signature_bytes.checked_mul(crate::constants::TRANSIENT_BYTE_TO_MASS_FACTOR)?,
+        dual_remaining_bytes: relay.checked_sub(dual_signature_bytes),
+        freeze_remaining_bytes: relay.checked_sub(freeze_carrier_bytes),
+        freeze_carrier_bytes,
     })
+}
+
+/// Preflight only. Supply the exact ordinary carrier with its framing, fee
+/// witnesses and change, excluding only the variable fragment bytes. This
+/// does not authorize a new carrier kind or reserve any consensus capacity.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RelayBudget {
+    pub fragment_bytes: u64,
+    pub minimum_carriers: u64,
+}
+
+pub fn relay_budget(
+    params: &Params,
+    framed: &crate::tx::Transaction,
+    bytes: u64,
+) -> Result<RelayBudget, &'static str> {
+    use crate::{
+        constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
+        mass::MassCalculator,
+        palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS,
+        palw_state_v2::{PALW_OBJECT_CHUNK_MAX_BYTES, PALW_OBJECT_CHUNK_MAX_COUNT},
+    };
+    if bytes == 0 || framed.inputs.is_empty() || framed.is_coinbase() || params.mass_per_tx_byte == 0 {
+        return Err("invalid PQ relay inputs");
+    }
+    let base = MassCalculator::new_with_consensus_params(params).calc_non_contextual_masses(framed);
+    let limit = PALW_MIRRORED_STANDARD_TX_MASS.min(params.max_block_mass);
+    let compute = limit.checked_sub(base.compute_mass).ok_or("PQ framing exceeds compute mass")? / params.mass_per_tx_byte;
+    let transient = limit.checked_sub(base.transient_mass).ok_or("PQ framing exceeds transient mass")? / TRANSIENT_BYTE_TO_MASS_FACTOR;
+    let fragment_bytes = compute.min(transient).min(PALW_OBJECT_CHUNK_MAX_BYTES as u64);
+    if fragment_bytes == 0 {
+        return Err("no room for PQ fragment");
+    }
+    let minimum_carriers = bytes.div_ceil(fragment_bytes);
+    if minimum_carriers > PALW_OBJECT_CHUNK_MAX_COUNT as u64 {
+        return Err("PQ evidence exceeds the existing group limit");
+    }
+    Ok(RelayBudget { fragment_bytes, minimum_carriers })
 }
 
 fn roster_id(generation: u64, keys: &[[u8; 64]]) -> Hash64 {
@@ -291,9 +339,44 @@ mod tests {
         let p = palw_t12_shipped_params();
         let c = quorum_cost(4, p.mass_per_tx_byte).unwrap();
         assert_eq!((c.quorum, c.dual_signature_bytes, c.freeze_carrier_bytes), (3, 103257, 89395));
-        assert_eq!(quorum_cost(7, 1).unwrap().dual_signature_bytes, 172095);
+        assert_eq!(c.dual_transient_mass, 413028);
+        assert_eq!(c.dual_remaining_bytes, Some(16743));
+        assert_eq!(c.freeze_remaining_bytes, Some(30605));
+        let seven = quorum_cost(7, 1).unwrap();
+        assert_eq!(seven.dual_signature_bytes, 172095);
+        assert_eq!(seven.dual_transient_mass, 688380);
+        assert_eq!((seven.dual_remaining_bytes, seven.freeze_remaining_bytes), (None, None));
+        // Exact ordinary dual-input witness length. This is a mass fixture
+        // only, with no executable authorization or synthetic ledger credit.
+        use crate::tx::{Transaction, TransactionInput, TransactionOutpoint};
+        let calc = crate::mass::MassCalculator::new_with_consensus_params(&p);
+        let witness = crate::pq_accounts::native::MAX_WITNESS_BYTES;
+        for bytes in [c.dual_signature_bytes, c.freeze_carrier_bytes, seven.dual_signature_bytes, seven.freeze_carrier_bytes] {
+            let tx = Transaction::new(
+                0, vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![0; witness], 0, 2)],
+                vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![0; bytes as usize],
+            );
+            let masses = calc.calc_non_contextual_masses(&tx);
+            assert!(masses.transient_mass > crate::palw_mode_v2::PALW_MIRRORED_STANDARD_TX_MASS);
+            eprintln!("carrier={bytes} witness={witness} compute={} transient={}", masses.compute_mass, masses.transient_mass);
+        }
         assert!(quorum_cost(5, 1).is_none());
         assert!(quorum_cost(4, u64::MAX).is_none());
+        let frame = Transaction::new(
+            0, vec![TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(1), 0), vec![0; witness], 0, 2)],
+            vec![], 0, crate::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 0, vec![],
+        );
+        for (bytes, count) in [(c.dual_signature_bytes, 2), (c.freeze_carrier_bytes, 2),
+            (seven.dual_signature_bytes, 3), (seven.freeze_carrier_bytes, 2)] {
+            let budget = relay_budget(&p, &frame, bytes).unwrap();
+            assert_eq!(budget.minimum_carriers, count);
+            eprintln!("carrier={bytes} max_fragment={} min_parts={count}", budget.fragment_bytes);
+        }
+        let cap = relay_budget(&p, &frame, 1).unwrap().fragment_bytes;
+        assert_eq!(relay_budget(&p, &frame, cap).unwrap().minimum_carriers, 1);
+        assert_eq!(relay_budget(&p, &frame, cap + 1).unwrap().minimum_carriers, 2);
+        assert!(relay_budget(&p, &frame, u64::MAX).is_err());
+        assert!(relay_budget(&p, &frame, 0).is_err());
         eprintln!("T12 preset: byte mass {} / {} before non-signature costs", c.dual_byte_mass, p.max_block_mass);
     }
 
