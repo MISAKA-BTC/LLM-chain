@@ -14,6 +14,15 @@ pub(super) fn require_matching(requested: Option<Source>, selected: Option<Sourc
     Ok(())
 }
 
+pub(super) fn draw_phase(class_won: bool, network: Option<bool>) -> &'static str {
+    match (class_won, network) {
+        (false, _) => "class_lost",
+        (true, None) => "network_check_error",
+        (true, Some(false)) => "network_lost",
+        (true, Some(true)) => "draw_won",
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request { parent: Hash64, extra_data: String }
@@ -52,6 +61,14 @@ mod source_contract_tests {
         let replacement = Moe2AwardReference { reservation: id(6), ..job };
         assert!(require_matching(source, Some((replacement, SourceContract::Expiry))).is_err());
         assert!(require_matching(None, None).is_ok());
+    }
+
+    #[test]
+    fn a_network_check_error_is_not_a_losing_ticket() {
+        assert_eq!(draw_phase(false, None), "class_lost");
+        assert_eq!(draw_phase(true, None), "network_check_error");
+        assert_eq!(draw_phase(true, Some(false)), "network_lost");
+        assert_eq!(draw_phase(true, Some(true)), "draw_won");
     }
 
     #[test]

@@ -2466,6 +2466,14 @@ impl PalwProducerService {
         let source = if public_path.is_none() && self.consensus_config.params.private_paid_qf1() && rider.is_none() {
             private_source::requested(self.config.genesis_hash, facts.chain_point)?
         } else { source };
+        // A request is not a draw, and a submission is not a selected award.
+        let observe_source = |phase: &str, bucket: Option<u64>, block: Option<Hash64>| {
+            if let Some((job, contract)) = source {
+                info!("[{PALW_PRODUCER}] award_source phase={phase} parent={} claim={} reservation={} contract={contract:?} bucket={bucket:?} block={block:?}",
+                    facts.chain_point, job.claim, job.reservation);
+            }
+        };
+        observe_source("read", None, None);
         let mut minimal_nominal = None;
         let miner_data = match source {
             Some((job, contract)) => {
@@ -2478,7 +2486,10 @@ impl PalwProducerService {
                     if quote.claim != job.claim { return Err("minimal reward source changed its original claim".into()); }
                     // A zero nominal/issued award needs no issuance source. No
                     // old source marker or ordinary subsidy substitutes for it.
-                    if quote.issued_sompi == 0 { return Ok(None); }
+                    if quote.issued_sompi == 0 {
+                        observe_source("zero_issuance", None, None);
+                        return Ok(None);
+                    }
                     minimal_nominal = Some(quote.nominal_sompi);
                     kaspa_consensus_core::palw_minimal_reward_v1::source_marker(job.claim)
                 } else if params.is_paid_devnet() {
@@ -2517,6 +2528,7 @@ impl PalwProducerService {
             }
             session.clone().spawn_blocking(move |c| c.palw_moe3_check_funding_source(parent, daa, job, contract))
                 .await.map_err(|e| e.to_string())?;
+            observe_source("funding_checked", None, None);
         }
         #[cfg(feature = "private-integration-config")]
         let award_export = if self.consensus_config.params.private_paid_qf1() && rider.is_none() {
@@ -2992,6 +3004,7 @@ impl PalwProducerService {
         // functions of the one execution, so both are decided here, once, with no search and no
         // blocking task: two hashes, not a loop.
         let mut class_won = false;
+        let mut network_result = None;
         let search: Option<(u64, PalwAttemptUnsignedV2)> = {
             let ticket = match &native_draw {
                 Some((_, envelope)) => envelope.class_ticket(anchor),
@@ -3014,7 +3027,8 @@ impl PalwProducerService {
                 // draw the chain no longer runs (the 2026-09-18 drill: every producer kept counting
                 // "won the class ticket and lost the network draw" past the fence).
                 let single_lottery = self.consensus_config.params.palw_single_lottery_at(header.daa_score);
-                if state.check_pow_layer0_v2(nonce, single_lottery).map(|(ok, _)| ok).unwrap_or(false) {
+                network_result = state.check_pow_layer0_v2(nonce, single_lottery).ok().map(|(ok, _)| ok);
+                if network_result == Some(true) {
                     Some((nonce, attempt.clone()))
                 } else {
                     self.network_draw_lost.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3023,6 +3037,7 @@ impl PalwProducerService {
                 }
             }
         };
+        observe_source(source_request::draw_phase(class_won, network_result), Some(nonce_bucket), None);
         // ADR-0132: one draw, both lotteries, into the node's counters — what the chain credits
         // (a class win) against what the forward cost (every draw, its time, its storage reads).
         self.config.telemetry.producer_draw(facts.class_id, class_won, search.is_some(), draw_millis, storage_read_mib.unwrap_or(0));
@@ -3232,6 +3247,7 @@ impl PalwProducerService {
                 palw_until_exit_v1(&self.shutdown.listener, selected).await
                     .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: awaiting external award submission"))?
                     .map_err(|_| format!("external award {hash} did not become selected"))?;
+                observe_source("external_selected", Some(nonce_bucket), Some(hash));
                 let announced = palw_attempt_announcement_v1(material, envelope);
                 palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;
                 return Ok(Some((hash, message)));
@@ -3248,12 +3264,14 @@ impl PalwProducerService {
             if local_turn.is_some() && !local_template_current(session, facts.chain_point, block.header.direct_parents()).await {
                 return Err("floor template superseded before local submission".into());
             }
+            observe_source("submitting", Some(nonce_bucket), Some(hash));
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
                 .await
                 .ok_or_else(|| format!("{PALW_PRODUCER_EXITING}: block {hash} was not submitted"))?
                 .map_err(|e| format!("the chain refused a block this node produced: {e}"))?;
             #[cfg(feature = "private-integration-config")]
             drop(local_turn);
+            observe_source("submitted", Some(nonce_bucket), Some(hash));
             // DRILL (`--palw-drill-answer-only`): the answer envelope, never the capture.
             let announced = palw_attempt_announcement_v1(material, envelope);
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;
