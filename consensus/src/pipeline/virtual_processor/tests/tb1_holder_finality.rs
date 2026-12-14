@@ -2438,8 +2438,57 @@ async fn exercise_prepared_exec_certificate(
         outbox.publish_panel_assignments(close.hash(), &panel_policy, &[(material, &assignment)]).unwrap();
         let (txs, ready) = prepare(node);
         assert!(ready);
-        let template = stable_panel::heartbeat_with_transactions(node, new_miner_data(), txs);
-        let panel_close = node.take(template, "PANEL close committing the indexed intake and signed material").await;
+        use kaspa_consensus_core::{
+            coinbase::{coinbase_payload_extra_data, palw_coinbase_marker},
+            merkle::{calc_hash_merkle_root, calc_hash_merkle_root_pre_crescendo},
+        };
+        let clocked = node.api().has_validation_time_for_test();
+        if clocked {
+            node.chain.ctx.simulated_time += node.config.params.target_time_per_block();
+            stable_panel::arm(node);
+        }
+        let expected_marker = cohort.commitment(panel_parent);
+        let carrier = txs[0].id();
+        let build = |miner_data| {
+            node.api()
+                .build_block_template(miner_data, Box::new(OnetimeTxSelector::new(txs.clone())), TemplateBuildMode::Standard)
+                .expect("standard PANEL close template")
+        };
+        let check = |block: &MutableBlock| {
+            assert_eq!(block.header.blue_score, round.close_blue_score);
+            let coinbase = &block.transactions[0];
+            let marker = coinbase_payload_extra_data(&coinbase.payload).and_then(palw_coinbase_marker);
+            assert_eq!(marker, Some(expected_marker));
+            assert!(block.transactions.iter().skip(1).any(|tx| tx.id() == carrier));
+            assert!(block.transactions.iter().all(Transaction::id_is_current));
+            let root = if node.config.params.crescendo_activation.is_active(block.header.daa_score) {
+                calc_hash_merkle_root(block.transactions.iter())
+            } else {
+                calc_hash_merkle_root_pre_crescendo(block.transactions.iter())
+            };
+            assert_eq!(block.header.hash_merkle_root, root);
+        };
+        let empty = new_miner_data();
+        assert!(empty.extra_data.is_empty());
+        let mut template = build(empty);
+        assert_eq!(template.selected_parent_hash, panel_parent);
+        assert_eq!(template.miner_data.extra_data.as_slice(), &expected_marker);
+        // The standard builder must commit the marker before the heartbeat
+        // adapter gets another chance to attach it.
+        check(&template.block);
+        let explicit = build(miner);
+        assert_eq!(explicit.miner_data.extra_data.as_slice(), &expected_marker);
+        check(&explicit.block);
+
+        node.nonce += 1;
+        template.block.header.nonce = node.nonce;
+        template.block.header.finalize();
+        let (template, _) = node.vp().heartbeat_adapt_block_template(template).expect("the heartbeat lane is open");
+        if clocked {
+            node.chain.ctx.simulated_time = node.chain.ctx.simulated_time.max(template.block.header.timestamp);
+            stable_panel::arm(node);
+        }
+        let panel_close = node.take(template.block, "PANEL close committing the indexed intake and signed material").await;
         let (_, retained) = node.chain.tip_state();
         let recorded = retained.tb1_panel_close(panel_close.hash()).expect("ordinary acceptance recorded the PANEL close");
         assert_eq!(recorded.closure().commitment(panel_parent), cohort.commitment(panel_parent));
