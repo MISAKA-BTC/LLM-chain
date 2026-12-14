@@ -342,7 +342,7 @@ mod tests {
         let mut outbox = large_queue(32);
         let batch = outbox.try_take_priority().unwrap();
         let mut samples = [Vec::new(), Vec::new()];
-        for iteration in 0..12 {
+        for iteration in 0..=100 {
             for lane in [iteration % 2, 1 - iteration % 2] {
                 let moves = batch.clone();
                 let start = Instant::now();
@@ -367,12 +367,12 @@ mod tests {
         for times in &mut samples {
             times.sort_unstable();
         }
-        eprintln!(
-            "court DA 32 x 90000 bytes, pool={}, median serial={}us flight={}us",
-            digest_pool().is_some(),
-            samples[0][5],
-            samples[1][5]
-        );
+        for (variant, times) in ["serial", "paired"].into_iter().zip(&samples) {
+            eprintln!(
+                "court_da variant={variant} pool={} packets=32 bytes_each=90000 samples={} p50_us={} p95_us={} p99_us={}",
+                digest_pool().is_some(), times.len(), times[49], times[94], times[98]
+            );
+        }
     }
 
     #[test]

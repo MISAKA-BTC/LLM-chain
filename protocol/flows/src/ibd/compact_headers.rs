@@ -101,11 +101,12 @@ mod tests {
     async fn compare_compact_header_dispatch() {
         let (proxy, db) = session(None);
         let hashes: Vec<_> = (1..=IBD_BATCH_SIZE as u64).map(BlockHash::from_u64_word).collect();
-        let rounds = 100;
-        for batched in [false, true] {
-            db.reads.store(0, Ordering::Relaxed);
-            let start = Instant::now();
-            for _ in 0..rounds {
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..=100 {
+            for lane in [round % 2, 1 - round % 2] {
+                let batched = lane == 1;
+                db.reads.store(0, Ordering::Relaxed);
+                let start = Instant::now();
                 let headers = if batched {
                     compact_headers(&proxy, &hashes, &[]).await.unwrap()
                 } else {
@@ -116,11 +117,19 @@ mod tests {
                     headers
                 };
                 assert!(headers.iter().map(|h| h.hash).eq(hashes.iter().copied()));
+                let elapsed = start.elapsed();
+                assert_eq!(db.reads.load(Ordering::Relaxed), hashes.len());
+                if round != 0 {
+                    samples[lane].push(elapsed.as_nanos());
+                }
             }
-            let elapsed = start.elapsed();
-            let reads = db.reads.load(Ordering::Relaxed);
-            assert_eq!(reads, rounds * hashes.len());
-            eprintln!("compact IBD batched={batched} reads={reads} elapsed_us={}", elapsed.as_micros());
+        }
+        for (variant, times) in ["serial", "batched"].into_iter().zip(&mut samples) {
+            times.sort_unstable();
+            eprintln!(
+                "compact_ibd variant={variant} headers={} samples={} p50_ns={} p95_ns={} p99_ns={}",
+                hashes.len(), times.len(), times[49], times[94], times[98]
+            );
         }
     }
 }
