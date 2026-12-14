@@ -38,9 +38,16 @@ pub mod palw_heartbeat_miner;
 pub mod palw_host_ledger;
 pub mod palw_improve_watch;
 pub mod palw_lane_watch;
+// Custody requires Unix file ownership, no-follow opens and local sockets.
+#[cfg(unix)]
 mod palw_tb1_holder;
-#[cfg(feature = "private-integration-config")]
+#[cfg(all(unix, feature = "private-integration-config"))]
 pub use palw_tb1_holder::{prepare_common_role_keys, review_common_recovery_funding, sign_common_recovery, sign_common_role_keys};
+#[cfg(not(unix))]
+pub fn enroll_tb1_holder(_params: &kaspa_consensus_core::config::params::Params, _root: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "TB1 enrollment requires Unix"))
+}
+#[cfg(unix)]
 pub use palw_tb1_holder::{request_common_release, check_successor_joint_custody, SuccessorCrossChecks, sign_testnet_model_vote, enroll_tb1_holder, successor_complaints, successor_dealer_custody};
 /// LG14-B (RFC-0014 §4–§5 on the legacy V2 route): the public localizer and the producer's responder for the legacy held DA units.
 pub mod palw_legacy_held_v2;

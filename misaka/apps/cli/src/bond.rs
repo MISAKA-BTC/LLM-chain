@@ -757,7 +757,7 @@ pub async fn assign_capital(
     let signature = key.sign_with_context(message.as_byte_slice(), PALW_CAPITAL_ASSIGNMENT_MLDSA87_CONTEXT_V1).to_vec();
     let object = PalwConsensusObjectV2::BondCapitalAssignedV1 { bond, assignments, sequence: 1, signature };
     let bytes = borsh::to_vec(&object).map_err(|e| error(e.to_string()))?;
-    crate::paid_submission::persist_new(out, |file| file.write_all(&bytes).map_err(|e| error(e.to_string())))?;
+    crate::new_output::persist_new(out, |file| file.write_all(&bytes).map_err(|e| error(e.to_string())))?;
     match ctx.output {
         OutputFormat::Json => println!("{}", serde_json::json!({
             "bond": bond_text, "class": class.to_string(), "amountSompi": amount, "sequence": 1,

@@ -56,14 +56,7 @@ fn write_new_json(path: &Path, value: &impl Serialize) -> CliResult {
     persist_new(path, |file| serde_json::to_writer(file, value).map_err(error))
 }
 
-pub(crate) fn persist_new(path: &Path, write: impl FnOnce(&mut File) -> CliResult) -> CliResult {
-    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut pending = tempfile::NamedTempFile::new_in(directory).map_err(error)?;
-    write(pending.as_file_mut())?;
-    pending.as_file().sync_all().map_err(error)?;
-    pending.persist_noclobber(path).map_err(error)?;
-    File::open(directory).and_then(|dir| dir.sync_all()).map_err(error)
-}
+pub(crate) use crate::new_output::persist_new;
 
 async fn spendable_fee_input(node: &wallet::NodeView, funding: &Path) -> Result<misaka_cli::paid_hex64::Funding, CliError> {
     use misaka_cli::paid_hex64;

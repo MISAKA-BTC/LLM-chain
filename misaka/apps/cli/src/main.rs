@@ -31,6 +31,7 @@ mod key_roles;
 mod keys;
 /// `palw claim` — what became of a free-prompt claim: its phase on the chain, and the next step.
 mod model_preflight;
+mod new_output;
 mod node;
 mod ollama;
 /// ADR-0122: `mining`, `doctor`, `work` — the operator surface over the components.
