@@ -142,8 +142,42 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
             })
             .collect();
         let votes: Vec<_> = indices.iter().copied().zip(sigs.iter().map(Vec::as_slice)).collect();
+        // Package only the replies in hand. The other roster seats are
+        // neither part of the transfer nor required for verification.
+        let manifest = VoteManifest::from_votes(&ctx, &votes).unwrap();
+        let id = manifest.id();
+        let bytes = sigs.iter().map(Vec::len).sum::<usize>();
+        let rows = manifest.rows();
+        let sibling = FrozenDecision { parent: hash(404), ..ctx };
+        assert!(matches!(VoteBatch::open(sibling, daa, id, rows, bytes), Err(Rejection::WrongBatch)));
+        assert!(matches!(VoteBatch::open(ctx, daa, id, rows, bytes - 1), Err(Rejection::InsufficientReservation)));
+        assert!(matches!(VoteBatch::open(ctx, daa, id, &rows[1..], bytes), Err(Rejection::InsufficientQuorum)));
+        let mut reordered = rows.to_vec();
+        reordered.swap(0, 1);
+        assert!(matches!(VoteBatch::open(ctx, daa, id, &reordered, bytes), Err(Rejection::InvalidVotes)));
+        reordered[0] = reordered[1];
+        assert!(matches!(VoteBatch::open(ctx, daa, id, &reordered, bytes), Err(Rejection::InvalidVotes)));
+        let mut batch = VoteBatch::open(ctx, daa, id, rows, bytes).unwrap();
+        let (first, sig) = votes[0];
+        assert_eq!(batch.receive(daa, hash(405), first, sig), Err(Rejection::WrongBatch));
+        assert_eq!(batch.receive(daa, id, 2, sig), Err(Rejection::InvalidVotes));
+        assert_eq!(batch.receive(daa, id, first, &sig[1..]), Err(Rejection::InvalidVotes));
+        assert_eq!(batch.receive(daa, id, first, votes[1].1), Err(Rejection::WrongBatch));
+        for &(index, signature) in votes[1..].iter().rev() {
+            assert_eq!(batch.receive(daa, id, index, signature), Ok(Receipt::Stored));
+            assert_eq!(batch.receive(daa, id, index, signature), Ok(Receipt::Replay));
+        }
+        assert_eq!(batch.verify_update(&ctx, daa), Err(Rejection::IncompleteBatch));
+        assert_eq!(batch.receive(daa, id, first, sig), Ok(Receipt::Stored));
+        assert_eq!(batch.receive(daa, id, first, votes[1].1), Err(Rejection::WrongBatch));
+        assert_eq!(batch.verify_update(&sibling, daa), Err(Rejection::WrongBatch));
+        assert_eq!(batch.verify_update(&ctx, daa + 1), Err(Rejection::ActivationWindowMissed));
+        assert_eq!(batch.receive(ctx.expires_daa + 1, id, first, sig), Err(Rejection::OutsideVotingWindow));
+        assert_eq!(batch.verify_update(&ctx, ctx.expires_daa + 1), Err(Rejection::OutsideVotingWindow));
         match ctx.authority {
             Authority::FreezeMlDsa87 { .. } => {
+                assert_eq!(batch.verify_update(&ctx, daa), Err(Rejection::WrongRecoveryContext));
+                assert!(matches!(batch.verify_freeze(ctx, daa, plan, hash(506)), Err(Rejection::WrongRecoveryContext)));
                 assert_eq!(ctx.verify_update(daa, &votes), Err(Rejection::WrongRecoveryContext));
                 for changed in [
                     EmergencyPlan { restrictions: hash(502), ..plan },
@@ -155,12 +189,14 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
                 let stale = FrozenDecision { roster_generation: 6, ..ctx };
                 assert!(matches!(plan.verify_freeze(pin, stale, daa, &votes), Err(Rejection::WrongRecoveryContext)));
                 assert!(matches!(plan.verify_freeze(hash(504), ctx, daa, &votes), Err(Rejection::WrongRecoveryContext)));
-                verified = Some(plan.verify_freeze(pin, ctx, daa, &votes).unwrap());
+                verified = Some(batch.verify_freeze(ctx, daa, plan, pin).unwrap());
             }
             Authority::ActivateRecovery { .. } => {
                 assert_eq!(ctx.verify_update(daa, &votes), Err(Rejection::WrongRecoveryContext));
                 let proof = verified.as_ref().unwrap();
-                assert_eq!(proof.verify_successor(Some(freeze_id), &ctx, daa, &votes), Ok(()));
+                assert_eq!(batch.verify_update(&ctx, daa), Err(Rejection::WrongRecoveryContext));
+                assert_eq!(batch.verify_successor(&ctx, daa, proof, None), Err(Rejection::WrongRecoveryContext));
+                assert_eq!(batch.verify_successor(&ctx, daa, proof, Some(freeze_id)), Ok(()));
                 for absent in [None, Some(hash(44))] {
                     assert_eq!(proof.verify_successor(absent, &ctx, daa, &votes), Err(Rejection::WrongRecoveryContext));
                 }
@@ -178,7 +214,23 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
                     );
                 }
             }
-            _ => assert_eq!(ctx.verify_update(daa, &votes), Ok(())),
+            _ => {
+                assert_eq!(batch.verify_update(&ctx, daa), Ok(()));
+                // A manifest can bind invalid bytes. Even a valid quorum
+                // below the declared size cannot excuse a missing or bad row.
+                if ctx.roster.len() == 4 {
+                    let mut extra = votes.clone();
+                    extra.insert(2, (2, sig));
+                    let larger = VoteManifest::from_votes(&ctx, &extra).unwrap();
+                    let mut full = VoteBatch::open(ctx, daa, larger.id(), larger.rows(), bytes + sig.len()).unwrap();
+                    for &(index, signature) in &votes {
+                        full.receive(daa, larger.id(), index, signature).unwrap();
+                    }
+                    assert_eq!(full.verify_update(&ctx, daa), Err(Rejection::IncompleteBatch));
+                    full.receive(daa, larger.id(), 2, sig).unwrap();
+                    assert_eq!(full.verify_update(&ctx, daa), Err(Rejection::InvalidSignature));
+                }
+            }
         }
         assert_eq!(ctx.verify_yes(daa, &votes[..votes.len() - 1]), Err(Rejection::InsufficientQuorum));
         for other in [

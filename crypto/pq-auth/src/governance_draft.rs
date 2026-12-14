@@ -82,6 +82,28 @@ pub enum Rejection {
     InvalidVotes,
     InvalidSignature,
     WrongRecoveryContext,
+    WrongBatch,
+    InsufficientReservation,
+    IncompleteBatch,
+}
+
+fn signature_len(policy: SignaturePolicy) -> Result<usize, Rejection> {
+    match policy {
+        SignaturePolicy::Both => Ok(SIGNATURE_PAIR_BYTES),
+        SignaturePolicy::SlhDsaShake256s => Ok(slh::SIG_LEN),
+        SignaturePolicy::MlDsa87 => Err(Rejection::Halted),
+    }
+}
+
+/// Only called with the authenticated roster size checked by transcript().
+fn check_indices<T>(n: usize, rows: &[(u8, T)]) -> Result<(), Rejection> {
+    if rows.len() < 2 * ((n - 1) / 3) + 1 {
+        return Err(Rejection::InsufficientQuorum);
+    }
+    if rows.len() > n || rows.windows(2).any(|pair| pair[0].0 >= pair[1].0) || rows.iter().any(|(i, _)| usize::from(*i) >= n) {
+        return Err(Rejection::InvalidVotes);
+    }
+    Ok(())
 }
 
 impl FrozenDecision<'_> {
@@ -151,6 +173,16 @@ impl FrozenDecision<'_> {
         Ok((blake2b_512_keyed(domain, &body), domain, policy))
     }
 
+    fn check_window(&self, accepting_daa: u64) -> Result<(), Rejection> {
+        if !(self.opens_daa..=self.expires_daa).contains(&accepting_daa) {
+            return Err(Rejection::OutsideVotingWindow);
+        }
+        if self.activation_daa <= accepting_daa || self.activation_daa - accepting_daa < self.minimum_notice {
+            return Err(Rejection::ActivationWindowMissed);
+        }
+        Ok(())
+    }
+
     /// Recovery has no public generic quorum-only entry point.
     pub fn verify_update(&self, accepting_daa: u64, votes: &[(u8, &[u8])]) -> Result<(), Rejection> {
         match self.authority {
@@ -167,26 +199,11 @@ impl FrozenDecision<'_> {
     /// Only votes are untrusted. Use the accepting header's DAA. Indices
     /// refer to the frozen order. Each ordinary vote contains both signatures.
     fn verify_yes(&self, accepting_daa: u64, votes: &[(u8, &[u8])]) -> Result<(), Rejection> {
-        if !(self.opens_daa..=self.expires_daa).contains(&accepting_daa) {
-            return Err(Rejection::OutsideVotingWindow);
-        }
-        if self.activation_daa <= accepting_daa || self.activation_daa - accepting_daa < self.minimum_notice {
-            return Err(Rejection::ActivationWindowMissed);
-        }
+        self.check_window(accepting_daa)?;
         let (digest, domain, policy) = self.transcript()?;
-        let n = self.roster.len();
-        if votes.len() < 2 * ((n - 1) / 3) + 1 {
-            return Err(Rejection::InsufficientQuorum);
-        }
-        let len = match policy {
-            SignaturePolicy::Both => SIGNATURE_PAIR_BYTES,
-            SignaturePolicy::SlhDsaShake256s => slh::SIG_LEN,
-            SignaturePolicy::MlDsa87 => return Err(Rejection::Halted),
-        };
-        if votes.len() > n
-            || votes.windows(2).any(|pair| pair[0].0 >= pair[1].0)
-            || votes.iter().any(|(i, sig)| usize::from(*i) >= n || sig.len() != len)
-        {
+        check_indices(self.roster.len(), votes)?;
+        let len = signature_len(policy)?;
+        if votes.iter().any(|(_, sig)| sig.len() != len) {
             return Err(Rejection::InvalidVotes);
         }
         for &(index, signature) in votes {
@@ -229,8 +246,13 @@ impl EmergencyPlan {
         }
         let mut bytes = Vec::new();
         for id in [
-            ctx.network, ctx.genesis, ctx.prior_policy, self.restrictions,
-            self.frozen_policy, self.successor_policy, self.successor_descriptor,
+            ctx.network,
+            ctx.genesis,
+            ctx.prior_policy,
+            self.restrictions,
+            self.frozen_policy,
+            self.successor_policy,
+            self.successor_descriptor,
         ] {
             if id == Hash64::default() {
                 return Err(Rejection::WrongRecoveryContext);
@@ -304,6 +326,151 @@ impl VerifiedFreeze<'_> {
             return Err(Rejection::WrongRecoveryContext);
         }
         next.verify_yes(daa, votes)
+    }
+}
+
+/// Transport metadata for votes already received, never an assignment of
+/// required voters before a ballot. Any canonical quorum can be packaged.
+/// This draft defines no wire encoding and carries no authority of its own.
+pub struct VoteManifest {
+    decision: Hash64,
+    rows: Vec<(u8, Hash64)>,
+    id: Hash64,
+}
+
+fn signature_id(bytes: &[u8]) -> Hash64 {
+    blake2b_512_keyed(b"MISAKA/draft/crypto/seat-signature", bytes)
+}
+
+impl VoteManifest {
+    pub fn from_votes(decision: &FrozenDecision<'_>, votes: &[(u8, &[u8])]) -> Result<Self, Rejection> {
+        let (digest, _, policy) = decision.transcript()?;
+        check_indices(decision.roster.len(), votes)?;
+        let len = signature_len(policy)?;
+        if votes.iter().any(|(_, sig)| sig.len() != len) {
+            return Err(Rejection::InvalidVotes);
+        }
+        let rows = votes.iter().map(|&(index, sig)| (index, signature_id(sig))).collect();
+        Ok(Self::new(digest, rows))
+    }
+
+    fn new(decision: Hash64, rows: Vec<(u8, Hash64)>) -> Self {
+        let mut bytes = decision.as_byte_slice().to_vec();
+        bytes.push(rows.len() as u8);
+        for (index, hash) in &rows {
+            bytes.push(*index);
+            bytes.extend_from_slice(hash.as_byte_slice());
+        }
+        let id = blake2b_512_keyed(b"MISAKA/draft/crypto/vote-batch", &bytes);
+        Self { decision, rows, id }
+    }
+
+    pub fn id(&self) -> Hash64 {
+        self.id
+    }
+
+    pub fn rows(&self) -> &[(u8, Hash64)] {
+        &self.rows
+    }
+}
+
+/// One bounded in-memory reassembly. Global reservations, ingress limits,
+/// persistence and releasing expired batches belong to the transport layer.
+/// Receipt of a seat (including the last one) never authorizes a decision.
+pub struct VoteBatch<'a> {
+    context: FrozenDecision<'a>,
+    manifest: VoteManifest,
+    parts: Vec<Option<Box<[u8]>>>,
+    len: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receipt {
+    Stored,
+    Replay,
+}
+
+impl<'a> VoteBatch<'a> {
+    /// The reservation covers signature bytes only. Bound metadata by the
+    /// frozen roster before copying any untrusted rows.
+    pub fn open(
+        context: FrozenDecision<'a>,
+        daa: u64,
+        batch_id: Hash64,
+        rows: &[(u8, Hash64)],
+        reserved_signature_bytes: usize,
+    ) -> Result<Self, Rejection> {
+        context.check_window(daa)?;
+        let (digest, _, policy) = context.transcript()?;
+        check_indices(context.roster.len(), rows)?;
+        let len = signature_len(policy)?;
+        if rows.len() > reserved_signature_bytes / len {
+            return Err(Rejection::InsufficientReservation);
+        }
+        let manifest = VoteManifest::new(digest, rows.to_vec());
+        if manifest.id != batch_id {
+            return Err(Rejection::WrongBatch);
+        }
+        Ok(Self { context, manifest, parts: vec![None; rows.len()], len })
+    }
+
+    pub fn receive(&mut self, daa: u64, batch_id: Hash64, seat: u8, signature: &[u8]) -> Result<Receipt, Rejection> {
+        self.context.check_window(daa)?;
+        if batch_id != self.manifest.id {
+            return Err(Rejection::WrongBatch);
+        }
+        let i = self.manifest.rows.binary_search_by_key(&seat, |row| row.0).map_err(|_| Rejection::InvalidVotes)?;
+        if signature.len() != self.len {
+            return Err(Rejection::InvalidVotes);
+        }
+        if let Some(stored) = &self.parts[i] {
+            return if stored.as_ref() == signature { Ok(Receipt::Replay) } else { Err(Rejection::WrongBatch) };
+        }
+        if signature_id(signature) != self.manifest.rows[i].1 {
+            return Err(Rejection::WrongBatch);
+        }
+        self.parts[i] = Some(signature.into());
+        Ok(Receipt::Stored)
+    }
+
+    /// Re-resolve the decision at the selected parent before finishing. The
+    /// transport digest only detects mixing. Always verify every signature
+    /// through the operation-specific entry point, including any above q.
+    fn votes(&self, current: &FrozenDecision<'_>, daa: u64) -> Result<Vec<(u8, &[u8])>, Rejection> {
+        current.check_window(daa)?;
+        if current.transcript()?.0 != self.manifest.decision {
+            return Err(Rejection::WrongBatch);
+        }
+        self.manifest
+            .rows
+            .iter()
+            .zip(&self.parts)
+            .map(|(&(seat, _), part)| Ok((seat, part.as_deref().ok_or(Rejection::IncompleteBatch)?)))
+            .collect()
+    }
+
+    pub fn verify_update(&self, current: &FrozenDecision<'_>, daa: u64) -> Result<(), Rejection> {
+        current.verify_update(daa, &self.votes(current, daa)?)
+    }
+
+    pub fn verify_freeze<'b>(
+        &self,
+        current: FrozenDecision<'b>,
+        daa: u64,
+        plan: EmergencyPlan,
+        enrolled_plan: Hash64,
+    ) -> Result<VerifiedFreeze<'b>, Rejection> {
+        plan.verify_freeze(enrolled_plan, current, daa, &self.votes(&current, daa)?)
+    }
+
+    pub fn verify_successor(
+        &self,
+        current: &FrozenDecision<'_>,
+        daa: u64,
+        freeze: &VerifiedFreeze<'_>,
+        selected_freeze: Option<Hash64>,
+    ) -> Result<(), Rejection> {
+        freeze.verify_successor(selected_freeze, current, daa, &self.votes(current, daa)?)
     }
 }
 
