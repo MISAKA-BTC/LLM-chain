@@ -62,7 +62,7 @@ fn service_filter_cost() {
     for stride in [1024, 16] {
         let (body, candidates) = fixture(1024, stride);
         let winner = candidates.first().copied();
-        let mut nanos = [0u128; 2];
+        let mut nanos = [Vec::new(), Vec::new()];
         for round in 0..256 {
             for index in [round % 2, 1 - round % 2] {
                 let mut input = black_box(body.clone());
@@ -73,10 +73,16 @@ fn service_filter_cost() {
                     defer_service_rows(&mut input.0, &mut input.1, &candidates, winner);
                 }
                 black_box(&input);
-                nanos[index] += start.elapsed().as_nanos();
+                nanos[index].push(start.elapsed().as_nanos());
                 assert_eq!(input.0.len(), 1025 - candidates.len());
             }
         }
-        eprintln!("rows=1024 candidates={} iterations=256 previous_ns={} in_place_ns={}", candidates.len(), nanos[0], nanos[1]);
+        for (variant, values) in ["previous", "in_place"].into_iter().zip(&mut nanos) {
+            values.sort_unstable();
+            eprintln!(
+                "service_filter variant={variant} rows=1024 candidates={} samples=256 p50_ns={} p95_ns={} p99_ns={}",
+                candidates.len(), values[127], values[243], values[253]
+            );
+        }
     }
 }

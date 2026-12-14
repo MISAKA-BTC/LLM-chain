@@ -86,14 +86,28 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
             dealer
         };
-        let start = Instant::now();
-        let serial: Vec<_> = (0..40).map(read).collect();
-        let serial_time = start.elapsed();
-        let start = Instant::now();
-        let paired: Vec<_> = (0..40).step_by(2)
-            .flat_map(|first| prepare([true; 2], |i| read(first + i))).flatten().collect();
-        let paired_time = start.elapsed();
-        assert_eq!(serial, paired);
-        eprintln!("TB1 simulated storage, 40 reads: serial={serial_time:?} paired={paired_time:?}");
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..=100 {
+            for lane in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                let result = if lane == 0 {
+                    [Some(read(0)), Some(read(1))]
+                } else {
+                    prepare([true; 2], read)
+                };
+                let elapsed = start.elapsed();
+                assert_eq!(result, [Some(0), Some(1)]);
+                if round != 0 {
+                    samples[lane].push(elapsed.as_micros());
+                }
+            }
+        }
+        for (variant, times) in ["serial", "paired"].into_iter().zip(&mut samples) {
+            times.sort_unstable();
+            eprintln!(
+                "tb1_simulated_io variant={variant} reads=2 samples=100 p50_us={} p95_us={} p99_us={}",
+                times[49], times[94], times[98]
+            );
+        }
     }
 }
