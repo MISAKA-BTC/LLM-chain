@@ -1,3 +1,4 @@
+import io
 import json
 import signal
 import tempfile
@@ -12,6 +13,22 @@ import testnet12_role_recovery as recovery
 
 
 class RoleRecovery(unittest.TestCase):
+    def test_candidate_preview_remains_one_plan_without_starting_a_node(self):
+        plan = dict(capacityGate="MEETS_SUPPLIED_BOUND", missingEvents=[])
+        control = SimpleNamespace(prepare=Mock(return_value=plan))
+        check = Mock(binary="/candidate", review={"tools": {"node": {"path": "/original"}}})
+        with tempfile.TemporaryDirectory() as out:
+            argv = ["recover", "--control-dir", out, "--destination", out, "--additional-growth-bytes", "1",
+                    "--candidate-node", "/candidate", "--candidate-sha256", "b" * 64]
+            with (patch.object(sys, "argv", argv), patch.object(recovery.os, "umask"),
+                  patch.object(recovery, "load_controls", return_value=(control, None)),
+                  patch.object(recovery, "Recovery", return_value=check),
+                  patch.object(sys, "stdout", io.StringIO()) as stdout, patch.object(sys, "stderr", io.StringIO()) as stderr):
+                self.assertEqual(recovery.main(), 0)
+                self.assertEqual(json.loads(stdout.getvalue()), plan)
+                self.assertEqual(json.loads(stderr.getvalue())["candidate"]["sha256"], "b" * 64)
+                check.run.assert_not_called()
+
     def test_mac_stack_before_node_launch(self):
         import resource
         ceiling = 65520 * 1024

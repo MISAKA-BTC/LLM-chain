@@ -420,7 +420,8 @@ def main():
     if args.candidate_node is not None:
         comparison = dict(original=recovery.review["tools"]["node"],
                           candidate=dict(path=recovery.binary, sha256=args.candidate_sha256))
-        print(json.dumps(comparison), flush=True)
+        # Inspection stdout is one plan consumed by the recovery launcher.
+        print(json.dumps(comparison), file=sys.stdout if args.execute else sys.stderr, flush=True)
         if args.execute:
             save(args.destination / "comparison.json", comparison)
     if not args.execute:
