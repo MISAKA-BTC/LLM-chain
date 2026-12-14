@@ -3,11 +3,11 @@
 //! block, reserves total resources, and authenticates the payer's binding.
 //! Missing local data must defer inspection before calling these functions.
 //! A missing frame in the actual block is invalid.
-use super::{Authority, EmergencyPlan, FrozenDecision, Rejection, VerifiedFreeze, VoteBatch, VoteManifest};
+use super::{Authority, EmergencyPlan, FrozenDecision, Rejection, VerifiedFreeze, VoteBatch, VoteManifest, check_indices};
 use fips205::slh_dsa_shake_256s as slh;
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 
-const LABEL: &[u8] = b"PQVOTE/V1";
+pub const LABEL: &[u8] = b"PQVOTE/V1";
 pub const HEADER_BYTES: usize = LABEL.len() + 1 + 64 + 64 + 2;
 pub const SEAT_BYTES: usize = 1 + slh::SIG_LEN;
 
@@ -26,10 +26,18 @@ impl Purpose {
         }
     }
 
-    fn label(self) -> u8 {
+    pub const fn label(self) -> u8 {
         match self {
             Self::Freeze => b'F',
             Self::Activate => b'A',
+        }
+    }
+
+    pub const fn from_label(label: u8) -> Option<Self> {
+        match label {
+            b'F' => Some(Self::Freeze),
+            b'A' => Some(Self::Activate),
+            _ => None,
         }
     }
 }
@@ -69,6 +77,42 @@ fn rows_per_frame(limit: usize) -> Result<usize, Error> {
         return Err(Error::Capacity);
     }
     Ok(count.min(64))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameLayout {
+    purpose: Purpose,
+    width: usize,
+    votes: usize,
+}
+
+impl FrameLayout {
+    /// Determine the exact wire lengths without collecting vote signatures.
+    /// Callers must source the decision and frame limit from the selected
+    /// view. This checks the proposed seat set, not their authorization.
+    pub fn plan(ctx: &FrozenDecision<'_>, daa: u64, seats: &[u8], max_frame_bytes: usize) -> Result<Self, Error> {
+        let purpose = Purpose::for_decision(ctx)?;
+        ctx.check_window(daa)?;
+        ctx.transcript()?;
+        if seats.len() > ctx.roster.len() {
+            return Err(Rejection::InvalidVotes.into());
+        }
+        let rows: Vec<_> = seats.iter().map(|&seat| (seat, ())).collect();
+        check_indices(ctx.roster.len(), &rows)?;
+        Ok(Self { purpose, width: rows_per_frame(max_frame_bytes)?, votes: seats.len() })
+    }
+
+    pub fn purpose(self) -> Purpose {
+        self.purpose
+    }
+
+    fn frame_count(self) -> usize {
+        self.votes.div_ceil(self.width)
+    }
+
+    pub fn frame_lengths(self) -> impl Iterator<Item = usize> {
+        (0..self.frame_count()).map(move |index| HEADER_BYTES + (self.votes - index * self.width).min(self.width) * SEAT_BYTES)
+    }
 }
 
 fn header(purpose: Purpose, decision: Hash64, manifest: Hash64, index: u8, total: u8) -> Vec<u8> {
@@ -131,7 +175,8 @@ pub fn package(ctx: &FrozenDecision<'_>, votes: &[(u8, &[u8])], max_frame_bytes:
     let purpose = Purpose::for_decision(ctx)?;
     let width = rows_per_frame(max_frame_bytes)?;
     let manifest = VoteManifest::from_votes(ctx, votes)?;
-    let count = votes.len().div_ceil(width) as u8;
+    let layout = FrameLayout { purpose, width, votes: votes.len() };
+    let count = layout.frame_count() as u8;
     let mut frames = Vec::with_capacity(usize::from(count));
     for (index, chunk) in votes.chunks(width).enumerate() {
         let mut frame = header(purpose, manifest.decision, manifest.id(), index as u8, count);
@@ -284,6 +329,13 @@ mod tests {
             },
             ..stop
         };
+        let expected_seats: Vec<_> = (0..q as u8).collect();
+        let planned = FrameLayout::plan(&stop, 17, &expected_seats, CAP).unwrap();
+        assert_eq!(planned.purpose(), Purpose::Freeze);
+        assert_eq!(FrameLayout::plan(&stop, 18, &expected_seats, CAP), Err(Rejection::OutsideVotingWindow.into()));
+        assert_eq!(FrameLayout::plan(&stop, 17, &expected_seats[..q - 1], CAP), Err(Rejection::InsufficientQuorum.into()));
+        assert_eq!(FrameLayout::plan(&stop, 17, &expected_seats, HEADER_BYTES + SEAT_BYTES - 1), Err(Error::Capacity));
+        assert_eq!(FrameLayout::plan(&stop, 17, &[0, 0, 1, 2, 3][..q], CAP), Err(Rejection::InvalidVotes.into()));
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([52; 32]);
         let mut sign = |ctx: &FrozenDecision<'_>, count: usize| {
             let (id, domain, _) = ctx.transcript().unwrap();
@@ -296,6 +348,7 @@ mod tests {
         let signed: Vec<_> = signatures.iter().enumerate().map(|(i, sig)| (i as u8, sig.as_slice())).collect();
         let votes = &signed[..q];
         let (binding, frames) = package(&stop, votes, CAP).unwrap();
+        assert!(planned.frame_lengths().eq(frames.iter().map(Vec::len)));
         assert_eq!(binding.decision, stop_id);
         assert_eq!(frames.len(), q.div_ceil(2));
         assert_eq!(frames[0].len(), CAP);

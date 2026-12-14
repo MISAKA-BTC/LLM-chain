@@ -353,13 +353,8 @@ impl<'a> ActivationView<'a> {
             return Err(reject());
         }
         let mut cost = self.block.measure(params, tx, c, a).map_err(|_| reject())?;
-        // The validator and the final preview each verify the current votes
-        // and payer and reconstitute the prior freeze from its signed frames.
-        let extra = cost.slh_verifications.checked_add(2 * u64::from(self.prior.block.binding.vote_count)).ok_or_else(reject)?;
-        let work = extra.checked_mul(self.block.parent.budget.slh_verify_work).ok_or_else(reject)?;
-        cost.remaining.0[2] = cost.remaining.0[2].checked_sub(work).ok_or_else(reject)?;
-        cost.required.0[2] = cost.required.0[2].checked_add(work).ok_or_else(reject)?;
-        cost.slh_verifications = cost.slh_verifications.checked_add(extra).ok_or_else(reject)?;
+        transport_capacity::charge_activation_rechecks(&mut cost, self.block.parent.budget, self.prior.block.binding.vote_count)
+            .map_err(|_| reject())?;
         Ok(cost)
     }
     pub fn preview(

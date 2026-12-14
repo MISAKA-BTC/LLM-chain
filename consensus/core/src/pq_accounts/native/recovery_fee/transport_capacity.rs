@@ -1,7 +1,7 @@
 //! Isolated same-block recovery capacity. These checks neither authenticate
 //! votes nor reserve a slot. The caller must verify the canonical manifest,
 //! exact seats, fee authority and signatures in the same selected view.
-use super::isolated_v1;
+use super::{isolated_v1, transport::PAYLOAD_BYTES};
 pub use crate::palw_tb1::stage_capacity::Resources;
 use crate::{
     config::params::Params,
@@ -14,10 +14,13 @@ use crate::{
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
     tx::VerifiableTransaction,
 };
-use misaka_pq_auth::account::{KEY_PAIR_BYTES, SIGNATURE_PAIR_BYTES, recovery_fee::Operation};
-
-const HEADER: usize = 140;
-const ROW: usize = 1 + SIGNATURE_PAIR_BYTES - MLDSA87_SIGNATURE_LEN;
+use misaka_pq_auth::{
+    account::{KEY_PAIR_BYTES, recovery_fee::Operation},
+    governance_draft::{
+        Authority, FrozenDecision, Rejection,
+        transport::{Binding, Error as VoteError, FrameLayout, HEADER_BYTES, LABEL, Purpose, SEAT_BYTES},
+    },
+};
 
 /// Disjoint claims in the selected block, including consumed capacity and
 /// retained stock. The final field sums all protected native storage Mass.
@@ -63,6 +66,7 @@ pub enum Error {
     OutsideWindow,
     InvalidTransaction,
     InvalidFragments,
+    InvalidVotePlan,
     InvalidFee,
     WrongStorageMass,
     OverTransactionLimit,
@@ -72,7 +76,7 @@ pub enum Error {
     Overflow,
 }
 
-fn fragments_cost(fragments: &[&[u8]]) -> Result<(u8, u64, Vec<u64>), Error> {
+fn fragments_cost(fragments: &[&[u8]]) -> Result<(Purpose, u64, Vec<u64>), Error> {
     if fragments.is_empty() || fragments.len() > PALW_OBJECT_CHUNK_MAX_COUNT as usize {
         return Err(Error::InvalidFragments);
     }
@@ -81,17 +85,16 @@ fn fragments_cost(fragments: &[&[u8]]) -> Result<(u8, u64, Vec<u64>), Error> {
     let mut lengths = Vec::with_capacity(fragments.len());
     for (index, &part) in fragments.iter().enumerate() {
         if part.len() > PALW_OBJECT_CHUNK_MAX_BYTES
-            || part.len() < HEADER + ROW
-            || (part.len() - HEADER) % ROW != 0
-            || !part.starts_with(b"PQVOTE/V1")
-            || !matches!(part[9], b'F' | b'A')
-            || part[..138] != fragments[0][..138]
-            || part[138] as usize != index
-            || part[139] as usize != fragments.len()
+            || part.len() < HEADER_BYTES + SEAT_BYTES
+            || (part.len() - HEADER_BYTES) % SEAT_BYTES != 0
+            || !part.starts_with(LABEL)
+            || part[..HEADER_BYTES - 2] != fragments[0][..HEADER_BYTES - 2]
+            || part[HEADER_BYTES - 2] as usize != index
+            || part[HEADER_BYTES - 1] as usize != fragments.len()
         {
             return Err(Error::InvalidFragments);
         }
-        for row in part[HEADER..].chunks_exact(ROW) {
+        for row in part[HEADER_BYTES..].chunks_exact(SEAT_BYTES) {
             if row[0] >= 64 || previous.is_some_and(|seat| seat >= row[0]) {
                 return Err(Error::InvalidFragments);
             }
@@ -100,7 +103,66 @@ fn fragments_cost(fragments: &[&[u8]]) -> Result<(u8, u64, Vec<u64>), Error> {
         }
         lengths.push(part.len() as u64);
     }
-    Ok((fragments[0][9], votes, lengths))
+    let purpose = Purpose::from_label(fragments[0][LABEL.len()]).ok_or(Error::InvalidFragments)?;
+    Ok((purpose, votes, lengths))
+}
+
+/// Inputs for planning one isolated same-block ballot from the selected view.
+/// The prior binding, when required, comes from the original selected freeze.
+pub struct VotePlan<'a> {
+    pub decision: FrozenDecision<'a>,
+    pub seats: &'a [u8],
+    pub max_frame_bytes: usize,
+    pub prior_freeze: Option<Binding>,
+}
+
+/// Reject an oversized ballot before requesting signatures. The carrier
+/// template must have the exact final input and output layout, including the
+/// fixed-size witness slots, fee terms, payload width and storage Mass. Its
+/// populated inputs and the budget must come from the same selected view.
+/// Success establishes resource fit for that view and layout only. Inclusion
+/// must still recheck the live reservations and authenticate all material.
+pub fn preflight_before_signing(
+    params: &Params,
+    template: &impl VerifiableTransaction,
+    plan: &VotePlan<'_>,
+    daa: u64,
+    budget: &Budget,
+) -> Result<Report, Error> {
+    check_budget(params, daa, budget)?;
+    if template.tx().payload.len() != PAYLOAD_BYTES || plan.max_frame_bytes as u64 > PALW_STANDARD_TX_BYTES {
+        return Err(Error::InvalidVotePlan);
+    }
+    let layout = FrameLayout::plan(&plan.decision, daa, plan.seats, plan.max_frame_bytes).map_err(|error| match error {
+        VoteError::Verification(Rejection::OutsideVotingWindow) => Error::OutsideWindow,
+        _ => Error::InvalidVotePlan,
+    })?;
+    let prior_votes = match (plan.decision.authority, plan.prior_freeze) {
+        (Authority::FreezeMlDsa87 { .. }, None) => None,
+        (Authority::ActivateRecovery { freeze_decision, .. }, Some(prior))
+            if prior.purpose == Purpose::Freeze && prior.decision == freeze_decision && (3..=64).contains(&prior.vote_count) =>
+        {
+            Some(prior.vote_count)
+        }
+        _ => return Err(Error::InvalidVotePlan),
+    };
+    let lengths: Vec<_> = layout.frame_lengths().collect();
+    if lengths.len() > PALW_OBJECT_CHUNK_MAX_COUNT as usize || lengths.iter().any(|&len| len > PALW_OBJECT_CHUNK_MAX_BYTES) {
+        return Err(Error::InvalidFragments);
+    }
+    let mut report = measure(
+        params,
+        template,
+        layout.purpose(),
+        plan.seats.len() as u64,
+        lengths.into_iter().map(|len| len as u64).collect(),
+        daa,
+        budget,
+    )?;
+    if let Some(prior_votes) = prior_votes {
+        charge_activation_rechecks(&mut report, budget, prior_votes)?;
+    }
+    Ok(report)
 }
 
 pub fn preflight(
@@ -110,6 +172,12 @@ pub fn preflight(
     daa: u64,
     budget: &Budget,
 ) -> Result<Report, Error> {
+    check_budget(params, daa, budget)?;
+    let (purpose, votes, lengths) = fragments_cost(fragments)?;
+    measure(params, tx, purpose, votes, lengths, daa, budget)
+}
+
+fn check_budget(params: &Params, daa: u64, budget: &Budget) -> Result<(), Error> {
     if budget.total.0.contains(&u64::MAX)
         || budget.storage_mass == u64::MAX
         || budget.ml_verify_work == 0
@@ -123,7 +191,18 @@ pub fn preflight(
     if !(budget.opens_daa..=budget.expires_daa).contains(&daa) {
         return Err(Error::OutsideWindow);
     }
-    let (purpose, mut slh, fragment_bytes) = fragments_cost(fragments)?;
+    Ok(())
+}
+
+fn measure(
+    params: &Params,
+    tx: &impl VerifiableTransaction,
+    purpose: Purpose,
+    mut slh: u64,
+    fragment_bytes: Vec<u64>,
+    daa: u64,
+    budget: &Budget,
+) -> Result<Report, Error> {
     let raw = tx.tx();
     if raw.version != TX_VERSION
         || raw.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE
@@ -138,7 +217,7 @@ pub fn preflight(
     }
     let mut ml = 0u64;
     let mut fee_limit = MAX_SOMPI;
-    if purpose == b'A' {
+    if purpose == Purpose::Activate {
         let frame = isolated_v1::frame(raw).map_err(|_| Error::InvalidTransaction)?;
         if frame.terms.operation != Operation::CryptoRecoveryActivate {
             return Err(Error::InvalidTransaction);
@@ -253,6 +332,24 @@ pub fn preflight(
     })
 }
 
+pub(super) fn charge_activation_rechecks(report: &mut Report, budget: &Budget, prior_votes: u8) -> Result<(), Error> {
+    // The validator and final preview both check the current votes, the
+    // payer and the original selected freeze. The report has one current check.
+    let extra = report.slh_verifications.checked_add(2 * u64::from(prior_votes)).ok_or(Error::Overflow)?;
+    let work = extra.checked_mul(budget.slh_verify_work).ok_or(Error::Overflow)?;
+    let mut required = report.required;
+    required.0[2] = required.0[2].checked_add(work).ok_or(Error::Overflow)?;
+    let mut available = report.remaining;
+    for (remaining, used) in available.0.iter_mut().zip(report.required.0) {
+        *remaining = remaining.checked_add(used).ok_or(Error::Overflow)?;
+    }
+    let slh_verifications = report.slh_verifications.checked_add(extra).ok_or(Error::Overflow)?;
+    report.remaining.0[2] = report.remaining.0[2].checked_sub(work).ok_or(Error::InsufficientCapacity { required, available })?;
+    report.required = required;
+    report.slh_verifications = slh_verifications;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +360,7 @@ mod tests {
         pq_accounts::native::recovery_fee::Terms,
         tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
     };
+    use misaka_pq_auth::governance_draft::Seat;
 
     fn budget() -> Budget {
         let none = Resources([0; 6]);
@@ -280,18 +378,18 @@ mod tests {
     // Synthetic bytes of the exact fixed lengths. This tests transport cost,
     // not signature acceptance or the presence of a valid plan.
     fn fragment(purpose: u8, index: u8, count: u8, seats: &[u8]) -> Vec<u8> {
-        let mut frame = b"PQVOTE/V1".to_vec();
+        let mut frame = LABEL.to_vec();
         frame.push(purpose);
         frame.extend_from_slice(&[7; 128]);
         frame.extend_from_slice(&[index, count]);
         for &seat in seats {
             frame.push(seat);
-            frame.resize(frame.len() + 29_792, 0);
+            frame.resize(frame.len() + SEAT_BYTES - 1, 0);
         }
         frame
     }
 
-    fn carrier(params: &Params, purpose: u8) -> (Transaction, UtxoEntry) {
+    fn carrier_with_payload(params: &Params, purpose: u8, payload: Vec<u8>) -> (Transaction, UtxoEntry) {
         let signature = if purpose == b'F' {
             let mut sig = native::MAGIC.to_vec();
             sig.resize(8 + 2656 + 4627, 0);
@@ -310,13 +408,100 @@ mod tests {
             0,
             SUBNETWORK_ID_PALW_LIFECYCLE,
             0,
-            vec![1; 512],
+            payload,
         );
         let mass = MassCalculator::new_with_consensus_params(params)
             .calc_contextual_masses(&PopulatedTransaction::new(&tx, vec![entry.clone()]))
             .unwrap();
         tx.set_mass(mass.storage_mass);
         (tx, entry)
+    }
+
+    fn carrier(params: &Params, purpose: u8) -> (Transaction, UtxoEntry) {
+        carrier_with_payload(params, purpose, vec![1; 512])
+    }
+
+    #[test]
+    fn plans_real_carrier_and_reservations_without_vote_signatures() {
+        let p = palw_t12_shipped_params();
+        let h = Hash64::from_u64_word;
+        let keys: Vec<_> = (1..=7u8).map(|i| [i; 64]).collect();
+        let roster: Vec<_> =
+            keys.iter().enumerate().map(|(i, key)| Seat { id: h(i as u64 + 1), operator: h(i as u64 + 10), keys: key }).collect();
+        let freeze = FrozenDecision {
+            network: h(20),
+            genesis: h(21),
+            parent: h(22),
+            prerequisite_state: h(23),
+            prior_policy: h(24),
+            generation: 8,
+            roster_generation: 3,
+            roster: &roster[..4],
+            proposal: h(25),
+            opens_daa: 50,
+            expires_daa: 80,
+            activation_daa: 83,
+            minimum_notice: 3,
+            authority: Authority::FreezeMlDsa87 { plan: h(26) },
+        };
+        let prior = Binding {
+            purpose: Purpose::Freeze,
+            decision: freeze.transcript().unwrap().0,
+            manifest: h(27),
+            ordered_digest: h(28),
+            frame_count: 1,
+            vote_count: 3,
+        };
+        let activation = FrozenDecision {
+            authority: Authority::ActivateRecovery {
+                plan: h(26),
+                freeze_decision: prior.decision,
+                successor_policy: h(29),
+                successor_descriptor: h(30),
+            },
+            ..freeze
+        };
+        for (purpose, decision, prior_freeze) in [(Purpose::Freeze, freeze, None), (Purpose::Activate, activation, Some(prior))] {
+            let (raw, entry) = carrier_with_payload(&p, purpose.label(), vec![0; PAYLOAD_BYTES]);
+            let template = PopulatedTransaction::new(&raw, vec![entry]);
+            let b = budget();
+            let mut plan = VotePlan { decision, seats: &[0, 1, 3], max_frame_bytes: PALW_OBJECT_CHUNK_MAX_BYTES, prior_freeze };
+            let cost = preflight_before_signing(&p, &template, &plan, 80, &b).unwrap();
+            let frame = fragment(purpose.label(), 0, 1, plan.seats);
+            let mut measured = preflight(&p, &template, &[&frame], 80, &b).unwrap();
+            if purpose == Purpose::Activate {
+                assert_eq!(
+                    preflight_before_signing(&p, &template, &VotePlan { prior_freeze: None, ..plan }, 80, &b),
+                    Err(Error::InvalidVotePlan)
+                );
+                charge_activation_rechecks(&mut measured, &b, prior.vote_count).unwrap();
+                assert_eq!(cost.slh_verifications, 14);
+            }
+            assert_eq!(cost, measured);
+            assert_eq!(cost.fragment_bytes, vec![89_519]);
+            let split = VotePlan { max_frame_bytes: HEADER_BYTES + 2 * SEAT_BYTES, ..plan };
+            assert_eq!(preflight_before_signing(&p, &template, &split, 80, &b).unwrap().fragment_bytes, vec![59_726, 29_933]);
+            for lane in [1, 2, 3, 4, 5] {
+                let mut busy = b;
+                busy.reserved.court.0[lane] = cost.remaining.0[lane] + 1;
+                assert!(matches!(
+                    preflight_before_signing(&p, &template, &plan, 80, &busy),
+                    Err(Error::InsufficientCapacity { required, available }) if required.0[lane] == cost.required.0[lane]
+                        && available.0[lane] + 1 == required.0[lane]
+                ));
+            }
+            let mut occupied = b;
+            occupied.reserved.storage_mass = cost.remaining_storage_mass + 1;
+            assert_eq!(preflight_before_signing(&p, &template, &plan, 80, &occupied), Err(Error::InsufficientStorage));
+            assert_eq!(preflight_before_signing(&p, &template, &plan, 81, &b), Err(Error::OutsideWindow));
+            plan.decision.roster = &roster;
+            plan.seats = &[0, 1, 3, 4, 6];
+            let cost = preflight_before_signing(&p, &template, &plan, 80, &b);
+            assert!(matches!(
+                cost,
+                Err(Error::InsufficientCapacity { required, available }) if required.0[1] > 595_840 && available.0[1] == 500_000
+            ));
+        }
     }
 
     #[test]
