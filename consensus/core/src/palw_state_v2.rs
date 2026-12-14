@@ -24644,25 +24644,7 @@ pub(crate) fn replay_delta_owned_v1(
     params: &PalwStateParamsV2,
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
-    if !revert { crate::pq_accounts::check_adoption(&state, delta)?; }
-    mad2_first::replay(&state, delta, revert)?;
-    gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, revert)?;
-    court6h::check_delta(&state, delta, revert)?;
-    fast_cycle::check_delta(&state, delta, revert)?;
-    fast_jobs::check_delta(&state, delta, revert)?;
-    fast_vss::check_delta(&state, delta, revert)?;
-    canonical_ccu::check_delta(delta)?;
-    minimal_operator::check_delta(delta)?;
-    natural_target::check_delta(&state,delta)?;
-    minimal_review::check_delta(delta)?;
-    minimal_review_fee::check_delta(delta)?;
-    minimal_selection::check_delta(delta)?;
-    exec_carrier::tx_budget::check_delta(delta)?;
-    external_lock::check_delta(delta)?;
-    external_payout::check_delta(delta)?;
-    if revert { exec_carrier::tx_budget::check_replayed_issuance(&state, delta)?; }
-    fast_cycle::validate_state(&state)
-        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
+    check_delta_before_replay_v2(&state, delta, revert)?;
     palw_claim_local_execution_cohort_census_v15::prepare_compact_replay_activity_v15(&mut state, params, delta);
     use crate::palw_staged_court_state_v1::{PalwStagedCourtKeyV1 as CourtKey, PalwStagedCourtRowV1 as CourtRow};
     // A verified tokenizer may only enter a trusted journal as an immutable
@@ -24838,26 +24820,62 @@ pub(crate) fn replay_delta_owned_v1(
     rebuild_deadline_index_v2(&mut state, params)?;
     rebuild_capacity_weight_index_v1(&mut state, params);
     palw_claim_local_execution_cohort_census_v15::settle_replay_boundary_v15(&mut state, params)?;
-    state.validate_public_verification_delta_v1(&delta.entries, revert)?;
-    court6h::finish_delta(&state, delta)?;
-    fast_cycle::finish_delta(&state, delta)?;
-    bmr1::common_tb1::finish_delta(&state, delta, revert)?;
-    fast_jobs::finish_delta(&state, delta)?;
-    minimal_review_fee::finish_delta(&state, delta)?;
-    minimal_review::finish_delta(&state, delta)?;
-    fast_vss::finish_delta(&state, delta)?;
-    canonical_ccu::validate_state(&state)
-        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
-    minimal_operator::validate_state(&state)
-        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed minimal operator state: {error}")))?;
-    natural_target::validate_state(&state)
-        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
-    fast_cycle::validate_state(&state)
-        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
-    if revert { crate::pq_accounts::check_adoption(&state, delta)?; }
-    mad2_first::replay(&state, delta, !revert)?;
-    gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, !revert)?;
+    check_delta_after_replay_v2(&state, delta, revert)?;
     Ok(state)
+}
+
+fn check_delta_before_replay_v2(
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    revert: bool,
+) -> Result<(), PalwStateV2Error> {
+    if !revert { crate::pq_accounts::check_adoption(state, delta)?; }
+    mad2_first::replay(state, delta, revert)?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, revert)?;
+    court6h::check_delta(state, delta, revert)?;
+    fast_cycle::check_delta(state, delta, revert)?;
+    fast_jobs::check_delta(state, delta, revert)?;
+    fast_vss::check_delta(state, delta, revert)?;
+    canonical_ccu::check_delta(delta)?;
+    minimal_operator::check_delta(delta)?;
+    natural_target::check_delta(state,delta)?;
+    minimal_review::check_delta(delta)?;
+    minimal_review_fee::check_delta(delta)?;
+    minimal_selection::check_delta(delta)?;
+    exec_carrier::tx_budget::check_delta(delta)?;
+    external_lock::check_delta(delta)?;
+    external_payout::check_delta(delta)?;
+    if revert { exec_carrier::tx_budget::check_replayed_issuance(state, delta)?; }
+    fast_cycle::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 pre-replay lease: {error}")))?;
+    Ok(())
+}
+
+fn check_delta_after_replay_v2(
+    state: &PalwChainStateV2,
+    delta: &PalwStateDeltaV2,
+    revert: bool,
+) -> Result<(), PalwStateV2Error> {
+    state.validate_public_verification_delta_v1(&delta.entries, revert)?;
+    court6h::finish_delta(state, delta)?;
+    fast_cycle::finish_delta(state, delta)?;
+    bmr1::common_tb1::finish_delta(state, delta, revert)?;
+    fast_jobs::finish_delta(state, delta)?;
+    minimal_review_fee::finish_delta(state, delta)?;
+    minimal_review::finish_delta(state, delta)?;
+    fast_vss::finish_delta(state, delta)?;
+    canonical_ccu::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed canonical CCU state: {error}")))?;
+    minimal_operator::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed minimal operator state: {error}")))?;
+    natural_target::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
+    fast_cycle::validate_state(state)
+        .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
+    if revert { crate::pq_accounts::check_adoption(state, delta)?; }
+    mad2_first::replay(state, delta, !revert)?;
+    gc2_protocol_profile::check_minimal_activation_replay_boundary(state, delta, !revert)?;
+    Ok(())
 }
 
 /// RFC-0007: one [`PalwDeltaEntryV2::VertexRow`] applied or reverted — decode the key and the rows as the table's types, check the
