@@ -10,7 +10,7 @@
 
 2026-12-04のローンチ用設計では、nativeとEVMの資産認可を耐量子方式に統一し、旧Ethereum EOAによる認可を廃止する。通常署名はML-DSA-87、独立復旧および明示された二重認証にはSLH-DSA-SHAKE-256sを用いる。既存nativeアドレス導出を固定する。発効には版付き合意規則とnetwork別DAAを要する。[RFC-0001 §10](rfc/0001-principles-and-governance.md)
 
-2026-12-09の方針では、testnet12を更新して安定を確認した後、testnet13で全EVM口座・資産・管理権限の新規認可をPQ-onlyへ移す。既存の鍵交換部品と未発効profileを完成済みとしない。共通BFTに専用の暗号更新authorityを加え、実装済みsuiteの段階的切替と事前資格による独立復旧を行う。現在のML-DSA-87単独の稼働規則はT12の対象profileに維持し、T13の初期両署名・復旧・将来suiteは版付きpolicyで適用する。[RFC-0001 §10・§11](rfc/0001-principles-and-governance.md)
+2026-12-14改訂。Testnet12の既存Genesis・履歴を維持し、専用のPQ Activation Fenceで新規資産・役務・管理権限のPQ-only認可を発効することをT12公開条件に加える。現用profileは境界前の履歴と元契約に維持する。通常のML-DSA-87、重要決議の両署名、事前登録済みの独立SLH復旧と限定したBFT暗号更新を用途別に適用する。発効DAAは未定。認可経路の適合だけでシステム全体の量子安全性を主張しない。[RFC-0001 §10・§11](rfc/0001-principles-and-governance.md)・[RFC-0020 §12.7](rfc/0020-devnet-release-and-migration.md)
 
 testnet13前に、不要な旧PALW生成・対話・独立DNS/BFT・専用設定/依存/文書を物理削除する。現行GC2、直接Court、資料Open/Part/Finish、共用部品、既受理債務と必要な旧履歴readerを誤って除去しない。対象33項目、全入口の追跡、保持理由、完了条件は[RFC-0020 §11・§12](rfc/0020-devnet-release-and-migration.md)による。T13の詳細実装仕様案は未発効で、T12の署名済み期限・責任を変更しない。
 
@@ -62,7 +62,7 @@ coinbase CはMiner用POSITION購入50%、LP用POSITION購入20%、MISAKA永久LP
 
 testnet-12 の新規公開契約では全モデルの停止・解除に用途別のBFT定足数を要求する。個別Claimの成功保留・未成功終端・反証裁定は元のCourt契約に従う。旧burn-pause契約の履歴では、正規解除には登録者の認証又は専用BFT承認と、所定の解除burnを要する。creator不在のgenesisの解除は専用BFT経路を用いる。
 
-BFTはモデル採用・モデル別ルール更新・専用停止・専用解除・規定恒久廃止を扱う。T13の暗号更新はRFC-0001 §11の明示された別用途authorityに限る。更新承認は停止解除と別であり、旧規則に適合した正しい計算を遡及的な個人不正にしない。台帳finality・fork choice・reorg vetoの権限を持たない。
+BFTはモデル採用・モデル別ルール更新・専用停止・専用解除・規定恒久廃止を扱う。T12のPQ境界以後の暗号更新はRFC-0001 §11の明示された別用途authorityに限る。更新承認は停止解除と別であり、旧規則に適合した正しい計算を遡及的な個人不正にしない。台帳finality・fork choice・reorg vetoの権限を持たない。
 
 恒久廃止は対象のactual reserve、登録責任lot、MINING lot、未確定mining報酬を規定scopeで100%burn/失効する。全Panel検証lotと正当な検証報酬を一括没収しない。個人不正はCourtで別に扱い、実回収MISAKAの49%を有資格の発見・立証者合計へ、残りをburnする。二重配分・自己slash報酬を認めない。[RFC-0012](rfc/0012-bonds-budgets-and-slashing.md)、[RFC-0017](rfc/0017-model-stop-and-retirement.md)。
 

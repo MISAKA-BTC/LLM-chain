@@ -1,12 +1,12 @@
-# RFC-0001 — 設計原則・testnet13耐量子認可・BFT暗号更新
+# RFC-0001 — 設計原則・Testnet12 PQ耐量子認可・BFT暗号更新
 
 - 文書日付：2026-12-09（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0001](../adr/0001-principles-and-authority.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
-- 本文は実装の設計を定める。§10・§11は2026-12-09の方針に基づくtestnet13実装仕様案で、実装・実測・公開発効を宣言しない。
+- §10・§11は2026-12-14改訂。T12の公開条件を定める。実装完了・実測合格・公開発効を宣言しない。
 
-**testnet13の読み順：** §10「全アドレスのPQ認可」→§11「BFT暗号更新・緊急復旧」→付録A「添付コードの実装差分」。削除・安定・移行条件は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)。
+**Testnet12 PQの読み順：** §10「全アドレスのPQ認可」→§11「BFT暗号更新・緊急復旧」→付録A「添付コードの実装差分」。削除・安定・移行条件は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)。
 
 ## 1. 目的と適用単位
 
@@ -34,7 +34,7 @@ LLM・モデル計算の正しさを示す暗号学的validity proofは使用し
 | Node / Court | 同一性・署名・有界局所関係・状態遷移の検査 | 未取得モデルの全体再実行をしたという主張 |
 | 選出外の監視者 | 公開資料の独立再実行、資料要求、個別反証 | BFTモデル採用 |
 | TB1 holder | 秘密準備・保持・規定時点での公開 | 台帳finality・任意の再抽選 |
-| BFTモデル管理者／T13専用暗号authority | モデル採用YES/NO、モデル別ルール更新、規定の停止・解除・廃止。T13では§11の別用途決議による暗号更新 | 個別claim検証の免除、遡及的な計算有罪認定、fork choice、reorg veto |
+| BFTモデル管理者／T12 PQ専用暗号authority | モデル採用YES/NO、モデル別ルール更新、規定の停止・解除・廃止。T12 PQでは§11の別用途決議による暗号更新 | 個別claim検証の免除、遡及的な計算有罪認定、fork choice、reorg veto |
 
 署名domain・権限・bondを各役割に結合する。選出1席、実際の監視者数、Node数、BFT定足数を個別に記録する。
 
@@ -112,19 +112,19 @@ genesisのnative premine総額は各networkで10,000,000,000 BILIに固定し、
 
 詳細な基盤encodingは[暗号仕様](../spec/pq/kaspa-pq-spec.md)と[PQ設計](../design/pq/kaspa-pq-design-mldsa87.md)へ型単位で結び付ける。これらの旧記述と競合する場合は本節の現行profileと明示的なnetwork migrationを優先し、同一台帳の意味を黙って変更しない。
 
-## 10. testnet13の共通耐量子認可
+## 10. Testnet12 PQの共通耐量子認可
 
 ### 10.1 適用範囲・現在地・優先関係
 
-2026-12-09のユーザー方針を、**testnet12更新→安定確認→testnet13移行**の順で実装する。testnet13ではnativeとEVMの新規資産認可をPQ方式だけにし、後日の方式変更を共通BFTの専用決議で扱う。本節と§11はtestnet13用の実装仕様案であり、testnet12の現用preset、旧契約、署名済み期限を変更しない。公開発効値のない仕様を稼働済みと扱わない。
+2026-12-14改訂。§10・§11はTestnet12の既存履歴に対する新規認可の公開条件である。専用の発効条件はRFC-0020 §12.7に従う。PQ-I01〜07とPQ-01〜17を全件必須とし、T13移行を前提にしない。発効前までの履歴を元規則で再生し、署名済み契約・反証権・期限・責任を保持する。旧署名による新規の権限取得を境界後に許さない。
 
 2026-12-04のローンチ方針を本節へ統合する。通常ML-DSA-87、独立復旧SLH-DSA-SHAKE-256s、両署名を要求する操作、既存nativeアドレス導出の固定を継承する。方式選択と更新は本RFC、EVMの実行・原資保存はRFC-0015、保存・IBDはRFC-0018、削除と移行判定はRFC-0020を正本とする。20本とは別のRFC体系を作らない。
 
-添付版には共通PQ検証器、鍵世代台帳、PQ EVM envelopeと受付、限定的な緊急停止がある。一方、公開presetのEVM PQ発効値、testnet13 preset、汎用方式更新、停止後の復旧搬送は完成を確認できない。実装の証拠と不足は付録Aに記録する。**「PQ設計がある」「実装部品がある」「全経路が動く」「公開済み」を別々に判定する。**
+添付版には共通PQ検証器、鍵世代台帳、PQ EVM envelopeと受付、限定的な緊急停止がある。一方、公開presetのEVM PQ発効値、Testnet12 PQ preset、汎用方式更新、停止後の復旧搬送は完成を確認できない。実装の証拠と不足は付録Aに記録する。**「PQ設計がある」「実装部品がある」「全経路が動く」「公開済み」を別々に判定する。**
 
 ### 10.2 保証する認可と暗号の用途
 
-| 用途 | testnet13初期方式・規則 | 境界 |
+| 用途 | Testnet12 PQ初期方式・規則 | 境界 |
 | --- | --- | --- |
 | 通常送金・Miner/Panel/Courtの日常署名 | ML-DSA-87 | 用途別domain、対象、世代、元契約を結合 |
 | 高保護口座、通常の鍵・policy交換、重要BFT決議 | ML-DSA-87 **AND** SLH-DSA-SHAKE-256s | 同じ本文へ独立鍵で両署名。OR受付や任意の片署名への格下げは禁止 |
@@ -165,7 +165,7 @@ NISTのsecurity category、元エントロピー、hash出力幅、システム�
 
 ### 10.5 EVMのPQ-only実行境界
 
-T13では、外部利用者が操作するすべてのEVM口座の認可を共通PQ台帳へ結ぶ。旧Ethereum EOA署名、secp256k1 session、ECDSA permit、旧meta-transaction、ECDSAによる代理権付与を新規認可として受け付けない。EOAの認可を含む未知のtyped transactionや将来追加の委任方式も、明示的なPQ実装・採択がなければ拒否する。
+T12 PQでは、外部利用者が操作するすべてのEVM口座の認可を共通PQ台帳へ結ぶ。旧Ethereum EOA署名、secp256k1 session、ECDSA permit、旧meta-transaction、ECDSAによる代理権付与を新規認可として受け付けない。EOAの認可を含む未知のtyped transactionや将来追加の委任方式も、明示的なPQ実装・採択がなければ拒否する。
 
 PQ envelopeはgenesis/network、chain ID、codec、crypto policy世代、owner、account世代、suite、sender、宛先またはcreate、nonce、額、calldata、gas上限・単価・priority fee、失効DAAへ署名を結合する。canonical encoding、長さ上界、余剰bytes、未知suite、nonce、expiryを重い検証の前に検査する。送信者のPQ署名を検査した後でのみEVMのcallerを設定する。
 
@@ -180,11 +180,11 @@ PQ envelopeはgenesis/network、chain ID、codec、crypto policy世代、owner�
 | coinbase / priority fee / tip / market払出し・拒否返金 | 自動入金先にも同じ受取資格。旧債務の履行は別の移行台帳で保存 |
 | bridge / multisig / custodian | 出金・管理者変更・upgrade等の全権限をPQ化。外部chainの暗号安全性は別 |
 
-**任意bytecodeを動かしながら、全アプリが使う認証を一般的にPQと断定してはならない。** ECRECOVER停止だけでは自作ECDSA検証や別の管理者経路を除去できない。T13で「EVM全アドレスをPQ-only」とするため、初期profileは資産・注文・NFT・独自token・管理権限を扱う実行を、PQ認可だけを使うと審査した固定code集合へ限定する。LMC/POSITIONだけを保護した状態で、全アプリ対応済みとはしない。
+**任意bytecodeを動かしながら、全アプリが使う認証を一般的にPQと断定してはならない。** ECRECOVER停止だけでは自作ECDSA検証や別の管理者経路を除去できない。T12 PQで「EVM全アドレスをPQ-only」とするため、初期profileは資産・注文・NFT・独自token・管理権限を扱う実行を、PQ認可だけを使うと審査した固定code集合へ限定する。LMC/POSITIONだけを保護した状態で、全アプリ対応済みとはしない。
 
 許可台帳はconstructor/初期化、runtime code、管理者policy、proxy実装、delegate先、upgrade条件を結合する。変更可能proxy、任意delegate先、未審査の資産contractは有効化しない。CALL/CREATE経由の到達も検査する。未審査コードによる合意上の永続状態更新、認可台帳・資産・注文・token・管理権限への到達は既定で拒否する。残す試験用途はeth_call等の非永続simulation、又は資産・認可状態から完全に分離した環境に限る。未知の呼出先を「経済操作ではない」と推測して許可しない。
 
-EVMの既存code hashは内部互換用として保持できるが、T13の認可用code台帳には正規bytecode全体・長さ・domainを直接入力した完全長commitmentも保存する。32-byte hashを512-bitへ再hashするだけで失われた強度を回復したとしない。EVM state root、trie、storage key等の既存32-byte構造は別途評価し、全体強度の主張に残る制限を記載する。
+EVMの既存code hashは内部互換用として保持できるが、T12 PQの認可用code台帳には正規bytecode全体・長さ・domainを直接入力した完全長commitmentも保存する。32-byte hashを512-bitへ再hashするだけで失われた強度を回復したとしない。EVM state root、trie、storage key等の既存32-byte構造は別途評価し、全体強度の主張に残る制限を記載する。
 
 旧SELFDESTRUCTの強制移転、未登録宛の残高付きCREATE、旧ECDSAセッションの実行を閉じる。ABIやSolidityのうち維持する範囲と、PQ wallet/SDKを必要とする署名・送信・認証の範囲を公開する。標準Ethereum walletで変更なしに署名できるとは案内しない。
 
@@ -192,9 +192,9 @@ EVMの既存code hashは内部互換用として保持できるが、T13の認�
 
 切替前の認証された選択枝で、EOA残高、native預入、出金、reserve、allowance、注文、LP/POSITION、NFT/独自token、管理者・proxy権限、session、nonce、未払いを全数棚卸しする。合計だけでなくowner単位・資産単位の対応をcommitする。
 
-健全と扱う旧方式の移行受付窓では、旧ownerの有効な認可と新PQ鍵の所持を同じ移行本文に結び、chain・source outpoint/権利ID・受取PQ owner・nonce・期限を検査する。T13へ入れる対応は、切替前に認証されたcommitmentへ固定する。旧方式の破綻後の単独署名を移行権原として受け付けない。
+健全と扱う旧方式の移行受付窓では、旧ownerの有効な認可と新PQ鍵の所持を同じ移行本文に結び、chain・source outpoint/権利ID・受取PQ owner・nonce・期限を検査する。移行対応は、切替前に認証されたcommitmentへ固定する。旧方式の破綻後の単独署名を移行権原として受け付けない。
 
-未移行資産は識別可能なまま保全・凍結する。無断のburn、運営/BFTによる再割当、未署名の代替owner、同じ原資のT12/T13両方での二重払出しを禁止する。T12の旧読取・精算とT13の新規認可を混ぜない。未決権利の履行に必要なreaderの扱いはRFC-0020 §11・§12による。
+未移行資産は識別可能なまま保全・凍結する。無断のburn、運営/BFTによる再割当、未署名の代替owner、同じ原資の境界前後の両方での二重払出しを禁止する。元契約の旧読取・精算と境界後の新規認可を混ぜない。未決権利の履行に必要なreaderの扱いはRFC-0020 §11・§12による。
 
 ## 11. BFT承認による暗号方式の切替
 
@@ -253,7 +253,7 @@ n = 3f + 1、f ≥ 1、q = 2f + 1とする。4席なら3席、7席なら5席で�
 
 緊急停止と後継の有効化は別operation・別domain・別証明とする。初回のLMCFRZ01はML-DSA-87停止専用の旧形式として保持し、汎用更新証明へ読み替えない。
 
-平時の両署名BFT決定またはT13初期manifestに、EmergencyFallbackPlanを固定する。planは対象障害suite、実装済みの後継suite/用途、事前登録復旧rosterと世代、許される操作、資源上限、最小猶予、ownerの復旧資格を結合する。初期候補はSLH-DSA-SHAKE-256sを安全側の後継認可に使う方式とするが、gas/Massと全consumerの実測を満たしてからprofileへ採択する。
+平時の両署名BFT決定またはT12 PQ発効manifestに、EmergencyFallbackPlanを固定する。planは対象障害suite、実装済みの後継suite/用途、事前登録復旧rosterと世代、許される操作、資源上限、最小猶予、ownerの復旧資格を結合する。初期候補はSLH-DSA-SHAKE-256sを安全側の後継認可に使う方式とするが、gas/Massと全consumerの実測を満たしてからprofileへ採択する。
 
 1. 事前登録済みの独立復旧鍵を持つ固定rosterのq席で、CRYPTO_FREEZEを認証する。対象suiteの新規認可だけを停止する。
 2. CRYPTO_RECOVERY_ACTIVATEの別証明が、元停止decision、固定plan、期待する前世代、配布済み後継、発効DAAへ署名する。平時に許可した独立復旧方式のq席で検証し、破綻した方式の署名を必須にしない。
@@ -264,13 +264,13 @@ n = 3f + 1、f ≥ 1、q = 2f + 1とする。4席なら3席、7席なら5席で�
 
 SLH単独の非常時運用では、平時の二系統による保護は維持されない。復旧後に使う次の独立復旧資格、費用、用途制限を明示する。二系統へ戻すには監査済みの後継方式と、事前に許可された復旧遷移又は明示的protocol upgradeが必要である。単署名状態を任意の通常policy変更や通常時のOR受付へ一般化しない。
 
-**復旧証明を包含するblock自体の成立性も必要である。** T13初期manifestには、復旧搬送用途の独立した認証policyと必要役務鍵を事前にACTIVEとして登録する。停止時に初めて未知方式を追加しない。通信認証、TB1、Miner、G14、GC2、block包含まで、当該用途で必要な全参加者が事前の独立資格で署名できることを条件とする。同じactor/元契約を認証し、選出資格・定足数・実計算・元Ticket・DAG規則を維持する。許可する効果は復旧操作、その搬送に必要な正規役務・規定の会計に限定し、任意送金を混ぜない。既存worker・受付・台帳を使い、第二のschedulerや別finality、強制block受理、検証skipを作らない。
+**復旧証明を包含するblock自体の成立性も必要である。** T12 PQ発効manifestには、復旧搬送用途の独立した認証policyと必要役務鍵を事前にACTIVEとして登録する。停止時に初めて未知方式を追加しない。通信認証、TB1、Miner、G14、GC2、block包含まで、当該用途で必要な全参加者が事前の独立資格で署名できることを条件とする。同じactor/元契約を認証し、選出資格・定足数・実計算・元Ticket・DAG規則を維持する。許可する効果は復旧操作、その搬送に必要な正規役務・規定の会計に限定し、任意送金を混ぜない。既存worker・受付・台帳を使い、第二のschedulerや別finality、強制block受理、検証skipを作らない。
 
 独立鍵、健全なKEM/hash依存、役務参加者、保護容量を揃えられない場合、全停止後のオンライン復旧可能性を主張しない。停止前に安全な後継を含めて予定を正規包含するか、事前に決めた保全停止・復旧手順へ移る。初期manifestでこの搬送policyを確定・実証することを公開条件にする。
 
 ### 11.6 停止中でも搬送できる限定復旧取引
 
-現行の停止判定はnative支出全体を拒否する一方、復旧carrierは有償native取引で運ぶため、通常経路の接続に不整合がある。T13では正規native認可に版付きRECOVERY_FEE witnessを追加し、この用途を署名検査の省略なしに処理する。
+現行の停止判定はnative支出全体を拒否する一方、復旧carrierは有償native取引で運ぶため、通常経路の接続に不整合がある。T12 PQでは正規native認可に版付きRECOVERY_FEE witnessを追加し、この用途を署名検査の省略なしに処理する。
 
 | 項目 | 必須条件 |
 | --- | --- |
@@ -312,7 +312,7 @@ chain stateのundoと、署名済み投票・公開済み秘密のjournalは分�
 | PQ-I03 | native/全PALW役務/EVMのpolicy参照 | 生成から受付・再検査・保存まで同じ世代、旧鍵迂回なし |
 | PQ-I04 | 緊急plan・限定復旧fee・安全な再開 | 停止中の通常搬送と後継署名での送金 |
 | PQ-I05 | EVM全認可・審査済みcode・旧資産移行 | session/permit/自動入金等の迂回拒否と保存則 |
-| PQ-I06 | wallet/SDK/CLI・監視RPC・T13 preset | 登録・交換・投票・復旧・診断を通常操作で実行 |
+| PQ-I06 | wallet/SDK/CLI・監視RPC・T12 PQ preset | 登録・交換・投票・復旧・診断を通常操作で実行 |
 | PQ-I07 | 資源測定・移行・障害・監査準備 | §11.10とRFC-0020のゲートを同じ候補で満たす |
 
 実装の主な接続先はcrypto/pq-auth、consensus/coreのpq_accounts・mad2_*・params、transaction validator、virtual processor、protocol/flows、misaka/evm/coreとcontracts、wallet/SDK/CLIである。現存する実装を置き換えるためだけの第二の認可台帳を作らない。
@@ -321,7 +321,7 @@ chain stateのundoと、署名済み投票・公開済み秘密のjournalは分�
 
 | ID | 試験 | 合格条件 |
 | --- | --- | --- |
-| PQ-01 | 旧ECDSA取引を全入口へ投入 | T13新規は一貫して拒否。T12履歴は元規則で再生 |
+| PQ-01 | 旧ECDSA取引を全入口へ投入 | 境界後の新規は一貫して拒否。T12履歴は元規則で再生 |
 | PQ-02 | owner登録・鍵交換・account/crypto世代不一致 | 正規更新だけ成立。旧鍵単独、別owner、nonce再利用を拒否 |
 | PQ-03 | BFT 4/3・4/2、7/5・7/4、重複・roster外・矛盾 | 正規qのみ決定。人数不足で閾値を下げない |
 | PQ-04 | モデル票転用、片署名、別席集合、別chain | 暗号決定として全て拒否 |
@@ -336,10 +336,10 @@ chain stateのundoと、署名済み投票・公開済み秘密のjournalは分�
 | PQ-13 | 全用途の方式停止・更新 | native/EVMだけでなくBFT・Miner/Panel/GC2/Court/TB1へ適用 |
 | PQ-14 | 異常終了、reorg、cache再利用、pruned/archival IBD | policy/owner/資産/root一致。署名journalは巻き戻らない |
 | PQ-15 | 最大署名・q証明・悪性入力・復旧負荷 | 採択済みbyte/Mass/gas/検証量/保管量内で処理 |
-| PQ-16 | 未移行EOAと未決旧債務、T12/T13再送 | 保全され、二重移行・二重払出し・遡及没収なし |
+| PQ-16 | 未移行EOAと未決旧債務、境界をまたぐ再送 | 保全され、二重移行・二重払出し・遡及没収なし |
 | PQ-17 | LtHash V2・EVM内部hash・TB1合成評価 | 方式/実装/発効/保証限界を分け、未完分析を明記 |
 
-試験ファイルの存在や単体verify成功を、通常経路・公開有効化の完了と数えない。公開manifestの空欄、既知の接続不整合、未実証の資産迂回があればT13公開を保留する。発効DAA、chain/genesis、suite数値ID、費用上限、移行窓、独立復旧roster、fallback plan、code許可集合、信頼起点は候補固定前に確定する。
+試験ファイルの存在や単体verify成功を、通常経路・公開有効化の完了と数えない。公開manifestの空欄、既知の接続不整合、未実証の資産迂回があればT12 PQ発効を保留する。発効DAA、chain/genesis、suite数値ID、費用上限、移行窓、独立復旧roster、fallback plan、code許可集合、信頼起点は候補固定前に確定する。
 
 ## 付録A. 添付コードで確認した状態
 

@@ -14,7 +14,7 @@ node-local cache、再取得可能な派生pack、終端済み資料、古いsna
 
 モデル別ルール更新後も、旧claimが参照する実行descriptor、rule hash/世代、Panel/Court契約、正規発効record、旧新仕事キーの対応をlive setへ含める。旧契約を解釈するchecker/codecを現行バイナリに保持し、最新版だけを取得して過去の責任を検査不能にしない。全旧バイナリや全旧台帳の複製を無期限保存する要件ではなく、参照・責任・reorg・IBDに必要な意味と認証根拠を保持する。
 
-T13の暗号suite・policy・account世代・専用BFT決定・認可済みcode・復旧nonceは[RFC-0001 §11.8](0001-principles-and-governance.md)に従って既存の可逆stateへ結合する。署名journalの非巻戻しと、認証済み移行起点を保全する。旧readerの物理削除は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)の履歴継続/新genesis条件を満たす場合に限る。
+T12 PQ境界以後の暗号suite・policy・account世代・専用BFT決定・認可済みcode・復旧nonceは[RFC-0001 §11.8](0001-principles-and-governance.md)に従って既存の可逆stateへ結合する。署名journalの非巻戻しと、認証済み移行起点を保全する。旧readerの物理削除は[RFC-0020 §11・§12](0020-devnet-release-and-migration.md)の履歴継続/新genesis条件を満たす場合に限る。
 
 ## 2. pruning不変条件
 
@@ -292,3 +292,7 @@ GCは次の順序を守る。
 - archival/pruned IBDは元の信頼境界でcheckpointとsuffix、認証仕事、外部決済境界を検査。外部履行済みprefixを破る深いreorgは[RFC-0015](0015-dag-blocks-and-settlement.md#palw-exec-tx-settlement)の保全停止へ送る。RAM上限を超える履歴は検証済みdiskからの有界再生又は安全保留とし、不可逆履行を続けない。
 
 N件の連鎖に対して祖先総数が二次的に増える実装を拒否する。実差分bytesに応じた保持量、有限RAM、長期未確定時の受付制限、旧新枝の全root・会計一致を検証する。具体的なRAM・保存・再生上限は実測から採択する。
+
+### T12 PQ境界の保存と復旧（2026-12-14）
+
+境界直前の選択親、UTXO commitment、EVM・PALW根、認可世代、移行対応、未移行凍結・元契約責任・消費済み権利を同じ選択履歴に結び付ける。親から境界を越えるたびに照合し、detachでは可逆行と派生索引を戻す。署名済みの競合防止記録は戻さない。再起動、pruned/archival IBDとも旧方式破綻前に独立に認証した起点と鮮度条件を確認し、起点欠落・矛盾・旧reader不足で同期状態を確定しない。候補鎖自身の旧署名だけで起点を認証しない。
