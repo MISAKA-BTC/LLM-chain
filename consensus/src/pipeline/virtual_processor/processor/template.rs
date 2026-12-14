@@ -5,6 +5,8 @@ use super::*;
 mod common_role;
 mod g14_packet;
 mod market_window;
+#[cfg(test)]
+mod service_filter_tests;
 mod work_packet;
 
 /// Selection has ended. A local deferral must leave the mempool alone and
@@ -23,6 +25,21 @@ fn defer_packet_rows(txs: &mut Vec<Transaction>, fees: &mut Vec<u64>, defer: imp
         keep
     });
     fees.truncate(retained);
+}
+
+/// Drop only losing service carriers before charging the remaining background.
+/// A single winning ID needs no pass over the body. Keep the original ID-based
+/// semantics even if a selector supplies repeated IDs.
+fn defer_service_rows(
+    txs: &mut Vec<Transaction>,
+    fees: &mut Vec<u64>,
+    candidates: &std::collections::BTreeSet<kaspa_consensus_core::tx::TransactionId>,
+    winner: Option<kaspa_consensus_core::tx::TransactionId>,
+) {
+    if candidates.is_empty() || (candidates.len() == 1 && candidates.first().copied() == winner) {
+        return;
+    }
+    defer_packet_rows(txs, fees, |tx| Some(tx.id()) != winner && candidates.contains(&tx.id()));
 }
 
 pub(super) fn template_parent_fault_v1(why: PalwWeighFaultV2) -> RuleError {
@@ -676,7 +693,9 @@ impl VirtualStateProcessor {
         let primary_tx = |tx: &kaspa_consensus_core::tx::Transaction| primary_tag(tx).is_some();
         // Check the whole carrier. An empty close needs no Court turn, and a
         // multi-slot close cannot fit merely because one turn is still free.
-        let shared_calendar = prepared.state.as_ref().and_then(|(_, state)| {
+        // Only an EXEC close needs the Court reservation scan. Share that
+        // read across refills of this immutable parent and marker DAA only.
+        let shared_calendar = std::cell::LazyCell::new(|| prepared.state.as_ref().and_then(|(_, state)| {
             let params = &self.native_redemption_params_v33;
             params.palw_post_final_policy_at(marker_daa)
                 .and_then(|policy| policy.deferred_award)
@@ -684,10 +703,10 @@ impl VirtualStateProcessor {
                 .zip(params.palw_winner_court_clock.filter(|clock| marker_daa >= clock.from_daa))
                 .and_then(|(shared, clock)| shared.marker_calendar(params, clock).ok())
                 .map(|(period, width)| (state, period, width, state.remaining_winner_marker_turns(marker_daa, period, width).unwrap_or(0)))
-        });
+        }));
         let exec_waiting = |tx: &kaspa_consensus_core::tx::Transaction| {
             use kaspa_consensus_core::palw_tb1::exec_close_carrier::{EXEC_CLOSE_CARRIER_TAG, ExecCloseCarrier};
-            primary_tag(tx) == Some(*EXEC_CLOSE_CARRIER_TAG) && shared_calendar.is_some_and(|(state, period, width, free)|
+            primary_tag(tx) == Some(*EXEC_CLOSE_CARRIER_TAG) && (*shared_calendar).is_some_and(|(state, period, width, free)|
                 !ExecCloseCarrier::template_phases_fit(&tx.payload, state, &self.native_redemption_params_v33,
                     virtual_state.ghostdag_data.blue_score, marker_daa, period, width, free).unwrap_or(false))
         };
@@ -1080,8 +1099,7 @@ impl VirtualStateProcessor {
             }
             if other_lifecycle { winner = None; }
             if !event_ids.is_empty() {
-                (txs, calculated_fees) = txs.into_iter().zip(calculated_fees)
-                    .filter(|(tx,_)| !event_ids.contains(&tx.id()) || winner.is_some_and(|w| w.0 == tx.id())).unzip();
+                defer_service_rows(&mut txs, &mut calculated_fees, &event_ids, winner.map(|w| w.0));
                 if let Some((source, id, purpose, service)) = winner {
                     let room = match state.gc2_background_bandwidth(&self.native_redemption_params_v33, &txs,
                         Some(source), |p| virtual_utxo_view.get(p)) {
@@ -1089,7 +1107,7 @@ impl VirtualStateProcessor {
                             batch_point.blue_score, marker_daa, io, transport).map_err(unavailable)?,
                         None => false,
                     };
-                    if !room { (txs, calculated_fees) = txs.into_iter().zip(calculated_fees).filter(|(tx,_)| tx.id() != source).unzip(); }
+                    if !room { defer_packet_rows(&mut txs, &mut calculated_fees, |tx| tx.id() == source); }
                 }
             }
         }
@@ -1112,14 +1130,14 @@ impl VirtualStateProcessor {
             }
             if !candidates.is_empty(){
                 let keep=winner.filter(|_|!other).map(|(_,_,tx,_)|tx);
-                (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|!candidates.contains(&tx.id())||Some(tx.id())==keep).unzip();
+                defer_service_rows(&mut txs, &mut calculated_fees, &candidates, keep);
                 if let (Some(id),Some((_,reservation,_,stage)))=(keep,winner) && !match state.gc2_background_bandwidth(
                     &self.native_redemption_params_v33,&txs,Some(id),|p|virtual_utxo_view.get(p)){
                         Some(cost)=>state.gc2_stage_with_background_at(reservation,batch_point.blue_score,marker_daa,stage,cost)
                             .map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))?,
                         None=>false,
                     }{
-                    (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|tx.id()!=id).unzip();
+                    defer_packet_rows(&mut txs, &mut calculated_fees, |tx| tx.id() == id);
                 }
             }
         }
@@ -1127,7 +1145,7 @@ impl VirtualStateProcessor {
             if let Some((_,state))=prepared.state.as_ref()
                 && !packet.physical_template_fits(&self.native_redemption_params_v33,state,batch_point.blue_score,marker_daa,&txs,|o|virtual_utxo_view.get(o))
                     .map_err(|_|template_parent_fault_v1(PalwWeighFaultV2::StoreUnreadable))? {
-                (txs,calculated_fees)=txs.into_iter().zip(calculated_fees).filter(|(tx,_)|!packet.contains(tx)).unzip();
+                defer_packet_rows(&mut txs, &mut calculated_fees, |tx| packet.contains(tx));
             }else{
                 packet.remove_if_incomplete(&mut txs, &mut calculated_fees);
             }
