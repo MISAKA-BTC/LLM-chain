@@ -124,6 +124,21 @@ impl TransactionValidator {
     /// (e.g., BBT relies on mempool in isolation checks even though virtual daa score might have changed)   
     pub fn validate_tx_in_isolation(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_inputs_in_isolation(tx)?;
+        self.validate_after_input_shape(tx)
+    }
+
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_recovery_shape_v1(&self, tx: &Transaction) -> TxResult<()> {
+        self.check_transaction_inputs_count(tx)?;
+        // The fixed first witness and empty remaining scripts replace only
+        // the ordinary script-length check. All other isolation rules apply.
+        if !kaspa_consensus_core::pq_accounts::native::recovery_fee::is_isolated_v1_frame(tx) {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.validate_after_input_shape(tx)
+    }
+
+    fn validate_after_input_shape(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_outputs_in_isolation(tx)?;
         self.check_transaction_pq_output_classes(tx)?;
         self.check_activation_sink_outputs_in_isolation(tx)?;
