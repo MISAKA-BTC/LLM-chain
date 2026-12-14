@@ -1318,6 +1318,15 @@ impl Consensus {
         &self,
         anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
     ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
+        self.virtual_processor.gc2_checked_history_read_v1(|| {
+            self.t12_pq_market_close_in_view_v1(anchor).map_err(std::io::Error::other)
+        }).map_err(|e| e.to_string())
+    }
+
+    fn t12_pq_market_close_in_view_v1(
+        &self,
+        anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
+    ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
         use kaspa_consensus_core::{config::params::pq_fence::market::reconcile_market_close_v1, palw_mode_v2::PalwConsensusMode};
         let params = &self.config.params;
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
@@ -1339,7 +1348,9 @@ impl Consensus {
             return Err("mixed retained T12 market state".into());
         }
         let close = reconcile_market_close_v1(self, params, &bundle.state, anchor, state, |hash| {
-            store.read().delta_of_retained_v1(hash).map_err(|e| e.to_string())
+            let status = self.statuses_store.read().get(hash).map_err(|e| format!("T12 archive status {hash}: {e}"))?;
+            let (root, delta) = store.read().delta_of_retained_v1(hash).map_err(|e| e.to_string())?;
+            Ok((status, root, delta))
         })?;
         verify_tip()?;
         Ok(close)

@@ -204,7 +204,7 @@ fn check_settlements(
 }
 
 /// Supply the independently authenticated pre-cut state and the archive's
-/// `delta_of_retained_v1` reader. There is no arbitrary starting checkpoint,
+/// fallible status and `delta_of_retained_v1` readers. There is no arbitrary starting checkpoint,
 /// aggregate-count input or pruned-history fallback. Errors hold the cut.
 pub fn reconcile_market_close_v1(
     api: &dyn ConsensusApi,
@@ -212,7 +212,7 @@ pub fn reconcile_market_close_v1(
     state_params: &PalwStateParamsV2,
     anchor: CapacityAnchorV1,
     mut state: NativeChainStateV1,
-    mut delta_of: impl FnMut(Hash64) -> Result<(Hash64, NativeStateDeltaV1), String>,
+    mut delta_of: impl FnMut(Hash64) -> Result<(BlockStatus, Hash64, NativeStateDeltaV1), String>,
 ) -> Result<MarketCloseV1, String> {
     let genesis = params.genesis.hash;
     if !params.is_palw_testnet12_genesis() || params.evm_pq_launch.is_some() || params.t12_pq_rules.is_some()
@@ -232,12 +232,12 @@ pub fn reconcile_market_close_v1(
     digest.update(params.consensus_params_id().as_bytes());
     while block.hash() != genesis {
         let id = block.hash();
-        if api.get_block_status(id) != Some(BlockStatus::StatusUTXOValid) {
+        let (status, root, delta) = delta_of(id)?;
+        if status != BlockStatus::StatusUTXOValid {
             return Err(format!("market history was not accepted at {id}"));
         }
         let parent_id = api.get_selected_parent_hash(id).map_err(|e| e.to_string())?;
         let parent = checked_block(api, parent_id)?;
-        let (root, delta) = delta_of(id)?;
         if root != state.state_root() || state.last_point() != Some(&delta.point)
             || (delta.point.block, delta.point.daa_score, delta.point.blue_score) != (id, block.header.daa_score, block.header.blue_score)
             || parent.header.blue_score >= block.header.blue_score || parent.header.daa_score > block.header.daa_score
