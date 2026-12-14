@@ -202,7 +202,9 @@ async fn tir_original_quote_refuses_stale_lkg_reader_and_active_import() {
     assert!(Arc::ptr_eq(&reader_state, &sink_state));
     let mut diagnostics = previous_diagnostics();
     let result = vp.palw_tir_public_original_quote_v1_impl(original.clone(), header.clone(), Some(&mut diagnostics));
-    assert!(matches!(result, Err(ref why) if why.contains("parent is not authenticated")), "{result:?}");
+    // Without the sink delta neither reader can reconstruct it. Preparation
+    // returns the strict reader's retry reason before the authentication check.
+    assert_eq!(result.unwrap_err(), "TIR original quote parent unavailable: NoOpinion");
     assert!(diagnostics.is_none());
 
     // Restore the exact materialized tip. A warm checked parent must still
@@ -217,7 +219,9 @@ async fn tir_original_quote_refuses_stale_lkg_reader_and_active_import() {
     let loads = vp.template_parent_snapshot_v1.loads.load(Ordering::Relaxed);
     let mut diagnostics = previous_diagnostics();
     let result = vp.palw_tir_public_original_quote_v1_impl(original, header, Some(&mut diagnostics));
-    assert!(matches!(result, Err(ref why) if why.contains("parent is not authenticated")), "{result:?}");
+    // The restored exact tip is readable via the legacy fallback. During an
+    // import that view cannot substitute for a checked quote parent.
+    assert_eq!(result.unwrap_err(), "TIR original quote parent is not authenticated: NoOpinion");
     assert!(diagnostics.is_none());
     assert_eq!(vp.template_parent_snapshot_v1.loads.load(Ordering::Relaxed), loads);
 }
