@@ -7,8 +7,6 @@ import re
 import stat
 import tempfile
 
-from palw_devnet_snapshot import copy_stopped_tree
-from rfc12_acceptance_observe import sha256_file
 
 
 def file_inventory(directory):
@@ -25,6 +23,10 @@ def file_inventory(directory):
 
 
 def prepare(backup, pin, parent, floor):
+    # The archive overlay only needs file_inventory and never starts the copy path.
+    from palw_devnet_snapshot import copy_stopped_tree
+    from rfc12_acceptance_observe import sha256_file
+
     backup, parent = backup.resolve(strict=True), parent.resolve(strict=True)
     if parent.is_relative_to(backup) or floor < 0:
         raise ValueError('select an output directory outside the backup and a nonnegative reserve')
