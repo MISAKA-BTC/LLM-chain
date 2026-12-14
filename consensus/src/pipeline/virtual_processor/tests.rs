@@ -35,6 +35,46 @@ fn copy_closed_fixture_db(source: &std::path::Path, target: &std::path::Path) {
     assert!(status.success(), "could not copy sealed DB {source:?} into {target:?}");
 }
 
+/// Pin the actual admission caller, including the writes that survive a fee-rate rejection.
+#[tokio::test]
+async fn native_rbf_uses_largest_mass_and_writes_fee_only_after_success() {
+    use kaspa_consensus_core::{
+        Hash64, api::args::TransactionValidationArgs, errors::tx::TxRuleError, mass::MassCalculator,
+        tx::{MutableTransaction, UtxoEntry}, utxo::utxo_collection::UtxoCollection,
+    };
+
+    let config = ConfigBuilder::new(DEVNET_PARAMS).build();
+    let ctx = TestContext::new(TestConsensus::new(&config));
+    let vp = ctx.consensus.virtual_processor();
+    let calculator = MassCalculator::new_with_consensus_params(ctx.consensus.params());
+    let point = TransactionOutpoint::new(Hash64::from_u64_word(99), 1);
+    // The existing fixture pays 100,000 and returns the change to the spent key.
+    for (amount, storage_dominates) in [(200_000, true), (1_000_000_000, false)] {
+        let tx = dns_harness::funded_signed_p2pkh_spend([9; 32], point, amount, 2, config.params.storage_mass_parameter);
+        let entry = UtxoEntry::new(amount, tx.outputs[0].script_public_key.clone(), 2, false);
+        let view = UtxoCollection::from([(point, entry.clone())]);
+        let storage = tx.mass();
+        let other = calculator.calc_non_contextual_masses(&tx);
+        let non_storage = other.compute_mass.max(other.transient_mass);
+        assert_ne!(storage, non_storage);
+        assert_eq!(storage > non_storage, storage_dominates);
+        let rate = 100_000.0 / storage.max(non_storage) as f64;
+        for (threshold, accepted) in [(None, true), (Some(rate), false), (Some(f64::from_bits(rate.to_bits() - 1)), true)] {
+            let mut m = MutableTransaction::from_tx(tx.clone());
+            m.calculated_non_contextual_masses = Some(other);
+            m.calculated_fee = Some(7);
+            m.tx.set_mass(u64::MAX);
+            let args = TransactionValidationArgs::new(threshold);
+            let result = vp.validate_mempool_transaction_in_utxo_context(&mut m, &view, 10, &args, None, None, None);
+            assert_eq!(result, if accepted { Ok(()) } else { Err(TxRuleError::FeerateTooLow) });
+            assert_eq!(m.entries[0].as_ref(), Some(&entry));
+            assert_eq!(m.tx.mass(), storage);
+            assert_eq!(m.calculated_fee, Some(if accepted { 100_000 } else { 7 }));
+            assert_eq!(m.id(), tx.id());
+        }
+    }
+}
+
 struct OnetimeTxSelector {
     txs: Option<Vec<Transaction>>,
     rejected: bool,

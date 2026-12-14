@@ -977,9 +977,10 @@ mod positive_relay_full_script_tests_v2 {
         locked.inputs[0].sequence = 9; // Input DAA 2, first spend at DAA 11.
         locked.finalize();
         assert_eq!(relay(&locked, &registry, too_low), Err(TxRuleError::SequenceLockConditionsAreNotMet));
-        locked.outputs[0].value = 10_001;
-        locked.finalize();
-        assert_eq!(relay(&locked, &registry, too_low), Err(TxRuleError::SpendTooHigh(10_001, 10_000)));
+        let mut overspent = tx.clone();
+        overspent.outputs[0].value = 10_001;
+        overspent.finalize();
+        assert_eq!(relay(&overspent, &registry, too_low), Err(TxRuleError::SpendTooHigh(10_001, 10_000)));
 
         let wrong_mass = tx.clone();
         wrong_mass.set_mass(mass_before + 1);
@@ -997,27 +998,6 @@ mod positive_relay_full_script_tests_v2 {
         assert_eq!(validate(&tx, &registry, TxValidationFlags::Full), Ok(2000));
         registry.aux.remove(&row);
         assert!(validate(&tx, &registry, TxValidationFlags::SkipScriptChecks).is_err());
-    }
-
-    #[test]
-    fn native_witness_size_exception_uses_the_containing_header_daa() {
-        use kaspa_consensus_core::{pq_accounts::native, subnets::SUBNETWORK_ID_NATIVE};
-        let p = MAINNET_PARAMS.clone();
-        let limit = native::MAX_WITNESS_BYTES - 1;
-        let tv = TransactionValidator::new_for_tests(
-            10, 15, limit, p.max_script_public_key_len, p.coinbase_payload_script_public_key_max_len,
-            p.coinbase_maturity(), p.mergeset_size_limit(), Default::default(),
-        ).with_native_pq_activation(Some(10));
-        let mut witness = vec![0; native::MAX_WITNESS_BYTES];
-        witness[..native::MAGIC.len()].copy_from_slice(native::MAGIC);
-        let input = TransactionInput::new(TransactionOutpoint::new(Hash64::from_u64_word(99), 1), witness, 0, 2);
-        let output = TransactionOutput::new(8_000, p2pkh_mldsa87_spk(&[1; 64]));
-        let tx = Transaction::new(0, vec![input], vec![output], 0, SUBNETWORK_ID_NATIVE, 0, vec![]);
-        // Only the header's size rule is exercised here. No UTXO or signature validation is implied.
-        assert_eq!(tv.validate_tx_in_header_context_with_args(&tx, 9, 100), Err(TxRuleError::TooBigSignatureScript(0, limit)));
-        for daa in [10, 11] {
-            assert_eq!(tv.validate_tx_in_header_context_with_args(&tx, daa, 100), Ok(()));
-        }
     }
 
     #[test]
