@@ -1311,6 +1311,40 @@ impl Consensus {
         }
     }
 
+    /// Offline archival preflight only. Do not hold a store lock across API
+    /// calls, take the virtual writer's cached tip, or run from block validation.
+    /// The caller must recompute if the selected anchor changes before adoption.
+    pub fn t12_pq_market_close_at_tip_v1(
+        &self,
+        anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
+    ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
+        use kaspa_consensus_core::{config::params::pq_fence::market::reconcile_market_close_v1, palw_mode_v2::PalwConsensusMode};
+        let params = &self.config.params;
+        let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+            return Err("missing native T12 state".into());
+        };
+        let store = &self.storage.palw_state_v2_store;
+        let verify_tip = || -> Result<(), String> {
+            if self.get_checked_sink_v1().map_err(|e| e.to_string())? != anchor.block
+                || store.read().tip_key().map_err(|e| e.to_string())? != Some((anchor.block, anchor.palw_state))
+            {
+                return Err("selected tip changed during T12 market audit".into());
+            }
+            Ok(())
+        };
+        verify_tip()?;
+        let (block, state) = store.read().load_tip_retained_v1(&bundle.state).map_err(|e| e.to_string())?
+            .ok_or("missing retained T12 market state")?;
+        if block != anchor.block {
+            return Err("mixed retained T12 market state".into());
+        }
+        let close = reconcile_market_close_v1(self, params, &bundle.state, anchor, state, |hash| {
+            store.read().delta_of_retained_v1(hash).map_err(|e| e.to_string())
+        })?;
+        verify_tip()?;
+        Ok(close)
+    }
+
     /// The PALW V2 state at the tip, through the shared materialization (audit M-7) — the one
     /// snapshot every `palw_model_*` reader answers from. `None` off ConsensusV2 or before the
     /// first state was written.
