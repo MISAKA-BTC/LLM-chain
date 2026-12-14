@@ -28,6 +28,7 @@ use misaka_palw_remote::tb1_exposure::exec_input::opening_journal::provider_arch
 };
 use std::{
     fs::File,
+    future::Future,
     io,
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
@@ -38,6 +39,19 @@ use std::{
 
 fn io_error(reason: impl ToString) -> io::Error {
     io::Error::other(reason.to_string())
+}
+
+/// Overlap two reads while reporting failures in the same order as serial reads.
+async fn read_archive_bodies<T, E>(
+    close: impl Future<Output = Result<T, E>>,
+    original: impl Future<Output = Result<T, E>>,
+) -> Result<(T, T), E> {
+    tokio::pin!(close, original);
+    tokio::select! {
+        biased;
+        close_result = &mut close => Ok((close_result?, original.await?)),
+        original_result = &mut original => Ok((close.await?, original_result?)),
+    }
 }
 
 async fn selection(
@@ -74,8 +88,12 @@ async fn selection(
     {
         return Err(error("archive differs from the selected PANEL Original"));
     }
-    let close_body = qf1_source_body(node, &view.state, close).await?;
-    let original_body = qf1_source_body(node, &view.state, original).await?;
+    // Both block hashes are fixed by this view. Overlap the independent
+    // reads when the node has to supply their authenticated bodies.
+    let (close_body, original_body) = read_archive_bodies(
+        qf1_source_body(node, &view.state, close),
+        qf1_source_body(node, &view.state, original),
+    ).await?;
     let (_, registration, _) =
         ExecCloseCarrier::read_accepted_registration(&close_body, &receipt, slot)
             .map_err(|e| error(format!("archive registration is unavailable: {e:?}")))?;
@@ -345,4 +363,71 @@ fn configure_stream(stream: &TcpStream) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     stream.set_write_timeout(Some(Duration::from_secs(120)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_archive_bodies;
+    use std::{
+        cell::Cell,
+        future::{Future, pending, poll_fn, ready},
+        task::{Context, Poll, Waker},
+    };
+
+    #[tokio::test]
+    async fn archive_bodies_overlap_and_keep_serial_result_order() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let close_ready = Cell::new(false);
+        let original_read = Cell::new(false);
+        let close = || poll_fn(|_| {
+            if close_ready.get() { Poll::Ready(Ok::<_, &str>(1)) } else { Poll::Pending }
+        });
+        let original = || async {
+            original_read.set(true);
+            Ok(2)
+        };
+        let serial = async { Ok((close().await?, original().await?)) };
+        let mut serial = std::pin::pin!(serial);
+        assert_eq!(serial.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(!original_read.get());
+
+        let mut overlap = std::pin::pin!(read_archive_bodies(close(), original()));
+        assert_eq!(overlap.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(original_read.get());
+        close_ready.set(true);
+        let baseline = serial.as_mut().poll(&mut cx);
+        assert_eq!(baseline, Poll::Ready(Ok((1, 2))));
+        assert_eq!(overlap.as_mut().poll(&mut cx), baseline);
+    }
+
+    #[tokio::test]
+    async fn archive_close_error_takes_precedence_and_cancels_pending_original() {
+        let mut cx = Context::from_waker(Waker::noop());
+        let fail_close = Cell::new(false);
+        let close = || poll_fn(|_| {
+            if fail_close.get() { Poll::Ready(Err::<u8, _>("close")) } else { Poll::Pending }
+        });
+        let mut both_fail = std::pin::pin!(read_archive_bodies(close(), ready(Err("original"))));
+        assert_eq!(both_fail.as_mut().poll(&mut cx), Poll::Pending);
+        fail_close.set(true);
+        assert_eq!(both_fail.as_mut().poll(&mut cx), Poll::Ready(Err("close")));
+        assert_eq!(read_archive_bodies(ready(Ok(1)), ready(Err("original"))).await, Err("original"));
+
+        struct DropRead<'a>(&'a Cell<bool>);
+        impl Drop for DropRead<'_> {
+            fn drop(&mut self) { self.0.set(true); }
+        }
+        fail_close.set(false);
+        let dropped = Cell::new(false);
+        let original = async {
+            let _guard = DropRead(&dropped);
+            pending::<Result<u8, &str>>().await
+        };
+        let mut early_close = std::pin::pin!(read_archive_bodies(close(), original));
+        assert_eq!(early_close.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(!dropped.get());
+        fail_close.set(true);
+        assert_eq!(early_close.as_mut().poll(&mut cx), Poll::Ready(Err("close")));
+        assert!(dropped.get());
+    }
 }

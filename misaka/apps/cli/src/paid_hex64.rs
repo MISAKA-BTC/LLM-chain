@@ -1482,11 +1482,12 @@ fn prepare_with_tip(
         if artifact.header().layout.as_slice() != layout {
             return Err("local artifact layout differs from the certified EXEC disclosure".into());
         }
+        let class = artifact.class()?;
         let mut decoder = DecoderSpec::open_registered(
             &descriptor.as_bytes(), base, frame,
             registration.class_id,
             registration.model_root,
-            &artifact.class()?,
+            &class,
         )?;
         if gc2_profile.is_some() { decoder.frame_tokens = kaspa_consensus_core::palw_gc2::runtime::SEED_TOKENS; }
         if decoder.spec.tokenizer_id != registration.tokenizer.as_bytes()
@@ -1495,8 +1496,9 @@ fn prepare_with_tip(
             return Err("local decoder differs from the certified EXEC terms".into());
         }
         let input = if let Some(profile) = gc2_profile {
-            let runtime = kaspa_consensus_core::palw_gc2::runtime::Runtime::open(profile, context, &artifact.class()?, base, frame)
+            let runtime = kaspa_consensus_core::palw_gc2::runtime::Runtime::open(profile, context, &class, base, frame)
                 .map_err(|e| format!("registered GC2 numerical runtime differs: {e:?}"))?;
+            drop(class);
             if registration.ticket_qualified_panel && state.winner_work_material_bytes(slot.reservation_key())
                 != Some(runtime.winner_reserved_bytes().map_err(|e| format!("GC2 material geometry: {e:?}"))?) {
                 return Err("GC2 work material reservation differs from actual runtime".into());
@@ -1515,7 +1517,10 @@ fn prepare_with_tip(
                 if input.container_label() != attempt { return Err("GC2 selected label differs from canonical attempt".into()); }
                 WorkerInput::Selected { _runtime: runtime, input }
             }
-        } else { WorkerInput::Legacy(decoder.input_tokens(frame, &attempt, &ids)?) };
+        } else {
+            drop(class);
+            WorkerInput::Legacy(decoder.input_tokens(frame, &attempt, &ids)?)
+        };
         // Scan tensor bytes only after the class, disclosure and input terms agree.
         let (inventory, leaves) = artifact.inventory_root()?;
         if inventory != registration.model_root || leaves != decoder.spec.inventory_leaves {
