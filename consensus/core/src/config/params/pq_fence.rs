@@ -7,6 +7,7 @@ pub mod market;
 use crate::{
     Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},
+    constants::TRANSIENT_BYTE_TO_MASS_FACTOR,
     network::{NetworkId, NetworkType},
     header::Header,
     palw_state_v2::{PalwChainStateV2, moe3_order::check_pq_market_drain},
@@ -15,6 +16,7 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::Hash;
+use misaka_pq_auth::governance_draft::transport::SEAT_BYTES;
 use sha3::{Digest, Sha3_512};
 
 /// Independent reconciliation of the accepted order history with payments.
@@ -103,7 +105,7 @@ pub fn quorum_cost(seats: usize, mass_per_byte: u64) -> Option<QuorumCost> {
     }
     let quorum = 2 * ((seats as u64 - 1) / 3) + 1;
     let dual_signature_bytes = quorum.checked_mul(misaka_pq_auth::account::SIGNATURE_PAIR_BYTES as u64)?;
-    let freeze_carrier_bytes = 16 + quorum * (1 + 29_792);
+    let freeze_carrier_bytes = 16 + quorum * SEAT_BYTES as u64;
     let relay = crate::palw_mode_v2::PALW_STANDARD_TX_BYTES;
     Some(QuorumCost {
         quorum,
@@ -247,6 +249,16 @@ impl PqFenceV1 {
         let cost = quorum_cost(profile.recovery_roster.len(), next.mass_per_tx_byte).ok_or("invalid PQ quorum cost")?;
         if cost.freeze_carrier_bytes.checked_mul(next.mass_per_tx_byte).is_none_or(|m| m >= next.max_block_mass) {
             return Err("existing freeze carrier exceeds byte budget");
+        }
+        // V1 requires all votes in one block. This excludes the seat index,
+        // framing, fee transaction and reservations, which need separate checks.
+        let recovery_signature_mass = cost
+            .quorum
+            .checked_mul((SEAT_BYTES - 1) as u64)
+            .and_then(|bytes| bytes.checked_mul(TRANSIENT_BYTE_TO_MASS_FACTOR))
+            .ok_or("PQ recovery signature mass overflow")?;
+        if recovery_signature_mass > next.max_block_mass {
+            return Err("PQ recovery signatures exceed one block's transient mass budget");
         }
         let mut expected = prior.clone();
         expected.evm_pq_launch = Some(profile);
@@ -442,6 +454,10 @@ mod tests {
     }
 
     fn fixture() -> (PqFenceV1, Params, Params) {
+        fixture_with_recovery_roster(&[[1; 64], [2; 64], [3; 64], [4; 64]])
+    }
+
+    fn fixture_with_recovery_roster(recovery_roster: &'static [[u8; 64]]) -> (PqFenceV1, Params, Params) {
         let prior = palw_t12_shipped_params();
         let at = 9_000_013;
         let mut next = prior.clone();
@@ -450,7 +466,7 @@ mod tests {
             slh_verify_gas: 100.try_into().unwrap(),
             contracts: &[],
             legacy_reserved: &[],
-            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            recovery_roster,
             recovery_generation: 1,
         });
         let h = Hash64::from_u64_word;
@@ -493,6 +509,23 @@ mod tests {
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
         (stage, prior, next)
+    }
+
+    #[test]
+    fn pq_fence_rejects_rosters_that_cannot_carry_one_block_of_v1_recovery_signatures() {
+        let (stage, prior, next) = fixture();
+        assert_eq!(next.max_block_mass, 500_000);
+        assert!(stage.check(&prior, &next, stage.id().unwrap()).is_ok());
+
+        let (stage, prior, next) =
+            fixture_with_recovery_roster(&[[1; 64], [2; 64], [3; 64], [4; 64], [5; 64], [6; 64], [7; 64]]);
+        let cost = quorum_cost(7, next.mass_per_tx_byte).unwrap();
+        assert_eq!(cost.quorum, 5);
+        assert!(cost.freeze_carrier_bytes * next.mass_per_tx_byte < next.max_block_mass);
+        assert_eq!(
+            stage.check(&prior, &next, stage.id().unwrap()).unwrap_err(),
+            "PQ recovery signatures exceed one block's transient mass budget"
+        );
     }
 
     #[test]
