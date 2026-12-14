@@ -231,7 +231,7 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
         pq_accounts::native::{
             self,
             recovery_fee::{
-                transport::{ActivationView, Block, FreezeView, Parent, payload},
+                transport::{ActivationView, Block, Current, FreezeEffect, FreezeView, Parent, payload},
                 transport_capacity::{Budget, Reservations, Resources},
             },
         },
@@ -325,6 +325,7 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     };
     let empty = HashSet::new();
     let parent = Parent {
+        current: Current::Normal,
         window,
         selected_parent: window.parent,
         prerequisite_state: freeze.prerequisite_state,
@@ -365,6 +366,11 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     let mut partial = FreezeLedger::new(FreezeView { block: Block { frames: &frames[..1], ..block }, plan });
     assert!(validator.accept_isolated_freeze_v1(&params, &mut partial, &tx, 51, 0, 51).is_err());
     assert!(partial.effect().is_none());
+    let mut broken = frames.clone();
+    *broken.last_mut().unwrap().last_mut().unwrap() ^= 1;
+    let tampered = FreezeView { block: Block { frames: &broken, ..block }, plan };
+    assert!(validator.validate_isolated_freeze_v1(&params, &tampered, &tx, 51, 0, 51, None).is_err());
+    assert_eq!(validator.validate_isolated_freeze_v1(&params, &view, &tx, 51, 0, 51, None).unwrap(), 200_000);
     let mut ledger = FreezeLedger::new(view);
     validator.accept_isolated_freeze_v1(&params, &mut ledger, &tx, 51, 0, 51).unwrap();
     let prior = ledger.effect().unwrap().clone();
@@ -372,6 +378,7 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     let accepted = HashSet::from([stop]);
     let seen = HashSet::from([raw.id()]);
     let next_parent = Parent {
+        current: Current::Frozen(&prior),
         window: Window { parent: activate.parent, ..window },
         selected_parent: activate.parent,
         prerequisite_state: activate.prerequisite_state,
@@ -399,6 +406,10 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     };
     let missing = Block { parent: Parent { decisions: &empty, ..next_parent }, ..next };
     assert!(ActivationView::new(&params, missing, fee, &view, &prior).is_err());
+    let swapped = FreezeEffect { accepted: 52, ..prior.clone() };
+    assert!(ActivationView::new(&params, next, fee, &view, &swapped).is_err());
+    let already = FreezeView { block: Block { parent: Parent { current: Current::Frozen(&prior), ..parent }, ..block }, plan };
+    assert!(validator.validate_isolated_freeze_v1(&params, &already, &tx, 51, 0, 51, None).is_err());
     let active = ActivationView::new(&params, next, fee, &view, &prior).unwrap();
     let out = TransactionOutpoint::new(raw.id(), 0);
     let change = prior.utxos.add[&out].clone();
@@ -422,6 +433,9 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     let effect = pending.effect().unwrap().clone();
     assert_eq!((effect.next_fee_nonce, effect.cost.fee, effect.activation, effect.generation), (8, 200_000, 75, 3));
     assert_eq!(effect.utxos.remove, prior.utxos.add);
+    assert_eq!(effect.cost.slh_verifications, 14);
+    let scheduled = Block { parent: Parent { current: Current::Scheduled(&effect), ..next_parent }, ..next };
+    assert!(ActivationView::new(&params, scheduled, fee, &view, &prior).is_err());
     assert!(accept(&mut pending).is_err());
     assert!(pending.undo(&effect));
     accept(&mut pending).unwrap();

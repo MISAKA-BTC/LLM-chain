@@ -2,10 +2,7 @@
 //! cache nor a successful preflight publishes a ledger effect.
 use super::super::TxValidationFlags;
 use super::*;
-use kaspa_consensus_core::{
-    pq_accounts::native::recovery_fee::transport::{ActivationEffect, ActivationView, FreezeEffect, FreezeView},
-    tx::{Transaction, UtxoEntry},
-};
+use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport::{ActivationEffect, ActivationView, FreezeEffect, FreezeView};
 
 pub type ActivationLedger<'a> = DecisionLedger<ActivationView<'a>, ActivationEffect>;
 pub type FreezeLedger<'a> = DecisionLedger<FreezeView<'a>, FreezeEffect>;
@@ -116,7 +113,7 @@ impl TransactionValidator {
         mass_and_feerate_threshold: Option<(u64, f64)>,
     ) -> TxResult<u64> {
         self.checked_freeze_payment(params, view, tx, containing_daa, past_median_time, accepting_daa, mass_and_feerate_threshold)
-            .map(|(_, _, fee)| fee)
+            .map(|effect| effect.cost.fee)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -129,7 +126,7 @@ impl TransactionValidator {
         past_median_time: u64,
         accepting_daa: u64,
         mass_and_feerate_threshold: Option<(u64, f64)>,
-    ) -> TxResult<(Transaction, Vec<UtxoEntry>, u64)> {
+    ) -> TxResult<FreezeEffect> {
         let selected = view.selected_parent();
         let raw = tx.tx();
         if !self.recovery_native_active_v1(params.evm_pq_launch.map(|p| p.activation_daa), containing_daa, accepting_daa)
@@ -160,8 +157,7 @@ impl TransactionValidator {
         if selected != view.selected_parent() || snapshot.mass() != raw.mass() {
             return Err(decision_error(acceptance::Error::Changed));
         }
-        let entries = populated.entries;
-        Ok((snapshot, entries, fee))
+        view.preview(params, &populated, containing_daa, accepting_daa, fee).map_err(decision_error)
     }
 
     pub fn accept_isolated_freeze_v1(
@@ -173,12 +169,7 @@ impl TransactionValidator {
         past_median_time: u64,
         accepting_daa: u64,
     ) -> TxResult<()> {
-        ledger.apply_once(|view| {
-            let (snapshot, entries, fee) =
-                self.checked_freeze_payment(params, view, tx, containing_daa, past_median_time, accepting_daa, None)?;
-            let signed = PopulatedTransaction::new(&snapshot, entries);
-            view.preview(params, &signed, containing_daa, accepting_daa, fee).map_err(decision_error)
-        })
+        ledger.apply_once(|view| self.checked_freeze_payment(params, view, tx, containing_daa, past_median_time, accepting_daa, None))
     }
 }
 

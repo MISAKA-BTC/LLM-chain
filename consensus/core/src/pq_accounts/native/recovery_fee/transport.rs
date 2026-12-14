@@ -62,10 +62,20 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid private recovery decision")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Current<'a> {
+    Normal,
+    Frozen(&'a FreezeEffect),
+    Scheduled(&'a ActivationEffect),
+}
+
 /// A selected-state snapshot, not fields supplied by the carrier. Decisions
 /// are indexed by transcript, not by manifest, fee payer or witness variant.
 #[derive(Clone, Copy)]
 pub struct Parent<'a> {
+    /// Current generation in the authenticated prefix, including any
+    /// earlier decision already accepted in this block.
+    pub current: Current<'a>,
     pub window: Window,
     pub selected_parent: Hash64,
     pub prerequisite_state: Hash64,
@@ -196,7 +206,8 @@ impl<'a> FreezeView<'a> {
     fn prepare(&self, params: &Params, tx: &impl VerifiableTransaction, c: u64, a: u64, native_fee: u64) -> io::Result<FreezeEffect> {
         let b = &self.block;
         let cost = b.measure(params, tx, c, a)?;
-        if !is_freeze_payload(&tx.tx().payload)
+        if self.block.parent.current != Current::Normal
+            || !is_freeze_payload(&tx.tx().payload)
             || native_fee == 0
             || cost.fee != native_fee
             || !self.registry().pq_normal_active(a)?
@@ -227,7 +238,7 @@ fn reject() -> acceptance::Error {
 }
 impl FreezeView<'_> {
     pub fn preflight(&self, params: &Params, tx: &impl VerifiableTransaction, c: u64, a: u64) -> Result<Report, acceptance::Error> {
-        if !is_freeze_payload(&tx.tx().payload) {
+        if self.block.parent.current != Current::Normal || !is_freeze_payload(&tx.tx().payload) {
             return Err(reject());
         }
         self.block.measure(params, tx, c, a).map_err(|_| reject())
@@ -254,7 +265,8 @@ pub struct ActivationEffect {
 pub struct ActivationView<'a> {
     block: Block<'a>,
     fee: Context,
-    freeze: VerifiedFreeze<'a>,
+    prior: FreezeView<'a>,
+    accepted: u64,
     selected: Hash64,
     maturity: u64,
 }
@@ -271,7 +283,9 @@ impl<'a> ActivationView<'a> {
         let prior = &previous.block;
         let id = selected.binding.decision;
         let DecisionPurpose::ActivateRecovery { plan, freeze_decision, .. } = d.authority else { return Err(invalid()) };
-        if !p.decisions.contains(&id)
+        if p.current != Current::Frozen(selected)
+            || prior.parent.current != Current::Normal
+            || !p.decisions.contains(&id)
             || !p.txids.contains(&selected.fee_tx)
             || selected.binding != prior.binding
             || selected.parent != prior.parent.selected_parent
@@ -299,8 +313,7 @@ impl<'a> ActivationView<'a> {
         }
         prior.check(params, selected.accepted, selected.accepted)?;
         block.check(params, p.window.opens_daa.max(d.opens_daa), p.window.opens_daa.max(d.opens_daa))?;
-        let freeze = previous.certificate(selected.accepted)?;
-        Ok(Self { block, fee, freeze, selected: id, maturity: params.coinbase_maturity() })
+        Ok(Self { block, fee, prior: *previous, accepted: selected.accepted, selected: id, maturity: params.coinbase_maturity() })
     }
     pub fn window(&self) -> &Window {
         &self.block.parent.window
@@ -309,7 +322,15 @@ impl<'a> ActivationView<'a> {
         if !is_activation_payload(&tx.tx().payload) {
             return Err(reject());
         }
-        self.block.measure(params, tx, c, a).map_err(|_| reject())
+        let mut cost = self.block.measure(params, tx, c, a).map_err(|_| reject())?;
+        // The validator and the final preview each verify the current votes
+        // and payer and reconstitute the prior freeze from its signed frames.
+        let extra = cost.slh_verifications.checked_add(2 * u64::from(self.prior.block.binding.vote_count)).ok_or_else(reject)?;
+        let work = extra.checked_mul(self.block.parent.budget.slh_verify_work).ok_or_else(reject)?;
+        cost.remaining.0[2] = cost.remaining.0[2].checked_sub(work).ok_or_else(reject)?;
+        cost.required.0[2] = cost.required.0[2].checked_add(work).ok_or_else(reject)?;
+        cost.slh_verifications = cost.slh_verifications.checked_add(extra).ok_or_else(reject)?;
+        Ok(cost)
     }
     pub fn preview(
         &self,
@@ -364,7 +385,8 @@ impl SelectedParent for ActivationView<'_> {
         {
             return Err(invalid());
         }
-        transport::verify_successor(&b.decision, daa, &self.freeze, Some(self.selected), b.binding, b.frames, b.max_frame_bytes)
+        let freeze = self.prior.certificate(self.accepted)?;
+        transport::verify_successor(&b.decision, daa, &freeze, Some(self.selected), b.binding, b.frames, b.max_frame_bytes)
             .map_err(|_| invalid())?;
         Ok(self.fee)
     }
