@@ -58,6 +58,7 @@ mod tests {
                 },
             );
         }
+        assert_eq!(moe3_order::check_pq_market_drain(&state), Err("parent still owes EVM MarketSettle operations"));
         let raw = state.evm_settlements();
         let source = NativeRetainedV1::retain_existing_v1(state).unwrap();
         let bytes = (raw.len() * std::mem::size_of::<PalwEvmSettlementV1>()) as u64;

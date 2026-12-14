@@ -163,6 +163,25 @@ impl RefundSlots {
     }
 }
 
+/// Read-only adoption check. A market payout can have left the deferred
+/// journal but still be waiting in the coinbase queue. The shared key prefix
+/// is conservative: an ambiguous row delays rollout, never deletes a payout.
+pub(crate) fn check_pq_market_drain(state: &PalwChainStateV2) -> Result<(), &'static str> {
+    if !state.evm_settlements.is_empty() {
+        return Err("parent still owes EVM MarketSettle operations");
+    }
+    if let Some(route) = state.kernel_route.as_ref() {
+        check_refund_snapshot(route, Some(&state.pending_payouts)).map_err(|_| "invalid funded refund journal")?;
+        if pending_refunds(state).next().is_some() {
+            return Err("deferred market refunds remain");
+        }
+    }
+    if state.pending_payouts_iter().any(|(k, _)| k.as_byte_slice()[0] == PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX) {
+        return Err("possible market payments remain in the payout queue");
+    }
+    Ok(())
+}
+
 fn deferred_count(state: &PalwChainStateV2) -> u32 {
     state.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, DEFERRED_COUNT)).unwrap_or(0)
 }
@@ -436,6 +455,7 @@ mod refund_tests {
         fold(&mut b, &point, action).unwrap();
         assert_eq!(b.state.pending_payouts.len(), PALW_V2_MAX_PENDING_PAYOUTS);
         assert_eq!(deferred_count(&b.state), 1);
+        assert_eq!(check_pq_market_drain(&b.state), Err("deferred market refunds remain"));
         drain_refunds(&mut b).unwrap();
         assert_eq!(deferred_count(&b.state), 1);
         assert!(b.state.pending_payout(&palw_model_refund_payout_key_v1(&txid)).is_none());
@@ -454,6 +474,7 @@ mod refund_tests {
         assert_eq!(deferred_count(&b.state), 0);
         let refund = palw_model_refund_payout_key_v1(&txid);
         assert_eq!(b.state.pending_payout(&refund), Some(&row));
+        assert_eq!(check_pq_market_drain(&b.state), Err("possible market payments remain in the payout queue"));
         let mut paid_to_owner = 0;
         for _ in 0..(2 + PALW_V2_MAX_PENDING_PAYOUTS / PALW_V2_MAX_PAYOUTS_PER_BLOCK) {
             // Use the same parent prefix as the native coinbase builder and its journaled consumer.
@@ -466,6 +487,7 @@ mod refund_tests {
             drain_refunds(&mut b).unwrap();
         }
         assert_eq!(paid_to_owner, row.amount);
+        assert_eq!(check_pq_market_drain(&b.state), Ok(()));
         assert!(b.state.pending_payout(&refund).is_none());
         let paid = b.state.state_root();
         for entry in b.entries.iter().rev() {

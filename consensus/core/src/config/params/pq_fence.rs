@@ -6,12 +6,26 @@ use crate::{
     Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},
     network::{NetworkId, NetworkType},
+    header::Header,
+    palw_state_v2::{PalwChainStateV2, moe3_order::check_pq_market_drain},
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_gc2::capacity_v1::CapacityAnchorV1,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::Hash;
 use sha3::{Digest, Sha3_512};
+
+/// Independent reconciliation of the accepted order history with payments.
+/// Missing history is not an empty ledger. Frozen holdings are inventoried
+/// separately and cannot be used to discharge an outstanding order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
+pub struct MarketCloseV1 {
+    pub reconciliation: Hash64,
+    pub open_orders: u64,
+    pub unpaid_refunds: u64,
+    pub unpaid_sales: u64,
+    pub unsettled_legs: u64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct ParentInventoryV1 {
@@ -24,6 +38,7 @@ pub struct ParentInventoryV1 {
     pub migration: Hash64,
     pub frozen_assets: Hash64,
     pub outstanding_contracts: Hash64,
+    pub market_close: Option<MarketCloseV1>,
     pub audited_code: Hash64,
     pub recovery_roster: Hash64,
     pub emergency_plan: Hash64,
@@ -156,6 +171,12 @@ impl PqFenceV1 {
         {
             return Err("missing T12 PQ inventory or unchanged policy");
         }
+        let close = p.market_close.ok_or("legacy market history is unavailable")?;
+        if close.reconciliation == Hash64::default()
+            || [close.open_orders, close.unpaid_refunds, close.unpaid_sales, close.unsettled_legs].iter().any(|&n| n != 0)
+        {
+            return Err("legacy orders must settle before the PQ transition");
+        }
         let profile = next.evm_pq_launch.ok_or("missing target PQ rules")?;
         profile.validate_pins()?;
         if roster_id(profile.recovery_generation, profile.recovery_roster) != p.recovery_roster {
@@ -193,7 +214,36 @@ impl PqFenceV1 {
 impl CheckedFence {
     /// Evaluate each branch independently. The receipt belongs in reversible
     /// state. An activation observed on a detached branch is never sufficient.
-    pub fn phase(&self, parent: &ParentInventoryV1, parent_receipt: Option<Hash64>, child_daa: u64) -> Result<Phase, &'static str> {
+    pub fn check_selected_transition(
+        &self,
+        header: &Header,
+        state: &PalwChainStateV2,
+        observed: &ParentInventoryV1,
+        parent_receipt: Option<Hash64>,
+        child_daa: u64,
+    ) -> Result<Phase, &'static str> {
+        let a = observed.anchor;
+        if crate::hashing::header::hash(header) != header.hash
+            || (header.hash, header.daa_score, header.blue_score) != (a.block, a.daa_score, a.blue_score)
+            || state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((a.block, a.daa_score, a.blue_score))
+        {
+            return Err("PQ selected parent differs from the observed state");
+        }
+        let phase = self.phase(observed, parent_receipt, child_daa)?;
+        if matches!(phase, Phase::Cross(_)) {
+            if header.version < crate::constants::EVM_HEADER_VERSION
+                || header.utxo_commitment != observed.utxo_commitment
+                || header.evm_commitment_root != observed.evm_commitment
+                || state.state_root() != a.palw_state
+            {
+                return Err("PQ selected parent commitments differ");
+            }
+            check_pq_market_drain(state)?;
+        }
+        Ok(phase)
+    }
+
+    fn phase(&self, parent: &ParentInventoryV1, parent_receipt: Option<Hash64>, child_daa: u64) -> Result<Phase, &'static str> {
         let old = parent.anchor.daa_score;
         if child_daa < old || child_daa == u64::MAX {
             return Err("invalid child DAA");
@@ -258,6 +308,13 @@ mod tests {
                 migration: h(7),
                 frozen_assets: h(8),
                 outstanding_contracts: h(9),
+                market_close: Some(MarketCloseV1 {
+                    reconciliation: h(23),
+                    open_orders: 0,
+                    unpaid_refunds: 0,
+                    unpaid_sales: 0,
+                    unsettled_legs: 0,
+                }),
                 audited_code: h(10),
                 recovery_roster: roster_id(1, next.evm_pq_launch.unwrap().recovery_roster),
                 emergency_plan: h(12),
@@ -302,6 +359,68 @@ mod tests {
         assert_eq!(replay.check(&prior, &next, id).unwrap().phase(&p, None, at), Ok(Phase::Cross(id)));
         assert!(borsh::from_slice::<PqFenceV1>(&bytes[..bytes.len() - 1]).is_err());
         assert_eq!(palw_t12_shipped_params().consensus_params_id(), stage.prior_params);
+    }
+
+    #[test]
+    fn pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets() {
+        use crate::palw_state_v2::{PalwBlockContextV2, PalwPayoutV2, PalwStateCarriageV2, PalwStateParamsV2, palw_model_refund_payout_key_v1};
+        let (mut s, prior, next) = fixture();
+        let h = Hash64::from_u64_word;
+        let at = s.activation_daa;
+        let header = Header::new_finalized(
+            crate::constants::EVM_HEADER_VERSION, Default::default(), h(110), h(111), s.parent.utxo_commitment, 1, 0, 0, 0,
+            at - 1, Default::default(), 8, h(112),
+        ).with_evm_commitment(s.parent.evm_commitment);
+        s.parent.anchor.block = header.hash;
+        let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
+        let mut stored = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
+        stored.last_point = Some(PalwBlockContextV2 { block: header.hash, daa_score: at - 1, blue_score: 8, subsidy: 0 });
+        let refund_key = palw_model_refund_payout_key_v1(&h(333));
+        let refund = PalwPayoutV2 { payload: h(334), amount: 12 };
+        for pending in [false, true] {
+            if pending {
+                stored.pending_payouts.insert(refund_key, refund);
+            }
+            let parent = stored.clone().into_state(&params, None).unwrap();
+            s.parent.anchor.palw_state = parent.state_root();
+            let id = s.id().unwrap();
+            let checked = s.check(&prior, &next, id).unwrap();
+            let evaluate = |header: &Header| checked.check_selected_transition(header, &parent, &s.parent, None, at);
+            if pending {
+                assert_eq!(evaluate(&header), Err("possible market payments remain in the payout queue"));
+                assert_eq!(parent.pending_payout(&refund_key), Some(&refund));
+            } else {
+                assert_eq!(evaluate(&header), Ok(Phase::Cross(id)));
+            }
+            assert_eq!(parent.state_root(), s.parent.anchor.palw_state);
+            let mut changed = header.clone();
+            changed.utxo_commitment = h(300);
+            assert!(evaluate(&changed).is_err());
+            changed.finalize();
+            assert!(evaluate(&changed).is_err());
+        }
+    }
+
+    #[test]
+    fn pq_fence_holds_on_missing_or_incomplete_order_reconciliation_even_when_pinned() {
+        let (s, prior, next) = fixture();
+        let closed = s.parent.market_close.unwrap();
+        for market_close in [
+            None,
+            Some(MarketCloseV1 { reconciliation: Hash64::default(), ..closed }),
+            Some(MarketCloseV1 { open_orders: 1, ..closed }),
+            Some(MarketCloseV1 { unpaid_refunds: 1, ..closed }),
+            Some(MarketCloseV1 { unpaid_sales: 1, ..closed }),
+            Some(MarketCloseV1 { unsettled_legs: 1, ..closed }),
+        ] {
+            let bad = PqFenceV1 { parent: ParentInventoryV1 { market_close, ..s.parent }, ..s };
+            assert!(bad.check(&prior, &next, bad.id().unwrap()).is_err());
+        }
+        let verified = s.check(&prior, &next, s.id().unwrap()).unwrap();
+        let mut changed = s.parent;
+        changed.market_close = None;
+        assert!(verified.phase(&changed, None, s.activation_daa).is_err());
+        assert!(verified.phase(&changed, None, s.activation_daa - 1).is_ok());
     }
 
     #[test]
