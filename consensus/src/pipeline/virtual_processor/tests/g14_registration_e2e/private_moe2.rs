@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(unix)]
 #[path = "mad2_ballot.rs"]
 mod mad2_ballot;
+#[cfg(unix)]
 #[path = "mas1_stop.rs"]
 mod mas1_stop;
 #[path = "moe2_reservation.rs"]
@@ -189,6 +191,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn market_wire_source(
     (env.config, env.bundle, env.premine, env.floats, [mined.class_id, second], [claim, branch_claim], phases)
 }
 
+#[cfg(unix)]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RegistrationReplay {
     class_id: Hash64,
@@ -231,6 +234,7 @@ fn held_full_tile_case() -> Option<Case> {
 }
 
 /// Independently accept a signed registration, then reorganize onto a branch without it.
+#[cfg(unix)]
 #[tokio::test]
 async fn private_moe2_three_process_registration() {
     let mut env = Env::over(registration_config());

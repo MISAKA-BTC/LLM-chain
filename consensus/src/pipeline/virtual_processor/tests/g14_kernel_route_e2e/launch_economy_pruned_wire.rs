@@ -3,6 +3,7 @@
 use super::*;
 use kaspa_consensus_core::{block::Block, palw_state_v2::PalwChainStateV2};
 
+#[cfg(unix)]
 #[path = "paid_retirement_extension.rs"]
 mod paid_retirement_extension;
 #[path = "paid_material_gc.rs"]
@@ -214,7 +215,16 @@ async fn compare_launch_ledger(
     let (source, _source_notifications) = start("archive", cfg, false, false);
     let archive = source.factory.retained_fixture_active_consensus_v1();
     let step = cfg.params.target_time_per_block();
+    // Only the optional paid extension uses Unix custody. Keep ordinary
+    // transition replay available on other hosts and reject unsupported requests.
+    #[cfg(not(unix))]
+    let opening_block: Option<Block> = {
+        assert!(retirement.is_none(), "paid retirement requires Unix TB1 custody");
+        None
+    };
+    #[cfg(unix)]
     let mut opening_block = None;
+    #[cfg(unix)]
     let transition = if let Some((model, awarded, journal)) = retirement {
         assert!(transition.is_none());
         let (open, terminal) = paid_retirement_extension::append(&archive, cfg, &clock, model, awarded, journal).await;
