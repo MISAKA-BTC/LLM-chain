@@ -71,18 +71,29 @@ impl<'a> Witness<'a> {
     }
 }
 
+pub(super) fn frame(tx: &crate::tx::Transaction) -> Result<Witness<'_>, Error> {
+    let (first, other) = tx.inputs.split_first().ok_or(Error::InvalidPlacement)?;
+    if first.sig_op_count != 1 || other.iter().any(|i| i.sig_op_count != 0 || !i.signature_script.is_empty()) {
+        return Err(Error::InvalidPlacement);
+    }
+    Witness::decode(&first.signature_script)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inspection {
     pub fee: u64,
     pub masses: NonContextualMasses,
     pub exceeds_script_limit: bool,
+    pub(super) owner: crate::Hash64,
+    pub(super) signed: crate::Hash64,
+    pub(super) terms: Terms,
 }
 
 /// Only measures the ordinary calculator's cost. This does not price SLH
 /// verification, reserve capacity, or grant an exception to any script limit.
 pub fn inspect(
     params: &Params,
-    parent: &impl SelectedParent,
+    parent: &(impl SelectedParent + ?Sized),
     populated: &impl VerifiableTransaction,
     accepting_daa: u64,
 ) -> Result<Inspection, Error> {
@@ -93,11 +104,7 @@ pub fn inspect(
     {
         return Err(Error::OverBudget);
     }
-    let (first, other) = tx.inputs.split_first().ok_or(Error::InvalidPlacement)?;
-    if first.sig_op_count != 1 || other.iter().any(|i| i.sig_op_count != 0 || !i.signature_script.is_empty()) {
-        return Err(Error::InvalidPlacement);
-    }
-    let witness = Witness::decode(&first.signature_script)?;
+    let witness = frame(tx)?;
     // Check every variable-size field before copying any transaction data.
     if tx.outputs.iter().any(|out| p2pkh_mldsa87_payload(&out.script_public_key).is_none()) {
         return Err(Error::Fee(FeeError::NonstandardScript));
@@ -113,8 +120,17 @@ pub fn inspect(
         entries.push(entry.clone());
     }
     let mut unsigned = tx.clone();
+    let signed = crate::hashing::tx::hash(&unsigned);
+    let owner = p2pkh_mldsa87_payload(&entries[0].script_public_key).ok_or(Error::Fee(FeeError::NonstandardScript))?;
     unsigned.inputs[0].signature_script.clear();
     let restored = PopulatedTransaction::new(&unsigned, entries);
     let fee = witness.terms.verify(parent, &restored, accepting_daa, witness.keys, witness.signature).map_err(Error::Fee)?;
-    Ok(Inspection { fee, masses, exceeds_script_limit: WITNESS_BYTES > params.max_signature_script_len })
+    Ok(Inspection {
+        fee,
+        masses,
+        owner,
+        signed,
+        terms: witness.terms,
+        exceeds_script_limit: WITNESS_BYTES > params.max_signature_script_len,
+    })
 }

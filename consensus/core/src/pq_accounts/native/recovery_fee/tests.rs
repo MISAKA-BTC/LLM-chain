@@ -15,7 +15,17 @@ fn h(value: u64) -> Hash64 {
     Hash64::from_u64_word(value)
 }
 
+#[derive(Clone, Default)]
+struct Receipts {
+    selected: Hash64,
+    operation: Option<Hash64>,
+    txid: Option<Hash64>,
+    fees: u64,
+}
+
+#[derive(Clone)]
 struct Parent {
+    receipts: Receipts,
     registry: PalwKernelRouteStateV1,
     ctx: Context,
     entries: Vec<UtxoEntry>,
@@ -69,7 +79,17 @@ fn fixture(account: AccountPolicy) -> (Parent, Transaction) {
     let inputs = (0..2).map(|i| TransactionInput::new(TransactionOutpoint::new(h(19), i), vec![], 7, u8::from(i == 0))).collect();
     let outputs = vec![TransactionOutput::new(26, script)];
     let tx = Transaction::new(TX_VERSION, inputs, outputs, 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, PAYLOAD.to_vec());
-    (Parent { registry, ctx, entries, locked: None, payload: PAYLOAD }, tx)
+    (
+        Parent {
+            receipts: Receipts { selected: h(91), ..Default::default() },
+            registry,
+            ctx,
+            entries,
+            locked: None,
+            payload: PAYLOAD,
+        },
+        tx,
+    )
 }
 
 fn digest(parent: &Parent, tx: &Transaction) -> Result<Hash64, Error> {
@@ -161,6 +181,7 @@ fn inspect_signed_fixture(parent: &Parent, tx: &Transaction, keys: &[u8], signat
     signed.finalize();
     let result = inspect_tx(&signed).unwrap();
     assert_eq!(result.fee, 4);
+    exercise_private_admission(parent, &signed, &params);
     assert_eq!(WITNESS_BYTES, 32_488);
     assert!(result.exceeds_script_limit);
     assert!(!super::super::is_dual_witness(&signed.inputs[0]));
@@ -192,10 +213,12 @@ fn inspect_signed_fixture(parent: &Parent, tx: &Transaction, keys: &[u8], signat
     ] {
         let mut malformed = signed.clone();
         mutate(&mut malformed);
+        assert!(!is_isolated_v1_frame(&malformed));
         assert_eq!(inspect_tx(&malformed), Err(FrameError::InvalidPlacement));
     }
     let mut changed = signed.clone();
     changed.inputs[0].signature_script[WITNESS_BYTES - 1] ^= 1;
+    assert!(is_isolated_v1_frame(&changed));
     assert_eq!(inspect_tx(&changed), Err(FrameError::Fee(Error::Fee(Rejection::InvalidSignature))));
     changed.payload.resize(crate::palw_mode_v2::PALW_STANDARD_TX_BYTES as usize, 0);
     assert_eq!(inspect_tx(&changed), Err(FrameError::OverBudget));
@@ -231,4 +254,98 @@ fn isolated_witness_rejects_partial_oversized_unknown_and_mixed_frames() {
         assert!(Witness { keys: &keys[..KEY_PAIR_BYTES - 1], ..witness }.encode().is_err());
         assert!(Witness { signature: &signature[..4627], ..witness }.encode().is_err());
     }
+}
+
+impl acceptance::Authority for Parent {
+    fn selected_parent(&self) -> Hash64 {
+        self.receipts.selected
+    }
+
+    fn operation_applied(&self, id: Hash64) -> io::Result<bool> {
+        Ok(self.receipts.operation == Some(id))
+    }
+
+    fn txid_applied(&self, id: Hash64) -> io::Result<bool> {
+        Ok(self.receipts.txid == Some(id))
+    }
+}
+
+fn exercise_private_admission(parent: &Parent, signed: &Transaction, params: &crate::config::params::Params) {
+    use acceptance::{Authority, Error as AdmissionError, apply, operation_id, verify};
+
+    assert!(is_isolated_v1_frame(signed));
+    let tx = PopulatedTransaction::new(signed, parent.entries.clone());
+    let check = |p: &dyn Authority| verify(params, p, &tx, 85);
+    let mut state = parent.clone();
+    let first = check(&state).unwrap();
+    assert_eq!(first.fee(), 4);
+    assert_eq!(first.owner(), state.ctx.account.owner);
+    assert_eq!(first.operation(), Operation::AuthRecover);
+    assert_eq!(first.operation_id(), operation_id(PAYLOAD));
+    assert_eq!(first.nonce(), 2);
+    assert_eq!(first.txid(), signed.id());
+    assert_eq!(first.selected_parent(), state.receipts.selected);
+    assert_eq!(first.accepting_daa(), 85);
+
+    let never = |_: &mut Parent, _: &acceptance::VerifiedFee, _: &Transaction| -> io::Result<()> { panic!("unexpected write") };
+    let changed = check(&state).unwrap();
+    state.receipts.selected = h(92);
+    assert_eq!(apply(params, &mut state, &tx, 85, changed, never), Err(AdmissionError::Changed));
+    state = parent.clone();
+    let expired = check(&state).unwrap();
+    assert_eq!(apply(params, &mut state, &tx, 86, expired, never), Err(AdmissionError::Changed));
+    state.receipts.operation = Some(first.operation_id());
+    assert_eq!(check(&state), Err(AdmissionError::DuplicateOperation));
+    state.receipts.operation = None;
+    state.receipts.txid = Some(first.txid());
+    assert_eq!(check(&state), Err(AdmissionError::DuplicateTransaction));
+    state.receipts.txid = None;
+    state.ctx.next_nonce += 1;
+    assert_eq!(check(&state), Err(AdmissionError::Invalid(isolated_v1::Error::Fee(Error::Fee(Rejection::WrongNonce)))));
+    state = parent.clone();
+
+    // The ledger owns the atomic batch. Exercise a failure before publishing
+    // the staged changes and a successful batch returning its exact undo.
+    let batch = |fail: bool| {
+        move |p: &mut Parent, fee: &acceptance::VerifiedFee, carrier: &Transaction| -> io::Result<Parent> {
+            let mut next = p.clone();
+            next.receipts.operation = Some(fee.operation_id());
+            next.receipts.txid = Some(fee.txid());
+            next.ctx.next_nonce += 1;
+            next.receipts.fees += fee.fee();
+            next.entries.clear();
+            next.entries.push(UtxoEntry::new(
+                carrier.outputs[0].value,
+                carrier.outputs[0].script_public_key.clone(),
+                fee.accepting_daa(),
+                false,
+            ));
+            next.ctx.account.generation += 1;
+            if fail {
+                return Err(io::Error::other("synthetic batch failure"));
+            }
+            Ok(std::mem::replace(p, next))
+        }
+    };
+    let pending = check(&state).unwrap();
+    assert!(matches!(apply(params, &mut state, &tx, 85, pending, batch(true)), Err(AdmissionError::CommitFailed)));
+    assert_eq!(check(&state).unwrap(), first);
+    assert_eq!(state.receipts.fees, 0);
+    let replay = check(&state).unwrap();
+    let undo = apply(params, &mut state, &tx, 85, first, batch(false)).unwrap();
+    assert_eq!(state.receipts.fees, 4);
+    assert_eq!(state.entries.len(), 1);
+    assert_eq!(state.entries[0].amount, 26);
+    assert_eq!(state.ctx.account.generation, parent.ctx.account.generation + 1);
+    assert_eq!(state.ctx.next_nonce, 3);
+    assert_eq!(state.receipts.operation, Some(operation_id(PAYLOAD)));
+    assert_eq!(state.receipts.txid, Some(signed.id()));
+    assert!(apply(params, &mut state, &tx, 85, replay, never).is_err());
+    assert_eq!(state.receipts.fees, 4);
+    state = undo;
+    assert_eq!(state.entries, parent.entries);
+    assert_eq!(state.receipts.fees, 0);
+    assert_eq!(state.ctx.account, parent.ctx.account);
+    assert_eq!(state.ctx.next_nonce, 2);
+    assert!(check(&state).is_ok());
 }

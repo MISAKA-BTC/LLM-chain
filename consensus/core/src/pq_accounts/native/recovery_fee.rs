@@ -1,6 +1,6 @@
-//! Draft only. The signing body is an unsigned lifecycle transaction.
+//! The signing body is an unsigned lifecycle transaction.
 //! Isolated V1 diagnostics restore it from a single first-input witness.
-//! No admission rule recognizes this form. Success never authorizes a spend.
+//! Only private integration builds and tests can admit this form.
 use crate::{
     Hash64,
     constants::TX_VERSION,
@@ -15,6 +15,21 @@ use misaka_pq_auth::account::recovery_fee::{Context, Input, Operation, Output, R
 use std::io;
 
 pub mod isolated_v1;
+
+#[cfg(any(test, feature = "private-integration-config"))]
+pub mod acceptance;
+#[cfg(any(test, feature = "private-integration-config"))]
+pub mod ledger;
+
+/// Framing only. This must never authorize an input, a payload or a fee.
+#[cfg(any(test, feature = "private-integration-config"))]
+pub fn is_isolated_v1_frame(tx: &crate::tx::Transaction) -> bool {
+    tx.version == TX_VERSION
+        && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+        && tx.gas == 0
+        && !tx.payload.is_empty()
+        && isolated_v1::frame(tx).is_ok()
+}
 
 /// All methods must consult the same authenticated selected-parent snapshot.
 /// No default implementation assumes an unlocked UTXO or an active plan.
@@ -51,7 +66,12 @@ pub enum Error {
 }
 
 impl Terms {
-    pub fn digest(&self, parent: &impl SelectedParent, tx: &impl VerifiableTransaction, accepting_daa: u64) -> Result<Hash64, Error> {
+    pub fn digest(
+        &self,
+        parent: &(impl SelectedParent + ?Sized),
+        tx: &impl VerifiableTransaction,
+        accepting_daa: u64,
+    ) -> Result<Hash64, Error> {
         self.with_request(parent, tx, accepting_daa, |ctx, req| ctx.digest(req, accepting_daa))
     }
 
@@ -59,7 +79,7 @@ impl Terms {
     /// accounting, and atomic application of payload, spend and nonce.
     pub fn verify(
         &self,
-        parent: &impl SelectedParent,
+        parent: &(impl SelectedParent + ?Sized),
         tx: &impl VerifiableTransaction,
         accepting_daa: u64,
         keys: &[u8],
@@ -70,7 +90,7 @@ impl Terms {
 
     fn with_request<T>(
         &self,
-        parent: &impl SelectedParent,
+        parent: &(impl SelectedParent + ?Sized),
         populated: &impl VerifiableTransaction,
         daa: u64,
         check: impl FnOnce(&Context, &Request<'_>) -> Result<T, Rejection>,
