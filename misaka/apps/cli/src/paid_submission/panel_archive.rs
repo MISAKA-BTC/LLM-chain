@@ -228,6 +228,10 @@ pub(crate) async fn serve(
     let stop = Arc::new(AtomicBool::new(false));
     let receiver_stop = stop.clone();
     let receiver_ctx = ctx.clone();
+    // A single permit covers every completed transfer since the last pass.
+    // The worker still authenticates the selected intake and all archive bytes.
+    let completed = Arc::new(tokio::sync::Notify::new());
+    let receipt_wake = completed.clone();
     let mut receiving = tokio::task::spawn_blocking(move || -> CliResult {
         let mut node = node;
         while !receiver_stop.load(Ordering::Relaxed) {
@@ -299,8 +303,9 @@ pub(crate) async fn serve(
                     check_capacity,
                 )
             })();
-            if let Err(why) = result {
-                eprintln!("PANEL archive transfer interrupted: {why}");
+            match result {
+                Ok(()) => receipt_wake.notify_one(),
+                Err(why) => eprintln!("PANEL archive transfer interrupted: {why}"),
             }
         }
         Ok(())
@@ -309,7 +314,7 @@ pub(crate) async fn serve(
     // transfers stay off the async runtime. Neither side drives a chain clock.
     let watching = async {
         match close_worker.as_mut() {
-            Some(worker) => worker.run(ctx, &close_root, provider_seed).await,
+            Some(worker) => worker.run(ctx, &close_root, provider_seed, &completed).await,
             None => std::future::pending::<CliResult>().await,
         }
     };

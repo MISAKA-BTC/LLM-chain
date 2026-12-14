@@ -192,8 +192,10 @@ impl ProviderArchiveV1 {
         }
         if let Some(file) = &self.tiles {
             let name = format!("original-{}.tiles", self.claim);
-            verify_file(directory, name.clone(), file, max_tiles)?;
-            let mut source = BufReader::new(open(directory, name)?);
+            // Digest the exact bytes consumed by the Trace verifier, including
+            // the length prefixes. Do not reopen the path for a second scan.
+            let mut source = archive_reader(directory, name, file, max_tiles)?;
+            let mut operand = Vec::new();
             let mut offset = 0;
             for index in 0..positions {
                 let record: Position = row(&mut rows, row_bytes)?;
@@ -212,7 +214,7 @@ impl ProviderArchiveV1 {
                     if len > MAX_TRACE_RECORD_BYTES {
                         return Err(invalid("oversized retained tile"));
                     }
-                    let mut operand = vec![0; len];
+                    operand.resize(len, 0);
                     source.read_exact(&mut operand)?;
                     frontier.push(artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, &operand));
                     offset += (len + 2) as u64;
@@ -231,12 +233,39 @@ impl ProviderArchiveV1 {
                     ));
                 }
             }
-            if offset != file.bytes {
-                return Err(invalid("archive has trailing tile bytes"));
-            }
+            finish_archive(source, file, offset)?;
         }
         Ok(())
     }
+}
+
+struct DigestReader<R> {
+    inner: R,
+    digest: blake2b_simd::State,
+}
+
+impl<R: Read> Read for DigestReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.digest.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn finish_archive<R: Read>(
+    mut source: BufReader<DigestReader<R>>,
+    expected: &ArchiveFile,
+    consumed: u64,
+) -> io::Result<()> {
+    // Check the parser position and buffered EOF separately. Read-ahead
+    // may already have hashed a suffix the parser never consumed.
+    if consumed != expected.bytes || source.read(&mut [0u8; 1])? != 0 {
+        return Err(invalid("archive file length does not match manifest"));
+    }
+    if source.get_ref().digest.finalize().as_bytes() != expected.digest.as_byte_slice() {
+        return Err(invalid("archive file digest does not match manifest"));
+    }
+    Ok(())
 }
 
 fn verify_file(
@@ -245,6 +274,17 @@ fn verify_file(
     expected: &ArchiveFile,
     maximum: u64,
 ) -> io::Result<()> {
+    let mut source = archive_reader(directory, name, expected, maximum)?;
+    let n = io::copy(&mut source, &mut io::sink())?;
+    finish_archive(source, expected, n)
+}
+
+fn archive_reader(
+    directory: &Path,
+    name: String,
+    expected: &ArchiveFile,
+    maximum: u64,
+) -> io::Result<BufReader<DigestReader<io::Take<std::fs::File>>>> {
     if expected.bytes == 0 || expected.bytes > maximum {
         return Err(invalid("archive file exceeds its authenticated size bound"));
     }
@@ -253,15 +293,10 @@ fn verify_file(
     if !meta.is_file() || meta.len() != expected.bytes {
         return Err(invalid("archive file length does not match manifest"));
     }
-    let mut digest = blake2b_simd::Params::new().hash_length(64).to_state();
-    let n = io::copy(
-        &mut file.take(expected.bytes + 1),
-        &mut DigestWriter(&mut digest),
-    )?;
-    if n != expected.bytes || digest.finalize().as_bytes() != expected.digest.as_byte_slice() {
-        return Err(invalid("archive file digest does not match manifest"));
-    }
-    Ok(())
+    Ok(BufReader::with_capacity(128 * 1024, DigestReader {
+        inner: file.take(expected.bytes.saturating_add(1)),
+        digest: blake2b_simd::Params::new().hash_length(64).to_state(),
+    }))
 }
 
 struct DigestWriter<'a>(&'a mut blake2b_simd::State);
@@ -278,6 +313,28 @@ impl Write for DigestWriter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffered_digest_rejects_unparsed_suffix_and_growth() {
+        let bytes = b"abc";
+        let file = ArchiveFile {
+            bytes: 3,
+            digest: Hash64::from_bytes(blake2b_simd::blake2b(bytes).as_bytes().try_into().unwrap()),
+        };
+        let verify = |input: &[u8], count: usize| {
+            let mut reader = BufReader::new(DigestReader {
+                inner: input,
+                digest: blake2b_simd::Params::new().hash_length(64).to_state(),
+            });
+            reader.read_exact(&mut [0; 3][..count])?;
+            finish_archive(reader, &file, count as u64)
+        };
+        assert!(verify(bytes, 3).is_ok());
+        assert!(verify(bytes, 2).is_err());
+        assert!(verify(b"abcd", 3).is_err());
+        assert!(verify(b"abd", 3).is_err());
+        assert!(verify(b"ab", 3).is_err());
+    }
 
     #[test]
     fn content_commitment_binds_original_slot_and_both_files() {

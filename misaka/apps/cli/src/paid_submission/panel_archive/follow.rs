@@ -339,6 +339,39 @@ pub(super) fn inspect_authority(path: &Path, genesis: Hash64) -> CliResult {
     prepared_grants(path, genesis).map(|_| ())
 }
 
+// Scheduling hints only. A missing pair or stale binding must still be reviewed by step().
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Priority {
+    Due,
+    Live,
+    Unresolved,
+    Observe,
+}
+
+fn priority(assignment: Option<Hash64>, binding: Option<&Binding>, tip: Hash64, timing: Option<Window>) -> Priority {
+    if binding.is_some_and(|b| b.pinned_block != tip || Some(b.assignment) != assignment)
+        || matches!(timing, Some(Window::Expired(_)))
+    {
+        Priority::Observe
+    } else if assignment.is_none() {
+        Priority::Unresolved
+    } else if timing == Some(Window::Due) {
+        Priority::Due
+    } else {
+        Priority::Live
+    }
+}
+
+fn observed_new_tip(progress: &Progress, tip: Hash64) -> bool {
+    matches!(progress, Progress::Reorganized { current_tip, .. } if *current_tip != tip)
+}
+
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+async fn wait_for_receipt(completed: &tokio::sync::Notify, poll: Duration) -> bool {
+    tokio::time::timeout(poll, completed.notified()).await.is_ok()
+}
+
 impl Worker {
     pub(super) fn open(path: &Path, root: &Path, genesis: Hash64) -> Result<Self, CliError> {
         let prepared = prepared_grants(path, genesis)?;
@@ -370,15 +403,21 @@ impl Worker {
         Ok(Self { genesis, rows, _lease: guard })
     }
 
-    pub(super) async fn run(&mut self, ctx: &Ctx, root: &Path, provider_seed: &Path) -> CliResult {
+    pub(super) async fn run(
+        &mut self, ctx: &Ctx, root: &Path, provider_seed: &Path, completed: &tokio::sync::Notify,
+    ) -> CliResult {
         let mut node = wallet::connect(ctx).await?;
         check_paid_profile(&node).await?;
         if node.params.genesis.hash != self.genesis { return Err(error("PANEL provider profile changed")); }
         let mut last_tip = None;
         let mut repoll = true;
         let mut last_warning = None::<Instant>;
+        let mut immediate = true;
         loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            if !immediate && wait_for_receipt(completed, POLL_INTERVAL).await {
+                repoll = true;
+            }
+            immediate = false;
             let tip = match worker_sink(&node).await {
                 Ok(tip) => tip,
                 Err(why) if why.code == crate::exit::CONNECTION => {
@@ -389,6 +428,7 @@ impl Worker {
                 Err(why) => return Err(why),
             };
             if last_tip == Some(tip) && !repoll { continue; }
+            let mut last_probe = Instant::now();
             let result = async {
                 let (view, head) = selected_carriage(&node, tip).await?;
                 // Resolve the entire finite authority set before any row signs.
@@ -401,8 +441,22 @@ impl Worker {
                     }
                     resolved.push(assignment);
                 }
+                // All selectors and collisions were checked together. Use the same
+                // selected state to order work, without changing the grant order on disk.
+                let mut schedule = self.rows.iter_mut().zip(resolved).collect::<Vec<_>>();
+                schedule.sort_by_cached_key(|(row, assignment)| {
+                    let timing = if let Some(binding) = &row.binding {
+                        Some(window(head.blue_score, head.daa_score, binding.panel_blue, binding.release_daa, row.until))
+                    } else {
+                        assignment.and_then(|id| view.state.tb1_common_joint_ready(id).ok().flatten())
+                            .and_then(|ready| view.state.tb1_prepared_mining_pair(ready.block, view.parent).ok().flatten())
+                            .map(|pair| window(head.blue_score, head.daa_score, pair.panel().close_blue_score,
+                                pair.panel().release_from_daa, row.until))
+                    };
+                    priority(*assignment, row.binding.as_ref(), tip, timing)
+                });
                 repoll = false;
-                for (row, assignment) in self.rows.iter_mut().zip(resolved) {
+                for (row, assignment) in schedule {
                     let progress = match row.step(ctx, &node, &view, &head, assignment, root, provider_seed).await {
                         Ok(progress) => progress,
                         Err(why) => Progress::Blocked { reason: why.msg },
@@ -414,10 +468,21 @@ impl Worker {
                         row.verified.clear();
                     }
                     repoll |= progress.repoll();
+                    // Old signed parents can legitimately report Reorganized every
+                    // poll. Only a change *during this pass* warrants an immediate retry.
+                    immediate = observed_new_tip(&progress, tip);
+                    if !immediate && (matches!(&progress, Progress::Blocked { .. }) || last_probe.elapsed() >= POLL_INTERVAL) {
+                        immediate = worker_sink(&node).await.is_ok_and(|now| now != tip);
+                        last_probe = Instant::now();
+                    }
                     if row.last_progress.as_ref() != Some(&progress) {
                         println!("{}", serde_json::json!({"worker":"panel_provider","assignment":assignment,
                             "tip":tip,"result":progress}));
                         row.last_progress = Some(progress);
+                    }
+                    if immediate {
+                        repoll = true;
+                        break;
                     }
                 }
                 Ok::<_, CliError>(())
@@ -426,6 +491,7 @@ impl Worker {
                 Ok(()) => last_tip = Some(tip),
                 Err(why) => {
                     last_tip = None;
+                    immediate = worker_sink(&node).await.is_ok_and(|now| now != tip);
                     if last_warning.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
                         eprintln!("PANEL provider observation blocked: {}", why.msg);
                         last_warning = Some(Instant::now());
@@ -797,6 +863,37 @@ mod tests {
             exec_close: id(5), panel_blue: 20, release_daa: 15, watch_until_daa: 30,
             funding_digest: id(6), fee_point: TransactionOutpoint { transaction_id: id(7), index: 0 },
         }
+    }
+
+    #[test]
+    fn due_and_live_grants_precede_saved_observations() {
+        let b = binding();
+        let assignment = Some(b.assignment);
+        let tip = b.pinned_block;
+        let due = priority(assignment, None, tip, Some(Window::Due));
+        let live = priority(assignment, None, tip, Some(Window::Before));
+        assert_eq!(due, priority(assignment, Some(&b), tip, Some(Window::Due)));
+        assert!(due < live);
+        assert!(live < priority(assignment, Some(&b), b.source_parent, Some(Window::Due)));
+        assert!(live < priority(None, None, tip, None));
+        assert!(live < priority(assignment, None, tip, Some(Window::Expired(Deadline::PanelClose))));
+    }
+
+    #[test]
+    fn stale_saved_parent_does_not_force_a_retry_loop() {
+        let b = binding();
+        let progress = Progress::Reorganized { original_parent: b.source_parent, current_tip: b.pinned_block };
+        assert!(!observed_new_tip(&progress, b.pinned_block));
+        assert!(observed_new_tip(&progress, b.source_parent));
+    }
+
+    #[tokio::test]
+    async fn receipts_during_review_coalesce_into_one_immediate_pass() {
+        let completed = tokio::sync::Notify::new();
+        completed.notify_one();
+        completed.notify_one();
+        assert!(wait_for_receipt(&completed, Duration::ZERO).await);
+        assert!(!wait_for_receipt(&completed, Duration::ZERO).await);
     }
 
     #[test]

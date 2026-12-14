@@ -97,6 +97,77 @@ fn selected_short_close(
     }
 }
 
+/// Only a verified body at the exact PREPARED blue can establish absence.
+/// A skipped blue, incomplete RPC page or any retained PANEL row is inconclusive.
+fn missing_panel_carrier<'a>(
+    target: u64, committed_blue: u64, body_blue: u64, retained: bool,
+    mut payloads: impl Iterator<Item = &'a [u8]>,
+) -> bool {
+    use kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG;
+    committed_blue > target && body_blue == target && !retained
+        && !payloads.any(|payload| payload.starts_with(PANEL_CLOSE_TAG))
+}
+
+/// Diagnostic only. Unavailable history must leave the original watch intact.
+/// Search the selected segment from the Original through the committed parent,
+/// never the uncommitted head. Require the same sink again before reporting.
+async fn missing_panel_close(
+    node: &wallet::NodeView, state: &PalwChainStateV2, parent: Hash64, close: Hash64,
+    claim: Hash64, original: Hash64, slot: u64,
+) -> Option<(Hash64, u64)> {
+    let point = state.last_point().filter(|p| p.block == parent)?;
+    let receipt = state.tb1_exec_close_receipt(close)?;
+    let pair = state.tb1_prepared_mining_pair(receipt.preparation, parent).ok()??;
+    let target = pair.panel().close_blue_score;
+    if point.blue_score <= target || !state.qf1_panel_intake_slot_matches(close, slot, claim, original)
+        || state.qf1_court_outcome(claim) != Some(Qf1CourtOutcome::Pending) || state.qf1_panel_material_pending(claim)
+        || state.qf1_panel_draw(claim).is_some() || state.qf1_panel_approval_block(claim).is_some()
+        || state.qf1_post_final_subject(claim).is_some() || state.moe3_award_receipt(claim).is_some()
+        || state.qf1_expired_award(claim).is_some() || state.tb1_certificate_pair(close).is_some()
+    {
+        return None;
+    }
+    let epoch = state.tb1_common_prepared_epoch(receipt.preparation).ok()??;
+    if state.tb1_short_freeze(epoch.round_ref(RecoveryPurpose::Panel)).ok()?.is_some() {
+        return None;
+    }
+    let path = node.client.get_virtual_chain_from_block(original, false, None).await.ok()?;
+    if !path.removed_chain_block_hashes.is_empty() { return None; }
+    let end = path.added_chain_block_hashes.iter().position(|hash| *hash == parent)?;
+    let mut segment = &path.added_chain_block_hashes[..end];
+    let mut predecessor = original;
+    while !segment.is_empty() {
+        let mid = segment.len() / 2;
+        let block = segment[mid];
+        let rpc = node.client.get_block(block, false).await.ok()?;
+        let verbose = rpc.verbose_data?;
+        let header = kaspa_consensus_core::header::Header::try_from(&rpc.header).ok()?;
+        let previous = if mid == 0 { predecessor } else { segment[mid - 1] };
+        if !verbose.is_chain_block || verbose.hash != block || rpc.header.hash != block
+            || verbose.selected_parent_hash != previous || !header.direct_parents().contains(&previous)
+            || kaspa_consensus_core::hashing::header::hash(&header) != block {
+            return None;
+        }
+        match header.blue_score.cmp(&target) {
+            std::cmp::Ordering::Less => {
+                predecessor = block;
+                segment = &segment[mid + 1..];
+            }
+            std::cmp::Ordering::Greater => segment = &segment[..mid],
+            std::cmp::Ordering::Equal => {
+                let retained = state.tb1_panel_close(block).is_some() || state.tb1_panel_certificate(block).is_some()
+                    || state.tb1_panel_draw_inputs(block).is_some();
+                let body = qf1_source_body(node, state, block).await.ok()?;
+                kaspa_consensus_core::palw_tb1::verify_accepted_body(&body, block).ok()?;
+                if !body.transactions.first()?.is_coinbase() { return None; }
+                return missing_panel_carrier(target, point.blue_score, body.header.blue_score, retained,
+                    body.transactions.iter().map(|tx| tx.payload.as_slice())).then_some((block, target));
+            }
+        }
+    }
+    None
+}
+
 pub(super) async fn reconnect_follower(ctx: &Ctx, previous: &wallet::NodeView) -> Result<wallet::NodeView, CliError> {
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -256,6 +327,19 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, r
             return Ok(());
         }
         let Some(draw) = view.state.qf1_bound_panel_draw(chain, claim, view.parent) else {
+            if saved.is_none() && court_handoff.is_none() && inspected_duty.is_none()
+                && let Some((block, blue)) = missing_panel_close(
+                    &node, &view.state, view.parent, close, claim, intake.original_block, slot,
+                ).await
+                && worker_sink(&node).await.ok() == Some(tip) && matches!(output.try_exists(), Ok(false))
+            {
+                println!("{}", serde_json::json!({"outcome":"assignment_closed_without_panel_close",
+                    "assignment":assignment,"claim":claim,"originalBlock":intake.original_block,
+                    "execClose":close,"slot":slot,"panelBlue":blue,"selectedBlock":block,
+                    "sink":tip,"stateAt":view.parent,"stateDaa":view.parent_daa,"stateRoot":view.committed_root,
+                    "intakeDeadline":intake.deadline,"nextAction":"end_assignment_watch"}));
+                return Ok(());
+            }
             if head.daa_score >= intake.deadline {
                 if worker_sink(&node).await? != tip {
                     continue;
@@ -496,6 +580,26 @@ async fn follow_final(
 #[cfg(test)]
 mod short_close_tests {
     use super::*;
+
+    #[test]
+    fn missing_panel_requires_exact_body_and_later_committed_parent() {
+        let absent = || [b"coinbase".as_slice(), b"ordinary".as_slice()].into_iter();
+        assert!(!missing_panel_carrier(90, 89, 90, false, absent()));
+        assert!(!missing_panel_carrier(90, 90, 90, false, absent()));
+        assert!(!missing_panel_carrier(90, 91, 89, false, absent()));
+        assert!(!missing_panel_carrier(90, 92, 91, false, absent()));
+        assert!(missing_panel_carrier(90, 91, 90, false, absent()));
+        assert!(!missing_panel_carrier(90, 91, 90, true, absent()));
+    }
+
+    #[test]
+    fn even_an_unresolved_panel_carrier_prevents_early_exit() {
+        use kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG;
+        let tagged = [PANEL_CLOSE_TAG.as_slice(), &[0; 64]].concat();
+        for payload in [PANEL_CLOSE_TAG.as_slice(), tagged.as_slice()] {
+            assert!(!missing_panel_carrier(90, 91, 90, false, [b"coinbase".as_slice(), payload].into_iter()));
+        }
+    }
 
     #[test]
     fn waits_for_selected_freeze_until_original_deadline_and_recovers_after_it() {
