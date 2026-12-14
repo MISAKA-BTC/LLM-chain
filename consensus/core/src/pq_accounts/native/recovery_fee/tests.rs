@@ -66,7 +66,7 @@ fn fixture(account: AccountPolicy) -> (Parent, Transaction) {
     };
     let script = p2pkh_mldsa87_spk(&account.owner.as_bytes());
     let entries = vec![UtxoEntry::new(10, script.clone(), 1, false), UtxoEntry::new(20, script.clone(), 2, false)];
-    let inputs = (0..2).map(|i| TransactionInput::new(TransactionOutpoint::new(h(19), i), vec![], 7, 1)).collect();
+    let inputs = (0..2).map(|i| TransactionInput::new(TransactionOutpoint::new(h(19), i), vec![], 7, u8::from(i == 0))).collect();
     let outputs = vec![TransactionOutput::new(26, script)];
     let tx = Transaction::new(TX_VERSION, inputs, outputs, 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, PAYLOAD.to_vec());
     (Parent { registry, ctx, entries, locked: None, payload: PAYLOAD }, tx)
@@ -97,6 +97,7 @@ fn detached_fee_covers_actual_transaction_including_payload_and_mass() {
     let verify =
         |p: &Parent, t: &Transaction| TERMS.verify(p, &PopulatedTransaction::new(t, p.entries.clone()), 85, &keys, &signature);
     assert_eq!(verify(&parent, &tx), Ok(4));
+    inspect_signed_fixture(&parent, &tx, &keys, &signature);
     for mutate in [
         (|t: &mut Transaction| t.lock_time += 1) as fn(&mut Transaction),
         |t| t.inputs[0].sig_op_count += 1,
@@ -148,4 +149,86 @@ fn checks_parent_funds_registry_and_standard_change_without_legacy_witnesses() {
     assert_eq!(digest(&parent, &tx), Err(Error::Fee(Rejection::InvalidInput)));
     parent.registry.aux.clear();
     assert_eq!(digest(&parent, &tx), Err(Error::RegistryMismatch));
+}
+
+fn inspect_signed_fixture(parent: &Parent, tx: &Transaction, keys: &[u8], signature: &[u8]) {
+    use isolated_v1::{Error as FrameError, WITNESS_BYTES, Witness, inspect};
+
+    let params = crate::config::params::palw_t12_shipped_params();
+    let inspect_tx = |t: &Transaction| inspect(&params, parent, &PopulatedTransaction::new(t, parent.entries.clone()), 85);
+    let mut signed = tx.clone();
+    signed.inputs[0].signature_script = Witness { terms: TERMS, keys, signature }.encode().unwrap();
+    signed.finalize();
+    let result = inspect_tx(&signed).unwrap();
+    assert_eq!(result.fee, 4);
+    assert_eq!(WITNESS_BYTES, 32_488);
+    assert!(result.exceeds_script_limit);
+    assert!(!super::super::is_dual_witness(&signed.inputs[0]));
+    // Exact fixture: two inputs, one standard change, one sigop, 11 payload bytes.
+    // This measures existing accounting only, not an adopted price for SLH.
+    let bytes = crate::mass::transaction_estimated_serialized_size(&signed);
+    assert_eq!(bytes, 32_848);
+    assert_eq!((result.masses.compute_mass, result.masses.transient_mass), (43_558, 131_392));
+    eprintln!(
+        "isolated RECOVERY_FEE V1 witness={WITNESS_BYTES} script_limit={} estimated_bytes={bytes} compute={} transient={}",
+        params.max_signature_script_len, result.masses.compute_mass, result.masses.transient_mass
+    );
+
+    let mut reordered = signed.clone();
+    reordered.inputs[0].previous_outpoint.index = 1;
+    reordered.inputs[1].previous_outpoint.index = 0;
+    let mut entries = parent.entries.clone();
+    entries.reverse();
+    assert_eq!(
+        inspect(&params, parent, &PopulatedTransaction::new(&reordered, entries), 85),
+        Err(FrameError::Fee(Error::Fee(Rejection::InvalidSignature)))
+    );
+
+    for mutate in [
+        (|t: &mut Transaction| t.inputs[0].sig_op_count = 0) as fn(&mut Transaction),
+        |t| t.inputs[1].sig_op_count = 1,
+        |t| t.inputs[1].signature_script = super::super::MAGIC.to_vec(),
+        |t| t.inputs.swap(0, 1),
+    ] {
+        let mut malformed = signed.clone();
+        mutate(&mut malformed);
+        assert_eq!(inspect_tx(&malformed), Err(FrameError::InvalidPlacement));
+    }
+    let mut changed = signed.clone();
+    changed.inputs[0].signature_script[WITNESS_BYTES - 1] ^= 1;
+    assert_eq!(inspect_tx(&changed), Err(FrameError::Fee(Error::Fee(Rejection::InvalidSignature))));
+    changed.payload.resize(crate::palw_mode_v2::PALW_STANDARD_TX_BYTES as usize, 0);
+    assert_eq!(inspect_tx(&changed), Err(FrameError::OverBudget));
+}
+
+#[test]
+fn isolated_witness_rejects_partial_oversized_unknown_and_mixed_frames() {
+    use isolated_v1::{Error as FrameError, WITNESS_BYTES, Witness};
+    use misaka_pq_auth::account::KEY_PAIR_BYTES;
+
+    let keys = vec![7; KEY_PAIR_BYTES];
+    let signature = vec![9; 29_792];
+    for operation in [Operation::AuthRecover, Operation::CryptoRecoveryActivate] {
+        let terms = Terms { operation, ..TERMS };
+        let witness = Witness { terms, keys: &keys, signature: &signature };
+        let mut frame = witness.encode().unwrap();
+        let decoded = Witness::decode(&frame).unwrap();
+        assert_eq!(decoded.terms, terms);
+        assert_eq!(decoded.keys, keys);
+        assert_eq!(decoded.signature, signature);
+        assert_eq!(decoded.encode().unwrap(), frame);
+        for len in [0, 1, 15, 39, WITNESS_BYTES - 1] {
+            assert!(matches!(Witness::decode(&frame[..len]), Err(FrameError::InvalidWitness)));
+        }
+        frame.push(0);
+        assert!(Witness::decode(&frame).is_err());
+        frame.pop();
+        frame[15] = b'?';
+        assert!(Witness::decode(&frame).is_err());
+        let mut wrong_version = witness.encode().unwrap();
+        wrong_version[14] = b'2';
+        assert!(Witness::decode(&wrong_version).is_err());
+        assert!(Witness { keys: &keys[..KEY_PAIR_BYTES - 1], ..witness }.encode().is_err());
+        assert!(Witness { signature: &signature[..4627], ..witness }.encode().is_err());
+    }
 }

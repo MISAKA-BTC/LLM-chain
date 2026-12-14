@@ -1,6 +1,6 @@
-//! Draft only. The fee signature is detached from an unsigned lifecycle
-//! transaction. No script opcode, transaction decoder or admission rule
-//! recognizes this form. Success alone must never authorize a native spend.
+//! Draft only. The signing body is an unsigned lifecycle transaction.
+//! Isolated V1 diagnostics restore it from a single first-input witness.
+//! No admission rule recognizes this form. Success never authorizes a spend.
 use crate::{
     Hash64,
     constants::TX_VERSION,
@@ -13,6 +13,8 @@ use crate::{
 };
 use misaka_pq_auth::account::recovery_fee::{Context, Input, Operation, Output, Rejection, Request};
 use std::io;
+
+pub mod isolated_v1;
 
 /// All methods must consult the same authenticated selected-parent snapshot.
 /// No default implementation assumes an unlocked UTXO or an active plan.
@@ -29,7 +31,7 @@ pub trait SelectedParent {
     fn authorized_recovery(&self, payload: &[u8], payer: Hash64, accepting_daa: u64) -> io::Result<Context>;
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Terms {
     pub operation: Operation,
     pub nonce: u64,
