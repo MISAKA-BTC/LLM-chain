@@ -553,6 +553,7 @@ impl VirtualStateProcessor {
         // tx here would make our OWN block payload-block-invalid, so hard-filter
         // rather than trust the pool; independently re-enforce the byte cap.
         // The candidates execute in a LATER accepting chain block, never here.
+        let mut first_tipped = None;
         let own_payload = {
             use kaspa_consensus_core::evm::{EvmExecutionPayload, MAX_EVM_PAYLOAD_BYTES_PER_DAG_BLOCK};
             let mut payload = EvmExecutionPayload::default();
@@ -563,15 +564,19 @@ impl VirtualStateProcessor {
                     continue;
                 }
                 let pq = self.evm_pq_launch.map(|p| p.activation_daa).filter(|cut| header.daa_score >= *cut).map(|_| (self.genesis.hash, header.daa_score));
-                match crate::processes::evm::admit_evm_payload_txs(&EvmExecutionPayload {
-                    transactions: vec![raw.clone()],
-                    ..Default::default()
-                }, pq) {
-                    Ok(()) => {
+                let fee = match pq {
+                    Some((genesis, daa)) => kaspa_evm::tx::checked_priority_fee(&raw, genesis, daa),
+                    None => kaspa_evm::tx::admit_tx(&raw).map(|_| 0),
+                };
+                match fee {
+                    Ok(cap) => {
+                        if cap > 0 && first_tipped.is_none() {
+                            first_tipped = Some(payload.transactions.len());
+                        }
                         budget -= 4 + raw.len();
                         payload.transactions.push(raw);
                     }
-                    Err((_, reason)) => {
+                    Err(reason) => {
                         warn!("EVM template: dropping inadmissible mempool candidate ({reason})");
                     }
                 }
@@ -632,7 +637,7 @@ impl VirtualStateProcessor {
             EvmChainContextFaultV2::Local(why) => why.into_rule_error_v1(),
             EvmChainContextFaultV2::Invalid(why) => RuleError::EvmTemplateExecutionFailed(why),
         };
-        let result = match parent_override {
+        let (result, _, _, _, parent_snapshot) = match parent_override {
             Some(seed) => {
                 evm_execute_acceptance_with_parent(
                     &self.evm_header_store,
@@ -652,7 +657,6 @@ impl VirtualStateProcessor {
                     market.clone(),
                 )
                 .map_err(mapper)?
-                .0
             }
             None => {
                 // C-01 S9b: with 206 retired there is no 206 seed for an EVM-active parent. Unlike the
@@ -696,9 +700,16 @@ impl VirtualStateProcessor {
                     market.clone(),
                 )
                 .map_err(mapper)?
-                .0
             }
         };
+        // The byte cap may have removed the tipped suffix. Never emit a
+        // remaining fee-bearing payload with an unusable local beneficiary.
+        if first_tipped.is_some_and(|i| i < own_payload.transactions.len()) {
+            let auth = market.pq.as_ref().ok_or_else(|| RuleError::EvmTemplateExecutionFailed("missing PQ fee authority".into()))?;
+            auth.check_template_beneficiary(&parent_snapshot, own_payload.evm_coinbase)
+                .map_err(|e| RuleError::EvmTemplateExecutionFailed(e.to_string()))?;
+        }
+        drop(parent_snapshot);
         self.check_legacy_bridge_exit(header.daa_score, &result).map_err(RuleError::EvmTemplateExecutionFailed)?;
         let mut header = header.with_evm_payload_hash(own_payload.payload_hash()).with_evm_commitment(result.header.commitment_root());
         // §9: the validator folds the bridge's UTXO side-effects (consumed

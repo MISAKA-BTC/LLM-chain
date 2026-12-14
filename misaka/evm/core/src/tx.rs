@@ -30,9 +30,15 @@ fn check_pq_request(request: &misaka_pq_auth::evm::EvmRequest<'_>) -> Result<Add
 }
 
 pub fn check_pq_payload(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64) -> Result<(), String> {
+    checked_priority_fee(raw, genesis, daa).map(|_| ())
+}
+
+/// Preserve the authenticated cap for template policy without rechecking a
+/// signature or reading an unauthenticated offset from the raw envelope.
+pub fn checked_priority_fee(raw: &[u8], genesis: kaspa_hashes::Hash64, daa: u64) -> Result<u128, String> {
     let request = misaka_pq_auth::evm::verify_payload(raw, genesis, kaspa_consensus_core::evm::EVM_CHAIN_ID, daa, pq_tx_limit())
         .ok_or_else(|| "invalid PQ payload envelope or signature".to_owned())?;
-    check_pq_request(&request).map(|_| ()).map_err(|e| e.to_string())
+    check_pq_request(&request).map(|_| request.priority_fee).map_err(|e| e.to_string())
 }
 
 /// Authenticate a launch-format request against the selected branch before

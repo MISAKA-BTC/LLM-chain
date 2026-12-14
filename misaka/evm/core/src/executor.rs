@@ -264,6 +264,27 @@ pub struct PqExecutionAuthority<'a> {
 }
 
 impl<'a> PqExecutionAuthority<'a> {
+    /// Local producer preflight using the canonical, sorted parent snapshot
+    /// already returned by acceptance. The accepting block still checks the
+    /// actual nonzero tip and recipient against its own execution view.
+    pub fn check_template_beneficiary(
+        &self,
+        parent: &kaspa_consensus_core::evm::EvmStateSnapshot,
+        beneficiary: kaspa_consensus_core::evm::EvmAddress,
+    ) -> Result<(), EvmExecError> {
+        let hash = match parent.accounts.binary_search_by_key(&beneficiary, |a| a.address) {
+            Ok(i) => revm::primitives::B256::from(parent.accounts[i].code_hash.as_bytes()),
+            Err(_) => revm::primitives::KECCAK_EMPTY,
+        };
+        let address = Address::from(beneficiary.as_bytes());
+        if !crate::pq_assets::eligible(self.registry, &self.fixed_contracts, address, hash)
+            .map_err(|e| EvmExecError::InvariantViolation(e.to_string()))?
+        {
+            return Err(EvmExecError::InvalidTx(format!("unbound or unreviewed template fee recipient {address}")));
+        }
+        Ok(())
+    }
+
     pub fn from_profile(
         registry: &'a kaspa_consensus_core::palw_kernel_route_v1::PalwKernelRouteStateV1,
         rules: &kaspa_consensus_core::pq_accounts::LaunchRules,
@@ -2441,6 +2462,10 @@ mod tests {
         };
         let bound = Address::from(address);
         let unbound = Address::from([0xEE; 20]);
+        let empty = Default::default();
+        assert!(auth.check_template_beneficiary(&empty, EvmAddress::from_bytes(address)).is_ok());
+        assert!(auth.check_template_beneficiary(&empty, EvmAddress::from_bytes([0xEE; 20])).is_err());
+        assert!(auth.check_template_beneficiary(&empty, EvmAddress::default()).is_err());
         for coinbase in [bound, unbound] {
             let mut db = funded_seed(coinbase, 10);
             assert!(route_tip(&mut db, Some(&auth), coinbase, unbound, U256::ZERO).is_ok());
