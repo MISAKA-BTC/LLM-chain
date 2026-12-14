@@ -16319,6 +16319,15 @@ fn apply_palw_transition_v7_inner(
         retirement,
     )?;
     mad2_first::fold(&mut builder, parent, ctx, extras.mad2_first_activation)?;
+    if let Some(step) = extras.pq_t12_step {
+        if let Some(row) = step.insertion(parent, ctx, extras.pq_authority_profile).map_err(PalwStateV2Error::DeltaMismatch)? {
+            builder.write_kernel_row_encoded_v1(qf1_terminal_court::TABLE, crate::pq_accounts::T12_RECEIPT, Some(&row))?;
+        }
+    } else if let Some(route) = parent.kernel_route_state_v1()
+        && route.pq_t12_receipt().map_err(|_| PalwStateV2Error::DeltaMismatch("invalid T12 PQ receipt"))?.is_some()
+    {
+        return Err(PalwStateV2Error::DeltaMismatch("missing T12 PQ transition"));
+    }
     gc2_protocol_profile::fold_stage(&mut builder, parent, ctx, extras.public_court_activation)?;
     gc2_protocol_profile::fold_capacity(&mut builder, parent, ctx, extras.gc2_protocol_profile)?;
     if let Some(witness) = retirement_witness {
@@ -22175,6 +22184,7 @@ pub struct PalwTransitionExtrasV1 {
     pub merged_exec_carriers: Vec<exec_carrier::AcceptedCarrier>,
     /// Complete, authenticated EXEC set resolved by the owner for this block.
     pub private_moe2_exec_close: Option<Moe2ExecCloseV1>,
+    pub pq_t12_step: Option<crate::config::params::pq_fence::CheckedStep>,
     pub pq_authority_profile: Option<crate::pq_accounts::LaunchRules>,
     pub pq_authority_carriers: Vec<Vec<u8>>,
     pub pq_vacant_addresses: BTreeSet<[u8; 20]>,
@@ -24597,6 +24607,7 @@ pub(crate) fn apply_delta_prefix_v2(
     params: &PalwStateParamsV2,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
     let entries = delta.entries.get(..end).ok_or(PalwStateV2Error::DeltaMismatch("recorded prefix exceeds actual delta"))?;
+    crate::pq_accounts::check_adoption(parent, delta)?;
     mad2_first::replay(parent, delta, false)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(parent, delta, false)?;
     let mut state = parent.clone();
@@ -24633,6 +24644,7 @@ pub(crate) fn replay_delta_owned_v1(
     params: &PalwStateParamsV2,
     revert: bool,
 ) -> Result<PalwChainStateV2, PalwStateV2Error> {
+    if !revert { crate::pq_accounts::check_adoption(&state, delta)?; }
     mad2_first::replay(&state, delta, revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, revert)?;
     court6h::check_delta(&state, delta, revert)?;
@@ -24842,6 +24854,7 @@ pub(crate) fn replay_delta_owned_v1(
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("replayed natural target state: {error}")))?;
     fast_cycle::validate_state(&state)
         .map_err(|error| PalwStateV2Error::CarriageInconsistent(format!("FastFinal600 replayed lease: {error}")))?;
+    if revert { crate::pq_accounts::check_adoption(&state, delta)?; }
     mad2_first::replay(&state, delta, !revert)?;
     gc2_protocol_profile::check_minimal_activation_replay_boundary(&state, delta, !revert)?;
     Ok(state)

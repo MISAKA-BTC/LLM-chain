@@ -82,6 +82,7 @@ macro_rules! fixed_native { ($($ty:ty),* $(,)?) => {$ (
     impl NativeHeapV1 for $ty { fn native_heap_v1(&self, _: &str) -> NativeCoverageV1 { NativeCoverageV1::zero() } }
 )*}; }
 // Launch profile slices point to read-only network constants and own no heap.
+fixed_native!(crate::config::params::pq_fence::CheckedStep);
 fixed_native!(crate::pq_accounts::LaunchRules);
 fixed_native!(
     u8,

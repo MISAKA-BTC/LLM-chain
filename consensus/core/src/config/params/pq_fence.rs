@@ -66,6 +66,7 @@ pub struct PqFenceV1 {
 // distribution hashes. Do not put this digest back into its own preimage.
 #[derive(Debug)]
 pub struct CheckedFence {
+    profile: crate::pq_accounts::LaunchRules,
     at: u64,
     network: Hash64,
     parent: ParentInventoryV1,
@@ -269,11 +270,67 @@ impl PqFenceV1 {
         if id != approved_id {
             return Err("PQ fence differs from the independently pinned descriptor");
         }
-        Ok(CheckedFence { at, network: self.network, parent: p, id })
+        Ok(CheckedFence { profile, at, network: self.network, parent: p, id })
+    }
+}
+
+/// Local capability for one transition. It is neither a peer-supplied
+/// certificate nor a source of launch parameters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckedStep {
+    anchor: CapacityAnchorV1,
+    child: crate::palw_state_v2::PalwBlockContextV2,
+    network: Hash64,
+    profile: crate::pq_accounts::LaunchRules,
+    id: Hash64,
+}
+
+impl CheckedStep {
+    pub(crate) fn insertion(
+        self,
+        state: &PalwChainStateV2,
+        point: &crate::palw_state_v2::PalwBlockContextV2,
+        profile: Option<crate::pq_accounts::LaunchRules>,
+    ) -> Result<Option<crate::pq_accounts::Adoption>, &'static str> {
+        let a = self.anchor;
+        let route = state.kernel_route_state_v1().ok_or("missing PQ adoption route")?;
+        if profile != Some(self.profile)
+            || *point != self.child
+            || route.header.policy.network_domain != self.network.as_bytes()
+            || state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((a.block, a.daa_score, a.blue_score))
+            || state.state_root() != a.palw_state
+        {
+            return Err("PQ transition was prepared on a different branch or profile");
+        }
+        let receipt = route.pq_t12_receipt().map_err(|_| "invalid PQ receipt")?;
+        if a.daa_score >= self.profile.activation_daa {
+            return (receipt == Some(self.id)).then_some(None).ok_or("missing PQ receipt");
+        }
+        if receipt.is_some() {
+            return Err("repeated PQ adoption");
+        }
+        Ok(Some((self.network, self.id, self.profile.activation_daa, a.block, a.palw_state, point.block)))
     }
 }
 
 impl CheckedFence {
+    pub fn prepare_step(
+        &self,
+        header: &Header,
+        state: &PalwChainStateV2,
+        observed: &ParentInventoryV1,
+        child: crate::palw_state_v2::PalwBlockContextV2,
+    ) -> Result<Option<CheckedStep>, &'static str> {
+        if matches!(self.check_selected_transition(header, state, observed, child.daa_score)?, Phase::Historical) {
+            return Ok(None);
+        }
+        if child.block == Hash64::default() || child.block == header.hash || child.blue_score <= header.blue_score {
+            return Err("invalid PQ child point");
+        }
+        Ok(Some(CheckedStep { anchor: observed.anchor, child, network: self.network, profile: self.profile, id: self.id }))
+    }
+
+
     /// Evaluate each branch independently. The receipt belongs in reversible
     /// state. An activation observed on a detached branch is never sufficient.
     pub fn check_selected_transition(
@@ -507,6 +564,48 @@ mod tests {
                 assert_eq!(parent.pending_payout(&refund_key), Some(&refund));
             } else {
                 assert_eq!(evaluate(&header), Ok(Phase::Cross(id)));
+                use crate::palw_state_v2::{PalwDeltaEntryV2, PalwStateDeltaV2, apply_delta_v2, revert_delta_v2};
+                let child_header = Header::new_finalized(
+                    crate::constants::EVM_HEADER_VERSION, Default::default(), h(120), h(121), h(122), 2, 0, 0, 0,
+                    at + 1, Default::default(), 9, h(123),
+                ).with_evm_commitment(h(124));
+                let point = PalwBlockContextV2 { block: child_header.hash, daa_score: at + 1, blue_score: 9, subsidy: 0 };
+                let step = checked.prepare_step(&header, &parent, &s.parent, point).unwrap().unwrap();
+                assert!(step.insertion(&parent, &point, None).is_err());
+                assert!(step.insertion(&parent, &PalwBlockContextV2 { block: h(130), ..point }, next.evm_pq_launch).is_err());
+                let row = step.insertion(&parent, &point, next.evm_pq_launch).unwrap().unwrap();
+                let delta = PalwStateDeltaV2 { point, entries: vec![
+                    PalwDeltaEntryV2::KernelRouteRow {
+                        table: crate::palw_state_v2::qf1_terminal_court::TABLE,
+                        key: crate::pq_accounts::T12_RECEIPT.to_vec(), old: None, new: Some(borsh::to_vec(&row).unwrap()),
+                    },
+                    PalwDeltaEntryV2::LastPoint { old: parent.last_point().copied(), new: Some(point) },
+                ] };
+                let restored: PalwStateDeltaV2 = borsh::from_slice(&borsh::to_vec(&delta).unwrap()).unwrap();
+                let child = apply_delta_v2(&parent, &restored, &params).unwrap();
+                assert_ne!(child.state_root(), parent.state_root());
+                assert!(apply_delta_v2(&child, &restored, &params).is_err());
+                let cold = PalwStateCarriageV2::from_state(&child).into_state(&params, None).unwrap();
+                assert_eq!(cold.state_root(), child.state_root());
+                let mut after = s.parent;
+                after.anchor = CapacityAnchorV1 { block: point.block, daa_score: point.daa_score, blue_score: point.blue_score, palw_state: cold.state_root() };
+                let next_point = PalwBlockContextV2 { block: h(131), daa_score: at + 2, blue_score: 10, subsidy: 0 };
+                let next_step = checked.prepare_step(&child_header, &cold, &after, next_point).unwrap().unwrap();
+                assert_eq!(next_step.insertion(&cold, &next_point, next.evm_pq_launch), Ok(None));
+                let undone = revert_delta_v2(&cold, &restored, &params).unwrap();
+                assert_eq!(undone.state_root(), parent.state_root());
+                assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
+                let mut wrong = restored.clone();
+                if let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &mut wrong.entries[0] {
+                    let mut forged = row;
+                    forged.4 = h(900);
+                    *raw = borsh::to_vec(&forged).unwrap();
+                }
+                assert!(apply_delta_v2(&parent, &wrong, &params).is_err());
+                assert!(revert_delta_v2(&cold, &wrong, &params).is_err());
+                let mut twice = restored;
+                twice.entries.push(twice.entries[0].clone());
+                assert!(apply_delta_v2(&parent, &twice, &params).is_err());
             }
             assert_eq!(parent.state_root(), s.parent.anchor.palw_state);
             let mut changed = header.clone();

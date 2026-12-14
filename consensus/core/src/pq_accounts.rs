@@ -97,7 +97,7 @@ pub fn registration_address(network: Hash64, payload: &[u8]) -> Option<[u8; 20]>
 }
 
 const TABLE: u8 = 212;
-const T12_RECEIPT: &[u8] = b"PQ/testnet-12/adoption/v1";
+pub(crate) const T12_RECEIPT: &[u8] = b"PQ/testnet-12/adoption/v1";
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
 
@@ -171,8 +171,59 @@ struct FreezeRecord {
     decision: Hash64,
 }
 
+/// Network, fence ID, activation DAA, parent block and root, first child.
+/// Fixed-width tuple is also the native snapshot scanner's wire layout.
+pub(crate) type Adoption = (Hash64, Hash64, u64, Hash64, Hash64, Hash64);
+
+fn adoption(network: Hash64, bytes: &[u8]) -> Result<Adoption> {
+    let row: Adoption = borsh::from_slice(bytes)?;
+    if row.0 != network || [row.0, row.1, row.3, row.4, row.5].contains(&Hash64::default())
+        || row.3 == row.5 || matches!(row.2, 0 | u64::MAX)
+    {
+        return Err(invalid("malformed T12 PQ adoption"));
+    }
+    Ok(row)
+}
+
+/// Verify the original forward edge on both replay and rollback. Only the
+/// authenticated pre-state has the parent root. Snapshot import must still
+/// authenticate its own root and check the approved ID separately.
+pub(crate) fn check_adoption(
+    parent: &crate::palw_state_v2::PalwChainStateV2,
+    delta: &crate::palw_state_v2::PalwStateDeltaV2,
+) -> std::result::Result<(), crate::palw_state_v2::PalwStateV2Error> {
+    let bad = crate::palw_state_v2::PalwStateV2Error::DeltaMismatch("PQ adoption edge");
+    let mut rows = delta.entries.iter().filter_map(|e| match e {
+        PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key, old, new } if key == T12_RECEIPT => Some((old, new)),
+        _ => None,
+    });
+    let Some((old, new)) = rows.next() else { return Ok(()) };
+    let mut points = delta.entries.iter().filter_map(|e| match e {
+        PalwDeltaEntryV2::LastPoint { old, new } => Some((old.as_ref(), new.as_ref())),
+        _ => None,
+    });
+    let (Some((Some(prev), Some(next))), Some(route), Some(raw)) =
+        (points.next(), parent.kernel_route_state_v1(), new.as_deref()) else { return Err(bad) };
+    let Ok((_, _, at, block, root, child)) = adoption(Hash64::from_bytes(route.header.policy.network_domain), raw) else { return Err(bad) };
+    if rows.next().is_some() || old.is_some() || points.next().is_some()
+        || Some(prev) != parent.last_point() || *next != delta.point || prev.block != block
+        || next.block != child || prev.daa_score >= at || next.daa_score < at || next.daa_score == u64::MAX
+        || next.blue_score <= prev.blue_score || parent.state_root() != root
+    {
+        return Err(bad);
+    }
+    Ok(())
+}
+
 /// Validate a journal's forward transition, including while reverting it.
 pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[u8]>, new: Option<&[u8]>) -> Result<()> {
+    if table == TABLE && key == T12_RECEIPT {
+        if old.is_some() {
+            return Err(invalid("immutable PQ adoption"));
+        }
+        adoption(network, new.ok_or_else(|| invalid("missing PQ adoption"))?)?;
+        return Ok(());
+    }
     if table == TABLE && key == FREEZE {
         if old.is_some() {
             return Err(invalid("PQ emergency freeze must be an immutable insertion"));
@@ -201,7 +252,8 @@ impl PalwKernelRouteStateV1 {
     /// Branch-local read only. Never import a receipt from peer metadata
     /// or infer it from the current time, node settings or virtual tip.
     pub(crate) fn pq_t12_receipt(&self) -> Result<Option<Hash64>> {
-        self.aux.get(&(TABLE, T12_RECEIPT.to_vec())).map(|raw| borsh::from_slice(raw)).transpose()
+        self.aux.get(&(TABLE, T12_RECEIPT.to_vec()))
+            .map(|raw| adoption(Hash64::from_bytes(self.header.policy.network_domain), raw).map(|row| row.1)).transpose()
     }
 
     pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {
@@ -297,6 +349,7 @@ impl PalwKernelRouteStateV1 {
 
     pub(crate) fn check_pq_accounts(&self) -> Result<()> {
         self.pq_normal_active(0)?;
+        self.pq_t12_receipt()?;
         let network = Hash64::from_bytes(self.header.policy.network_domain);
         for ((table, key), value) in self.aux.range((TABLE, PREFIX.to_vec())..) {
             if *table != TABLE || !key.starts_with(PREFIX) {
@@ -460,7 +513,12 @@ mod tests {
         let key = [PREFIX, &internal_address(commitment, owner)].concat();
         let mut account = borsh::to_vec(&Record { owner, generation: 1, commitment, require_both: true }).unwrap();
         let freeze = borsh::to_vec(&FreezeRecord { roster_generation: 1, signed_parent: owner, boundary: 42, decision: commitment }).unwrap();
-        for (k, row) in [(key.as_slice(), &account), (FREEZE, &freeze)] {
+        let raw = borsh::to_vec(&(owner, commitment, 42u64, owner, commitment, commitment)).unwrap();
+        assert!(check_delta(owner, TABLE, T12_RECEIPT, None, Some(&raw)).is_ok());
+        assert!(check_delta(commitment, TABLE, T12_RECEIPT, None, Some(&raw)).is_err());
+        assert!(check_delta(owner, TABLE, T12_RECEIPT, Some(&raw), Some(&raw)).is_err());
+        assert!(check_delta(owner, TABLE, T12_RECEIPT, None, None).is_err());
+        for (k, row) in [(key.as_slice(), &account), (FREEZE, &freeze), (T12_RECEIPT, &raw)] {
             assert!(accepts(k, row));
             assert!(!accepts(&k[..k.len() - 1], row));
             assert!(!accepts(&[k, &[0]].concat(), row));

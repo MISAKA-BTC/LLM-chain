@@ -245,7 +245,7 @@ while queue or wire_visited is None:
  if item is None:
     unresolved.append(path);continue
  kind=item['kind']; form=item['form']; body=item['body']
- if path in {'crate::pq_accounts::LaunchRules','crate::palw_state_v2::PaidDevnetTransitionRulesV1','crate::palw_kernel_route_v1::KernelLedgerCacheV1','crate::palw_claim_local_context_gc_v3::ContextGcV3','crate::palw_claim_local_execution_cohort_census_v15::ExecutionCohortCensusV15'}:continue
+ if path in {'crate::config::params::pq_fence::CheckedStep','crate::pq_accounts::LaunchRules','crate::palw_state_v2::PaidDevnetTransitionRulesV1','crate::palw_kernel_route_v1::KernelLedgerCacheV1','crate::palw_claim_local_context_gc_v3::ContextGcV3','crate::palw_claim_local_execution_cohort_census_v15::ExecutionCohortCensusV15'}:continue
  # The declaration macro emits exhaustive native visitors beside each type.
  if path=='crate::palw_positive_contract_v2::ProtectedPlanningDeclarationV3' or path.startswith('crate::palw_positive_contract_v2::tfp1_original::public_policy::declaration::'):continue
  # Route fields still seed dependencies, but aux151 needs its manual typed-workspace visitor.
