@@ -82,16 +82,28 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
     use fips205::traits::{KeyGen, SerDes, Signer};
     use libcrux_ml_dsa::ml_dsa_87 as ml;
     use rand_core::SeedableRng;
-    let dual = [1u8, 2, 3, 4].map(|i| ml::generate_key_pair([i; 32]));
-    let recovery = [1u8, 2, 3, 4].map(|i| slh::KG::keygen_from_seed(&[i + 4; 32], &[i + 8; 32], &[i + 12; 32]));
+    let dual = [1u8, 2, 3, 4, 5, 6, 7].map(|i| ml::generate_key_pair([i; 32]));
+    let recovery = [1u8, 2, 3, 4, 5, 6, 7].map(|i| slh::KG::keygen_from_seed(&[i + 10; 32], &[i + 20; 32], &[i + 30; 32]));
     let slh_keys = recovery.each_ref().map(|(pk, _)| pk.clone().into_bytes().to_vec());
     let dual_keys: Vec<_> =
         dual.iter().zip(&slh_keys).map(|(pair, k)| [pair.verification_key.as_slice(), k.as_slice()].concat()).collect();
     let normal_rows = roster(&dual_keys);
     let recovery_rows = roster(&slh_keys);
-    let normal = decision(&normal_rows);
-    let freeze = FrozenDecision { authority: Authority::FreezeMlDsa87 { plan: hash(11) }, ..decision(&recovery_rows) };
+    let normal = decision(&normal_rows[..4]);
+    let seven = decision(&normal_rows);
+    let freeze =
+        FrozenDecision { authority: Authority::FreezeMlDsa87 { plan: hash(11) }, proposal: hash(10), ..decision(&recovery_rows[..4]) };
+    // Simulate a selected parent after the freeze took effect. The caller
+    // supplies the authenticated snapshot, not the quorum verifier.
     let activate = FrozenDecision {
+        parent: hash(15),
+        prerequisite_state: hash(16),
+        prior_policy: hash(17),
+        generation: freeze.generation + 1,
+        proposal: hash(18),
+        opens_daa: 21,
+        expires_daa: 29,
+        activation_daa: 31,
         authority: Authority::ActivateRecovery {
             plan: hash(11),
             freeze_decision: hash(12),
@@ -101,42 +113,73 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
         ..freeze
     };
     let mut rng = rand_chacha::ChaCha20Rng::from_seed([20; 32]);
-    for ctx in [normal, freeze, activate] {
+    let three = &[0u8, 1, 3][..];
+    let five = &[0u8, 1, 3, 4, 6][..];
+    for (ctx, daa, indices) in [(normal, 17, three), (seven, 17, five), (freeze, 17, three), (activate, 28, three)] {
         let (digest, domain, policy) = ctx.transcript().unwrap();
-        let sigs = [0usize, 1, 3].map(|i| {
-            let mut sig = Vec::new();
-            if policy == SignaturePolicy::Both {
-                sig.extend_from_slice(ml::sign(&dual[i].signing_key, digest.as_byte_slice(), domain, [25; 32]).unwrap().as_slice());
-            }
-            sig.extend_from_slice(&recovery[i].1.try_sign_with_rng(&mut rng, digest.as_byte_slice(), domain, false).unwrap());
-            sig
-        });
-        let votes = [(0, sigs[0].as_slice()), (1, sigs[1].as_slice()), (3, sigs[2].as_slice())];
-        assert_eq!(ctx.verify_yes(17, &votes), Ok(()));
-        assert_eq!(ctx.verify_yes(17, &votes[..2]), Err(Rejection::InsufficientQuorum));
+        let sigs: Vec<_> = indices
+            .iter()
+            .map(|&slot| {
+                let i = usize::from(slot);
+                let mut sig = Vec::new();
+                if policy == SignaturePolicy::Both {
+                    sig.extend_from_slice(
+                        ml::sign(&dual[i].signing_key, digest.as_byte_slice(), domain, [25; 32]).unwrap().as_slice(),
+                    );
+                }
+                sig.extend_from_slice(&recovery[i].1.try_sign_with_rng(&mut rng, digest.as_byte_slice(), domain, false).unwrap());
+                sig
+            })
+            .collect();
+        let votes: Vec<_> = indices.iter().copied().zip(sigs.iter().map(Vec::as_slice)).collect();
+        assert_eq!(ctx.verify_yes(daa, &votes), Ok(()));
+        assert_eq!(ctx.verify_yes(daa, &votes[..votes.len() - 1]), Err(Rejection::InsufficientQuorum));
         for other in [
             FrozenDecision { network: hash(55), ..ctx },
             FrozenDecision { roster_generation: 9, ..ctx },
             FrozenDecision { proposal: hash(99), ..ctx },
         ] {
-            assert_eq!(other.verify_yes(17, &votes), Err(Rejection::InvalidSignature));
+            assert_eq!(other.verify_yes(daa, &votes), Err(Rejection::InvalidSignature));
         }
         if policy == SignaturePolicy::Both {
             let mut mixed = sigs[0].clone();
             let offset = SIGNATURE_PAIR_BYTES - slh::SIG_LEN;
             mixed[offset..].copy_from_slice(&sigs[1][offset..]);
-            assert_eq!(ctx.verify_yes(17, &[(0, &mixed), votes[1], votes[2]]), Err(Rejection::InvalidSignature));
+            let mut altered = votes.clone();
+            altered[0].1 = &mixed;
+            assert_eq!(ctx.verify_yes(daa, &altered), Err(Rejection::InvalidSignature));
+
+            // Use the MAD2 admission domain on the identical digest, with a
+            // correct SLH signature. Only the ML signing purpose differs.
+            let model_domain = b"MISAKA/private/MAD2/MODEL_ADMISSION/ballot/v2";
+            let model = ml::sign(&dual[0].signing_key, digest.as_byte_slice(), model_domain, [26; 32]).unwrap();
+            let mut replay = sigs[0].clone();
+            replay[..offset].copy_from_slice(model.as_slice());
+            altered[0].1 = &replay;
+            assert_eq!(ctx.verify_yes(daa, &altered), Err(Rejection::InvalidSignature));
+
+            let changed = Authority::ActiveDual { next_policy: hash(7), descriptor: hash(49) };
+            assert_eq!(FrozenDecision { authority: changed, ..ctx }.verify_yes(daa, &votes), Err(Rejection::InvalidSignature));
         } else {
             let changed = match ctx.authority {
                 Authority::FreezeMlDsa87 { .. } => Authority::FreezeMlDsa87 { plan: hash(49) },
                 Authority::ActivateRecovery { plan, successor_policy, successor_descriptor, .. } => {
+                    for stale in [
+                        FrozenDecision { parent: freeze.parent, ..ctx },
+                        FrozenDecision { prerequisite_state: freeze.prerequisite_state, ..ctx },
+                        FrozenDecision { prior_policy: freeze.prior_policy, ..ctx },
+                        FrozenDecision { generation: freeze.generation, ..ctx },
+                    ] {
+                        assert_eq!(stale.verify_yes(daa, &votes), Err(Rejection::InvalidSignature));
+                    }
                     Authority::ActivateRecovery { plan, freeze_decision: hash(45), successor_policy, successor_descriptor }
                 }
                 _ => unreachable!(),
             };
-            assert_eq!(FrozenDecision { authority: changed, ..ctx }.verify_yes(17, &votes), Err(Rejection::InvalidSignature));
-            let other = if domain == FREEZE { activate } else { freeze };
-            assert_eq!(other.verify_yes(17, &votes), Err(Rejection::InvalidSignature));
+            assert_eq!(FrozenDecision { authority: changed, ..ctx }.verify_yes(daa, &votes), Err(Rejection::InvalidSignature));
+            // Check the other operation inside its own acceptance window.
+            let (other, daa) = if domain == FREEZE { (activate, 28) } else { (freeze, 17) };
+            assert_eq!(other.verify_yes(daa, &votes), Err(Rejection::InvalidSignature));
         }
     }
 }
