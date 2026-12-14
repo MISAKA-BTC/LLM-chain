@@ -4416,46 +4416,15 @@ impl VirtualStateProcessor {
         let mut virtual_write = RwLockUpgradableReadGuard::upgrade(virtual_read);
         let mut selected_chain_write = self.selected_chain_store.write();
 
-        // Apply the accumulated diff to the virtual UTXO set
-        virtual_write.utxo_set.write_diff_batch(&mut batch, accumulated_diff).unwrap();
-        // ADR-0109 Decision 1: the deposit-lock index follows the set, from the same diff, in the
-        // same batch — so a template never sees a lock the set does not hold, or misses one it does.
-        self.stage_evm_deposit_locks(&mut batch, accumulated_diff);
-
-        // Update virtual state (capture the new sink first — `set_batch` moves the Arc).
-        let dns_sink = new_virtual_state.ghostdag_data.selected_parent;
-        virtual_write.state.set_batch(&mut batch, new_virtual_state).unwrap();
-
-        // Update the virtual selected chain
-        selected_chain_write.apply_changes(&mut batch, chain_path).unwrap();
-
-        // kaspa-pq Phase 10 (ADR-0009 A.4): stage the DNS stake-bond set
-        // changes into the same batch so they commit atomically with the
-        // virtual state. Inert unless the overlay is configured.
-        self.stage_dns_bond_mutations(&mut batch, chain_path);
-
-        // kaspa-pq Phase 10 (ADR-0009 A.5): recompute the DNS StakeScore over
-        // the bounded recent epoch window and stage the updated DnsState into
-        // the same batch. Inert unless the overlay is configured.
-        self.update_dns_state(&mut batch, dns_sink);
-
-        // kaspa-pq EVM Lane v0.4 (§10 / invariant I3): a virtual change only
-        // MOVES the canonical EVM head pointers — no execution happens here.
-        if matches!(evm_heads, VirtualEvmHeads::DeriveFromSelection) {
-            self.update_evm_canonical_heads(&mut batch, dns_sink);
-        }
-
-        // kaspa-pq EVM Lane v0.4 (§16 RPC / canonical-index fix): the canonical
-        // `evm_number → L1 hash` map follows the selected chain (detach/attach),
-        // not per-block result-commit — so a sink-search loser can't shadow it.
-        self.update_evm_canonical_number_map(&mut batch, chain_path);
-
-        // kaspa-pq ADR-0018 "本格版" (PoS-v2, Phase 1): recompute the per-epoch
-        // accumulator over the bounded selected-chain window ending at the new
-        // sink and stage it into the same batch. Inert below the v2 fence
-        // (`pos_v2_activation_daa_score`, `u64::MAX` today) — returns after a
-        // single header read on every current network.
-        self.update_epoch_accumulator(&mut batch, dns_sink);
+        let dns_sink = self.stage_virtual_state_batch(
+            &mut batch,
+            &mut virtual_write,
+            &mut selected_chain_write,
+            new_virtual_state,
+            accumulated_diff,
+            chain_path,
+            evm_heads,
+        );
 
         // Served native publication history must survive loss of the page cache
         // together with its selected-chain/UTXO generation. Below retirement
@@ -4466,13 +4435,69 @@ impl VirtualStateProcessor {
             self.db.write(batch).unwrap();
         }
 
+        // Publish the owner diff only after the batch succeeds, with both write guards held.
         if self.evm_pq_launch.is_some() && let Some(owners) = self.pq_deposit_owners.lock().as_mut() {
             owners.apply(accumulated_diff);
         }
 
-        // Calling the drops explicitly after the batch is written in order to avoid possible errors.
+        // Release the guards only after the batch and the owner index are updated.
         drop(virtual_write);
         drop(selected_chain_write);
+    }
+
+    /// Staging also updates store caches, so the caller holds both write guards through the commit.
+    fn stage_virtual_state_batch(
+        &self,
+        batch: &mut WriteBatch,
+        virtual_write: &mut VirtualStores,
+        selected_chain_write: &mut DbSelectedChainStore,
+        new_virtual_state: Arc<VirtualState>,
+        accumulated_diff: &UtxoDiff,
+        chain_path: &ChainPath,
+        evm_heads: VirtualEvmHeads,
+    ) -> BlockHash {
+        // Apply the accumulated diff to the virtual UTXO set
+        virtual_write.utxo_set.write_diff_batch(batch, accumulated_diff).unwrap();
+        // ADR-0109 Decision 1: the deposit-lock index follows the set, from the same diff, in the
+        // same batch — so a template never sees a lock the set does not hold, or misses one it does.
+        self.stage_evm_deposit_locks(batch, accumulated_diff);
+
+        // Update virtual state (capture the new sink first — `set_batch` moves the Arc).
+        let dns_sink = new_virtual_state.ghostdag_data.selected_parent;
+        virtual_write.state.set_batch(batch, new_virtual_state).unwrap();
+
+        // Update the virtual selected chain
+        selected_chain_write.apply_changes(batch, chain_path).unwrap();
+
+        // kaspa-pq Phase 10 (ADR-0009 A.4): stage the DNS stake-bond set
+        // changes into the same batch so they commit atomically with the
+        // virtual state. Inert unless the overlay is configured.
+        self.stage_dns_bond_mutations(batch, chain_path);
+
+        // kaspa-pq Phase 10 (ADR-0009 A.5): recompute the DNS StakeScore over
+        // the bounded recent epoch window and stage the updated DnsState into
+        // the same batch. Inert unless the overlay is configured.
+        self.update_dns_state(batch, dns_sink);
+
+        // kaspa-pq EVM Lane v0.4 (§10 / invariant I3): a virtual change only
+        // MOVES the canonical EVM head pointers — no execution happens here.
+        if matches!(evm_heads, VirtualEvmHeads::DeriveFromSelection) {
+            self.update_evm_canonical_heads(batch, dns_sink);
+        }
+
+        // kaspa-pq EVM Lane v0.4 (§16 RPC / canonical-index fix): the canonical
+        // `evm_number → L1 hash` map follows the selected chain (detach/attach),
+        // not per-block result-commit — so a sink-search loser can't shadow it.
+        self.update_evm_canonical_number_map(batch, chain_path);
+
+        // kaspa-pq ADR-0018 "本格版" (PoS-v2, Phase 1): recompute the per-epoch
+        // accumulator over the bounded selected-chain window ending at the new
+        // sink and stage it into the same batch. Inert below the v2 fence
+        // (`pos_v2_activation_daa_score`, `u64::MAX` today) — returns after a
+        // single header read on every current network.
+        self.update_epoch_accumulator(batch, dns_sink);
+
+        dns_sink
     }
 
     /// kaspa-pq Phase 10 (ADR-0009 Addendum A.4): stage the `StakeBonds`-store
