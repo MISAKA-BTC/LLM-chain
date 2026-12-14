@@ -181,7 +181,7 @@ impl TransactionValidator {
         self.check_mass_commitment(populated)?;
         Self::check_sequence_lock(populated, accepting_daa)?;
         self.check_isolated_fee_mass_v1(params, populated, mass_and_feerate_threshold)?;
-        Self::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
+        super::super::relay_policy::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
         self.check_input_script_classes(populated, accepting_daa)?;
         Ok(fee)
     }
