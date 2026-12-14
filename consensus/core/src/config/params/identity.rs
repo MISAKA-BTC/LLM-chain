@@ -8,6 +8,12 @@ impl Params {
     /// Recompute from the supplied Params in standalone DB/archive readers so
     /// an unchecked prior_params_id can never authorize material on its own.
     pub fn consensus_params_id_at_role_cut(&self, write_daa: u64) -> Hash {
+        if self.t12_pq_rules.is_some() && self.evm_pq_launch.is_some_and(|p| write_daa < p.activation_daa) {
+            let mut prior = self.clone();
+            prior.evm_pq_launch = None;
+            prior.t12_pq_rules = None;
+            return prior.consensus_params_id_at_role_cut(write_daa);
+        }
         // Rows keep the actual writer's exact preimage across all staged cuts.
         if let Some(stage) = self.palw_mad2_first {
             if write_daa < stage.activation_daa && let Some(prior) = self.mad2_first_predecessor() {
@@ -1510,6 +1516,7 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score: _,
             evm_typed_receipt_root_activation_daa_score: _,
             evm_pq_launch: _,
+            t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
             isolated_gc2: _,
@@ -3685,6 +3692,7 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch,
+            t12_pq_rules: _,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
             isolated_gc2,
@@ -5463,6 +5471,7 @@ impl Params {
             evm_f003_mldsa_verify_activation_daa_score,
             evm_typed_receipt_root_activation_daa_score,
             evm_pq_launch,
+            t12_pq_rules,
             // Isolated GC2 has a separately pinned profile/handshake; retain legacy identity bytes.
             #[cfg(feature = "private-integration-config")]
             isolated_gc2: _,
@@ -5542,6 +5551,10 @@ impl Params {
         h.write(evm_f002_withdraw_cap_activation_daa_score.to_le_bytes());
         h.write(evm_f003_mldsa_verify_activation_daa_score.to_le_bytes());
         h.write(evm_typed_receipt_root_activation_daa_score.to_le_bytes());
+        if let Some(pin) = t12_pq_rules {
+            h.write(b"testnet-12/pq-rules/v1");
+            h.write(pin.as_byte_slice());
+        }
         if let Some(profile) = evm_pq_launch {
             h.write(b"evm-pq-auth/v1");
             h.write(profile.activation_daa.to_le_bytes());

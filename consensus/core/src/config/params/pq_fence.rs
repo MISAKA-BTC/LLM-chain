@@ -33,6 +33,7 @@ pub struct ParentInventoryV1 {
     pub utxo_commitment: Hash64,
     pub evm_commitment: Hash64,
     pub prior_policy: Hash64,
+    pub prior_policy_generation: u64,
     pub owner_registry: Hash64,
     pub key_generations: Hash64,
     pub migration: Hash64,
@@ -66,6 +67,7 @@ pub struct PqFenceV1 {
 #[derive(Debug)]
 pub struct CheckedFence {
     at: u64,
+    network: Hash64,
     parent: ParentInventoryV1,
     id: Hash64,
 }
@@ -113,6 +115,14 @@ fn roster_id(generation: u64, keys: &[[u8; 64]]) -> Hash64 {
 }
 
 impl PqFenceV1 {
+    /// Non-circular preimage for the consensus fingerprint. The launch
+    /// profile itself is independently encoded by consensus_params_id.
+    pub fn rules_pin(&self) -> Result<Hash64, &'static str> {
+        let inputs = Self { next_params: Hash::default(), next_schedule: Hash::default(), ..*self };
+        let bytes = borsh::to_vec(&inputs).map_err(|_| "invalid T12 PQ rules")?;
+        Ok(Hash64::from_bytes(Sha3_512::new().chain_update(b"MISAKA/testnet-12/pq-rules/v1").chain_update(bytes).finalize().into()))
+    }
+
     /// Candidate digest only. The expected digest must be pinned separately.
     pub fn id(&self) -> Result<Hash64, &'static str> {
         let bytes = borsh::to_vec(self).map_err(|_| "invalid T12 PQ descriptor")?;
@@ -143,6 +153,7 @@ impl PqFenceV1 {
             || !prior.is_pq_active(a.daa_score)
             || !prior.is_evm_active(a.daa_score)
             || prior.evm_pq_launch.is_some()
+            || prior.t12_pq_rules.is_some()
             || prior.fence_schedule_v1().contains(&at)
             || prior.palw_annual_catalog_activations_v1().contains(&at)
             || prior.palw_fences_v1().iter().any(|(_, f)| f.is_some_and(|f| f.daa_score() == at))
@@ -188,8 +199,11 @@ impl PqFenceV1 {
         }
         let mut expected = prior.clone();
         expected.evm_pq_launch = Some(profile);
+        expected.t12_pq_rules = Some(self.rules_pin()?);
         if profile.activation_daa != at
             || profile.recovery_generation != self.recovery_generation
+            || next.t12_pq_rules != expected.t12_pq_rules
+            || p.prior_policy_generation.checked_add(1) != Some(self.policy_generation)
             || self.policy_generation == u64::MAX
             || self.recovery_generation == u64::MAX
             || prior.consensus_params_id() != self.prior_params
@@ -207,7 +221,7 @@ impl PqFenceV1 {
         if id != approved_id {
             return Err("PQ fence differs from the independently pinned descriptor");
         }
-        Ok(CheckedFence { at, parent: p, id })
+        Ok(CheckedFence { at, network: self.network, parent: p, id })
     }
 }
 
@@ -219,7 +233,6 @@ impl CheckedFence {
         header: &Header,
         state: &PalwChainStateV2,
         observed: &ParentInventoryV1,
-        parent_receipt: Option<Hash64>,
         child_daa: u64,
     ) -> Result<Phase, &'static str> {
         let a = observed.anchor;
@@ -229,12 +242,16 @@ impl CheckedFence {
         {
             return Err("PQ selected parent differs from the observed state");
         }
-        let phase = self.phase(observed, parent_receipt, child_daa)?;
+        let route = state.kernel_route_state_v1().ok_or("missing PQ authority state")?;
+        if route.header.policy.network_domain != self.network.as_bytes() || state.state_root() != a.palw_state {
+            return Err("PQ authority state or network differs");
+        }
+        let receipt = route.pq_t12_receipt().map_err(|_| "malformed T12 PQ receipt")?;
+        let phase = self.phase(observed, receipt, child_daa)?;
         if matches!(phase, Phase::Cross(_)) {
             if header.version < crate::constants::EVM_HEADER_VERSION
                 || header.utxo_commitment != observed.utxo_commitment
                 || header.evm_commitment_root != observed.evm_commitment
-                || state.state_root() != a.palw_state
             {
                 return Err("PQ selected parent commitments differ");
             }
@@ -293,7 +310,7 @@ mod tests {
             recovery_generation: 1,
         });
         let h = Hash64::from_u64_word;
-        let stage = PqFenceV1 {
+        let mut stage = PqFenceV1 {
             version: 1,
             network: palw_network_domain_v2_for(b"testnet-12", Some(prior.genesis.hash)),
             genesis: prior.genesis.hash,
@@ -303,6 +320,7 @@ mod tests {
                 utxo_commitment: h(3),
                 evm_commitment: h(4),
                 prior_policy: h(5),
+                prior_policy_generation: 0,
                 owner_registry: h(6),
                 key_generations: h(22),
                 migration: h(7),
@@ -328,6 +346,8 @@ mod tests {
             policy_generation: 1,
             recovery_generation: 1,
         };
+        next.t12_pq_rules = Some(stage.rules_pin().unwrap());
+        stage.next_params = next.consensus_params_id();
         (stage, prior, next)
     }
 
@@ -336,6 +356,11 @@ mod tests {
         let (stage, prior, next) = fixture();
         let at = stage.activation_daa;
         let c = stage.check(&prior, &next, stage.id().unwrap()).unwrap();
+        assert_eq!(next.consensus_params_id_at_role_cut(at - 1), prior.consensus_params_id_at_role_cut(at - 1));
+        assert_eq!(next.consensus_params_id_at_role_cut(at), stage.next_params);
+        let mut foreign = next.clone();
+        foreign.t12_pq_rules = Some(stage.network);
+        assert_ne!(foreign.consensus_params_id(), stage.next_params);
         let p = stage.parent;
         assert_eq!(c.phase(&p, None, at - 1), Ok(Phase::Historical));
         let Phase::Cross(id) = c.phase(&p, None, at).unwrap() else { panic!() };
@@ -364,7 +389,7 @@ mod tests {
     #[test]
     fn pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets() {
         use crate::palw_state_v2::{PalwBlockContextV2, PalwPayoutV2, PalwStateCarriageV2, PalwStateParamsV2, palw_model_refund_payout_key_v1};
-        let (mut s, prior, next) = fixture();
+        let (mut s, prior, mut next) = fixture();
         let h = Hash64::from_u64_word;
         let at = s.activation_daa;
         let header = Header::new_finalized(
@@ -375,6 +400,12 @@ mod tests {
         let params = PalwStateParamsV2::new(100, 10, 40, 20, 500, 1000, h(1), 4, 1000, 100, 1000, 0).unwrap();
         let mut stored = PalwStateCarriageV2::from_state(&PalwChainStateV2::genesis());
         stored.last_point = Some(PalwBlockContextV2 { block: header.hash, daa_score: at - 1, blue_score: 8, subsidy: 0 });
+        use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+        stored.kernel_route = Some(PalwKernelRouteStateV1::new(
+            palw_kernel_route_policy_v1(s.network, h(119)),
+            None,
+            misaka_palw_kernel::rows::LedgerScalarsV1 { daa: at - 1, burned: 0 },
+        ));
         let refund_key = palw_model_refund_payout_key_v1(&h(333));
         let refund = PalwPayoutV2 { payload: h(334), amount: 12 };
         for pending in [false, true] {
@@ -383,9 +414,11 @@ mod tests {
             }
             let parent = stored.clone().into_state(&params, None).unwrap();
             s.parent.anchor.palw_state = parent.state_root();
+            next.t12_pq_rules = Some(s.rules_pin().unwrap());
+            s.next_params = next.consensus_params_id();
             let id = s.id().unwrap();
             let checked = s.check(&prior, &next, id).unwrap();
-            let evaluate = |header: &Header| checked.check_selected_transition(header, &parent, &s.parent, None, at);
+            let evaluate = |header: &Header| checked.check_selected_transition(header, &parent, &s.parent, at);
             if pending {
                 assert_eq!(evaluate(&header), Err("possible market payments remain in the payout queue"));
                 assert_eq!(parent.pending_payout(&refund_key), Some(&refund));
@@ -444,6 +477,10 @@ mod tests {
         }
         assert!(s.check(&prior, &prior, s.id().unwrap()).is_err());
         let foreign = PqFenceV1 { policy_generation: 3, ..s };
+        let mut jumped = next.clone();
+        jumped.t12_pq_rules = Some(foreign.rules_pin().unwrap());
+        let changed = PqFenceV1 { next_params: jumped.consensus_params_id(), ..foreign };
+        assert!(changed.check(&prior, &jumped, changed.id().unwrap()).is_err());
         assert!(foreign.check(&prior, &next, s.id().unwrap()).is_err());
         next.mass_per_tx_byte += 1;
         let changed = PqFenceV1 { next_params: next.consensus_params_id(), ..s };

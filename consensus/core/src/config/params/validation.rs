@@ -277,6 +277,9 @@ impl Params {
             ).map_err(|_| Invalid("MinimalGC2 requires active bounded source confirmation with sufficient original Work/depth capacity"))?;
             profile.court.check_native_supply(self, profile.activation_daa).map_err(Invalid)?;
         }
+        if self.t12_pq_rules.is_some() && (!self.is_palw_testnet12_genesis() || self.evm_pq_launch.is_none()) {
+            return Err(crate::palw_mode_v2::PalwModeV2Error::Invalid("orphan T12 PQ rules commitment"));
+        }
         if let Some(profile) = &self.evm_pq_launch {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             profile.validate_pins().map_err(Invalid)?;

@@ -97,6 +97,7 @@ pub fn registration_address(network: Hash64, payload: &[u8]) -> Option<[u8; 20]>
 }
 
 const TABLE: u8 = 212;
+const T12_RECEIPT: &[u8] = b"PQ/testnet-12/adoption/v1";
 pub(crate) const FREEZE: &[u8] = b"PQ/emergency-freeze/mldsa87/v1";
 pub(crate) const PREFIX: &[u8] = b"PQ/account/v1/";
 
@@ -197,6 +198,12 @@ pub(crate) fn check_delta(network: Hash64, table: u8, key: &[u8], old: Option<&[
 }
 
 impl PalwKernelRouteStateV1 {
+    /// Branch-local read only. Never import a receipt from peer metadata
+    /// or infer it from the current time, node settings or virtual tip.
+    pub(crate) fn pq_t12_receipt(&self) -> Result<Option<Hash64>> {
+        self.aux.get(&(TABLE, T12_RECEIPT.to_vec())).map(|raw| borsh::from_slice(raw)).transpose()
+    }
+
     pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {
         match self.aux.get(&(TABLE, FREEZE.to_vec())) {
             Some(raw) => Ok(daa < borsh::from_slice::<FreezeRecord>(raw)?.boundary),

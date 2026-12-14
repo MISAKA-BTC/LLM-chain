@@ -170,11 +170,10 @@ pub(crate) fn check_pq_market_drain(state: &PalwChainStateV2) -> Result<(), &'st
     if !state.evm_settlements.is_empty() {
         return Err("parent still owes EVM MarketSettle operations");
     }
-    if let Some(route) = state.kernel_route.as_ref() {
-        check_refund_snapshot(route, Some(&state.pending_payouts)).map_err(|_| "invalid funded refund journal")?;
-        if pending_refunds(state).next().is_some() {
-            return Err("deferred market refunds remain");
-        }
+    let route = state.kernel_route.as_ref().ok_or("missing market refund state")?;
+    check_refund_snapshot(route, Some(&state.pending_payouts)).map_err(|_| "invalid funded refund journal")?;
+    if pending_refunds(state).next().is_some() {
+        return Err("deferred market refunds remain");
     }
     if state.pending_payouts_iter().any(|(k, _)| k.as_byte_slice()[0] == PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX) {
         return Err("possible market payments remain in the payout queue");
