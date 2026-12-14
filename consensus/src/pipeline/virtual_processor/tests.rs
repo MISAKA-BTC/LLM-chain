@@ -38,12 +38,23 @@ fn copy_closed_fixture_db(source: &std::path::Path, target: &std::path::Path) {
 /// Pin the actual admission caller, including the writes that survive a fee-rate rejection.
 #[tokio::test]
 async fn native_rbf_uses_largest_mass_and_writes_fee_only_after_success() {
+    use crate::processes::transaction_validator::tx_validation_in_utxo_context::TxValidationFlags;
     use kaspa_consensus_core::{
         Hash64, api::args::TransactionValidationArgs, errors::tx::TxRuleError, mass::MassCalculator,
         tx::{MutableTransaction, UtxoEntry}, utxo::utxo_collection::UtxoCollection,
     };
 
-    let config = ConfigBuilder::new(DEVNET_PARAMS).build();
+    // Only this fixture has a registry fence. Neither the running Devnet nor its profile changes.
+    let mut params = DEVNET_PARAMS;
+    params.evm_pq_launch = Some(kaspa_consensus_core::pq_accounts::LaunchRules {
+        activation_daa: 11,
+        slh_verify_gas: 100u64.try_into().unwrap(),
+        contracts: &[],
+        legacy_reserved: &[],
+        recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+        recovery_generation: 1,
+    });
+    let config = ConfigBuilder::new(params).build();
     let ctx = TestContext::new(TestConsensus::new(&config));
     let vp = ctx.consensus.virtual_processor();
     let calculator = MassCalculator::new_with_consensus_params(ctx.consensus.params());
@@ -71,6 +82,19 @@ async fn native_rbf_uses_largest_mass_and_writes_fee_only_after_success() {
             assert_eq!(m.tx.mass(), storage);
             assert_eq!(m.calculated_fee, Some(if accepted { 100_000 } else { 7 }));
             assert_eq!(m.id(), tx.id());
+            // The same transaction remains valid at the block UTXO entry after local refusal.
+            if !accepted {
+                let block_tx = vp.validate_native_input_context(&tx, &view, 10, None, TxValidationFlags::Full, None).unwrap();
+                assert_eq!(block_tx.calculated_fee, 100_000);
+                assert_eq!(block_tx.entries, vec![entry.clone()]);
+                assert_eq!(block_tx.tx.id(), tx.id());
+                // At and after activation, missing selected-parent state takes precedence over RBF.
+                for daa in [11, 12] {
+                    let result = vp.validate_mempool_transaction_in_utxo_context(&mut m, &view, daa, &args, None, None, None);
+                    assert!(matches!(result, Err(TxRuleError::LocalNativeCapacityUnavailable(_))));
+                    assert_eq!(m.calculated_fee, Some(7));
+                }
+            }
         }
     }
 }
