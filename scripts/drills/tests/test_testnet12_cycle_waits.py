@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from testnet12_cycle_waits import interval, log_ns, mac_resources, resource_cut, sample_rows, uploads
+from testnet12_cycle_waits import check_clock, interval, log_ns, mac_resources, resource_cut, sample_rows, uploads
 
 
 def beat(n, seconds, text, h):
@@ -104,6 +104,11 @@ class CycleWaits(unittest.TestCase):
         with self.assertRaises(ValueError):
             cut([row(1), row(3)])
 
+    def test_clock_drift_invalidates_only_the_diagnostic_join(self):
+        check_clock(600_015_000_000, 600_000_000_000)
+        with self.assertRaises(ValueError):
+            check_clock(601_000_000_000, 600_000_000_000)
+
     def test_native_mac_stream_binds_manifest_and_preserves_sparse_host_observations(self):
         manifest = [dict(node=i, pid=10+i) for i in range(8)]
         session = dict(originUnixNs=1, absoluteStopUnixNs=60, genesis='g', sourceCommit='s')
@@ -124,7 +129,8 @@ class CycleWaits(unittest.TestCase):
         self.assertEqual(report['nodes']['sampledNs'], 30)
         self.assertEqual(report['host']['loopback'], dict(spanNs=20, rxBytes=10, txBytes=14))
         for key, value in [('manifestSha256', 'other'), ('binarySha256', 'other'), ('genesis', 'other'),
-                           ('unixNs', 49), ('host', dict(rows[0]['host'], unixNs=49))]:
+                           ('unixNs', 49), ('host', dict(rows[0]['host'], unixNs=49)),
+                           ('host', dict(rows[0]['host'], unixNs=21, elapsedNs=2))]:
             before = rows[1]
             rows[1] = dict(before, **{key: value})
             with self.assertRaises(ValueError):
@@ -141,6 +147,7 @@ class CycleWaits(unittest.TestCase):
         r = cut(rows)
         self.assertEqual((r['missing'], r['metrics']['gpuDevicePercent']['count']), (1, 2))
         self.assertEqual(r['loopback'], dict(spanNs=20, rxBytes=11, txBytes=10))
+        self.assertEqual(r['maxGapNs'], 20)
         self.assertIsNone(cut(rows[:2])['loopback'])
         self.assertFalse(cut([row(0, missing='Timeout')])['observed'])
         with self.assertRaises(ValueError):

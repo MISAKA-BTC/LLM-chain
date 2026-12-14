@@ -124,6 +124,11 @@ def uploads(attempts, genesis, stderr):
             for claim, a in claims.items()]
 
 
+def check_clock(utc_ns, mono_ns):
+    # Diagnostic join tolerance only. Never changes the native 600 s decision.
+    require(abs(utc_ns-mono_ns) <= 5_000_000 + mono_ns//2000, 'wall clock drift during observation')
+
+
 def resource_cut(samples, kind, manifest, binding, utc):
     """Use UTC for the join only. Do not equate Darwin's different monotonic epochs."""
     require(kind in ('nodes', 'host') and utc[0] < utc[1], 'invalid sampling window')
@@ -143,6 +148,8 @@ def resource_cut(samples, kind, manifest, binding, utc):
                     'node process or sequence changed')
             tick = number(row['monotonicNs'], 1)
             require(prior_tick is None or tick-prior_tick == elapsed, 'gap in node measurements')
+            if previous is not None:
+                check_clock(end-previous, elapsed)
             prior_tick = tick
             values = dict(rssBytes=0, cpuNs=0, diskReadBytes=0, diskWriteBytes=0)
             for n in row['nodes']:
@@ -189,7 +196,9 @@ def resource_cut(samples, kind, manifest, binding, utc):
     if kind == 'nodes':
         return dict(scope='eight node processes only', sampledNs=coverage, observed=bool(coverage), metrics=metrics,
                     meanCpuPercentOfOneCore=100*sum(series['cpuNs'])/coverage if coverage else None)
-    return dict(scope='whole host, loopback endpoints span any gaps and directions overlap',
+    instants = [utc[0], *(v[0] for v in link), utc[1]]
+    return dict(maxGapNs=max(b-a for a, b in zip(instants, instants[1:])),
+                scope='whole host, loopback endpoints span any gaps and directions overlap',
                 observed=bool(link), observedSamples=len(link), missing=missing, metrics=metrics,
                 loopback=None if len(link)<2 else dict(zip(('spanNs','rxBytes','txBytes'), (x-y for x,y in zip(link[-1],link[0])))))
 
@@ -229,7 +238,8 @@ def mac_resources(samples, nodes, binding, utc, session, closed_ns):
                 host = row['host']
                 require(isinstance(host, dict) and 'index' not in host, 'unexpected host record')
                 previous_host = number(host['unixNs'], 1)
-                require(timestamp <= previous_host <= upper, 'host sample outside session')
+                require(timestamp <= previous_host-number(host['elapsedNs'], 1) and previous_host <= upper,
+                        'host sample outside session')
                 hosts.append(dict(host, index=len(hosts)))
             yield row
 
@@ -326,9 +336,12 @@ def report(runtime, node_samples=None, host_samples=None, mac_samples=None):
                 binding['binarySha256'] = binary['sha256']
             cut = resource_cut(sample_rows(spec), kind, nodes, binding, utc)
             cuts[kind] = dict(sha256=spec[1], **cut)
+    if cuts:
+        check_clock(utc[1]-utc[0], timing['intervalNs'])
     for kind, cut in cuts.items():
         span = cut['sampledNs'] if kind == 'nodes' else (cut['loopback'] or {}).get('spanNs', 0)
         require(span <= timing['intervalNs'], 'resource span exceeds monotonic inference interval')
+        cut['uncoveredNs' if kind == 'nodes' else 'outsideLoopbackSpanNs'] = timing['intervalNs']-span
     return dict(diagnosticOnly=True, qualification=False, resources=cuts, nodeSha256=digest(binary['sha256'], 64),
                 genesis=base['genesis'], sourceCommit=base['sourceCommit'], clockMode=base['clockMode'],
                 workerSha256=base['workerSha256'], attempts=attempts, timing=timing, minerUploads=transfers, inputs=inputs,
