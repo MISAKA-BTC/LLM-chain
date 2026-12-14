@@ -99,6 +99,35 @@ class PublicFenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "authority_views_disagree"):
             gate.diagnose(self.profile, self.before, self.live, capture)
 
+    def test_pq_candidate_uses_only_one_stable_virtual_height(self):
+        cp = self.live["before"]["checkpoint"]
+        row = dict(tb1=dict(nowDaa=cp["daa"], selectedTip=cp["block"], commonRolesActivationDaa=24618,
+                           timingInput="verified_plan", initialRecovery={"state": "absent"}),
+                   mad2=dict(nowDaa=cp["daa"] + 1, selectedDaa=cp["daa"], selectedBlock=cp["block"],
+                             kind="palwMad2Admission", authority=None, authorityEnrolled=False))
+        for key in ("1", "100000000"):
+            row[key] = dict(seats=24, active=True, digest="9" * 64)
+        self.live["views"] = [deepcopy(row) for _ in range(4)]
+        for side in ("before", "after"):
+            for peer in self.live[side]["nodes"]:
+                peer["virtualDaa"] = cp["daa"] + 1
+        report = gate.pq_candidate(self.profile, self.live)
+        self.assertEqual(report["candidateDaa"], cp["daa"] + 201)
+        self.assertIsNone(report["activationParent"])
+        self.assertIsNone(report["activationDescriptor"])
+        self.assertIn("pq_recovery_and_capacity_unverified", report["reasons"])
+        for key in ("virtualDaa", "importEpoch"):
+            moving = deepcopy(self.live)
+            for peer in moving["after"]["nodes"]:
+                peer[key] += 1
+            with self.assertRaisesRegex(ValueError, "pq_observation_changed"):
+                gate.pq_candidate(self.profile, moving)
+        for side in ("before", "after"):
+            for peer in self.live[side]["nodes"]:
+                peer["virtualDaa"] = 2**64 - 201
+        with self.assertRaisesRegex(ValueError, "invalid_pq_candidate_height"):
+            gate.pq_candidate(self.profile, self.live)
+
     def test_cli_never_authorizes(self):
         profile = (json.dumps(self.profile, indent=2) + "\n").encode()
         before = json.dumps(self.before).encode()

@@ -189,12 +189,44 @@ def diagnose(profile, before, live, authority=None):
                 committedView=row, court=court, reasons=reasons)
 
 
+def pq_candidate(profile, live):
+    """Freeze a diagnostic +200 observation. It cannot identify the future crossing parent."""
+    duty = profile["palw_common_duty"]
+    require(duty["recovery_daa"] == duty["winner_registration_daa"] == OLD_CUT, "wrong_old_cut")
+    start, peers, base = snapshot(live["before"])
+    end, final_peers, final_daa = snapshot(live["after"])
+    cp = live["before"]["checkpoint"]
+    require(live["diagnosticOnly"] is True and start <= end and cp == live["after"]["checkpoint"]
+            and peers == final_peers and base == final_daa, "pq_observation_changed")
+    require(OLD_CUT <= cp["daa"] and base + 200 < 2**64 - 1, "invalid_pq_candidate_height")
+    legacy = []
+    row = check_committee(live, cp, legacy)
+    until = duty["model_governance"]["service_until_exclusive"]
+    observation = authority_summary(live, peers, start, until, legacy)
+    require(observation["recovery"] == row["committee"]["initialRecovery"]["state"],
+            "recovery_observations_disagree")
+    # In particular, neither the old MAD2 authority nor the current selected
+    # block can stand in for the PQ recovery roster or the actual transition.
+    return dict(candidateDaa=base + 200, originVirtualDaa=base, observedAt=end.isoformat(),
+                selectedCheckpoint=cp, authorityObservation=observation, legacyFindings=legacy,
+                activationParent=None, activationDescriptor=None,
+                reasons=["pq_activation_descriptor_unverified", "pq_crossing_parent_unverified",
+                         "pq_migration_and_order_drain_unverified", "pq_recovery_and_capacity_unverified",
+                         "pq_release_acceptance_unverified"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("profile", "before", "live"):
-        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--profile", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--before", type=Path)
+    mode.add_argument("--pq-200", action="store_true", help="Record a single PQ candidate from the four-node capture only")
+    parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--authority", type=Path)
-    paths = {k: v for k, v in vars(parser.parse_args()).items() if v is not None}
+    args = parser.parse_args()
+    if args.pq_200 and args.authority is not None:
+        parser.error("--pq-200 requires authority data from the same capture")
+    paths = {k: v for k, v in vars(args).items() if isinstance(v, Path)}
     result = dict(diagnosticOnly=True, activationAllowed=False, sha256={})
     try:
         documents = {}
@@ -205,7 +237,8 @@ def main():
             expected = {"profile": PROFILE_SHA256, "before": BEFORE_SHA256}.get(name)
             require(expected is None or fingerprint == expected, name + "_sha256_mismatch")
             documents[name] = json.loads(raw, object_pairs_hook=unique_object)
-        result.update(diagnose(**documents), status="blocked")
+        diagnostic = pq_candidate if args.pq_200 else diagnose
+        result.update(diagnostic(**documents), status="blocked")
         output = json.dumps(result, sort_keys=True, allow_nan=False)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:
         print(json.dumps(dict(diagnosticOnly=True, activationAllowed=False, status="invalid_evidence",
