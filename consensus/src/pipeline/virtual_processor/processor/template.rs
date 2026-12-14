@@ -1742,7 +1742,7 @@ impl VirtualStateProcessor {
         let selected_parent_daa_score = self.headers_store.get_daa_score(selected_parent_hash).unwrap();
         let mut template_block = MutableBlock::new(header, txs);
         template_block.evm_payload = evm_payload;
-        Ok(BlockTemplate::new(
+        let mut template = BlockTemplate::new(
             template_block,
             miner_data,
             coinbase.has_red_reward,
@@ -1754,6 +1754,44 @@ impl VirtualStateProcessor {
             stale_evm_claims,
             dropped_attestation_shards,
         )
-        .with_coinbase_allocation_v2(coinbase.allocation_v2))
+        .with_coinbase_allocation_v2(coinbase.allocation_v2);
+        self.prepare_standard_panel_close(&mut template)?;
+        Ok(template)
+    }
+
+    /// The ordinary producer can win the exact PANEL height before a heartbeat.
+    /// Bind the provider's verified intake to that same parent before any work
+    /// is drawn. Leave explicit miner data and other primary carriers alone.
+    fn prepare_standard_panel_close(&self, template: &mut BlockTemplate) -> Result<(), RuleError> {
+        use kaspa_consensus_core::palw_tb1::panel_policy::PANEL_CLOSE_TAG;
+        let daa = template.block.header.daa_score;
+        if !template.miner_data.extra_data.is_empty()
+            || self.palw_tb1_panel_policy_at(daa).is_none()
+            || !template.block.transactions.iter().skip(1).any(|tx| {
+                tx.subnetwork_id == kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE
+                    && tx.payload.starts_with(PANEL_CLOSE_TAG)
+            })
+        {
+            return Ok(());
+        }
+        // Shared marker selection checks competing carriers, the active profile,
+        // original EXEC and assignment signatures. It never adapts the lane,
+        // changes the timestamp, or grants any work or subsidy.
+        self.set_tb1_heartbeat_marker(template)?;
+        if template.miner_data.extra_data.is_empty() {
+            return Ok(());
+        }
+        template.reserve_current_coinbase_change_v2().map_err(RuleError::LocalNativeCapacityUnavailable)?;
+        let coinbase = &mut template.block.transactions[0];
+        let payload = self.coinbase_manager
+            .modify_coinbase_payload(std::mem::take(&mut coinbase.payload), &template.miner_data)
+            .map_err(RuleError::BadCoinbasePayload)?;
+        self.coinbase_manager.check_payload_len_at(&payload, self.palw_exec_v2_active_at(daa))
+            .map_err(RuleError::BadCoinbasePayload)?;
+        coinbase.payload = payload;
+        coinbase.finalize();
+        template.block.header.hash_merkle_root = calc_hash_merkle_root(template.block.transactions.iter());
+        template.block.header.finalize();
+        Ok(())
     }
 }
