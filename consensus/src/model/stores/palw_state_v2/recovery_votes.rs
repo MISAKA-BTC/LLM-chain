@@ -5,15 +5,19 @@ use super::{
     DatabaseStorePrefixes, DbPalwStateV2Store, Hash64, NativeStoreWriteTicketV1, StoreError, StoreResult, WriteBatch,
     native_writer_is_strict_v1,
 };
+use crate::model::stores::acceptance_data::DbAcceptanceDataStore;
 use crate::processes::transaction_validator::tx_validation_in_utxo_context::isolated_recovery_v1::AcceptedVotes;
 use kaspa_consensus_core::{
-    block::BlockTransactionsV3,
+    block::{Block, BlockTransactionsV3},
+    hashing::header,
     hashing::tx::hash,
+    merkle::calc_hash_merkle_root,
     palw_mode_v2::PALW_STANDARD_TX_BYTES,
     palw_native_resource_v1::{NativeDemandLeaseV1, actual_hard_database_quota_v1, reserve_native_pending_requests_v1},
     palw_state_v2::{PALW_OBJECT_CHUNK_MAX_BYTES, PALW_OBJECT_CHUNK_MAX_COUNT},
     pq_accounts::native::recovery_fee::transport::{Binding, binding_from_payload},
     subnets::SUBNETWORK_ID_PALW_LIFECYCLE,
+    tx::Transaction,
 };
 
 fn key(id: Hash64) -> [u8; 66] {
@@ -63,10 +67,17 @@ impl DbPalwStateV2Store {
     pub fn stage_isolated_recovery_votes(
         &self,
         batch: &mut WriteBatch,
+        body: &BlockTransactionsV3,
+        index: u32,
         accepted: AcceptedVotes<'_>,
         max_batch_bytes: u64,
     ) -> StoreResult<NativeStoreWriteTicketV1> {
+        let fee = body.get(index as usize).ok_or_else(|| corrupt("missing fee in staged body"))?;
         let source = accepted.source();
+        if hash(fee) != accepted.signed_fee_hash || !fee.id_is_current() || binding_from_payload(&fee.payload) != Some(source.binding)
+        {
+            return Err(corrupt("staged body differs from admitted fee"));
+        }
         let len = extent(source.binding, source.max_frame_bytes)?;
         let row = key(source.binding.ordered_digest);
         if batch.size_in_bytes() as u64 > max_batch_bytes {
@@ -109,20 +120,47 @@ impl DbPalwStateV2Store {
         Ok(NativeStoreWriteTicketV1 { _lease: lease })
     }
 
-    /// Obtain the fee from the authenticated block body and the original
-    /// width from selected state. A miss is a fetch request, not rejection.
-    /// Replay MUST pass these bytes through the full validator again.
-    pub fn isolated_recovery_votes(
+    /// Use the caller's selected acceptance prefix and original reservation.
+    /// Return the exact transaction for revalidation with the restored votes.
+    pub fn isolated_recovery_at<'a>(
         &self,
-        body: &BlockTransactionsV3,
-        index: u32,
-        signed_hash: Hash64,
+        archive: &DbAcceptanceDataStore,
+        accepting: Hash64,
+        ordinal: u32,
+        block: &'a Block,
+        max_archive_bytes: u64,
         width: usize,
-    ) -> StoreResult<Option<ReplayVotes>> {
-        let fee = body.get(index as usize).ok_or_else(|| corrupt("missing fee at accepted index"))?;
-        if hash(fee) != signed_hash {
-            return Err(corrupt("fee witness or mass changed"));
+    ) -> StoreResult<Option<(&'a Transaction, ReplayVotes)>> {
+        let ticket = reserve_native_pending_requests_v1(max_archive_bytes).map_err(|e| unavailable(&e.to_string()))?;
+        let (origin, entry, _) = archive
+            .accepted_origin_at_bounded_v2(accepting, ordinal, max_archive_bytes)?
+            .ok_or_else(|| corrupt("missing accepted fee ordinal"))?;
+        drop(ticket);
+        if origin != block.hash() || header::hash(&block.header) != origin {
+            return Err(corrupt("wrong containing block"));
         }
+        let body = &block.transactions;
+        let fee = body.get(entry.index_within_block as usize).ok_or_else(|| corrupt("missing accepted fee"))?;
+        if fee.id() != entry.transaction_id || !fee.id_is_current() {
+            return Err(corrupt("wrong accepted transaction"));
+        }
+        // A TXID alone cannot authenticate the signature or mass. Bound the
+        // leaves and padded tree before checking the full body commitment.
+        let bytes = body
+            .len()
+            .checked_next_power_of_two()
+            .and_then(|n| n.checked_mul(2 * size_of::<Option<Hash64>>() + size_of::<Hash64>()))
+            .ok_or_else(|| unavailable("merkle heap"))?;
+        let tree = reserve_native_pending_requests_v1(bytes as u64).map_err(|e| unavailable(&e.to_string()))?;
+        if calc_hash_merkle_root(body.iter()) != block.header.hash_merkle_root {
+            return Err(corrupt("fee body commitment mismatch"));
+        }
+        drop(tree);
+        Ok(self.isolated_recovery_votes(fee, width)?.map(|votes| (fee, votes)))
+    }
+
+    /// A miss requests material. A hit supplies bytes, never an approval.
+    fn isolated_recovery_votes(&self, fee: &Transaction, width: usize) -> StoreResult<Option<ReplayVotes>> {
         if fee.subnetwork_id != SUBNETWORK_ID_PALW_LIFECYCLE || !fee.id_is_current() {
             return Err(corrupt("wrong fee transaction"));
         }

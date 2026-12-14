@@ -190,6 +190,8 @@ pub struct FreezeEffect {
     pub activation: u64,
     pub plan: Hash64,
     pub fee_tx: Hash64,
+    /// Local replay pin covering both the witness and mass.
+    pub signed_fee_hash: Hash64,
     pub utxos: UtxoDiff,
     pub cost: Report,
 }
@@ -248,6 +250,7 @@ impl<'a> FreezeView<'a> {
             activation: b.decision.activation_daa,
             plan: b.parent.enrolled_plan,
             fee_tx: tx.tx().id(),
+            signed_fee_hash: crate::hashing::tx::hash(tx.tx()),
             utxos,
             cost,
         })
@@ -274,6 +277,8 @@ pub struct ActivationEffect {
     pub successor_policy: Hash64,
     pub generation: u64,
     pub fee_tx: Hash64,
+    /// Local replay pin covering both the witness and mass.
+    pub signed_fee_hash: Hash64,
     pub next_fee_nonce: u64,
     pub payer: Hash64,
     pub utxos: UtxoDiff,
@@ -382,6 +387,7 @@ impl<'a> ActivationView<'a> {
             successor_policy,
             generation: b.decision.generation.checked_add(1).ok_or_else(reject)?,
             fee_tx: checked.txid(),
+            signed_fee_hash: crate::hashing::tx::hash(tx.tx()),
             next_fee_nonce: checked.nonce().checked_add(1).ok_or_else(reject)?,
             payer: checked.owner(),
             utxos,

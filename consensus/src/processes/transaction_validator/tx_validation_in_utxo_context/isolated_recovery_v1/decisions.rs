@@ -44,6 +44,7 @@ impl<V, E: PartialEq> DecisionLedger<V, E> {
 /// A borrow of a successful acceptance. An undone or preflight-only
 /// decision cannot supply archive data. Never serialize an approval bit.
 pub struct AcceptedVotes<'a> {
+    pub(crate) signed_fee_hash: kaspa_consensus_core::Hash64,
     block: &'a kaspa_consensus_core::pq_accounts::native::recovery_fee::transport::Block<'a>,
 }
 
@@ -55,13 +56,13 @@ impl<'a> AcceptedVotes<'a> {
 
 impl FreezeLedger<'_> {
     pub fn accepted_votes(&self) -> Option<AcceptedVotes<'_>> {
-        self.effect.as_ref().map(|_| AcceptedVotes { block: &self.view.block })
+        self.effect.as_ref().map(|effect| AcceptedVotes { signed_fee_hash: effect.signed_fee_hash, block: &self.view.block })
     }
 }
 
 impl ActivationLedger<'_> {
     pub fn accepted_votes(&self) -> Option<AcceptedVotes<'_>> {
-        self.effect.as_ref().map(|_| AcceptedVotes { block: self.view.block() })
+        self.effect.as_ref().map(|effect| AcceptedVotes { signed_fee_hash: effect.signed_fee_hash, block: self.view.block() })
     }
 }
 
