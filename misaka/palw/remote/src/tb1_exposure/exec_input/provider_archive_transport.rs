@@ -203,12 +203,20 @@ impl SignedArchiveMessage {
     }
 
     pub fn write_frame(&self, stream: &mut impl Write) -> io::Result<()> {
-        let bytes = borsh::to_vec(self)?;
-        if bytes.len() > ENVELOPE_BYTES {
+        let len = borsh::object_length(self)?;
+        if len > ENVELOPE_BYTES {
             return Err(invalid("archive frame has an invalid length"));
         }
-        stream.write_all(&(bytes.len() as u32).to_be_bytes())?;
-        stream.write_all(&bytes)
+        // Coalesce small fields, but let large signed bodies bypass the
+        // buffer. Keep the same Borsh encoder and check the cap before I/O.
+        let mut writer = io::BufWriter::with_capacity(8192, stream);
+        writer.write_all(&(len as u32).to_be_bytes())?;
+        let encoded = borsh::to_writer(&mut writer, self);
+        // Disarm Drop before propagating a partial write failure. Never
+        // retry a failed frame or flush a caller-owned transport here.
+        let (stream, tail) = writer.into_parts();
+        encoded?;
+        stream.write_all(&tail.map_err(io::Error::other)?)
     }
 
     fn new(value: &impl BorshSerialize, domain: &[u8], sign: Signer<'_>) -> io::Result<Self> {
@@ -256,6 +264,44 @@ mod tests {
     use super::*;
     use crate::tb1_exposure::exec_input::opening_journal::provider_archive::ArchiveFile;
     use libcrux_ml_dsa::ml_dsa_87;
+
+    #[test]
+    fn archive_frame_matches_borsh_at_the_cap_and_rejects_before_writing() {
+        let mut message = SignedArchiveMessage {
+            body: vec![17; ENVELOPE_BYTES - 8 - MLDSA87_SIGNATURE_LEN],
+            signature: vec![42; MLDSA87_SIGNATURE_LEN],
+        };
+        let mut wire = Vec::new();
+        message.write_frame(&mut wire).unwrap();
+        assert_eq!(&wire[..4], &(ENVELOPE_BYTES as u32).to_be_bytes());
+        assert_eq!(&wire[4..], borsh::to_vec(&message).unwrap().as_slice());
+        wire.clear();
+        message.body.push(0);
+        assert_eq!(message.write_frame(&mut wire).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(wire.is_empty());
+    }
+
+    #[test]
+    fn archive_frame_does_not_retry_a_failed_header_on_drop() {
+        #[derive(Default)]
+        struct Blocked(usize);
+        impl Write for Blocked {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                panic!("unexpected transport flush")
+            }
+        }
+        let message = SignedArchiveMessage {
+            body: vec![17; CHUNK_BYTES],
+            signature: vec![42; MLDSA87_SIGNATURE_LEN],
+        };
+        let mut stream = Blocked::default();
+        assert_eq!(message.write_frame(&mut stream).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(stream.0, 1);
+    }
 
     #[test]
     fn frame_rejects_wrong_owner_wrong_provider_and_another_session() {
