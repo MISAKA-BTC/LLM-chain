@@ -551,6 +551,7 @@
 - [maintenance/numbering.md](numbering.md)
 - [maintenance/path-map.md](path-map.md)
 - [maintenance/reorganization-summary.md](reorganization-summary.md)
+- [maintenance/t12-pq-crypto-inventory.md](t12-pq-crypto-inventory.md)
 
 ## operations
 

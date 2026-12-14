@@ -1,6 +1,6 @@
-# RFC-0001 — 設計原則・Testnet12 PQ耐量子認可・BFT暗号更新
+# RFC-0001 — 設計原則・Testnet12耐量子認可・BFT暗号更新
 
-- 文書日付：2026-12-09（Asia/Tokyo）
+- 文書日付：2026-12-14（Asia/Tokyo）
 - 文書区分：**DESIGN_SPECIFICATION**。採択済みの規則を統合する。提案に限る部分は該当節で明示する。
 - 判断理由：[ADR-0001](../adr/0001-principles-and-authority.md)
 - 規範入口：[設計原則](../PRINCIPLES.md)／[RFC一覧](README.md)
@@ -177,7 +177,7 @@ PQ envelopeはgenesis/network、chain ID、codec、crypto policy世代、owner�
 | native入金・EVM出金・払い戻し | 元原資、reserve、一回消費、PQ受取資格、資産保存 |
 | CALL / DELEGATECALL / CREATE / CREATE2 | 管理者、実行codeと委任先、番号占有、許可する資産操作 |
 | allowance / permit / ERC-1271 / session / relay | 最後に権限を与える署名もPQ。世代・額・用途・期限・失効へ束縛 |
-| coinbase / priority fee / tip / market払出し・拒否返金 | 自動入金先にも同じ受取資格。旧債務の履行は別の移行台帳で保存 |
+| coinbase / priority fee / tip / market払出し・拒否返金 | 正のtipの最終受取先が無資格のときは該当候補を含むブロック全体を拒否する。旧注文の精算完了を発効条件とする。未移行資産は凍結保全する |
 | bridge / multisig / custodian | 出金・管理者変更・upgrade等の全権限をPQ化。外部chainの暗号安全性は別 |
 
 **任意bytecodeを動かしながら、全アプリが使う認証を一般的にPQと断定してはならない。** ECRECOVER停止だけでは自作ECDSA検証や別の管理者経路を除去できない。T12 PQで「EVM全アドレスをPQ-only」とするため、初期profileは資産・注文・NFT・独自token・管理権限を扱う実行を、PQ認可だけを使うと審査した固定code集合へ限定する。LMC/POSITIONだけを保護した状態で、全アプリ対応済みとはしない。

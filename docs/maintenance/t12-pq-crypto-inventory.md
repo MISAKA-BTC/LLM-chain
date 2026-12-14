@@ -1,6 +1,6 @@
 # T12 の暗号利用と到達範囲
 
-対象は `573fed01174f9b3a802defc94e383bcf26645829` のソース。行番号はこの版に固定した。[PRINCIPLES](../PRINCIPLES.md) 冒頭、[RFC-0001 §10–11](../rfc/0001-principles-and-governance.md)、[RFC-0006](../rfc/0006-tb1-randomness-and-release.md) に従う。T12 の新規署名は ML-DSA-87。T13 の両署名・独立復旧を T12 の発効条件に含めない。以下は静的な照合であり、配布物、実際の TLS 交渉、外部 Studio、公開台帳の状態は未確認。
+対象は `573fed01174f9b3a802defc94e383bcf26645829` のソース。行番号はこの版に固定した。[PRINCIPLES](../PRINCIPLES.md) 冒頭、[RFC-0001 §10–11](../rfc/0001-principles-and-governance.md)、[RFC-0006](../rfc/0006-tb1-randomness-and-release.md) に従う。基準版のNative新規署名は ML-DSA-87。2026-12-14改訂により、重要決議の両署名と独立復旧をT12の発効条件に含める。以下は静的な照合であり、配布物、実際の TLS 交渉、外部 Studio、公開台帳の状態は未確認。
 
 | 担当領域 | 通常入口と判定 | 境界・残件 |
 | --- | --- | --- |
@@ -29,3 +29,30 @@ git grep -inE 'blst|substrate-bn|secp256k1|k256|revm-precompile' 573fed011 -- Ca
 `.github/workflows/ci.yaml:619` と `scripts/ci-gates.sh:470,516` から `bash scripts/ci/pq-ci-guard.sh` を実行する。完全な checkout、Cargo、cargo-deny 又は cargo-audit が必要。今回の修正ではホスト向け通常依存の secp256k1・k256、ML-DSA-87 の必須試験名と合格、仕様、multisig 公開漏れ、SHANGHAI 固定を検査し、検査不能時も失敗とする。kaspad は --no-default-features、misaka-cli は既定構成を使う。T12 配布構成の EVM 経由での到達性は上記の個別判定に従う。
 
 `bash scripts/ci/test-pq-ci-guard.sh` は一時ディレクトリで Cargo 出力を模擬し、取得失敗、空出力、禁止依存、試験ゼロ件、誤公開、検査対象欠落時の終了判定を確認する。実バイナリや暗号実装の試験結果には含めない。
+
+## 12月14日　候補差分と未確認経路
+
+比較元はDevnetの `573fed011`。実装差分の確認点は `c7aeca4d1`。実網値・発効記録・配布物は未設定。試験の合否と照合には同じcommit、feature、選択親、実効profileが必要である。以下は公開可否の判定に使う残件表で、全行が未完了。
+
+| RFC-0001 | 実装した範囲 | 発効までに必要な証跡 |
+|---|---|---|
+| PQ-I01・PQ-05 | `pq_accounts::LaunchRules::validate_pins` と `config::params::pq_fence` で固定契約、委任先、復旧名簿、旧新Params・scheduleを検査 | 次版suiteの固定codec、全消費先と未配布方式の拒否 |
+| PQ-I02・PQ-03/04/06 | `governance_draft` で4席中3席と7席中5席、用途別の同一本文と両署名を検査 | MAD2の実際の両鍵登録、正規決定の一度限りの取込み、競合署名journal、undo/redo |
+| PQ-I03・PQ-01/02/13 | 既存Native署名、PQ所有者、EVM取引の世代・枝の固定を調査 | 実効世代の全用途への接続、旧鍵による新規認可の拒否、通常役務と旧契約の再生 |
+| PQ-I04・PQ-07/08/09 | `EmergencyPlan` から承認済み停止と後継の関係、世代、事前登録SLH鍵を検査 | 独立資格だけでの復旧搬送、限定費用、後継口座による支出と二重請求防止 |
+| PQ-I05・PQ-10/11/16 | 保護対象のEVM実行で未審査コード・生成を制限。正のtipが無資格宛なら両gas規則でブロック実行を拒否。旧注文の精算照合を追加 | session・permit・relay・管理者・旧契約の全経路、権利ごとの所有者同意、二重移行防止、凍結後の供給照合 |
+| PQ-I06・PQ-12 | 別リポジトリのStudio `a79f6e5e6` → `e99f8ce61` でproducer seed生成をUUID二つからOS乱数32バイトへ変更。既存鍵の上書きを拒否 | 12語復元、24語新規、独立鍵、Wallet・CLI・SDK・RPCの登録、送金、採掘 |
+| PQ-I07・PQ-14/15/17 | 選択親、復元状態、境界前後の照合と署名サイズの下限を確認 | 実DB、再編、再起動、両IBD、4台の根・資産、共有容量、旧履歴の信頼起点、LtHash・EVM内部hash・TB1の評価 |
+
+### 旧注文と凍結資産
+
+1. 親までの受理順で注文と全支払脚を照合する。照合履歴がなければ `MarketCloseV1` を作らない。未処理注文、返金、売却代金、その他の未精算のいずれかが残る場合は保留する。
+2. `CheckedFence::check_selected_transition` は境界を越える際、親ヘッダー、PALW状態と上記照合を確認する。親から子へのMarketSettle、MOE3繰延返金、coinbase待ちの市場支払いを `check_pq_market_drain` で照合する。市場と同じ先頭バイトの支払行は保守的に支払いまで待つ。既存支払いを変更しない。
+3. 状態の読取り、履歴からの照合値生成、可逆な発効記録の保存を通常ノードへ接続するまで、T12の起動設定は旧launch指定単独での発効を拒否する。凍結対象と旧契約の責任は別に照合する。凍結で支払いが済んだことにはしない。
+4. EVM棚卸しの `pq_legacy_mapping_inventory --audit-evm` は選択ヘッダーと残高、解釈済みストレージを検査する。署名した本人の同意、Native出力、外部の履行記録は別途必要である。
+
+### 隔離検査の実行範囲
+
+Macでは固定版の依存成果物を読み取り、別の出力先でRust試験を実行した。EVM 105件成功、ベンチマーク2件とfixture生成1件を除外。棚卸し2件、署名・復旧10件成功。署名試験全体414.62秒は鍵生成・署名を含む。単一署名検証の時間ではない。境界とpinの6件は既存coreの公開型を用い、非公開フィールドをcarriage経由で読む外部検査。Studioの3件は鍵生成モジュールの合成入力だけを検査した。いずれも実ノード統合の合格には含めない。
+
+3席・5席の両署名だけでそれぞれ103,257・172,095バイトを要する。500,000 Massの枠へ収まるかは、鍵・本文・検証量、競合するCourt・TB1・GC2と実際の予約を含めて判定する。署名の大きさだけから容量合格を出さない。
