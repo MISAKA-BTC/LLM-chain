@@ -58,7 +58,8 @@ fn main() -> Result<()> {
     let pin: Pin = serde_json::from_slice(&fs::read(checkpoint)?)?;
     let overrides: OverrideParams = serde_json::from_slice(&fs::read(overrides)?)?;
     let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12)).override_params(overrides)?;
-    if !params.is_palw_testnet12_genesis()
+    if params.genesis.hash != kaspa_consensus_core::config::genesis::PALW_T12_GENESIS.hash
+        || params.net != NetworkId::with_suffix(NetworkType::Testnet, 12)
         || params.genesis.hash != pin.genesis
         || params.consensus_params_id().to_string() != pin.params
         || params.consensus_schedule_id().to_string() != pin.schedule
