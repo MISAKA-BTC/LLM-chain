@@ -1614,12 +1614,17 @@ impl PalwProducerService {
             // `palw_producer_ready_v1`.
             let rcore_plus = palw_rcore_plus_reads_v1(&self.consensus_config.params, &session, facts.class_id, &bond, facts.daa_score);
             let mut ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
+            #[cfg(feature = "private-integration-config")]
+            let mut required_source = None;
+            #[cfg(not(feature = "private-integration-config"))]
+            let required_source = None;
             // A paid Devnet source carries validated BASE work but the source fold does
             // not create a claim for that work. Check its original Final and funding
             // before removing only the new-claim opportunity refusal from this precheck.
             #[cfg(feature = "private-integration-config")]
             if self.consensus_config.params.is_paid_devnet()
                 && facts.is_base_class
+                && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
                 && facts.class_admission_refusal.as_deref()
                     == Some(kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity.to_string().as_str())
                 && matches!(&ready, Err(PalwProducerHoldV1::NotReady(why))
@@ -1637,6 +1642,9 @@ impl PalwProducerService {
                 let refusal = facts.class_admission_refusal.take();
                 ready = palw_producer_ready_v1(&facts, &self.verification_key(), rcore_plus);
                 facts.class_admission_refusal = refusal;
+                if ready.is_ok() {
+                    required_source = Some((job, contract));
+                }
             }
             // **ADR-0165 §00.9: how long a claim has waited for an anchor** — the DAA at which `binder_due` last turned true and has
             // stayed so, so the floor producer's anchor duty (below) fires only for a claim that has waited, never for one the
@@ -1738,10 +1746,6 @@ impl PalwProducerService {
             // the seats are behind, and another claim only deepens the queue. Anchor duty is never held
             // (`binder_due`: an operator's attempt binds other bonds' claims). Read once per
             // `PALW_PRODUCER_DEBT_READ_SECS_V1`, off the loop.
-            #[cfg(feature = "private-integration-config")]
-            let mut required_source = None;
-            #[cfg(not(feature = "private-integration-config"))]
-            let required_source = None;
             if !facts.binder_due {
                 if debt_read_at.is_none_or(|at| {
                     at.elapsed() >= std::time::Duration::from_secs(crate::palw_producer_backpressure::PALW_PRODUCER_DEBT_READ_SECS_V1)
@@ -1770,7 +1774,8 @@ impl PalwProducerService {
                 let status = debt_gate.status(&debt);
                 self.flow_context.update_palw_runtime(|r| r.verification_producer = status);
                 #[cfg(feature = "private-integration-config")]
-                if held.is_some() && self.consensus_config.params.is_paid_devnet() && facts.is_base_class
+                if held.is_some() && required_source.is_none()
+                    && self.consensus_config.params.is_paid_devnet() && facts.is_base_class
                     && kaspa_consensus_core::palw_state_v2::moe3_award::public_source_active(&self.consensus_config.params, facts.daa_score)
                     && let Some(path) = std::env::var_os("MISAKA_MOE3_SOURCE_REQUEST")
                     && let Ok(Some((job, contract))) =

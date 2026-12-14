@@ -9,7 +9,7 @@ pub(super) type Source = (Moe2AwardReference, SourceContract);
 
 pub(super) fn require_matching(requested: Option<Source>, selected: Option<Source>) -> Result<(), String> {
     if requested.is_some() && requested != selected {
-        return Err("MOE3 source request changed after verification backpressure check".into());
+        return Err("MOE3 source request changed after producer readiness check".into());
     }
     Ok(())
 }
@@ -48,6 +48,9 @@ mod source_contract_tests {
         assert!(require_matching(source, source).is_ok());
         assert!(require_matching(source, None).is_err());
         assert!(require_matching(source, Some((job, SourceContract::Legacy))).is_err());
+        assert!(require_matching(source, Some((Moe2AwardReference { claim: id(6), ..job }, SourceContract::Expiry))).is_err());
+        let replacement = Moe2AwardReference { reservation: id(6), ..job };
+        assert!(require_matching(source, Some((replacement, SourceContract::Expiry))).is_err());
         assert!(require_matching(None, None).is_ok());
     }
 
