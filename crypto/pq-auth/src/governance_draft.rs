@@ -151,9 +151,22 @@ impl FrozenDecision<'_> {
         Ok((blake2b_512_keyed(domain, &body), domain, policy))
     }
 
+    /// Recovery has no public generic quorum-only entry point.
+    pub fn verify_update(&self, accepting_daa: u64, votes: &[(u8, &[u8])]) -> Result<(), Rejection> {
+        match self.authority {
+            Authority::ActiveDual { next_policy, descriptor }
+                if next_policy != self.prior_policy && next_policy != Hash64::default() && descriptor != Hash64::default() =>
+            {
+                self.verify_yes(accepting_daa, votes)
+            }
+            Authority::Halted => Err(Rejection::Halted),
+            _ => Err(Rejection::WrongRecoveryContext),
+        }
+    }
+
     /// Only votes are untrusted. Use the accepting header's DAA. Indices
     /// refer to the frozen order. Each ordinary vote contains both signatures.
-    pub fn verify_yes(&self, accepting_daa: u64, votes: &[(u8, &[u8])]) -> Result<(), Rejection> {
+    fn verify_yes(&self, accepting_daa: u64, votes: &[(u8, &[u8])]) -> Result<(), Rejection> {
         if !(self.opens_daa..=self.expires_daa).contains(&accepting_daa) {
             return Err(Rejection::OutsideVotingWindow);
         }
@@ -189,7 +202,8 @@ impl FrozenDecision<'_> {
 /// These are commitments, not suite IDs or permission to load arbitrary code.
 #[derive(Clone, Copy)]
 pub struct EmergencyPlan {
-    pub commitment: Hash64,
+    /// Independently pinned transport, spending limits and permitted uses.
+    pub restrictions: Hash64,
     pub frozen_policy: Hash64,
     pub successor_policy: Hash64,
     pub successor_descriptor: Hash64,
@@ -206,14 +220,44 @@ pub struct VerifiedFreeze<'a> {
 }
 
 impl EmergencyPlan {
+    /// Compute at enrollment. Exclude the later proposal, branch and voting
+    /// window: those are bound separately by the signed freeze transcript.
+    pub fn commitment(&self, ctx: &FrozenDecision<'_>) -> Result<Hash64, Rejection> {
+        let n = ctx.roster.len();
+        if !(4..=64).contains(&n) || (n - 1) % 3 != 0 || ctx.roster.iter().any(|s| s.keys.len() != slh::PK_LEN) {
+            return Err(Rejection::InvalidRoster);
+        }
+        let mut bytes = Vec::new();
+        for id in [
+            ctx.network, ctx.genesis, ctx.prior_policy, self.restrictions,
+            self.frozen_policy, self.successor_policy, self.successor_descriptor,
+        ] {
+            if id == Hash64::default() {
+                return Err(Rejection::WrongRecoveryContext);
+            }
+            bytes.extend_from_slice(id.as_byte_slice());
+        }
+        for value in [ctx.generation, ctx.roster_generation, self.minimum_notice, n as u64] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        for seat in ctx.roster {
+            bytes.extend_from_slice(seat.id.as_byte_slice());
+            bytes.extend_from_slice(seat.operator.as_byte_slice());
+            bytes.extend_from_slice(seat.keys);
+        }
+        Ok(blake2b_512_keyed(b"MISAKA/draft/crypto/recovery-plan", &bytes))
+    }
+
+    /// Obtain enrolled_plan from authenticated state before accepting votes.
     pub fn verify_freeze<'a>(
         self,
+        enrolled_plan: Hash64,
         decision: FrozenDecision<'a>,
         daa: u64,
         votes: &[(u8, &[u8])],
     ) -> Result<VerifiedFreeze<'a>, Rejection> {
-        if !matches!(decision.authority, Authority::FreezeMlDsa87 { plan } if plan == self.commitment)
-            || [self.commitment, self.frozen_policy, self.successor_policy, self.successor_descriptor].contains(&Hash64::default())
+        if !matches!(decision.authority, Authority::FreezeMlDsa87 { plan } if plan == enrolled_plan)
+            || self.commitment(&decision)? != enrolled_plan
             || self.frozen_policy == self.successor_policy
             || [self.frozen_policy, self.successor_policy].contains(&decision.prior_policy)
             || decision.minimum_notice < self.minimum_notice
@@ -242,7 +286,7 @@ impl VerifiedFreeze<'_> {
         };
         if selected_freeze != Some(self.id)
             || freeze_decision != self.id
-            || plan != self.plan.commitment
+            || plan != self.plan.commitment(&prior)?
             || successor_policy != self.plan.successor_policy
             || successor_descriptor != self.plan.successor_descriptor
             || next.prior_policy != self.plan.frozen_policy

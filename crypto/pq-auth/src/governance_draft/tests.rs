@@ -91,18 +91,19 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
     let recovery_rows = roster(&slh_keys);
     let normal = decision(&normal_rows[..4]);
     let seven = decision(&normal_rows);
-    let freeze =
-        FrozenDecision { authority: Authority::FreezeMlDsa87 { plan: hash(11) }, proposal: hash(10), ..decision(&recovery_rows[..4]) };
+    let enrolled = decision(&recovery_rows[..4]);
     // Simulate a selected parent after the freeze took effect. The caller
     // supplies the authenticated snapshot, not the quorum verifier.
-    let freeze_id = freeze.transcript().unwrap().0;
     let plan = EmergencyPlan {
-        commitment: hash(11),
+        restrictions: hash(11),
         frozen_policy: hash(17),
         successor_policy: hash(13),
         successor_descriptor: hash(14),
         minimum_notice: 3,
     };
+    let pin = plan.commitment(&enrolled).unwrap();
+    let freeze = FrozenDecision { authority: Authority::FreezeMlDsa87 { plan: pin }, proposal: hash(10), ..enrolled };
+    let freeze_id = freeze.transcript().unwrap().0;
     let mut verified = None;
     let activate = FrozenDecision {
         parent: hash(15),
@@ -114,7 +115,7 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
         expires_daa: 29,
         activation_daa: 31,
         authority: Authority::ActivateRecovery {
-            plan: hash(11),
+            plan: pin,
             freeze_decision: freeze_id,
             successor_policy: hash(13),
             successor_descriptor: hash(14),
@@ -143,9 +144,21 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
         let votes: Vec<_> = indices.iter().copied().zip(sigs.iter().map(Vec::as_slice)).collect();
         match ctx.authority {
             Authority::FreezeMlDsa87 { .. } => {
-                verified = Some(plan.verify_freeze(ctx, daa, &votes).unwrap());
+                assert_eq!(ctx.verify_update(daa, &votes), Err(Rejection::WrongRecoveryContext));
+                for changed in [
+                    EmergencyPlan { restrictions: hash(502), ..plan },
+                    EmergencyPlan { successor_descriptor: hash(503), ..plan },
+                    EmergencyPlan { minimum_notice: 1, ..plan },
+                ] {
+                    assert!(matches!(changed.verify_freeze(pin, ctx, daa, &votes), Err(Rejection::WrongRecoveryContext)));
+                }
+                let stale = FrozenDecision { roster_generation: 6, ..ctx };
+                assert!(matches!(plan.verify_freeze(pin, stale, daa, &votes), Err(Rejection::WrongRecoveryContext)));
+                assert!(matches!(plan.verify_freeze(hash(504), ctx, daa, &votes), Err(Rejection::WrongRecoveryContext)));
+                verified = Some(plan.verify_freeze(pin, ctx, daa, &votes).unwrap());
             }
             Authority::ActivateRecovery { .. } => {
+                assert_eq!(ctx.verify_update(daa, &votes), Err(Rejection::WrongRecoveryContext));
                 let proof = verified.as_ref().unwrap();
                 assert_eq!(proof.verify_successor(Some(freeze_id), &ctx, daa, &votes), Ok(()));
                 for absent in [None, Some(hash(44))] {
@@ -165,7 +178,7 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
                     );
                 }
             }
-            _ => assert_eq!(ctx.verify_yes(daa, &votes), Ok(())),
+            _ => assert_eq!(ctx.verify_update(daa, &votes), Ok(())),
         }
         assert_eq!(ctx.verify_yes(daa, &votes[..votes.len() - 1]), Err(Rejection::InsufficientQuorum));
         for other in [
