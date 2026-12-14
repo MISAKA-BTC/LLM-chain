@@ -1053,12 +1053,43 @@ mod tests {
         raw.extend([0; 32]);
         raw.extend(50_000u64.to_be_bytes());
         raw.extend((EVM_INITIAL_BASE_FEE as u128 * 4).to_be_bytes());
+        let priority_offset = raw.len();
         raw.extend(0u128.to_be_bytes());
         raw.extend(0u32.to_be_bytes());
+        // Exercise the full executor with a signed candidate from a separate
+        // payload. An unbound beneficiary invalidates the whole block on both
+        // gas schedules, including a reverted transaction that still pays gas.
+        let mut tipped = raw.clone();
+        tipped[priority_offset..priority_offset + 16].copy_from_slice(&1u128.to_be_bytes());
+        let tip_message = policy.operation_message(kaspa_hashes::blake2b_512_keyed(DOMAIN, &tipped));
+        tipped.extend_from_slice(&keys);
+        tipped.extend(sign(&key.signing_key, tip_message.as_byte_slice(), DOMAIN, [7; 32]).unwrap().as_slice());
+        let snap = fund(Address::from(sender));
+        for gas_pool_v2_activation_daa_score in [0, u64::MAX] {
+            for (beneficiary, bound) in [(sender, true), ([0x55; 20], false)] {
+                let candidates = [AcceptedTxCandidate { raw: tipped.clone(), payload_coinbase: EvmAddress::from_bytes(beneficiary) }];
+                let payload = EvmExecutionPayload { evm_coinbase: EvmAddress::from_bytes(sender), ..Default::default() };
+                let input = EvmBlockInput {
+                    market: crate::EvmMarketInput { pq: Some(auth.clone()), ..Default::default() },
+                    parent: None, header_timestamp_ms: 1_000, selected_parent_hash: SELECTED_PARENT,
+                    blue_work_be: Vec::new(), daa_score: 0, payload: &payload, accepted_txs: &candidates,
+                    gas_pool_v2_activation_daa_score, f002_withdraw_cap_activation_daa_score: u64::MAX,
+                    bridge_ledger_activation_daa_score: u64::MAX, f003_mldsa_verify_activation_daa_score: u64::MAX,
+                    typed_receipt_root_activation_daa_score: u64::MAX,
+                    user_gas_cap: kaspa_consensus_core::evm::EVM_CHAIN_BLOCK_GAS_CEILING_V1,
+                };
+                let result = execute_block_evm(seed_cachedb(&snap).unwrap(), &input);
+                if bound {
+                    assert_eq!(result.unwrap().0.receipts.len(), 1);
+                } else {
+                    assert!(matches!(result, Err(crate::EvmExecError::InvalidTx(reason))
+                        if reason.contains("unbound or unreviewed protected recipient")));
+                }
+            }
+        }
         let digest = policy.operation_message(kaspa_hashes::blake2b_512_keyed(DOMAIN, &raw));
         raw.extend(keys);
         raw.extend(sign(&key.signing_key, digest.as_byte_slice(), DOMAIN, [8; 32]).unwrap().as_slice());
-        let snap = fund(Address::from(sender));
         let candidate = trace_candidate_with_authority(&snap, &head_env(), &raw, TraceLimits::default(), Some(&auth), 0).unwrap();
         assert!(candidate.executed && !candidate.succeeded);
         let (receipt, body) = run_and_body_with_authority(&snap, raw, Some(&auth));
