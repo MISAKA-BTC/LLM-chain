@@ -74,7 +74,7 @@ impl TransactionValidator {
 
         // The following call is not a consensus check (it could not be one in the first place since it uses a floating number)
         // but rather a mempool Replace by Fee validation rule. It is placed here purposely for avoiding unneeded script checks.
-        Self::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
+        super::relay_policy::check_feerate_threshold(fee, mass_and_feerate_threshold)?;
 
         if let Some(registry) = registry {
             // The cached script result may belong to a different key generation or freeze state.
@@ -136,18 +136,6 @@ impl TransactionValidator {
                     .with_script_policy(ScriptPolicy::PQ_ONLY)
                     .execute()
                     .map_err(|err| map_script_err(err, input))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn check_feerate_threshold(fee: u64, mass_and_feerate_threshold: Option<(u64, f64)>) -> TxResult<()> {
-        // An actual check can only occur if some mass and threshold are provided,
-        // otherwise, the check does not verify anything and exits successfully.
-        if let Some((contextual_mass, feerate_threshold)) = mass_and_feerate_threshold {
-            assert!(contextual_mass > 0);
-            if fee as f64 / contextual_mass as f64 <= feerate_threshold {
-                return Err(TxRuleError::FeerateTooLow);
             }
         }
         Ok(())
