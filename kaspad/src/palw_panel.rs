@@ -7419,9 +7419,10 @@ impl PalwPanelService {
                 return;
             }
         };
-        for (session_id, round, mine_is_responder, object) in batch {
+        let mut flight = court_outbox::ProviderDaFlightV1::new(batch);
+        while let Some(((session_id, round, mine_is_responder, object), stamp)) = flight.next(court_outbox) {
             let key = (session_id, round, mine_is_responder);
-            let stamp = match court_outbox.provider_da_stamp(key, &object) {
+            let stamp = match stamp {
                 Ok(stamp) => stamp,
                 Err(why) => {
                     warn!("[{PALW_PANEL}] provider DA packet withheld: {why}");
@@ -7589,6 +7590,7 @@ impl PalwPanelService {
                 }
             }
         }
+        drop(flight);
         court_outbox.finish_flush(unsent);
         // **ADR-0125 §7.3: a permit signed twice, filed.** The relay queues each pair once;
         // the evidence proves itself, so any funded panel may carry it. Behind the court's
