@@ -11,6 +11,9 @@ import argparse
 from contextlib import closing, contextmanager, ExitStack
 import json
 import os
+import re
+import hashlib
+import struct
 from pathlib import Path
 import shutil
 import signal
@@ -114,6 +117,128 @@ def adjacency(node, other=None, donor_port=None):
     return dict(id=other.peer, address=address)
 
 
+def original_record(control, rpc, row, closing):
+    block = control.selected(rpc, row["sink"])
+    require(block["palwCommitment"] == row["stateRoot"] and block["parent"] == row["selectedParent"],
+            "wrong Original commitment")
+    original = control.selected(rpc, row["originalBlock"])
+    require(original["blue"] < block["blue"], "invalid Original order")
+    source = control.read_committed_court_rows(rpc, dict(block, parentStateRoot=block["palwCommitment"]))
+    key = bytes.fromhex(row["claim"])
+    require(source.get(b"R" + key) == struct.pack("<64sQ", bytes.fromhex(row["originalBlock"]), row["deadline"])
+            and source.get(b"FOW1G14A" + key) == bytes.fromhex(row["originalBlock"]), "wrong retained Original")
+    # Read the actual expiry row. An empty award view alone cannot show that the reservation was released.
+    expiry = closing.get(b"G14AXRD5" + key)
+    window = closing.get(b"G14AWNW5" + key)
+    expired = None
+    if expiry is not None:
+        require(len(expiry) == 80 and window == expiry[:72] and b"MOE3r" + key not in closing,
+                "inconsistent unawarded reservation")
+        reservation, end, released = struct.unpack("<64sQQ", expiry)
+        expired = dict(reservation=reservation.hex(), expiresAtDaa=end, releasedRewardBudgetSompi=str(released))
+    markers = [k[8:].hex() for k, v in closing.items()
+               if k.startswith(b"FOW1G14F") and len(k) == 72 and v[:64] == key]
+    return dict(claim=row["claim"], slot=row["slot"], original=original, child=block, deadline=row["deadline"],
+                closingParentFinalMarkers=markers, closingParentAwardPresent=b"MOE3r" + key in closing, expired=expired)
+
+
+def final_record(control, rpc, observed):
+    """Read the historical parent commitment even after the current lifecycle row disappears."""
+    block = observed["sink"]
+    child = control.selected(rpc, block)
+    require(child["palwCommitment"] == observed["stateRoot"], "wrong Final state commitment")
+    parent = control.selected(rpc, child["parent"])
+    require(parent["daa"] >= observed["finalDaa"], "parent precedes Final")
+    rows = control.read_committed_court_rows(rpc, dict(child, parentStateRoot=child["palwCommitment"]))
+    # Table 212. PublicFinalReceipt Borsh layout in qf1_terminal_court.rs.
+    marker = bytes.fromhex(observed["finalMarker"])
+    receipt = rows.get(b"FOW1G14F" + marker)
+    require(receipt is not None and len(receipt) == 396, "missing or malformed public Final receipt")
+    claim, approval, actor, duty, miner_tx, miner_index, payout, daa = struct.unpack("<64s64s64s64s64sI64sQ", receipt)
+    require(claim.hex() == observed["claim"] and approval.hex() == observed["approvalBlock"]
+            and actor.hex() == observed["actor"] and daa == observed["finalDaa"], "wrong Final receipt")
+    original_header = control.selected(rpc, observed["originalBlock"])
+    approval_header = control.selected(rpc, observed["approvalBlock"])
+    require(original_header["blue"] < approval_header["blue"] <= parent["blue"] < child["blue"]
+            and approval_header["daa"] <= daa,
+            "wrong selected Original/approval/Final order")
+    require(control.selected(rpc, block) == child, "Final checkpoint changed")
+    return dict(child=child, committedParent=parent, approval=approval_header, original=original_header,
+                claim=claim.hex(), finalMarker=marker.hex(), finalDaa=daa, actor=actor.hex(), duty=duty.hex(),
+                miner=dict(txid=miner_tx.hex(), index=miner_index), payout=payout.hex(),
+                receiptSha256=hashlib.sha256(receipt).hexdigest())
+
+
+def observed_finals(runtime, genesis, commit):
+    """Join the original replay and Final stdout records without relying on an award report."""
+    workers = runtime / "ordinary-workers"
+    require(workers.resolve(strict=True) == workers, "unexpected worker evidence path")
+    sources = {}
+    remaining = 16 << 20
+
+    def read(name, limit):
+        nonlocal remaining
+        path = workers / name
+        require(path.is_file() and not path.is_symlink(), "missing or indirect worker evidence")
+        limit = min(limit, remaining)
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        require(len(raw) <= limit, "oversized worker evidence")
+        remaining -= len(raw)
+        sources[str(path)] = hashlib.sha256(raw).hexdigest()
+        return raw
+
+    manifest = json.loads(read("manifest.json", 2 << 20))
+    binary = manifest["workerBinary"]
+    require(manifest["genesis"] == genesis and manifest["sourceCommit"] == commit
+            and isinstance(manifest["workers"], list) and 0 < len(manifest["workers"]) <= 256,
+            "different worker manifest")
+    originals, approvals, finals = {}, {}, {}
+    for index, worker in enumerate(manifest["workers"]):
+        if worker["command"] not in ("mine-paid-series", "follow-paid-claim"):
+            continue
+        launch = json.loads(read(f"worker-{index}-started.json", 65536))
+        require(type(launch["index"]) is int and launch["index"] == index and launch["sourceCommit"] == commit
+                and launch["executable"] == binary["path"] and launch["binarySha256"] == binary["sha256"],
+                "different worker binary or index")
+        for line in read(f"worker-{index}.stdout", 4 << 20).splitlines():
+            row = json.loads(line)
+            outcome = row.get("outcome")
+            if outcome not in ("original_included", "g14_approved", "public_final"):
+                continue
+            fields = ["sink", "stateRoot", "claim", "originalBlock"]
+            require((outcome == "original_included") == (worker["command"] == "mine-paid-series"),
+                    "unexpected worker command for outcome")
+            if outcome == "original_included":
+                table = originals
+                fields.append("selectedParent")
+                require(type(row["slot"]) is int and row["slot"] in (0, 1) and
+                        type(row["deadline"]) is int and 0 <= row["deadline"] < 2**64, "invalid Original slot or deadline")
+            elif outcome == "g14_approved":
+                table = approvals
+                fields.extend(("approvalBlock", "actor"))
+            else:
+                table = finals
+                fields.extend(("approvalBlock", "finalMarker"))
+                require(type(row["finalDaa"]) is int and 0 <= row["finalDaa"] < 2**64, "invalid Final DAA")
+            for field in fields:
+                require(type(row[field]) is str and re.fullmatch(r"[0-9a-f]{128}", row[field]) and int(row[field], 16),
+                        f"invalid worker field {field}")
+            require(table.setdefault(row["claim"], row) == row, "conflicting worker outcomes")
+    require(len(originals) == 2 and {row["slot"] for row in originals.values()} == {0, 1}
+            and len({row["originalBlock"] for row in originals.values()}) == 2,
+            "missing or repeated miner Originals")
+    require(finals and finals.keys() <= approvals.keys() <= originals.keys(), "missing or conflicting replay")
+    observations = []
+    for claim, row in sorted(finals.items()):
+        approval = approvals[claim]
+        require(approval["originalBlock"] == row["originalBlock"] == originals[claim]["originalBlock"]
+                and row["approvalBlock"] == approval["approvalBlock"], "inconsistent Final references")
+        require(all(row["finalMarker"] != prior["finalMarker"] for prior in observations), "reused Final marker")
+        observations.append(dict(row, actor=approval["actor"]))
+    return sorted(originals.values(), key=lambda r: r["slot"]), observations, sources
+
+
 class Node:
     def __init__(self, child, ports, log):
         self.child, self.ports, self.log = child, ports, log
@@ -152,7 +277,7 @@ class Recovery:
     def __init__(self, args, control, routes, plan):
         self.c, self.routes, self.plan = control, routes, plan
         self.out = args.destination
-        self.profile, _ = control.closure()
+        self.profile, runtime = control.closure()
         available, missing = control.snapshots(self.profile)
         require(available and (not missing or args.allow_partial), "missing original ROLE events")
         require({k: control.digest(v[0]) for k, v in available.items()} == plan["availableEvents"],
@@ -210,6 +335,12 @@ class Recovery:
             self.pins[self.binary] = args.candidate_sha256
         self.seen = set()
         self.expected = None
+        self.final_observations = []
+        if args.worker_finals:
+            self.originals, self.final_observations, worker_pins = observed_finals(
+                runtime, self.profile["genesis"], control.COMMIT)
+            self.pins.update(worker_pins)
+        self.expected_claims = None
         self.check_inputs()
 
     def check_inputs(self):
@@ -312,6 +443,15 @@ class Recovery:
         require(tip["block"] != self.profile["genesis"] and self.expected in (None, tip), "different restored tip")
         status = node.rpc.call("getPalwNodeStatus")
         result = self.c.compare(node.ports["json"], mode)
+        if self.final_observations:
+            closing = self.c.read_committed_court_rows(node.rpc, dict(tip, parentStateRoot=tip["palwCommitment"]))
+            claims = dict(originals=[original_record(self.c, node.rpc, row, closing) for row in self.originals],
+                          finals=[final_record(self.c, node.rpc, row) for row in self.final_observations])
+            save(node.log.with_suffix(".claims.json"), dict(tip=tip, peer=node.peer, claims=claims,
+                                                          liveQualification=False))
+            canonical = json.dumps(claims, sort_keys=True, allow_nan=False)
+            require(self.expected_claims in (None, canonical), "restored claims differ")
+            self.expected_claims = canonical
         require(result["peer"] == node.peer and result["archival"] is archival
                 and result["status"] == "MATCHED_AVAILABLE_CHECKPOINTS_ONLY"
                 and result["missingEvents"] == self.plan["missingEvents"]
@@ -385,6 +525,10 @@ class Recovery:
                 require(self.c.inventory(path) == inventory, "original DB changed")
                 self.c.no_open(path)
             save(self.out / "preserved.json", dict(sources=self.plan["sourceInventories"], pins=self.pins))
+        if self.final_observations:
+            require(self.expected_claims is not None, "missing restored claims")
+            save(self.out / "claims.json", dict(claims=json.loads(self.expected_claims), tip=self.expected,
+                                                peerCount=len(self.seen), liveQualification=False))
         return dict(status="PARTIAL" if self.plan["missingEvents"] else "MATCHED", tip=self.expected,
                     missingEvents=self.plan["missingEvents"], recoveryPeers=sorted(self.seen),
                     tipBasis="FOUR_REOPENED_SOURCES", restartCopies=4, offlineReopened=["pruned", "archival"], reorg="UNOBSERVED")
@@ -404,6 +548,8 @@ def main():
     parser.add_argument("--allow-partial", action="store_true", help="diagnostics only, missing events still fail")
     parser.add_argument("--candidate-node", type=Path, help="isolated recovery comparison only, requires --candidate-sha256")
     parser.add_argument("--candidate-sha256", help="independently recorded SHA-256 of the comparison node")
+    parser.add_argument("--worker-finals", action="store_true",
+                        help="verify retained G14 Final receipts against the closed session's ordinary workers")
     args = parser.parse_args()
     if (args.candidate_node is None) != (args.candidate_sha256 is None):
         parser.error("candidate node and SHA-256 must be supplied together")

@@ -29,6 +29,75 @@ class RoleRecovery(unittest.TestCase):
                 self.assertEqual(json.loads(stderr.getvalue())["candidate"]["sha256"], "b" * 64)
                 check.run.assert_not_called()
 
+    def test_historical_final_requires_the_original_marker_and_selected_parent(self):
+        h = lambda n: bytes([n]) * 64
+        observed = dict(sink=h(1).hex(), stateRoot=h(2).hex(), claim=h(3).hex(), approvalBlock=h(4).hex(),
+                        originalBlock=h(5).hex(), finalDaa=12, finalMarker=h(6).hex(), actor=h(8).hex(), outcome="public_final", genesis=h(12).hex())
+        headers = {h(1).hex(): dict(daa=13, parent=h(7).hex(), palwCommitment=h(2).hex(), blue=17),
+                   h(7).hex(): dict(daa=12, blue=16), h(4).hex(): dict(blue=15, daa=11), h(5).hex(): dict(blue=14)}
+        receipt = recovery.struct.pack("<64s64s64s64s64sI64sQ", h(3), h(4), h(8), h(9), h(10), 0, h(11), 12)
+        rows = {b"FOW1G14F" + h(6): receipt}
+        c = SimpleNamespace(selected=lambda rpc, block: headers[block], read_committed_court_rows=lambda rpc, cp: rows)
+        self.assertEqual(recovery.final_record(c, None, observed)["actor"], h(8).hex())
+        for change in (dict(actor=h(9).hex()), dict(stateRoot=h(9).hex()), dict(claim=h(9).hex()), dict(finalDaa=13),
+                       dict(approvalBlock=h(9).hex()), dict(finalMarker=h(8).hex())):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                recovery.final_record(c, None, dict(observed, **change))
+        rows[b"FOW1G14F" + h(6)] += b"x"
+        with self.assertRaises(RuntimeError):
+            recovery.final_record(c, None, observed)
+
+    def test_original_expiry_requires_matching_window_and_no_award(self):
+        claim, block = b"a" * 64, b"b" * 64
+        header = dict(blue=9, parent=block.hex(), palwCommitment="c" * 128)
+        original = dict(sink="d" * 128, selectedParent=block.hex(), originalBlock=block.hex(),
+                        stateRoot=header["palwCommitment"], deadline=21, slot=0, claim=claim.hex())
+        source = {b"R" + claim: recovery.struct.pack("<64sQ", block, 21), b"FOW1G14A" + claim: block}
+        control = SimpleNamespace(selected=lambda rpc, key: header if key == original["sink"] else dict(blue=8),
+                                  read_committed_court_rows=lambda rpc, cp: source)
+        receipt = recovery.struct.pack("<64sQQ", b"x" * 64, 36, 500)
+        self.assertIsNone(recovery.original_record(control, None, original, {})["expired"])
+        rows = {b"G14AXRD5" + claim: receipt}
+        with self.assertRaises(RuntimeError):
+            recovery.original_record(control, None, original, rows)
+        rows[b"G14AWNW5" + claim] = receipt[:72]
+        result = recovery.original_record(control, None, original, rows)
+        self.assertEqual(result["expired"]["releasedRewardBudgetSompi"], "500")
+        rows[b"MOE3r" + claim] = b"award"
+        with self.assertRaises(RuntimeError):
+            recovery.original_record(control, None, original, rows)
+
+    def test_closed_worker_join_without_award_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp).resolve()
+            workers = runtime / "ordinary-workers"
+            workers.mkdir()
+            manifest = dict(genesis="g", sourceCommit="rev", workerBinary=dict(path="cli", sha256="pin"),
+                            workers=[dict(command="follow-paid-claim")] * 2 + [dict(command="mine-paid-series")])
+            (workers / "manifest.json").write_text(json.dumps(manifest))
+            for i in range(3):
+                launch = dict(index=i, sourceCommit="rev", executable="cli", binarySha256="pin")
+                (workers / f"worker-{i}-started.json").write_text(json.dumps(launch))
+            common = dict(sink="1"*128, stateRoot="2"*128, claim="3"*128, approvalBlock="4"*128, originalBlock="5"*128)
+            replay = dict(common, outcome="g14_approved", actor="6"*128)
+            final = dict(common, outcome="public_final", finalMarker="7"*128, finalDaa=12)
+            (workers / "worker-0.stdout").write_text(json.dumps(replay))
+            out = workers / "worker-1.stdout"
+            out.write_text(json.dumps(final))
+            first = dict(common, outcome="original_included", selectedParent="5"*128, deadline=11, slot=0)
+            second = dict(first, slot=1, claim="8"*128, originalBlock="9"*128)
+            (workers / "worker-2.stdout").write_text(json.dumps(first) + "\n" + json.dumps(second))
+            originals, rows, pins = recovery.observed_finals(runtime, "g", "rev")
+            self.assertEqual(len(pins), 7)
+            self.assertEqual(originals, [first, second])
+            self.assertEqual(rows, [dict(final, actor=replay["actor"])])
+            with self.assertRaises(RuntimeError):
+                recovery.observed_finals(runtime, "different", "rev")
+            for invalid in (dict(final, approvalBlock="8"*128), dict(final, finalDaa=True), {}):
+                out.write_text(json.dumps(invalid))
+                with self.assertRaises(RuntimeError):
+                    recovery.observed_finals(runtime, "g", "rev")
+
     def test_mac_stack_before_node_launch(self):
         import resource
         ceiling = 65520 * 1024
