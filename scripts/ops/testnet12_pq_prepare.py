@@ -496,7 +496,10 @@ def main():
             result.update(gaps(origin, packet))
         elif args.archive_report:
             report, digest = load(args.archive_report)
-            result.update(archive_result(origin, report), archiveReportSha256=digest)
+            result.update(archive_result(origin, report), archiveReportSha256=digest,
+                          captureSha256=origin["captureSha256"], block=origin["checkpoint"]["block"],
+                          child=origin["postInventory"]["child"], postCaptureSha256=origin["postInventory"]["captureSha256"],
+                          postExportSha256=origin["postInventory"]["exportSha256"])
         elif args.market:
             report, digest = load(args.market)
             result.update(market_summary(origin, report), marketSha256=digest)
