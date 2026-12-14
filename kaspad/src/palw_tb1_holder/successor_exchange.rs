@@ -17,7 +17,7 @@ mod release_packets;
 mod handover_votes;
 mod timing;
 
-use super::{read_configuration, read_key, vss_exchange::TimedStream};
+use super::{read_configuration, read_key, vss_exchange::{TimedStream, write_frame}};
 use dealer_routes::{IngressTurn, IngressTurns};
 use kaspa_consensus_core::{
     Hash64,

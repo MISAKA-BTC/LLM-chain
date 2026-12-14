@@ -53,9 +53,7 @@ impl ActiveWorker {
                         let exchange = (|| -> io::Result<()> {
                             view::current(native, snapshot.tip, snapshot.import_epoch)?;
                             let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-                            stream.write_all(TAG)?;
-                            stream.write_all(&body)?;
-                            stream.write_all(&vote)?;
+                            super::super::write_frame(&mut stream, [TAG, &body, &vote])?;
                             let mut other = vec![0; VOTE_BYTES];
                             stream.read_exact(&mut other)?;
                             view::current(native, snapshot.tip, snapshot.import_epoch)?;

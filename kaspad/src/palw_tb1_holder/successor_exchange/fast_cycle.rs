@@ -266,8 +266,7 @@ impl ActiveWorker {
                 let peer = usize::from(route.sender).max(usize::from(route.recipient));
                 let timeout = Duration::from_secs(2);
                 let mut stream = TimedStream::new(TcpStream::connect_timeout(&peers[peer], timeout)?, timeout)?;
-                stream.write_all(TAG)?;
-                stream.write_all(&wire)?;
+                super::write_frame(&mut stream, [TAG, &wire])?;
                 let channel = ml_dsa_87::generate_key_pair(read_key(
                     &self.root.join(format!("common-87-keys/common-channel-{}-87.seed", RecoveryPurpose::ORDERED[purpose].name())),
                 )?);

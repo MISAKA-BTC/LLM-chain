@@ -142,10 +142,7 @@ pub(super) fn read_record<const N: usize>(path: &Path) -> io::Result<Option<[u8;
 }
 
 fn send(w: &mut impl Write, statement: &Statement, from: usize, to: usize, vote: &[u8]) -> io::Result<()> {
-    w.write_all(TAG)?;
-    w.write_all(&[from as u8, to as u8])?;
-    w.write_all(statement.id().as_byte_slice())?;
-    w.write_all(vote)
+    super::write_frame(w, [TAG, &[from as u8, to as u8], statement.id().as_byte_slice(), vote])
 }
 
 pub(super) fn handle_body(
