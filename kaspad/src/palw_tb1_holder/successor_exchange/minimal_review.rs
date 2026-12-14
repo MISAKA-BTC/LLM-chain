@@ -1,4 +1,5 @@
 //! Authenticated minimal replay collector. Receipt previews grant no signing authority.
+use super::timing;
 use super::{funding::{bounded_packet,action_journal},handover_votes,retain_once};
 use kaspa_consensus_core::{Hash64,api::ConsensusApi,config::params::Params,
     palw_minimal_review_v1::{self as review,ReplayVerdictV1}};
@@ -11,7 +12,16 @@ use misaka_palw_remote::tb1_exposure::resident_authority::MinimalCollectorSettin
 #[derive(Clone,borsh::BorshDeserialize,borsh::BorshSerialize)]
 pub(super) struct Pending{pub action:Hash64,pub payload:Vec<u8>}
 impl Pending{pub(super) fn is_miner(&self)->bool{self.payload.starts_with(review::miner::MINER_ADMISSION_TAG)}}
-pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:usize,credit_cursor:usize}
+pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,rows:Vec<Pending>,credits:Vec<Vec<u8>>,bytes:u64,cursor:usize,credit_cursor:usize,
+    // Parallel to the bounded journal. Never persisted or used for admission.
+    observations: std::collections::BTreeMap<Hash64, Observation>,
+}
+#[derive(Default)]
+struct Observation {
+    queued: timing::Wait,
+    submitted: timing::Wait,
+    epoch: u64,
+}
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
 impl Worker{
@@ -26,7 +36,7 @@ impl Worker{
         cfg.validate()?;
         let id=cfg.configuration_id(params.consensus_params_id(),params.consensus_schedule_id())?;
         let max_facts=params.palw_fast_final600.and_then(|p|p.meter).ok_or_else(||invalid("minimal collector canonical meter unavailable"))?.max_facts_bytes;
-        let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:0,credit_cursor:0};
+        let mut me=Self{root:root.into(),id,settings:cfg,max_facts,rows:Vec::new(),credits:Vec::new(),bytes:0,cursor:0,credit_cursor:0,observations:Default::default()};
         for kind in ["approval","credit"]{
             let mut missing=false;
             for i in 0..me.settings.maximum_packets{
@@ -108,7 +118,9 @@ impl Worker{
         let mut n=[0;4];stream.read_exact(&mut n)?;let n=u32::from_le_bytes(n)as usize;
         let maximum=if header==MINER_TAG{self.max_facts as usize+review::MAX_APPROVAL_BYTES+12}else{review::MAX_APPROVAL_BYTES};
         if n==0||n>maximum{return Err(invalid("oversized minimal statement transport"));}
-        let mut payload=vec![0;n];stream.read_exact(&mut payload)?;
+        let mut payload=vec![0;n];
+        timing::timed("minimal_material_read_us", || stream.read_exact(&mut payload))?;
+        timing::sample("minimal_material_bytes", n as u128);
         if (header==MINER_TAG)!=payload.starts_with(review::miner::MINER_ADMISSION_TAG){return Err(invalid("minimal transport signing purpose differs"));}
         if self.disposition(native,tip,epoch,&payload)?!=Disposition::Ready{return Ok(());}
         let(action,_)=self.identity(&payload)?;
@@ -118,21 +130,50 @@ impl Worker{
         if self.rows.len()>=self.settings.maximum_packets as usize{return Err(invalid("minimal collector packet authority exhausted"));}
         let new_bytes=self.bytes.checked_add(n as u64).filter(|n|*n<=self.settings.maximum_bytes).ok_or_else(||invalid("minimal collector bytes exhausted"))?;
         retain_once(&self.root,&format!("minimal-collected-{}-approval-{}",self.id,self.rows.len()),&payload)?;
+        if timing::enabled() {
+            let sample = self.observations.entry(action).or_default();
+            sample.epoch = epoch;
+            sample.queued.begin();
+        }
         self.rows.push(Pending{action,payload});self.bytes=new_bytes;Ok(())
     }
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
         if self.rows.is_empty(){return Ok(None)}
         self.cursor%=self.rows.len();let row=self.rows[self.cursor].clone();self.cursor=(self.cursor+1)%self.rows.len();
-        Ok((self.disposition(native,tip,epoch,&row.payload)?==Disposition::Ready).then_some(row))
+        let state = self.disposition(native,tip,epoch,&row.payload)?;
+        if let Some(sample) = self.observations.get_mut(&row.action) {
+            if sample.epoch != epoch || state == Disposition::Obsolete {
+                self.observations.remove(&row.action);
+            } else {
+                sample.queued.finish("minimal_queue_us");
+                if state == Disposition::Complete {
+                    sample.submitted.finish("minimal_submit_to_selected_us");
+                    self.observations.remove(&row.action);
+                }
+            }
+        }
+        Ok((state==Disposition::Ready).then_some(row))
+    }
+    // Only the last examined row can be returned for dispatch. Bind the
+    // attempt to exact bytes. Retrying must not reset the first start.
+    pub(super) fn observe_submit(&mut self, payload: &[u8], epoch: u64) {
+        let Some(index) = self.cursor.checked_sub(1).or_else(|| self.rows.len().checked_sub(1)) else { return };
+        let Some(row) = self.rows.get(index).filter(|row| row.payload.as_slice() == payload) else { return };
+        let sample = self.observations.entry(row.action).or_default();
+        if sample.epoch != epoch {
+            *sample = Observation { epoch, ..Default::default() };
+        }
+        sample.submitted.begin();
+        timing::sample("minimal_submit_attempt", 1);
     }
     pub(super) fn poll_credit(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()>{
         if self.rows.is_empty(){return Ok(())}
         self.credit_cursor%=self.rows.len();let(_,claim)=self.identity(&self.rows[self.credit_cursor].payload)?;
         self.credit_cursor=(self.credit_cursor+1)%self.rows.len();
         let mut credit=None;
-        native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
+        timing::timed("court_credit_read_us", || native.palw_tb1_read_schedule_state(tip,tip,&mut|state|{
             if let Some(proof)=state.minimal_confirmed_credit(claim)?{credit=Some((proof.original_block(),proof.frame_bytes()?));}Ok(())
-        })?;
+        }))?;
         let Some((original,frame))=credit else{return Ok(())};
         handover_votes::current(native,tip,epoch)?;
         if !self.credits.contains(&frame){

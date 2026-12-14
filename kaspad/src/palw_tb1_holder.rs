@@ -770,6 +770,13 @@ impl HolderService {
                         }) {
                             return;
                         }
+                        // Observation must never block dispatch or alter a send permit.
+                        if log::log_enabled!(target: "kaspad::palw_tb1_holder::successor_timing", log::Level::Debug)
+                            && let Ok(mut holder) = self.holder.try_lock()
+                            && let Worker::Successor(exchange) = &mut holder.worker
+                        {
+                            exchange.observe_submit(&tx.payload, epoch);
+                        }
                         match tokio::time::timeout(
                             Duration::from_secs(2),
                             self.flow.submit_rpc_transaction(&session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden),

@@ -379,6 +379,7 @@ pub(super) struct Worker {
     active: Option<ActiveWorker>,
     protected_sources: Vec<kaspa_consensus_core::tx::TransactionOutpoint>,
     last_progress: Option<Hash64>,
+    authority_wait: super::timing::Wait,
     new_payload_allowed: bool,
 }
 impl Worker {
@@ -395,7 +396,7 @@ impl Worker {
         if params.palw_fast_final600.is_none() {
             return Ok(None);
         }
-        Ok(Some(Self { params: params.clone(), root: root.into(), active: None, protected_sources: jobs::planned_sources(root)?, last_progress: None, new_payload_allowed: false }))
+        Ok(Some(Self { params: params.clone(), root: root.into(), active: None, protected_sources: jobs::planned_sources(root)?, last_progress: None, authority_wait: Default::default(), new_payload_allowed: false }))
     }
     pub fn set_new_payload_admission(&mut self, allowed: bool) {
         self.new_payload_allowed = allowed;
@@ -408,8 +409,11 @@ impl Worker {
                     self.active = ActiveWorker::open(&self.root, &self.params)?;
                 }
                 if self.active.is_some() {
+                    self.authority_wait.finish("authority_wait_us");
                     return Ok(true);
                 }
+                self.authority_wait.begin();
+                super::timing::sample("authority_missing", 1);
                 progress::Observation::waiting(tip, epoch, false, "finite signed resident worker authority is absent")
             }
             Err(why) => progress::Observation::waiting(tip, epoch, true, why),

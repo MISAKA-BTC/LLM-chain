@@ -97,11 +97,11 @@ impl Worker {
         }
         handover_votes::current(native, view.0, view.1)?;
         let mut selected = None;
-        native.palw_tb1_read_schedule_state(view.0, view.0, &mut |state| {
+        super::timing::timed("gc2_schedule_read_us", || native.palw_tb1_read_schedule_state(view.0, view.0, &mut |state| {
             state.check_gc2_protocol_profile(Some(profile))?;
             selected = Some(state.selected_gc2_worker_grants(genesis, network, view.0)?);
             Ok(())
-        })?;
+        }))?;
         let grants = selected.ok_or_else(|| io::Error::other("missing GC2 selected state"))?;
         let ids = grants.iter().map(|grant| grant.round.round_ref()).collect::<io::Result<BTreeSet<_>>>()?;
         let (grants, deferred) = funded_grants(grants, |grant| {
@@ -165,6 +165,7 @@ impl Worker {
                 }
             }
         }
+        super::timing::sample("gc2_queued_routes", routes.len() as u128);
         if routes.is_empty() {
             return Ok(());
         }
