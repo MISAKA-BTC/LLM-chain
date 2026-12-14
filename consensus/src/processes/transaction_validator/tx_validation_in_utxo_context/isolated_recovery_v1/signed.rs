@@ -5,6 +5,7 @@ use fips205::{
 };
 use kaspa_consensus_core::{
     Hash64,
+    mass::MassCalculator,
     palw_attempt_v2::palw_network_domain_v2_for,
     palw_kernel_route_v1::PalwKernelRouteStateV1,
     pq_accounts::{
@@ -15,7 +16,7 @@ use kaspa_consensus_core::{
             ledger::{Operation, Snapshot},
         },
     },
-    tx::UtxoEntry,
+    tx::{TransactionOutpoint, UtxoEntry},
     utxo::utxo_collection::UtxoCollection,
 };
 use kaspa_consensus_core::{
