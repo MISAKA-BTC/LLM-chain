@@ -192,6 +192,72 @@ def attach_post_inventory(origin, directory):
                 legacyLines=[m["line"] for m in report["models"] if m["convertedAmounts"] is not None]))
 
 
+def attach_vesting(origin, directory):
+    """Join separately authenticated native legs, keeping zero rows and reserves out of owner rights."""
+    report, digest = load(directory / "post-vesting.json")
+    cp = origin["checkpoint"]
+    gate.require(type(report["version"]) is int and report["version"] == 1 and
+                 report["selectedBlock"] == cp["block"] and report["palwRoot"] == origin["vestingRoot"]
+                 and gate.uint(report["daa"]) and report["daa"] == cp["daa"], "wrong vesting snapshot")
+    rows = report["nativeVesting"]
+    gate.require(type(rows) is list and len(rows) == origin["liveRows"], "wrong vesting count")
+    seen = set()
+    positive = []
+    total = reserve = empty = 0
+    previous = None
+    for row in rows:
+        claim = row["claim"]
+        key = row["expiryDaa"], claim
+        gate.require(gate.digest64(claim) and claim not in seen and gate.digest64(row["class"])
+                     and gate.uint(row["expiryDaa"]) and gate.uint(row["finalDaa"]) and row["finalDaa"] <= cp["daa"]
+                     and (row["maturedAt"] is None or gate.uint(row["maturedAt"]))
+                     and (previous is None or previous < key), "invalid vesting order or claim")
+        previous = key
+        seen.add(claim)
+        legs = row["legs"]
+        gate.require(type(legs) is list and len(legs) >= 2, "missing vesting legs")
+        amount = 0
+        for i, leg in enumerate(legs):
+            kind = "producer" if i == 0 else "reserve" if i == len(legs) - 1 else "seat"
+            gate.require(leg["kind"] == kind, "invalid vesting leg order")
+            migration._quantity(leg["sompi"], "invalid leg amount")
+            value = int(leg["sompi"])
+            gate.require(gate.uint(value), "leg amount overflow")
+            amount += value
+            if kind == "reserve":
+                gate.require(leg["bond"] is leg["payout"] is leg["queueKey"] is None, "reserve has a payee")
+                reserve += value
+            else:
+                gate.require(re.fullmatch(r"[a-f0-9]{128}:(0|[1-9][0-9]*)", leg["bond"])
+                             and gate.digest64(leg["queueKey"]) and gate.digest64(leg["payout"]), "invalid vesting payee")
+                if value:
+                    positive.append(dict(claim=claim, legIndex=i, **{k: leg[k] for k in ("kind", "bond", "payout", "sompi")}))
+        gate.require(str(amount) == row["sompi"], "wrong vesting subtotal")
+        empty += amount == 0
+        total += amount
+    gate.require(str(total) == report["liveSompi"] == origin["liveSompi"], "wrong native vesting sum")
+    return dict(origin, nativeVesting=dict(reportSha256=digest, zeroRows=empty, reserveSompi=str(reserve), payees=positive))
+
+
+def check_vesting_rights(origin, packet, rights):
+    rewards = {r["id"]: r for r in rights if r["kind"] == "reward"}
+    if "nativeVesting" not in origin:
+        gate.require(not origin["liveRows"] and origin["liveSompi"] == "0" and not rewards,
+                     "live native rewards differ or detailed export missing")
+        return
+    links = packet["rewardLinks"]
+    legs = origin["nativeVesting"]["payees"]
+    gate.require(type(links) is list and len(links) == len(legs) == len(rewards), "incomplete native rewards")
+    for link, leg in zip(links, legs, strict=True):
+        gate.require(set(link) == {"claim", "legIndex", "rightId", "owner", "verificationReceipt"}
+                     and link["claim"] == leg["claim"] and gate.uint(link["legIndex"])
+                     and link["legIndex"] == leg["legIndex"], "wrong native reward link")
+        migration._hash(link["verificationReceipt"], 64, "missing payee evidence")
+        right = rewards.pop(link["rightId"], None)
+        gate.require(right and right["owner"] == link["owner"] and right["quantity"] == leg["sompi"],
+                     "wrong native reward beneficiary or amount")
+
+
 def check_positions(origin, rights):
     if "postInventory" not in origin:
         return
@@ -212,8 +278,13 @@ def blank(origin):
         assets["inventory"]["rights"].append(right)
         assets["migration"]["rights"].append(dict(right, disposition=None, recipient=None))
     version = 2 if "postInventory" in origin else 1
+    extra = {}
+    if "nativeVesting" in origin:
+        version = 3
+        extra["rewardLinks"] = [dict(claim=leg["claim"], legIndex=leg["legIndex"], rightId=None,
+                                    owner=None, verificationReceipt=None) for leg in origin["nativeVesting"]["payees"]]
     return dict(format=f"t12-offline-inventory-{version}", source=origin, recovery=data, assets=assets,
-                ownerRecords=[], enrollmentEvidence=None, inventoryEvidence=None)
+                ownerRecords=[], enrollmentEvidence=None, inventoryEvidence=None, **extra)
 
 
 def check_source(origin, packet):
@@ -234,9 +305,7 @@ def review(origin, packet):
     gate.require(packet["enrollmentEvidence"] != packet["inventoryEvidence"], "distinct evidence required")
     rights = packet["assets"]["inventory"]["rights"]
     check_positions(origin, rights)
-    reward_rows = [r for r in rights if r["kind"] == "reward"]
-    gate.require(len(reward_rows) == origin["liveRows"] and
-                 sum(int(r["quantity"]) for r in reward_rows) == int(origin["liveSompi"]), "live native rewards differ")
+    check_vesting_rights(origin, packet, rights)
     dest = packet["assets"]["migration"]
     by_owner = {r["owner"]: r for r in dest["registrations"]}
     expected = {r["id"]: r["owner"] for r in dest["rights"] if r["disposition"] == "migrate"}
@@ -283,6 +352,10 @@ def gaps(origin, packet):
                 gate.require(4 <= len(submitted) <= 64 and len(submitted) % 3 == 1, "invalid seat count")
                 for i, row in enumerate(submitted):
                     visit(form[0], row, f"{prefix}[{i}]")
+            elif prefix == "rewardLinks":
+                gate.require(len(form) == len(submitted), "missing native reward links")
+                for i, row in enumerate(submitted):
+                    visit(form[i], row, f"{prefix}[{i}]")
             elif form and prefix in ("assets.inventory.rights", "assets.migration.rights"):
                 check_positions(origin, submitted)
                 for i, row in enumerate(submitted):
@@ -294,7 +367,8 @@ def gaps(origin, packet):
     inventory = packet["assets"]["inventory"]
     rewards = [r for r in inventory["rights"] if r.get("kind") == "reward"]
     return dict(scope="missing_fields_only", missingFields=missing,
-                expectedNativeRewards=origin["liveRows"], suppliedNativeRewards=len(rewards),
+                nativeVestingRows=origin["liveRows"],
+                expectedNativeRewards=len(origin["nativeVesting"]["payees"]) if "nativeVesting" in origin else None, suppliedNativeRewards=len(rewards),
                 submittedOwnerStatements=len(packet["ownerRecords"]), captureSha256=origin["captureSha256"])
 
 
@@ -379,6 +453,8 @@ def main():
             return 0
         if args.post_directory:
             origin = attach_post_inventory(origin, args.post_directory)
+            if (args.post_directory / "post-vesting.json").exists():
+                origin = attach_vesting(origin, args.post_directory)
         if args.template:
             print(json.dumps(blank(origin), indent=2, allow_nan=False))
             return 0

@@ -180,11 +180,56 @@ class PreparationTests(unittest.TestCase):
         for count, amount in ((0, "200"), (1, "199"), (1, "200")):
             origin.update(liveRows=count, liveSompi=amount)
             packet["source"] = deepcopy(origin)
-            if count == 1 and amount == "200":
+            with self.assertRaisesRegex(ValueError, "live native rewards differ"):
                 prep.review(origin, packet)
-            else:
-                with self.assertRaisesRegex(ValueError, "live native rewards differ"):
-                    prep.review(origin, packet)
+
+    def test_verified_native_legs_exclude_reserve_and_preserve_zero_rows(self):
+        origin, packet = setup_packet()
+        origin.update(vestingRoot=digest(31), liveRows=2, liveSompi="202")
+        producer = dict(kind="producer", sompi="200", bond=digest(36) + ":1", payout=digest(33), queueKey=digest(34))
+        reserve = dict(kind="reserve", sompi="2", bond=None, payout=None, queueKey=None)
+        row = {"class": digest(30), "claim": digest(32), "expiryDaa": 29999, "finalDaa": 23000,
+               "maturedAt": None, "sompi": "202", "legs": [producer, reserve]}
+        zero = dict(row, claim=digest(35), expiryDaa=30000, sompi="0",
+                    legs=[dict(producer, sompi="0"), dict(reserve, sompi="0")])
+        report = dict(version=1, selectedBlock=origin["checkpoint"]["block"], daa=origin["checkpoint"]["daa"],
+                      palwRoot=origin["vestingRoot"], liveSompi="202", nativeVesting=[row, zero])
+        with TemporaryDirectory() as tmp:
+            def attach(data):
+                (Path(tmp) / "post-vesting.json").write_text(json.dumps(data))
+                return prep.attach_vesting(origin, Path(tmp))
+
+            full = attach(report)
+            self.assertEqual(full["nativeVesting"]["zeroRows"], 1)
+            self.assertEqual(full["nativeVesting"]["reserveSompi"], "2")
+            self.assertEqual(len(full["nativeVesting"]["payees"]), 1)
+            for wrong in (dict(report, selectedBlock=digest(1)), dict(report, palwRoot=digest(2)),
+                          dict(report, nativeVesting=[row, row]), dict(report, nativeVesting=[row]),
+                          dict(report, nativeVesting=[dict(row, legs=[producer, dict(reserve, bond=producer["bond"])]), zero]),
+                          dict(report, nativeVesting=[dict(row, legs=[producer, dict(reserve, sompi="3")]), zero])):
+                with self.assertRaises(ValueError):
+                    attach(wrong)
+            seats = dict(row, legs=[dict(producer, sompi="0"), *[dict(producer, kind="seat", sompi="100")] * 2, reserve])
+            split = attach(dict(report, nativeVesting=[seats, zero]))
+            self.assertEqual([item["legIndex"] for item in split["nativeVesting"]["payees"]], [1, 2])
+        form = prep.blank(full)
+        self.assertEqual(form["format"], "t12-offline-inventory-3")
+        self.assertEqual(prep.gaps(full, form)["expectedNativeRewards"], 1)
+        for k in ("migration", "inventory"):
+            packet["assets"][k]["rights"][1]["kind"] = "reward"
+        right = packet["assets"]["inventory"]["rights"][1]
+        packet.update(source=full, format=form["format"], rewardLinks=form["rewardLinks"])
+        link = packet["rewardLinks"][0]
+        link.update(owner=right["owner"], rightId=right["id"], verificationReceipt=digest(40, 64))
+        prep.review(full, packet)
+        for change in (dict(owner=digest(41)), dict(legIndex=1), dict(legIndex=False), dict(claim=digest(35)),
+                       dict(rightId=digest(50)), dict(verificationReceipt=None)):
+            with self.assertRaises(ValueError):
+                prep.review(full, dict(packet, rewardLinks=[dict(link, **change)]))
+        for k in ("migration", "inventory"):
+            packet["assets"][k]["rights"][1]["quantity"] = "202"
+        with self.assertRaisesRegex(ValueError, "beneficiary or amount"):
+            prep.review(full, packet)
 
     def test_capture_accounting_and_parent_are_distinct(self):
         before = snapshot(30039, 30039, "a" * 128)
