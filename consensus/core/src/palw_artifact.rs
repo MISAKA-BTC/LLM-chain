@@ -75,6 +75,7 @@ pub fn artifact_leaf_parts_v1(tensor_name: &str, layer: Option<u16>, row_start: 
 /// carries the length before the bytes — then the bytes in any chunking, so a row larger than any
 /// buffer is still one leaf. [`Self::finish`] refuses a stream whose absorbed length is not the
 /// declared one, which is the only way a streamed leaf could differ from [`artifact_leaf_parts_v1`].
+#[derive(Clone)]
 pub struct PalwArtifactLeafHasherV1 {
     state: blake2b_simd::State,
     declared: u32,

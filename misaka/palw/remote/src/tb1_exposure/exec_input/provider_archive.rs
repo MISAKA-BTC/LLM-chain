@@ -9,7 +9,7 @@ pub mod staging;
 pub mod transport;
 use kaspa_consensus_core::{
     Hash64,
-    palw_artifact::{PalwArtifactMerkleFrontierV1, artifact_leaf_parts_v1},
+    palw_artifact::{PalwArtifactLeafHasherV1, PalwArtifactMerkleFrontierV1},
     palw_qf1::{
         TreeKind,
         hex64_tiles::{TILE_DOMAIN, position_root},
@@ -195,6 +195,7 @@ impl ProviderArchiveV1 {
             // Digest the exact bytes consumed by the Trace verifier, including
             // the length prefixes. Do not reopen the path for a second scan.
             let mut source = archive_reader(directory, name, file, max_tiles)?;
+            let mut tile_leaf = TileLeaf::default();
             let mut operand = Vec::new();
             let mut offset = 0;
             for index in 0..positions {
@@ -206,19 +207,13 @@ impl ProviderArchiveV1 {
                 {
                     return Err(invalid("invalid archive position or tile offset"));
                 }
-                let mut frontier = PalwArtifactMerkleFrontierV1::default();
-                for _ in 0..record.tiles {
-                    let mut len = [0; 2];
-                    source.read_exact(&mut len)?;
-                    let len = usize::from(u16::from_be_bytes(len));
-                    if len > MAX_TRACE_RECORD_BYTES {
-                        return Err(invalid("oversized retained tile"));
-                    }
-                    operand.resize(len, 0);
-                    source.read_exact(&mut operand)?;
-                    frontier.push(artifact_leaf_parts_v1(TILE_DOMAIN, None, 0, &operand));
-                    offset += (len + 2) as u64;
-                }
+                let frontier = read_position_tiles(
+                    &mut source,
+                    record.tiles,
+                    &mut operand,
+                    &mut offset,
+                    |bytes| tile_leaf.hash(bytes),
+                )?;
                 if frontier.root().map(|root| {
                     position_root(
                         &work.descriptor.as_bytes(),
@@ -238,6 +233,52 @@ impl ProviderArchiveV1 {
         Ok(())
     }
 }
+
+// The decoder emits runs of equal-width tiles. Keep only the last keyed
+// prefix, including its declared length. No operand bytes enter this state.
+#[derive(Default)]
+struct TileLeaf {
+    prefix: Option<(usize, PalwArtifactLeafHasherV1)>,
+}
+
+impl TileLeaf {
+    fn hash(&mut self, bytes: &[u8]) -> Hash64 {
+        let len = bytes.len();
+        if self.prefix.as_ref().is_none_or(|(previous, _)| *previous != len) {
+            self.prefix = Some((len, PalwArtifactLeafHasherV1::new(TILE_DOMAIN, None, 0, len as u32)));
+        }
+        let mut leaf = self.prefix.as_ref().expect("initialized tile prefix").1.clone();
+        leaf.update(bytes);
+        leaf.finish().expect("prefix length matches the bounded tile")
+    }
+}
+
+fn read_position_tiles(
+    source: &mut impl Read,
+    tiles: u64,
+    operand: &mut Vec<u8>,
+    offset: &mut u64,
+    mut leaf: impl FnMut(&[u8]) -> Hash64,
+) -> io::Result<PalwArtifactMerkleFrontierV1> {
+    let mut frontier = PalwArtifactMerkleFrontierV1::default();
+    for _ in 0..tiles {
+        let mut len = [0; 2];
+        source.read_exact(&mut len)?;
+        let len = usize::from(u16::from_be_bytes(len));
+        if len > MAX_TRACE_RECORD_BYTES {
+            return Err(invalid("oversized retained tile"));
+        }
+        operand.resize(len, 0);
+        source.read_exact(operand)?;
+        frontier.push(leaf(operand));
+        *offset += (len + 2) as u64;
+    }
+    Ok(frontier)
+}
+
+#[cfg(test)]
+#[path = "provider_archive_cpu_tests.rs"]
+mod cpu_tests;
 
 struct DigestReader<R> {
     inner: R,
