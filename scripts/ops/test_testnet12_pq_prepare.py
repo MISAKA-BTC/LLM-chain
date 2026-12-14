@@ -29,6 +29,23 @@ def setup_packet():
 
 
 class PreparationTests(unittest.TestCase):
+    def test_separate_preparation_never_substitutes_for_joint_check(self):
+        origin, packet = setup_packet()
+        roster = prep.blank(origin)
+        roster.update(recovery=packet["recovery"], enrollmentEvidence=packet["enrollmentEvidence"])
+        self.assertFalse(prep.enrollment_inputs(origin, roster)["authorization_verified"])
+        assets = prep.blank(origin)
+        assets.update(assets=packet["assets"], ownerRecords=packet["ownerRecords"], inventoryEvidence=packet["inventoryEvidence"])
+        self.assertEqual(prep.migration_inputs(origin, assets)["frozenRights"], 1)
+        for partial in (roster, assets):
+            with self.assertRaises(ValueError):
+                prep.review(origin, partial)
+        assets["recovery"]["network"] = assets["ownerRecords"][0]["network"] = digest(53)
+        with self.assertRaisesRegex(ValueError, "migration domain"):
+            prep.migration_inputs(origin, assets)
+        with self.assertRaisesRegex(ValueError, "enrollment evidence"):
+            prep.enrollment_inputs(origin, dict(roster, enrollmentEvidence=None))
+
     def test_unsigned_projection_only(self):
         origin, packet = setup_packet()
         result = prep.review(origin, packet)

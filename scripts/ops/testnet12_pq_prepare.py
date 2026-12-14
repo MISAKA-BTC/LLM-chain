@@ -319,14 +319,27 @@ def check_source(origin, packet):
     return skeleton
 
 
-def review(origin, packet):
-    """Cross-check projections. Signed bytes and ledger membership require independent verification."""
+def enrollment_inputs(origin, packet):
     check_source(origin, packet)
     roster = recovery.check(packet["recovery"])
-    assets = migration.check(packet["assets"])
-    for field in ("enrollmentEvidence", "inventoryEvidence"):
-        migration._hash(packet[field], 64, "missing independent evidence")
+    migration._hash(packet["enrollmentEvidence"], 64, "missing enrollment evidence")
+    return roster
+
+
+def review(origin, packet):
+    """Cross-check projections. Signed bytes and ledger membership require independent verification."""
+    roster = enrollment_inputs(origin, packet)
+    assets = migration_inputs(origin, packet)
     gate.require(packet["enrollmentEvidence"] != packet["inventoryEvidence"], "distinct evidence required")
+    return dict(scope="offline_consistency_only", captureSha256=origin["captureSha256"], recovery=roster, assets=assets)
+
+
+def migration_inputs(origin, packet):
+    skeleton = check_source(origin, packet)
+    domain = skeleton["recovery"]
+    gate.require(all(packet["recovery"][k] == domain[k] for k in ("network", "genesis")), "wrong migration domain")
+    assets = migration.check(packet["assets"])
+    migration._hash(packet["inventoryEvidence"], 64, "missing inventory evidence")
     rights = packet["assets"]["inventory"]["rights"]
     check_positions(origin, rights)
     check_vesting_rights(origin, packet, rights)
@@ -344,7 +357,7 @@ def review(origin, packet):
         match = by_owner.get(row["owner"])
         gate.require(match and all(row[k] == match[k] for k in ("recipient", "pqKey", "statement", "verificationReceipt"))
                      and row["checkpoint"] == origin["checkpoint"]["block"]
-                     and all(row[k] == packet["recovery"][k] for k in ("network", "genesis")),
+                     and all(row[k] == domain[k] for k in ("network", "genesis")),
                      "wrong owner registration or chain")
         gate.require(row["owner"] not in authorized_owners, "reused owner statement")
         gate.require(gate.uint(row["nonce"]) and gate.uint(row["deadlineDaa"])
@@ -357,7 +370,7 @@ def review(origin, packet):
             gate.require(right not in seen and expected.get(right) == row["owner"], "wrong or reused authority")
             seen.add(right)
     gate.require(seen == expected.keys(), "incomplete authorization coverage")
-    return dict(scope="offline_consistency_only", captureSha256=origin["captureSha256"], recovery=roster, assets=assets)
+    return assets
 
 
 def gaps(origin, packet):
@@ -460,6 +473,8 @@ def main():
     mode.add_argument("--capture-post", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--template", action="store_true")
     mode.add_argument("--commitments", type=Path)
+    mode.add_argument("--check-enrollment", type=Path, help="check only recovery roster, plan and declared capacity")
+    mode.add_argument("--check-migration", type=Path, help="check only old ownership, evidence and dispositions")
     mode.add_argument("--check", type=Path)
     mode.add_argument("--gaps", type=Path)
     mode.add_argument("--market", type=Path)
@@ -491,6 +506,15 @@ def main():
             packet, digest = load(args.check)
             gate.require("postInventory" in origin, "post-state inventory required for migration check")
             result.update(review(origin, packet), inputSha256=digest, postInventoryCompared=True)
+        elif args.check_enrollment:
+            packet, digest = load(args.check_enrollment)
+            result.update(scope="offline_enrollment_only", recovery=enrollment_inputs(origin, packet),
+                          inputSha256=digest, captureSha256=origin["captureSha256"], migrationChecked=False)
+        elif args.check_migration:
+            packet, digest = load(args.check_migration)
+            gate.require("postInventory" in origin, "post-state inventory required for migration check")
+            result.update(scope="offline_migration_only", assets=migration_inputs(origin, packet),
+                          inputSha256=digest, captureSha256=origin["captureSha256"], enrollmentChecked=False)
         elif args.gaps:
             packet, _ = load(args.gaps)
             result.update(gaps(origin, packet))
