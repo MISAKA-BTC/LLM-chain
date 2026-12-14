@@ -16,6 +16,9 @@ use fips205::slh_dsa_shake_256s as slh;
 use kaspa_hashes::{Hash64, blake2b_512_keyed};
 use std::collections::BTreeSet;
 
+mod checkpoint;
+pub use checkpoint::VoteReservation;
+
 const UPDATE: &[u8] = b"MISAKA/draft/crypto/update/yes";
 const FREEZE: &[u8] = b"MISAKA/draft/crypto/freeze/yes";
 const ACTIVATE: &[u8] = b"MISAKA/draft/crypto/recovery-activate/yes";
@@ -85,6 +88,8 @@ pub enum Rejection {
     WrongBatch,
     InsufficientReservation,
     IncompleteBatch,
+    InvalidCheckpoint,
+    ReservationExpired,
 }
 
 fn signature_len(policy: SignaturePolicy) -> Result<usize, Rejection> {
@@ -381,6 +386,7 @@ pub struct VoteBatch<'a> {
     context: FrozenDecision<'a>,
     manifest: VoteManifest,
     parts: Vec<Option<Box<[u8]>>>,
+    reservation: Option<VoteReservation>,
     len: usize,
 }
 
@@ -411,11 +417,12 @@ impl<'a> VoteBatch<'a> {
         if manifest.id != batch_id {
             return Err(Rejection::WrongBatch);
         }
-        Ok(Self { context, manifest, parts: vec![None; rows.len()], len })
+        Ok(Self { context, manifest, parts: vec![None; rows.len()], reservation: None, len })
     }
 
     pub fn receive(&mut self, daa: u64, batch_id: Hash64, seat: u8, signature: &[u8]) -> Result<Receipt, Rejection> {
         self.context.check_window(daa)?;
+        self.check_reservation(daa)?;
         if batch_id != self.manifest.id {
             return Err(Rejection::WrongBatch);
         }
@@ -438,6 +445,7 @@ impl<'a> VoteBatch<'a> {
     /// through the operation-specific entry point, including any above q.
     fn votes(&self, current: &FrozenDecision<'_>, daa: u64) -> Result<Vec<(u8, &[u8])>, Rejection> {
         current.check_window(daa)?;
+        self.check_reservation(daa)?;
         if current.transcript()?.0 != self.manifest.decision {
             return Err(Rejection::WrongBatch);
         }

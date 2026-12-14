@@ -157,16 +157,62 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
         assert!(matches!(VoteBatch::open(ctx, daa, id, &reordered, bytes), Err(Rejection::InvalidVotes)));
         reordered[0] = reordered[1];
         assert!(matches!(VoteBatch::open(ctx, daa, id, &reordered, bytes), Err(Rejection::InvalidVotes)));
-        let mut batch = VoteBatch::open(ctx, daa, id, rows, bytes).unwrap();
+        let reservation = VoteReservation { id: hash(802), signature_bytes: bytes, expires_daa: ctx.expires_daa };
+        let mut batch = VoteBatch::open_reserved(ctx, daa - 1, id, rows, reservation).unwrap();
+        assert_eq!(batch.checkpoint(daa - 1), Err(Rejection::IncompleteBatch));
         let (first, sig) = votes[0];
-        assert_eq!(batch.receive(daa, hash(405), first, sig), Err(Rejection::WrongBatch));
-        assert_eq!(batch.receive(daa, id, 2, sig), Err(Rejection::InvalidVotes));
-        assert_eq!(batch.receive(daa, id, first, &sig[1..]), Err(Rejection::InvalidVotes));
-        assert_eq!(batch.receive(daa, id, first, votes[1].1), Err(Rejection::WrongBatch));
+        assert_eq!(batch.receive(daa - 1, hash(405), first, sig), Err(Rejection::WrongBatch));
+        assert_eq!(batch.receive(daa - 1, id, 2, sig), Err(Rejection::InvalidVotes));
+        assert_eq!(batch.receive(daa - 1, id, first, &sig[1..]), Err(Rejection::InvalidVotes));
+        assert_eq!(batch.receive(daa - 1, id, first, votes[1].1), Err(Rejection::WrongBatch));
         for &(index, signature) in votes[1..].iter().rev() {
-            assert_eq!(batch.receive(daa, id, index, signature), Ok(Receipt::Stored));
-            assert_eq!(batch.receive(daa, id, index, signature), Ok(Receipt::Replay));
+            assert_eq!(batch.receive(daa - 1, id, index, signature), Ok(Receipt::Stored));
+            assert_eq!(batch.receive(daa - 1, id, index, signature), Ok(Receipt::Replay));
         }
+        let (stamp, saved) = batch.checkpoint(daa - 1).unwrap();
+        drop(batch);
+        let width = sig.len() + 1;
+        assert_eq!(saved.len(), (votes.len() - 1) * width);
+        let restore = |lease, stamp, data: &[u8]| VoteBatch::restore(ctx, daa, id, rows, lease, stamp, data);
+        for changed in [
+            VoteReservation { id: hash(803), ..reservation },
+            VoteReservation { signature_bytes: bytes + 1, ..reservation },
+            VoteReservation { expires_daa: reservation.expires_daa + 1, ..reservation },
+        ] {
+            assert!(matches!(restore(changed, stamp, &saved), Err(Rejection::InvalidCheckpoint)));
+        }
+        for changed in [sibling, FrozenDecision { proposal: hash(804), ..ctx }, FrozenDecision { expires_daa: daa, ..ctx }] {
+            assert!(matches!(VoteBatch::restore(changed, daa, id, rows, reservation, stamp, &saved), Err(Rejection::WrongBatch)));
+        }
+        assert!(matches!(
+            VoteBatch::restore(ctx, daa + 1, id, rows, reservation, stamp, &saved),
+            Err(Rejection::ActivationWindowMissed)
+        ));
+        assert!(matches!(restore(reservation, stamp, &saved[..saved.len() - 1]), Err(Rejection::InvalidCheckpoint)));
+        assert!(matches!(restore(reservation, stamp, &saved[width..]), Err(Rejection::InvalidCheckpoint)));
+        // Corrupt storage cannot create a vote, even if its checksum is recomputed.
+        let oversized = vec![0; (rows.len() + 1) * width];
+        assert!(matches!(restore(reservation, stamp, &oversized), Err(Rejection::InvalidCheckpoint)));
+        let mut corrupt = saved.clone();
+        corrupt[1] ^= 1;
+        assert!(matches!(restore(reservation, stamp, &corrupt), Err(Rejection::InvalidCheckpoint)));
+        assert!(matches!(restore(reservation, reservation.checkpoint_id(id, &corrupt), &corrupt), Err(Rejection::WrongBatch)));
+        let mut duplicate = saved.clone();
+        duplicate[width] = duplicate[0];
+        assert!(matches!(
+            restore(reservation, reservation.checkpoint_id(id, &duplicate), &duplicate),
+            Err(Rejection::InvalidCheckpoint)
+        ));
+        let short = VoteReservation { expires_daa: daa - 1, ..reservation };
+        let mut expiring = VoteBatch::open_reserved(ctx, daa - 1, id, rows, short).unwrap();
+        expiring.receive(daa - 1, id, first, sig).unwrap();
+        let (early, partial) = expiring.checkpoint(daa - 1).unwrap();
+        assert!(matches!(restore(short, early, &partial), Err(Rejection::ReservationExpired)));
+        assert_eq!(expiring.receive(daa, id, first, sig), Err(Rejection::ReservationExpired));
+        assert_eq!(expiring.verify_update(&ctx, daa), Err(Rejection::ReservationExpired));
+        let mut batch = restore(reservation, stamp, &saved).unwrap();
+        assert_eq!(batch.checkpoint(daa).unwrap(), (stamp, saved));
+        assert_eq!(batch.receive(daa, id, votes[1].0, votes[1].1), Ok(Receipt::Replay));
         assert_eq!(batch.verify_update(&ctx, daa), Err(Rejection::IncompleteBatch));
         assert_eq!(batch.receive(daa, id, first, sig), Ok(Receipt::Stored));
         assert_eq!(batch.receive(daa, id, first, votes[1].1), Err(Rejection::WrongBatch));
@@ -222,13 +268,16 @@ fn same_seat_and_message_for_both_signatures_and_separate_emergency_decisions() 
                     let mut extra = votes.clone();
                     extra.insert(2, (2, sig));
                     let larger = VoteManifest::from_votes(&ctx, &extra).unwrap();
-                    let mut full = VoteBatch::open(ctx, daa, larger.id(), larger.rows(), bytes + sig.len()).unwrap();
+                    let lease = VoteReservation { id: hash(805), signature_bytes: bytes + sig.len(), ..reservation };
+                    let mut full = VoteBatch::open_reserved(ctx, daa, larger.id(), larger.rows(), lease).unwrap();
                     for &(index, signature) in &votes {
                         full.receive(daa, larger.id(), index, signature).unwrap();
                     }
                     assert_eq!(full.verify_update(&ctx, daa), Err(Rejection::IncompleteBatch));
                     full.receive(daa, larger.id(), 2, sig).unwrap();
-                    assert_eq!(full.verify_update(&ctx, daa), Err(Rejection::InvalidSignature));
+                    let (stamp, saved) = full.checkpoint(daa).unwrap();
+                    let staged = VoteBatch::restore(ctx, daa, larger.id(), larger.rows(), lease, stamp, &saved).unwrap();
+                    assert_eq!(staged.verify_update(&ctx, daa), Err(Rejection::InvalidSignature));
                 }
             }
         }
