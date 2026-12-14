@@ -223,3 +223,208 @@ fn isolated_recovery_signed_owner_fee_replay_and_undo() {
     accept(&mut ledger, 51, 60).unwrap();
     assert_eq!(ledger.effect(), Some(&effect));
 }
+
+#[test]
+fn isolated_recovery_paid_split_freeze_then_successor() {
+    use kaspa_consensus_core::{
+        hashing::sighash::Mldsa87SigHashReusedValuesUnsync,
+        pq_accounts::native::{
+            self,
+            recovery_fee::{
+                transport::{ActivationView, Block, FreezeView, Parent, payload},
+                transport_capacity::{Budget, Reservations, Resources},
+            },
+        },
+    };
+    use misaka_pq_auth::governance_draft::{Authority as Purpose, EmergencyPlan, FrozenDecision, Seat, transport::package};
+    let h = Hash64::from_u64_word;
+    let (mut params, mut window) = profile();
+    let pairs = [10u8, 11, 12, 13].map(|i| KG::keygen_from_seed(&[i; 32], &[i + 10; 32], &[i + 20; 32]));
+    let public = Box::leak(Box::new(pairs.each_ref().map(|(pk, _)| pk.clone().into_bytes())));
+    params.evm_pq_launch.as_mut().unwrap().recovery_roster = public;
+    window.params_id = params.consensus_params_id();
+    let seats: Vec<_> =
+        public.iter().enumerate().map(|(i, key)| Seat { id: h(100 + i as u64), operator: h(200 + i as u64), keys: key }).collect();
+    let network = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(window.genesis));
+    let plan = EmergencyPlan {
+        restrictions: h(11),
+        frozen_policy: h(12),
+        successor_policy: h(13),
+        successor_descriptor: h(14),
+        minimum_notice: 2,
+    };
+    let base = FrozenDecision {
+        network,
+        genesis: window.genesis,
+        parent: window.parent,
+        prerequisite_state: h(2),
+        prior_policy: h(4),
+        generation: 1,
+        roster_generation: 1,
+        roster: &seats,
+        proposal: h(5),
+        opens_daa: 50,
+        expires_daa: 55,
+        activation_daa: 60,
+        minimum_notice: 2,
+        authority: Purpose::Halted,
+    };
+    let pin = plan.commitment(&base).unwrap();
+    let freeze = FrozenDecision { authority: Purpose::FreezeMlDsa87 { plan: pin }, ..base };
+    let stop = freeze.transcript().unwrap().0;
+    let activate = FrozenDecision {
+        parent: h(6),
+        prerequisite_state: h(7),
+        prior_policy: plan.frozen_policy,
+        generation: 2,
+        proposal: h(8),
+        opens_daa: 61,
+        expires_daa: 70,
+        activation_daa: 75,
+        authority: Purpose::ActivateRecovery {
+            plan: pin,
+            freeze_decision: stop,
+            successor_policy: plan.successor_policy,
+            successor_descriptor: plan.successor_descriptor,
+        },
+        ..base
+    };
+    const WIDTH: usize = 59_726;
+    let mut rng = StdRng::from_seed([57; 32]);
+    let mut sign = |d: &FrozenDecision<'_>| {
+        let (id, domain, _) = d.transcript().unwrap();
+        let signatures: Vec<_> =
+            pairs[..3].iter().map(|(_, k)| k.try_sign_with_rng(&mut rng, id.as_byte_slice(), domain, false).unwrap()).collect();
+        let votes: Vec<_> = signatures.iter().enumerate().map(|(i, s)| (i as u8, s.as_slice())).collect();
+        package(d, &votes, WIDTH).unwrap()
+    };
+    let (binding, frames) = sign(&freeze);
+    let (next_binding, next_frames) = sign(&activate);
+    assert_eq!((frames.len(), next_frames.len()), (2, 2));
+    let ml = libcrux_ml_dsa::ml_dsa_87::generate_key_pair([66; 32]);
+    let (pk, sk) = KG::keygen_from_seed(&[40; 32], &[41; 32], &[42; 32]);
+    let keys = [ml.verification_key.as_slice(), &pk.into_bytes()].concat();
+    let id = kaspa_hashes::blake2b_512_address_payload(ml.verification_key.as_slice());
+    let (account, _) = AccountPolicy::prepare(network, id, None, &keys, false).unwrap();
+    let mut registry = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(network, h(2)), None, Default::default());
+    let row = [b"PQ/account/v1/".as_slice(), &internal_address(network, id)].concat();
+    registry.aux.insert((212, row), borsh::to_vec(&(id, account.generation, account.key_commitment, false)).unwrap());
+    let script = p2pkh_mldsa87_spk(&id.as_bytes());
+    let point = TransactionOutpoint::new(h(91), 0);
+    let entry = UtxoEntry::new(100_000_000, script.clone(), 22, false);
+    let funds = UtxoCollection::from([(point, entry.clone())]);
+    let protected = Resources([100; 6]);
+    let budget = Budget {
+        total: Resources([500_000; 6]),
+        storage_mass: 500_000,
+        reserved: Reservations { used: protected, tb1: protected, court: protected, gc2: protected, storage_mass: 400 },
+        opens_daa: 50,
+        expires_daa: 75,
+        ml_verify_work: 1,
+        slh_verify_work: 100,
+    };
+    let empty = HashSet::new();
+    let parent = Parent {
+        window,
+        selected_parent: window.parent,
+        prerequisite_state: freeze.prerequisite_state,
+        policy: freeze.prior_policy,
+        generation: 1,
+        enrolled_plan: pin,
+        registry: &registry,
+        utxos: &funds,
+        spendable: &funds,
+        decisions: &empty,
+        txids: &empty,
+        budget: &budget,
+    };
+    let block = Block { parent, decision: freeze, binding, frames: &frames, max_frame_bytes: WIDTH };
+    let view = FreezeView { block, plan };
+    let (mut validator, _) = super::tests::fixture();
+    validator.native_pq_from_daa = Some(10);
+    validator.mass_calculator = MassCalculator::new_with_consensus_params(&params);
+    let make = |p, amount, body| {
+        Transaction::new(
+            TX_VERSION,
+            vec![TransactionInput::new(p, vec![], u64::MAX, 1)],
+            vec![TransactionOutput::new(amount, script.clone())],
+            0,
+            SUBNETWORK_ID_PALW_LIFECYCLE,
+            0,
+            body,
+        )
+    };
+    let mut raw = make(point, 99_800_000, payload(binding));
+    let unsigned = PopulatedTransaction::new(&raw, vec![entry.clone()]);
+    raw.set_mass(validator.mass_calculator.calc_contextual_masses(&unsigned).unwrap().storage_mass);
+    let digest = account.operation_message(native::digest(network, &unsigned, 0, &Mldsa87SigHashReusedValuesUnsync::new()));
+    let sig = libcrux_ml_dsa::ml_dsa_87::sign(&ml.signing_key, digest.as_byte_slice(), native::DOMAIN, [62; 32]).unwrap();
+    raw.inputs[0].signature_script = [native::MAGIC.as_slice(), &keys, sig.as_slice()].concat();
+    raw.finalize();
+    let tx = PopulatedTransaction::new(&raw, vec![entry]);
+    let mut partial = FreezeLedger::new(FreezeView { block: Block { frames: &frames[..1], ..block }, plan });
+    assert!(validator.accept_isolated_freeze_v1(&params, &mut partial, &tx, 51, 0, 51).is_err());
+    assert!(partial.effect().is_none());
+    let mut ledger = FreezeLedger::new(view);
+    validator.accept_isolated_freeze_v1(&params, &mut ledger, &tx, 51, 0, 51).unwrap();
+    let prior = ledger.effect().unwrap().clone();
+    assert_eq!(prior.cost.fee, 200_000);
+    let accepted = HashSet::from([stop]);
+    let seen = HashSet::from([raw.id()]);
+    let next_parent = Parent {
+        window: Window { parent: activate.parent, ..window },
+        selected_parent: activate.parent,
+        prerequisite_state: activate.prerequisite_state,
+        policy: activate.prior_policy,
+        generation: 2,
+        utxos: &prior.utxos.add,
+        spendable: &prior.utxos.add,
+        decisions: &accepted,
+        txids: &seen,
+        ..parent
+    };
+    let next = Block { parent: next_parent, decision: activate, binding: next_binding, frames: &next_frames, max_frame_bytes: WIDTH };
+    let fee = Fee {
+        network,
+        genesis: window.genesis,
+        plan: pin,
+        crypto_generation: 2,
+        account,
+        pre_enrolled: account,
+        allowed: Operation::CryptoRecoveryActivate,
+        next_nonce: 7,
+        max_fee: 300_000,
+        max_inputs: 1,
+        max_outputs: 1,
+    };
+    let missing = Block { parent: Parent { decisions: &empty, ..next_parent }, ..next };
+    assert!(ActivationView::new(&params, missing, fee, &view, &prior).is_err());
+    let active = ActivationView::new(&params, next, fee, &view, &prior).unwrap();
+    let out = TransactionOutpoint::new(raw.id(), 0);
+    let change = prior.utxos.add[&out].clone();
+    let mut paid = make(out, 99_600_000, payload(next_binding));
+    let unsigned = PopulatedTransaction::new(&paid, vec![change.clone()]);
+    paid.set_mass(validator.mass_calculator.calc_contextual_masses(&unsigned).unwrap().storage_mass);
+    let terms = Terms { operation: Operation::CryptoRecoveryActivate, nonce: 7, fee_limit: 250_000, expires_daa: 70 };
+    let digest = terms.digest(&active, &unsigned, 62).unwrap();
+    let signature = sk.try_sign_with_rng(&mut rng, digest.as_byte_slice(), DOMAIN, false).unwrap();
+    paid.inputs[0].signature_script = Witness { terms, keys: &keys, signature: &signature }.encode().unwrap();
+    paid.finalize();
+    let tx = PopulatedTransaction::new(&paid, vec![change]);
+    let crowded = Budget { reserved: Reservations { court: Resources([15_000; 6]), ..budget.reserved }, ..budget };
+    let over = Block { parent: Parent { budget: &crowded, ..next_parent }, ..next };
+    let mut full = ActivationLedger::new(ActivationView::new(&params, over, fee, &view, &prior).unwrap());
+    assert!(validator.accept_isolated_activation_v1(&params, &mut full, &tx, 62, 0, 62).is_err());
+    assert!(full.effect().is_none());
+    let mut pending = ActivationLedger::new(active);
+    let accept = |l: &mut ActivationLedger<'_>| validator.accept_isolated_activation_v1(&params, l, &tx, 62, 0, 62);
+    accept(&mut pending).unwrap();
+    let effect = pending.effect().unwrap().clone();
+    assert_eq!((effect.next_fee_nonce, effect.cost.fee, effect.activation, effect.generation), (8, 200_000, 75, 3));
+    assert_eq!(effect.utxos.remove, prior.utxos.add);
+    assert!(accept(&mut pending).is_err());
+    assert!(pending.undo(&effect));
+    accept(&mut pending).unwrap();
+    assert_eq!(pending.effect(), Some(&effect));
+    eprintln!("split recovery freeze={:?} activation={:?}", prior.cost, effect.cost);
+}
