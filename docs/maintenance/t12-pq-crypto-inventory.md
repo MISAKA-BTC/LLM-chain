@@ -1,0 +1,31 @@
+# T12 の暗号利用と到達範囲
+
+対象は `573fed01174f9b3a802defc94e383bcf26645829` のソース。行番号はこの版に固定した。[PRINCIPLES](../PRINCIPLES.md) 冒頭、[RFC-0001 §10–11](../rfc/0001-principles-and-governance.md)、[RFC-0006](../rfc/0006-tb1-randomness-and-release.md) に従う。T12 の新規署名は ML-DSA-87。T13 の両署名・独立復旧を T12 の発効条件に含めない。以下は静的な照合であり、配布物、実際の TLS 交渉、外部 Studio、公開台帳の状態は未確認。
+
+| 担当領域 | 通常入口と判定 | 境界・残件 |
+| --- | --- | --- |
+| 1 Native | `wallet/keys/src/kaspa_pq.rs:33–120,201–232` で鍵導出と署名。`consensus/core/src/mldsa87_primitives.rs:18–108` は鍵 2,592 B、署名 4,627 B、tx 専用 context と portable 検証。`consensus/src/processes/transaction_validator/tx_validation_in_utxo_context.rs:95–133` で PQ_ONLY を適用。 | 旧 ECDSA・Schnorr の sighash や試験コードの存在だけでは新規支出の認可にならない。履歴・旧アドレスの意味を保持する。 |
+| 4 PALW | `misaka/pq/signer/src/lib.rs:365,451–510` は目的・context を検査。`consensus/core/src/palw_gc2/panel_v2.rs:237`、同 `attestation.rs:222` と `palw_tb1/mad2_quorum.rs:184–206` は登録、再実行票、MAD2 票ごとに domain を分けて検証。 | GC2 は該当契約のみ。各署名の検査と承認者資格・人数判定を別々に確認する。 |
+| 5 TB1 | `misaka/palw/tb1-channel/src/lib.rs:50–56,88–102,120–132,169–192,225–244` は ML-DSA-87 認証、新規 ML-KEM-768、HKDF/HMAC-SHA256、鍵確認後の AES-256-GCM。 | SHA3-512 の事前 context に round・席・方向・phase・sequence・長さ・両公開鍵を含む。本文は AEAD と受領 digest で照合する。用途・roster の呼出元までの完全な照合は別途必要。RFC-0006:353–359 の 65 は旧形式の記録。 |
+| 7 Hash | `wallet/keys/src/kaspa_pq.rs:11–16,82` の keyed BLAKE2b-512 によるアドレス導出、`consensus/core/src/hashing/sighash.rs:293` 以降の TransactionSigningHash64 と TB1 の transcript を区別。 | 完全長の owner と domain を保持。`consensus/core/src/config/params.rs:8814–8815,9256–9257,9640–9641,15041–15042` の native PQ は DAA 0、UTXO commitment V2 は None。 |
+| 9 Studio・運用鍵 | `scripts/release/misaka-components-manifest.py:86–95` の対象は node、misaka CLI、worker、gateway、rail。`misaka/apps/cli/src/keys.rs:19–45,75–138` は 32 B seed のファイルと stdin を排他選択し、Unix 新規保存時は 0600 を確認。 | 既存鍵読込は権限警告で継続する経路がある。`key_roles.rs:16–21,34–60` は用途別導出の定数と既知解試験。外部 Studio の実装・鍵分離・引渡しはこのツリーから判定できない。 |
+
+## 古典暗号の検索と解釈
+
+次の検索に加え、Cargo.lock と個別の feature、呼出元、拒否分岐を確認した。外部依存の内部実装、配布済みコントラクト、別リポジトリは対象外。
+
+```sh
+git grep -inE 'ecdsa|(^|[^[:alnum:]])rsa([^[:alpha:]]|$)|ed25519|ecdh|x25519|schnorr|bls12[-_]?381|bn254|alt_bn128|bn128|secp256k1|ecrecover' 573fed011 -- '*.rs' '*.sol' '*.toml' '*.ts' '*.py' '*.js'
+git grep -inE 'blst|substrate-bn|secp256k1|k256|revm-precompile' 573fed011 -- Cargo.lock
+```
+
+- ECDSA、secp256k1、ECRECOVER は EVM 用途に残る。`kaspad/Cargo.toml:128–137` は既定で EVM を含み、`misaka/apps/cli/Cargo.toml` の evm-send は任意。`misaka/evm/contracts/pq-account/src/MisakaPqSmartAccount.sol:870–882,1353–1367` に session 署名からの復元処理がある。契約名から PQ 限定とは判定できない。
+- BN254 の別名 alt_bn128 と署名復元は `misaka/evm/core/src/pq_assets.rs:115–119` の保護経路で 1, 6, 7, 8 を拒否する。公開 preset は `params.rs:8825,9279,9651,15059` で evm_pq_launch が None。T12 全体の拒否を意味しない。
+- BLS12-381 は `consensus/core/src/palw_staged_work_commitments_v1.rs:913–915` で BeaconProfileDisabled。Cargo.lock:1355–1360,8112–8121 にある blst と substrate-bn の依存だけでは合意認可への到達を判断できない。
+- RSA は `vendor/tonic/src/transport/service/tls.rs:31` のエラー文と `bridge/src/prom.rs:1914` のパス試験。X25519 は `vendor/libcrux-platform/src/lib.rs:33,88` の CPU 対応判定。Ed25519、ECDH は上記検索の該当なし。TLS ライブラリ内での使用可否は未判定。
+
+## CI の判定範囲
+
+`.github/workflows/ci.yaml:619` と `scripts/ci-gates.sh:470,516` から `bash scripts/ci/pq-ci-guard.sh` を実行する。完全な checkout、Cargo、cargo-deny 又は cargo-audit が必要。今回の修正ではホスト向け通常依存の secp256k1・k256、ML-DSA-87 の必須試験名と合格、仕様、multisig 公開漏れ、SHANGHAI 固定を検査し、検査不能時も失敗とする。kaspad は --no-default-features、misaka-cli は既定構成を使う。T12 配布構成の EVM 経由での到達性は上記の個別判定に従う。
+
+`bash scripts/ci/test-pq-ci-guard.sh` は一時ディレクトリで Cargo 出力を模擬し、取得失敗、空出力、禁止依存、試験ゼロ件、誤公開、検査対象欠落時の終了判定を確認する。実バイナリや暗号実装の試験結果には含めない。
