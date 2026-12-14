@@ -446,10 +446,13 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     // and resolve ordinal zero to transaction one in the containing block.
     use crate::model::stores::{
         acceptance_data::DbAcceptanceDataStore,
-        block_transactions::{BlockTransactionsStoreReader, DbBlockTransactionsStore},
-        headers::{DbHeadersStore, HeaderStoreReader},
+        block_transactions::DbBlockTransactionsStore,
+        headers::DbHeadersStore,
         palw_state_v2::DbPalwStateV2Store,
+        selected_chain::{DbSelectedChainStore, SelectedChainStore},
     };
+    use crate::processes::palw_positive_journal_v2::{PositiveJournalAcceptedReadLimitsV2, PositiveJournalAcceptedReaderV2};
+    use kaspa_consensus_core::ChainPath;
     use kaspa_consensus_core::{
         acceptance_data::{AcceptedTxEntry, MergesetBlockAcceptanceData},
         block::Block as NativeBlock,
@@ -458,6 +461,8 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
         subnets::SUBNETWORK_ID_COINBASE,
     };
     use kaspa_database::prelude::{CachePolicy, ConnBuilder};
+    use misaka_palw_positive_contract::rows::{AcceptedOrigin, NativeHash64};
+    use parking_lot::RwLock;
     use rocksdb::WriteBatch;
     let dir = kaspa_database::utils::get_kaspa_tempdir();
     let open = || ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_owned()).build().unwrap();
@@ -472,7 +477,26 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     };
     let first = carrier(&raw, freeze.parent, 51);
     let second = carrier(&paid, activate.parent, 62);
-    let (first_id, second_id) = (first.hash(), second.hash());
+    let accepting_header = |container: &NativeBlock| {
+        let mut header = Header::from_precomputed_hash(h(0), vec![container.hash()]);
+        header.daa_score = container.header.daa_score;
+        header.blue_score = header.daa_score + 1;
+        header.finalize();
+        header
+    };
+    let first_accept = accepting_header(&first);
+    let second_accept = accepting_header(&second);
+    let origin = |accepting: &Header, body: &NativeBlock| AcceptedOrigin {
+        accepting_block: NativeHash64(accepting.hash.as_bytes()),
+        carrier_block: NativeHash64(body.hash().as_bytes()),
+        carrier_transaction: NativeHash64(body.transactions[1].id().as_bytes()),
+        accepted_tx_ordinal: 0,
+        event_ordinal: 0,
+        accepted_daa: accepting.daa_score,
+        accepted_blue_score: accepting.blue_score,
+    };
+    let frozen_origin = origin(&first_accept, &first);
+    let successor_origin = origin(&second_accept, &second);
     let mut forged = first.transactions.to_vec();
     forged[1].inputs[0].signature_script[0] ^= 1;
     assert_eq!(forged[1].id(), raw.id());
@@ -498,15 +522,22 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
             store.stage_isolated_recovery_votes(&mut batch, &first.transactions, 1, ledger.accepted_votes().unwrap(), LIMIT).unwrap();
         drop(batch);
         drop(ticket);
+        let mut selected = DbSelectedChainStore::new(db.clone(), CachePolicy::Count(8));
         for (accepting, container, votes) in
-            [(h(150), &first, ledger.accepted_votes().unwrap()), (h(151), &second, pending.accepted_votes().unwrap())]
+            [(&first_accept, &first, ledger.accepted_votes().unwrap()), (&second_accept, &second, pending.accepted_votes().unwrap())]
         {
             let mut batch = WriteBatch::default();
             headers.insert_batch(&mut batch, container.hash(), container.header.clone(), 0).unwrap();
             bodies.insert_batch(&mut batch, container.hash(), container.transactions.clone()).unwrap();
             let entry = AcceptedTxEntry { transaction_id: container.transactions[1].id(), index_within_block: 1 };
             let group = MergesetBlockAcceptanceData { block_hash: container.hash(), accepted_transactions: vec![entry] };
-            archive.insert_batch(&mut batch, accepting, vec![group].into()).unwrap();
+            archive.insert_batch(&mut batch, accepting.hash, vec![group].into()).unwrap();
+            headers.insert_batch(&mut batch, accepting.hash, accepting.clone().into(), 0).unwrap();
+            if accepting.hash == first_accept.hash {
+                selected.init_with_pruning_point(&mut batch, accepting.hash).unwrap();
+            } else {
+                selected.apply_changes(&mut batch, &ChainPath { removed: vec![], added: vec![accepting.hash] }).unwrap();
+            }
             let before_votes = batch.size_in_bytes();
             let ticket = store.stage_isolated_recovery_votes(&mut batch, &container.transactions, 1, votes, LIMIT).unwrap();
             assert!(batch.size_in_bytes() > before_votes, "an abandoned batch must not publish votes");
@@ -519,23 +550,48 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     let bodies = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Count(8));
     let headers = DbHeadersStore::new(db.clone(), CachePolicy::Count(8), CachePolicy::Count(8));
     let archive = DbAcceptanceDataStore::new(db.clone(), CachePolicy::Count(8));
-    let reopen = |id| NativeBlock::from_arcs(headers.get_header(id).unwrap(), bodies.get(id).unwrap());
-    let first = reopen(first_id);
-    let second = reopen(second_id);
-    for (ordinal, body, bound, width) in [
-        (1, &first, LIMIT, WIDTH),
-        (0, &second, LIMIT, WIDTH),
-        (0, &first, 1, WIDTH),
-        (0, &forged, LIMIT, WIDTH),
-        (0, &first, LIMIT, WIDTH - 1),
+    let selected = RwLock::new(DbSelectedChainStore::new(db.clone(), CachePolicy::Count(8)));
+    let limits = PositiveJournalAcceptedReadLimitsV2 {
+        max_mergeset: 2,
+        max_accepted: 8,
+        max_carrier_txs: 8,
+        max_canonical_bytes: LIMIT,
+        max_merkle_workspace_bytes: LIMIT,
+    };
+    let restore = |origin, width, limits| {
+        let guard = selected.read();
+        let reader = PositiveJournalAcceptedReaderV2::new(&headers, &archive, &bodies, &guard, &params, limits).unwrap();
+        store.with_isolated_recovery(&reader, origin, width, |tx, votes| (tx.clone(), votes))
+    };
+    for wrong in [
+        AcceptedOrigin { accepted_tx_ordinal: 1, ..frozen_origin },
+        AcceptedOrigin { event_ordinal: 1, ..frozen_origin },
+        AcceptedOrigin { carrier_block: successor_origin.carrier_block, ..frozen_origin },
+        AcceptedOrigin { accepted_daa: 52, ..frozen_origin },
+        AcceptedOrigin { carrier_transaction: successor_origin.carrier_transaction, ..frozen_origin },
     ] {
-        assert!(store.isolated_recovery_at(&archive, h(150), ordinal, body, bound, width).is_err());
+        assert!(restore(wrong, WIDTH, limits).is_err());
     }
-    let (first_fee, a) = store.isolated_recovery_at(&archive, h(150), 0, &first, LIMIT, WIDTH).unwrap().unwrap();
-    let (second_fee, b) = store.isolated_recovery_at(&archive, h(151), 0, &second, LIMIT, WIDTH).unwrap().unwrap();
+    assert!(restore(frozen_origin, WIDTH - 1, limits).is_err());
+    assert!(restore(frozen_origin, WIDTH, PositiveJournalAcceptedReadLimitsV2 { max_carrier_txs: 1, ..limits }).is_err());
+    let (first_fee, a) = restore(frozen_origin, WIDTH, limits).unwrap().unwrap();
+    let (second_fee, b) = restore(successor_origin, WIDTH, limits).unwrap().unwrap();
+    let change_branch = |removed, added| {
+        let mut batch = WriteBatch::default();
+        let mut write = selected.write();
+        write.apply_changes(&mut batch, &ChainPath { removed: vec![removed], added: vec![added] }).unwrap();
+        db.write(batch).unwrap();
+    };
+    change_branch(second_accept.hash, h(154));
+    assert!(restore(successor_origin, WIDTH, limits).is_err());
+    assert!(restore(frozen_origin, WIDTH, limits).unwrap().is_some());
+    change_branch(h(154), second_accept.hash);
+    let (restored_fee, restored_votes) = restore(successor_origin, WIDTH, limits).unwrap().unwrap();
+    assert_eq!(kaspa_consensus_core::hashing::tx::hash(&restored_fee), kaspa_consensus_core::hashing::tx::hash(&second_fee));
+    assert_eq!(restored_votes.frames(), b.frames());
     let restored = FreezeView { block: Block { frames: a.frames(), binding: a.binding(), ..block }, plan };
     let mut replay = FreezeLedger::new(restored);
-    let first_tx = PopulatedTransaction::new(first_fee, vec![funds[&point].clone()]);
+    let first_tx = PopulatedTransaction::new(&first_fee, vec![funds[&point].clone()]);
     validator.accept_isolated_freeze_v1(&params, &mut replay, &first_tx, 51, 0, 51).unwrap();
     let replayed = replay.effect().unwrap();
     assert_eq!(replayed, &prior);
@@ -543,7 +599,7 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
         Parent { current: Current::Frozen(replayed), utxos: &replayed.utxos.add, spendable: &replayed.utxos.add, ..next_parent };
     let second_block = Block { parent: restored_parent, frames: b.frames(), binding: b.binding(), ..next };
     let mut replay = ActivationLedger::new(ActivationView::new(&params, second_block, fee, &restored, replayed).unwrap());
-    let second_tx = PopulatedTransaction::new(second_fee, vec![replayed.utxos.add[&out].clone()]);
+    let second_tx = PopulatedTransaction::new(&restored_fee, vec![replayed.utxos.add[&out].clone()]);
     validator.accept_isolated_activation_v1(&params, &mut replay, &second_tx, 62, 0, 62).unwrap();
     assert_eq!(replay.effect(), Some(&effect));
     let mut duplicate = WriteBatch::default();
