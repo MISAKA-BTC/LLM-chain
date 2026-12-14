@@ -60,6 +60,8 @@ impl Window {
 /// subset excludes collateral, reserves and other locks. Both indexes
 /// include the accepted prefix of the current batch.
 pub struct Snapshot<'a> {
+    pub selected_parent: Hash64,
+    pub utxos: &'a UtxoCollection,
     pub registry: &'a PalwKernelRouteStateV1,
     pub spendable: &'a UtxoCollection,
     pub operations: &'a HashSet<Hash64>,
@@ -67,11 +69,10 @@ pub struct Snapshot<'a> {
     pub fee: Fee,
     pub recovery: Recovery,
 }
-pub struct OwnerLedger<'a> {
+pub struct OwnerView<'a> {
     window: Window,
     maturity: u64,
     snapshot: Snapshot<'a>,
-    effect: Option<Effect>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Effect {
@@ -89,9 +90,9 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid isolated recovery context")
 }
 
-impl<'a> OwnerLedger<'a> {
+impl<'a> OwnerView<'a> {
     pub fn new(params: &Params, window: Window, snapshot: Snapshot<'a>) -> io::Result<Self> {
-        if !window.allows(params, window.parent, window.opens_daa, window.opens_daa) {
+        if !window.allows(params, snapshot.selected_parent, window.opens_daa, window.opens_daa) {
             return Err(invalid());
         }
         let launch = params.evm_pq_launch.ok_or_else(invalid)?;
@@ -136,24 +137,22 @@ impl<'a> OwnerLedger<'a> {
                 return Err(invalid());
             }
         }
-        Ok(Self { window, maturity: params.coinbase_maturity(), snapshot, effect: None })
+        Ok(Self { window, maturity: params.coinbase_maturity(), snapshot })
     }
     pub fn window(&self) -> &Window {
         &self.window
     }
-    pub fn effect(&self) -> Option<&Effect> {
-        self.effect.as_ref()
-    }
-    /// Recheck the validator's fee token and publish only a complete diff.
-    pub fn apply(
+    /// Validate the isolated fee and return a proposed diff only. This view
+    /// cannot publish a recovery. Native authorization belongs to the validator.
+    pub fn preview(
         &mut self,
         params: &Params,
         tx: &impl VerifiableTransaction,
         containing: u64,
         accepting: u64,
         expected: VerifiedFee,
-    ) -> Result<(), acceptance::Error> {
-        if self.effect.is_some() || !self.window.allows(params, expected.selected_parent(), containing, accepting) {
+    ) -> Result<Effect, acceptance::Error> {
+        if !self.window.allows(params, expected.selected_parent(), containing, accepting) {
             return Err(acceptance::Error::Changed);
         }
         acceptance::apply(params, self, tx, accepting, expected, |state, checked, raw| {
@@ -173,11 +172,11 @@ impl<'a> OwnerLedger<'a> {
             utxos.add_transaction(&restored, accepting).map_err(|_| invalid())?;
             if utxos.add.len() != raw.outputs.len()
                 || utxos.remove.len() != raw.inputs.len()
-                || utxos.add.keys().any(|p| state.snapshot.spendable.contains_key(p))
+                || utxos.add.keys().any(|p| state.snapshot.utxos.contains_key(p))
             {
                 return Err(invalid());
             }
-            state.effect = Some(Effect {
+            Ok(Effect {
                 parent: state.window.parent,
                 accepting_daa: accepting,
                 operation: checked.operation_id(),
@@ -187,36 +186,31 @@ impl<'a> OwnerLedger<'a> {
                 fee: checked.fee(),
                 transition,
                 utxos,
-            });
-            Ok(())
+            })
         })
     }
-    pub fn undo(&mut self, expected: &Effect) -> io::Result<()> {
-        if self.effect.as_ref() != Some(expected) {
-            return Err(invalid());
-        }
-        self.effect = None;
-        Ok(())
-    }
 }
-impl SelectedParent for OwnerLedger<'_> {
+impl SelectedParent for OwnerView<'_> {
     fn registry(&self) -> &PalwKernelRouteStateV1 {
         self.snapshot.registry
     }
     fn ordinary_funds(&self, point: &TransactionOutpoint, daa: u64) -> io::Result<Option<UtxoEntry>> {
-        if self.effect.is_some() || !(self.window.opens_daa..=self.window.closes_daa).contains(&daa) {
+        if !(self.window.opens_daa..=self.window.closes_daa).contains(&daa) {
             return Ok(None);
         }
         Ok(self
             .snapshot
             .spendable
             .get(point)
-            .filter(|u| u.block_daa_score <= daa && (!u.is_coinbase || daa - u.block_daa_score >= self.maturity))
+            .filter(|u| {
+                self.snapshot.utxos.get(point) == Some(*u)
+                    && u.block_daa_score <= daa
+                    && (!u.is_coinbase || daa - u.block_daa_score >= self.maturity)
+            })
             .cloned())
     }
     fn authorized_recovery(&self, payload: &[u8], payer: Hash64, daa: u64) -> io::Result<Fee> {
-        if self.effect.is_some()
-            || payer != self.snapshot.fee.account.owner
+        if payer != self.snapshot.fee.account.owner
             || !(self.window.opens_daa..=self.window.closes_daa).contains(&daa)
             || self.operation_applied(acceptance::operation_id(payload))?
         {
@@ -226,15 +220,15 @@ impl SelectedParent for OwnerLedger<'_> {
         Ok(self.snapshot.fee)
     }
 }
-impl Authority for OwnerLedger<'_> {
+impl Authority for OwnerView<'_> {
     fn selected_parent(&self) -> Hash64 {
-        self.window.parent
+        self.snapshot.selected_parent
     }
     fn operation_applied(&self, id: Hash64) -> io::Result<bool> {
-        Ok(self.snapshot.operations.contains(&id) || self.effect.as_ref().is_some_and(|e| e.operation == id))
+        Ok(self.snapshot.operations.contains(&id))
     }
     fn txid_applied(&self, id: Hash64) -> io::Result<bool> {
-        Ok(self.snapshot.txids.contains(&id) || self.effect.as_ref().is_some_and(|e| e.txid == id))
+        Ok(self.snapshot.txids.contains(&id))
     }
 }
 

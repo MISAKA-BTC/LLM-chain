@@ -1,5 +1,5 @@
 #[cfg(feature = "private-integration-config")]
-mod isolated_recovery_v1;
+pub mod isolated_recovery_v1;
 
 use crate::constants::{MAX_SOMPI, SEQUENCE_LOCK_TIME_DISABLED, SEQUENCE_LOCK_TIME_MASK};
 use kaspa_consensus_core::{

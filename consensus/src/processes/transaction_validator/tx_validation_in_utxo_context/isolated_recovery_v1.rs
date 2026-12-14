@@ -7,10 +7,32 @@ use kaspa_consensus_core::{
     palw_native_resource_v1::NativeCoverageV1,
     pq_accounts::native::recovery_fee::{
         acceptance::{self, Authority, VerifiedFee},
-        ledger::{OwnerLedger, Window},
+        ledger::{Effect, OwnerView, Window},
     },
     tx::{PopulatedTransaction, VerifiableTransaction},
 };
+
+/// Only the validator can publish a branch effect. Replacing this snapshot
+/// or accepting another operation requires an updated selected-state view.
+pub struct OwnerLedger<'a> {
+    view: OwnerView<'a>,
+    effect: Option<Effect>,
+}
+impl<'a> OwnerLedger<'a> {
+    pub fn new(view: OwnerView<'a>) -> Self {
+        Self { view, effect: None }
+    }
+    pub fn effect(&self) -> Option<&Effect> {
+        self.effect.as_ref()
+    }
+    pub fn undo(&mut self, expected: &Effect) -> bool {
+        if self.effect.as_ref() != Some(expected) {
+            return false;
+        }
+        self.effect = None;
+        true
+    }
+}
 
 impl TransactionValidator {
     /// Apply only to a private branch overlay. Re-run native validation
@@ -24,14 +46,27 @@ impl TransactionValidator {
         past_median_time: u64,
         accepting_daa: u64,
     ) -> TxResult<()> {
+        if ledger.effect.is_some() {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
         let token = self.validate_isolated_recovery_v1(
-            params, ledger.window(), ledger, tx, containing_daa, past_median_time, accepting_daa, None,
+            params,
+            ledger.view.window(),
+            &ledger.view,
+            tx,
+            containing_daa,
+            past_median_time,
+            accepting_daa,
+            None,
         )?;
-        ledger.apply(params, tx, containing_daa, accepting_daa, token).map_err(|_| {
+        let effect = ledger.view.preview(params, tx, containing_daa, accepting_daa, token).map_err(|_| {
             TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
-                "isolated recovery", "selected recovery overlay changed or unavailable",
+                "isolated recovery",
+                "selected recovery overlay changed or unavailable",
             ))
-        })
+        })?;
+        ledger.effect = Some(effect);
+        Ok(())
     }
 
     /// Validate the signed transaction against the caller's selected-parent
@@ -70,9 +105,12 @@ impl TransactionValidator {
         let populated = PopulatedTransaction::new(&snapshot, entries);
         let fee = self.recovery_native_fee_v1(params, &populated, accepting_daa, mass_and_feerate_threshold)?;
 
-        let unavailable = || TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
-            "isolated recovery", "selected recovery authority changed or unavailable",
-        ));
+        let unavailable = || {
+            TxRuleError::LocalNativeCapacityUnavailable(NativeCoverageV1::unsupported::<Self>(
+                "isolated recovery",
+                "selected recovery authority changed or unavailable",
+            ))
+        };
         let verified = acceptance::verify(params, parent, &populated, accepting_daa).map_err(|error| match error {
             acceptance::Error::Unavailable | acceptance::Error::Changed => unavailable(),
             _ => TxRuleError::PqInputUnauthorized(0),
@@ -141,7 +179,7 @@ mod tests {
 
     // Structurally valid framing only. Neither the payload nor the witness
     // carries an authorization in these native precondition tests.
-    fn fixture() -> (TransactionValidator, Transaction) {
+    pub(super) fn fixture() -> (TransactionValidator, Transaction) {
         let mut validator = TransactionValidator::new_for_tests(4, 4, 16_384, 256, 100, 10, 32, Default::default())
             .with_lifecycle_undecodable_tolerated_for_tests(false)
             .with_native_pq_activation(Some(100));
@@ -174,10 +212,7 @@ mod tests {
         assert_eq!(validator.validate_tx_in_header_context_with_args(&tx, 100, 0), Ok(()));
         let mut ordinary = tx.clone();
         ordinary.inputs[0].signature_script.clear();
-        assert!(matches!(
-            validator.validate_tx_in_isolation(&ordinary),
-            Err(TxRuleError::InvalidPalwLifecyclePayload(_))
-        ));
+        assert!(matches!(validator.validate_tx_in_isolation(&ordinary), Err(TxRuleError::InvalidPalwLifecyclePayload(_))));
         tx.outputs[0].value = 0;
         assert_eq!(validator.check_isolated_recovery_shape_v1(&tx), Err(TxRuleError::TxOutZero(0)));
         tx.outputs[0].value = 1;
@@ -235,3 +270,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod signed;
