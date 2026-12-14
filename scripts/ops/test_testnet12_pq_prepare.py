@@ -1,0 +1,168 @@
+"""Offline preparation tests. All records here are synthetic data."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from test_testnet12_pq_migration_inputs import fixture, digest
+from test_testnet12_pq_recovery_inputs import filled
+from test_testnet12_public_fence_preflight import snapshot
+import testnet12_pq_prepare as prep
+
+
+def setup_packet():
+    origin = dict(checkpoint=snapshot(30039, 30039, "a" * 128)["checkpoint"],
+                  liveRows=0, liveSompi="0", captureSha256="1" * 64)
+    packet = prep.blank(origin)
+    assets = fixture()
+    packet.update(recovery=filled(), assets=assets, enrollmentEvidence="2" * 64, inventoryEvidence="3" * 64)
+    dest = assets["migration"]
+    owner = dest["registrations"][0]
+    record = {key: owner[key] for key in ("owner", "recipient", "pqKey", "statement", "verificationReceipt")}
+    record.update(network=packet["recovery"]["network"], genesis=origin["checkpoint"]["genesis"],
+                  checkpoint=origin["checkpoint"]["block"], nonce=12, deadlineDaa=30100,
+                  rights=[dest["rights"][0]["id"]])
+    packet["ownerRecords"] = [record]
+    return deepcopy(origin), packet
+
+
+class PreparationTests(unittest.TestCase):
+    def test_unsigned_projection_only(self):
+        origin, packet = setup_packet()
+        result = prep.review(origin, packet)
+        self.assertEqual(result["scope"], "offline_consistency_only")
+        self.assertFalse(result["recovery"]["authorization_verified"])
+        self.assertEqual(result["assets"]["preservedObligations"], 1)
+        self.assertEqual(result["assets"]["frozenRights"], 1)
+        with self.assertRaises(ValueError):
+            prep.review(origin, prep.blank(origin))
+
+    def test_wrong_origin_missing_evidence_and_no_authority(self):
+        origin, packet = setup_packet()
+        for edit in (lambda p: p["source"].update(captureSha256="b" * 64),
+                     lambda p: p.update(enrollmentEvidence=None),
+                     lambda p: p.update(inventoryEvidence=p["enrollmentEvidence"]),
+                     lambda p: p.update(ownerRecords=[]),
+                     lambda p: p.update(privateKey="not valid")):
+            bad = deepcopy(packet)
+            edit(bad)
+            with self.assertRaises(ValueError):
+                prep.review(origin, bad)
+
+    def test_approval_bound_to_registration_and_checkpoint(self):
+        origin, packet = setup_packet()
+        for field, value in (("nonce", True), ("deadlineDaa", 30039), ("network", "d" * 128),
+                             ("checkpoint", "f" * 128), ("pqKey", "1" * 128),
+                             ("rights", [digest(2)]), ("rights", [digest(1), digest(1)])):
+            bad = deepcopy(packet)
+            bad["ownerRecords"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                prep.review(origin, bad)
+        packet["ownerRecords"].append(dict(packet["ownerRecords"][0], nonce=3))
+        with self.assertRaisesRegex(ValueError, "reused owner statement"):
+            prep.review(origin, packet)
+
+    def test_one_to_one_registration(self):
+        origin, packet = setup_packet()
+        dest = packet["assets"]["migration"]
+        dest["rights"][1].update(disposition="migrate", recipient=digest(23))
+        first = dest["registrations"][0]
+        other = dict(owner=digest(8), recipient=digest(23), pqKey=digest(24), statement=digest(25),
+                     legacySignature=digest(26, 64), pqPossessionSignature=digest(27, 64),
+                     verificationReceipt=digest(28, 64))
+        dest["registrations"].append(other)
+        self.assertEqual(prep.migration.check(packet["assets"])["matchedRegistrations"], 2)
+        for key in ("pqKey", "statement", "legacySignature", "pqPossessionSignature", "verificationReceipt"):
+            saved = other[key]
+            other[key] = first[key]
+            with self.subTest(field=key), self.assertRaisesRegex(ValueError, "ambiguous"):
+                prep.migration.check(packet["assets"])
+            other[key] = saved
+
+    def test_missing_field_report_does_not_echo_submitted_values(self):
+        origin, packet = setup_packet()
+        self.assertEqual(prep.gaps(origin, packet)["missingFields"], [])
+        pending = prep.blank(origin)
+        result = prep.gaps(origin, pending)
+        for name in ("recovery.seats[0].operator", "recovery.plan.commitment",
+                     "assets.inventory.coverage.nativeUtxo", "enrollmentEvidence"):
+            self.assertIn(name, result["missingFields"])
+        pending["recovery"]["seats"][0]["privateKey"] = "not valid"
+        with self.assertRaisesRegex(ValueError, "unexpected submission shape"):
+            prep.gaps(origin, pending)
+
+    def test_market_audit_is_for_the_parent_only(self):
+        origin, _ = setup_packet()
+        cp = origin["checkpoint"]
+        report = dict(version=1, selectedBlock=cp["parent"], palwRoot=cp["parentStateRoot"], daa=30038,
+                      models=[dict(line=digest(1), convertedAmounts=dict(
+                          holderAtoms="200000000", inventoryAtoms="1", issuedAtoms="200000004",
+                          retiredAtoms="3", realSompi="10", virtualSompi="0", lockedSeedSompi="10"))],
+                      legacyHoldings=[dict(line=digest(1), legacyOwner=digest(2), whole="2", atoms="200000000")],
+                      retainedClaims=[], queuedNativePayouts=[dict(sompi="11")])
+        result = prep.market_summary(origin, report)
+        self.assertEqual(result["queuedSompi"], "11")
+        self.assertFalse(result["marketSettlementVerified"])
+        for edit in (lambda p: p.update(selectedBlock=cp["block"]), lambda p: p.update(palwRoot=digest(4)),
+                     lambda p: p["models"][0]["convertedAmounts"].update(retiredAtoms="4"),
+                     lambda p: p["models"][0]["convertedAmounts"].update(realSompi="9"),
+                     lambda p: p["legacyHoldings"].clear(), lambda p: p["legacyHoldings"][0].update(whole="3"),
+                     lambda p: p["legacyHoldings"].append(p["legacyHoldings"][0])):
+            bad = deepcopy(report)
+            edit(bad)
+            with self.assertRaises(ValueError):
+                prep.market_summary(origin, bad)
+
+    def test_native_reward_rows_and_totals(self):
+        origin, packet = setup_packet()
+        for k in ("migration", "inventory"):
+            packet["assets"][k]["rights"][1]["kind"] = "reward"
+        for count, amount in ((0, "200"), (1, "199"), (1, "200")):
+            origin.update(liveRows=count, liveSompi=amount)
+            packet["source"] = deepcopy(origin)
+            if count == 1 and amount == "200":
+                prep.review(origin, packet)
+            else:
+                with self.assertRaisesRegex(ValueError, "live native rewards differ"):
+                    prep.review(origin, packet)
+
+    def test_capture_accounting_and_parent_are_distinct(self):
+        before = snapshot(30039, 30039, "a" * 128)
+        data = b"parent"
+        cp = before["checkpoint"]
+        amounts = dict(createdSompi="6", movedSompi="2", burnedSompi="1", liveSompi="3")
+        record = dict(before=before, after=deepcopy(before), diagnosticOnly=True,
+                      parentCarriage=dict(parent=cp["parent"], root=cp["parentStateRoot"],
+                                          bytes=len(data), sha256=sha256(data).hexdigest()),
+                      tipAccounting=dict(vestingStateRoot="d" * 128, amounts=amounts, counts=dict(liveRows=1, tipDaa=30039)),
+                      parentObligations=dict(courtRowsSha256="1" * 64))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            export = path / "capture.json"
+            parent = path / "parent.borsh"
+            parent.write_bytes(data)
+            export.write_text(json.dumps(record))
+            self.assertEqual(prep.source(path)["liveSompi"], "3")
+            for edit in (lambda p: p["after"]["nodes"][0].update(importEpoch=1),
+                         lambda p: p["parentCarriage"].update(parent=cp["block"]),
+                         lambda p: p["tipAccounting"]["counts"].update(liveRows=True),
+                         lambda p: p["tipAccounting"]["amounts"].update(liveSompi="03"),
+                         lambda p: p["tipAccounting"]["amounts"].update(movedSompi="3")):
+                bad = deepcopy(record)
+                edit(bad)
+                export.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    prep.source(path)
+            export.write_text(json.dumps(record))
+            parent.write_bytes(data + b"x")
+            with self.assertRaisesRegex(ValueError, "parent export mismatch"):
+                prep.source(path)
+            export.write_text('{"k": 1, "k": 1}')
+            with self.assertRaisesRegex(ValueError, "duplicate_json_key"):
+                prep.load(export)
+
+
+if __name__ == "__main__":
+    unittest.main()

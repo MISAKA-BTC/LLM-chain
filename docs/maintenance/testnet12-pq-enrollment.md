@@ -1,0 +1,46 @@
+# Testnet12 復旧名簿・旧資産移行の準備
+
+公開発効は保留中。ここで扱うのは公開記録の照合用データ。署名、鍵生成、登録送信、送金、DB更新、発効予約は行わない。入力票には秘密鍵・seed・パスフレーズ・署名原文・個人情報を入れない。登録済み公開鍵と公開記録の参照値だけを扱う。
+
+## 基準点と限界
+
+2026年12月15日 05時35分59秒 JST の公開4台の選択先端は DAA 30,039、Blue 123,089。採取時の `capture.json` の SHA-256 は `8d47129a6abede243e0c460f0c54e1953f08f38477ab5f1b837a751a0751a77b`。先端会計の未成熟報酬68行、18,852,985,889,712 sompi。先端が認証した **親** の PALW 資料 `parent.borsh` は671,889バイト、SHA-256 は `8b34bbfe8d7b424c48295b7811492ea5947cb96dd09ff230a8e484499900fe75`。親の義務関連91行には補助記録も含む。個別Court数とは区別する。先端の決済照会では未処理anchor 15、未認証Final anchor 6。旧注文の未精算件数は別途集計が必要。
+
+親資料の再検査では DAA 30,038 の7モデル行で、同一の旧所有者IDに属する2市場のPOSITIONを確認した。行 `ebf44d0aa…` は10,000単位、`f1c5635c6…` は198単位。各市場の発行量が保有・在庫・償却の和と一致し、実準備金は拘束下限以上だった。残存Claim 83件の内訳は voided 62、receipt_licensed 15、final 6。親のNative支払キューは0件。これらは旧所有権の移行認可やEVM精算完了の証拠にはならない。後続ブロックでの変更も照合する。
+
+この基準点は資料作り専用。先の DAA 30,036 の観測に基づく30,236には発効予約がない。再開時には4台で正規の選択状態、移行を認める期間、旧所有権、nonce、世代を取り直す。別枝・別世代・過去の記録を現在の許可に読み替えない。
+
+## 入力票と照合
+
+ローカル配布フォルダでは `SHA256SUMS` に照合用ファイルを列挙した。原本を保管し、作業用コピーで編集する。Python 3.11以降を使用する。リポジトリから実行する場合は `scripts/ops/testnet12_pq_prepare.py` と採取先ディレクトリを指定する。
+
+```sh
+shasum -a 256 -c SHA256SUMS
+python3 -B testnet12_pq_prepare.py --directory data1 --market data1/market.json
+cp -n preparation.json working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --gaps working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --commitments working.json
+python3 -B testnet12_pq_prepare.py --directory data1 --check working.json
+```
+
+- `preparation.json` の `source` は変更しない。`row-fields.json` は配列に入れる1行の書式見本。nullのまま提出しない。識別子は明示のない限り非ゼロの64バイトを小文字16進128桁で記す。SHA-256の参照は64桁。参照先の公開記録は独立に入手して検証する。
+- `--gaps` は未記入の欄を一括で表示する。空欄なしでも、入力の妥当性や権利の全件性は判定しない。
+- `--commitments` は復旧の版・世代・名簿・計画の入力後に、登録記録と比較するための未署名の2値を計算する。計算値だけで登録を証明できない。現物と照合した値を `recovery.roster_commitment` と `recovery.plan.commitment` に記入する。
+- `--check` は不足・矛盾があれば終了2。終了0も入力の構造と整合の確認に限る。署名、鍵所持、運営独立性、登録の正規履歴、全資産の網羅、予約の実在は別に検証する。`activationAllowed` と `signaturesVerified` は常に false。
+- 再採取にはリポジトリの通常の観測用依存が必要。許可済みの異なる4台へのローカル転送を用いて `--directory 新規保存先 --capture PORT1 PORT2 PORT3 PORT4` を実行する。前後で選択先端やimport世代が変わった記録は使えない。`--directory 新規保存先 --template` で入力票を作り直す。
+- 同じ親の `palw-market-migration-audit --testnet12 parent.borsh 親PALWルート` の出力を `--directory data1 --market ファイル名` で照合できる。親のモデル、旧POSITION、残存Claim、支払キューの確認に限る。EVMの精算・次の子で実行する処理の完了は別途照合する。
+
+## 復旧担当の登録資料
+
+1. 認証済みの選択状態から `prior_policy`、`crypto_generation`、`roster_generation` を取得する。各席に登録順のseat ID、operator ID、SLH-DSA-SHAKE-256s公開鍵64バイト、所持証跡・独立管理証跡それぞれのHash64を記す。席・運営者・鍵・証跡の使い回しは拒否する。名簿全体の独立検証記録のSHA-256を `enrollmentEvidence` に記す。
+2. 事前登録するEmergencyFallbackPlanの制限、凍結時policy、後継policy、後継descriptorの各IDと最低予告幅を記入する。暗号停止後の独立復旧に旧方式の署名を必須としない。参照実装は `crypto/pq-auth/src/governance_draft.rs` と `consensus/core/src/config/params/pq_fence.rs`。
+3. 4席は空欄の例。正規名簿を認証された順序・人数で使う。7席中5票は署名だけで595,840 Massとなり、現行の同一ブロック上限500,000を超える。人数・定足数は変更しない。4席中3票でも費用、共有予約、検証量、実際の収録を確認する。
+4. `capacity` には実際のフレーム上限バイト数、freeze・activationごとに票断片を除く費用取引全体の一時Massと既予約分を記す。freezeの費用policyは `ML-DSA-87` または `ML-DSA-87 AND SLH-DSA-SHAKE-256s`。V1の分割搬送と限定復旧費用は隔離用。推算残量を公開収録実績には含めない。
+
+## 所有者・移行・凍結資料
+
+1. `assets.inventory` は旧台帳から独立に出力する。`coverage` の全16分類に、該当なしを含め集計根拠のSHA-256を置く。全体の別検証記録のSHA-256は `inventoryEvidence`。権利ID、資産、所有者、条件の各Hash64と最小単位の数量（非負整数の10進文字列）を記す。この票の `reward` はNativeのlive行ごとに1件、単位はsompi。合計と行数の両方を照合する。別の未払責任は `obligations` にも原契約で記録する。
+2. `assets.migration` に同じ権利を過不足なく記し、移行は `migrate`、未移行は `freeze` とする。凍結では旧所有者を維持する。`obligations` は契約・受益者・責任主体・原期限・旧読取規則・金額・状態を両側で維持する。状態は `pending`、`contested`、`matureUnpaid`。
+3. `registrations` は移行する旧所有者ごとに1件。旧所有者、新受取人、PQ鍵、同意本文はHash64、旧認可・新鍵所持の署名資料と独立検証記録は各SHA-256。`ownerRecords` の1件に同一本文が認めた全権利IDを列挙し、登録と同じ相手・鍵・本文・検証記録に加えてnetwork、genesis、基準ブロック、nonce、期限DAAを拘束する。公開時には原文・署名・所有者登録台帳を照合する。これらのJSON自体は署名対象や新しい合意形式を定めない。
+4. 両側の `market` に旧注文・返金・売却代金・未精算・次の子での精算・繰延返金・手数料の照合記録SHA-256と全件数を記す。未確認はnullのまま保留する。未完了をゼロ扱いしない。
+5. RFC-0020 §12.7に従い、旧履歴・新旧規則・境界親・実際の旧資産・復旧・IBD・4台一致と配布物を検証する。公開発効は保留の解除と新たな明示判断を要する。
