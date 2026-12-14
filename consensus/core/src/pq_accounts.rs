@@ -32,6 +32,44 @@ pub struct LaunchRules {
     pub recovery_generation: u64,
 }
 
+impl LaunchRules {
+    /// Reject malformed profiles before the first PQ block. Keep the contract
+    /// checks aligned with kaspa_evm::pq_assets::reviewed_contracts. Actual
+    /// runtime code and branch occupancy still require selected-state checks.
+    pub fn validate_pins(&self) -> std::result::Result<(), &'static str> {
+        use std::collections::BTreeSet;
+
+        if !misaka_pq_auth::freeze::valid_roster(self.recovery_roster) || self.recovery_roster.contains(&[0; 64]) {
+            return Err("PQ launch requires a fixed 3f+1 recovery roster with distinct nonzero SLH keys");
+        }
+        if self.legacy_reserved.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err("PQ legacy reservations must be unique and sorted");
+        }
+        let mut addresses = BTreeSet::new();
+        for pin in self.contracts {
+            if !addresses.insert(pin.address) || protocol_address(pin.address) {
+                return Err("PQ contract pin duplicates an address or overlaps a protocol handler");
+            }
+            if self.legacy_reserved.binary_search(&pin.address).is_ok() {
+                return Err("PQ contract pin overlaps a legacy reservation");
+            }
+            if pin.runtime_hash == [0; 32] || pin.runtime_hash == crate::evm::EVM_EMPTY_CODE_HASH.as_bytes() {
+                return Err("PQ contract pin requires a nonempty runtime code hash");
+            }
+        }
+        // Resolve forward references only after collecting every reviewed address.
+        for pin in self.contracts {
+            let mut delegates = BTreeSet::new();
+            for &target in pin.delegates {
+                if !addresses.contains(&target) || !delegates.insert(target) {
+                    return Err("PQ delegates must be distinct reviewed contracts");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Leased exact-block state for read-only execution. Its registry lives for
 /// the whole call, including all gas-estimation probes.
 pub struct SimulationState {
@@ -369,6 +407,39 @@ mod tests {
     use super::*;
     use crate::palw_kernel_route_v1::palw_kernel_route_policy_v1;
     use misaka_palw_kernel::rows::LedgerScalarsV1;
+
+    #[test]
+    fn launch_pins_check_roster_reservations_and_all_delegate_targets_at_startup() {
+        const EMPTY: [u8; 32] = crate::evm::EVM_EMPTY_CODE_HASH.as_bytes();
+        const TARGET: ContractPin = ContractPin { address: [12; 20], runtime_hash: [1; 32], delegates: &[] };
+        const PROXY: ContractPin = ContractPin { address: [13; 20], runtime_hash: [2; 32], delegates: &[TARGET.address] };
+        let profile = LaunchRules {
+            activation_daa: 50,
+            slh_verify_gas: 100u64.try_into().unwrap(),
+            contracts: &[PROXY, TARGET],
+            legacy_reserved: &[[10; 20], [11; 20]],
+            recovery_roster: &[[1; 64], [2; 64], [3; 64], [4; 64]],
+            recovery_generation: 1,
+        };
+        assert_eq!(profile.validate_pins(), Ok(()));
+        assert_eq!(LaunchRules { contracts: &[], ..profile }.validate_pins(), Ok(()));
+        for invalid in [
+            LaunchRules { recovery_roster: &[[0; 64], [2; 64], [3; 64], [4; 64]], ..profile },
+            LaunchRules { recovery_roster: &[[1; 64], [1; 64], [3; 64], [4; 64]], ..profile },
+            LaunchRules { recovery_roster: &[[1; 64], [2; 64], [3; 64]], ..profile },
+            LaunchRules { legacy_reserved: &[[11; 20], [10; 20]], ..profile },
+            LaunchRules { legacy_reserved: &[[10; 20], [10; 20]], ..profile },
+            LaunchRules { legacy_reserved: &[TARGET.address], ..profile },
+            LaunchRules { contracts: &[TARGET, TARGET], ..profile },
+            LaunchRules { contracts: &[PROXY], ..profile },
+            LaunchRules { contracts: &[TARGET, ContractPin { delegates: &[TARGET.address, TARGET.address], ..PROXY }], ..profile },
+            LaunchRules { contracts: &[ContractPin { address: [0; 20], ..TARGET }], ..profile },
+            LaunchRules { contracts: &[ContractPin { runtime_hash: [0; 32], ..TARGET }], ..profile },
+            LaunchRules { contracts: &[ContractPin { runtime_hash: EMPTY, ..TARGET }], ..profile },
+        ] {
+            assert!(invalid.validate_pins().is_err(), "accepted invalid launch profile {invalid:?}");
+        }
+    }
 
     #[test]
     fn snapshot_scans_only_exact_account_and_freeze_rows() {
