@@ -536,10 +536,72 @@ def run_in_namespace(cfg, run, parent, input_digest):
     sync_directory(run)
 
 
+def archive_inputs(path, output):
+    cfg = read(path)
+    only_fields(cfg, ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
+                      "profile", "profileSha256", "pin", "pinSha256"), "archival preflight")
+    backup = canonical(cfg["backup"])
+    need(backup_manifest_sha(backup) == exact_hex(cfg["backupManifestSha256"], 64, "backup digest"),
+         "unexpected archive manifest")
+    need(output.is_dir() and not output.is_relative_to(backup) and not backup.is_relative_to(output)
+         and not path.is_relative_to(backup), "work area must be separate from backup")
+    for key in ("binary", "profile", "pin"):
+        source = canonical(cfg[key])
+        need(source.is_file() and not source.is_relative_to(backup)
+             and sha(source) == exact_hex(cfg[key + "Sha256"], 64, key), f"changed archival input: {key}")
+    need(os.access(cfg["binary"], os.X_OK), "archive tool is not executable")
+    need(type(cfg["minimumFreeBytes"]) is int and cfg["minimumFreeBytes"] >= MIN_FREE, "insufficient reserve")
+    cfg["checkpoint"] = pin = read(cfg["pin"])
+    only_fields(pin, ("genesis", "params", "schedule", "block", "parent", "blue", "daa",
+                      "utxoCommitment", "parentStateRoot", "vestingStateRoot"), "independent pin")
+    for key in ("genesis", "params", "schedule", "block", "parent", "utxoCommitment", "parentStateRoot", "vestingStateRoot"):
+        exact_hex(pin[key], 64 if key in ("params", "schedule") else 128, key)
+    need(all(type(pin[k]) is int and 0 < pin[k] < 2**64 for k in ("blue", "daa")), "invalid pinned scores")
+    return cfg
+
+
+def archive_in_namespace(cfg, run, parent, input_digest):
+    prepare_process_limits()
+    backup = Path(cfg["backup"])
+    scope = isolated(parent, backup)
+    area = run / "archive"
+    area.mkdir(mode=0o700)
+    app, copied = overlay_copy(area, cfg)
+    for key in ("binary", "profile", "pin"):
+        need(sha(cfg[key]) == cfg[key + "Sha256"], f"changed {key} before audit")
+    started = time.monotonic()
+    try:
+        with (run / "market.json").open("xb") as out, (run / "market.log").open("xb") as err:
+            status = subprocess.run([cfg["binary"], app / DATA_DIRECTORY, cfg["profile"], cfg["pin"]],
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=area).returncode
+    finally:
+        need(sha(backup / "files.json") == cfg["backupManifestSha256"], "archive manifest changed")
+        total = verify_tree(backup / "datadir", read(backup / "files.json"))
+        need(total == copied["bytes"], "archive changed")
+        save(run / "preserved.json", dict(manifestSha256=cfg["backupManifestSha256"], bytes=total,
+                                          files=copied["files"], namespace=scope))
+    need(status == 0, f"archival audit unavailable (exit {status}), inspect market.log")
+    report = read(run / "market.json")
+    pin = cfg["checkpoint"]
+    need(report["activationAllowed"] is False and report["scope"] == "recorded_market_liabilities_only"
+         and all(report[k] == pin[k] for k in ("genesis", "params", "schedule", "block", "blue", "daa", "vestingStateRoot")),
+         "wrong market audit scope or anchor")
+    exact_hex(report["reconciliation"], 128, "market reconciliation")
+    need(all(type(report[k]) is int and report[k] == 0 for k in ("openOrders", "unpaidRefunds", "unpaidSales", "unsettledLegs")),
+         "recorded liabilities remain")
+    save(run / "receipt.json", dict(schema="misaka.recorded-market-audit/v1", activationAllowed=False,
+         marketSettlementVerified=False, inputSha256=input_digest, pinSha256=cfg["pinSha256"],
+         binarySha256=cfg["binarySha256"], profileSha256=cfg["profileSha256"],
+         reportSha256=sha(run / "market.json"), sourceManifestSha256=cfg["backupManifestSha256"],
+         seconds=time.monotonic() - started, freeAfter=check_space(run, cfg)))
+    sync_directory(run)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output-parent", type=Path, required=True, help="writable work volume outside the backup")
+    parser.add_argument("--market-archive", action="store_true", help="only inspect recorded liabilities on a fresh overlay")
     parser.add_argument("--execute", action="store_true", help="run the private Linux migration verification")
     parser.add_argument("--namespace-child-of", type=int, help=argparse.SUPPRESS)
     parser.add_argument("--child-input-sha256", help=argparse.SUPPRESS)
@@ -550,14 +612,15 @@ def main():
     path = canonical(args.input)
     output = canonical(args.output_parent)
     input_pin = sha(path)
-    cfg = validate(path, output)
+    cfg = archive_inputs(path, output) if args.market_archive else validate(path, output)
     check_space(output, cfg)
     if args.namespace_child_of is not None:
         need(args.execute and args.namespace_child_of > 1 and input_pin == args.child_input_sha256
              and output.name.startswith("migration-run-") and not any(output.iterdir()),
              "invalid or used migration namespace input")
         try:
-            run_in_namespace(cfg, output, args.namespace_child_of, input_pin)
+            execute = archive_in_namespace if args.market_archive else run_in_namespace
+            execute(cfg, output, args.namespace_child_of, input_pin)
         except BaseException as error:
             save(output / "failed.json", dict(outcome="failed", inputSha256=input_pin, expectedCheckpoint=cfg["checkpoint"],
                                               reason=str(error)))
@@ -573,6 +636,8 @@ def main():
                sys.executable, "-B", str(Path(__file__).resolve()), "--input", str(path),
                "--output-parent", str(run), "--execute", "--namespace-child-of", str(os.getpid()),
                "--child-input-sha256", input_pin]
+    if args.market_archive:
+        command.append("--market-archive")
     process = subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
                                env=dict(PATH=SYSTEM_PATH, LANG="C", HOME=str(run)))
     try:
@@ -580,7 +645,7 @@ def main():
     except KeyboardInterrupt:
         os.killpg(process.pid, signal.SIGTERM)
         try:
-            process.wait(timeout=cfg["shutdownTimeoutSeconds"] + 15)
+            process.wait(timeout=15 if args.market_archive else cfg["shutdownTimeoutSeconds"] + 15)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()

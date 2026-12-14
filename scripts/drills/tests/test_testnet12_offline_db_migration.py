@@ -12,6 +12,53 @@ from testnet12_migration_copy import prepare
 
 
 class OfflineMigration(unittest.TestCase):
+    def test_archive_requires_unchanged_pin_and_complete_scores(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            backup, output = root / "backup", root / "output"
+            backup.mkdir()
+            output.mkdir()
+            cfg = dict(backup=str(backup), backupManifestSha256="a"*64, minimumFreeBytes=migration.MIN_FREE)
+            pin = dict.fromkeys(("genesis", "block", "parent", "utxoCommitment", "parentStateRoot", "vestingStateRoot"), "b"*128)
+            pin.update(params="c"*64, schedule="d"*64, blue=4, daa=3)
+            for key in ("binary", "pin", "profile"):
+                path = root / key
+                path.write_text(json.dumps(pin if key == "pin" else {}))
+                path.chmod(0o700)
+                cfg[key], cfg[key+"Sha256"] = str(path), migration.sha(path)
+            path = root / "input"
+            path.write_text(json.dumps(cfg))
+            with patch.object(migration, "backup_manifest_sha", return_value="a"*64):
+                self.assertEqual(migration.archive_inputs(path, output)["checkpoint"], pin)
+                (root / "pin").write_text(json.dumps(dict(pin, daa=True)))
+                with self.assertRaisesRegex(ValueError, "changed archival input"):
+                    migration.archive_inputs(path, output)
+                cfg["pinSha256"] = migration.sha(root / "pin")
+                path.write_text(json.dumps(cfg))
+                with self.assertRaisesRegex(ValueError, "invalid pinned scores"):
+                    migration.archive_inputs(path, output)
+
+    def test_failed_archive_preserves_source_record_without_receipt(self):
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            run = root / "run"
+            run.mkdir()
+            (root / "files.json").write_text("{}")
+            cfg = dict(backup=str(root), backupManifestSha256=migration.sha(root / "files.json"))
+            for key in ("binary", "pin", "profile"):
+                cfg[key], cfg[key+"Sha256"] = str(root / "files.json"), cfg["backupManifestSha256"]
+            with (patch.object(migration, "prepare_process_limits"), patch.object(migration, "isolated", return_value={}),
+                  patch.object(migration, "overlay_copy", return_value=(run, dict(bytes=100, files=2))),
+                  patch.object(migration, "verify_tree", return_value=100) as verify,
+                  patch.object(migration.subprocess, "run", return_value=Mock(returncode=1))):
+                with self.assertRaisesRegex(ValueError, "audit unavailable"):
+                    migration.archive_in_namespace(cfg, run, 10, "d"*64)
+                verify.assert_called_once_with(root / "datadir", {})
+                self.assertEqual(migration.read(run / "preserved.json")["bytes"], 100)
+                self.assertFalse((run / "receipt.json").exists())
+
     def test_checked_carriage_retries_only_named_startup_wait(self):
         from unittest.mock import Mock, patch
         cp = dict(block="a", parent="b", parentStateRoot="c")
