@@ -84,7 +84,14 @@ echo "== [5/6] ML-DSA-87 multisig helper must not be exposed outside txscript (a
 # multisig_redeem_script_mldsa87 is #[doc(hidden)] and P2SH is consensus-disabled in PQ-only, so
 # surfacing it from wallet / CLI / RPC would let a user lock funds. It may only appear inside
 # crypto/txscript (its def + re-export + tests).
-if grep -rn --include="*.rs" "multisig_redeem_script_mldsa87" wallet/ cli/ rpc/ misaka/apps/ misaka/pq/; then
+roots=(wallet cli rpc misaka/apps misaka/pq)
+for root in "${roots[@]}"; do
+  if [[ ! -d "$root" || ! -r "$root" || ! -x "$root" ]]; then
+    echo "  -> FAIL: cannot scan the wallet/CLI/RPC/PQ sources at $root."
+    fail=1
+  fi
+done
+if grep -rn --include="*.rs" "multisig_redeem_script_mldsa87" "${roots[@]}"; then
   echo "  -> FAIL: the ML-DSA-87 multisig helper is referenced outside crypto/txscript (see above)."
   fail=1
 elif [ "$?" -ne 1 ]; then
