@@ -33,6 +33,29 @@
   "marketSha256": "468b4f354129b070f311ca20c6901019d05307e2e8b91d571d04e44100149579",
   "migrationVerified": false,
   "modelLines": 7,
+  "nativeVesting": {
+    "amountsSompi": {
+      "producer": "16967687300778",
+      "reserve": "124",
+      "seat": "1885298588810"
+    },
+    "auditSource": "4b105812551bbbc2fbfae3ef1831d93bf53cded5",
+    "beneficiaryAuthorityVerified": false,
+    "coreArtifactSource": "e8dc118c64b74c27afbf547a015ceaeae45b2d36",
+    "distinctPositivePayoutPayloads": 11,
+    "exportSha256": "e98005335a87122028d1aee02c140284e77f02d9701b55fcf558b9c2d0548a01",
+    "individualPayeeLegs": 372,
+    "linuxAuditBinarySha256": "3dc9f88141ad14bbb2bbdba7ce5b3a9e7fbfedd82150927256a0c6d88f9a409c",
+    "marketOutputUnchanged": true,
+    "matchedExports": 2,
+    "positiveLegCounts": {
+      "producer": 62,
+      "reserve": 62,
+      "seat": 310
+    },
+    "wrongRootRejected": true,
+    "zeroRows": 6
+  },
   "network": "testnet-12",
   "observations": [
     {
@@ -48,11 +71,17 @@
       "start": "2026-12-14T21:51:31.112494+00:00"
     }
   ],
-  "packetSha256": "164c48432ea62e58d7f6cfcba9cb607b238d7c2802e4ee6d09e4a0820806c560",
+  "packetSha256": "97c4c0866ec1132a52af3e0a7d34305aada52d2ee68baafd8844a8c887fd7648",
+  "packetVersion": 3,
+  "previousPacketV2": {
+    "packetSha256": "164c48432ea62e58d7f6cfcba9cb607b238d7c2802e4ee6d09e4a0820806c560",
+    "templateMissingFields": 82,
+    "templateSha256": "014799b866665947bc4853b2b76ccec52675c16dd4ef753d5cccda3321934f2d"
+  },
   "queuedNativePayouts": 0,
   "retainedClaims": 83,
   "scope": "historical_accounting_inventory_only",
   "signaturesVerified": false,
-  "templateMissingFields": 82,
-  "templateSha256": "014799b866665947bc4853b2b76ccec52675c16dd4ef753d5cccda3321934f2d"
+  "templateMissingFields": 1198,
+  "templateSha256": "09e762544cab7c6013b3ef3dff8bb22e6db29081931a07d46cfb5493c7b731e9"
 }
