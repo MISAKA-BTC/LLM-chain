@@ -223,9 +223,6 @@ jobs:
           if (-not (Test-Path $llvm)) { throw "no LLVM at $llvm -- the runner image changed; install LLVM explicitly" }
           "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Run cargo check
-        run: cargo check --locked --tests --benches --target x86_64-pc-windows-msvc
-
       # Compiling is not linking, and the README promises a Windows operator a node they can
       # run. One debug link of the two binaries a Windows host is actually offered -- the node
       # and the operator CLI -- says whether that promise holds.
@@ -245,6 +242,10 @@ jobs:
             Write-Host "--- $exe ---"
             Write-Host ($help -split "`n" | Select-Object -First 5)
           }
+
+      # Keep the operator build independently visible if a workspace test target fails.
+      - name: Run cargo check
+        run: cargo check --locked --tests --benches --target x86_64-pc-windows-msvc
 
   test:
     # **Sharded: one job could not finish the suite.** The whole workspace in one debug-build job ran
