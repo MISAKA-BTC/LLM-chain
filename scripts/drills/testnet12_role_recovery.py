@@ -29,6 +29,24 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def node_stack_prefix():
+    """Match the Mac drill launcher. RUST_MIN_STACK only sizes spawned Rust threads."""
+    if sys.platform != "darwin":
+        return []
+    import resource
+
+    minimum = 65_520 * 1024
+    soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    require(hard == resource.RLIM_INFINITY or hard >= minimum, "Mac node stack ceiling below 65520 KiB")
+    if soft == resource.RLIM_INFINITY or soft >= minimum:
+        return []
+    # The Python host may be unable to grow its own main thread stack. The clean
+    # child sets its soft limit before exec, preserving its PID and argv verbatim.
+    return ["/bin/bash", "--noprofile", "--norc", "-c",
+            'ulimit -S -s 65520 && exec "$@"', "role-recovery"]
+
+
+
 def save(path, value):
     with path.open("x") as stream:
         json.dump(value, stream, indent=2)
@@ -179,6 +197,17 @@ class Recovery:
                        self.review["roleReleaseV2"]["pin"], self.packet["profile"],
                        dict(path=self.review["profile"][1], sha256=self.review["profile"][2])):
             self.pins[record["path"]] = record["sha256"]
+        # Preserve the full original launch chain even when a second binary
+        # is being compared on independent copies of the closed database.
+        self.binary = self.review["tools"]["node"]["path"]
+        if args.candidate_node is not None:
+            path = args.candidate_node
+            require(path.resolve(strict=True) == path and path.is_file() and os.access(path, os.X_OK)
+                    and not path.is_relative_to(control.SESSION) and str(path) not in self.pins,
+                    "use an independent absolute candidate binary path")
+            require(control.digest(path) == args.candidate_sha256, "candidate digest differs")
+            self.binary = str(path)
+            self.pins[self.binary] = args.candidate_sha256
         self.seen = set()
         self.expected = None
         self.check_inputs()
@@ -214,6 +243,7 @@ class Recovery:
 
     @contextmanager
     def launch(self, label, app, slot, archival, donor=False, receiver=False):
+        prefix = node_stack_prefix()
         self.capacity()
         self.check_inputs()
         flags = self.routes.PORT_FLAGS
@@ -228,17 +258,18 @@ class Recovery:
             tail.append("--unsaferpc")
         if archival:
             tail.append("--archival")
-        argv = [self.review["tools"]["node"]["path"],
+        argv = [self.binary,
                 *self.routes.assemble_argv(self.review, "successorNodes", tail)]
         env = dict(HOME=str(self.out), PATH="/usr/bin:/bin", RUST_MIN_STACK="67108864", KASPA_TEST_CLOCK_ISOLATED="1",
                    MISAKA_PAID_DEVNET_CLOCK=str(self.clock), MISAKA_PAID_DEVNET_CLOCK_FROM_MS=str(self.origin_ms))
         log = self.out / f"{label}.log"
         with log.open("xb") as stream:
-            child = subprocess.Popen(argv, env=env, cwd=self.out, stdin=subprocess.DEVNULL,
+            child = subprocess.Popen(prefix + argv, env=env, cwd=self.out, stdin=subprocess.DEVNULL,
                                      stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
             node = Node(child, ports, log)
+            observed = False
             try:
-                save(self.out / f"{label}-start.json", dict(argv=argv, pid=child.pid, startedNs=time.time_ns()))
+                save(self.out / f"{label}-start.json", dict(argv=argv, stackPrefix=prefix, pid=child.pid, startedNs=time.time_ns()))
                 deadline = time.monotonic() + 240
                 while True:
                     require(child.poll() is None and time.monotonic() < deadline, f"{label} startup failed")
@@ -260,16 +291,20 @@ class Recovery:
                     adjacency(node)
                     save(self.out / f"{label}-ready.json", dict(peer=node.peer, sink=node.sink(), pid=child.pid))
                     yield node
+                    observed = True
             finally:
                 blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {
                     signal.SIGALRM, signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
                 try:
-                    code = stop(child)
+                    exited = child.poll() is not None
+                    code = child.returncode if exited else stop(child)
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
                 save(self.out / f"{label}-exit.json", dict(pid=child.pid, endedNs=time.time_ns(),
-                                                          exitCode=code, logSha256=self.c.digest(log)))
-                require(code == 0, f"{label} failed shutdown")
+                                                          exitCode=code, exitedBeforeStop=exited, logSha256=self.c.digest(log)))
+                # Keep the original startup/RPC error when the child has already exited.
+                if observed:
+                    require(not exited and code == 0, f"{label} exited early or failed shutdown (exit {code})")
                 self.c.no_open(app / "misaka-devnet-1/datadir")
 
     def compare(self, node, mode, archival):
@@ -367,8 +402,14 @@ def main():
     parser.add_argument("--base-port", type=int, default=41800)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--allow-partial", action="store_true", help="diagnostics only, missing events still fail")
+    parser.add_argument("--candidate-node", type=Path, help="isolated recovery comparison only, requires --candidate-sha256")
+    parser.add_argument("--candidate-sha256", help="independently recorded SHA-256 of the comparison node")
     args = parser.parse_args()
+    if (args.candidate_node is None) != (args.candidate_sha256 is None):
+        parser.error("candidate node and SHA-256 must be supplied together")
     os.umask(0o077)
+    if args.execute:
+        node_stack_prefix()
     require(args.additional_growth_bytes > 0 and not any(args.destination.iterdir()), "need allowance and empty destination")
     c, routes = load_controls(args.control_dir)
     plan = c.prepare(args.destination, args.additional_growth_bytes)
@@ -376,6 +417,12 @@ def main():
     require(plan["capacityGate"] == "MEETS_SUPPLIED_BOUND", "insufficient destination capacity")
     recovery = Recovery(args, c, routes, plan)
     recovery.capacity()
+    if args.candidate_node is not None:
+        comparison = dict(original=recovery.review["tools"]["node"],
+                          candidate=dict(path=recovery.binary, sha256=args.candidate_sha256))
+        print(json.dumps(comparison), flush=True)
+        if args.execute:
+            save(args.destination / "comparison.json", comparison)
     if not args.execute:
         return int(bool(plan["missingEvents"]))
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):

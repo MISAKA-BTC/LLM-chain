@@ -1,15 +1,46 @@
+import json
 import signal
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import testnet12_role_recovery as recovery
 
 
 class RoleRecovery(unittest.TestCase):
+    def test_mac_stack_before_node_launch(self):
+        import resource
+        ceiling = 65520 * 1024
+        with patch.object(recovery.sys, "platform", "darwin"), patch.object(resource, "getrlimit") as get:
+            get.side_effect = [(8176 * 1024, ceiling), (ceiling, ceiling), (8192, 8192)]
+            prefix = recovery.node_stack_prefix()
+            self.assertEqual(prefix[0], "/bin/bash")
+            self.assertEqual(recovery.node_stack_prefix(), [])
+            with self.assertRaisesRegex(RuntimeError, "ceiling"):
+                recovery.node_stack_prefix()
+
+    def test_early_exit_preserves_startup_error_and_records_status(self):
+        with tempfile.TemporaryDirectory() as out, patch.object(recovery, "node_stack_prefix", return_value=[]), \
+                patch.object(recovery.subprocess, "Popen") as start:
+            child = start.return_value
+            child.poll.return_value = child.returncode = -6
+            child.pid = 11
+            probe = SimpleNamespace(capacity=Mock(), check_inputs=Mock(), out=Path(out), binary="fixture",
+                                    routes=SimpleNamespace(PORT_FLAGS={}, assemble_argv=lambda *args: []),
+                                    review=None, clock="offline", origin_ms=1,
+                                    c=SimpleNamespace(digest=lambda _: "hash", no_open=Mock()))
+            with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                with recovery.Recovery.launch(probe, "fixture", Path(out), 0, False):
+                    self.fail("dead process became ready")
+            record = json.loads((Path(out) / "fixture-exit.json").read_bytes())
+            self.assertTrue(record["exitedBeforeStop"])
+            self.assertEqual(record["exitCode"], -6)
+            child.send_signal.assert_not_called()
+
     def test_last_attempt_requires_matching_complete_lines(self):
         peer = "127.0.0.1:40800"
         start = f"IBD started with peer {peer}\n"
