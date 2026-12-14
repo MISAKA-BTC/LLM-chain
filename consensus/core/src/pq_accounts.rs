@@ -328,6 +328,17 @@ impl PalwKernelRouteStateV1 {
         Ok(PalwDeltaEntryV2::KernelRouteRow { table: TABLE, key: FREEZE.to_vec(), old: None, new: Some(borsh::to_vec(&record)?) })
     }
 
+    /// At migration, a reserved legacy right or contract may never be
+    /// reinterpreted as an enrolled sender, even in an imported registry.
+    pub(crate) fn check_t12_occupancy(&self, reserved: &[[u8; 20]], contracts: &[ContractPin]) -> Result<()> {
+        for address in reserved.iter().copied().chain(contracts.iter().map(|pin| pin.address)) {
+            if self.pq_address_bound(address)? {
+                return Err(invalid("T12 owner collides with a frozen right or contract"));
+            }
+        }
+        Ok(())
+    }
+
     /// Reverse lookup for a recipient of a protected asset. Decode verifies the
     /// full owner against the internal address on the same branch.
     pub fn pq_address_bound(&self, address: [u8; 20]) -> Result<bool> {
@@ -574,6 +585,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(served.pq_account(owner, address).unwrap(), Some(row));
+        assert!(served.check_t12_occupancy(&[[9; 20]], &[]).is_ok());
+        assert!(served.check_t12_occupancy(&[address], &[]).is_err());
+        let contract = ContractPin { address, runtime_hash: [1; 32], delegates: &[] };
+        assert!(served.check_t12_occupancy(&[], &[contract]).is_err());
         assert_eq!(restored.aux_root(), route.aux_root());
         assert_eq!(restored.pq_account(owner, address).unwrap(), Some(row));
         assert!(restored.pq_account(network, address).unwrap().is_none());

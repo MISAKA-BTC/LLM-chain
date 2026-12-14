@@ -362,6 +362,8 @@ impl CheckedFence {
             {
                 return Err("PQ selected parent commitments differ");
             }
+            route.check_t12_occupancy(self.profile.legacy_reserved, self.profile.contracts)
+                .map_err(|_| "PQ address occupied by an old right or contract")?;
             check_pq_market_drain(state)?;
         }
         Ok(phase)
