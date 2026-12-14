@@ -16,11 +16,12 @@ use crate::{
     tx::{TransactionOutpoint, UtxoEntry, VerifiableTransaction},
     utxo::{utxo_collection::UtxoCollection, utxo_diff::UtxoDiff},
 };
+pub use misaka_pq_auth::governance_draft::transport::Binding;
 use misaka_pq_auth::{
     account::recovery_fee::{Context, Operation},
     governance_draft::{
         Authority as DecisionPurpose, EmergencyPlan, FrozenDecision, VerifiedFreeze,
-        transport::{self, Binding, Purpose},
+        transport::{self, Purpose},
     },
 };
 use std::{collections::HashSet, io};
@@ -51,6 +52,25 @@ fn matches(bytes: &[u8], purpose: u8) -> bool {
         && counts[0] <= counts[1]
         && (3..=64).contains(&counts[1])
 }
+/// Decode the locator from the original fee transaction, not the archive.
+/// This checks shape only. All authorization checks still apply at replay.
+pub fn binding_from_payload(bytes: &[u8]) -> Option<Binding> {
+    let purpose = match *bytes.get(LABEL.len())? {
+        b'F' if is_freeze_payload(bytes) => Purpose::Freeze,
+        b'A' if is_activation_payload(bytes) => Purpose::Activate,
+        _ => return None,
+    };
+    let body = &bytes[LABEL.len() + 1..];
+    Some(Binding {
+        purpose,
+        decision: Hash64::from_bytes(body[..64].try_into().ok()?),
+        manifest: Hash64::from_bytes(body[64..128].try_into().ok()?),
+        ordered_digest: Hash64::from_bytes(body[128..192].try_into().ok()?),
+        frame_count: body[192],
+        vote_count: body[193],
+    })
+}
+
 pub fn is_activation_payload(bytes: &[u8]) -> bool {
     matches(bytes, b'A')
 }
@@ -271,6 +291,11 @@ pub struct ActivationView<'a> {
     maturity: u64,
 }
 impl<'a> ActivationView<'a> {
+    /// Original, immutable inputs. Access alone does not establish acceptance.
+    pub fn block(&self) -> &Block<'a> {
+        &self.block
+    }
+
     pub fn new(
         params: &Params,
         block: Block<'a>,

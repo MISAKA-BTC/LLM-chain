@@ -13,7 +13,7 @@ use kaspa_consensus_core::{
 };
 
 mod decisions;
-pub use decisions::{ActivationLedger, FreezeLedger};
+pub use decisions::{AcceptedVotes, ActivationLedger, FreezeLedger};
 
 /// Only the validator can publish a branch effect. Replacing this snapshot
 /// or accepting another operation requires an updated selected-state view.

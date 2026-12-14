@@ -90,6 +90,41 @@ fn ordered_digest(frames: &[Vec<u8>]) -> Hash64 {
     blake2b_512_keyed(b"MISAKA/isolated/recovery/ordered-frames/v1", &bytes)
 }
 
+impl Binding {
+    /// Exact extent of the concatenated frame bytes. Both counts and the
+    /// chosen width come from the accepted fee and its original reservation,
+    /// never from an archive row or the local machine's current configuration.
+    pub fn archive_len(self, max_frame_bytes: usize) -> Result<usize, Error> {
+        let n = usize::from(self.vote_count);
+        let count = usize::from(self.frame_count);
+        if !(3..=64).contains(&n) || count != n.div_ceil(rows_per_frame(max_frame_bytes)?) {
+            return Err(Error::InvalidFrame);
+        }
+        Ok(count * HEADER_BYTES + n * SEAT_BYTES)
+    }
+
+    /// Restore only the raw material. No stored signer, vote total or local
+    /// checksum can replace verify_freeze / verify_successor at replay.
+    pub fn restore_frames(self, raw: &[u8], max_frame_bytes: usize) -> Result<Vec<Vec<u8>>, Error> {
+        if raw.len() != self.archive_len(max_frame_bytes)? {
+            return Err(Error::InvalidFrame);
+        }
+        let width = HEADER_BYTES + rows_per_frame(max_frame_bytes)? * SEAT_BYTES;
+        let mut frames = Vec::with_capacity(usize::from(self.frame_count));
+        for (i, part) in raw.chunks(width).enumerate() {
+            let expected = header(self.purpose, self.decision, self.manifest, i as u8, self.frame_count);
+            if !part.starts_with(&expected) {
+                return Err(Error::InvalidFrame);
+            }
+            frames.push(part.to_vec());
+        }
+        if ordered_digest(&frames) != self.ordered_digest {
+            return Err(Error::WrongBinding);
+        }
+        Ok(frames)
+    }
+}
+
 /// Package an already chosen canonical quorum. This only checks shape and
 /// commits the exact bytes. The receiver independently verifies every seat.
 pub fn package(ctx: &FrozenDecision<'_>, votes: &[(u8, &[u8])], max_frame_bytes: usize) -> Result<(Binding, Vec<Vec<u8>>), Error> {
@@ -266,6 +301,19 @@ mod tests {
         assert_eq!(frames[0].len(), CAP);
         assert_eq!(frames.last().unwrap().len(), HEADER_BYTES + SEAT_BYTES);
         assert_eq!(frames.iter().map(Vec::len).sum::<usize>(), q * SEAT_BYTES + frames.len() * HEADER_BYTES);
+        let mut archive = frames.concat();
+        assert_eq!(binding.archive_len(CAP).unwrap(), archive.len());
+        let restored = binding.restore_frames(&archive, CAP).unwrap();
+        assert_eq!(restored, frames);
+        assert!(binding.restore_frames(&archive[..archive.len() - 1], CAP).is_err());
+        assert!(binding.restore_frames(&archive, CAP - 1).is_err());
+        assert!(Binding { frame_count: 0, ..binding }.archive_len(CAP).is_err());
+        assert!(Binding { vote_count: 65, ..binding }.archive_len(CAP).is_err());
+        *archive.last_mut().unwrap() ^= 1;
+        assert_eq!(binding.restore_frames(&archive, CAP), Err(Error::WrongBinding));
+        archive.push(0);
+        assert_eq!(binding.restore_frames(&archive, CAP), Err(Error::InvalidFrame));
+        let frames = restored;
         let started = std::time::Instant::now();
         let frozen = verify_freeze(stop, 17, plan, pin, binding, &frames, CAP).unwrap();
         let freeze_time = started.elapsed();

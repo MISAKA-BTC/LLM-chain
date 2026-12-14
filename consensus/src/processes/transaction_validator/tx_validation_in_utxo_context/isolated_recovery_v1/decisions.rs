@@ -41,6 +41,30 @@ impl<V, E: PartialEq> DecisionLedger<V, E> {
     }
 }
 
+/// A borrow of a successful acceptance. An undone or preflight-only
+/// decision cannot supply archive data. Never serialize an approval bit.
+pub struct AcceptedVotes<'a> {
+    block: &'a kaspa_consensus_core::pq_accounts::native::recovery_fee::transport::Block<'a>,
+}
+
+impl<'a> AcceptedVotes<'a> {
+    pub(crate) fn source(&self) -> &'a kaspa_consensus_core::pq_accounts::native::recovery_fee::transport::Block<'a> {
+        self.block
+    }
+}
+
+impl FreezeLedger<'_> {
+    pub fn accepted_votes(&self) -> Option<AcceptedVotes<'_>> {
+        self.effect.as_ref().map(|_| AcceptedVotes { block: &self.view.block })
+    }
+}
+
+impl ActivationLedger<'_> {
+    pub fn accepted_votes(&self) -> Option<AcceptedVotes<'_>> {
+        self.effect.as_ref().map(|_| AcceptedVotes { block: self.view.block() })
+    }
+}
+
 fn decision_error(error: acceptance::Error) -> TxRuleError {
     match error {
         acceptance::Error::Changed | acceptance::Error::Unavailable => {

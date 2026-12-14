@@ -366,6 +366,7 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     let mut partial = FreezeLedger::new(FreezeView { block: Block { frames: &frames[..1], ..block }, plan });
     assert!(validator.accept_isolated_freeze_v1(&params, &mut partial, &tx, 51, 0, 51).is_err());
     assert!(partial.effect().is_none());
+    assert!(partial.accepted_votes().is_none());
     let mut broken = frames.clone();
     *broken.last_mut().unwrap().last_mut().unwrap() ^= 1;
     let tampered = FreezeView { block: Block { frames: &broken, ..block }, plan };
@@ -438,7 +439,84 @@ fn isolated_recovery_paid_split_freeze_then_successor() {
     assert!(ActivationView::new(&params, scheduled, fee, &view, &prior).is_err());
     assert!(accept(&mut pending).is_err());
     assert!(pending.undo(&effect));
+    assert!(pending.accepted_votes().is_none());
     accept(&mut pending).unwrap();
     assert_eq!(pending.effect(), Some(&effect));
+    // Reopen the actual PALW and block stores. These are private fixtures
+    // with test block IDs, not a connected node, a fork choice or an IBD run.
+    use crate::model::stores::{
+        block_transactions::{BlockTransactionsStoreReader, DbBlockTransactionsStore},
+        palw_state_v2::DbPalwStateV2Store,
+    };
+    use kaspa_consensus_core::hashing::tx::hash;
+    use kaspa_database::prelude::{CachePolicy, ConnBuilder};
+    use rocksdb::WriteBatch;
+    let dir = kaspa_database::utils::get_kaspa_tempdir();
+    let open = || ConnBuilder::default().with_files_limit(10).with_db_path(dir.path().to_owned()).build().unwrap();
+    let (first_id, second_id) = (activate.parent, h(151));
+    const LIMIT: u64 = 500_000;
+    {
+        let db = open();
+        let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(8));
+        let bodies = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Count(8));
+        let first = vec![raw.clone()].into();
+        let mut batch = WriteBatch::default();
+        let initial = batch.size_in_bytes();
+        assert!(store.stage_isolated_recovery_votes(&mut batch, ledger.accepted_votes().unwrap(), 100).is_err());
+        assert_eq!(initial, batch.size_in_bytes());
+        let ticket = store.stage_isolated_recovery_votes(&mut batch, ledger.accepted_votes().unwrap(), LIMIT).unwrap();
+        drop(batch);
+        drop(ticket);
+        assert!(store.isolated_recovery_votes(&first, 0, hash(&raw), WIDTH).unwrap().is_none());
+        for (id, body, votes) in [
+            (first_id, first, ledger.accepted_votes().unwrap()),
+            (second_id, vec![paid.clone()].into(), pending.accepted_votes().unwrap()),
+        ] {
+            let mut batch = WriteBatch::default();
+            bodies.insert_batch(&mut batch, id, body).unwrap();
+            let ticket = store.stage_isolated_recovery_votes(&mut batch, votes, LIMIT).unwrap();
+            db.write(batch).unwrap();
+            drop(ticket);
+        }
+    }
+    let db = open();
+    let store = DbPalwStateV2Store::new(db.clone(), CachePolicy::Count(8));
+    let bodies = DbBlockTransactionsStore::new(db.clone(), CachePolicy::Count(8));
+    let first = bodies.get(first_id).unwrap();
+    let second = bodies.get(second_id).unwrap();
+    assert!(store.isolated_recovery_votes(&first, 1, hash(&raw), WIDTH).is_err());
+    assert!(store.isolated_recovery_votes(&second, 0, hash(&raw), WIDTH).is_err());
+    assert!(store.isolated_recovery_votes(&first, 0, hash(&raw), WIDTH - 1).is_err());
+    let mut forged = raw.clone();
+    forged.inputs[0].signature_script[0] ^= 1;
+    assert_eq!(forged.id(), raw.id());
+    assert!(store.isolated_recovery_votes(&vec![forged].into(), 0, hash(&raw), WIDTH).is_err());
+    let a = store.isolated_recovery_votes(&first, 0, hash(&raw), WIDTH).unwrap().unwrap();
+    let b = store.isolated_recovery_votes(&second, 0, hash(&paid), WIDTH).unwrap().unwrap();
+    let restored = FreezeView { block: Block { frames: a.frames(), binding: a.binding(), ..block }, plan };
+    let mut replay = FreezeLedger::new(restored);
+    let first_tx = PopulatedTransaction::new(&first[0], vec![funds[&point].clone()]);
+    validator.accept_isolated_freeze_v1(&params, &mut replay, &first_tx, 51, 0, 51).unwrap();
+    let replayed = replay.effect().unwrap();
+    assert_eq!(replayed, &prior);
+    let restored_parent =
+        Parent { current: Current::Frozen(replayed), utxos: &replayed.utxos.add, spendable: &replayed.utxos.add, ..next_parent };
+    let second_block = Block { parent: restored_parent, frames: b.frames(), binding: b.binding(), ..next };
+    let mut replay = ActivationLedger::new(ActivationView::new(&params, second_block, fee, &restored, replayed).unwrap());
+    let second_tx = PopulatedTransaction::new(&second[0], vec![replayed.utxos.add[&out].clone()]);
+    validator.accept_isolated_activation_v1(&params, &mut replay, &second_tx, 62, 0, 62).unwrap();
+    assert_eq!(replay.effect(), Some(&effect));
+    let mut duplicate = WriteBatch::default();
+    duplicate.put(b"unrelated", b"preserve");
+    let initial = duplicate.size_in_bytes();
+    assert!(store.stage_isolated_recovery_votes(&mut duplicate, replay.accepted_votes().unwrap(), 1).is_err());
+    assert_eq!(initial, duplicate.size_in_bytes());
+    let ticket = store.stage_isolated_recovery_votes(&mut duplicate, replay.accepted_votes().unwrap(), LIMIT).unwrap();
+    assert_eq!(initial, duplicate.size_in_bytes());
+    drop(duplicate);
+    drop(ticket);
+    assert!(replay.undo(&effect));
+    assert!(replay.accepted_votes().is_none());
+    assert!(ActivationView::new(&params, missing, fee, &restored, replayed).is_err());
     eprintln!("split recovery freeze={:?} activation={:?}", prior.cost, effect.cost);
 }
