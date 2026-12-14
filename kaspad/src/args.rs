@@ -4597,7 +4597,24 @@ impl Args {
         }
 
         args.apply_profile();
+        #[cfg(not(unix))]
+        args.check_custody_platform().map_err(|message| clap::Error::raw(clap::error::ErrorKind::InvalidValue, message))?;
         Ok(args)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn check_custody_platform(&self) -> Result<(), &'static str> {
+        if self.palw_tb1_enroll_dir.is_some() || self.palw_tb1_holder_dir.is_some() {
+            return Err("TB1 enrollment and local holder custody require Unix");
+        }
+        if self.palw_court_worker_dir.is_some() {
+            return Err("--palw-court-worker-dir requires Unix");
+        }
+        #[cfg(feature = "private-integration-config")]
+        if self.private_extra_tb1_holder_dir.is_some() {
+            return Err("the extra private TB1 holder requires Unix");
+        }
+        Ok(())
     }
 
     /// Apply the `--profile` bundle (design §9): fill in the default RPC listeners for

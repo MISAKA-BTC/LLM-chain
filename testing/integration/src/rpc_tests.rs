@@ -1894,6 +1894,13 @@ async fn sanity_test() {
                     assert!(rpc_client.get_precommit_duty_call(None, request).await.is_err());
                 })
             }
+            KaspadPayloadOps::GetMoe3Position => {
+                let rpc_client = client.clone();
+                tst!(op, {
+                    // An empty selected parent must be rejected before any market lookup.
+                    assert!(rpc_client.get_moe3_position_call(None, GetMoe3PositionRequest::default()).await.is_err());
+                })
+            }
             KaspadPayloadOps::GetPalwClassEconomics => {
                 let rpc_client = client.clone();
                 tst!(op, {

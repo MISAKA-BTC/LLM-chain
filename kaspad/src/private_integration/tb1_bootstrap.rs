@@ -9,7 +9,9 @@ use kaspa_consensus_core::{
     palw_g14_gates_v1::palw_private_moe2_tb1_panel_genesis,
     palw_tb1::{bootstrap::Tb1BootstrapPlan, panel_policy::Tb1PanelPolicy, panel_reply_carrier::actor_id},
 };
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::path::Path;
+#[cfg(unix)]
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tb1Profile {
@@ -133,6 +135,12 @@ pub(super) fn params_for_ids(salt: &PalwDrillSaltV1, plan: Hash64, panel: Hash64
     Ok(params)
 }
 
+#[cfg(not(unix))]
+fn read<T: borsh::BorshDeserialize>(_path: &Path) -> Result<T, String> {
+    Err("private TB1 bootstrap file loading requires Unix".into())
+}
+
+#[cfg(unix)]
 fn read<T: borsh::BorshDeserialize>(path: &Path) -> Result<T, String> {
     let file =
         OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).map_err(|e| e.to_string())?;
@@ -256,7 +264,7 @@ fn validate_bootstrap(salt: &PalwDrillSaltV1, plan: &Tb1BootstrapPlan, policy: &
     Ok(params)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use libcrux_ml_dsa::ml_dsa_87::generate_key_pair;

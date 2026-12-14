@@ -498,6 +498,12 @@ pub(crate) fn create_core_with_runtime_inner(
     private_config: Option<kaspa_consensus_core::config::Config>,
     native_custody: Option<crate::palw_native_custody_v3::PalwNativeCustodyHookV3>,
 ) -> (Arc<Core>, Arc<RpcCoreService>) {
+    // Library callers can construct or amend Args without going through the CLI.
+    #[cfg(not(unix))]
+    if let Err(error) = args.check_custody_platform() {
+        eprintln!("{error}");
+        exit(1);
+    }
     let network = args.network();
     let mut fd_remaining = fd_total_budget;
     let utxo_files_limit = if args.utxoindex {
@@ -695,10 +701,12 @@ pub(crate) fn create_core_with_runtime_inner(
             .build(),
     });
 
+    #[cfg(unix)]
     let court_worker = args.palw_court_worker_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open_public(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured public Court worker: {error}"))
     });
+    #[cfg(unix)]
     let tb1_holder = args.palw_tb1_holder_dir.as_ref().map(|dir| {
         crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(dir))
             .unwrap_or_else(|error| panic!("could not start configured TB1 holder: {error}"))
@@ -2016,16 +2024,18 @@ Do you confirm? (y/n)";
 
     // Create an async runtime and register the top-level async services
     let async_runtime = Arc::new(AsyncRuntime::new(args.async_threads));
-    #[cfg(feature = "private-integration-config")]
+    #[cfg(all(unix, feature = "private-integration-config"))]
     if let Some(extra) = &args.private_extra_tb1_holder_dir {
         assert!(config.params.private_paid_qf1(), "extra TB1 holder requires isolated paid rehearsal");
         let holder = crate::palw_tb1_holder::ConfiguredHolder::open(&config.params, std::path::Path::new(extra))
             .unwrap_or_else(|error| panic!("could not start second independent TB1 holder: {error}"));
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
+    #[cfg(unix)]
     if let Some(worker) = court_worker {
         async_runtime.register(Arc::new(worker.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
+    #[cfg(unix)]
     if let Some(holder) = tb1_holder {
         async_runtime.register(Arc::new(holder.service(consensus_manager.clone(), config.clone(), flow_context.clone())));
     }
@@ -2828,6 +2838,23 @@ mod tests {
         let mut argv = vec!["kaspad"];
         argv.extend_from_slice(extra);
         Args::parse(argv).expect("args parse")
+    }
+
+    #[test]
+    fn local_custody_options_require_unix() {
+        Args::parse(["kaspad"]).expect("ordinary node");
+        for option in [
+            "--palw-tb1-enroll-dir=keys",
+            "--palw-tb1-custody-dir=keys",
+            "--palw-tb1-holder-dir=keys",
+            "--palw-court-worker-dir=keys",
+        ] {
+            let parsed = Args::parse(["kaspad", option]);
+            #[cfg(unix)]
+            parsed.expect(option);
+            #[cfg(not(unix))]
+            assert!(parsed.err().expect(option).to_string().contains("Unix"), "{option}");
+        }
     }
 
     /// **ADR-0152 v3.1 H-1 (P2-9 review, finding 6): the mining manager's carrier switch is the

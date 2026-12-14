@@ -1329,6 +1329,7 @@ fn holder_wire_peer(prefix: &TestConsensus, cfg: &Config, root: &std::path::Path
 }
 
 /// Run the daemon holder loop until its peer has mined the complete exchange.
+#[cfg(unix)]
 pub(in crate::pipeline::virtual_processor::tests) async fn send_holder_pair(
     prefix: &TestConsensus,
     cfg: &Config,
@@ -1378,6 +1379,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn send_holder_pair(
 }
 
 /// Mine only P2P-delivered pairs, with every assigned holder connected before the first block.
+#[cfg(unix)]
 pub(in crate::pipeline::virtual_processor::tests) async fn receive_holder_pair<const N: usize>(
     prefix: &TestConsensus,
     cfg: &Config,
@@ -1444,6 +1446,7 @@ pub(in crate::pipeline::virtual_processor::tests) async fn receive_holder_pair<c
 
 /// Relay a funded material pair before either carrier has entered a block.
 /// Each peer opens its own checkpoint, pool, consensus manager and TCP adaptor.
+#[cfg(unix)]
 pub(in crate::pipeline::virtual_processor::tests) async fn relay_material_pair(
     prefix: &TestConsensus,
     cfg: &Config,
