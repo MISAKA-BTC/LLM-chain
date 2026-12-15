@@ -129,6 +129,40 @@ def check_clock(utc_ns, mono_ns):
     require(abs(utc_ns-mono_ns) <= 5_000_000 + mono_ns//2000, 'wall clock drift during observation')
 
 
+def chain_progress(samples, utc, interval_ns):
+    """Endpoint differences within one bound run. A sampled tip need not be a selected ancestor."""
+    if len(samples) < 2:
+        return dict(observed=False, reason='fewer than two in-window cuts')
+    try:
+        check_clock(utc[1] - utc[0], interval_ns)
+        points = []
+        for row in samples:
+            chain = row['chain']
+            at = number(row['observedUnixNs'])
+            require(utc[0] <= at <= utc[1] and (not points or at > points[-1][0]), 'invalid cut time')
+            points.append((at, number(chain['blue']), number(chain['daa']),
+                           number(row['clock']['timestampMs']), number(row['nativeNodeAggregateResidentBytes'])))
+    except (KeyError, TypeError, ValueError) as error:
+        return dict(observed=False, reason=str(error))
+
+    def segment(first, last):
+        a, b = points[first], points[last]
+        return dict(gaps=last-first, utcSpanNs=b[0]-a[0], blueDelta=b[1]-a[1], daaDelta=b[2]-a[2],
+                    networkClockDeltaMs=b[3]-a[3], rssDeltaBytes=b[4]-a[4])
+
+    last = len(points)-1
+    # Split by number of sampled intervals. Report durations separately, without
+    # extrapolating either end or assuming that every intervening block was observed.
+    return dict(observed=True, samples=len(points), firstBlue=points[0][1], lastBlue=points[-1][1],
+                firstDaa=points[0][2], lastDaa=points[-1][2],
+                leadingUtcNs=points[0][0]-utc[0], trailingUtcNs=utc[1]-points[-1][0],
+                largestGapNs=max(b[0]-a[0] for a, b in zip(points, points[1:])),
+                regressions={key: sum(b[i] < a[i] for a, b in zip(points, points[1:]))
+                             for i, key in enumerate(('blue', 'daa', 'networkClock'), 1)},
+                overall=segment(0, last),
+                halves=[segment(0, last//2), segment(last//2, last)] if last >= 2 else [])
+
+
 def resource_cut(samples, kind, manifest, binding, utc):
     """Use UTC for the join only. Do not equate Darwin's different monotonic epochs."""
     require(kind in ('nodes', 'host') and utc[0] < utc[1], 'invalid sampling window')
@@ -308,7 +342,7 @@ def report(runtime, node_samples=None, host_samples=None, mac_samples=None):
     stderr = source / f'worker-{index[1]}.stderr'
     transfers = uploads(attempts, base['genesis'], read(stderr, 16 << 20)
                         if stderr.exists() or stderr.is_symlink() else None)
-    rss, previous_sample = [], 0
+    rss, in_window, previous_sample = [], [], 0
     for line in read(runtime/'resources-and-native-cuts.ndjson', 32 << 20).splitlines():
         row = json.loads(line, object_pairs_hook=distinct)
         observed = number(row['observedUnixNs'])
@@ -320,6 +354,7 @@ def report(runtime, node_samples=None, host_samples=None, mac_samples=None):
                     and sum(number(n) for n in values.values()) == row['nativeNodeAggregateResidentBytes'],
                     'resource sample changed genesis, process set or total')
             rss.append(row['nativeNodeAggregateResidentBytes'])
+            in_window.append(row)
     cuts = {}
     if mac_samples is not None:
         require(node_samples is None and host_samples is None, 'cannot mix raw and split samples')
@@ -345,6 +380,7 @@ def report(runtime, node_samples=None, host_samples=None, mac_samples=None):
     return dict(diagnosticOnly=True, qualification=False, resources=cuts, nodeSha256=digest(binary['sha256'], 64),
                 genesis=base['genesis'], sourceCommit=base['sourceCommit'], clockMode=base['clockMode'],
                 workerSha256=base['workerSha256'], attempts=attempts, timing=timing, minerUploads=transfers, inputs=inputs,
+                sampledChainProgress=chain_progress(in_window, utc, timing['intervalNs']),
                 rssSamples=len(rss), peakSampledEightNodeRssBytes=max(rss, default=None))
 
 

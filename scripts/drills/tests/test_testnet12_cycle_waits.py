@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from testnet12_cycle_waits import check_clock, interval, log_ns, mac_resources, resource_cut, sample_rows, uploads
+from testnet12_cycle_waits import chain_progress, check_clock, interval, log_ns, mac_resources, resource_cut, sample_rows, uploads
 
 
 def beat(n, seconds, text, h):
@@ -32,6 +32,29 @@ class CycleWaits(unittest.TestCase):
         self.assertEqual(a['gaps']['holdToGrant']['totalNs'], 595_000_000_000)
         self.attempts[1]['startNs'] += 1
         self.assertEqual(interval(self.attempts, self.utc, self.lines)['excessNs'], 1)
+
+    def test_sampled_chain_progress_is_signed_with_unobserved_edges(self):
+        rows = [dict(observedUnixNs=t, chain=dict(blue=b, daa=d), clock=dict(timestampMs=c),
+                     nativeNodeAggregateResidentBytes=m)
+                for t, b, d, c, m in [(1, 10, 5, 100, 4), (3, 14, 7, 110, 6), (7, 12, 6, 100, 3)]]
+        r = chain_progress(rows, [0, 10], 10)
+        self.assertEqual((r['leadingUtcNs'], r['trailingUtcNs'], r['largestGapNs']), (1, 3, 4))
+        self.assertEqual(r['regressions'], dict(blue=1, daa=1, networkClock=1))
+        self.assertEqual([p['blueDelta'] for p in r['halves']], [4, -2])
+        self.assertEqual(r['overall'], dict(gaps=2, utcSpanNs=6, blueDelta=2, daaDelta=1,
+                                           networkClockDeltaMs=0, rssDeltaBytes=-1))
+        self.assertEqual(chain_progress(rows[:2], [0, 10], 10)['halves'], [])
+        for bad in ([], rows[:1], rows[::-1], rows + rows, [rows[0], dict(rows[1], chain=None)]):
+            self.assertFalse(chain_progress(bad, [0, 10], 10)['observed'])
+        self.assertFalse(chain_progress(rows, [0, 10], 600_000_000_000)['observed'])
+
+    def test_accelerated_clock_is_not_the_inference_interval(self):
+        timing = interval(self.attempts, self.utc, self.lines)
+        rows = [dict(observedUnixNs=t, chain=dict(blue=12, daa=7), clock=dict(timestampMs=i*60_000_000),
+                     nativeNodeAggregateResidentBytes=5) for i, t in enumerate(self.utc)]
+        result = chain_progress(rows, self.utc, timing['intervalNs'])
+        self.assertEqual(result['overall']['networkClockDeltaMs'], 60_000_000)
+        self.assertEqual((timing['intervalNs'], timing['over600Count']), (600_000_000_000, 0))
 
     def test_no_substitution_when_an_exec_has_no_unique_log(self):
         for lines in (self.lines[:-1], self.lines + [self.lines[0]]):
