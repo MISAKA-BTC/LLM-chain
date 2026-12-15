@@ -1257,6 +1257,50 @@ static PALW_PANEL_TICKS_V1: std::sync::Mutex<(std::collections::VecDeque<u64>, (
     std::sync::Mutex::new((std::collections::VecDeque::new(), (0, "")));
 pub(crate) const PALW_PANEL_TICK_HISTORY_V1: usize = 20;
 
+// A resolver can name the expected root without having compared any local bytes.
+// Only evidence for this exact class may support a mismatch diagnostic.
+fn panel_resolution_hold(
+    failure: &str,
+    class_id: Hash64,
+    expected: Hash64,
+    measured: impl Iterator<Item = (Hash64, Hash64)>,
+) -> kaspa_consensus_core::palw_panel_view_v1::PalwPanelHoldReasonV1 {
+    use kaspa_consensus_core::palw_panel_view_v1::PalwPanelHoldReasonV1 as Hold;
+    let mut different = false;
+    for (class, root) in measured {
+        if class != class_id {
+            continue;
+        }
+        if root == expected {
+            return Hold::BackendUnavailable;
+        }
+        different = true;
+    }
+    if different {
+        Hold::ArtifactRootMismatch
+    } else if failure.starts_with("this node holds no artifact whose digest is the registered root ")
+        || (failure.starts_with("the chain names the ") && failure.contains(" class and this node holds no artifact whose "))
+    {
+        Hold::NoArtifact
+    } else {
+        Hold::BackendUnavailable
+    }
+}
+
+#[test]
+fn panel_expected_root_in_an_error_does_not_prove_mismatch() {
+    let h = Hash64::from_u64_word;
+    let status = |msg: &str, loaded: &[(Hash64, Hash64)]| panel_resolution_hold(msg, h(1), h(2), loaded.iter().copied()).code();
+    let unsupported = format!("this node cannot serve the registered class {} (artifact root {})", h(1), h(2));
+    let missing = format!("this node holds no artifact whose digest is the registered root {} — fetch the class's artifact", h(2));
+    assert_eq!(status(&unsupported, &[]), "BACKEND_UNAVAILABLE");
+    assert_eq!(status(&missing, &[(h(9), h(3))]), "NO_ARTIFACT");
+    assert_eq!(status("the chain names the A16 class and this node holds no artifact whose registered root form is x", &[]), "NO_ARTIFACT");
+    assert_eq!(status("root lookup failed", &[]), "BACKEND_UNAVAILABLE");
+    assert_eq!(status(&missing, &[(h(1), h(3))]), "ARTIFACT_ROOT_MISMATCH");
+    assert_eq!(status(&unsupported, &[(h(1), h(3)), (h(1), h(2))]), "BACKEND_UNAVAILABLE");
+}
+
 /// `tick_last_s=.. tick_max20_s=.. tick_slowest=<phase>:<s>` — the loop's iteration time as the status line reads it
 /// (empty before the first iteration finishes).
 pub(crate) fn palw_panel_tick_status_v1() -> String {
@@ -5281,12 +5325,13 @@ impl PalwPanelService {
                     }
                 }
                 Err(e) => {
-                    let msg = e.to_lowercase();
-                    hold = Some(if msg.contains("root") {
-                        PalwPanelHoldReasonV1::ArtifactRootMismatch
-                    } else {
-                        PalwPanelHoldReasonV1::NoArtifact
+                    // Use only loaded IR identities. Do not rescan weights or infer
+                    // another lineage's root from its file name or sidecar.
+                    let measured = backends.holdings().iter().filter_map(|holding| {
+                        let entry = misaka_palw_sdk::lineages::tir::tir_entry_of(holding)?;
+                        Some((entry.class_id(), entry.artifact_root))
                     });
+                    hold = Some(panel_resolution_hold(&e, class.class_id, class.artifact_root, measured));
                 }
             }
             if ibd {
