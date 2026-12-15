@@ -158,6 +158,28 @@ Linux x86_64、rustc 1.93.0、ネットワーク分離、環境変数初期化�
 - `35af471b1` の `palw_candidate_v3.rs` は状態遷移用の既存分類を参照し、blue、genuine-red、round、unknownを記録する。処理段階（prepare／fold）、投影か候補評価か、元ブロックと処理先、選択親、DAA、拒否理由を出す。候補自体の失格は `processor.rs` で `origin=own-block` として区別する。候補評価だけで選択枝への包含や受賞を判定しない。
 - 独立静的レビューとMacの切り出し試験2件に合格（`round31/obs45.Mhyj398S/test.log`）。分類の4分岐と保存した30件の色を照合した。実ノード上の新ログ、再編後の再評価、公開配備は未確認。
 
+## T12-CLI-013　秒未満の実行時間
+
+`ac061e417` は `palw economics` の人間向け表示で平均をミリ秒まで丸める。259,367 ms / 2,131回は 0.122 s/draw。1 ms未満の正値は <0.001、標本なしは n/a。replayも同じ換算。JSONの累計、報酬・会計、RPCは不変。
+
+## T12-RPC-014　Panelの資料と実行環境
+
+`91720cf1f` は解決失敗に登録rootが表示されていても、未対応等は `BACKEND_UNAVAILABLE`、SDKの明示的な不所持は `NO_ARTIFACT` とする。同じクラスの保有済みIRに照合できる値があり、一致するものがない場合だけ `ARTIFACT_ROOT_MISMATCH`。他形式や理由不明では不一致を推定しない。失敗時の保留、IBD優先、採掘許可・再実行条件は不変。Macの判定単体試験と独立レビューを実施。公開での再観測は未実施。
+
+## T12-RPC-015　受理済み取引の詳細度
+
+`e8e9d383d` は通常と入力補完済みの取引に同じフィールド選択を適用する。None・Lowでpayload・massを除き、Highでもgas・subnetworkIdを除く。Fullと個別指定は維持する。Macで実RPCクレートのJSONとフラグの試験を実行。別途 `round31/rpc49.NnqAIA8r/test.log` で275,819 Bの合成入力を用いてRPCのバイナリ直列化・復元を照合した。公開の28取引そのものを再送した結果ではない。
+
+## T12-WALLET-016　選択DAAの後退とPending表示
+
+`8c0082260` は同じネットワーク・接続世代・観測DAAで、所有contextと現在の出力参照を確認してから未使用coinbaseをPendingからStasisへ戻す。本体は保持し、ローカル・全体の両索引、通知、集計を更新。経過500→499→500の往復で照合。配布済みSDK r3・ブラウザの再検証は未実施。
+
+### Macでの固定版検証
+
+- `8c008226025de3d9b857a3b21a950a0c00792892` のMac test profile、既定feature、offline・locked、作業記録 `devnet-audit-573fed011-1214/pq-t12/mac50.kHbMlSZ6/`。環境とGit固定は `command.json` と `mac-probe.log`、4本のSHA-256・終了コードは `full.json`（SHA-256 `a76a96c5b4f43e8381854f2dd38a52b55792c22d2beed6dd97419221ecaf974f`）。テスト実行ファイルは `test-binaries/` に保存。
+- 全件実行の外側集計はRPC 36、Wallet 51、CLIライブラリ29、CLI本体439の計555成功、通常除外2件。両方を同じテスト実行ファイルで個別実行し終了0。SmolLM2-1.7B-Instructは14.192953625秒、保存343,216,384 B（`smol.log`）。Qwen2.5-1.5B A16の旧Testnet11拡張manifestは72.87秒（`qwen.log`）。別途T12用A16 8KはローカルファイルSHA-256 `b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8` が配布記録と一致。現行T12採掘・市場稼働・600秒周期の実証は含まない。
+- 元の会期とtargetを保持。APFS複製上で作業し、検証後に再生成できる一時targetだけを整理。実空きは29,511,180,288 Bから31,289,212,928 Bへ回復。Linuxは別途、未使用の旧テスト実行ファイル12本を圧縮後の復元SHA-256と照合し、`retired46/verified.sha256` に記録。実空き23,005,351,936 Bから26,021,400,576 Bへ回復。
+
 ## 事前移行V1・復旧搬送V2　隔離実装の再監査
 
 手動提出は廃止。移行V1は `fc054d036` で拘束・登録競合と資料未取得を区別。`d5e55e215` で同一DAAでも異なる親子を受け付ける。旧POSITIONは `73cfaeb39`、照合表示は `1ed15318c`。旧所有者のまま保全対象を導出し、同じ入力票の照合を独立実行の証拠にしない。
