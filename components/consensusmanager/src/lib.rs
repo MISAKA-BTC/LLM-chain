@@ -1,11 +1,13 @@
 use itertools::Itertools;
 use kaspa_consensus_core::api::{ConsensusApi, DynConsensus};
 use kaspa_core::{core::Core, debug, service::Service};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::{collections::VecDeque, ops::Deref, sync::Arc, thread::JoinHandle};
 
 mod batch;
 mod session;
+#[cfg(test)]
+mod staging_lifecycle_tests;
 mod startup;
 
 pub use batch::BlockProcessingBatch;
@@ -93,6 +95,8 @@ impl ConsensusInner {
 }
 
 struct ManagerInner {
+    started: bool,
+    stopping: bool,
     /// Current consensus
     current: ConsensusInner,
 
@@ -106,6 +110,8 @@ struct ManagerInner {
 impl ManagerInner {
     fn new(consensus: ConsensusInstance, ctl: DynConsensusCtl) -> Self {
         Self {
+            started: false,
+            stopping: false,
             current: ConsensusInner::new(consensus, ctl),
             handles: Default::default(),
             consensus_reset_handlers: Default::default(),
@@ -113,7 +119,35 @@ impl ManagerInner {
     }
 }
 
+// A staging IBD future can disappear at any await. Keep join handles in
+// the service, independent of that future and of any outstanding sessions.
+#[derive(Default)]
+struct StagingWorkers {
+    resetting: bool,
+    running: Option<(DynConsensusCtl, Vec<JoinHandle<()>>)>,
+    draining: Vec<JoinHandle<()>>,
+}
+
+impl StagingWorkers {
+    fn retire(&mut self) {
+        if let Some((ctl, handles)) = self.running.take() {
+            kaspa_utils::shutdown_trace::record(format_args!("event=staging_stop workers={}", handles.len()));
+            ctl.stop();
+            self.draining = handles;
+        }
+    }
+
+    fn join(&mut self, owner: &'static str) {
+        for handle in self.draining.drain(..) {
+            kaspa_utils::shutdown_trace::join(handle, owner).unwrap();
+        }
+    }
+}
+
 pub struct ConsensusManager {
+    // If both locks are needed, acquire staging before inner. Never wait
+    // for staging workers while holding the active consensus lock.
+    staging: Mutex<StagingWorkers>,
     factory: Arc<dyn ConsensusFactory>,
     inner: RwLock<ManagerInner>,
 }
@@ -123,7 +157,7 @@ impl ConsensusManager {
 
     pub fn new(factory: Arc<dyn ConsensusFactory>) -> ConsensusCreationResult<Self> {
         let (consensus, ctl) = factory.new_active_consensus()?;
-        Ok(Self { factory, inner: RwLock::new(ManagerInner::new(consensus, ctl)) })
+        Ok(Self { factory, inner: RwLock::new(ManagerInner::new(consensus, ctl)), staging: Mutex::default() })
     }
 
     /// Creates a consensus manager with a fixed consensus. Will panic if staging API is used. To be
@@ -132,6 +166,7 @@ impl ConsensusManager {
         let (consensus, ctl) = (consensus.clone() as DynConsensus, consensus as DynConsensusCtl);
         Self {
             factory: Arc::new(MockFactory),
+            staging: Mutex::default(),
             inner: RwLock::new(ManagerInner::new(ConsensusInstance::new(SessionLock::new(), consensus), ctl)),
         }
     }
@@ -142,27 +177,64 @@ impl ConsensusManager {
 
     /// Fail closed if the manager is swapping the pinned instance.
     pub fn is_current_consensus_v1(&self, pinned: &dyn ConsensusApi) -> bool {
-        self.inner.try_read().is_some_and(|inner| inner.current.consensus.matches_api_v1(pinned))
+        self.inner.try_read().is_some_and(|inner| !inner.stopping && inner.current.consensus.matches_api_v1(pinned))
     }
 
     pub fn new_staging_consensus(self: &Arc<Self>) -> ConsensusCreationResult<StagingConsensus> {
+        let busy = || {
+            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<StagingConsensus>(
+                "staging consensus workers",
+                "staging still in use or consensus manager not running",
+            )
+        };
+        let mut workers = self.staging.try_lock().ok_or_else(busy)?;
+        {
+            let inner = self.inner.read();
+            if !inner.started
+                || inner.stopping
+                || workers.resetting
+                || workers.running.is_some()
+                || workers.draining.iter().any(|h| !h.is_finished())
+            {
+                return Err(busy());
+            }
+        }
+        workers.join("staging_before_reuse");
         let (consensus, ctl) = self.factory.new_staging_consensus()?;
-        Ok(StagingConsensus::new(self.clone(), ConsensusInner::new(consensus, ctl)))
+        let handles = ctl.start();
+        workers.running = Some((ctl.clone(), handles));
+        if self.inner.read().stopping {
+            workers.retire();
+            return Err(busy());
+        }
+        consensus.finish_startup();
+        Ok(StagingConsensus { manager: self.clone(), staging: Some(ConsensusInner::new(consensus, ctl)) })
     }
 
     pub fn register_consensus_reset_handler(&self, handler: Arc<dyn ConsensusResetHandler>) {
         self.inner.write().consensus_reset_handlers.push(handler);
     }
 
-    fn worker(&self) {
+    fn worker(&self, entered: std::sync::mpsc::SyncSender<()>) {
         let handles = {
-            let current = self.inner.read();
-            let handles = current.current.ctl.clone().start();
-            // start() completes interrupted pruning and spawns every block
-            // processor. Keep the manager exclusion until this exact instance
-            // admits sessions, so adoption cannot publish a different instance.
-            current.current.consensus.finish_startup();
-            handles
+            let mut initial = self.inner.write();
+            if initial.started {
+                entered.send(()).expect("service startup receiver disappeared");
+                return;
+            }
+            initial.started = true;
+            let current = parking_lot::RwLockWriteGuard::downgrade(initial);
+            entered.send(()).expect("service startup receiver disappeared");
+            if current.stopping {
+                Vec::new()
+            } else {
+                let handles = current.current.ctl.start();
+                // start() completes interrupted pruning and spawns every block
+                // processor. Keep the manager exclusion until this instance
+                // admits sessions, so adoption cannot replace it meanwhile.
+                current.current.consensus.finish_startup();
+                handles
+            }
         };
         self.inner.write().handles.extend(handles);
         // If current consensus is switched, this loop will join the replaced handles, and will switch to waiting for the new ones
@@ -173,6 +245,16 @@ impl ConsensusManager {
             g = self.inner.write();
         }
 
+        // Exclude any further swaps BEFORE releasing the manager lock.
+        // Also cover a factory/start operation racing with stop().
+        g.stopping = true;
+        drop(g);
+        {
+            let mut workers = std::mem::take(&mut *self.staging.lock());
+            workers.retire();
+            workers.join("staging_shutdown");
+        }
+
         // All consensus instances have been shutdown and we are exiting, so close the factory. Internally this closes
         // the notification root sender channel, leading to a graceful shutdown of the notification sub-system.
         debug!("[Consensus manager] all consensus threads exited");
@@ -180,11 +262,25 @@ impl ConsensusManager {
     }
 
     pub fn delete_inactive_consensus_entries(&self) {
-        self.factory.delete_inactive_consensus_entries();
+        if let Some(workers) = self.staging.try_lock()
+            && !workers.resetting
+            && workers.running.is_none()
+            && workers.draining.is_empty()
+            && !self.inner.read().stopping
+        {
+            self.factory.delete_inactive_consensus_entries();
+        }
     }
 
     pub fn delete_staging_entry(&self) {
-        self.factory.delete_staging_entry();
+        if let Some(workers) = self.staging.try_lock()
+            && !workers.resetting
+            && workers.running.is_none()
+            && workers.draining.is_empty()
+            && !self.inner.read().stopping
+        {
+            self.factory.delete_staging_entry();
+        }
     }
 
     /// Synchronously invokes all registered consensus-reset handlers.
@@ -207,27 +303,41 @@ impl Service for ConsensusManager {
     }
 
     fn start(self: Arc<Self>, _core: Arc<Core>) -> Vec<JoinHandle<()>> {
-        vec![std::thread::spawn(move || self.worker())]
+        // Do not return until the worker pins the original active instance.
+        // A caller can create and commit staging immediately after start().
+        let (entered, ready) = std::sync::mpsc::sync_channel(0);
+        let worker = std::thread::spawn(move || self.worker(entered));
+        ready.recv().expect("manager failed to enter startup");
+        vec![worker]
     }
 
     fn stop(self: Arc<Self>) {
-        self.inner.read().current.ctl.clone().stop();
+        let current = {
+            let mut inner = self.inner.write();
+            if inner.stopping {
+                return;
+            }
+            inner.stopping = true;
+            if !inner.started {
+                return;
+            }
+            inner.current.ctl.clone()
+        };
+        current.stop();
+        // Core is still signalling other services. Leave joins (and any
+        // in-flight staging creation) to the manager worker.
+        if let Some(mut workers) = self.staging.try_lock() {
+            workers.retire();
+        }
     }
 }
 
 pub struct StagingConsensus {
     manager: Arc<ConsensusManager>,
-    staging: ConsensusInner,
-    handles: VecDeque<JoinHandle<()>>,
+    staging: Option<ConsensusInner>,
 }
 
 impl StagingConsensus {
-    fn new(manager: Arc<ConsensusManager>, staging: ConsensusInner) -> Self {
-        let handles = VecDeque::from_iter(staging.ctl.start());
-        staging.consensus.finish_startup();
-        Self { manager, staging, handles }
-    }
-
     /// Commit only if the active consensus still satisfies `still_valid`, decided under the same
     /// exclusive lock that performs the swap. Returns the staging consensus back on refusal so the
     /// caller can cancel it.
@@ -242,41 +352,60 @@ impl StagingConsensus {
     /// `still_valid` runs while `inner` is held for writing, so it must not touch the manager —
     /// reading the consensus it is handed is fine, since that is a DB read and takes no manager
     /// lock.
-    pub fn commit_if(self, still_valid: impl FnOnce(&ConsensusInstance) -> bool) -> Result<(), Self> {
+    pub fn commit_if(mut self, still_valid: impl FnOnce(&ConsensusInstance) -> bool) -> Result<(), Self> {
+        let mut workers = self.manager.staging.lock();
         let mut g = self.manager.inner.write();
-        if !still_valid(&g.current.consensus) {
+        if g.stopping || !still_valid(&g.current.consensus) {
             drop(g);
+            drop(workers);
             return Err(self);
         }
-        let prev = std::mem::replace(&mut g.current, self.staging);
-        g.handles.extend(self.handles);
+        let (_, handles) = workers.running.take().expect("staging workers owned until activation");
+        let prev = std::mem::replace(&mut g.current, self.staging.take().unwrap());
+        g.handles.extend(handles);
         prev.ctl.stop();
         g.current.ctl.make_active();
+        workers.resetting = true;
         drop(g);
+        drop(workers);
         self.manager.invoke_consensus_reset_handlers();
         // Drop `prev` so that deletion below succeeds
         drop(prev);
         // Staging was committed and is now the active consensus so we can delete
         // any previous, now inactive, consensus entries
-        self.manager.delete_inactive_consensus_entries();
+        self.manager.factory.delete_inactive_consensus_entries();
+        self.manager.staging.lock().resetting = false;
         Ok(())
     }
 
     /// Commit unconditionally. The ordinary path, where nothing about the active consensus was part
     /// of the decision to replace it.
     pub fn commit(self) {
-        let _ = self.commit_if(|_| true);
+        self.commit_if(|_| true).unwrap_or_else(|_| panic!("cannot commit while the consensus manager is stopping"));
     }
 
-    pub fn cancel(self) {
-        self.staging.ctl.stop();
-        for handle in self.handles {
-            kaspa_utils::shutdown_trace::join(handle, "staging_cancel").unwrap();
+    pub fn cancel(mut self) {
+        let mut workers = self.manager.staging.lock();
+        workers.retire();
+        workers.join("staging_cancel");
+        drop(self.staging.take());
+        // On shutdown keep the uncommitted generation for startup recovery.
+        if !self.manager.inner.read().stopping {
+            self.manager.factory.delete_staging_entry();
         }
-        // Drop staging (and DB refs therein) so that the delete operation below succeeds
-        drop(self.staging);
-        // Delete the canceled staging consensus
-        self.manager.delete_staging_entry();
+    }
+}
+
+impl Drop for StagingConsensus {
+    fn drop(&mut self) {
+        if self.staging.is_some() {
+            // A cancelled async caller cannot join or delete a live DB.
+            // The manager joins before reuse or before closing the factory.
+            kaspa_utils::shutdown_trace::record(format_args!("event=staging_owner_abandoned"));
+            let mut workers = self.manager.staging.lock();
+            workers.retire();
+            drop(self.staging.take());
+        }
     }
 }
 
@@ -284,6 +413,6 @@ impl Deref for StagingConsensus {
     type Target = ConsensusInstance;
 
     fn deref(&self) -> &Self::Target {
-        &self.staging.consensus
+        &self.staging.as_ref().unwrap().consensus
     }
 }
