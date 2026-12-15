@@ -6338,6 +6338,10 @@ impl VirtualStateProcessor {
             return Err(kaspa_consensus_core::errors::tx::TxRuleError::LocalNativeCapacityUnavailable(kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>(
                 "mempool PQ registry", "registry tip differs from the guarded virtual parent")));
         }
+        self.check_t12_pq_preview_parent(
+            virtual_daa_score,
+            case_source.filter(|(hash, _)| *hash == selected_parent).map(|(hash, state)| (*hash, &***state)),
+        ).map_err(PalwLocalTransitionFaultV1::into_tx_rule_error_v1)?;
         self.validate_mempool_transaction_in_utxo_context(
             mutable_tx,
             virtual_utxo_view,

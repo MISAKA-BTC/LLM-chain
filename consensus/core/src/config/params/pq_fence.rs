@@ -405,20 +405,49 @@ impl CheckedFence {
         child: crate::palw_state_v2::PalwBlockContextV2,
         inventory: impl FnOnce() -> Result<ParentInventoryV1, &'static str>,
     ) -> Result<Option<CheckedStep>, &'static str> {
-        if header.daa_score >= self.at {
-            return self.prepare_continued_step(header, state, child).map(Some);
+        let (phase, anchor) = self.checked_candidate_parent(header, state, child.daa_score, inventory)?;
+        if matches!(phase, Phase::Historical) {
+            return Ok(None);
         }
-        if child.daa_score >= self.at {
-            if self.selected_anchor(header, state)? != self.parent.anchor {
-                return Err("PQ adoption selected parent changed");
-            }
-            return self.prepare_step(header, state, &inventory()?, child);
+        self.checked_child_step(anchor, header, child).map(Some)
+    }
+
+    /// Local admission and template preview can authenticate the same parent
+    /// and rule clock before a real child hash exists. Only a real block can
+    /// obtain a CheckedStep and write the adoption receipt.
+    pub fn check_candidate_parent(
+        &self,
+        header: &Header,
+        state: &PalwChainStateV2,
+        candidate_daa: u64,
+        inventory: impl FnOnce() -> Result<ParentInventoryV1, &'static str>,
+    ) -> Result<Phase, &'static str> {
+        self.checked_candidate_parent(header, state, candidate_daa, inventory).map(|(phase, _)| phase)
+    }
+
+    fn checked_candidate_parent(
+        &self,
+        header: &Header,
+        state: &PalwChainStateV2,
+        candidate_daa: u64,
+        inventory: impl FnOnce() -> Result<ParentInventoryV1, &'static str>,
+    ) -> Result<(Phase, CapacityAnchorV1), &'static str> {
+        let anchor = self.selected_anchor(header, state)?;
+        if candidate_daa < anchor.daa_score || candidate_daa == u64::MAX {
+            return Err("invalid child DAA");
         }
-        if child.daa_score < header.daa_score {
-            return Err("invalid historical T12 PQ transition");
+        self.check_retained_receipt(anchor.daa_score, state)?;
+        if self.requires_adoption(anchor.daa_score) {
+            return Ok((Phase::Continued, anchor));
         }
-        self.check_retained_state(header, state)?;
-        Ok(None)
+        if !self.requires_adoption(candidate_daa) {
+            return Ok((Phase::Historical, anchor));
+        }
+        if anchor != self.parent.anchor {
+            return Err("PQ adoption selected parent changed");
+        }
+        let phase = self.check_selected_transition(header, state, &inventory()?, candidate_daa)?;
+        Ok((phase, anchor))
     }
 
     pub fn requires_adoption(&self, daa_score: u64) -> bool {
@@ -454,22 +483,6 @@ impl CheckedFence {
             return Ok(None);
         }
         self.checked_child_step(observed.anchor, header, child).map(Some)
-    }
-
-    /// A branch beyond the cut must inherit its own receipt. The crossing
-    /// inventory is only used at the crossing and is never reused here.
-    fn prepare_continued_step(
-        &self,
-        header: &Header,
-        state: &PalwChainStateV2,
-        child: crate::palw_state_v2::PalwBlockContextV2,
-    ) -> Result<CheckedStep, &'static str> {
-        let anchor = self.selected_anchor(header, state)?;
-        if anchor.daa_score < self.at || child.daa_score < anchor.daa_score || child.daa_score == u64::MAX {
-            return Err("PQ continuation is outside the adopted branch");
-        }
-        self.check_retained_receipt(header.daa_score, state)?;
-        self.checked_child_step(anchor, header, child)
     }
 
     fn checked_child_step(
@@ -826,6 +839,10 @@ mod tests {
             assert_eq!(checked.check_archived_market(&parent, other), Err("T12 PQ archival market reconciliation differs"));
             assert_eq!(checked.check_archived_market(&parent, close), check_pq_market_drain(&parent));
             if pending {
+                assert_eq!(
+                    checked.check_candidate_parent(&header, &parent, at, || Ok(s.parent)),
+                    Err("possible market payments remain in the payout queue"),
+                );
                 assert_eq!(evaluate(&header), Err("possible market payments remain in the payout queue"));
                 assert_eq!(parent.pending_payout(&refund_key), Some(&refund));
             } else {
@@ -836,10 +853,16 @@ mod tests {
                     at + 1, Default::default(), 9, h(123),
                 ).with_evm_commitment(h(124));
                 let point = PalwBlockContextV2 { block: child_header.hash, daa_score: at + 1, blue_score: 9, subsidy: 0 };
+                let unavailable = || Err("missing inventory");
                 assert_eq!(
-                    checked.prepare_candidate_step(&header, &parent, point, || Err("missing inventory")),
-                    Err("missing inventory"),
+                    checked.check_candidate_parent(&header, &parent, at - 1, unavailable),
+                    Ok(Phase::Historical),
                 );
+                assert_eq!(checked.check_candidate_parent(&header, &parent, at, unavailable), Err("missing inventory"));
+                assert_eq!(checked.prepare_candidate_step(&header, &parent, point, unavailable), Err("missing inventory"));
+                let unrelated = ParentInventoryV1 { migration: h(132), ..s.parent };
+                assert!(checked.check_candidate_parent(&header, &parent, at, || Ok(unrelated)).is_err());
+                assert_eq!(checked.check_candidate_parent(&header, &parent, at + 1, || Ok(s.parent)), Ok(Phase::Cross(id)));
                 let step = checked.prepare_candidate_step(&header, &parent, point, || Ok(s.parent)).unwrap().unwrap();
                 assert!(step.insertion(&parent, &point, None).is_err());
                 assert!(step.insertion(&parent, &PalwBlockContextV2 { block: h(130), ..point }, next.evm_pq_launch).is_err());
@@ -873,12 +896,17 @@ mod tests {
                 }).unwrap().unwrap();
                 assert_eq!(next_step, checked.prepare_step(&child_header, &cold, &after, next_point).unwrap().unwrap());
                 assert_eq!(next_step.insertion(&cold, &next_point, next.evm_pq_launch), Ok(None));
-                assert!(checked.prepare_continued_step(&child_header, &parent, next_point).is_err());
+                assert_eq!(checked.check_candidate_parent(&child_header, &cold, at + 2, unavailable), Ok(Phase::Continued));
+                assert!(checked.check_candidate_parent(&child_header, &parent, at + 2, unavailable).is_err());
+                assert_eq!(
+                    checked.check_candidate_parent(&child_header, &legacy, at + 2, unavailable),
+                    Err("wrong or missing parent PQ receipt"),
+                );
                 let undone = revert_delta_v2(&cold, &restored, &params).unwrap();
                 assert_eq!(undone.state_root(), parent.state_root());
                 assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
                 assert_eq!(checked.check_retained_state(&header, &undone), Ok(()));
-                assert!(checked.prepare_continued_step(&header, &undone, next_point).is_err());
+                assert_eq!(checked.check_candidate_parent(&header, &undone, at + 2, unavailable), Err("missing inventory"));
                 assert_eq!(
                     checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),
                     Ok(Some(step)),
@@ -898,7 +926,7 @@ mod tests {
                     Err("PQ receipt differs from the approved crossing"),
                 );
                 assert_eq!(
-                    foreign.prepare_continued_step(&child_header, &cold, next_point),
+                    foreign.check_candidate_parent(&child_header, &cold, at + 2, unavailable),
                     Err("wrong or missing parent PQ receipt"),
                 );
                 let mut wrong = restored.clone();

@@ -484,6 +484,10 @@ impl VirtualStateProcessor {
         // Capture owned state, then warm WITHOUT a virtual/PALW store guard.
         let warm_virtual = self.virtual_stores.read().state.get().unwrap();
         let prepared = self.prepare_template_parent_v1(&warm_virtual).map_err(template_parent_fault_v1)?;
+        self.check_t12_pq_preview_parent(
+            warm_virtual.daa_score,
+            prepared.state.as_ref().filter(|_| prepared.checked.is_ok()).map(|(hash, state)| (*hash, &***state)),
+        ).map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
         self.palw_source_bootstrap_template_preflight_v1(&warm_virtual, &prepared)?;
         // Historical native state restoration is forbidden under virtual_read.
         // Warm only bounded registered slot contexts; full Original verification
