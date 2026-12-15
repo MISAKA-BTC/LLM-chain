@@ -26,6 +26,54 @@ class CycleCapacityEvidence(unittest.TestCase):
                          dict(public600SecondQualification='unmeasured', comparisonStatus='not-supplied'))
 
 
+class LegacyCapacityAudit(unittest.TestCase):
+    def setUp(self):
+        self.block = 'a' * 128
+        self.bonds = ['b' * 128 + ':' + str(i) for i in range(8)]
+        self.ids = [f'{i:0128x}' for i in range(1, 22)]
+        self.roster = dict(block=self.block, activeBonds=[self.bonds[i] for i in (0, 5, 7)], claimIds=self.ids)
+        self.views = {}
+        for index, key in enumerate(self.ids):
+            done = index >= 15
+            audit = dict(status='applicable', validReceipts=2 if done else 1, requiredReceipts=2,
+                         satisfied=done, awaiting=not done, auditedAtDaa=30300 if done else None)
+            if not done:
+                audit['additionalEligibleBonds'] = [self.bonds[3]]
+            self.views[key] = dict(tipBlock=self.block,kind='palwClaimLifecycle',claimId=key,nowDaa=30331,capacityAudit=audit)
+
+    def run_check(self, alternate=None):
+        class Peer:
+            def __init__(self, views):
+                self.views = views
+
+            def call(self, method, args):
+                if method != 'getPalwFenceSchedule' or args['view'] != 'claim-lifecycle':
+                    raise AssertionError('unexpected RPC')
+                return dict(available=True, found=True, viewJson=json.dumps(self.views[args['key']]))
+
+        peers = [Peer(self.views) for _ in range(3)] + [Peer(alternate or self.views)]
+        return preflight.legacy_capacity_audit(peers, dict(block=self.block), self.roster)
+
+    def test_pending_claims_need_an_independent_remaining_bond(self):
+        report = self.run_check()
+        self.assertEqual(report['insufficientClaims'], 15)
+        self.assertEqual([r['shortfall'] for r in report['claims']], [1]*15 + [0]*6)
+        self.roster['activeBonds'].append(self.bonds[3])
+        report = self.run_check()
+        self.assertEqual(report['insufficientClaims'], 0)
+        self.assertFalse(report['executionVerified'])
+
+    def test_unconfirmed_cut_or_missing_receipts_are_not_zero(self):
+        first = self.ids[0]
+        for change in (dict(nowDaa=30332), dict(tipBlock='f'*128), dict(capacityAudit=dict(status='unknown'))):
+            altered = {**self.views, first: {**self.views[first], **change}}
+            with self.assertRaises((ValueError, preflight.CutMoved)):
+                self.run_check(altered)
+        self.roster['activeBonds'].append(self.bonds[5])
+        with self.assertRaisesRegex(ValueError, 'duplicate audit outpoint'):
+            self.run_check()
+
+
 class InitialVssHistory(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

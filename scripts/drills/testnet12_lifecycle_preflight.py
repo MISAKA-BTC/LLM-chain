@@ -598,6 +598,52 @@ def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
                 confirmedOnPeers=len(peers),policy='independent confirmed funding for both jobs; runtime rechecks each use')
 
 
+def legacy_capacity_audit(peers, checkpoint, inventory):
+    """Read-only coverage of named claims by a supplied fleet at one selected block."""
+    def bonds(values):
+        require(isinstance(values, list), 'expected an array of audit outpoints')
+        for value in values:
+            require(isinstance(value, str) and re.fullmatch('[0-9a-f]{128}:(0|[1-9][0-9]{0,9})', value)
+                    and int(value.split(':')[1]) < 2**32, 'invalid audit outpoint')
+        require(len(values) == len(set(values)), 'duplicate audit outpoint')
+        return set(values)
+
+    require(isinstance(inventory, dict) and hash64(inventory['block']) == checkpoint['block'],
+            'audit roster belongs to a different block')
+    roster = bonds(inventory['activeBonds'])
+    ids = inventory['claimIds']
+    require(isinstance(ids, list) and 0 < len(ids) <= 64, 'expected 1 to 64 named legacy claims')
+    require(len({hash64(key) for key in ids}) == len(ids), 'duplicate legacy claim')
+
+    def read_one(peer):
+        rows = []
+        for key in ids:
+            row = native_view(peer, 'claim-lifecycle', key)
+            same_cut(row['tipBlock'] == checkpoint['block'], 'legacy audit selected block moved')
+            require(row['claimId'] == key and row['kind'] == 'palwClaimLifecycle', 'audit claim mismatch')
+            rows.append((integer(row['nowDaa'], 'audit DAA'), row['capacityAudit']))
+        return rows
+
+    views = peer_map(peers, read_one)
+    require(len({daa for rows in views for daa, _ in rows}) == 1, 'audit DAA mismatch')
+    require(all(json.dumps(rows,sort_keys=True) == json.dumps(views[0],sort_keys=True) for rows in views),
+            'audit observations differ across nodes')
+    results = []
+    for key, (_, row) in zip(ids, views[0]):
+        require(row['status'] == 'applicable', 'legacy audit applicability unconfirmed')
+        valid = integer(row['validReceipts'], 'audit receipts')
+        required = integer(row['requiredReceipts'], 'audit threshold', 1)
+        require(row['satisfied'] is (valid >= required) and row['awaiting'] is (valid < required),
+                'legacy claim is neither awaiting nor confirmed audited')
+        remaining = max(required - valid, 0)
+        candidates = roster & bonds(row['additionalEligibleBonds']) if remaining else set()
+        results.append(dict(claimId=key, validReceipts=valid, requiredReceipts=required,
+                            eligibleInRoster=sorted(candidates), shortfall=max(remaining-len(candidates), 0)))
+    return dict(block=checkpoint['block'], nowDaa=views[0][0][0], claims=results,
+                insufficientClaims=sum(r['shortfall'] > 0 for r in results),
+                scope='named-claims-and-supplied-roster-only', executionVerified=False)
+
+
 def economic_views(peers, checkpoint, model, bond, amount):
     def read_one(p):
         admission=native_view(p,'mad2-admission',model)
@@ -781,7 +827,10 @@ def retry_cut(attempt, limit):
         if any('original EXEC window elapsed' in row.get('reason','') for row in checks.rows):
             break
     for row in checks.rows:
-        if row['status'] in ('passed','conditional'):
+        if row['check'] == 'legacy-capacity-audit-coverage':
+            row.pop('evidence',None)
+            row.update(status='unknown',reason='discarded audit observation from a moving cut')
+        elif row['status'] in ('passed','conditional'):
             row.pop('evidence',None)
             row.update(status='blocked',reason='discarded unconfirmed observation from a moving cut')
     return checks.rows,index
@@ -908,6 +957,17 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
                 pools.extend((peers,pin))
                 return pin
             pin=checks.check('selected-four-node-cut','ledger',fleet)
+            # Old obligations are reported separately. An unavailable auditor
+            # must not invalidate a new Job or authorize an alternative signer.
+            if 'legacyCapacityAudit' in candidate:
+                diagnostic = dict(check='legacy-capacity-audit-coverage',phase='ledger',status='unknown')
+                checks.rows.append(diagnostic)
+                try:
+                    require(pin is not None, 'no common cut for audit coverage')
+                    coverage = legacy_capacity_audit(peers,pin['checkpoint'],candidate['legacyCapacityAudit'])
+                    diagnostic.update(status='shortfall' if coverage['insufficientClaims'] else 'observed', evidence=coverage)
+                except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,AssertionError) as exc:
+                    diagnostic['reason'] = str(exc)
             quote=None
             if pin and openings:
                 checkpoint=pin['checkpoint'];peers=pools[0]
