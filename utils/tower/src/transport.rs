@@ -107,6 +107,12 @@ impl<T: Message + RetainedSize> Outbound<T> {
         preallocated: Option<MemoryLease>,
         resources: &mut RetainedResources,
     ) -> Result<Self, Status> {
+        // Keep the RPC status unchanged. The local trace identifies which
+        // reservation failed without logging payloads or peer data.
+        let refused = |scope: &str, phase: &str, error: kaspa_core::memory_budget::MemoryBudgetError| {
+            log::debug!("outbound admission scope={scope} phase={phase} {error}");
+            Status::resource_exhausted(error.to_string())
+        };
         // Adopt every existing generation owner before any fallible admission.
         // Field declaration order frees message before tickets, including errors.
         let mut item = Self { message, raw: preallocated, local_raw: None, resources: std::mem::take(resources), scratch: Vec::new() };
@@ -122,18 +128,18 @@ impl<T: Message + RetainedSize> Outbound<T> {
             item.raw = Some(
                 global_memory_budget()
                     .try_reserve_retained(MemoryClass::Transport, owned)
-                    .map_err(|e| Status::resource_exhausted(e.to_string()))?,
+                    .map_err(|e| refused("process", "retained", e))?,
             );
         }
         item.local_raw = Some(
-            connection.try_reserve_retained(MemoryClass::Transport, owned).map_err(|e| Status::resource_exhausted(e.to_string()))?,
+            connection.try_reserve_retained(MemoryClass::Transport, owned).map_err(|e| refused("connection", "retained", e))?,
         );
         let peak = (item.message.encoded_len() as u64).saturating_add(64 << 10).saturating_mul(3);
         item.scratch.push(
-            global_memory_budget().try_reserve(MemoryClass::Transport, peak).map_err(|e| Status::resource_exhausted(e.to_string()))?,
+            global_memory_budget().try_reserve(MemoryClass::Transport, peak).map_err(|e| refused("process", "codec", e))?,
         );
         item.scratch
-            .push(connection.try_reserve(MemoryClass::Transport, peak).map_err(|e| Status::resource_exhausted(e.to_string()))?);
+            .push(connection.try_reserve(MemoryClass::Transport, peak).map_err(|e| refused("connection", "codec", e))?);
         item.raw.as_ref().unwrap().materialized();
         item.local_raw.as_ref().unwrap().materialized();
         Ok(item)

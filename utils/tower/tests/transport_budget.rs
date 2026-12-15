@@ -139,6 +139,27 @@ async fn codec_peak_is_admitted_before_queue_acceptance_without_waiting() {
     assert_eq!(local.snapshot().pending_bytes, 0);
 }
 
+#[test]
+fn codec_refusal_releases_the_connection_for_smaller_frames() {
+    // Match the observed T12 request at the codec layer. This synthetic
+    // frame does not assume which of the live host's limits refused it.
+    let bytes = 5_503_628;
+    let whole = Blob { value: vec![1; bytes] };
+    assert_eq!((whole.encoded_len() + (64 << 10)) * 3, 16_707_507);
+    let retained = std::mem::size_of::<Blob>() as u64 + whole.retained_heap_bytes() + 128;
+    let local = bank(retained + 7_057_408);
+    let err = Outbound::try_new(whole, &local).unwrap_err();
+    assert!(err.message().contains("16707507 bytes (7057408 available)"));
+    assert_eq!(local.snapshot().reserved_bytes, 0);
+    assert_eq!(local.snapshot().pending_bytes, 0);
+    for _ in 0..2 {
+        let smaller = Outbound::try_new(Blob { value: vec![1; bytes / 2] }, &local).unwrap();
+        drop(smaller);
+        assert_eq!(local.snapshot().reserved_bytes, 0);
+        assert_eq!(local.snapshot().pending_bytes, 0);
+    }
+}
+
 #[tokio::test]
 async fn all_accepted_large_items_encode_without_needing_more_admission() {
     let local = bank(34 << 20);
