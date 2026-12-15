@@ -31,6 +31,46 @@ use kaspa_rpc_core::{
 };
 use kaspa_txscript::{extract_script_pub_key_address, script_class::ScriptClass};
 use std::{collections::HashMap, fmt::Debug, sync::Arc};
+// Normal and populated transactions expose exactly the same requested fields.
+// In particular a low-detail query must not clone a large accepted payload.
+fn transaction_fields(tx: &Transaction, v: &RpcTransactionVerbosity) -> RpcOptionalTransaction {
+    RpcOptionalTransaction {
+        version: v.include_version.unwrap_or(false).then_some(tx.version),
+        lock_time: v.include_lock_time.unwrap_or(false).then_some(tx.lock_time),
+        subnetwork_id: v.include_subnetwork_id.unwrap_or(false).then(|| tx.subnetwork_id.clone()),
+        gas: v.include_gas.unwrap_or(false).then_some(tx.gas),
+        payload: v.include_payload.unwrap_or(false).then(|| tx.payload.clone()),
+        mass: v.include_mass.unwrap_or(false).then(|| tx.mass()),
+        inputs: vec![],
+        outputs: vec![],
+        verbose_data: None,
+    }
+}
+
+#[test]
+fn accepted_transaction_fields_follow_verbosity() {
+    use kaspa_rpc_core::RpcDataVerbosityLevel::{Full, High, Low, None as Minimal};
+    let tx = Transaction::new(1, vec![], vec![], 42, kaspa_consensus_core::subnets::SUBNETWORK_ID_PALW_LIFECYCLE, 7, vec![9; 4096]);
+    tx.set_mass(43);
+    for (level, body, full) in [(Minimal, false, false), (Low, false, false), (High, true, false), (Full, true, true)] {
+        let row = transaction_fields(&tx, &level.into());
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(row.payload.as_ref(), body.then_some(&tx.payload));
+        assert_eq!(row.mass, body.then_some(43));
+        assert_eq!(row.gas, full.then_some(7));
+        assert_eq!(row.subnetwork_id.as_ref(), full.then_some(&tx.subnetwork_id));
+        assert_eq!(row.version, full.then_some(1));
+        assert_eq!(row.lock_time, full.then_some(42));
+        assert_eq!(value["subnetworkId"].is_null(), !full);
+        assert_eq!(value["gas"].is_null(), !full);
+        assert_eq!(value["mass"].is_null(), !body);
+    }
+    let custom = RpcTransactionVerbosity { include_gas: Some(true), ..Default::default() };
+    let row = transaction_fields(&tx, &custom);
+    assert_eq!(row.gas, Some(7));
+    assert!(row.subnetwork_id.is_none() && row.payload.is_none() && row.mass.is_none());
+}
+
 /// Conversion of consensus_core to rpc_core structures
 pub struct ConsensusConverter {
     consensus_manager: Arc<ConsensusManager>,
@@ -438,7 +478,6 @@ impl ConsensusConverter {
         verbosity: &RpcTransactionVerbosity,
     ) -> RpcResult<RpcOptionalTransaction> {
         Ok(RpcOptionalTransaction {
-            version: if verbosity.include_version.unwrap_or(false) { Some(transaction.version) } else { Default::default() },
             inputs: if let Some(ref input_verbosity) = verbosity.input_verbosity {
                 transaction
                     .inputs
@@ -457,15 +496,6 @@ impl ConsensusConverter {
             } else {
                 Default::default()
             },
-            lock_time: if verbosity.include_lock_time.unwrap_or(false) { Some(transaction.lock_time) } else { Default::default() },
-            subnetwork_id: if verbosity.include_subnetwork_id.unwrap_or(false) {
-                Some(transaction.subnetwork_id.clone())
-            } else {
-                Default::default()
-            },
-            gas: if verbosity.include_gas.unwrap_or(false) { Some(transaction.gas) } else { Default::default() },
-            payload: if verbosity.include_payload.unwrap_or(false) { Some(transaction.payload.clone()) } else { Default::default() },
-            mass: if verbosity.include_mass.unwrap_or(false) { Some(transaction.mass()) } else { Default::default() },
             verbose_data: if let Some(verbose_data_verbosity) = verbosity.verbose_data_verbosity.as_ref() {
                 Some(self.get_transaction_verbose_data_with_verbosity(
                     transaction,
@@ -477,6 +507,7 @@ impl ConsensusConverter {
             } else {
                 Default::default()
             },
+            ..transaction_fields(transaction, verbosity)
         })
     }
 
@@ -489,7 +520,6 @@ impl ConsensusConverter {
         verbosity: &RpcTransactionVerbosity,
     ) -> RpcResult<RpcOptionalTransaction> {
         Ok(RpcOptionalTransaction {
-            version: if verbosity.include_version.unwrap_or(false) { Some(transaction.tx.version) } else { Default::default() },
             inputs: if let Some(input_verbosity) = verbosity.input_verbosity.as_ref() {
                 transaction
                     .tx
@@ -511,11 +541,6 @@ impl ConsensusConverter {
             } else {
                 Default::default()
             },
-            lock_time: if verbosity.include_lock_time.unwrap_or(false) { Some(transaction.tx.lock_time) } else { Default::default() },
-            subnetwork_id: Some(transaction.tx.subnetwork_id.clone()),
-            gas: Some(transaction.tx.gas),
-            payload: Some(transaction.tx.payload.clone()),
-            mass: Some(transaction.tx.mass()),
             verbose_data: if let Some(verbose_data_verbosity) = verbosity.verbose_data_verbosity.as_ref() {
                 Some(
                     self.get_transaction_verbose_data_with_verbosity(
@@ -532,6 +557,7 @@ impl ConsensusConverter {
             } else {
                 Default::default()
             },
+            ..transaction_fields(transaction.tx.as_ref(), verbosity)
         })
     }
 
