@@ -127,6 +127,37 @@ class RoleRecovery(unittest.TestCase):
             self.assertEqual(record["exitCode"], -6)
             child.send_signal.assert_not_called()
 
+            self.assertTrue(record["waitCompleted"])
+            self.assertTrue(record["shutdownFailed"])
+
+    def test_shutdown_timeout_stays_failed_even_if_child_eventually_returns_zero(self):
+        with tempfile.TemporaryDirectory() as out, patch.object(recovery, "node_stack_prefix", return_value=[]), \
+                patch.object(recovery.subprocess, "Popen") as start:
+            child = start.return_value
+            child.poll.return_value = None
+            child.pid = 12
+            child.returncode = None
+
+            def timeout(_):
+                child.returncode = 0
+                raise recovery.subprocess.TimeoutExpired("fixture", 240)
+
+            probe = SimpleNamespace(capacity=Mock(), check_inputs=Mock(), out=Path(out), binary="fixture",
+                                    routes=SimpleNamespace(PORT_FLAGS={}, assemble_argv=lambda _, __, tail: tail),
+                                    review=None, clock="offline", origin_ms=1, shutdown_trace=True,
+                                    c=SimpleNamespace(digest=lambda _: "hash", no_open=Mock(),
+                                                      WsRpc=Mock(side_effect=ValueError("fixture startup"))))
+            with patch.object(recovery, "stop", side_effect=timeout), self.assertRaises(recovery.subprocess.TimeoutExpired):
+                with recovery.Recovery.launch(probe, "fixture", Path(out), 0, False):
+                    self.fail("fixture became ready")
+            self.assertIn("--loglevel=INFO,kaspa_utils::shutdown_trace=debug", start.call_args.args[0])
+            record = json.loads((Path(out) / "fixture-exit.json").read_bytes())
+            self.assertTrue(record["waitCompleted"])
+            self.assertTrue(record["shutdownFailed"])
+            self.assertFalse(record["exitedBeforeStop"])
+            self.assertGreaterEqual(record["stopToCheckNs"], 0)
+            self.assertEqual(record["exitCode"], 0)
+
     def test_last_attempt_requires_matching_complete_lines(self):
         peer = "127.0.0.1:40800"
         start = f"IBD started with peer {peer}\n"

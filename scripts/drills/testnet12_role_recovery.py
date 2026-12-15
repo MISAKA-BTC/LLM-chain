@@ -277,6 +277,7 @@ class Recovery:
     def __init__(self, args, control, routes, plan):
         self.c, self.routes, self.plan = control, routes, plan
         self.out = args.destination
+        self.shutdown_trace = getattr(args, "shutdown_trace", False)
         self.profile, runtime = control.closure()
         available, missing = control.snapshots(self.profile)
         require(available and (not missing or args.allow_partial), "missing original ROLE events")
@@ -385,6 +386,8 @@ class Recovery:
         tail = ["--devnet", "--nodnsseed", "--disable-upnp", "--outpeers=0",
                 f"--maxinpeers={int(donor)}", "--utxoindex", "--nologfiles", "--ram-scale=0.1",
                 f"--appdir={app}", *(f"--{flag}=127.0.0.1:{ports[k]}" for k, flag in flags.items())]
+        if getattr(self, "shutdown_trace", False):
+            tail.append("--loglevel=INFO,kaspa_utils::shutdown_trace=debug")
         if receiver:
             tail.append("--unsaferpc")
         if archival:
@@ -427,12 +430,23 @@ class Recovery:
                 blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {
                     signal.SIGALRM, signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
                 try:
-                    exited = child.poll() is not None
-                    code = child.returncode if exited else stop(child)
+                    shutdown_start = time.monotonic_ns()
+                    exited, completed = None, False
+                    try:
+                        exited = child.poll() is not None
+                        code = child.returncode if exited else stop(child)
+                        completed = not exited and code == 0
+                    finally:
+                        # Preserve the exit evidence even when stop() reaped a
+                        # timed-out process and re-raised its TimeoutExpired.
+                        checked_ns = time.monotonic_ns()
+                        save(self.out / f"{label}-exit.json", dict(
+                            pid=child.pid, endedNs=time.time_ns(), exitCode=child.returncode,
+                            exitedBeforeStop=exited, waitCompleted=child.returncode is not None,
+                            stopToCheckNs=checked_ns - shutdown_start, shutdownFailed=not completed,
+                            logSha256=self.c.digest(log)))
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-                save(self.out / f"{label}-exit.json", dict(pid=child.pid, endedNs=time.time_ns(),
-                                                          exitCode=code, exitedBeforeStop=exited, logSha256=self.c.digest(log)))
                 # Keep the original startup/RPC error when the child has already exited.
                 if observed:
                     require(not exited and code == 0, f"{label} exited early or failed shutdown (exit {code})")
@@ -546,6 +560,8 @@ def main():
     parser.add_argument("--base-port", type=int, default=41800)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--allow-partial", action="store_true", help="diagnostics only, missing events still fail")
+    parser.add_argument("--shutdown-trace", action="store_true",
+                        help="collect worker, join and DB diagnostics on the isolated node")
     parser.add_argument("--candidate-node", type=Path, help="isolated recovery comparison only, requires --candidate-sha256")
     parser.add_argument("--candidate-sha256", help="independently recorded SHA-256 of the comparison node")
     parser.add_argument("--worker-finals", action="store_true",
