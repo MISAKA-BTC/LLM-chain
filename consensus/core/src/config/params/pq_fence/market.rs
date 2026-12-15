@@ -203,6 +203,8 @@ fn check_settlements(
     Ok(())
 }
 
+const PROGRESS_INTERVAL: u64 = 4_096;
+
 /// Supply the independently authenticated pre-cut state and the archive's
 /// fallible status and `delta_of_retained_v1` readers. There is no arbitrary starting checkpoint,
 /// aggregate-count input or pruned-history fallback. Errors hold the cut.
@@ -211,8 +213,22 @@ pub fn reconcile_market_close_v1(
     params: &Params,
     state_params: &PalwStateParamsV2,
     anchor: CapacityAnchorV1,
+    state: NativeChainStateV1,
+    delta_of: impl FnMut(Hash64) -> Result<(BlockStatus, Hash64, NativeStateDeltaV1), String>,
+) -> Result<MarketCloseV1, String> {
+    reconcile_market_close_with_progress_v1(api, params, state_params, anchor, state, delta_of, |_, _, _| {})
+}
+
+/// Report only fully checked steps. Reaching the last cursor alone never
+/// substitutes for success of the selected-tip checks in the caller.
+pub fn reconcile_market_close_with_progress_v1(
+    api: &dyn ConsensusApi,
+    params: &Params,
+    state_params: &PalwStateParamsV2,
+    anchor: CapacityAnchorV1,
     mut state: NativeChainStateV1,
     mut delta_of: impl FnMut(Hash64) -> Result<(BlockStatus, Hash64, NativeStateDeltaV1), String>,
+    mut report: impl FnMut(u64, Hash64, u64),
 ) -> Result<MarketCloseV1, String> {
     let genesis = params.genesis.hash;
     if !params.is_palw_testnet12_genesis() || params.evm_pq_launch.is_some() || params.t12_pq_rules.is_some()
@@ -221,8 +237,9 @@ pub fn reconcile_market_close_v1(
     {
         return Err("expected the verified T12 pre-cut selected parent".into());
     }
-    check_pq_market_drain(&state)?;
-    let mut block = checked_block(api, anchor.block)?;
+    check_pq_market_drain(&state).map_err(|e| format!("market drain at {} DAA {}: {e}", anchor.block, anchor.daa_score))?;
+    let mut block = checked_block(api, anchor.block)
+        .map_err(|e| format!("read market anchor {} DAA {}: {e}", anchor.block, anchor.daa_score))?;
     if (block.header.daa_score, block.header.blue_score) != (anchor.daa_score, anchor.blue_score) {
         return Err("selected parent clock mismatch".into());
     }
@@ -230,39 +247,48 @@ pub fn reconcile_market_close_v1(
     digest.update(b"MISAKA/T12/PQ/market-close/v1");
     digest.update(genesis.as_bytes());
     digest.update(params.consensus_params_id().as_bytes());
+    let mut checked = 0;
     while block.hash() != genesis {
         let id = block.hash();
-        let (status, root, delta) = delta_of(id)?;
-        if status != BlockStatus::StatusUTXOValid {
-            return Err(format!("market history was not accepted at {id}"));
+        let daa = block.header.daa_score;
+        if checked % PROGRESS_INTERVAL == 0 {
+            report(checked, id, daa);
         }
-        let parent_id = api.get_selected_parent_hash(id).map_err(|e| e.to_string())?;
-        let parent = checked_block(api, parent_id)?;
+        let at = |stage: &str, error: &str| format!("{stage} at {id} DAA {daa}: {error}");
+        let (status, root, delta) = delta_of(id).map_err(|e| at("read market status and PALW delta", &e))?;
+        if status != BlockStatus::StatusUTXOValid {
+            return Err(at("verify market status", "block is not UTXO-valid"));
+        }
+        let parent_id = api.get_selected_parent_hash(id).map_err(|e| at("read market selected parent", &e.to_string()))?;
+        let parent = checked_block(api, parent_id).map_err(|e| at("read market parent body", &format!("{parent_id}: {e}")))?;
         if root != state.state_root() || state.last_point() != Some(&delta.point)
             || (delta.point.block, delta.point.daa_score, delta.point.blue_score) != (id, block.header.daa_score, block.header.blue_score)
             || parent.header.blue_score >= block.header.blue_score || parent.header.daa_score > block.header.daa_score
         {
-            return Err(format!("mixed or incomplete market delta at {id}"));
+            return Err(at("verify market PALW delta", "mixed or incomplete delta"));
         }
-        verify_acceptance(api, params, &block, &parent)?;
-        state = state.into_delta_v1(&delta, state_params, true).map_err(|e| format!("revert market delta at {id}: {e:?}"))?;
+        verify_acceptance(api, params, &block, &parent).map_err(|e| at("verify market acceptance", &e))?;
+        state = state.into_delta_v1(&delta, state_params, true).map_err(|e| at("revert market PALW delta", &format!("{e:?}")))?;
         if hashing::header::committed_palw_parent_root(&block.header) != Some(palw_committed_state_root_v2(&state, params))
             || state.last_point().map(|p| p.block).unwrap_or(genesis) != parent_id
         {
-            return Err(format!("wrong historical PALW parent at {id}"));
+            return Err(at("verify historical PALW parent", "parent state or commitment differs"));
         }
         let prefix: Vec<_> = state.pending_payouts_iter().take(PALW_V2_MAX_PAYOUTS_PER_BLOCK).map(|(k, v)| (*k, *v)).collect();
-        check_payouts(&prefix, &delta.entries, &block.transactions[0].outputs, id == anchor.block)?;
-        check_evm(api, params, &state, &block, &delta.entries)?;
+        check_payouts(&prefix, &delta.entries, &block.transactions[0].outputs, id == anchor.block)
+            .map_err(|e| at("verify market native payments", e))?;
+        check_evm(api, params, &state, &block, &delta.entries).map_err(|e| at("verify market EVM settlements", &e))?;
         // The block hash binds the accepted IDs, coinbase bytes, EVM
         // execution and parent root. The last result root is pinned separately.
         digest.update(id.as_bytes());
         digest.update(root.as_bytes());
         block = parent;
+        checked += 1;
     }
     if !api.is_chain_block(anchor.block).map_err(|e| e.to_string())? {
         return Err("audited market parent was detached".into());
     }
+    report(checked, genesis, block.header.daa_score);
     Ok(MarketCloseV1 {
         reconciliation: Hash64::from_bytes(digest.finalize().into()),
         open_orders: 0,

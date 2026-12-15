@@ -1342,8 +1342,17 @@ impl Consensus {
         &self,
         anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
     ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
+        self.t12_pq_market_close_with_progress_v1(anchor, |_, _, _| {})
+    }
+
+    /// Offline diagnostic callback. Do not reenter consensus from the callback.
+    pub fn t12_pq_market_close_with_progress_v1(
+        &self,
+        anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
+        report: fn(u64, kaspa_consensus_core::Hash64, u64),
+    ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
         let close = self.virtual_processor.gc2_checked_history_read_v1(|| {
-            self.t12_pq_market_close_in_view_v1(anchor).map_err(std::io::Error::other)
+            self.t12_pq_market_close_in_view_v1(anchor, report).map_err(std::io::Error::other)
         }).map_err(|e| e.to_string())?;
         self.virtual_processor.retain_t12_pq_market_close(T12PqVerifiedMarketClose { anchor, close });
         Ok(close)
@@ -1352,9 +1361,10 @@ impl Consensus {
     fn t12_pq_market_close_in_view_v1(
         &self,
         anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
+        report: fn(u64, kaspa_consensus_core::Hash64, u64),
     ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
         use kaspa_consensus_core::{
-            config::params::pq_fence::{checked_t12_fence, market::reconcile_market_close_v1},
+            config::params::pq_fence::{checked_t12_fence, market::reconcile_market_close_with_progress_v1},
             palw_mode_v2::PalwConsensusMode,
         };
         let configured = &self.config.params;
@@ -1391,11 +1401,11 @@ impl Consensus {
         if block != anchor.block {
             return Err("mixed retained T12 market state".into());
         }
-        let close = reconcile_market_close_v1(self, params, &bundle.state, anchor, state, |hash| {
+        let close = reconcile_market_close_with_progress_v1(self, params, &bundle.state, anchor, state, |hash| {
             let status = self.statuses_store.read().get(hash).map_err(|e| format!("T12 archive status {hash}: {e}"))?;
             let (root, delta) = store.read().delta_of_retained_v1(hash).map_err(|e| e.to_string())?;
             Ok((status, root, delta))
-        })?;
+        }, report)?;
         verify_tip()?;
         Ok(close)
     }

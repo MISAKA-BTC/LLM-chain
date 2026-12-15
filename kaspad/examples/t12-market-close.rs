@@ -23,7 +23,14 @@ use kaspa_database::prelude::{CachePolicy::Empty, DB};
 use kaspa_txscript::caches::TxScriptCacheCounters;
 use serde::Deserialize;
 use serde_json::json;
-use std::{env, error::Error, fs, path::Path, sync::Arc};
+use std::{
+    env,
+    error::Error,
+    fmt, fs,
+    io::{self, Write},
+    path::Path,
+    sync::Arc,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -87,6 +94,10 @@ fn open_db(path: &Path, metadata: bool) -> Result<Arc<DB>> {
     Ok(Arc::new(DB::new(inner, guard)))
 }
 
+fn audit_log(message: fmt::Arguments<'_>) {
+    let _ = writeln!(io::stderr().lock(), "{message}");
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [root, overrides, checkpoint] = args.as_slice() else {
@@ -105,6 +116,7 @@ fn main() -> Result<()> {
     {
         return Err("expected the pinned pre-cut T12 profile".into());
     }
+    audit_log(format_args!("T12 market archive opening pinned block {} DAA {} Blue {}", pin.block, pin.daa, pin.blue));
     let root = Path::new(root).canonicalize()?;
     scratch_overlay(&root)?;
     let management = MultiConsensusManagementStore::open_existing(open_db(&root.join("meta"), true)?);
@@ -127,6 +139,7 @@ fn main() -> Result<()> {
     drop(store);
     let config = ConfigBuilder::new(params).skip_adding_genesis().set_archival().build();
     let (tx, _rx) = async_channel::unbounded();
+    audit_log(format_args!("T12 market archive retained tip matched; checking cold startup"));
     let consensus = Consensus::new(
         db,
         Arc::new(config),
@@ -138,7 +151,8 @@ fn main() -> Result<()> {
         Arc::new(MiningRules::default()),
     )
     .map_err(|e| format!("archive cold start: {e:?}"))?;
-    let block = consensus.get_block(pin.block)?;
+    audit_log(format_args!("T12 market archive cold startup complete; checking selected point"));
+    let block = consensus.get_block(pin.block).map_err(|e| format!("archive selected block {}: {e}", pin.block))?;
     if consensus.get_checked_sink_v1()? != pin.block
         || consensus.get_selected_parent_hash(pin.block)? != pin.parent
         || block.header.utxo_commitment != pin.utxo_commitment
@@ -148,7 +162,12 @@ fn main() -> Result<()> {
         return Err("archive selected path or commitment differs from pin".into());
     }
     let anchor = CapacityAnchorV1 { block: pin.block, daa_score: pin.daa, blue_score: pin.blue, palw_state: pin.vesting_state_root };
-    let result = consensus.t12_pq_market_close_at_tip_v1(anchor)?;
+    audit_log(format_args!("T12 market archive selected point matched; starting history walk"));
+    let result = consensus.t12_pq_market_close_with_progress_v1(
+        anchor,
+        |checked, block, daa| audit_log(format_args!("T12 market archive checked {checked} blocks; cursor {block} DAA {daa}")),
+    )
+    .map_err(|e| format!("T12 market archive history walk: {e}"))?;
     if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
         return Err("archive changed during audit".into());
     }
