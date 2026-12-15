@@ -159,6 +159,26 @@ mod tests {
         budget.assign_path(base.clone(), StorageCategory::IbdSpill);
         budget.refresh();
         let db = open_in(&base, Some(&budget)).unwrap();
+        // Check the settings RocksDB actually opened, not just the estimate.
+        let options = fs::read_dir(db.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("OPTIONS-"))
+            .max()
+            .unwrap();
+        let actual = fs::read_to_string(options).unwrap();
+        let bounds = StorageDbBounds::PRUNING_SCRATCH;
+        for (name, value) in [
+            ("max_total_wal_size", bounds.max_total_wal_size),
+            ("target_file_size_base", bounds.target_file_size_base),
+            ("max_compaction_bytes", bounds.max_compaction_bytes),
+            ("max_manifest_file_size", bounds.max_manifest_file_size as u64),
+            ("max_log_file_size", bounds.max_log_file_size as u64),
+            ("max_background_jobs", bounds.max_background_jobs as u64),
+        ] {
+            let expected = format!("{name}={value}");
+            assert!(actual.lines().any(|line| line.trim() == expected), "missing RocksDB option {expected}");
+        }
         db.put(b"proof-row", b"retained data").unwrap();
         db.flush().unwrap();
         assert_eq!(db.get(b"proof-row").unwrap().as_deref(), Some(&b"retained data"[..]));
