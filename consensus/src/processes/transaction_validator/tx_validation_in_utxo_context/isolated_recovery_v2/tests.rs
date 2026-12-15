@@ -121,7 +121,7 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     assert!(call(&raw, &early, None).is_err());
     let busy = Block { reserved: Reservations { court: Resources([0, 499_999, 0, 0, 0, 0]), ..reserved }, ..block };
     assert!(call(&raw, &busy, None).is_err());
-    journal::check_vote_lifecycle(&raw, &state, &effect);
+    journal::check_vote_lifecycle(&raw, &state, &effect, || call(&raw, &block, None).unwrap());
     raw.inputs[0].signature_script.pop();
     assert!(matches!(call(&raw, &block, None), Err(TxRuleError::PqInputUnauthorized(0))));
 }

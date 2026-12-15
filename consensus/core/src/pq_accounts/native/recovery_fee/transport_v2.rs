@@ -187,6 +187,9 @@ impl Effect {
     pub fn matches_origin(&self, parent: Hash64, carrier: Hash64) -> bool {
         self.selected_parent == parent && self.after.last_block == Some(carrier)
     }
+    pub fn previous_state(&self) -> &State {
+        &self.before
+    }
     pub fn accepted_state(&self) -> &State {
         &self.after
     }

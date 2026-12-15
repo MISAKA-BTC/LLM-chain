@@ -125,7 +125,9 @@ impl Journal {
         let mut batch = WriteBatch::default();
         batch.delete(row_key(origin.accepting));
         if let Some(previous) = header.previous {
-            self.record(previous)?;
+            if self.record(previous)?.1.accepted_state() != replay.previous_state() {
+                return Err(invalid());
+            }
             batch.put(TIP, borsh::to_vec(&previous)?);
         } else {
             batch.delete(TIP);

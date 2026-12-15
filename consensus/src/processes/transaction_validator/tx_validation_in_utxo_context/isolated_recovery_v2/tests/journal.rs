@@ -6,7 +6,7 @@ use crate::model::stores::{
 use kaspa_consensus_core::{tx::Transaction, utxo::utxo_collection::UtxoCollection};
 use kaspa_database::prelude::{ConnBuilder, StoreResultExt};
 
-pub(super) fn check_vote_lifecycle(tx: &Transaction, state: &State, effect: &Effect) {
+pub(super) fn check_vote_lifecycle(tx: &Transaction, state: &State, effect: &Effect, replay: impl Fn() -> Effect) {
     const LIMIT: u64 = 500_000;
     let origin = Origin { parent: h(1), accepting: h(16), carrier: h(15), ordinal: 0 };
     let (input, original) = effect.input();
@@ -51,6 +51,7 @@ pub(super) fn check_vote_lifecycle(tx: &Transaction, state: &State, effect: &Eff
         let mut journal = Journal::new(db.clone());
         journal.funds().write_many(&[(*input, original.clone())]).unwrap();
         original_state(&mut journal);
+        assert!(journal.attach(Origin { parent: h(17), ..origin }, tx, state, effect, LIMIT).is_err());
         assert!(journal.attach(Origin { carrier: h(17), ..origin }, tx, state, effect, LIMIT).is_err());
         assert!(journal.attach(origin, &wrong_tx, state, effect, LIMIT).is_err());
         assert!(journal.attach(origin, tx, state, effect, 1).is_err());
@@ -80,7 +81,9 @@ pub(super) fn check_vote_lifecycle(tx: &Transaction, state: &State, effect: &Eff
         wrong_fee.fee -= 1;
         assert!(journal.detach(origin, tx, &wrong_fee, LIMIT).is_err());
 
-        let batch = journal.detach(origin, tx, effect, LIMIT).unwrap();
+        let confirmed = replay();
+        assert!(journal.detach(Origin { ordinal: 1, ..origin }, tx, &confirmed, LIMIT).is_err());
+        let batch = journal.detach(origin, tx, &confirmed, LIMIT).unwrap();
         accepted_state(&mut journal);
         db.write(batch).unwrap();
         original_state(&mut journal);
@@ -90,7 +93,7 @@ pub(super) fn check_vote_lifecycle(tx: &Transaction, state: &State, effect: &Eff
         let db = open();
         let mut journal = Journal::new(db.clone());
         original_state(&mut journal);
-        let batch = journal.attach(origin, tx, state, effect, LIMIT).unwrap();
+        let batch = journal.attach(origin, tx, state, &replay(), LIMIT).unwrap();
         original_state(&mut journal);
         db.write(batch).unwrap();
         accepted_state(&mut journal);
