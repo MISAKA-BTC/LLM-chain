@@ -81,6 +81,22 @@ fn proof_scratch_shortfall(config: &StorageBudgetConfig) -> Option<(u64, u64)> {
     (available < required).then_some((available, required))
 }
 
+// At startup there are no pending writers or assigned staging paths. Estimate
+// only the physical limit here. The factory checks all limits again after reclaim.
+fn staging_volume_startup(config: &StorageBudgetConfig, free: Option<u64>) -> (bool, String) {
+    let required = config.budgets[StorageCategory::StagingDb.index()];
+    let margin = config.physical_margin_bytes;
+    let Some(free) = free else {
+        return (false, format!("staging-db requires {required} B, physical free unknown, margin {margin} B, shortfall unknown"));
+    };
+    let available = free.saturating_sub(margin);
+    let shortfall = required.saturating_sub(available);
+    let summary = format!(
+        "staging-db requires {required} B, physical free {free} B, margin {margin} B, usable {available} B, shortfall {shortfall} B"
+    );
+    (shortfall == 0, summary)
+}
+
 /// The paths of the managed root, by category.
 pub struct ManagedPaths {
     pub db_dir: PathBuf,
@@ -150,6 +166,12 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
         budget.config().resume_margin_bytes,
         snapshot.summary_line()
     );
+    let (fits_volume, staging) = staging_volume_startup(budget.config(), snapshot.physical_free);
+    if !fits_volume {
+        warn!("[storage] before peer sync: {staging}. Staging creation will recheck after reclaim.");
+    } else {
+        info!("[storage] before peer sync: {staging}. Other reservations and the cap still apply.");
+    }
     if snapshot.charge_total > budget.config().cap_bytes {
         warn!(
             "[storage] the managed root already holds {} bytes, above the cap of {} — the node starts PAUSED and will \
@@ -301,6 +323,44 @@ pub fn reclaim_need(mode: ReclaimMode) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_startup_reports_physical_shortfall_and_preserves_active_data_on_retry() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("consensus-001");
+        std::fs::create_dir(&active).unwrap();
+        let marker = active.join("marker");
+        std::fs::write(&marker, b"original").unwrap();
+        let config = StorageBudgetConfig::for_cap(dir.path().to_owned(), 30_000_000_000);
+        let category = StorageCategory::StagingDb;
+        let required = config.budgets[category.index()];
+        assert_eq!(required, 10_497_346_816);
+        assert!(!staging_volume_startup(&config, None).0);
+        let margin = config.physical_margin_bytes;
+        let free = Arc::new(AtomicU64::new(8_189_574_144));
+        let probe = Arc::clone(&free);
+        let budget = StorageBudget::with_probe(config, Arc::new(move |_| Some(probe.load(Ordering::Relaxed))));
+        budget.assign_path(active, StorageCategory::ActiveDb);
+        for usable in [8_189_574_144 - margin, required - 1, required, required + 1] {
+            free.store(usable + margin, Ordering::Relaxed);
+            let (fits, summary) = staging_volume_startup(budget.config(), budget.refresh().physical_free);
+            assert_eq!(fits, usable >= required);
+            assert!(summary.contains(&format!("physical free {} B", usable + margin)));
+            assert!(summary.ends_with(&format!("shortfall {} B", required.saturating_sub(usable))));
+            assert_eq!(budget.snapshot().reserved[category.index()], 0);
+            let result = budget.reserve_after_reclaim(category, required);
+            if usable < required {
+                let failure = result.unwrap_err();
+                assert_eq!(failure.reason, kaspa_utils::storage_budget::StorageRefusalReason::PhysicalVolume);
+                assert_eq!(failure.available, usable);
+            } else {
+                drop(result.unwrap());
+            }
+            assert_eq!(budget.snapshot().reserved[category.index()], 0);
+            assert_eq!(std::fs::read(&marker).unwrap(), b"original");
+        }
+    }
 
     #[test]
     fn proof_scratch_checks_the_effective_budget_before_network_start() {
