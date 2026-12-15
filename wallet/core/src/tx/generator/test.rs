@@ -631,6 +631,29 @@ async fn palw_transport_failure_retains_inputs_and_rejection_never_restores_miss
     Ok(())
 }
 
+#[tokio::test]
+async fn rejected_pq_payment_cannot_trap_or_become_a_partial_estimate_on_retry() -> Result<()> {
+    use futures::StreamExt;
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let make = || generator(network, &[500.0], &[], None, Fees::sender(Kaspa(0.0)), &[(output_address, Sompi(1_000_000))]);
+    let direct = make()?;
+    assert!(matches!(
+        direct.generate_transaction(),
+        Err(Error::StorageMassExceedsMaximumTransactionMass { storage_mass }) if storage_mass > MAXIMUM_STANDARD_TRANSACTION_MASS
+    ));
+    assert!(matches!(direct.generate_transaction(), Err(Error::Custom(reason)) if reason.contains("generator failed")));
+    let source = make()?;
+    let mut iter = source.iter();
+    assert!(matches!(iter.next(), Some(Err(Error::StorageMassExceedsMaximumTransactionMass { .. }))));
+    assert!(iter.next().is_none());
+    assert!(matches!(source.iter().next(), Some(Err(Error::Custom(_)))));
+    let stream_source = make()?;
+    let mut stream = stream_source.stream();
+    assert!(matches!(stream.next().await, Some(Err(Error::StorageMassExceedsMaximumTransactionMass { .. }))));
+    assert!(stream.next().await.is_none());
+    Ok(())
+}
+
 #[test]
 fn test_generator_empty_utxo_noop() -> Result<()> {
     let generator = make_generator(test_network_id(), &[], &[], None, Fees::None, change_address, PaymentDestination::Change).unwrap();

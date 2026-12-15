@@ -113,6 +113,9 @@ for (const { machine } of (reproduce ? [rows[Number(slot)]] : rows)) {
     await assert.rejects(async () => api.createTransactions(original), massRejection);
     const rejected = new api.Generator(original);
     await assert.rejects(async () => rejected.next(), massRejection);
+    const terminal = err => !(err instanceof WebAssembly.RuntimeError) && /generator failed/.test(String(err));
+    await assert.rejects(async () => rejected.next(), terminal);
+    await assert.rejects(async () => rejected.estimate(), terminal);
     const estimate = await api.estimateTransactions(params);
     const batch = await api.createTransactions(params);
     assert(batch.transactions.length > 0);

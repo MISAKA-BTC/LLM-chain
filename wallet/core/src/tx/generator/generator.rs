@@ -1073,8 +1073,20 @@ impl Generator {
             return Ok(None);
         }
 
-        let mut stage = context.stage.take().unwrap();
-        let (kind, data) = self.generate_transaction_data(&mut context, &mut stage)?;
+        // An error can follow partial input consumption or an intermediate
+        // transaction. Neither retry the depleted iterator nor report a
+        // successful partial estimate on a second call.
+        let result = self.generate_one(&mut context);
+        if result.is_err() {
+            context.stage = None;
+            context.is_done = false;
+        }
+        result
+    }
+
+    fn generate_one(&self, context: &mut Context) -> Result<Option<PendingTransaction>> {
+        let mut stage = context.stage.take().ok_or_else(|| Error::custom("generator failed; create a new generator"))?;
+        let (kind, data) = self.generate_transaction_data(context, &mut stage)?;
         context.stage.replace(stage);
 
         match (kind, data) {

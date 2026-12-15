@@ -7,17 +7,23 @@ use crate::tx::{Generator, PendingTransaction};
 
 pub struct PendingTransactionIterator {
     generator: Generator,
+    failed: bool,
 }
 
 impl PendingTransactionIterator {
     pub fn new(generator: &Generator) -> Self {
-        Self { generator: generator.clone() }
+        Self { generator: generator.clone(), failed: false }
     }
 }
 
 impl Iterator for PendingTransactionIterator {
     type Item = Result<PendingTransaction>;
     fn next(&mut self) -> Option<Self::Item> {
-        self.generator.generate_transaction().transpose()
+        if self.failed {
+            return None;
+        }
+        let next = self.generator.generate_transaction();
+        self.failed = next.is_err();
+        next.transpose()
     }
 }

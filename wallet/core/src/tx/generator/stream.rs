@@ -11,17 +11,23 @@ use futures::Stream;
 
 pub struct PendingTransactionStream {
     generator: Generator,
+    failed: bool,
 }
 
 impl PendingTransactionStream {
     pub fn new(generator: &Generator) -> Self {
-        Self { generator: generator.clone() }
+        Self { generator: generator.clone(), failed: false }
     }
 }
 
 impl Stream for PendingTransactionStream {
     type Item = Result<PendingTransaction>;
-    fn poll_next(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.generator.generate_transaction().transpose())
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.failed {
+            return Poll::Ready(None);
+        }
+        let next = self.generator.generate_transaction();
+        self.failed = next.is_err();
+        Poll::Ready(next.transpose())
     }
 }
