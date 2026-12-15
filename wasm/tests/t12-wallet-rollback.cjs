@@ -20,6 +20,9 @@ let sinkReads = 0;
 let factsReads = 0;
 let subscriptions = 0;
 let scans = 0;
+let scanSize = 1;
+let addressSubscriptions = 0;
+let addressRemovals = 0;
 let lastMethod;
 const networkId = 'testnet-12';
 const endpoint = 'ws://127.0.0.1:1';
@@ -65,10 +68,16 @@ function response(method, params, inputs) {
             return {rpcApiVersion: 1, rpcApiRevision: 0, serverVersion: '1.1.0', networkId,
                 isSynced: true, hasUtxoIndex: true, virtualDaaScore: score};
         case 'subscribe':
+            if (params.UtxosChanged) addressSubscriptions++;
             return {id: ++subscriptions};
+        case 'unsubscribe':
+            assert.equal(scanSize, 2);
+            assert(params.UtxosChanged);
+            addressRemovals++;
+            return {};
         case 'getUtxosByAddresses': {
             const entries = inputs.filter(row => params.addresses.includes(row.address));
-            assert.equal(entries.length, 1);
+            assert.equal(entries.length, scanSize);
             assert.equal(params.addresses.length, 1);
             scans++;
             return {entries};
@@ -195,26 +204,48 @@ function check(ctx, input, age) {
     }
 }
 
-async function run() {
-    const inputs = browser ? await (await fetch('./cases.json')).json() : fixture();
-    assert.equal(inputs.length, 3);
-    assert.equal(new Set(inputs.map(row => key(row.outpoint))).size, 3);
+async function connect(inputs, initialScore, onEvent = () => {}, entriesPerScan = 1) {
+    score = initialScore;
+    scanSize = entriesPerScan;
     phase = 'load';
     installTransport(inputs);
     const api = browser ? await import('./kaspa.js') : require(require('node:path').resolve(bindings, 'kaspa.js'));
     if (browser) await api.default();
     const rpc = new api.RpcClient({url: endpoint, networkId, encoding: api.Encoding.SerdeJson});
     const processor = new api.UtxoProcessor({networkId, rpc});
-    const accounts = inputs.map(() => new api.UtxoContext({processor}));
+    const accounts = Array.from({length: inputs.length / scanSize}, () => new api.UtxoContext({processor}));
     let connected = false;
     processor.addEventListener(event => {
         if (event.type === 'connect') connected = true;
         if (event.type === 'daa-score-change') daaEvents++;
+        onEvent(event);
     });
     phase = 'connect';
     await processor.start();
     await rpc.connect({strategy: api.ConnectStrategy.Fallback, url: endpoint, timeoutDuration: 3000});
     await until(() => connected);
+    return {processor, accounts};
+}
+
+function counters() {
+    return {daaEvents, scans, addressSubscriptions, addressRemovals, factsReads, sinkReads};
+}
+
+async function advance(next) {
+    const previous = {daaEvents, sinkReads, factsReads};
+    score = next;
+    const update = {VirtualDaaScoreChanged: {virtualDaaScore: score}};
+    socket.emit('message', JSON.stringify({method: 'virtualDaaScoreChangedNotification', params: update}));
+    await until(() => daaEvents > previous.daaEvents && (legacy ||
+        (factsReads > previous.factsReads && sinkReads >= previous.sinkReads + 2)));
+    return previous;
+}
+
+async function run() {
+    const inputs = browser ? await (await fetch('./cases.json')).json() : fixture();
+    assert.equal(inputs.length, 3);
+    assert.equal(new Set(inputs.map(row => key(row.outpoint))).size, 3);
+    const {accounts} = await connect(inputs, score);
     phase = 'initial-99';
     for (const [i, context] of accounts.entries()) {
         await context.trackAddresses([inputs[i].address], BigInt(score));
@@ -226,12 +257,7 @@ async function run() {
         mode = state;
         for (const age of [100, 100, 99, 99, 100, 100, 99]) {
             phase = mode + '-' + age;
-            const previous = {daaEvents, sinkReads, factsReads};
-            score = 30623 + age;
-            const update = {VirtualDaaScoreChanged: {virtualDaaScore: score}};
-            socket.emit('message', JSON.stringify({method: 'virtualDaaScoreChangedNotification', params: update}));
-            await until(() => daaEvents > previous.daaEvents && (legacy ||
-                (factsReads > previous.factsReads && sinkReads >= previous.sinkReads + 2)));
+            const previous = await advance(30623 + age);
             // The DAA event precedes pending promotion and asynchronous lock refresh.
             // Require the complete view, then repeat after another turn to catch double credit.
             let failed = [];
@@ -259,7 +285,9 @@ function fail(error) {
         failure: error?.code || error?.name || 'binding error', line: error?.stack?.match(/t12-wallet-rollback\.cjs:(\d+)/)?.[1]}));
     process.exit(1);
 }
-if (!browser) {
+if (!browser && require.main !== module) {
+    module.exports = {connect, advance, counters, until, delay, key};
+} else if (!browser) {
     process.on('uncaughtException', fail);
     process.on('unhandledRejection', fail);
     setTimeout(() => fail(new Error('deadline')), 25000);
