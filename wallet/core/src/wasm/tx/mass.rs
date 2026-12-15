@@ -35,7 +35,7 @@ pub fn maximum_standard_transaction_mass() -> u64 {
 pub fn calculate_unsigned_transaction_mass(network_id: NetworkIdT, tx: &TransactionT, minimum_signatures: Option<u16>) -> Result<u64> {
     let tx = Transaction::try_cast_from(tx)?;
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let mc = mass::MassCalculator::for_network(network_id);
+    let mc = mass::MassCalculator::for_network(network_id)?;
     mc.calc_overall_mass_for_unsigned_client_transaction(tx.as_ref(), minimum_signatures.unwrap_or(1))
 }
 
@@ -56,7 +56,7 @@ pub fn calculate_unsigned_transaction_mass(network_id: NetworkIdT, tx: &Transact
 #[wasm_bindgen(js_name = updateTransactionMass)]
 pub fn update_unsigned_transaction_mass(network_id: NetworkIdT, tx: &Transaction, minimum_signatures: Option<u16>) -> Result<bool> {
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let mc = mass::MassCalculator::for_network(network_id);
+    let mc = mass::MassCalculator::for_network(network_id)?;
     let mass = mc.calc_overall_mass_for_unsigned_client_transaction(tx, minimum_signatures.unwrap_or(1))?;
     if mass > MAXIMUM_STANDARD_TRANSACTION_MASS {
         Ok(false)
@@ -84,7 +84,7 @@ pub fn calculate_unsigned_transaction_fee(
 ) -> Result<Option<u64>> {
     let tx = Transaction::try_cast_from(tx)?;
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let mc = mass::MassCalculator::for_network(network_id);
+    let mc = mass::MassCalculator::for_network(network_id)?;
     let mass = mc.calc_overall_mass_for_unsigned_client_transaction(tx.as_ref(), minimum_signatures.unwrap_or(1))?;
     if mass > MAXIMUM_STANDARD_TRANSACTION_MASS { Ok(None) } else { Ok(Some(mc.calc_fee_for_mass(mass))) }
 }
@@ -103,7 +103,7 @@ pub fn calculate_unsigned_transaction_fee(
 #[wasm_bindgen(js_name = calculateStorageMass)]
 pub fn calculate_storage_mass(network_id: NetworkIdT, input_values: &NumberArray, output_values: &NumberArray) -> Result<Option<u64>> {
     let network_id = NetworkId::try_owned_from(network_id)?;
-    let params = TransactionParams::from(network_id);
+    let params = TransactionParams::try_from(network_id)?;
 
     let input_values =
         Array::from(input_values).to_vec().iter().map(|v| UtxoCell::new(1, v.as_f64().unwrap() as u64)).collect::<Vec<UtxoCell>>();

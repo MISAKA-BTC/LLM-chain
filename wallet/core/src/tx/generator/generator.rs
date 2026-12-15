@@ -80,7 +80,7 @@ use std::collections::VecDeque;
 /// neither pay to nor change into a legacy address once PQ enforcement is
 /// active. On non-PQ networks it is the plain [`pay_to_address_script`].
 fn pq_aware_output_script(network_id: NetworkId, address: &Address) -> Result<ScriptPublicKey> {
-    if matches!(TransactionParams::from(network_id).pq_enforcement, PqEnforcementMode::Consensus) {
+    if matches!(TransactionParams::try_from(network_id)?.pq_enforcement, PqEnforcementMode::Consensus) {
         Ok(pay_to_address_script_pq(address)?)
     } else {
         Ok(pay_to_address_script(address))
@@ -382,8 +382,8 @@ impl Generator {
         } = settings;
 
         let network_type = NetworkType::from(network_id);
+        let mass_calculator = MassCalculator::for_network(network_id)?;
         let network_params = NetworkParams::from(network_id);
-        let mass_calculator = MassCalculator::for_network(network_id);
 
         let (final_transaction_outputs, final_transaction_amount) = match final_transaction_destination {
             PaymentDestination::Change => {

@@ -485,6 +485,20 @@ pub(crate) fn output_address(network_type: NetworkType) -> Address {
 }
 
 #[test]
+fn generator_rejects_unsupported_network_ids_before_wallet_lookup() {
+    use kaspa_consensus_core::network::NetworkIdError;
+
+    for network in [NetworkId::with_suffix(NetworkType::Testnet, 13), NetworkId::with_suffix(NetworkType::Mainnet, 12)] {
+        let result = make_generator(network, &[], &[], None, Fees::None, change_address, PaymentDestination::Change);
+        assert!(matches!(result, Err(Error::NetworkId(NetworkIdError::InvalidNetworkId(id))) if id == network.to_string()));
+    }
+
+    let missing_suffix = NetworkId { network_type: NetworkType::Testnet, suffix: None };
+    let result = make_generator(missing_suffix, &[], &[], None, Fees::None, change_address, PaymentDestination::Change);
+    assert!(matches!(result, Err(Error::NetworkId(NetworkIdError::MissingNetworkSuffix(_)))));
+}
+
+#[test]
 fn testnet_12_generator_constructs_pq_payment_from_network_defaults() -> Result<()> {
     let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
     let payment_amount = kaspa_to_sompi(20.0);

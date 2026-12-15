@@ -10,7 +10,7 @@ use crate::{
         DEFAULT_BRIDGE_FINALITY_MAX_STALENESS_DAA_SCORE, DnsParams, DnsReorgMode, FeeSplitParams, MAX_ATTESTATIONS_PER_SHARD,
         RewardParams, STAKE_SCORE_SCALE, StakeScore,
     },
-    network::{NetworkId, NetworkType},
+    network::{NetworkId, NetworkIdError, NetworkType},
     token::TokenParams,
     vlt::VltParams,
 };
@@ -493,17 +493,17 @@ const DEFAULT_TRANSACTION_PARAMS: TransactionParams = TransactionParams {
     pq_enforcement: PqEnforcementMode::Consensus,
 };
 
-impl From<NetworkId> for TransactionParams {
-    fn from(network: NetworkId) -> Self {
+impl TryFrom<NetworkId> for TransactionParams {
+    type Error = NetworkIdError;
+
+    fn try_from(network: NetworkId) -> Result<Self, Self::Error> {
         // Transaction construction is also available on targets that cannot assemble
         // the native PALW genesis state. Resolve these preset defaults before any such work.
-        match network.network_type {
-            NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet => DEFAULT_TRANSACTION_PARAMS,
-            NetworkType::Testnet => match network.suffix {
-                Some(10 | 11 | 12) => DEFAULT_TRANSACTION_PARAMS,
-                Some(x) => panic!("Testnet suffix {} is not supported (this build knows 10, 11 and 12)", x),
-                None => panic!("Testnet suffix not provided"),
-            },
+        match (network.network_type, network.suffix) {
+            (NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet, None)
+            | (NetworkType::Testnet, Some(10 | 11 | 12)) => Ok(DEFAULT_TRANSACTION_PARAMS),
+            (NetworkType::Testnet, None) => Err(NetworkIdError::MissingNetworkSuffix(network.to_string())),
+            _ => Err(NetworkIdError::InvalidNetworkId(network.to_string())),
         }
     }
 }
@@ -15563,7 +15563,8 @@ fn transaction_params_match_shipped_presets() {
         NetworkId::with_suffix(NetworkType::Testnet, 12),
     ];
     for network in networks {
-        assert_eq!(TransactionParams::from(network), TransactionParams::from(&Params::from(network)), "{network}");
+        let transaction_params = TransactionParams::try_from(network).unwrap();
+        assert_eq!(transaction_params, TransactionParams::from(&Params::from(network)), "{network}");
     }
 }
 

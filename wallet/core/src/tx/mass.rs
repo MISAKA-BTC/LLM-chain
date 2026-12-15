@@ -229,8 +229,8 @@ impl MassCalculator {
         Self::with_transaction_params(consensus_params.into())
     }
 
-    pub fn for_network(network_id: NetworkId) -> Self {
-        Self::with_transaction_params(network_id.into())
+    pub fn for_network(network_id: NetworkId) -> Result<Self> {
+        Ok(Self::with_transaction_params(TransactionParams::try_from(network_id)?))
     }
 
     fn with_transaction_params(params: TransactionParams) -> Self {
