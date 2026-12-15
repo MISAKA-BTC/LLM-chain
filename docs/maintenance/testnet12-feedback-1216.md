@@ -165,3 +165,16 @@ c859bcf98cd8290cbc3da187ca17d317f54611f6 のB/results.jsonlでnative 614.500秒�
 |nodejs-sdk|9782f9240e288cb9c02828aa246b7aa4d87c4041045d19e79fde2718197f0356|
 |web-sdk|bf0d62189693d1b94b682491187ef388643dbd32514f37b98ad29fcf23f11d97|
 |web-core|5750749a69c7b2ec1a0d649c0046b8e6c59ad5f0ff25e1b6d5186ef395acea04|
+
+## 07:16、07:21版と07:28時点の照合
+
+- E/inbox/audit-7a3lx55o 指示書SHA-256 437169e15df1ff93cd92cace15b7b53555269c1ba585e07b812fa9ac6292dd7f。E/wire29/sha256 で3資料固定。拒否がcodec予約で保持量≧符号長と仮定した場合に限り、node0、seat7は合計下限で3 GiB超。relay95では説明不足。30bf1c40d は保持量予約前の拒否でも同じ送信番号でサイズを記録、成功時は予約判定が使用したロック内の余力を解放後に記録。757f89d51 は同じ番号でレベル件数・ヘッダー形式・ID符号幅のみを追加し、ID値・本体を記録しない。送信試行件数と実受信を分ける。ID 0/1/127/128/16384/2097152/u32最大、PALW有46・無45、計363,262 Bの合成入力。親なしのため親の圧縮差は未検証。合意判定、総量制約、再接続時の先頭からの読直しは維持。
+- c859bcf98 の資源回帰38、transport_budget 10件成功、終了0（B/batch-03.log、237.044秒）。これは 30bf1c40d より前の結果。追加の計測差分は別試験が必要。ecb8f6c77 の scripts/drills/testnet12_prune_timing.py は分離した6接続で同時に各RPCを計時。接続と呼出しそれぞれ6秒上限。getPalwClassEconomics が非合意のローカル経済台帳を更新し得るため、隔離コピーに限定。応答完了と同期、役務成立を分ける。importSessionAvailable欠落・型不正の誤受理を独立レビューで修正し、E/timing-02.log 6件成功。
+- E/inbox/audit-vairujqr 指示書SHA-256 238a3206e1a8bfb817df93c1cce0539a05b9728ad4dbdcd867d35e3466c16f65。累計24件。E/stop30/sha256 に正常対照と負荷比較を固定。正常対照2回目は表示0.512625秒、親終了確認0.573516秒で間にblock-pool 1本。停止表示・標本は完了や異常の根拠にしない。d9a8eaaf6 は隔離子に限定して親の停止要求、wait、timeout、強制終了、signal、残留、再起動前後のdatadir dev/inodeと受信側import世代を照合。timeout後0でも不合格。legacy-stableはepoch 0、idleは正値を照合。E/peer-03.log 終了0、親側9件＋計時6件。39,650ヘッダーの受信中、世代確定後の実動と再接続、子の処理取消・DB close・各join、SIGSEGV原因は未確認。CandidateCommitted記録だけではcommit_ifの成功を保証しない。
+- 85a155ab6 はExplorerのDNS履歴を、旧先頭への選択親リンクを確かめた時のみ継承。c37f72bd9 はPALW・不明レーンで最大出力による勝者推定を廃止。ホームと共通で空coinbaseも含め、全出力と既知宛先を集計。DAA30559の686,543と626,648を再現。配分・受領額・決済は推定しない。独立レビュー後、ID欠落・不安全整数・空標本・取得失敗を検査。E/scan-05.log の構文、native-settlement、coinbase-outputs 成功。公開画面は未反映。
+
+### 追加不具合　SDK-024のブラウザ正例
+
+2ed513c50 のChrome試験で、Node ESM成功済みのc859bcf98がWeb CoreとWeb SDKとも不合格。B/c859bcf98/browser-01.json は終了1で通知欠落。B/diagnose.py で読込後のcontrol時に動的コード生成でEvalError、通知経路も補強した browser-02.json は両方dynamic-code、終了1。workflow-core 0.18のyield_executor初回が関数を文字列から構築し、WASMを許可し動的JSを許可しないポリシーに抵触する。既存のAPIがPromiseを解決できない。ab1f886e1a1da1eb1157add9b336c0c213d63627（tree dc10067501a481a3d63fced831bb278bfa77dcc7）は生成・見積の各取引の後にsetTimeoutへ解決関数を渡す。例外は呼出元に返す。初回も待機が発生し背景タブの遅延は未測定。独立レビュー済み、B/batch-04.logでビルド開始、未判定。Chromeは新規一時プロファイルとloopback限定の配信、CSPとブラウザ設定で通信制限。OSレベルの通信隔離ではない。
+
+Macでは既存成果物と照合した旧55e29f0c2の使用終了deps重複分のみ整理（B/retire-links.log、25,748,729,856→25,748,733,952 B）。共有領域のため実回復は僅少。変更で失効したc859bcf98のnative用consensus-core中間物2点を停止時にロック・lsof・対象SHA確認後に整理（B/retire-native.log、25,762,754,560→26,395,467,776 B）。固定版・運用バイナリ・台帳と試験証跡を維持。
