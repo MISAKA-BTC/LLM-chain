@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 // With --repro in place of the reference, run exactly one original r3 case per
 // process. The separate full native comparison remains required after reproduction.
 const [fixture, reference, bindings, target, slot, mode] = process.argv.slice(2);
-const reproduce = reference === '--repro';
+const reproduce = reference === '--repro' || reference === '--positive';
 if (reproduce) {
     assert(['0', '4'].includes(slot) && (target === 'nodejs' || slot === '0'));
     assert(['control', 'estimate', 'create', 'generator'].includes(mode));
@@ -22,10 +22,19 @@ if (target === 'web') {
     await api.default({ module_or_path: readFileSync(resolve(bindings, 'kaspa_bg.wasm')) });
 }
 const native = reproduce ? null : JSON.parse(readFileSync(reference, 'utf8'));
-const { rows } = JSON.parse(readFileSync(fixture, 'utf8'), (_, v, ctx) =>
-    typeof v === 'number' && !Number.isSafeInteger(v) ? BigInt(ctx.source) : v);
+// Audit rows also contain fractional wall times. Only integer tokens can
+// require lossless BigInt parsing, never round a sompi value via Number.
+function readFixture(json) {
+    return JSON.parse(json, (_, value, ctx) =>
+        typeof value === 'number' && !Number.isSafeInteger(value) && /^-?[0-9]+$/.test(ctx.source)
+            ? BigInt(ctx.source) : value);
+}
+assert.deepEqual(readFixture('[0.76593,1,9007199254740993]'), [0.76593, 1, 9007199254740993n]);
+const { rows } = readFixture(readFileSync(fixture, 'utf8'));
 const networkId = 'testnet-12';
-const amount = 1_000_000n;
+// Original r3 inputs exceed standard storage mass. Keep the original case
+// observable. Use a separate, explicitly labelled control for successful payments.
+const amount = reference === '--repro' ? 1_000_000n : 100_000_000n;
 let tested = 0;
 let eligible = 0;
 
@@ -95,9 +104,15 @@ for (const { machine } of (reproduce ? [rows[Number(slot)]] : rows)) {
                 break;
             }
         }
-        console.log(JSON.stringify({ target, slot, mode, eligible: entries.length, version: api.version() }));
+        console.log(JSON.stringify({ target, slot, mode, sompi: String(amount), eligible: entries.length, version: api.version() }));
         continue;
     }
+    const original = { ...params, outputs: [{ address, amount: 1_000_000n }] };
+    const massRejection = err => !(err instanceof WebAssembly.RuntimeError) && /Storage mass exceeds maximum/.test(String(err));
+    await assert.rejects(async () => api.estimateTransactions(original), massRejection);
+    await assert.rejects(async () => api.createTransactions(original), massRejection);
+    const rejected = new api.Generator(original);
+    await assert.rejects(async () => rejected.next(), massRejection);
     const estimate = await api.estimateTransactions(params);
     const batch = await api.createTransactions(params);
     assert(batch.transactions.length > 0);

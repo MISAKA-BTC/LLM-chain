@@ -2,7 +2,8 @@ use kaspa_addresses::Address;
 use kaspa_consensus_client::{TransactionOutpoint, UtxoEntry, UtxoEntryReference};
 use kaspa_consensus_core::network::{NetworkId, NetworkType};
 use kaspa_txscript::pay_to_address_script_pq;
-use kaspa_wallet_core::tx::{Fees, Generator, GeneratorSettings, PaymentOutputs};
+use kaspa_wallet_core::error::Error;
+use kaspa_wallet_core::tx::{Fees, Generator, GeneratorSettings, MAXIMUM_STANDARD_TRANSACTION_MASS, PaymentOutputs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{env, fs::File, io, sync::Arc};
@@ -70,22 +71,32 @@ fn generate(balance: Balance) -> Result<Option<Vec<UnsignedTransaction>>, &'stat
             })
         })
         .collect::<Result<Vec<_>, &'static str>>()?;
-    let destination = PaymentOutputs::from((&address, 1_000_000)).into();
-    let settings = GeneratorSettings::try_new_with_iterator(
-        NetworkId::with_suffix(NetworkType::Testnet, 12),
-        Box::new(utxos.into_iter()),
-        None,
-        address,
-        1,
-        1,
-        destination,
-        None,
-        Fees::SenderPays(0),
-        None,
-        None,
-    )
-    .map_err(|_| "invalid generator settings")?;
-    let generator = Generator::try_new(settings, None, None).map_err(|_| "could not create unsigned transaction generator")?;
+    let generator_for = |amount: u64| {
+        let settings = GeneratorSettings::try_new_with_iterator(
+            NetworkId::with_suffix(NetworkType::Testnet, 12),
+            Box::new(utxos.clone().into_iter()),
+            None,
+            address.clone(),
+            1,
+            1,
+            PaymentOutputs::from((&address, amount)).into(),
+            None,
+            Fees::SenderPays(0),
+            None,
+            None,
+        )?;
+        Generator::try_new(settings, None, None)
+    };
+    // Original r3 amount. Preserve the verified PQ storage limit.
+    match generator_for(1_000_000).map_err(|_| "invalid negative control")?.generate_transaction() {
+        Err(Error::StorageMassExceedsMaximumTransactionMass { storage_mass })
+            if storage_mass > MAXIMUM_STANDARD_TRANSACTION_MASS && storage_mass != u64::MAX =>
+        {
+            eprintln!("original 1000000 sompi storage mass {storage_mass} exceeds {MAXIMUM_STANDARD_TRANSACTION_MASS}");
+        }
+        _ => return Err("expected the original output to exceed standard storage mass"),
+    }
+    let generator = generator_for(100_000_000).map_err(|_| "could not create unsigned transaction generator")?;
     let mut transactions = Vec::new();
     while let Some(pending) = generator.generate_transaction().map_err(|_| "could not generate unsigned transaction")? {
         let transaction = pending.transaction();
