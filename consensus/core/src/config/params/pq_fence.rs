@@ -443,6 +443,27 @@ impl CheckedFence {
         route.pq_t12_receipt().map_err(|_| "malformed T12 PQ receipt")
     }
 
+    /// Compare the executed commitments observed by the caller with both
+    /// the selected header and the fixed crossing descriptor. These two
+    /// observations are only part of the authenticated inventory.
+    pub fn check_crossing_commitments(
+        &self,
+        header: &Header,
+        utxo: Hash64,
+        evm: Hash64,
+    ) -> Result<(), &'static str> {
+        if header.hash != self.parent.anchor.block
+            || header.version < crate::constants::EVM_HEADER_VERSION
+            || header.utxo_commitment != utxo
+            || self.parent.utxo_commitment != utxo
+            || header.evm_commitment_root != evm
+            || self.parent.evm_commitment != evm
+        {
+            return Err("PQ selected parent commitments differ");
+        }
+        Ok(())
+    }
+
     /// Evaluate each branch independently. The receipt belongs in reversible
     /// state. An activation observed on a detached branch is never sufficient.
     pub fn check_selected_transition(
@@ -457,12 +478,7 @@ impl CheckedFence {
         }
         let phase = self.phase(observed, self.selected_receipt(state)?, child_daa)?;
         if matches!(phase, Phase::Cross(_)) {
-            if header.version < crate::constants::EVM_HEADER_VERSION
-                || header.utxo_commitment != observed.utxo_commitment
-                || header.evm_commitment_root != observed.evm_commitment
-            {
-                return Err("PQ selected parent commitments differ");
-            }
+            self.check_crossing_commitments(header, observed.utxo_commitment, observed.evm_commitment)?;
             state.kernel_route_state_v1().ok_or("missing PQ authority state")?
                 .check_t12_occupancy(self.profile.legacy_reserved, self.profile.contracts)
                 .map_err(|_| "PQ address occupied by an old right or contract")?;
@@ -699,6 +715,9 @@ mod tests {
             let id = s.id().unwrap();
             let checked = s.check(&prior, &next, id).unwrap();
             let evaluate = |header: &Header| checked.check_selected_transition(header, &parent, &s.parent, at);
+            assert_eq!(checked.check_crossing_commitments(&header, s.parent.utxo_commitment, s.parent.evm_commitment), Ok(()));
+            assert!(checked.check_crossing_commitments(&header, h(300), s.parent.evm_commitment).is_err());
+            assert!(checked.check_crossing_commitments(&header, s.parent.utxo_commitment, h(300)).is_err());
             if pending {
                 assert_eq!(evaluate(&header), Err("possible market payments remain in the payout queue"));
                 assert_eq!(parent.pending_payout(&refund_key), Some(&refund));
