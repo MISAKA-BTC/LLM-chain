@@ -554,7 +554,7 @@ impl UtxoProcessor {
         self.with_utxo_observation_generation(generation, || Ok(()))?;
         let registered: HashSet<UtxoContext> = self.inner.address_to_utxo_context_map.iter().map(|row| row.value().clone()).collect();
         let mut updated_contexts: HashSet<UtxoContext> =
-            registered.into_iter().filter(|context| context.refresh_mature_coinbases()).collect();
+            registered.into_iter().filter(|context| context.refresh_mature_entries(true)).collect();
         // Selection keeps global rows until the matching context mutation commits.
         // A switch while a notification is awaited cannot orphan the remaining rows.
         let (mature_entries, revived_entries, stowed_entries) = self.with_utxo_observation_generation(generation, || {
@@ -1822,6 +1822,127 @@ mod dns_observation_generation_tests {
         assert!(matches!(*events.receiver.try_recv().unwrap(), Events::DaaScoreChange { current_daa_score: 1_500 }));
         assert!(matches!(*events.receiver.try_recv().unwrap(), Events::Pending { .. }));
         assert!(matches!(*events.receiver.try_recv().unwrap(), Events::Balance { .. }));
+    }
+
+    #[tokio::test]
+    async fn t12_wallet_025_ordinary_outputs_roll_back_to_the_initial_pending_set_and_promote_once() {
+        use crate::utxo::{UtxoContextBinding, UtxoIterator};
+        use kaspa_addresses::{Address, Prefix, Version};
+        use kaspa_consensus_client::UtxoEntry;
+        use kaspa_consensus_core::tx::{ScriptPublicKey, TransactionOutpoint};
+
+        const BORN: u64 = 30_623;
+        const PENDING: u64 = BORN + 99;
+        const MATURE: u64 = BORN + 100;
+        const TOTAL: u64 = 294_787_201_934;
+        // Public outpoints and amounts from age34/sdk-check.json. The DAA
+        // sequence, address and lock assignments are local replay inputs.
+        let rows = [
+            (
+                "0068109311b5c08a4b5d3601ba022b7c3e04bbffb533f11e058496fd142370c2b48a1d9655b8c08f0c327589ad54e06b3000d088c263571b70bbc92465013b08",
+                4_219_560_042,
+            ),
+            (
+                "9dd7c0a995f196ba2f852ea11ecd78498a54491e32501efdfa5fe75d4b9d5d388862a5fac85311667c655371446540a90dc9ea4f68ae952c5f0d8c8b798b24ed",
+                287_160_684_518,
+            ),
+            (
+                "1fc739d78075d893059eef7659dc6f535520711858826b54fdc8b1218fe73dea2571d0be0a29a792ed58eb771613c8efbea29b8afdf56998e58face55b4b9515",
+                3_406_957_374,
+            ),
+        ];
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let processor = UtxoProcessor::new(None, Some(network), None, Some(Channel::unbounded()));
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let address = Address::new(Prefix::Testnet, Version::PubKey, &[25; 32]);
+        context.register_addresses(std::slice::from_ref(&address)).await.unwrap();
+        processor.mock_set_connected(true);
+        assert_eq!(processor.network_params().unwrap().user_transaction_maturity_period_daa(), 100);
+        let entries = rows.map(|(id, amount)| -> UtxoEntryReference {
+            UtxoEntry {
+                address: Some(address.clone()),
+                outpoint: TransactionOutpoint::new(id.parse().unwrap(), 0).into(),
+                amount,
+                script_public_key: ScriptPublicKey::new(0, Default::default()),
+                block_daa_score: BORN,
+                is_coinbase: false,
+            }
+            .into()
+        });
+        let [bond, reserved, free] = &entries;
+        let locks = || vec![format!("{}:0", rows[0].0), format!("{}:0", rows[1].0), format!("{}:0", rows[0].0)];
+        let pending_rows = || {
+            // Inspect both indexes before any getter can repair stale classification.
+            let state = context.context();
+            assert_eq!((state.map.len(), state.pending.len(), state.mature.len(), state.stasis.len()), (3, 3, 0, 0));
+            assert_eq!(processor.pending().len(), 3);
+            assert!(processor.stasis().is_empty());
+            entries.each_ref().map(|entry| {
+                assert!(processor.pending().contains_key(&entry.id()));
+                let pending = &state.pending[&entry.id()];
+                (pending.id(), pending.amount(), pending.block_daa_score())
+            })
+        };
+        processor.handle_daa_score_change(PENDING).await.unwrap();
+        processor.mock_set_palw_locks(locks());
+        for entry in &entries {
+            context.insert(entry.clone(), PENDING, false).await.unwrap();
+        }
+        let initial = pending_rows();
+        let baseline = context.update_balance().await.unwrap();
+        assert_eq!((baseline.pending, baseline.pending_utxo_count, baseline.mature_total), (TOTAL, 3, Some(0)));
+        for _ in 0..2 {
+            let events = processor.multiplexer().channel();
+            for _ in 0..2 {
+                processor.handle_daa_score_change(MATURE).await.unwrap();
+                assert!(processor.pending().is_empty());
+                assert_eq!(context.context().mature.len(), 3);
+                assert!(UtxoIterator::new(&context).next().is_none(), "lock view must be refreshed");
+                processor.mock_set_palw_locks(locks());
+                let balance = context.balance().unwrap();
+                assert_eq!((balance.pending, balance.pending_utxo_count, balance.mature_total), (0, 0, Some(TOTAL)));
+                assert_eq!((balance.mature, balance.mature_utxo_count), (free.amount(), 1));
+                assert_eq!(balance.mature_restricted, Some(bond.amount() + reserved.amount()));
+                assert_eq!(UtxoIterator::new(&context).map(|entry| entry.id()).collect::<Vec<_>>(), [free.id()]);
+            }
+            let mut promotions = 0;
+            while let Ok(event) = events.receiver.try_recv() {
+                if matches!(*event, Events::Maturity { .. }) {
+                    promotions += 1;
+                }
+            }
+            assert_eq!(promotions, 3, "duplicate DAA notification must not promote twice");
+            let mut previously_mature = UtxoIterator::new(&context);
+            processor.handle_daa_score_change(PENDING).await.unwrap();
+            assert_eq!(pending_rows(), initial);
+            processor.mock_set_palw_locks(vec![]);
+            assert!(previously_mature.next().is_none(), "old iterator cannot select a rolled-back output");
+            let balance = context.balance().unwrap();
+            assert_eq!((balance.pending, balance.pending_utxo_count), (baseline.pending, baseline.pending_utxo_count));
+            assert_eq!((balance.mature_total, balance.mature, balance.stasis_utxo_count), (Some(0), 0, 0));
+            assert!(UtxoIterator::new(&context).next().is_none());
+        }
+
+        // Removing a pending output cancels its promotion. Reorg requires an
+        // explicit add, even if the clock subsequently crosses 100 again.
+        context.handle_utxo_removed(vec![free.clone()], PENDING).await.unwrap();
+        assert!(!processor.pending().contains_key(&free.id()));
+        processor.handle_daa_score_change(MATURE).await.unwrap();
+        processor.mock_set_palw_locks(locks());
+        assert_eq!(context.balance().unwrap().mature_total, Some(TOTAL - free.amount()));
+        assert!(UtxoIterator::new(&context).next().is_none());
+        processor.handle_daa_score_change(PENDING).await.unwrap();
+        assert!(!context.context().map.contains_key(&free.id()));
+        for _ in 0..2 {
+            context.handle_utxo_added(vec![free.clone()], PENDING).await.unwrap();
+        }
+        assert_eq!(pending_rows(), initial);
+        processor.handle_daa_score_change(MATURE).await.unwrap();
+        processor.mock_set_palw_locks(locks());
+        assert_eq!(context.balance().unwrap().mature_total, Some(TOTAL));
+        assert_eq!(UtxoIterator::new(&context).map(|entry| entry.id()).collect::<Vec<_>>(), [free.id()]);
+        processor.mock_set_connected(false);
+        context.clear().await.unwrap();
     }
 
     #[tokio::test]

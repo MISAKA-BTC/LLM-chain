@@ -57,7 +57,10 @@ impl UtxoEntryReferenceExtension for UtxoEntryReference {
             } else {
                 Maturity::Confirmed
             }
-        } else if self.block_daa_score() + params.user_transaction_maturity_period_daa() > current_daa_score {
+        } else if current_daa_score
+            .checked_sub(self.block_daa_score())
+            .is_none_or(|age| age < params.user_transaction_maturity_period_daa())
+        {
             Maturity::Pending
         } else {
             Maturity::Confirmed

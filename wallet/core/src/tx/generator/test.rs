@@ -547,6 +547,101 @@ async fn palw_reserving_an_outgoing_input_cannot_debit_an_unrelated_utxo() -> Re
 }
 
 #[tokio::test]
+async fn t12_wallet_025_local_change_survives_rollback_but_ordinary_readdition_waits_for_maturity() -> Result<()> {
+    use crate::events::Events;
+    use crate::storage::TransactionKind;
+    use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoIterator, UtxoProcessor};
+    use kaspa_consensus_client::UtxoEntry;
+    use kaspa_consensus_core::tx::TransactionOutpoint;
+
+    const BORN: u64 = 30_623;
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let pending = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?
+        .generate_transaction()?
+        .unwrap();
+    let id = pending.id();
+    let input = pending.utxo_entries().values().next().unwrap().clone();
+    let index = pending.change_output_index().expect("payment has change");
+    let tx = pending.transaction();
+    let output = &tx.outputs[index];
+    let address = change_address(NetworkType::Testnet);
+    assert_eq!(output.value, pending.change_value());
+    assert_eq!(output.script_public_key, kaspa_txscript::pay_to_address_script_pq(&address)?);
+    let change: UtxoEntryReference = UtxoEntry {
+        address: Some(address.clone()),
+        outpoint: TransactionOutpoint::new(id, index.try_into().unwrap()).into(),
+        amount: output.value,
+        script_public_key: output.script_public_key.clone(),
+        block_daa_score: BORN,
+        is_coinbase: false,
+    }
+    .into();
+
+    let processor = UtxoProcessor::new(None, Some(network), None, None);
+    let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+    context.register_addresses(&[address]).await?;
+    processor.mock_set_connected(true);
+    processor.handle_daa_score_change(BORN).await?;
+    processor.mock_set_palw_locks(vec![]);
+    context.insert(input.clone(), BORN, true).await?;
+    let submission = context.register_outgoing_transaction(&pending, processor.utxo_observation_generation())?;
+    context.finish_outgoing_transaction(submission, Ok(id)).await?;
+    context.handle_utxo_removed(vec![input], BORN).await?;
+    let events = processor.multiplexer().channel();
+    let maturities = || {
+        let mut kinds = Vec::new();
+        while let Ok(event) = events.receiver.try_recv() {
+            if let Events::Maturity { record } = &*event {
+                assert_eq!(record.id, id);
+                kinds.push(record.kind());
+            }
+        }
+        kinds
+    };
+    context.handle_utxo_added(vec![change.clone()], BORN).await?;
+    assert_eq!(maturities(), [TransactionKind::Change]);
+    assert_eq!(processor.outgoing().get(&id).unwrap().acceptance_daa_score(), BORN);
+    let spendable = || UtxoIterator::new(&context).map(|entry| entry.id()).collect::<Vec<_>>();
+    assert_eq!(spendable(), [change.id()]);
+    for age in [100, 99, 100] {
+        processor.handle_daa_score_change(BORN + age).await?;
+        assert!(context.context().outgoing.contains_key(&id));
+        assert!(processor.outgoing().contains_key(&id));
+        assert!(processor.pending().is_empty() && context.context().pending.is_empty());
+        processor.mock_set_palw_locks(vec![]);
+        assert_eq!(spendable(), [change.id()]);
+        let balance = context.balance().unwrap();
+        assert_eq!((balance.mature, balance.pending, balance.mature_utxo_count), (change.amount(), 0, 1));
+        assert!(maturities().is_empty(), "change must not also mature as incoming funds");
+    }
+
+    // Expire the local submission normally. Removing the output must clear
+    // its early-maturity exception even when the same outpoint returns.
+    processor.handle_daa_score_change(BORN + 101).await?;
+    assert!(!processor.outgoing().contains_key(&id));
+    assert!(!context.context().outgoing.contains_key(&id));
+    context.handle_utxo_removed(vec![change.clone()], BORN + 101).await?;
+    assert!(!context.context().map.contains_key(&change.id()));
+    assert_eq!(maturities(), [TransactionKind::External]);
+    processor.handle_daa_score_change(BORN + 99).await?;
+    processor.mock_set_palw_locks(vec![]);
+    context.handle_utxo_added(vec![change.clone()], BORN + 99).await?;
+    assert!(context.context().pending.contains_key(&change.id()));
+    assert!(processor.pending().contains_key(&change.id()));
+    assert!(spendable().is_empty());
+    let balance = context.balance().unwrap();
+    assert_eq!((balance.mature, balance.pending), (0, change.amount()));
+    assert!(maturities().is_empty());
+    processor.handle_daa_score_change(BORN + 100).await?;
+    processor.mock_set_palw_locks(vec![]);
+    assert_eq!(spendable(), [change.id()]);
+    assert_eq!(maturities(), [TransactionKind::Incoming]);
+    processor.mock_set_connected(false);
+    context.clear().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn palw_late_submission_replies_preserve_rpc_result_and_current_wallet() -> Result<()> {
     use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor};
 

@@ -17,7 +17,7 @@ impl UtxoIterator {
     pub fn new(utxo_context: &UtxoContext) -> Self {
         let generation = utxo_context.processor().utxo_observation_generation();
         let network_id = utxo_context.processor().network_id().ok();
-        utxo_context.refresh_mature_coinbases();
+        utxo_context.refresh_mature_entries(false);
         Self { entries: utxo_context.context().mature.clone(), cursor: 0, context: utxo_context.clone(), network_id, generation }
     }
 }
@@ -34,7 +34,7 @@ impl Iterator for UtxoIterator {
         loop {
             let entry = self.entries.get(self.cursor)?.clone();
             self.cursor += 1;
-            if self.context.is_entry_spendable(&entry) {
+            if self.context.is_entry_spendable(&entry, true) {
                 return Some(entry);
             }
         }
