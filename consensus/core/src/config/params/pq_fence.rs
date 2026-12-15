@@ -3,6 +3,8 @@
 //! All roots must come from the authenticated selected-parent view, never RPC
 //! fields supplied by a transaction or the activation descriptor itself.
 pub mod market;
+pub mod precut;
+
 
 use crate::{
     Hash64,

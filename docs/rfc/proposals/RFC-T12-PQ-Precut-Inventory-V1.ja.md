@@ -1,6 +1,6 @@
 # T12 PQ発効前の限定移行と認証済み親目録 V1
 
-**提案・未採択・未実装。** 既存のGenesisと選択履歴を継続する。公開日、発効DAA、移行受付窓、鍵・運営者、起動設定、配布物は確定していない。この文書は新しい台帳操作、署名、実網登録、公開発効を許可しない。根拠は [RFC-0001 §10.3〜§10.6・§11](../0001-principles-and-governance.md)、[RFC-0020 §12.7](../0020-devnet-release-and-migration.md)、[ADR-0020](../../adr/0020-devnet-activation-and-document-governance.md)。
+**隔離V1を採択。native UTXOの限定実装を追加し、公開発効は未承認。** 既存のGenesisと選択履歴を継続する。公開日、発効DAA、移行受付窓、鍵・運営者、起動設定、配布物は確定していない。この文書は新しい台帳操作、署名、実網登録、公開発効を許可しない。根拠は [RFC-0001 §10.3〜§10.6・§11](../0001-principles-and-governance.md)、[RFC-0020 §12.7](../0020-devnet-release-and-migration.md)、[ADR-0020](../../adr/0020-devnet-activation-and-document-governance.md)。
 
 ## 対象と権限
 
@@ -58,3 +58,17 @@
 1. 同意本文と署名domain、旧暗号が健全な受付窓、版付きcarrier、費用・共有予約・Mass上限、用途別nonceと重複処理を採択する。署名の分割・再構成が必要な場合は順序・重複・期限・同時予約・復元を既存の搬送と照合する。未採択の復旧搬送案や新しいwire tagを先に発効させない。
 2. 権利別reader、正規の旧署名検証、新鍵所持、重複支出防止、凍結と安全な回収、元契約の保存、認証済み目録のcommitment前像を採択する。各処置を通常のUTXO/EVM/PALW状態遷移に接続し、個別会計と供給の両方を照合する。
 3. 公開前の隔離試験で、署名・nonce・世代・期限・書式の不一致、別枝と見えない旧権利、正規の移行・凍結・元契約支払、複数候補の原資競合、再起動・再編・両IBD、独立復旧後の通常支出を確認する。全体の公開判定はRFC-0020 §12.7のままとする。
+
+## 隔離V1の実装境界
+
+`consensus/core/src/config/params/pq_fence/precut.rs` は、通常のversion 0 ML-DSA-87 P2PKHで保護された非coinbaseのnative UTXO一件を全額で扱う。適用元は旧P2PKH鍵で行使できる出力に限る。別のpolicy・拘束・元契約に従う権利は、それぞれのreaderが権限を判定する。旧EVM EOAやPALW・市場、coinbase報酬の移行権限はこの署名で取得できない。
+
+| 項目 | 隔離V1での処理 |
+| --- | --- |
+| 署名本文 | Borshの `PrecutConsentV1`。版1、network、Genesis、基準block・DAA・UTXO commitment、旧policy・世代、受付窓・切替DAA、元outpoint・UTXO commitment・64-byte旧owner、64-byte新owner・新鍵集合commitment、権利世代・nonce、失効DAAを含む。権利種別はnative UTXO専用domainで束縛する。 |
+| 共通digestと署名 | `MISAKA/T12/PQ/precut/native-utxo/v1` を鍵にしたBLAKE2b-512で本文をdigest化する。旧ML署名のcontextを `MISAKA/T12/PQ/precut/old-release/v1`、新ML-DSA-87とSLH-DSA-SHAKE-256sの両署名のcontextを `MISAKA/T12/PQ/precut/new-possession/v1` とする。新owner・鍵集合commitmentは既存 `AccountPolicy::prepare` で照合する。 |
+| 元権利と受理 | 元UTXO commitmentはBorshの `UtxoEntry` 全体を `MISAKA/T12/PQ/precut/native-source/v1` の鍵付きBLAKE2b-512に入力する。基準と受理時の選択UTXOを照合し、元scriptのownerを旧鍵から検証する。受理ブロックDAAは窓と失効DAAを含む範囲内で、失効DAAは切替DAAより前。権利世代は0で、用途専用nonceはoutpointごとの0を一度だけ消費する。 |
+| 切替前の再照合 | 通常支出を妨げず、切替親で同じUTXOが選択集合に存在するか再照合する。旧policyや世代が変わった場合、受理ブロックが選択枝にない場合、切替親が失効DAAを過ぎた場合は、残る元行を凍結側に入れる。支出済み出力は親の現存集合に含まれない。高さが切替DAAを飛び越える場合も切替親DAAで失効を判定する。 |
+| 保全とroot | 選択親の対象集合を、重複outpointを拒否して、移行または凍結の行に一度だけ計上する。両方に元outpoint・原額・元scriptを含む完全な `UtxoEntry` を保持し、移行行には同意本文を含める。rootは用途別のSHA3-512で、domain、txid生bytes・数値output index順にBorsh行を各LE u64の長さ付きで連結したもの、末尾LE u64の件数を入力とする。domainは `MISAKA/T12/PQ/precut/native-migrated/v1` と `MISAKA/T12/PQ/precut/native-frozen/v1`。 |
+
+認証済み基準点・選択枝・旧policy・基準と受理時のUTXO・切替親での対象UTXO完全集合は、呼び出し側の通常readerから与える契約とする。この隔離APIはNodeの取得経路、合意carrier、資源予約、保存journal、認可登録、旧支出入口の閉鎖を接続していない。受理順と枝別の状態を保存する通常差分、境界の原子的な適用、restart・reorg・両IBD、他資産readerと `ParentInventoryV1` への全体root合成は公開前の残件である。限定テストには合成鍵による両署名、元UTXO不一致、期限切れ、重複nonce、親での残高保全、支出済みoutpoint、別枝での凍結を含める。
