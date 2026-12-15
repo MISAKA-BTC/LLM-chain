@@ -11,6 +11,8 @@ struct OutstandingV1 {
 pub struct NativeDemandCheckerV1 {
     limits: NativeSnapshotResourceLimitsV1,
     state: Mutex<OutstandingV1>,
+    #[cfg(test)]
+    test_budget: Option<Arc<kaspa_core::memory_budget::MemoryBudget>>,
 }
 pub struct NativeDemandLeaseV1 {
     checker: Arc<NativeDemandCheckerV1>,
@@ -79,7 +81,12 @@ impl NativeDemandLeaseV1 {
 }
 impl NativeDemandCheckerV1 {
     pub fn new(limits: NativeSnapshotResourceLimitsV1) -> Arc<Self> {
-        Arc::new(Self { limits, state: Mutex::new(OutstandingV1::default()) })
+        Arc::new(Self {
+            limits,
+            state: Mutex::new(OutstandingV1::default()),
+            #[cfg(test)]
+            test_budget: None,
+        })
     }
     pub fn reserve(self: &Arc<Self>, inventory: &NativeSnapshotInventoryV1) -> Result<NativeDemandLeaseV1, NativeCoverageV1> {
         let memory = inventory.logical_memory_v1();
@@ -130,6 +137,10 @@ impl NativeDemandCheckerV1 {
                 ),
             ));
         }
+        // Only the checker under test can use a private accounting bank. Other
+        // checkers, including concurrent tests, retain their normal reservations.
+        #[cfg(test)]
+        let global_memory_budget = || self.test_budget.as_ref().unwrap_or_else(|| kaspa_core::memory_budget::global_memory_budget());
         let process = if pending {
             global_memory_budget().try_reserve(MemoryClass::Native, memory)
         } else {
@@ -385,6 +396,64 @@ mod tests {
         assert_eq!(checker.outstanding(), (0, 0));
     }
     use super::*;
+    #[test]
+    fn gaps28_relay95_logical_and_process_refusals_preserve_owners_and_retry() {
+        use kaspa_core::memory_budget::MemoryBudget;
+
+        // Same pruning point, two logical rejections (other.log) and the first
+        // and last of 1,732 Native rejections (journal.json). Only counters are
+        // reserved. The competing owners are synthetic, not evidence of a leak.
+        const REQUEST: u64 = 7_491_124_906;
+        const LIMIT: u64 = 8_779_016_596;
+        let bank = MemoryBudget::new(LIMIT, [LIMIT; 4]);
+        let checker = Arc::new(NativeDemandCheckerV1 {
+            limits: NativeSnapshotResourceLimitsV1 { memory_bytes: LIMIT, database_bytes: u64::MAX },
+            state: Mutex::new(OutstandingV1::default()),
+            test_budget: Some(bank.clone()),
+        });
+        let accounting = || {
+            let s = bank.snapshot();
+            (checker.outstanding(), s.reserved_bytes, s.class_bytes, s.pending_bytes)
+        };
+        let empty = accounting();
+        let retry = || {
+            assert_eq!(accounting(), empty);
+            let lease = checker.reserve_requests_v1(REQUEST, 0).unwrap();
+            assert_eq!(checker.outstanding(), (REQUEST, 0));
+            assert_eq!(bank.snapshot().class_bytes[MemoryClass::Native as usize], REQUEST);
+            drop(lease);
+            assert_eq!(accounting(), empty);
+        };
+        for outstanding in [1_327_597_062, 1_314_153_348] {
+            let owner = checker.reserve_requests_v1(outstanding, 0).unwrap();
+            let before = accounting();
+            assert_eq!(before.0, (outstanding, 0));
+            assert_eq!(before.1, outstanding);
+            let err = checker.reserve_requests_v1(REQUEST, 0).err().expect("logical refusal");
+            let reason = format!(
+                "typed requests exceed logical capacity (RAM bytes: outstanding {outstanding}, request {REQUEST}, limit {LIMIT}; \
+                 DB bytes: outstanding 0, request 0, limit {})",
+                u64::MAX
+            );
+            assert_eq!(err, NativeCoverageV1::unsupported::<NativeDemandCheckerV1>("logical native capacity", &reason));
+            assert_eq!(accounting(), before);
+            drop(owner);
+            retry();
+        }
+        for available in [6_390_327_022, 5_223_740_745] {
+            let owner = bank.try_reserve_retained(MemoryClass::Native, LIMIT - available).unwrap();
+            let before = accounting();
+            assert_eq!(before.0, (0, 0));
+            assert_eq!(before.1, LIMIT - available);
+            let err = checker.reserve_requests_v1(REQUEST, 0).err().expect("process refusal");
+            let reason = format!("Native byte budget refused {REQUEST} bytes ({available} available)");
+            assert_eq!(err, NativeCoverageV1::unsupported::<NativeDemandCheckerV1>("process-wide native byte budget", &reason));
+            assert_eq!(accounting(), before);
+            drop(owner);
+            retry();
+        }
+    }
+
     #[test]
     fn growing_owner_is_atomic_and_returns_the_complete_ticket() {
         let checker = NativeDemandCheckerV1::new(NativeSnapshotResourceLimitsV1 { memory_bytes: 64, database_bytes: 0 });
