@@ -36,6 +36,7 @@ use kaspa_consensus_core::palw_backend::{PalwClaimRootsV1, PalwMaterialVerdictV1
 use kaspa_consensus_core::palw_mode_v2::{PalwConsensusMode, PalwCourtParamsV2};
 use kaspa_consensus_core::palw_state_v2::PalwConsensusObjectV2;
 use kaspa_hashes::Hash64;
+use misaka_palw_base0::produce::base0_material_decode_any_v1;
 use misaka_palw_base0::qwen25_a16_backend::qwen25_a16_material_decode_v1;
 use misaka_palw_base0::qwen36_backend::qwen36_material_decode_v1;
 use misaka_palw_sdk::PalwClassSdk;
@@ -77,6 +78,20 @@ fn replay_sdk(params: &Params, network: NetworkId, court: PalwCourtParamsV2) -> 
     PalwClassSdk::builtin_v1(court, params.palw_prompt_ids_form_v1(), network.to_string().into_bytes())
         .with_attempt_rules_v1(palw_attempt_rules_of_params_v1(params))
         .with_held_answerability_v1(params.palw_held_answerability_v1())
+}
+
+fn material_summary(bytes: &[u8]) -> Result<(Vec<u32>, usize, usize), &'static str> {
+    if let Ok(retained) = base0_material_decode_any_v1(bytes) {
+        let rows = retained.logits_rows();
+        Ok((retained.generated_token_ids().to_vec(), rows.len(), rows.first().map_or(0, Vec::len)))
+    } else if let Some(run) = qwen25_a16_material_decode_v1(bytes) {
+        let row_len = run.logits_rows.first().map_or(0, Vec::len);
+        Ok((run.generated, run.logits_rows.len(), row_len))
+    } else if let Some(run) = qwen36_material_decode_v1(bytes) {
+        Ok((run.generated, 0, 0))
+    } else {
+        Err("unknown or unreadable replay material format")
+    }
 }
 
 fn main() {
@@ -144,16 +159,7 @@ fn main() {
     let outcome = backend.execute(&job, &prompt).unwrap_or_else(|e| die(format!("execute: {e}")));
     let elapsed = started.elapsed();
 
-    // The generated tokens, read back from the material through the same decoder every consumer
-    // uses — never from a private field, so what is printed is what a seat would see.
-    let (generated, logits_rows, logits_row_len) = if let Some(run) = qwen25_a16_material_decode_v1(&outcome.material) {
-        let row_len = run.logits_rows.first().map(|r| r.len()).unwrap_or(0);
-        (run.generated, run.logits_rows.len(), row_len)
-    } else if let Some(run) = qwen36_material_decode_v1(&outcome.material) {
-        (run.generated, 0, 0)
-    } else {
-        (Vec::new(), 0, 0)
-    };
+    let (generated, logits_rows, logits_row_len) = material_summary(&outcome.material).unwrap_or_else(|e| die(e.into()));
 
     // `--material`: the producer's retained bytes for this claim, verified the way a seat verifies
     // them — against the replay's own roots and the block-derived anchor.
@@ -224,6 +230,13 @@ mod tests {
     use super::*;
     use kaspa_consensus_core::palw_attempt_rules_v1::{palw_attempt_canonical_v1, palw_attempt_job_for_anchor_v1};
     use kaspa_consensus_core::palw_context_ladder::palw_a16_context_row_profile_v7;
+
+    #[test]
+    fn unreadable_material_cannot_be_reported_as_an_empty_execution() {
+        for bytes in [b"".as_slice(), b"not a retained execution".as_slice()] {
+            assert_eq!(material_summary(bytes), Err("unknown or unreadable replay material format"));
+        }
+    }
 
     #[test]
     fn replay_uses_the_network_attempt_contract_and_inclusive_draw_fence() {
