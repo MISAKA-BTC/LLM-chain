@@ -66,9 +66,13 @@ done
 
 次の検査は同モジュールの境界・順序・重複・旧形式の回帰、実履歴での符号化量とピーク予約、切断後の解放と再取得、新旧混在、空DBのPruned/Archival、再起動、reorg、同じ選択親でのUTXO・PALW・資産と未決責任の一致。配布digest・発効条件・公開後の独立VPS結果は未確定。予算・320 MiB受信枠と検証条件を維持する。
 
-## T12-MINER-002　凍結中のBASE候補の反復提出（公開で未解決）
+## T12-MINER-002　採掘が許可されないクラスの反復提出（公開で未解決）
 
 公開監査の2026年12月15日16時07分〜16時13分 JST の観測では、seat5 のBASE候補2件が class is frozen で失格。例はDAA 30,278、FALLBACK `182712f4a1fc43e41932b25f6ea88f00ab12270370d9ff3721df81823899faef7f136b6b4969c51ef45796ba98f6b7fcf1079473020f3b14aa305b693b30f159`。4台とも選択鎖外。DAA 30,280の同bondで未準備理由が空。監査側の証跡は seat5-frozen.log、worker-facts.json、sample-submissions.log、candidate-182712f4.json。合意側の拒否は維持する。
+
+**16時28分 JST の追加観測による訂正。** 合意上の FrozenClass はクラス状態の凍結と共通採掘許可の欠落の両方を表す。選択DAA 30,285・選択親 `297425e7…` の4台ではBASEとREALはいずれもActive、BMR1廃止・停止ともなし、MAD2委員未登録・採掘未許可、市場・配賦なし。別親 `941de7a1…` の同時照合でも未準備理由が空だった。過去の各提出時の親に同じ状況があったかは未照合。監査元は reviewed/admission-{a,b,c,d}.json と eligibility.jsonl。
+
+BASEは直接失格。別途14時11分〜16時11分 JST のREAL 21件では、マージ先のブロックは有効で搬送された仕事だけが拒否され、DAA 30,283時点で当該Claimなし。例はDAA 30,276の `d3b3e0ca2f01dcd8ff2a736f58238a3e44f5646c8455e77b7dfd3ed45098b80de58608ead9de85a000ec3c8adba7607cb181b916122add326c75bf49e8fdb4ac`。監査元は node0 の history/real21.json、seat5 の reviewed/real21.json。旧V1のheldと共通採掘認可は別々に照合する。
 
 旧producer factsの受付検査では、attemptが先に行うクラス凍結・共通採掘許可の判定が抜けていた。`4f86f6bcd` は同一選択先端の候補DAAで照合し、新規Job前と提出前に対象クラスを止める。旧receiptの履行と他クラスの許可は継続する。レビューで従来の6本のドリルがログの先頭句を数えていることを確認し、`bfcb9d9a5` で `produced block #` を維持した。提出・選択枝への取込み・受賞の証拠を分ける。送信直前の最新状態の再読取後に生じる競合や合流時の変更は合意が裁定する。
 
