@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+2026-12-16 JST　[公開監査24件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。SDK・Wallet・RPCを別worktreeで検証中。実推論開始間隔617.038304秒で600秒未達。Fence・公開は保留。
+
 12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](docs/evidence/palw/testnet12-public-accounting-28701.json)
 
 公開前Preflightの任意入力にモデル・役務別の600秒容量比較を接続し、公開720 DAAの計測値をリポジトリ向けJSONに保存した。変更 `fa16c7f4d` は運転候補 `beec6b7f0` の後続評価用差分。Preflight回帰23件・容量回帰5件が成功。比較用入力は元のgenesis・起動条件に介入しない。公開向け実測には同じモデルと仕事条件の実開始・選出・再実行・収録を照合する。[公開4相の計測](docs/evidence/palw/testnet12-public-capacity-27360-28080.json)・[モデル別比較の使い方](docs/devnet/testnet12-public-capacity-evidence.md)
