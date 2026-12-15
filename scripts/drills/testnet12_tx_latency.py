@@ -601,7 +601,15 @@ def evaluate(run, reports):
                               submissionToGenerationNs=produced[carrier] - order['submittedNs'],
                               generationToFirstReadNs=first[covered] - produced[carrier],
                               firstToLastReadNs=last[covered] - first[covered])
+    # The release goal includes a 600 s target. RFC-0020 TX-09 leaves the
+    # protection wait uncapped. A late protected payment is still a missed
+    # target. A missing observation supplies neither a time nor protection.
+    withdrawal_target = ('UNOBSERVED' if 'withdrawal' not in measured else
+                         'EXCEEDED' if 'withdrawal' in exceeded else 'WITHIN_TARGET')
+    tx09_blocked = bool(errors or any(k != 'withdrawal' for k in exceeded))
     return dict(status='BLOCKED' if errors or exceeded else 'WITHIN_LIMITS_PENDING_REVIEW', orderPhases=phases, tradeQuotes=quotes,
+                withdrawalTargetStatus=withdrawal_target,
+                tx09EvidenceStatus='BLOCKED' if tx09_blocked else 'PENDING_INDEPENDENT_REVIEW',
                 recoveryNs=recovery_phases.get('totalNs'), recoveryPhases=recovery_phases, faultErrors=fault_errors,
                 withdrawalPhases=withdrawal_phases, elapsedNs=measured, limitsNs=LIMITS.copy(),
                 exceeded=exceeded, errors=errors, qualifyingRuns=0)

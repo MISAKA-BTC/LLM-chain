@@ -1,5 +1,6 @@
 """Synthetic boundary cases. None of these fixtures qualifies a network."""
 import copy
+import random
 import json
 import tempfile
 from pathlib import Path
@@ -8,7 +9,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from testnet12_tx_latency import SECOND as S, attach_logs, evaluate
+from testnet12_tx_latency import SECOND as S, attach_logs, evaluate, trade_amounts
 
 
 def h(i):
@@ -216,6 +217,42 @@ class LatencyTests(unittest.TestCase):
                         if row['tip'] == h(2) or field in ('creator', 'virtualSompi', 'payeesAdmitted'):
                             row['position'][field] = value
             self.assertIn('position', evaluate(run, reports)['errors'], field)
+
+    def test_fill_conservation_over_deterministic_rounding_boundaries(self):
+        rng = random.Random(34002)
+        for creator in ('genesis', 'registered'):
+            for amount in (99, 100, 101, *[rng.randrange(100, 10**8) for _ in range(64)]):
+                before = dict(inventoryAtoms=10**10, balanceAtoms=0, holderAtoms=0,
+                              issuedAtoms=10**10, retiredAtoms=0, virtualSompi=1000,
+                              seedFloorSompi=1, realSompi=10**8, creator=creator, nextNonce=0,
+                              tradingAuthorized=True, payeesAdmitted=True)
+                # Compute post-fill inventory from ceil(k / new_reserve).
+                reserve = before['realSompi'] + before['virtualSompi']
+                added = amount - amount // 20 - (amount // 100 if creator == 'registered' else 0)
+                left = -(-(reserve * before['inventoryAtoms']) // (reserve + added))
+                held = before['issuedAtoms'] - left
+                after = dict(before, inventoryAtoms=left, balanceAtoms=held, holderAtoms=held,
+                             realSompi=before['realSompi'] + added)
+                wire = bytes(146) + pack('<Q', amount) + held.to_bytes(16, 'little')
+                result = trade_amounts(before, after, wire, 'buy')
+                self.assertEqual(result['burnSompi'] + result['registrantSompi'] + result['netSompi'], amount)
+                self.assertEqual(result['atoms'], held)
+                with self.assertRaises(ValueError):
+                    trade_amounts(before, dict(after, realSompi=after['realSompi']+1), wire, 'buy')
+
+    def test_protection_and_release_latency_have_independent_results(self):
+        for offset, target in ((0, 'WITHIN_TARGET'), (1, 'EXCEEDED')):
+            run, reports = fixture()
+            reports[2]['samples'][-2]['observedMonotonicNs'] += offset
+            result = evaluate(run, reports)
+            self.assertEqual(result['withdrawalTargetStatus'], target)
+            self.assertEqual(result['tx09EvidenceStatus'], 'PENDING_INDEPENDENT_REVIEW')
+            self.assertEqual(result['status'] == 'BLOCKED', bool(offset))
+            run['withdrawals'][0]['protection']['1']['openHolds'] = ['court']
+            blocked = evaluate(run, reports)
+            self.assertEqual(blocked['withdrawalTargetStatus'], 'UNOBSERVED')
+            self.assertEqual(blocked['tx09EvidenceStatus'], 'BLOCKED')
+            self.assertEqual(blocked['qualifyingRuns'], 0)
 
     def test_one_ns_over_maximum_and_slowest_node(self):
         run, reports = fixture()
