@@ -1,5 +1,9 @@
 # Testnet12 公開前の独立監査
 
+## 12月16日 05時40分 JST の到達点
+
+監査対象24件。通常ノード候補 `c4da6832e`、後続の事前診断と停止検査 `9dbe33b24` をDevnet検証用ソースに反映。現在の実行中バイナリは差し替えていない。公開更新・PQ発効は保留。以下の旧候補の記録と、後段の12月16日の候補別実績を区別する。
+
 ## 対象と判定
 
 2026年12月15日、統合候補 `0eebc37c320a83348d6f6fead3efbc8a09603bd4`。基準は `d8b05f47d`。この版の公開は保留。運転中のMac固定候補 `55e29f0c2` と公開版の判定は別々に記録する。現行の基準は [設計原則](../PRINCIPLES.md)、[RFC一覧](../rfc/README.md)、[ADR一覧](../adr/README.md)、[RFC-0020](../rfc/0020-devnet-release-and-migration.md)。個々の観測は [発効準備](testnet12-pq-cut-30236.md) に紐付ける。
@@ -64,12 +68,12 @@ done
 
 | ID | 修正commit | 状況と参照 | 残る実動確認 |
 |---|---|---|---|
-| T12-IBD-001 | `b6d5747da0c96de4f902cad396ce1f665a98d7c6`、`ba3649c82fe545c6c3c32c1aaa66f523a52476bc` | 初回・差分後のページ取得と起動前容量診断。`073e6de86`・`6624fac47` で検証DBの設定と予約を統一。Mac `ibd52.j9s1QN9A/test.log` の境界値を含む22件成功 | 旧peer混在、空DB・差分後の候補検証、切断再接続、Pruned・Archival |
+| T12-IBD-001 | `c4da6832e`、`dd16aab68`、`3db6ed5a4`、`cd8f5278c`、`b6d5747da0c96de4f902cad396ce1f665a98d7c6`、`ba3649c82fe545c6c3c32c1aaa66f523a52476bc` | 初回・差分後のページ取得と起動前容量診断。`073e6de86`・`6624fac47` で検証DBの設定と予約を統一。Mac `ibd52.j9s1QN9A/test.log` の境界値を含む22件成功 | 旧peer混在、空DB・差分後の候補検証、切断再接続、Pruned・Archival |
 | T12-MINER-002 | `0eb5e145f52f2a0b4592e61242d8b87bfcfbc847` | Linux CのBASE直接・REALマージ未認可回帰 | 既存役務の搬送、認可前後の通常worker |
 | T12-OBS-003 | `e6921b1ff` | 親要求・応答・復号と親待ちを分離。重複受信で待機開始を更新しない | 複数peerでの遅延・欠測の原因特定 |
 | T12-EVM-004 | `416e4184bc9d257dfa9b44439712cd94d956ba9c` | Linux Hで履歴の欠落と実在状態にない口座を区別 | old DBの番号・hashとRPC照合 |
 | T12-PRUNE-005 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf`、`8bf5838a7f7fcffbc735dfd57a1f4a1b90d66fb7` | `1732c8fba`・`853cebf55` で専有時のみ検証済みの対向行を解放し再試行。Linux Pは先行版のCourt pinの比較。小入力で初回2,586 µs、常駐125 µs、再利用1,990 B | 公開規模の冷起動で予約不足。解消未確認 |
-| T12-OBS-006 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf` | 排他時間・submitの計測を追加 | 競合中のp99、RPCとの因果は未確定 |
+| T12-OBS-006 | `6ba1ffdf0`、`db3670d2e`、`c39c3a2f4` | 起動・世代を確認したimport状態読取と排他時間・submitの計測。対象回帰成功 | 競合中のp99、RPCとの因果は未確定 |
 | T12-STUDIO-007 | Studio `062a2394d691db546b0433441bec17be24dbb7a6` | 別リポジトリ。探索12件成功 | 再梱包したdebの起動と再起動 |
 | T12-RET-008 | `bf20a304a523380bb0710eae34cdbf0a47efaad4` | Linux Sで保存枠21件成功。推論前の予約、書込時再確認 | 低空き競合と連続2 Jobの実測 |
 | T12-RPC-009 | `3a1f57db4b0ca600a76ec6ec656a6252e21bb91b` | Linux CでG14経路と同時点の認可を区別 | 公開旧Claimの表示 |
@@ -80,6 +84,14 @@ done
 | T12-RPC-014 | `91720cf1f671ceabdd881ca54ff91b309401ac55` | Linux HとMacの判定試験。IR以外は根の実測不一致と断定しない | 実行環境別の表示 |
 | T12-RPC-015 | `e8e9d383d1461822721106c3ab0ade74aa888052` | Mac M、RPC 36件成功。バイナリ形式は別途切出し試験 | 公開28件の再取得 |
 | T12-WALLET-016 | `8c008226025de3d9b857a3b21a950a0c00792892` | Mac M、Wallet 51件成功。経過500→499→500 | 再配布SDKの実画面 |
+| T12-OBS-017 | `955caf1d9`、`ffba59b76`、`d66ae102c`、`912439541` | 容量欠測と実測0の識別、停止時の走査中断 | 実DBの走査負荷、監視画面 |
+| T12-UI-018 | `86882203e`、`c7346ef32` | 旧応答の誤Ready 4→0、旧契約・同一親と担保の試験 | 新RPCと実配信画面 |
+| T12-REPLAY-019 | `3623d7ebf`、`2c85a2dc2`、`59bb6e3ad`、`29ba14703` | 元DAAのattemptと資料形式の照合 | 提出者原本・配布版での照合 |
+| T12-MAD-020 | `bf67155d0`、`b2020325f` | 旧登録受付の終端・4台診断。限定初回契約は未発効 | 実親・旧履歴、表示、正規登録と投票 |
+| T12-STOP-021 | `9dbe33b24` | 試験側の合格記録を実終了と同DB再開の後に限定 | IBD負荷時の異常終了原因と実動再確認 |
+| T12-WALLET-022 | 未修正 | 汎用SDKに成熟額と利用可能額の混同あり | 024解消後の担保・予約保護と入力選択 |
+| T12-RPC-023 | 未修正 | 追記専用の予約集合を確認 | 元の署名保護、再編復元と応答量 |
+| T12-SDK-024 | 未修正 | WASMで全Paramsを経由するMass・PQ設定を確認 | 正本の軽量参照、配布対象での通常生成 |
 
 Linux x86_64 `91720cf1f671ceabdd881ca54ff91b309401ac55` の `check48/`、offline・locked・test profile。次の6試験群、計74件が成功。Mac Mは後述の `mac50.kHbMlSZ6/full.json` と個別ログで追跡する。
 
@@ -113,6 +125,88 @@ Mac `853cebf5563a3cc9f8cd9ae30bd9679b5647d6b6`、`mac53.di5de1ri/` の `command5
 006の追加監査で、GHOSTDAG更新0件でも書込み保持下限108.854秒、別標本でgetPalwNodeStatusが6.122秒で時間切れ。走査・ロックの各時間、台帳と実行状態の世代、同じ時間帯のRPC待ちを次回照合する。今回の候補での解消は未確認。対象16件の後に届いたOBS-017（上限なし時のDB未計測0）は別件として追跡する。
 
 今回の反映先はDevnetのソースと次回用隔離バイナリ。旧DB、会期、鍵、実行中のサービスを変更していない。今回の試験から新規2 Claim・4台G14 Final・600秒や公開網の発効条件の充足を推定しない。
+
+## 12月16日　Devnet統合候補と公開監査の再検証
+
+今回の比較元は `ee98bea8e`。対象は `codex/t12-integration12`。監査番号は当初16件、追加分を含めて24件。配布版の実測、実装済みの範囲、未検証の運転条件を区別する。以下のMac証跡は `~/Downloads/palw-testnet-work/devnet-audit-573fed011-1214/pq-t12/` 配下にある。
+
+- **001・同期**　`3db6ed5a4` が履歴投入、TrustedData構築、変換、送信キュー投入、受信待ち、復号、取込を分離。投入は送信完了を示さない。`cd8f5278c` は履歴末尾とTrustedData先頭のpruning pointが異なるか欠けた場合、後続を送らず接続を閉じる。照合にはDAAでなくhashを使う。再接続後は既存のproof手順を使う。候補確認はproof経路のみ。隔離Archivalの120.708秒の原因、公開版の最大3,092,837,979 Bの送信予約拒否、両モードでの再起動後の完走は引き続き別々に確認する。
+- **005・006**　`c39c3a2f4` は書込待ちと保持を処理段階別に計測し、早期終了時も記録。`db3670d2e` はgetPalwNodeStatusで起動完了を待ち、import世代と安定フラグを同じメタデータ保護下で読む。観測中のConsensus交代を拒否する。複数行照会、決済、書込順は不変。起動前に待機し排他中にこの読取だけ進むことを確認。実網の保持108.854秒とRPC時間切れの因果やp99は未判定。書込単位変更は未採用。
+- **017**　`955caf1d9`、`ffba59b76`、`912439541` が上限なし時も既存の周期で計測し、走査失敗・初回前はstorageMetricsを省略。停止時は上限なしの走査を項目間で中断し、部分値を出さない。上限ありの強制処理は維持。計測値は管理範囲の割当バイトで、RPC時点の台帳やファイルシステム全体の実空きとは異なる。`d66ae102c` でスクリプトも欠測と0を区別。定期観測は次のpollで再取得し、必須証跡の欠測は明示エラーとする。
+- **018**　`86882203e` と `c7346ef32`。適用状態はMAD2観測の `clock.next_daa` で決め、共通採択が明示的に無効な旧契約では従来のProducer判定を適用。Readyには同一class・親・評価DAA・照会担保を確認する。探索は所有者とPanelの合計最大16担保。実RPC記録 `mac56.bRfzbyyZ/ui-1539.json`（SHA-256 `896f341603e6dfa8f4829c00c9920c8fe4320b939f84d19a6c310b148cc725c2`）はDAA 30,467で全7件未認可。旧版Ready 4件、最終版は適用フラグ欠測のためUnknown 7件、Ready 0件。PC・モバイル表示が一致。参照は `ui-baseline.json`、`ui-gate-current.json`、`ui-gate3.log`。旧版と同じ応答を使った再生であり、公開配信は未変更。
+- **019**　`3623d7ebf`、`2c85a2dc2`、`59bb6e3ad` は元ブロックの `--block-daa` とネットワークのSDK設定を使い、生成と資料検査で同じdrawを適用。T11も発効境界を持つため元DAAが必要。Dense・Foldedを共通decoderで読み、旧形式も扱う。未知形式は失敗。対象はネットワーク既定のgenesis登録とanchor由来のattemptに限る。公開提出 `f180d16b…` の入力1,023件をu32 little-endianで連結したSHA-256 `c2b4830c008966975dd8671b4ed04ee1df2bb4516d15de411394e26a8b65e068` と生成数1を固定した。
+
+### 旧市場の移行照合
+
+seat5の隔離コピー `audit37-24338-91b6f89c97ab/migration-run-utu9391t` は選択DAA 24,338からの完全監査で失敗。親本文を取得できず、照合結果は空。原本は読取専用、`preserved.json` の950ファイルのmanifestは `d9effbb09120b4cf22cceb600870b822b63f8a941894e2d973146f223d2213cb`。失敗を未決注文ゼロと解釈しない。
+
+4台が同一先端 `8be3b54a…`、DAA 30,465の時点で、DAA 7,391の子 `40757473…` と親 `8357d019…` はrelay95だけが本文を返した。子3取引・親1取引、残る3台はheader-only。照合記録 `mac56.bRfzbyyZ/market-parent-7391.json` のSHA-256は `1f81a76aebd13e4f7946ace5a8b84e0673d70c521a8d181c0cb2f74f4fd7cecb`。同じディレクトリの `archive-7391/` に親子の監査用応答をハッシュ照合して保全した。公開DBへの書戻しは行っていない。
+
+`96b3ef267` は隔離用 `t12-market-close` の開始時に固定親からgenesisまで本文キー・状態・非genesisのPALW差分キーを確認。親子の同一DAAを許し、Blueの厳密減少を確認。受理元を含めた全本文、Merkle root、差分の反転と会計の検査は既存の完全再生で行う。選択系列の事前検査だけで市場移行を許可しない。全必要期間を持つアーカイブの確保と再生が残る。
+
+### 実行範囲
+
+Macの `ffba59b76` は `mac56.bRfzbyyZ/tests.log` で59件。後続の `59bb6e3ad` は `mac58.37Gw2gp7/tests.log`、`complete.json` で66件成功、失敗・ignoreなし。内訳はconsensus 18、consensusmanager 12、P2P flows 4、RPC service 1、utils 23、kaspad 2、市場監査3、再実行3。先行版と重複加算しない。MacのPython回帰9件は `mac56.bRfzbyyZ/paid-sample.log`。Webは別実行。これらは抽出試験で、全回帰や8台の実走を含まない。実行前後にソースとlockfileを照合した。完了済みの一時APFS targetだけを整理し、先行試験バイナリはSHA-256を復号照合して圧縮保全した。
+
+### 最終候補のMacビルドと実入力の再実行
+
+`29ba1470334de5be55a5c62dfc35b2094ed60e22`（tree `42684dcef16158f1928c121334da18e79d9af812`）のMac開発ビルドを `mac59.5HlJF7aC/` に保存。ビルド条件は `build59-command.json`、全SHA-256は `private59-artifacts.json`。DevnetノードのSHA-256は `03c54fdf6746be8f737ee69716d0cb19d1294ea17fd2927035eab9b8551b8f1a`。ノード・CLI・証拠処理の3本は埋込commitを照合。再実行ツールはfull commit文字列を含まず、ビルド記録と実行ファイルSHA-256 `a4de743c42c57dd0e44957887bfeb4d7abb049030685136b6294e032b1f211d3` で識別する。配布用releaseの判定には使わない。
+
+- **同一設定**　`metadata59-{base,candidate}.log`。過去の `573fed011` と同じ入力で `--print-paid-devnet-genesis` を実行。genesis `88c9809c40e1…` を含む18項目は `build.sourceCommit` を除き一致。新規会期・署名・資金操作なし。旧DBの復元や実動での同値性は未判定。
+- **実入力**　`qwen-checked-retention.json` のDAA 30,278、元anchor、Mac Studio保存のQwen A16 8K（モデルSHA-256 `b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8`）を使用。元DAAの欠落は拒否。候補CLIの `--material` に監査側が独立再生成した資料を指定し、入力1,023件、生成ID `[220]`、logits 1×151,936、TRACE・output・execution・manifestの4 root、chunk 1、2,409,135 Bの資料が完全一致。資料SHA-256 `ee0bc0a5c5ac479b5b80d354032546b17951a5300aac6fdaf59ca1b3af4b9e38`。判定は `Matches`。提出者の保存原本は未照合。
+- **性能**　`replay59.json`（SHA-256 `497316c4aa92ca14bec4e78f1e8002e5c3877aa4516f9cb1c2d29d6e556b5005`）、`replay59.log`。推論918.369秒、プロセス全体1,004.67秒、最大RSS 3,664,248,832 B。Macの開発ビルドによる単発の再実行。開始間隔、G14承認、自然当選、600秒の成立は未検証。
+- **統合**　19ファイルの元内容を照合後、Devnet検証用worktreeへ同一内容を反映。反映先でPython 9件と画面の回帰1ファイルを再実行し成功（`paid-release.log`、`ui-release.log`）。公開VPS・Web・配布版に適用していない。
+
+### 同一候補の回帰と追加監査資料
+
+- **Mac**　`29ba14703` の `mac61.HRBSKoV1/tests.log`（SHA-256 `212af078e4273a111bd3ff1237c411d2ab6bffa6b3d6ee1d6a77917926d215bf`）と `complete.json`（`506c7599c3b162eab7b00efa6dd65d0ea2509f8f710983f7b0d2dd7cca9f10e9`）。`kaspa-consensus/private-integration-config,kaspa-consensus/evm` の抽出回帰61件が成功、失敗・ignore 0、終了0。consensus 18、consensusmanager 12、P2P 4、RPC 1、utils 23、再実行3。先行66件のうちkaspad 2件と市場3件は今回の対象外。mac59の一時target整理で実空き26,373,971,968→28,117,590,016 B。mac61の試験用実行ファイル6本は内容を確認して保全し、一時targetの整理・圧縮後は28,051,955,712 B。
+- **Linux x86_64**　隔離ビルドの記録はrelay95の `/root/t12-rc-check-b6d5747da/snapshot-7bd5bc723/` 配下。先行 `ffba59b76` の通常ノード開発版SHA-256 `b9aeeb6783d3297df5b0c2a51ba96ed6cd4dcd5a64cd8dcbed56a9f9aba89a08`。試験用ビルド中に空き22,200,000,000 Bの保護条件で停止。中断した中間物と重複分だけを整理し、旧試験用実行ファイル10本を内容照合して圧縮。再試行で37件成功、`check55/status60` は0、`rpc60.log` は `6d988cf619a554c5cb6a1e0c3ed686525a4b3856e02b831d02320e740f173789`。
+- **002・008・012**　公開監査側の `reviewed/merge135-check-b.json` によると、4台でマージ時の仕事拒否135件のうち59件はRed。Qwen 32区間のキャッシュ構築から提出まで計12,142秒、うち入力処理完了まで12,027秒。試行626ではtemplate取得失敗でも `lastDrawUnix` が進んだ。実運転では `PALW_PRODUCER_INFERENCE_STARTED` の単調時計・親・Job・担保・世代を、提出、選択枝の受理、受賞と個別に対応付ける。ローカルの開始ログ単独で後継EXECや600秒周期を認定しない。
+- **既存役務**　監査側が照合した54取引と先行42 IDは重複するため合算しない。ROLEの `found=true` は適格数を保証しない。実際の計画額と元契約で4席を確認し、旧15件の容量監査は独立した2人目の通常受領と決済を引き続き検証する。
+
+### IBD受信領域とヘッダー搬送の追加修正
+
+追加候補は `c4da6832ee78d6fbd112f31116c5b613ea3c7ef6`（tree `173fe68fe46b604a5f9cb0b72f931ac2724e7101`）。`29ba14703` から4ファイル変更、比較元 `ee98bea8e` からの実装差分は計22ファイル。Devnet検証用worktreeの22ファイルを候補とバイト照合した。既存バイナリと運転中の会期は維持した。
+
+- **受信側の物理空き**　`d77f4bd1f` と `dd16aab68` は起動時の管理ルートでstaging-dbの要求量、実空き、保護余白、使用可能量、不足量を表示する。測定不能なら不明とする。別マウントの容量は保証しない。実予約は従来どおりfactoryの `reserve_after_reclaim` で再測定し、成功後に世代を作る。30 GB設定の10,497,346,816 B要求と8,189,574,144 Bの実空きをprobeで再現。余白300,000,000 Bを引いた不足は2,607,772,672 B。境界±1 B、診断後の減少と回復、解放、既存ファイルの保持を予算APIで検査。世代整理の実動や全同期は別途必要。監査側の `reviewed/xc-capacity.json` の8 GiB・11 GiB比較と、8 GB設定でのibd-spill枠を区別する。
+- **送信側のヘッダー**　`17161e512` は保持・符号化用作業領域とプロセス・接続別の拒否をdebugログで区別する。既存エラーの内容を維持。`a47b576c4` と `c4da6832e` は通常のRequestHeadersでキュー投入前の容量拒否に限り、同じ順序のhash列から未送信部分を半減して再構築する。各成功片で読取を解放しRequestNextHeadersを待ち、全片完了時のみ元ページの末尾を次の起点にする。単一ヘッダーの容量不足、切断、キュー満杯では再送しない。RequestAntipastは単一応答のまま。監査側の `reviewed/ibd-xc-transport.json` の16,707,507 B要求、利用可能7,057,408 Bを合成した符号化枠で再現し、予約返却と小さいフレームの受付を確認。実際にどの枠が不足したかは未確定。
+- **再接続**　旧版で674件取込後にヘッダー5,801,025 B要求、利用可能0 Bで切断。再接続時のproof要求317,028,362 B・907,729,035 Bの拒否は別段階。共有11 GiBでの観測であり、一般の必要メモリに換算しない。既存のページ要求は非ゼロstream IDで開始し、旧要求の単一応答は従来のフレーム内に限定する。実履歴での予約解放、空き回復後の再接続、初回・差分後の候補確認、Pruned・Archivalの完走と状態一致は未検証。
+- **Mac回帰**　`mac63.H8ex0Voq` の先行3件に続き `mac64.yv40G4Ev` で追加候補を固定。private-integration-clock・evm有効。ヘッダー3、transport_budget 4、起動容量3の計10件成功、終了0。towerのlib本体はフィルタ対象0件で実績外。`tests.log` のSHA-256は `4cef0e74a164f77201519a41901159311cd7e3eaf373279da9f5308c7e1a5a66`、`complete.json` は `34a8bde6983f7c221a8ee8138337c62a404ab629b9ee1c1c99b0ee61c1e20216`。専用target整理・試験実行ファイルの圧縮保全で実空き25,533,169,664→27,597,545,472 B。
+- **旧契約のみの追加照合**　監査側 `late-29895/summary.json` の旧Claim `7415f1db…` はDAA 21,226に11/41でNotCertified。29,895で取引 `5fe21360…` の手数料347,429 sompiが発生しても既決の認証行は不変。送信経路は不明。次の旧契約回帰で待機・再起動後の提出直前の期限と既決状態、取引受理と役務反映の表示を別々に確認する。
+
+### T12-MAD-020　初回委員会の未登録と旧受付終了
+
+- **公開監査側の観測**　`tb1-role-1813/` と `reviewed/facts-check-30533.json`。選択DAA 30,526時の4台は旧開始24,618、排他的終端28,714、未登録。選択30,533・評価30,534で7クラス×2担保×4台の全56件が未認可。32件で旧producerの理由が空だった。現在の登録なしという単一観測では過去の登録有無を断定できない。
+- **通常の事前判定**　`b2020325f` は4台同一親・評価DAAで、次に収録できるDAAが旧終端に達した時点から `original_term_closed_unenrolled` を返す。登録済み、終端前の未登録、終端以後の未登録を区別する。委員候補数や期限内というだけで登録可とは判定しない。選択DAA＋100の診断と署名・発効条件は不変。統合元12件。Devnet作業ツリーにあるCourt・TB1の追加検査を保ったまま該当箇所だけを反映し、反映先13件成功。`mac64.yv40G4Ev/mad20-merged.log` のSHA-256は `6541b4b891cba2f95f1213ef3e6746f7298c791a83270c9a818bead8046f8d05`。
+- **既存実装**　`bf67155d0` の限定契約は実装・回帰のみ採択。CLIの `reviewed_enrollment_profile`、`serviceUntilExclusive`、`enrollmentEligibilityError` と、合意側の `mad2_first::enrollment_profile` を確認。通常の交代には現任が必要。新しい境界では旧条件、未使用の履歴、正確な親を照合する。他の発効点とは共有できず、配布設定には未導入。過去の `a38d8ee5f` の `core5/boundaries-confirmed.log`（SHA-256 `9ffbcbe422d79f79dfc4bf29ae0f238fb99aff5a492032f32c95a0b81514e048`）で別Fenceとの重複拒否、旧識別子維持、境界・復元・undo・異なる履歴の検査を確認。config・state・TB1の `mad2_first.rs` の3ファイルは今回の候補と同一。過去の実行を今回版の新規回帰には数えない。
+- **残件**　RPCでの新旧の受付窓の詳細表示、Studioの表示、実親と移行順の照合、必要な承認と正規登録・投票。通常workerではローカル鍵とRPC登録鍵、準備時と提出直前の親、新規仕事と既受理の役務を分けて実測する。選択親が異なる試行を同じ証拠として合算しない。旧受付を延長せず、既存の拘束と役務を維持する。
+
+公開監査側の会計回帰資料として、DAA 30,445の枝の往復、30,454で同一取引の2収載・1受理（手数料674,612 sompi）、旧21件の33観測点 `reviewed/anchors-30535-check.json`、30,537→30,538での合流と18出力 `supply-30507/roll-convergence.json` がある。今回の候補では実台帳での再照合は未実施。
+
+### Linux通常ノードと再起動
+
+`check62` で `29ba14703` をlocked・offline、通常の開発用構成でビルド。埋込commitを照合した `node62` のSHA-256は `8d705c3955d6f19ff7a7ab54f9803b18380880edb2301bc3724af875f55745d2`。抽出回帰はconsensusmanager 12、P2P 2、RPC 1、utils 23、計38件成功、失敗・ignore 0、終了0。`rpc.log` は `ddadb97ed04f830813435a1b640fa39403f8e929c2be218353dbcd118999deaf`。実行前に使用中でない旧中間物を内容照合して圧縮し、実空き24,622,080,000→28,585,148,416 B。
+
+`check62/local-observe.v9YPdSPK/` の `run.log`、`report0.json`、`report1.json`。PrivateNetworkでloopbackのみ、T12既定構成、peer 0の新規DBを同じバイナリで再起動。両回とも正常停止、先端 `a27f8f44fe4d91a5…` とconsensusParamsIdは一致、pruningImportStableは真。上限なしのstorageSizeBytesは212,992 B、323,584 B。評価DAA 1でcommonAdmissionActiveとminingAuthorizedはいずれも偽。外部profile、公開履歴、資金操作、IBDは含まない。
+
+### 更新後のLinux通常版と後着の監査
+
+`check65` で追加候補 `c4da6832e` をlocked・offlineでビルドし、埋込commitを確認。`node65` のSHA-256は `ca748f35ca73b45c036329f7e21c92bc9b5f550ba835ea4896f334974bb0c665`、`rpc.log` は `ddfe63278c291571a07d1b12fcf08e498e2b3067fa9ac748fea6a1f96f77264e`。P2P flows 10、P2P lib 6、transport_budget 4、kaspad 3の計23件成功、失敗・ignore 0。tower libの選択0件は除外。親の後着、欠落、ページ順序、旧proof形式と打切り、空き変化、予約返却を含む。Macとの重複や先行候補の実行は合算しない。
+
+`check65/local-observe.Tj5iX2zW` で外部接続を遮断した通常版を同じDBで2回起動。管理ルートの30 GB設定でstaging-db要求10,497,346,816 B、実空き24,207,265,792 Bと24,202,174,464 B、余白300,000,000 B、不足はともに0 B。両回とも先端 `a27f8f44fe4d91a5…` と設定IDが一致し、取込安定、評価DAA 1でMAD2の適用・採掘認可とも偽。PID 1827376・1827809は終了0、専用グループに残留なし。証跡は `run.log`、`node0.log`、`node1.log`、`report0.json`、`report1.json`。公開サービスのPID 1290430は変わっていない。これは既定genesisでの単体起動と再起動の確認。公開同等profileの同期や負荷時停止の合格には含めない。
+
+**T12-STOP-021**　旧版 `2b67d21d6` の隔離Prunedで39,650ヘッダー処理中に停止、停止ログ後にblock-pool-0でSIGSEGV、受信PIDの終了値−11。単発。Header・Bodyの各workerには `wait_for_idle` があり、通常のCoreはサービスのjoin後、mainの終了前に停止ログを出す。全てのpoolとDBの破棄が完了した証拠にはならない。
+
+`9dbe33b24` で `scripts/drills/palw_isolated_peer_history.py` を修正。送受信の実PIDを回収し、停止要求・終了0・専用プロセスグループ残留なしを確認。送信側を停止したまま同じ受信DBを再起動し、同一先端、UTXO・PALW・親状態・設定と直近の受理取引を再照合。再停止まで成功した場合に限って `verified.json` を作る。実子プロセスの正常停止と模擬異常終了、残留、意図しない早期終了を含む反映先4件成功。記録は `mac64.yv40G4Ev/stop21-release.log`。停止記録の誤合格は防止したが、39,650件時点の異常終了原因と、新版での同条件再実行は未確認。
+
+**次回の統合前に照合する入力**　監査側の固定版 `reviewed/DEVNET_FIXES-2035.md`（SHA-256 `a26c87246d92aff2e852dc3c2dbd1455e749db5fb41392dd13ba5dbf313b14a0`）に基づく。
+
+- 002・012・019。旧版の12時間830提出、432マージ先、うちRed 289提出。登録はActiveで採掘認可なし。短い `is frozen` ログだけで登録状態を決めない。開始直前の単調時計は `c70d59f16`。DAA 30,535のQwenと先行30件の参照は `qwen-30535/match.json` と `cadence12/q30-correction.json`。今回CLIで再現したのは30,278。
+- 004。DAA 30,299・30,445の非選択枝で取得不能なEVM状態と、解決可能な旧枝30,454に対するcanonical指定エラーを区別。入力は `dag12/evm2-check.json`。
+- 005。DAA 30,567の83契約・11担保・延べ198件の退出制限はliveCountと独立。原期限と歴代席を保持し、再起動・再編後に照合する。
+- 024。配布r3では通常出力でも見積もり・未署名生成等12件が停止。候補 `9dbe33b24` の静的照合で、Wallet GeneratorのMass係数、PQ出力条件、WASMの手数料補助が独立して全Paramsを構築する経路を確認。ネットワーク別の正本からgenesisを組み立てずに必要な値を取得し、nativeとwasm32で一致を確認する作業が先行する。
+- 022。汎用SDKの成熟判定と入力候補は担保を除外しない。公開側の観測は86出力中13件、773,088,859,981,440 sompi。別実装のCLIとノード受付に保護があっても、SDKの利用可能額として表示しない。未取得・予約・再編を含む通常入力選択と署名前の照合が必要。実支出・損失は確認していない。
+- 023。ローカル予約集合は追記・重複排除のみ。Panelの再起動用の16件制限はRPCの全件集合に及ばない。公開側の763件中、消費済み756、未消費3、由来不明4。選択枝での消費と再編時の復元、未確定署名と釣銭を保護してから整理・応答量を確認する。一括解除は行っていない。
 
 ## T12-IBD-001　空DBと差分同期後の候補確認で切断（重大、公開で未解決）
 
