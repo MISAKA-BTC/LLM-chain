@@ -332,6 +332,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
     ) -> Result<(GeneratorSummary, Vec<kaspa_hashes::Hash64>)> {
         let keydata = self.prv_key_data(wallet_secret).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
+        self.utxo_context().processor().refresh_palw_locks().await?;
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
             PaymentDestination::Change,
@@ -344,6 +345,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let mut stream = generator.stream();
         let mut ids = vec![];
         while let Some(transaction) = stream.try_next().await? {
+            self.utxo_context().processor().refresh_palw_locks().await?;
             transaction.try_sign()?;
             ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
 
@@ -372,6 +374,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let keydata = self.prv_key_data(wallet_secret).await?;
         let signer = Arc::new(Signer::new(self.clone().as_dyn_arc(), keydata, payment_secret));
 
+        self.utxo_context().processor().refresh_palw_locks().await?;
         let settings =
             GeneratorSettings::try_new_with_account(self.clone().as_dyn_arc(), destination, fee_rate, priority_fee_sompi, payload)?;
 
@@ -380,6 +383,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let mut stream = generator.stream();
         let mut ids = vec![];
         while let Some(transaction) = stream.try_next().await? {
+            self.utxo_context().processor().refresh_palw_locks().await?;
             transaction.try_sign()?;
             ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
 
@@ -457,6 +461,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         payment_secret: Option<Secret>,
         abortable: &Abortable,
     ) -> Result<Bundle, Error> {
+        self.utxo_context().processor().refresh_palw_locks().await?;
         let settings =
             GeneratorSettings::try_new_with_account(self.clone().as_dyn_arc(), destination, fee_rate, priority_fee_sompi, payload)?;
         let keydata = self.prv_key_data(wallet_secret).await?;
@@ -523,6 +528,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
     }
 
     async fn get_utxos(self: Arc<Self>, addresses: Option<Vec<Address>>, min_amount_sompi: Option<u64>) -> Result<Vec<UtxoEntry>> {
+        self.utxo_context().processor().refresh_palw_locks().await?;
         let utxos = self.utxo_context().get_utxos(addresses, min_amount_sompi).await?;
         Ok(utxos)
     }
@@ -553,6 +559,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let final_transaction_destination = PaymentDestination::from(PaymentOutput::new(destination_address, transfer_amount_sompi));
         let final_transaction_payload = None;
 
+        self.utxo_context().processor().refresh_palw_locks().await?;
         let settings = GeneratorSettings::try_new_with_account(
             self.clone().as_dyn_arc(),
             final_transaction_destination,
@@ -567,6 +574,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         let mut stream = generator.stream();
         let mut ids = vec![];
         while let Some(transaction) = stream.try_next().await? {
+            self.utxo_context().processor().refresh_palw_locks().await?;
             transaction.try_sign()?;
             ids.push(transaction.try_submit(&self.wallet().rpc_api()).await?);
 
@@ -587,6 +595,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
         payload: Option<Vec<u8>>,
         abortable: &Abortable,
     ) -> Result<GeneratorSummary> {
+        self.utxo_context().processor().refresh_palw_locks().await?;
         let settings = GeneratorSettings::try_new_with_account(self.as_dyn_arc(), destination, fee_rate, priority_fee_sompi, payload)?;
 
         let generator = Generator::try_new(settings, None, Some(abortable))?;
@@ -758,9 +767,14 @@ pub trait DerivationCapableAccount: Account {
             if balance > 0 {
                 aggregate_balance += balance;
                 if sweep {
+                    let processor = self.utxo_context().processor();
+                    let locks = processor.refresh_palw_locks().await?;
+                    let utxos = utxos.into_iter().filter(move |entry| {
+                        locks.as_ref().is_none_or(|locks| !locks.contains(&entry.outpoint().into()))
+                    });
                     let settings = GeneratorSettings::try_new_with_iterator(
                         self.wallet().network_id()?,
-                        Box::new(utxos.into_iter()),
+                        Box::new(utxos),
                         None,
                         change_address.clone(),
                         1,
@@ -776,6 +790,8 @@ pub trait DerivationCapableAccount: Account {
 
                     let mut stream = generator.stream();
                     while let Some(transaction) = stream.try_next().await? {
+                        processor.refresh_palw_locks().await?;
+                        transaction.check_palw_inputs(processor)?;
                         transaction.try_sign_with_keys(&keys, None)?;
                         let id = transaction.try_submit(&rpc).await?;
                         if let Some(notifier) = notifier {

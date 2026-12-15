@@ -56,6 +56,12 @@ export interface IBalance {
      * spending.
      */
     mature: bigint;
+    /** Gross mature UTXOs before PALW locks and pending outgoing adjustments. */
+    matureTotal?: bigint;
+    /** Mature UTXOs held by PALW collateral or the node's local reservations. */
+    matureRestricted?: bigint;
+    /** False when the node has not confirmed PALW locks for this view. */
+    palwLocksKnown?: boolean;
     /**
      * Total amount of Kaspa (in SOMPI) that has been 
      * received and is pending confirmation.
@@ -96,6 +102,15 @@ export interface IBalance {
 #[serde(rename_all = "camelCase")]
 pub struct Balance {
     pub mature: u64,
+    #[borsh(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mature_total: Option<u64>,
+    #[borsh(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mature_restricted: Option<u64>,
+    #[borsh(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palw_locks_known: Option<bool>,
     pub pending: u64,
     pub outgoing: u64,
     pub mature_utxo_count: usize,
@@ -118,6 +133,9 @@ impl Balance {
     ) -> Self {
         Self {
             mature,
+            mature_total: None,
+            mature_restricted: None,
+            palw_locks_known: None,
             pending,
             outgoing,
             mature_delta: Delta::default(),
@@ -170,6 +188,9 @@ impl From<AtomicBalance> for Balance {
     fn from(atomic_balance: AtomicBalance) -> Self {
         Self {
             mature: atomic_balance.mature.load(Ordering::SeqCst),
+            mature_total: None,
+            mature_restricted: None,
+            palw_locks_known: None,
             pending: atomic_balance.pending.load(Ordering::SeqCst),
             outgoing: 0,
             mature_utxo_count: atomic_balance.mature_utxos.load(Ordering::SeqCst),

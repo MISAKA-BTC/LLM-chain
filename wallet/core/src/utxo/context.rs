@@ -246,6 +246,11 @@ impl UtxoContext {
         if !self.network_matches_processor() {
             return false;
         }
+        if self.processor().palw_locks().map_or(true, |locks| {
+            locks.is_some_and(|locks| locks.contains(&entry.outpoint().into()))
+        }) {
+            return false;
+        }
         if !entry.is_coinbase() {
             return true;
         }
@@ -335,6 +340,9 @@ impl UtxoContext {
             current.mature_utxo_count,
             current.pending_utxo_count,
             current.stasis_utxo_count,
+            current.mature_total,
+            current.mature_restricted,
+            current.palw_locks_known,
         ) == (
             previous.mature,
             previous.pending,
@@ -342,6 +350,9 @@ impl UtxoContext {
             previous.mature_utxo_count,
             previous.pending_utxo_count,
             previous.stasis_utxo_count,
+            previous.mature_total,
+            previous.mature_restricted,
+            previous.palw_locks_known,
         ) {
             return Some(previous);
         }
@@ -770,8 +781,23 @@ impl UtxoContext {
     }
 
     fn calculate_balance_now(&self) -> Balance {
+        let locks = self.processor().palw_locks();
         let context = self.context();
         let mature: u64 = context.mature.iter().map(|e| e.as_ref().amount).sum();
+        let mut restricted = 0u64;
+        let mut restricted_mature_count = 0;
+        let mut restricted_points = AHashSet::new();
+        let restriction = locks.as_ref().ok().and_then(Option::as_ref);
+        if let Some(locks) = restriction {
+            for entry in &context.mature {
+                let point = entry.outpoint().into();
+                if locks.contains(&point) && restricted_points.insert(point) {
+                    restricted += entry.amount();
+                    restricted_mature_count += 1;
+                }
+            }
+        }
+        let mature_restricted = restricted;
         let pending: u64 = context.pending.values().map(|e| e.as_ref().amount).sum();
 
         // this will aggregate only transactions containing
@@ -784,6 +810,14 @@ impl UtxoContext {
 
         let transactions = context.outgoing.values().filter(|tx| !tx.is_accepted());
         for tx in transactions {
+            if let Some(locks) = restriction {
+                for entry in tx.utxo_entries().values() {
+                    let point = entry.outpoint().into();
+                    if locks.contains(&point) && restricted_points.insert(point) {
+                        restricted += entry.amount();
+                    }
+                }
+            }
             if let Some(payment_value) = tx.payment_value() {
                 consumed += tx.aggregate_input_value();
                 if tx.is_batch() {
@@ -810,8 +844,15 @@ impl UtxoContext {
             );
         }
 
-        let mature = (mature + consumed).saturating_sub(outgoing);
-        Balance::new(mature, pending, outgoing_without_batch_tx, context.mature.len(), context.pending.len(), context.stasis.len())
+        let spendable = if locks.is_ok() { (mature + consumed).saturating_sub(outgoing).saturating_sub(restricted) } else { 0 };
+        let spendable_count = if locks.is_ok() { context.mature.len().saturating_sub(restricted_mature_count) } else { 0 };
+        let mut balance = Balance::new(spendable, pending, outgoing_without_batch_tx, spendable_count, context.pending.len(), context.stasis.len());
+        if !matches!(&locks, Ok(None)) {
+            balance.mature_total = Some(mature);
+            balance.mature_restricted = restriction.map(|_| mature_restricted);
+            balance.palw_locks_known = Some(locks.is_ok());
+        }
+        balance
     }
 
     pub(crate) async fn update_utxos(&self, utxos: Vec<UtxoEntryReference>, current_daa_score: u64) -> Result<()> {

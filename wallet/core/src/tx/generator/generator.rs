@@ -527,6 +527,10 @@ impl Generator {
 
     /// The underlying [`UtxoContext`] (if available).
     #[inline(always)]
+    pub(crate) fn source_utxo_generation(&self) -> Option<u64> {
+        self.inner.source_utxo_generation
+    }
+
     pub fn source_utxo_context(&self) -> &Option<UtxoContext> {
         &self.inner.source_utxo_context
     }

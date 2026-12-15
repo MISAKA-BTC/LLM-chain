@@ -9,7 +9,7 @@ use crate::imports::*;
 // use futures::pin_mut;
 use kaspa_notify::{
     listener::ListenerId,
-    scope::{Scope, UtxosChangedScope, VirtualDaaScoreChangedScope},
+    scope::{Scope, UtxosChangedScope, VirtualChainChangedScope, VirtualDaaScoreChangedScope},
 };
 use kaspa_rpc_core::{
     GetServerInfoResponse, RpcFeeEstimate,
@@ -25,6 +25,7 @@ use workflow_core::task::spawn;
 
 use crate::events::Events;
 use crate::result::Result;
+use crate::utxo::palw_locks::{self, PalwLocks};
 use crate::utxo::{Maturity, OutgoingTransaction, PendingUtxoEntryReference, SyncMonitor, UtxoContext, UtxoEntryId};
 use crate::wallet::WalletBusMessage;
 use kaspa_rpc_core::{
@@ -72,6 +73,9 @@ pub struct Inner {
     /// Bind an asynchronous DNS observation to the RPC/network connection that
     /// began it; reset and publication share this mutex, never an await.
     dns_anchor_connection_generation: Mutex<u64>,
+    palw_locks: Mutex<Option<Arc<PalwLocks>>>,
+    palw_lock_revision: AtomicU64,
+    palw_lock_refresh: AsyncMutex<()>,
 }
 
 impl Inner {
@@ -107,6 +111,9 @@ impl Inner {
             fee_rate_task_is_running: AtomicBool::new(false),
             dns_anchor_polled_at_daa: AtomicU64::new(0),
             dns_anchor_connection_generation: Mutex::new(0),
+            palw_locks: Mutex::new(None),
+            palw_lock_revision: AtomicU64::new(0),
+            palw_lock_refresh: AsyncMutex::new(()),
         }
     }
 }
@@ -203,6 +210,7 @@ impl UtxoProcessor {
 
     fn invalidate_dns_anchor_connection(&self, generation: &mut u64) {
         *generation = generation.wrapping_add(1);
+        self.invalidate_palw_locks();
         self.inner.dns_anchor_polled_at_daa.store(0, Ordering::Relaxed);
         if let Ok(params) = self.network_params() {
             params.set_dns_confirmed_anchor_daa(0);
@@ -213,6 +221,81 @@ impl UtxoProcessor {
         let generation = self.inner.dns_anchor_connection_generation.lock().unwrap();
         if *generation == started && self.is_connected() {
             params.set_dns_confirmed_anchor_daa(dns_shortcut_after_poll(observation));
+        }
+    }
+
+    fn invalidate_palw_locks(&self) {
+        let mut locks = self.inner.palw_locks.lock().unwrap();
+        self.inner.palw_lock_revision.fetch_add(1, Ordering::SeqCst);
+        locks.take();
+    }
+
+    pub(crate) fn requires_palw_locks(&self) -> bool {
+        self.network_id().is_ok_and(palw_locks::requires_palw_locks)
+    }
+
+    pub(crate) fn palw_locks(&self) -> Result<Option<Arc<PalwLocks>>> {
+        if !self.requires_palw_locks() {
+            return Ok(None);
+        }
+        self.inner.palw_locks.lock().unwrap().clone().map(Some).ok_or_else(palw_locks::unavailable)
+    }
+
+    pub(crate) fn check_palw_inputs(
+        &self,
+        points: impl IntoIterator<Item = kaspa_consensus_core::tx::TransactionOutpoint>,
+    ) -> Result<()> {
+        if let Some(locks) = self.palw_locks()? {
+            for point in points {
+                if locks.contains(&point) {
+                    return Err(Error::Custom(format!("transaction input {point} is locked by PALW or reserved by the node")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn refresh_palw_locks(&self) -> Result<Option<Arc<PalwLocks>>> {
+        if !self.requires_palw_locks() {
+            return Ok(None);
+        }
+        let _refresh = self.inner.palw_lock_refresh.lock().await;
+        let (generation, revision, daa, rpc) = {
+            let generation = self.inner.dns_anchor_connection_generation.lock().unwrap();
+            let mut locks = self.inner.palw_locks.lock().unwrap();
+            let daa = self.current_daa_score().ok_or_else(palw_locks::unavailable)?;
+            let rpc = self.try_rpc_api().ok_or_else(palw_locks::unavailable)?;
+            // Clear before a refresh so an unconfirmed view cannot be used by synchronous callers.
+            locks.take();
+            (*generation, self.inner.palw_lock_revision.load(Ordering::SeqCst), daa, rpc)
+        };
+        let before = rpc.get_sink().await?.sink;
+        let facts = rpc.get_palw_producer_facts(String::new(), String::new(), 0, false).await?;
+        if rpc.get_sink().await?.sink != before {
+            return Err(palw_locks::unavailable());
+        }
+        let locks = Arc::new(PalwLocks::parse(facts, before, daa)?);
+        self.with_utxo_observation_generation(generation, || {
+            let mut current = self.inner.palw_locks.lock().unwrap();
+            if self.current_daa_score() != Some(daa) || self.inner.palw_lock_revision.load(Ordering::SeqCst) != revision {
+                return Err(palw_locks::unavailable());
+            }
+            current.replace(Arc::clone(&locks));
+            Ok(Some(locks))
+        })
+    }
+
+    async fn refresh_palw_balances(&self) {
+        let result = self.refresh_palw_locks().await;
+        if let Err(error) = result {
+            log_trace!("PALW collateral refresh: {error}");
+        }
+        let contexts: HashMap<_, _> = self.inner.address_to_utxo_context_map.iter()
+            .map(|entry| (entry.value().id(), entry.value().clone())).collect();
+        for context in contexts.into_values() {
+            if let Err(error) = context.update_balance().await {
+                log_trace!("PALW balance refresh: {error}");
+            }
         }
     }
 
@@ -325,7 +408,14 @@ impl UtxoProcessor {
     }
 
     pub async fn handle_daa_score_change(&self, current_daa_score: u64) -> Result<()> {
+        let palw = self.requires_palw_locks();
+        if palw {
+            self.invalidate_palw_locks();
+        }
         self.inner.current_daa_score.store(current_daa_score, Ordering::SeqCst);
+        if palw {
+            self.refresh_palw_balances().await;
+        }
         self.refresh_dns_anchor(current_daa_score).await;
         self.notify(Events::DaaScoreChange { current_daa_score }).await?;
         self.handle_pending(current_daa_score).await?;
@@ -655,6 +745,9 @@ impl UtxoProcessor {
         let is_synced = self.init_state_from_server().await?;
         self.inner.is_connected.store(true, Ordering::SeqCst);
         self.register_notification_listener().await?;
+        if self.requires_palw_locks() {
+            self.refresh_palw_balances().await;
+        }
         self.notify(Events::UtxoProcStart).await?;
         self.sync_proc().track(is_synced).await?;
 
@@ -743,6 +836,9 @@ impl UtxoProcessor {
         ));
         *self.inner.listener_id.lock().unwrap() = Some(listener_id);
         self.rpc_api().start_notify(listener_id, Scope::VirtualDaaScoreChanged(VirtualDaaScoreChangedScope {})).await?;
+        if self.requires_palw_locks() {
+            self.rpc_api().start_notify(listener_id, Scope::VirtualChainChanged(VirtualChainChangedScope::default())).await?;
+        }
         Ok(())
     }
 
@@ -761,6 +857,13 @@ impl UtxoProcessor {
         match notification {
             Notification::VirtualDaaScoreChanged(virtual_daa_score_changed_notification) => {
                 self.handle_daa_score_change(virtual_daa_score_changed_notification.virtual_daa_score).await?;
+            }
+
+            Notification::VirtualChainChanged(_) => {
+                if self.requires_palw_locks() {
+                    self.invalidate_palw_locks();
+                    self.refresh_palw_balances().await;
+                }
             }
 
             Notification::UtxosChanged(utxos_changed_notification) => {
@@ -962,9 +1065,18 @@ pub(crate) mod mock {
             self.inner.is_connected.store(connected, Ordering::SeqCst);
         }
 
-        // pub fn mock_set_daa_score(&self, connected : bool) {
-        //     self.inner.is_connected.store(connected, Ordering::SeqCst);
-        // }
+        pub fn mock_set_palw_locks(&self, outpoints: Vec<String>) {
+            let sink = TransactionId::from_bytes([1; 64]);
+            let daa = self.current_daa_score().unwrap();
+            let facts = kaspa_rpc_core::GetPalwProducerFactsResponse {
+                available: true,
+                chain_point: sink.to_string(),
+                daa_score: daa,
+                locked_bond_outpoints: outpoints,
+                ..Default::default()
+            };
+            self.inner.palw_locks.lock().unwrap().replace(Arc::new(PalwLocks::parse(facts, sink, daa).unwrap()));
+        }
     }
 }
 
@@ -983,6 +1095,62 @@ pub(crate) fn dns_shortcut_after_poll(observation: Option<(bool, u64)>) -> u64 {
 mod dns_observation_generation_tests {
     use super::*;
     use kaspa_consensus_core::dns_finality::{DnsCoinbaseSettlement, coinbase_spend_settled};
+
+    #[tokio::test]
+    async fn palw_snapshot_controls_available_balance_selection_and_signing_inputs() {
+        use crate::utxo::{UtxoContextBinding, UtxoIterator};
+        use kaspa_consensus_client::UtxoEntry;
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let processor = UtxoProcessor::new(None, Some(network), None, Some(Channel::unbounded()));
+        processor.mock_set_connected(true);
+        processor.inner.current_daa_score.store(1_600, Ordering::SeqCst);
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let entry = |seed, amount| -> UtxoEntryReference {
+            UtxoEntry {
+                address: None,
+                outpoint: TransactionOutpoint::new(TransactionId::from_bytes([seed; 64]), 0).into(),
+                amount,
+                script_public_key: ScriptPublicKey::new(0, Default::default()),
+                block_daa_score: 1_000,
+                is_coinbase: false,
+            }
+            .into()
+        };
+        let bonded = entry(13, 2_000_000);
+        let reserved = entry(14, 3_000_000);
+        let ordinary = entry(15, 4_000_000);
+        for entry in [&bonded, &reserved, &ordinary] {
+            context.insert(entry.clone(), 1_600, false).await.unwrap();
+        }
+        assert_eq!(context.update_balance().await.unwrap().mature, 0);
+        assert_eq!(context.balance().unwrap().palw_locks_known, Some(false));
+        assert!(UtxoIterator::new(&context).next().is_none());
+
+        processor.mock_set_palw_locks(vec![
+            format!("{}:0", bonded.transaction_id()),
+            format!("{}:0", reserved.transaction_id()),
+            format!("{}:0", bonded.transaction_id()),
+        ]);
+        let balance = context.update_balance().await.unwrap();
+        assert_eq!((balance.mature, balance.mature_utxo_count), (4_000_000, 1));
+        assert_eq!((balance.mature_total, balance.mature_restricted), (Some(9_000_000), Some(5_000_000)));
+        assert_eq!(balance.palw_locks_known, Some(true));
+        assert_eq!(UtxoIterator::new(&context).map(|entry| entry.id()).collect::<Vec<_>>(), [ordinary.id()]);
+        assert!(processor.check_palw_inputs([reserved.outpoint().into()]).is_err());
+
+        let mut saved = UtxoIterator::new(&context);
+        processor.invalidate_palw_locks();
+        assert!(saved.next().is_none());
+        assert_eq!(context.balance().unwrap().mature, 0);
+        processor.mock_set_palw_locks(vec![]);
+        assert_eq!(context.update_balance().await.unwrap().mature, 9_000_000);
+        assert!(processor.check_palw_inputs([bonded.outpoint().into()]).is_ok());
+        processor.bind_rpc(None).await.unwrap();
+        assert!(processor.check_palw_inputs([ordinary.outpoint().into()]).is_err());
+        assert_eq!(context.balance().unwrap().palw_locks_known, Some(false));
+    }
 
     #[tokio::test]
     async fn pending_coinbase_returns_to_stasis_when_daa_rolls_back() {
@@ -1121,6 +1289,7 @@ mod dns_observation_generation_tests {
         assert!(!processor.stasis().contains_key(&stasis.id()));
         assert_eq!(context.context().mature.len(), 3, "long-DAA jump may promote directly from stasis");
         assert!(context.context().pending.is_empty() && context.context().stasis.is_empty());
+        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 6_000_000);
         let clearing = make_entry(30, true, 1_600);
         context.insert(clearing.clone(), 1_610, false).await.unwrap();
@@ -1170,6 +1339,7 @@ mod dns_observation_generation_tests {
         let current = processor.utxo_observation_generation();
         context.extend_from_scan_for_generation(vec![entry.clone()], 1_550, current).await.unwrap();
         context.update_balance().await.unwrap();
+        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 2_000_000);
         let mut saved_iterator = UtxoIterator::new(&context);
         let change =
@@ -1242,11 +1412,14 @@ mod dns_observation_generation_tests {
         processor.set_network_id(&network);
         assert!(saved_iterator.next().is_none(), "returning to the same network does not revive an earlier generation");
         context.extend_from_scan_for_generation(vec![], 1_550, processor.utxo_observation_generation()).await.unwrap();
+        processor.mock_set_palw_locks(vec![]);
         assert!(UtxoIterator::new(&context).next().is_some(), "original-network fresh selection preserves lawful money");
+        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 2_000_000);
         processor.bind_rpc(None).await.unwrap();
         processor.mock_set_connected(true);
         context.extend_from_scan_for_generation(vec![], 1_550, processor.utxo_observation_generation()).await.unwrap();
+        processor.mock_set_palw_locks(vec![]);
         assert!(UtxoIterator::new(&context).next().is_some(), "same-network RPC rebind has a lawful fresh path");
     }
 
@@ -1336,6 +1509,7 @@ mod dns_observation_generation_tests {
         assert_eq!(context.mature_utxo_size(), 1);
         assert_eq!(context.get_utxos(None, None).await.unwrap().len(), 1);
         context.update_balance().await.unwrap();
+        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 2_000_000);
         let mut old_iterator = UtxoIterator::new(&context);
         let change =
@@ -1376,6 +1550,7 @@ mod dns_observation_generation_tests {
             1,
             "ordinary long maturity restores lawful selection without DNS"
         );
+        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 2_000_000);
         assert_eq!(context.pending_utxo_size(), 0);
         assert_eq!(other_params.dns_confirmed_anchor_daa(), 1_550);

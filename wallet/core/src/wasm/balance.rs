@@ -23,6 +23,23 @@ impl Balance {
         self.inner.mature.into()
     }
 
+    /// Gross mature UTXOs before PALW restrictions and outgoing adjustments.
+    #[wasm_bindgen(getter, js_name = matureTotal)]
+    pub fn mature_total(&self) -> Option<BigInt> {
+        self.inner.mature_total.map(BigInt::from)
+    }
+
+    /// Mature UTXOs held by PALW collateral or local reservations.
+    #[wasm_bindgen(getter, js_name = matureRestricted)]
+    pub fn mature_restricted(&self) -> Option<BigInt> {
+        self.inner.mature_restricted.map(BigInt::from)
+    }
+
+    #[wasm_bindgen(getter, js_name = palwLocksKnown)]
+    pub fn palw_locks_known(&self) -> Option<bool> {
+        self.inner.palw_locks_known
+    }
+
     /// Amount of funds that are being received and are not yet confirmed.
     #[wasm_bindgen(getter)]
     pub fn pending(&self) -> BigInt {
