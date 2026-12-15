@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 
 mod checkpoint;
 pub mod transport;
+pub mod recovery_v2;
 pub use checkpoint::VoteReservation;
 
 const UPDATE: &[u8] = b"MISAKA/draft/crypto/update/yes";

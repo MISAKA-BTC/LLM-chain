@@ -24,6 +24,8 @@ pub mod ledger;
 pub mod transport_capacity;
 #[cfg(any(test, feature = "private-integration-config"))]
 pub mod transport;
+#[cfg(any(test, feature = "private-integration-config"))]
+pub mod transport_v2;
 
 /// Framing only. This must never authorize an input, a payload or a fee.
 #[cfg(any(test, feature = "private-integration-config"))]
