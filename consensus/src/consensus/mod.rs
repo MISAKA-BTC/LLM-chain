@@ -133,6 +133,22 @@ use self::{services::ConsensusServices, storage::ConsensusStorage};
 
 use crate::model::stores::selected_chain::SelectedChainStoreReader;
 
+/// Produced only by the ordinary node's archival reconciliation of accepted
+/// state. No caller can provide a digest or counts in lieu of reconciliation.
+pub(crate) struct T12PqVerifiedMarketClose {
+    anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
+    close: kaspa_consensus_core::config::params::pq_fence::MarketCloseV1,
+}
+
+impl T12PqVerifiedMarketClose {
+    pub(crate) fn for_parent(
+        &self,
+        anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
+    ) -> Option<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1> {
+        (self.anchor == anchor).then_some(self.close)
+    }
+}
+
 pub struct Consensus {
     // DB
     db: Arc<DB>,
@@ -1318,17 +1334,37 @@ impl Consensus {
         &self,
         anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
     ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
-        self.virtual_processor.gc2_checked_history_read_v1(|| {
+        let close = self.virtual_processor.gc2_checked_history_read_v1(|| {
             self.t12_pq_market_close_in_view_v1(anchor).map_err(std::io::Error::other)
-        }).map_err(|e| e.to_string())
+        }).map_err(|e| e.to_string())?;
+        self.virtual_processor.retain_t12_pq_market_close(T12PqVerifiedMarketClose { anchor, close });
+        Ok(close)
     }
 
     fn t12_pq_market_close_in_view_v1(
         &self,
         anchor: kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1,
     ) -> Result<kaspa_consensus_core::config::params::pq_fence::MarketCloseV1, String> {
-        use kaspa_consensus_core::{config::params::pq_fence::market::reconcile_market_close_v1, palw_mode_v2::PalwConsensusMode};
-        let params = &self.config.params;
+        use kaspa_consensus_core::{
+            config::params::pq_fence::{checked_t12_fence, market::reconcile_market_close_v1},
+            palw_mode_v2::PalwConsensusMode,
+        };
+        let configured = &self.config.params;
+        let prior;
+        let params = if let Some(fence) = checked_t12_fence(configured)? {
+            if fence.requires_adoption(anchor.daa_score) {
+                return Err("T12 market settlement audit requires a pre-cut parent".into());
+            }
+            prior = {
+                let mut params = configured.clone();
+                params.evm_pq_launch = None;
+                params.t12_pq_rules = None;
+                params
+            };
+            &prior
+        } else {
+            configured
+        };
         let PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
             return Err("missing native T12 state".into());
         };
