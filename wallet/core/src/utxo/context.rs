@@ -10,6 +10,7 @@ use crate::imports::*;
 use crate::result::Result;
 use crate::storage::TransactionRecord;
 use crate::tx::PendingTransaction;
+use crate::utxo::palw_locks::PalwLocks;
 use crate::utxo::{
     Maturity, OutgoingTransaction, PendingUtxoEntryReference, UtxoContextBinding, UtxoEntryId, UtxoEntryReference,
     UtxoEntryReferenceExtension, UtxoProcessor,
@@ -246,9 +247,11 @@ impl UtxoContext {
         if !self.network_matches_processor() {
             return false;
         }
-        if self.processor().palw_locks().map_or(true, |locks| {
-            locks.is_some_and(|locks| locks.contains(&entry.outpoint().into()))
-        }) {
+        self.processor().palw_locks().is_ok_and(|locks| self.spendable_with_locks(entry, locks.as_deref()))
+    }
+
+    fn spendable_with_locks(&self, entry: &UtxoEntryReference, locks: Option<&PalwLocks>) -> bool {
+        if locks.is_some_and(|locks| locks.contains(&entry.outpoint().into())) {
             return false;
         }
         if !entry.is_coinbase() {
@@ -310,12 +313,42 @@ impl UtxoContext {
             .unwrap_or(false)
     }
 
-    pub fn mature_utxo_size(&self) -> usize {
-        if !self.network_matches_processor() {
-            return 0;
-        }
+    // A DAA or branch notification may invalidate the lock snapshot without
+    // changing the connection generation. Discard the whole page in that case.
+    fn read_mature<T: Default>(&self, read: impl FnOnce(&mut dyn Iterator<Item = &UtxoEntryReference>) -> T) -> T {
+        let processor = self.processor();
+        let generation = processor.utxo_observation_generation();
         self.refresh_mature_coinbases();
-        self.context().mature.len()
+        processor
+            .with_utxo_observation_generation(generation, || {
+                if !self.network_matches_processor() {
+                    return Ok(T::default());
+                }
+                let locks = processor.palw_locks()?;
+                let result = {
+                    let context = self.context();
+                    let mut entries = context.mature.iter().filter(|entry| self.spendable_with_locks(entry, locks.as_deref()));
+                    read(&mut entries)
+                };
+                if let Some(snapshot) = locks {
+                    if !processor.palw_locks()?.is_some_and(|current| Arc::ptr_eq(&current, &snapshot)) {
+                        return Ok(T::default());
+                    }
+                }
+                Ok(result)
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn spendable_range(&self, from: usize, to: usize) -> Vec<UtxoEntryReference> {
+        if from >= to {
+            return Vec::new();
+        }
+        self.read_mature(|entries| entries.skip(from).take(to - from).cloned().collect())
+    }
+
+    pub fn mature_utxo_size(&self) -> usize {
+        self.read_mature(|entries| entries.count())
     }
 
     pub fn pending_utxo_size(&self) -> usize {
@@ -452,7 +485,7 @@ impl UtxoContext {
             self.processor().cancel_outgoing_transaction(pending_tx.id());
             let outgoing_transaction = context.outgoing.remove(&pending_tx.id()).expect("outgoing transaction");
             outgoing_transaction.utxo_entries().iter().for_each(|(_, entry)| {
-                context.mature.push(entry.clone());
+                context.mature.sorted_insert_binary_asc_by_key(entry.clone(), |entry| entry.amount_as_ref());
             });
             Ok(())
         })
@@ -797,7 +830,6 @@ impl UtxoContext {
                 }
             }
         }
-        let mature_restricted = restricted;
         let pending: u64 = context.pending.values().map(|e| e.as_ref().amount).sum();
 
         // this will aggregate only transactions containing
@@ -810,14 +842,6 @@ impl UtxoContext {
 
         let transactions = context.outgoing.values().filter(|tx| !tx.is_accepted());
         for tx in transactions {
-            if let Some(locks) = restriction {
-                for entry in tx.utxo_entries().values() {
-                    let point = entry.outpoint().into();
-                    if locks.contains(&point) && restricted_points.insert(point) {
-                        restricted += entry.amount();
-                    }
-                }
-            }
             if let Some(payment_value) = tx.payment_value() {
                 consumed += tx.aggregate_input_value();
                 if tx.is_batch() {
@@ -844,12 +868,19 @@ impl UtxoContext {
             );
         }
 
-        let spendable = if locks.is_ok() { (mature + consumed).saturating_sub(outgoing).saturating_sub(restricted) } else { 0 };
+        // register_outgoing_transaction already removed the inputs from mature.
+        // A later PALW reservation of those inputs cannot debit unrelated entries.
+        // On PALW networks, change is selectable only once it enters the mature set.
+        let spendable = match &locks {
+            Ok(Some(_)) => mature.saturating_sub(restricted),
+            Ok(None) => (mature + consumed).saturating_sub(outgoing),
+            Err(_) => 0,
+        };
         let spendable_count = if locks.is_ok() { context.mature.len().saturating_sub(restricted_mature_count) } else { 0 };
         let mut balance = Balance::new(spendable, pending, outgoing_without_batch_tx, spendable_count, context.pending.len(), context.stasis.len());
         if !matches!(&locks, Ok(None)) {
             balance.mature_total = Some(mature);
-            balance.mature_restricted = restriction.map(|_| mature_restricted);
+            balance.mature_restricted = restriction.map(|_| restricted);
             balance.palw_locks_known = Some(locks.is_ok());
         }
         balance

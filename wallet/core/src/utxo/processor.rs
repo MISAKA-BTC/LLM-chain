@@ -1151,6 +1151,10 @@ mod dns_observation_generation_tests {
         assert_eq!(context.update_balance().await.unwrap().mature, 0);
         assert_eq!(context.balance().unwrap().palw_locks_known, Some(false));
         assert!(UtxoIterator::new(&context).next().is_none());
+        assert!(context.balance().unwrap().to_balance_strings(&NetworkType::Testnet, None).mature.contains("N/A"));
+        let page = |from, to| context.spendable_range(from, to).into_iter().map(|entry| entry.id()).collect::<Vec<_>>();
+        assert_eq!(context.mature_utxo_size(), 0);
+        assert!(page(0, usize::MAX).is_empty());
 
         processor.mock_set_palw_locks(vec![
             format!("{}:0", bonded.transaction_id()),
@@ -1163,13 +1167,27 @@ mod dns_observation_generation_tests {
         assert_eq!(balance.palw_locks_known, Some(true));
         assert_eq!(UtxoIterator::new(&context).map(|entry| entry.id()).collect::<Vec<_>>(), [ordinary.id()]);
         assert!(processor.check_palw_inputs([reserved.outpoint().into()]).is_err());
+        assert_eq!(context.mature_utxo_size(), 1);
+        assert_eq!(page(0, 1), [ordinary.id()]);
+        assert!(page(1, usize::MAX).is_empty());
+
+        processor.mock_set_palw_locks(vec![format!("{}:0", reserved.transaction_id())]);
+        assert_eq!(context.mature_utxo_size(), 2);
+        assert_eq!(page(0, 1), [bonded.id()]);
+        assert_eq!(page(1, usize::MAX), [ordinary.id()]);
+        assert!(page(1, 1).is_empty());
+        assert!(page(4, 5).is_empty());
 
         let mut saved = UtxoIterator::new(&context);
         processor.invalidate_palw_locks();
         assert!(saved.next().is_none());
         assert_eq!(context.balance().unwrap().mature, 0);
+        assert_eq!(context.mature_utxo_size(), 0);
+        assert!(page(0, 3).is_empty());
         processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.update_balance().await.unwrap().mature, 9_000_000);
+        assert_eq!(context.mature_utxo_size(), 3);
+        assert_eq!(page(0, usize::MAX), [bonded.id(), reserved.id(), ordinary.id()]);
         assert!(processor.check_palw_inputs([bonded.outpoint().into()]).is_ok());
         processor.bind_rpc(None).await.unwrap();
         assert!(processor.check_palw_inputs([ordinary.outpoint().into()]).is_err());
@@ -1323,6 +1341,10 @@ mod dns_observation_generation_tests {
             }
             let selected: HashSet<TransactionOutpoint> = UtxoIterator::new(&context).map(|entry| entry.outpoint().into()).collect();
             assert!(selected == expected, "wallet selected a different set than the CLI");
+            assert_eq!(context.mature_utxo_size(), expected.len());
+            let visible: HashSet<TransactionOutpoint> =
+                context.spendable_range(0, usize::MAX).iter().map(|entry| entry.outpoint().into()).collect();
+            assert!(visible == expected, "mature range differs from the CLI");
             let balance = context.update_balance().await.expect("could not calculate audit wallet balance");
             let restricted = wallet.bonded.sompi + wallet.reserved.sompi;
             assert_eq!((balance.mature, balance.mature_utxo_count), (wallet.mature.sompi, wallet.mature.count));
@@ -1686,10 +1708,12 @@ mod dns_observation_generation_tests {
         let entry: crate::utxo::UtxoEntryReference = entry.into();
         let context = UtxoContext::new(&processor, UtxoContextBinding::default());
         context.insert(entry.clone(), 1_550, false).await.unwrap();
+        assert_eq!(context.mature_utxo_size(), 0);
+        assert!(context.get_utxos(None, None).await.unwrap().is_empty());
+        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.mature_utxo_size(), 1);
         assert_eq!(context.get_utxos(None, None).await.unwrap().len(), 1);
         context.update_balance().await.unwrap();
-        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 2_000_000);
         let mut old_iterator = UtxoIterator::new(&context);
         let change =

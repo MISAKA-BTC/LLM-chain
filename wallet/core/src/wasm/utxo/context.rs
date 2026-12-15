@@ -176,36 +176,25 @@ impl UtxoContext {
     /// (i.e. UtxoContext has received notification from the network that
     /// UtxoEntries have been spent externally).
     ///
-    /// UtxoEntries are kept in in the ascending sorted order by their amount.
+    /// Indices refer to spendable entries in ascending amount order. The end is exclusive.
+    /// If required PALW lock information is unavailable, the range is empty.
     ///
     #[wasm_bindgen(js_name = "getMatureRange")]
-    pub fn mature_range(&self, mut from: usize, mut to: usize) -> Result<UtxoEntryReferenceArrayT> {
-        let context = self.context();
+    pub fn mature_range(&self, from: usize, to: usize) -> Result<UtxoEntryReferenceArrayT> {
         if from > to {
             return Err(Error::custom("'from' must be less than or equal to 'to'"));
         }
-        if from > context.mature.len() {
-            from = context.mature.len();
-        }
-        if to > context.mature.len() {
-            to = context.mature.len();
-        }
-        if from == to {
-            return Ok(Array::new().unchecked_into());
-        }
-        let slice = context.mature.get(from..to).unwrap();
         let array = Array::new();
-        for entry in slice.iter() {
-            array.push(&JsValue::from(entry.clone()));
+        for entry in self.inner().spendable_range(from, to) {
+            array.push(&JsValue::from(entry));
         }
         Ok(array.unchecked_into())
     }
 
-    /// Obtain the length of the mature UTXO entries that are currently
-    /// managed by the UtxoContext.
+    /// Number of spendable entries available through getMatureRange.
     #[wasm_bindgen(getter, js_name = "matureLength")]
     pub fn mature_length(&self) -> usize {
-        self.context().mature.len()
+        self.inner().mature_utxo_size()
     }
 
     /// Returns pending UTXO entries that are currently managed by the UtxoContext.

@@ -522,6 +522,30 @@ fn testnet_12_generator_constructs_pq_payment_from_network_defaults() -> Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn palw_reserving_an_outgoing_input_cannot_debit_an_unrelated_utxo() -> Result<()> {
+    use crate::utxo::{OutgoingTransaction, UtxoContext, UtxoContextBinding, UtxoProcessor};
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let generator = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?;
+    let pending = generator.generate_transaction()?.unwrap();
+    let consumed = pending.utxo_entries().values().next().unwrap().clone();
+    let processor = UtxoProcessor::new(None, Some(network), None, None);
+    processor.mock_set_connected(true);
+    let free = UtxoEntryReference::simulated(kaspa_to_sompi(7.0));
+    let context = UtxoContext::new_with_mature_entries(&processor, UtxoContextBinding::default(), vec![free.clone()]);
+    let outgoing = OutgoingTransaction::new(0, context.clone(), pending);
+    context.context().outgoing.insert(outgoing.id(), outgoing);
+    for locks in [vec![], vec![format!("{}:{}", consumed.transaction_id(), consumed.id().index)]] {
+        processor.mock_set_palw_locks(locks);
+        let balance = context.calculate_balance().await;
+        assert_eq!((balance.mature, balance.mature_restricted), (free.amount(), Some(0)));
+        assert_eq!(context.mature_utxo_size(), 1);
+    }
+    context.context().outgoing.clear();
+    Ok(())
+}
+
 #[test]
 fn test_generator_empty_utxo_noop() -> Result<()> {
     let generator = make_generator(test_network_id(), &[], &[], None, Fees::None, change_address, PaymentDestination::Change).unwrap();
