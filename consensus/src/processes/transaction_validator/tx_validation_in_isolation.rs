@@ -214,6 +214,18 @@ impl TransactionValidator {
         check_transaction_version(tx)
     }
 
+    #[cfg(feature = "private-integration-config")]
+    pub(super) fn check_isolated_recovery_shape_v2(&self, tx: &Transaction) -> TxResult<()> {
+        use kaspa_consensus_core::pq_accounts::native::recovery_fee::transport_v2::is_frame;
+
+        self.check_transaction_inputs_count(tx)?;
+        if !is_frame(tx) {
+            return Err(TxRuleError::PqInputUnauthorized(0));
+        }
+        self.check_isolation_fields(tx)?;
+        check_transaction_version(tx)
+    }
+
     fn check_isolation_fields(&self, tx: &Transaction) -> TxResult<()> {
         self.check_transaction_outputs_in_isolation(tx)?;
         self.check_transaction_pq_output_classes(tx)?;

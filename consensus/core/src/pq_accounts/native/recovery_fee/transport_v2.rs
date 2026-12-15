@@ -245,6 +245,22 @@ fn decode(payload: &[u8], id: Hash64) -> io::Result<Action<'_>> {
     }
 }
 
+/// Isolated validator framing only. The native checks and selected-parent
+/// preview must still decide whether any part of the frame is authorized.
+pub fn is_frame(tx: &Transaction) -> bool {
+    let Some((_, payload)) = tx.payload.split_first_chunk::<8>() else { return false };
+    let Some((id, _)) = payload.split_first_chunk::<64>() else { return false };
+    tx.version == TX_VERSION
+        && tx.subnetwork_id == SUBNETWORK_ID_PALW_LIFECYCLE
+        && tx.gas == 0
+        && tx.inputs.len() == 1
+        && tx.inputs[0].sig_op_count == 1
+        && tx.outputs.len() <= 1
+        && id.iter().any(|&byte| byte != 0)
+        && decode(&tx.payload, Hash64::from_bytes(*id)).is_ok_and(|action| !matches!(action, Action::Apply(0)))
+        && FeeWitness::decode(&tx.inputs[0].signature_script).is_ok()
+}
+
 pub struct FeeWitness<'a> {
     pub nonce: u64,
     pub expires_daa: u64,

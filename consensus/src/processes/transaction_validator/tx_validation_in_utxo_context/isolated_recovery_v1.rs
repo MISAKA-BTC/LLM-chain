@@ -156,7 +156,7 @@ impl TransactionValidator {
         Ok(verified)
     }
 
-    fn recovery_native_active_v1(&self, launch: Option<u64>, containing_daa: u64, accepting_daa: u64) -> bool {
+    pub(super) fn recovery_native_active_v1(&self, launch: Option<u64>, containing_daa: u64, accepting_daa: u64) -> bool {
         launch.is_some_and(|cut| {
             cut != u64::MAX
                 && self.native_pq_from_daa == Some(cut)
@@ -167,7 +167,7 @@ impl TransactionValidator {
         })
     }
 
-    fn recovery_native_fee_v1(
+    pub(super) fn recovery_native_fee_v1(
         &self,
         params: &Params,
         populated: &PopulatedTransaction<'_>,
