@@ -94,20 +94,34 @@ def copy_database(src, app, table_cache=None):
         (app.parent / (app.name + "-input.json")).write_text(json.dumps(original, sort_keys=True))
 
 
-def start(stack, binary, app, p2p, port, peers, archival, params_file=None):
-    log = stack.enter_context((app.parent / (app.name + ".log")).open("xb"))
+def stop_owned(proc, record):
+    # A shutdown log precedes final process teardown. A late crash or a
+    # surviving child must keep this run out of the verified set.
+    requested = proc.poll() is None
+    if requested:
+        proc.terminate()
+    code = proc.wait()
+    try:
+        os.killpg(proc.pid, 0)
+    except ProcessLookupError:
+        remaining = False
+    else:
+        remaining = True
+    record.write_text(json.dumps(dict(pid=proc.pid, requested=requested, returncode=code, groupRemaining=remaining)))
+    require(requested and code == 0 and not remaining, f"node shutdown failed: {record.name}, exit={code}, groupRemaining={remaining}")
+
+
+def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, label=None):
+    label = label or app.name
+    log = stack.enter_context((app.parent / (label + ".log")).open("xb"))
     proc = subprocess.Popen([
         str(binary), "--testnet", "--netsuffix=12", f"--appdir={app}", "--utxoindex", "--nogrpc",
         "--nodnsseed", "--disable-upnp", f"--listen=127.0.0.1:{p2p}", f"--rpclisten-json=127.0.0.1:{port}",
         "--palw-host-memory-share=3221225472", "--ram-scale=0.1", "--async-threads=2",
         *([f"--override-params-file={params_file}"] if params_file else []),
         *peers, *(["--archival"] if archival else []),
-    ], cwd=app.parent, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
-    def stop():
-        if proc.poll() is None:
-            proc.terminate()
-            proc.wait()
-    stack.callback(stop)
+    ], cwd=app.parent, start_new_session=True, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
+    stack.callback(stop_owned, proc, app.parent / (label + "-exit.json"))
     return proc
 
 
@@ -262,8 +276,19 @@ def main():
             (root / "reorg-first-page.json").write_text(json.dumps(change))
         report = dict(receiverCheckpoint=args.receiver_checkpoint, sourceDeclarations=declarations, commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
                       removedFirstPage=len(removed) if args.old_tip else 0)
-        (root / "verified.json").write_text(json.dumps(report, indent=2))
-        print(json.dumps(report), flush=True)
+    # Both original children have now been reaped. Reopen the exact receiver
+    # without a donor so a missing import cannot be repaired behind the check.
+    with ExitStack() as stack:
+        isolated = ["--outpeers=0", *connections[1:]]
+        reopened = start(stack, binary, root/"receiver", 42921, 42922, isolated, args.archival, profile, label="reopened")
+        require(await_sink([reopened], 42922, root, deadline)["sink"] == args.pin, "reopened receiver lost tip")
+        require(pinned(42922, args.pin) == actual, "reopened receiver pin differs")
+        require(rpc(42922, "getVirtualChainFromBlock", common) == interval, "reopened acceptance mismatch")
+    report["receiverReopened"] = True
+    report["exits"] = {name: json.loads((root / (name + "-exit.json")).read_text())
+                       for name in ("source", "receiver", "reopened")}
+    (root / "verified.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(report), flush=True)
 
 
 if __name__ == "__main__":
