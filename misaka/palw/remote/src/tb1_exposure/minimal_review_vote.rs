@@ -200,6 +200,18 @@ fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf)->ReplayRes
 pub fn poll_local_approval(
     native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,role:ReviewRoleV1,
     root:&Path,authorize:&mut dyn FnMut(&MinimalWorkerScopeV1)->io::Result<()>,
+)->io::Result<Option<SignedMinimalApprovalV1>>{
+    Ok(match poll_local_review(native, params, tip, claim, role, root, authorize)? {
+        MinimalReviewPoll::Approved(vote) => Some(vote),
+        MinimalReviewPoll::Mismatch { .. } | MinimalReviewPoll::Pending => None,
+    })
+}
+
+/// Return the unsigned mismatch diagnosis to the ordinary gateway separately
+/// from a pending replay. Only Approved may be sent to an approval collector.
+pub fn poll_local_review(
+    native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,role:ReviewRoleV1,
+    root:&Path,authorize:&mut dyn FnMut(&MinimalWorkerScopeV1)->io::Result<()>,
 )->io::Result<MinimalReviewPoll>{
     let Some(profile)=params.palw_fast_final600 else{return Ok(MinimalReviewPoll::Pending)};
     let Some(raw)=optional_file(&root.join("minimal-review-worker.json"),8192)? else{return Ok(MinimalReviewPoll::Pending)};

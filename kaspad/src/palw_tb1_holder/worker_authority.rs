@@ -135,7 +135,7 @@ impl Authority {
         &mut self, native: &dyn ConsensusApi, params: &Params, tip: Hash64,
         claim: Hash64, role: kaspa_consensus_core::palw_minimal_review_v1::ReviewRoleV1, root: &Path,
     ) -> io::Result<misaka_palw_remote::tb1_exposure::minimal_review_vote::MinimalReviewPoll> {
-        misaka_palw_remote::tb1_exposure::minimal_review_vote::poll_local_approval(
+        misaka_palw_remote::tb1_exposure::minimal_review_vote::poll_local_review(
             native, params, tip, claim, role, root, &mut |scope| {
                 let policy = self.policy.as_mut().ok_or_else(|| invalid("minimal replay requires finite signed authority"))?;
                 if policy.terms.version != 2 || scope.signed_bytes.checked_add(8).is_none_or(|n| n > policy.terms.wire_bytes()) {
