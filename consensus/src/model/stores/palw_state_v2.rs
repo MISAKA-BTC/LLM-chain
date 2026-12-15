@@ -1756,6 +1756,18 @@ mod tests {
         println!("Court pin pair cold_us={cold_us} resident_us={} reused_bytes={}", started.elapsed().as_micros(), tip_len + snapshot_len);
         assert_eq!(warm, pins);
         assert!(store.collect_court_pins(&p, Some(Hash64::from_u64_word(0xBAD)), &mut warm).is_err());
+        let snapshot_key: Vec<u8> = DatabaseStorePrefixes::PalwPruningPointState.into();
+        let original = db.get(&snapshot_key).unwrap().unwrap();
+        let mut broken: PalwStateTipRecordV2 = bincode::deserialize(&original).unwrap();
+        broken.carriage_borsh.truncate(1);
+        let mut bad = WriteBatch::default();
+        bad.put(&snapshot_key, bincode::serialize(&broken).unwrap());
+        db.write(bad).unwrap();
+        assert!(store.collect_court_pins(&p, Some(c.block), &mut warm).is_err());
+        let mut restore = WriteBatch::default();
+        restore.put(&snapshot_key, original);
+        db.write(restore).unwrap();
+        assert!(store.collect_court_pins(&p, Some(c.block), &mut warm).unwrap());
         // A failed cold decode must release the load gate. It is not cached;
         // after the durable row is repaired, the same store makes progress.
         let previous = Arc::downgrade(&answers[0].0);
