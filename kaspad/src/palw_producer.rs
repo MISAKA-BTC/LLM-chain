@@ -1857,7 +1857,7 @@ impl PalwProducerService {
                     }
                     last_progress_at = std::time::Instant::now();
                     info!(
-                        "[{PALW_PRODUCER}] submitted block #{produced} {hash} (class ticket under target; selected-chain inclusion pending)"
+                        "[{PALW_PRODUCER}] produced block #{produced} {hash} (submitted, selected-chain inclusion pending)"
                     );
                     // ADR-0164 F-M1: this lead's riders, if the operator asked for them and the fence is armed.
                     if self.config.riders > 0
