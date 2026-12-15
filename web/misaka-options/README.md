@@ -56,7 +56,12 @@ The tooltip reads the Panel size and pre-ready requirement separately from `getP
 
 Ready requires a successful `getPalwProducerFacts` response with `withBond: true`,
 `available: true`, `bondKnown: true` and an explicitly empty `notReadyReason`.
-The provider inspects the line owner's bond and up to 16 discovered Panel bonds;
+The class, selected block and evaluation DAA must match the MAD2 admission
+view. The requested outpoint must also appear in the node's locked list.
+The UI requires mining authorization unless the node explicitly reports
+`commonAdmissionActive: false` for that point. An older node reporting no
+authorization and no applicability flag leaves the decision unknown.
+The provider inspects up to 16 distinct owner and Panel bonds in total;
 it is not an exhaustive census of external producers. It does not infer readiness
 from market Open, Active, quorum count, or historical Final. Even the built-in floor
 must use the node's verdict: its Panel quorum exception makes a universal seat-count

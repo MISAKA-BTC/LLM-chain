@@ -3,7 +3,7 @@ const {classify,seatCount,cell,panelCell,refresh} = require('./model-readiness.j
 const id = 'a'.repeat(128), parent = 'f'.repeat(128), bond = 'd'.repeat(128)+':0';
 const model = {available:true,found:true,classId:id,readySeats:8,requiredReadySeats:7,registryState:'Active'};
 const admissionFor = (classId, miningAuthorized = true) => ({kind:'palwMad2Admission',selectedBlock:parent,selectedDaa:30467,
-  nowDaa:30468,model:{model:classId,miningAuthorized}});
+  nowDaa:30468,commonAdmissionActive:true,model:{model:classId,miningAuthorized}});
 const admissionReply = view => ({available:true,found:true,nowDaa:view.nowDaa,viewJson:JSON.stringify(view)});
 const permitFor = (classId, changes = {}) => ({available:true,bondKnown:true,notReadyReason:'',classId,daaScore:30468,
   chainPoint:parent,lockedBondOutpoints:[bond],...changes});
@@ -24,6 +24,13 @@ assert.equal(decision(model,[],null,false).label,'Unknown');
 assert.equal(decision(model,[],{ledger:{available:false,finals:99},claimsFinal:2},true).history,'Final 2');
 assert.equal(decision(model,[permitFor(id)],null,true,admissionFor(id,false)).label,'Not ready');
 assert.equal(decision(model,[permitFor(id)],null,true,null).label,'Unknown');
+const oldReply = admissionFor(id,false);
+delete oldReply.commonAdmissionActive;
+assert.equal(decision(model,[permitFor(id)],null,true,oldReply).label,'Unknown');
+const prior = {...oldReply,commonAdmissionActive:false};
+assert.equal(decision(model,[permitFor(id)],null,true,prior).label,'Ready');
+assert.equal(decision(model,[permitFor(id,{chainPoint:'1'.repeat(128)})],null,false,prior).label,'Unknown');
+assert.equal(decision(model,[permitFor(id,{notReadyReason:'retired'})],null,true,prior).label,'Not ready');
 assert.equal(decision(model,[permitFor(id)],null,true,admissionFor('b'.repeat(128))).label,'Unknown');
 for (const mismatched of [{lockedBondOutpoints:['e'.repeat(128)+':0']},{lockedBondOutpoints:[]},
   {chainPoint:'0'.repeat(128)},{daaScore:30469},{classId:'b'.repeat(128)}]) {
@@ -70,5 +77,15 @@ assert.equal(seatCount({...model,readySeats:-1}),null);
   assert.equal(asked,true);
   assert.match(cell(floor),/>Ready<\/span>/);
   assert.match(cell(denied),/>Not ready<\/span>/);
+  const legacy = {classId:'9'.repeat(128)};
+  await refresh([legacy], async (method, params) => {
+    if (method === 'getPalwModel') return {...model,classId:params.classId};
+    if (method === 'getPalwPanelSeats') return {available:true,seats:[{bondOutpoint:bond}]};
+    if (method === 'getPalwFenceSchedule') return admissionReply({...admissionFor(legacy.classId,false),commonAdmissionActive:false});
+    if (method === 'getPalwProducerFacts') return permitFor(legacy.classId);
+    return {available:true,classes:[]};
+  });
+  assert.match(cell(legacy),/>Ready<\/span>/);
+  assert.match(cell(legacy),/prior contract/);
   console.log('model readiness: eligibility, Final history and Panel count tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

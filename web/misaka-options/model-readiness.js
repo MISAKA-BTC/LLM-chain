@@ -15,7 +15,8 @@
       const view = JSON.parse(reply.viewJson);
       if (view?.kind !== 'palwMad2Admission' || !hash64(view.selectedBlock) || view.model?.model !== classId
           || !Number.isSafeInteger(view.nowDaa) || view.nowDaa < 0 || view.nowDaa !== reply.nowDaa
-          || typeof view.model.miningAuthorized !== 'boolean') return null;
+          || typeof view.model.miningAuthorized !== 'boolean'
+          || ('commonAdmissionActive' in view && typeof view.commonAdmissionActive !== 'boolean')) return null;
       return view;
     } catch (_) { return null; }
   }
@@ -31,11 +32,14 @@
     const history = finals == null ? 'Final unknown' : `Final ${finals}${rewardRecorded ? ' · reward recorded' : ''}`;
     if (model?.available !== true || model?.found !== true || model.classId !== classId) return {label:'Unknown', tone:'dim', history, reason:'The node has not confirmed this class registration.'};
     if (!admission || admission.model?.model !== classId) return {label:'Unknown', tone:'dim', history, reason:'Mining authorization for this class is unconfirmed.'};
-    if (admission.model.miningAuthorized === false) return {label:'Not ready', tone:'warn', history, reason:`The class is not authorized to mine at evaluation DAA ${admission.nowDaa}.`};
-    if (admission.model.miningAuthorized !== true) return {label:'Unknown', tone:'dim', history, reason:'Mining authorization for this class is unconfirmed.'};
+    const legacy = admission.commonAdmissionActive === false;
+    if (admission.model.miningAuthorized === false && admission.commonAdmissionActive === undefined)
+      return {label:'Unknown', tone:'dim', history, reason:'No MAD2 mining authorization. This node did not report whether the rule applies at this point.'};
+    if (!legacy && admission.model.miningAuthorized === false) return {label:'Not ready', tone:'warn', history, reason:`The class is not authorized to mine at evaluation DAA ${admission.nowDaa}.`};
+    if (!legacy && admission.model.miningAuthorized !== true) return {label:'Unknown', tone:'dim', history, reason:'Mining authorization for this class is unconfirmed.'};
     const verified = probes.filter(({facts, bond}) => matchingFacts(facts,bond,admission,classId));
     const passing = verified.find(({facts}) => facts.notReadyReason === '');
-    if (passing) return {label:'Ready', tone:'ok', history, reason:`At evaluation DAA ${admission.nowDaa}, mining is authorized and the node reports eligibility for an inspected bond on the same selected parent. Producer activity and Final are separate.`};
+    if (passing) return {label:'Ready', tone:'ok', history, reason:`At evaluation DAA ${admission.nowDaa}, ${legacy ? 'the prior contract applies' : 'mining is authorized'} and the node reports eligibility for an inspected bond on the same selected parent. Producer activity and Final are separate.`};
     const ready = seatCount(model);
     const seats = ready === null ? 'Seats unknown' : `${ready} registry-ready seats`;
     const refusal = verified.find(({facts}) => facts.notReadyReason)?.facts.notReadyReason;
@@ -89,9 +93,9 @@
         const entry = {at:Date.now(),readySeats:seatCount(model),requiredReadySeats:model?.requiredReadySeats,panelSize:panelStatus?.panelSize,panelRequiredReady:panelStatus?.requiredReadySeats,state:classify(model,[],econ.get(classId),false,admission,classId)};
         cache.set(classId,entry);
         notify(); // Panel count and registration/Final history never wait for all bond probes.
-        // Always ask the consensus verdict. The built-in floor is explicitly not gated
+        // Probe only when authorized or explicitly on the prior contract. The built-in floor is not gated
         // by Panel quorum, so readySeats < requiredReadySeats is not a universal refusal.
-        if (model?.available === true && model.found === true && model.classId === classId && admission?.model.miningAuthorized === true) {
+        if (model?.available === true && model.found === true && model.classId === classId && (admission?.commonAdmissionActive === false || admission?.model.miningAuthorized === true)) {
           let permitted = false;
           await parallel(bonds, async bond => {
             if (permitted) return;

@@ -6726,6 +6726,13 @@ impl ConsensusApi for Consensus {
                 state, params, view, clock, self.config.params.palw_current_protocol_cut(),
             ).map_err(|reason| kaspa_consensus_core::palw_state_v2::moe3_award::SelectedStateError::attach(
                 state.state_root(), std::io::Error::new(std::io::ErrorKind::InvalidData, reason.to_string())))?;
+            // The model predicate can be false even on a legacy contract
+            // where it does not gate production. Use this view's candidate DAA.
+            if let PalwStatusViewV1::Mad2Admission(_) = view
+                && let Some(doc) = doc.as_mut()
+            {
+                doc["commonAdmissionActive"] = self.config.params.palw_common_admission_active_at(clock.next_daa).into();
+            }
             if let PalwStatusViewV1::Moe3Award(claim) = view
                 && let Some(doc) = doc.as_mut()
                 && let Some(custody) = state.moe3_deferred_award_status_with_history(claim, |low, high| {
