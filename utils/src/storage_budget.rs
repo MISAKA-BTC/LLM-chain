@@ -830,7 +830,7 @@ impl StorageBudget {
         let holder_dir = self.config.qf1_holder_dir.as_deref();
         #[cfg(not(unix))]
         let holder_dir = None;
-        scan_managed_paths(&self.config.root, &paths, holder_dir)
+        scan_managed_paths(&self.config.root, &paths, holder_dir, &|| false)
     }
 }
 
@@ -853,7 +853,13 @@ impl StorageUsage {
     }
 
     pub fn refresh(&self) -> std::io::Result<()> {
-        let measured = scan_managed_paths(&self.root, &self.paths, self.holder_dir.as_deref());
+        self.refresh_until(|| false)
+    }
+
+    /// Only the optional telemetry walk may be cancelled. A partial scan
+    /// cannot replace a complete sample or influence storage enforcement.
+    pub fn refresh_until(&self, cancelled: impl Fn() -> bool) -> std::io::Result<()> {
+        let measured = scan_managed_paths(&self.root, &self.paths, self.holder_dir.as_deref(), &cancelled);
         *self.measured_bytes.lock() = measured.as_ref().ok().map(|counts| sum_scanned_bytes(counts));
         measured.map(|_| ())
     }
@@ -873,14 +879,23 @@ fn sum_scanned_bytes(counts: &[u64; STORAGE_CATEGORY_COUNT]) -> u64 {
     counts.iter().copied().fold(0, u64::saturating_add)
 }
 
+fn check_scan_cancelled(cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
+    if cancelled() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
 fn scan_managed_paths(
     root: &Path,
     paths: &[(PathBuf, StorageCategory)],
     _holder_dir: Option<&Path>,
+    cancelled: &impl Fn() -> bool,
 ) -> std::io::Result<[u64; STORAGE_CATEGORY_COUNT]> {
+    check_scan_cancelled(cancelled)?;
     let mut out = [0u64; STORAGE_CATEGORY_COUNT];
     #[cfg(unix)]
-    let disclosures = scan_holder_disclosures(_holder_dir, &mut out[StorageCategory::PalwRetained.index()])?;
+    let disclosures = scan_holder_disclosures(_holder_dir, &mut out[StorageCategory::PalwRetained.index()], cancelled)?;
     // Aliases within a category share one allocation. Across categories each
     // owner still needs headroom for its own reservation envelope.
     #[cfg(unix)]
@@ -888,6 +903,7 @@ fn scan_managed_paths(
     // An external assignment may itself contain other assignments or the managed root.
     // Walk each outermost tree once, still attributing files by the longest prefix.
     for (top, _) in paths {
+        check_scan_cancelled(cancelled)?;
         if paths.iter().any(|(other, _)| other != top && top.starts_with(other)) {
             continue;
         }
@@ -920,21 +936,27 @@ fn scan_managed_paths(
                 Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", top.display()))),
             }
         }
-        walk(top, &mut charge)?;
+        walk(top, &mut charge, cancelled)?;
     }
     // Compaction may remove optional descendants during a walk. The managed
     // root itself must still be readable, even if an outer assignment covered it.
+    check_scan_cancelled(cancelled)?;
     std::fs::read_dir(root)?;
     Ok(out)
 }
 
 /// Account for durable End disclosures even when the configured holder is outside the managed tree.
 #[cfg(unix)]
-fn scan_holder_disclosures(directory: Option<&Path>, bytes: &mut u64) -> std::io::Result<std::collections::HashSet<(u64, u64)>> {
+fn scan_holder_disclosures(
+    directory: Option<&Path>,
+    bytes: &mut u64,
+    cancelled: &impl Fn() -> bool,
+) -> std::io::Result<std::collections::HashSet<(u64, u64)>> {
     use std::os::unix::fs::MetadataExt;
     let mut files = std::collections::HashSet::new();
     let Some(dir) = directory else { return Ok(files) };
     for entry in std::fs::read_dir(dir)? {
+        check_scan_cancelled(cancelled)?;
         let entry = entry?;
         let name = entry.file_name();
         let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".end")) else { continue };
@@ -968,16 +990,18 @@ fn classify(paths: &[(PathBuf, StorageCategory)], file: &Path) -> StorageCategor
 
 /// Do not follow descendant symlinks. A missing entry is normal during compaction,
 /// and optional assigned paths may not exist yet. Other errors invalidate the scan.
-fn walk(top: &Path, f: &mut impl FnMut(&Path, &std::fs::Metadata)) -> std::io::Result<()> {
+fn walk(top: &Path, f: &mut impl FnMut(&Path, &std::fs::Metadata), cancelled: &impl Fn() -> bool) -> std::io::Result<()> {
     use std::{fs, io::ErrorKind};
     let mut dirs = vec![top.to_path_buf()];
     while let Some(dir) = dirs.pop() {
+        check_scan_cancelled(cancelled)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
             Err(err) => return Err(std::io::Error::new(err.kind(), format!("{}: {err}", dir.display()))),
         };
         for entry in entries {
+            check_scan_cancelled(cancelled)?;
             let path = entry?.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
@@ -1014,7 +1038,7 @@ pub fn disk_usage(path: &Path) -> u64 {
         return allocated_bytes(&meta);
     }
     let mut total = 0u64;
-    let _ = walk(path, &mut |_, meta| total = total.saturating_add(allocated_bytes(meta)));
+    let _ = walk(path, &mut |_, meta| total = total.saturating_add(allocated_bytes(meta)), &|| false);
     total
 }
 
@@ -1223,6 +1247,16 @@ mod tests {
         usage.refresh().unwrap();
         let actual = allocated_bytes(&std::fs::metadata(&sst).unwrap()) + allocated_bytes(&std::fs::metadata(&log).unwrap());
         assert!(actual > 0);
+        assert_eq!(usage.measured_bytes(), Some(actual));
+
+        let checks = std::cell::Cell::new(0);
+        let cancelled = usage.refresh_until(|| {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        });
+        assert_eq!(cancelled.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(usage.measured_bytes(), None);
+        usage.refresh().unwrap();
         assert_eq!(usage.measured_bytes(), Some(actual));
 
         std::fs::rename(&root, temp.join("missing")).unwrap();

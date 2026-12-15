@@ -1,7 +1,8 @@
 //! **The node's storage budget, wired** (G14 capacity lane; `kaspa_utils::storage_budget` holds the
 //! model, `docs/design/palw/storage/capacity.md` the inventory and the plan).
 //!
-//! Off unless `--storage-cap-bytes` is given. When on, the daemon:
+//! Without a cap, only read-only storage telemetry runs. With
+//! `--storage-cap-bytes` the daemon additionally:
 //! 1. builds the budget over the managed root `<appdir>/<network>` before any database opens, assigns
 //!    every known path to its category, and installs it as the process budget (so the consensus
 //!    factory, the IBD spill and the intake gates find it);
@@ -224,10 +225,19 @@ impl StorageBudgetService {
         let mut last_summary = std::time::Instant::now();
         let mut was_paused = matches!(&self.monitor, StorageMonitor::Budget(budget) if budget.is_paused());
         loop {
+            let shutdown = self.shutdown.listener.clone();
+            if shutdown.is_triggered() {
+                break;
+            }
             let monitor = self.monitor.clone();
             match tokio::task::spawn_blocking(move || match monitor {
                 StorageMonitor::Budget(budget) => Ok(Some(budget.refresh())),
-                StorageMonitor::Usage(usage) => usage.refresh().map(|()| None),
+                StorageMonitor::Usage(usage) => {
+                    let started = std::time::Instant::now();
+                    let outcome = usage.refresh_until(|| shutdown.is_triggered());
+                    trace!("[storage] uncapped scan elapsed_ms={} complete={}", started.elapsed().as_millis(), outcome.is_ok());
+                    outcome.map(|()| None)
+                }
             })
             .await
             {
@@ -243,6 +253,7 @@ impl StorageBudgetService {
                     }
                 }
                 Ok(Ok(None)) => {}
+                Ok(Err(_)) if self.shutdown.listener.is_triggered() => break,
                 Ok(Err(e)) => warn!("[storage] incomplete allocation scan: {e}"),
                 Err(e) => warn!("[storage] the measurement task failed: {e}"),
             }
