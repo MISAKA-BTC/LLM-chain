@@ -625,6 +625,92 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires T12_FEE_FOLLOW from scripts/ops/testnet12_fee_follow.py"]
+    fn fee_reservations_replay_public_follow() {
+        let parse = |s: &str| {
+            let (id, index) = s.split_once(':').unwrap();
+            TransactionOutpoint::new(id.parse().unwrap(), index.parse().unwrap())
+        };
+        let sorted = |mut points: Vec<TransactionOutpoint>| {
+            points.sort_unstable_by_key(|p| (p.transaction_id, p.index));
+            points
+        };
+        let data = std::fs::read_to_string(std::env::var("T12_FEE_FOLLOW").unwrap()).unwrap();
+        let book = ReservedOutpoints::default();
+        let mut protected = Vec::new();
+        let mut chains = Vec::new();
+        let mut common = 0;
+        for line in data.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            match fields.next().unwrap() {
+                kind @ ("common" | "unknown") => {
+                    let point = parse(fields.next().unwrap());
+                    assert!(fields.next().is_none());
+                    if kind == "common" {
+                        common += 1;
+                    }
+                    book.reserve(point);
+                    protected.push(point);
+                }
+                "chain" => {
+                    let prior = fields.next().unwrap().parse::<usize>().unwrap();
+                    let path = fields.map(parse).collect::<Vec<_>>();
+                    book.reserve(path[0]);
+                    for pair in path[..=prior].windows(2) {
+                        book.reserve_successor(pair[0], pair[1]);
+                    }
+                    chains.push((prior, path));
+                }
+                _ => panic!("invalid fee follow record"),
+            }
+        }
+        assert_eq!((common, protected.len()), (25, 29));
+        let lengths = chains.iter().map(|(prior, path)| (*prior, path.len() - 1 - *prior)).collect::<Vec<_>>();
+        assert_eq!(lengths, [(315, 8), (232, 9), (209, 9)]);
+        let old = chains.iter().map(|(prior, path)| path[*prior]).collect::<Vec<_>>();
+        let new = chains.iter().map(|(_, path)| *path.last().unwrap()).collect::<Vec<_>>();
+        assert_eq!(book.all().len(), 788);
+        assert_eq!(sorted(book.successor_probes(64)), sorted(old.clone()));
+        assert_eq!(book.project(&old), sorted([protected.clone(), old.clone()].concat()));
+        for (prior, path) in &chains {
+            for pair in path[*prior..].windows(2) {
+                book.reserve_successor(pair[0], pair[1]);
+            }
+        }
+        let full = book.all();
+        assert_eq!(full.len(), 814);
+        assert_eq!(book.project(&old), full, "stale confirmations cannot hide a replaced tail");
+        let compact = sorted([protected, new.clone()].concat());
+        assert_eq!(compact.len(), 32);
+        assert_eq!(sorted(book.successor_probes(64)), sorted(new.clone()));
+        assert_eq!(book.project(&new), compact);
+        // Simulate each branch losing its newest output. The old tail may
+        // again be unspent. Keep both reservations until a fresh lookup.
+        for (i, (_, path)) in chains.iter().enumerate() {
+            let mut confirmed = new.clone();
+            confirmed.remove(i);
+            let restored = book.project(&confirmed);
+            assert!(restored.contains(&old[i]) && restored.contains(&new[i]));
+            let mut expected = compact.clone();
+            expected.extend_from_slice(&path[..path.len() - 1]);
+            assert_eq!(restored, sorted(expected));
+            let fresh = book.successor_probes(64);
+            assert_eq!(sorted(fresh.clone()), sorted(new.clone()));
+            assert_eq!(book.project(&fresh), compact, "new tail re-confirmed");
+        }
+        assert_eq!(book.project(&[]), full);
+        assert_eq!(book.all(), full, "projection must not discard recovery records");
+        let array_bytes = |rows: &[TransactionOutpoint]| {
+            2 + rows.iter().map(|p| format!(r#""{}:{}""#, p.transaction_id, p.index).len()).sum::<usize>()
+                + rows.len().saturating_sub(1)
+        };
+        println!(
+            "fee follow: retained={} capacity={} projected={} JSON array bytes {} -> {}",
+            full.len(), book.inner.read().capacity(), compact.len(), array_bytes(&full), array_bytes(&compact)
+        );
+    }
+
     /// **One peer's `found: false` must not end a node's life** (audit3 H2/H9).
     ///
     /// The server holds exactly one pruning-point snapshot and serves it only on an exact match, so
