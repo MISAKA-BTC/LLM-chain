@@ -58,11 +58,13 @@ struct OrphanBlock {
     /// orphan pool which has this block as a direct parent will be in the set, however
     /// items are never removed, so this set might contain evicted hashes as well
     children: HashSet<BlockHash>,
+    /// Local elapsed time only. Never used for eviction or acceptance.
+    queued_at: std::time::Instant,
 }
 
 impl OrphanBlock {
     fn new(block: Block, children: HashSet<BlockHash>) -> Self {
-        Self { block, children }
+        Self { block, children, queued_at: std::time::Instant::now() }
     }
 }
 
@@ -220,6 +222,12 @@ impl OrphanBlocksPool {
                 }
                 if processable {
                     let orphan_block = entry.swap_remove();
+                    debug!(
+                        "Relay orphan ready child={} trigger={} pool_us={}",
+                        orphan_hash,
+                        root,
+                        orphan_block.queued_at.elapsed().as_micros()
+                    );
                     let BlockValidationFutures { block_task, virtual_state_task } =
                         consensus.validate_and_insert_block(orphan_block.block.clone());
                     processing.insert(orphan_hash, (orphan_block.block, block_task, virtual_state_task));
@@ -349,6 +357,9 @@ mod tests {
         let k = Block::from_precomputed_hash(16.into(), vec![15.into()]);
 
         pool.add_orphan(&consensus, c.clone()).await.unwrap();
+        let first_queued = pool.orphans[&c.hash()].queued_at;
+        assert!(pool.add_orphan(&consensus, c.clone()).await.is_none());
+        assert_eq!(pool.orphans[&c.hash()].queued_at, first_queued);
         pool.add_orphan(&consensus, d.clone()).await.unwrap();
 
         assert_match!(pool.get_orphan_roots_if_known(&consensus, d.hash()).await, OrphanOutput::Roots(recv_roots) if recv_roots == roots);

@@ -448,7 +448,8 @@ impl HandleRelayInvsFlow {
         }
     }
 
-    fn enqueue_orphan_roots(&mut self, _orphan: BlockHash, roots: Vec<BlockHash>, known_within_range: bool) {
+    fn enqueue_orphan_roots(&mut self, orphan: BlockHash, roots: Vec<BlockHash>, known_within_range: bool) {
+        debug!("Relay orphan queued child={} peer={} missing={:?}", orphan, self.router, roots);
         self.invs_route.enqueue_indirect_invs(roots, known_within_range)
     }
 
@@ -602,6 +603,7 @@ impl HandleRelayInvsFlow {
         let Some(request_scope) = self.ctx.try_adding_block_request(requested_hash) else {
             return Ok(None);
         };
+        let started = std::time::Instant::now();
         self.router
             .enqueue(make_request!(
                 Payload::RequestRelayBlocks,
@@ -609,7 +611,9 @@ impl HandleRelayInvsFlow {
                 request_id
             ))
             .await?;
+        let queued = std::time::Instant::now();
         let msg = dequeue_with_timeout!(self.msg_route, Payload::Block)?;
+        let received = std::time::Instant::now();
         let block: Block = Versioned(header_format, msg).try_into()?;
         if block.hash() != requested_hash {
             Err(ProtocolError::OtherOwned(format!("requested block hash {} but got block {}", requested_hash, block.hash())))
@@ -619,6 +623,14 @@ impl HandleRelayInvsFlow {
             // before it reaches consensus, the orphan pool or any per-slot relay budget under the
             // genuine id.
             crate::evm_payload_delivery::check_delivered_evm_payload(&block)?;
+            debug!(
+                "Relay block received hash={} peer={} enqueue_us={} response_us={} decode_and_check_us={}",
+                requested_hash,
+                self.router,
+                queued.duration_since(started).as_micros(),
+                received.duration_since(queued).as_micros(),
+                received.elapsed().as_micros()
+            );
             Ok(Some((block, request_scope)))
         }
     }
