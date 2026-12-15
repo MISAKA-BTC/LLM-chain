@@ -13,6 +13,7 @@ from testnet12_tx_observations import ROLES, STAGES
 
 SECOND = 1_000_000_000
 GAP = 10 * SECOND
+LIMITS = dict(generation=GAP, buy=GAP, sell=GAP, withdrawal=600 * SECOND)
 
 
 def index(rows, key):
@@ -573,8 +574,7 @@ def evaluate(run, reports):
                 measured[key] = result
         except (KeyError, ValueError, TypeError, IndexError, AttributeError, Pending, Violation) as error:
             errors[key] = str(error)
-    # The full protected payout remains mandatory. Its latency is diagnostic.
-    exceeded = [k for k in ('generation', 'buy', 'sell') if k in measured and measured[k] > GAP]
+    exceeded = [key for key, limit in LIMITS.items() if key in measured and measured[key] > limit]
     # Reuse one four-node observation for independent fault checks. A blocked
     # check must never suppress other diagnostics or permit a release.
     recovery_phases, fault_errors = {}, {}
@@ -603,7 +603,8 @@ def evaluate(run, reports):
                               firstToLastReadNs=last[covered] - first[covered])
     return dict(status='BLOCKED' if errors or exceeded else 'WITHIN_LIMITS_PENDING_REVIEW', orderPhases=phases, tradeQuotes=quotes,
                 recoveryNs=recovery_phases.get('totalNs'), recoveryPhases=recovery_phases, faultErrors=fault_errors,
-                withdrawalPhases=withdrawal_phases, elapsedNs=measured, exceeded=exceeded, errors=errors, qualifyingRuns=0)
+                withdrawalPhases=withdrawal_phases, elapsedNs=measured, limitsNs=LIMITS.copy(),
+                exceeded=exceeded, errors=errors, qualifyingRuns=0)
 
 
 def main():

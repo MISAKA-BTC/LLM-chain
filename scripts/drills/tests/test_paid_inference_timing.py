@@ -21,7 +21,9 @@ class PaidCadence(unittest.TestCase):
                     details=dict(outcome='ok', qualified=True)))
 
     def test_interval_at_target_and_one_nanosecond_over(self):
-        self.assertTrue(match_paid_starts(self.rows, self.evidence, 'wall')['within600Seconds'])
+        result = match_paid_starts(self.rows, self.evidence, 'wall')
+        self.assertTrue(result['within600Seconds'])
+        self.assertEqual(result['faultCadenceStatus'], 'UNOBSERVED')
         for r in self.rows[3:]:
             r['host_monotonic_ns'] = str(int(r['host_monotonic_ns']) + 1)
         self.assertFalse(match_paid_starts(self.rows, self.evidence, 'wall')['within600Seconds'])
@@ -159,6 +161,18 @@ class ModelCadence(unittest.TestCase):
         report = measure_model_isolation(rows, control, candidate, faults)
         self.assertEqual(report['status'], 'OBSERVED_WITHIN_TARGET')
         self.assertFalse(report['publicQualification'])
+        self.assertEqual(report['faultCadence']['fault/queue'],
+                         dict(status='OBSERVED_WITHIN_TARGET', maxIntervalNs=self.limit, targetNs=self.limit,
+                              intervalIndexes=[11, 12, 13, 14]))
+        short = dict(control, phases=dict(windows, **{'fault/queue': [12*self.limit+1, 14*self.limit+1]}))
+        incomplete = measure_model_isolation(rows, short, candidate, faults)
+        self.assertEqual(incomplete['status'], 'INSUFFICIENT')
+        self.assertEqual(incomplete['faultCadence']['fault/queue']['status'], 'INSUFFICIENT')
+        rows[12]['host_monotonic_ns'] = str(11 + 12 * self.limit)
+        exceeded = measure_model_isolation(rows, control, candidate, faults)
+        self.assertEqual(exceeded['faultCadence']['fault/queue']['status'], 'EXCEEDED')
+        self.assertEqual(exceeded['faultCadence']['fault/queue']['maxIntervalNs'], self.limit + 1)
+        rows[12]['host_monotonic_ns'] = str(10 + 12 * self.limit)
         for other, expected in ((dict(candidate, bootId='other'), faults), (candidate, faults + ['fault/io']),
                                 (dict(candidate, phases={'parallel': windows['voting']}), faults)):
             with self.assertRaises(ValueError):

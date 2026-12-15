@@ -160,7 +160,7 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
     within_target = elapsed <= 600_000_000_000
     return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall' and within_target,
                 clock='CLOCK_MONOTONIC', bootId=boots.pop(), nodeId=measured_nodes.pop(), jobs=jobs, intervalNs=elapsed,
-                targetSeconds=600, within600Seconds=within_target)
+                targetSeconds=600, within600Seconds=within_target, faultCadenceStatus='UNOBSERVED')
 
 
 def measure_model_cadence(rows, review):
@@ -286,5 +286,17 @@ def measure_model_isolation(rows, control, candidate, fault_names):
     states = {a['status'], b['status']}
     status = 'EXCEEDED' if 'EXCEEDED' in states else (
         'INSUFFICIENT' if 'INSUFFICIENT' in states else 'OBSERVED_WITHIN_TARGET')
+    fault_cadence = {}
+    for name in fault_names:
+        phase = a['phases'][name]
+        indexes = sorted(set(phase['internalIntervals'] + phase['boundaryIntervals']))
+        largest = max((a['intervalsNs'][i] for i in indexes), default=None)
+        fault_status = 'INSUFFICIENT'
+        if largest is not None and largest > a['targetNs']:
+            fault_status = 'EXCEEDED'
+        elif name not in a['insufficientPhases'] and status == 'OBSERVED_WITHIN_TARGET':
+            fault_status = 'OBSERVED_WITHIN_TARGET'
+        fault_cadence[name] = dict(status=fault_status, maxIntervalNs=largest, targetNs=a['targetNs'],
+                                   intervalIndexes=indexes)
     return dict(scope='MODEL_ISOLATION_INTERVALS_ONLY', publicQualification=False,
-                status=status, control=a, candidate=b, plannedFaults=list(fault_names))
+                status=status, control=a, candidate=b, plannedFaults=list(fault_names), faultCadence=fault_cadence)

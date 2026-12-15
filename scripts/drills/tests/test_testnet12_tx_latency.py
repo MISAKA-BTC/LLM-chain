@@ -194,6 +194,7 @@ class LatencyTests(unittest.TestCase):
         self.assertEqual(result['orderPhases'][h(7)], dict(carrier=h(4), acceptedIn=h(2),
                          submissionToGenerationNs=5*S, generationToFirstReadNs=5*S, firstToLastReadNs=0))
         self.assertEqual(result['elapsedNs'], dict(generation=10*S, buy=10*S, sell=10*S, withdrawal=600*S))
+        self.assertEqual(result['limitsNs'], dict(generation=10*S, buy=10*S, sell=10*S, withdrawal=600*S))
         self.assertEqual(result['withdrawalPhases'][h(35)], dict(requestToProtectedNs=590*S, protectedToPaymentNs=9*S,
                          paymentToLastReadNs=S, totalNs=600*S))
         self.assertEqual(result['exceeded'], [])
@@ -223,12 +224,13 @@ class LatencyTests(unittest.TestCase):
         reports[3]['samples'][1]['observedMonotonicNs'] += 1
         reports[2]['samples'][-2]['observedMonotonicNs'] += 1
         result = evaluate(run, reports)
-        self.assertEqual(set(result['exceeded']), {'generation', 'buy', 'sell'})
+        self.assertEqual(set(result['exceeded']), {'generation', 'buy', 'sell', 'withdrawal'})
         self.assertEqual(result['elapsedNs']['withdrawal'], 600*S+1)
         run, reports = fixture()
         reports[2]['samples'][-2]['observedMonotonicNs'] += 1
         result = evaluate(run, reports)
-        self.assertEqual((result['errors'], result['exceeded']), ({}, []))
+        self.assertEqual((result['errors'], result['exceeded']), ({}, ['withdrawal']))
+        self.assertEqual(result['status'], 'BLOCKED')
         self.assertEqual(result['elapsedNs']['withdrawal'], 600*S+1)
 
     def test_lost_protection_cannot_use_an_earlier_good_read(self):
