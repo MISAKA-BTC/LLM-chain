@@ -15,7 +15,7 @@ function extract(name) {
 }
 const surface = { innerHTML: '' };
 const context = vm.createContext({
-  routeGen: 1, pollTimer: null, bridgeAnchor: { hash: null, blue: null }, bridgeNativeSettlement: null,
+  finalFeed: [], finalKnown: new Set(), finalAnchor: null, routeGen: 1, pollTimer: null, bridgeAnchor: { hash: null, blue: null }, bridgeNativeSettlement: null,
   viewFor: () => surface, clearInterval: () => {}, armPoll: () => {}, onBlockAdded: () => {},
   esc: value => String(value ?? '').replace(/</g, '&lt;'),
   linkBlock: hash => `<a>${hash}</a>`, num: String,
@@ -23,7 +23,8 @@ const context = vm.createContext({
     depth: 0, uniqueWork: '0', stop: 'insufficientWork' } },
   rpc: async () => context.status,
 });
-vm.runInContext(['readNativeSettlement', 'readinessWaitText', 'nativeReadinessView', 'nativeSettlementView', 'renderOverlay', 'renderFinality',
+vm.runInContext(['readDnsView', 'dnsBlockLookup', 'readBlockReserve', 'dnsStatusView',
+  'renderBlock', 'renderTxTable', 'readNativeSettlement', 'readinessWaitText', 'nativeReadinessView', 'nativeSettlementView', 'renderOverlay', 'renderFinality',
   'refreshBridgeAnchorBlue', 'bridgeFreshNote', 'showNativeSettlement', 'refreshNativeSettlement', 'armNativeSettlementRefresh'].map(extract).join('\n'), context);
 (async () => {
   await context.renderOverlay();
@@ -115,5 +116,112 @@ vm.runInContext(['readNativeSettlement', 'readinessWaitText', 'nativeReadinessVi
   surface.innerHTML = '';
   await context.renderOverlay();
   assert.doesNotMatch(surface.innerHTML, /Safe cannot pass|Maturity rule/);
+  // Current protocol can retire voting without selecting the native settlement profile.
+  const hash = 'ab'.repeat(64);
+  const replies = {
+    getPalwSettlement: { available: true },
+    getValidatorStatus: { enabled: false, mode: 'retired' },
+    getDnsConfirmation: { available: false, blockFound: true, blockDaaScore: 30559 },
+    getPalwAcceptanceReads: { available: true, reserveBalances: [{ blockHash: hash, known: true, balanceSompi: 0 }] },
+  };
+  const requests = {};
+  context.rpc = async (method, args) => {
+    requests[method] = args;
+    if (!replies[method]) throw new Error('read failed');
+    return replies[method];
+  };
+  for (const render of [context.renderOverlay, context.renderFinality]) {
+    await render();
+    assert.match(surface.innerHTML, /DNS voting retired/);
+    assert.match(surface.innerHTML, /DNS unavailable/);
+    assert.doesNotMatch(surface.innerHTML, /native settlement|PALW settlement|pending|Bootstrap|irreversible|DNS-final blocks/i);
+  }
+  Object.assign(context, {
+    attLog: [], llmJobs: new Map(), llmFpByBlock: new Map(), refreshLlmJobs: async () => {},
+    short: String, copyable: String, dt: String, ago: String, powLaneCell: String,
+    isPalwLane: () => false, blockProductionSection: () => '', fillBlockVerification: () => {},
+    showErrFor: (_, message) => { surface.innerHTML = message; },
+  });
+  await context.renderBlock(hash);
+  assert.match(surface.innerHTML, /Block read failed/);
+  replies.getBlock = { block: { header: { hash, daaScore: 30559 }, transactions: [] } };
+  await context.renderBlock(hash);
+  assert.match(surface.innerHTML, /Block found · DAA 30559/);
+  assert.match(surface.innerHTML, /DNS voting retired/);
+  assert.match(surface.innerHTML, /DNS unavailable/);
+  assert.match(surface.innerHTML, /DNS security reserve<.*>0 sompi</);
+  assert.doesNotMatch(surface.innerHTML, /pending|native settlement|DNS-final/);
+  const block = await context.readDnsView(hash);
+  assert.equal(requests.getDnsConfirmation.blockHash, hash);
+  assert.equal(context.dnsBlockLookup(block.dns), 'Block found · DAA 30559');
+  assert.match(context.dnsBlockLookup({ blockFound: false }), /not found/);
+  assert.match(context.dnsBlockLookup({ available: false }), /lookup unavailable/);
+  assert.match(context.dnsBlockLookup(null), /read failed/);
+  assert.equal(await context.readBlockReserve(hash), '0 sompi');
+  assert.equal(requests.getPalwAcceptanceReads.reserveBlocks.join(), hash);
+  assert.equal(requests.getPalwAcceptanceReads.outpoints.length, 0);
+  const reserve = replies.getPalwAcceptanceReads;
+  const row = reserve.reserveBalances[0];
+  row.known = false;
+  assert.equal(await context.readBlockReserve(hash), 'Reserve unknown');
+  row.known = true;
+  row.balanceSompi = '9007199254740993';
+  assert.equal(await context.readBlockReserve(hash), '9007199254740993 sompi');
+  row.balanceSompi = Number.MAX_SAFE_INTEGER + 1;
+  assert.equal(await context.readBlockReserve(hash), 'Exact reserve unavailable');
+  row.blockHash = 'cd'.repeat(64);
+  assert.equal(await context.readBlockReserve(hash), 'Reserve unknown');
+  reserve.available = false;
+  assert.equal(await context.readBlockReserve(hash), 'Reserve unavailable');
+  delete replies.getPalwAcceptanceReads;
+  assert.equal(await context.readBlockReserve(hash), 'Reserve read failed');
+
+  replies.getValidatorStatus = { enabled: false };
+  await context.renderFinality();
+  assert.match(surface.innerHTML, /DNS unavailable/);
+  assert.doesNotMatch(surface.innerHTML, /retired|pending|read failed/);
+  delete replies.getDnsConfirmation;
+  delete replies.getValidatorStatus;
+  await context.renderOverlay();
+  assert.match(surface.innerHTML, /DNS read failed/);
+  assert.match(surface.innerHTML, /Validator status read failed/);
+  assert.doesNotMatch(surface.innerHTML, /retired|pending/);
+  // A stale DNS read cannot establish that the validator role is still in force.
+  const dns = replies.getDnsConfirmation = {
+    available: true, dnsConfirmed: true, lastDnsConfirmedAnchor: 'cd'.repeat(64), lastDnsConfirmedAnchorDaaScore: 30559,
+  };
+  replies.getBlock.block.verboseData = { isChainBlock: true };
+  context.bridgeNativeSettlement = null;
+  context.bridgeAnchor = { hash: dns.lastDnsConfirmedAnchor, blue: 100 };
+  assert.match(context.bridgeFreshNote(dns, { blueScore: 100 }, null), /unavailable/);
+  for (const render of [context.renderOverlay, context.renderFinality, () => context.renderBlock(hash)]) {
+    await render();
+    assert.match(surface.innerHTML, /Validator status read failed/);
+    assert.doesNotMatch(surface.innerHTML, /treat a payment as final|bridge open|irreversible|DNS-final/);
+  }
+  replies.getValidatorStatus = { enabled: false, mode: 'legacy' };
+  assert.equal((await context.readDnsView()).label, '', 'available legacy DNS remains usable');
+  // No per-block response, equal DAA and a different hash, even on a chain block.
+  await context.renderBlock(hash);
+  assert.match(surface.innerHTML, /Block finality unavailable/);
+  assert.doesNotMatch(surface.innerHTML, /DNS-final|stake-confirmed anchor/);
+  dns.lastDnsConfirmedAnchor = hash.toUpperCase();
+  await context.renderBlock(hash);
+  assert.match(surface.innerHTML, /stake-confirmed anchor/);
+  dns.dnsConfirmed = false;
+  await context.renderBlock(hash);
+  assert.doesNotMatch(surface.innerHTML, /DNS-final|stake-confirmed anchor/);
+  dns.dnsConfirmed = true;
+  dns.blockIsDnsFinal = false;
+  await context.renderBlock(hash);
+  assert.doesNotMatch(surface.innerHTML, /DNS-final|stake-confirmed anchor/);
+  dns.lastDnsConfirmedAnchor = 'cd'.repeat(64);
+  dns.blockIsDnsFinal = true;
+  await context.renderBlock(hash);
+  assert.match(surface.innerHTML, /DNS-final/);
+  dns.blockFound = false;
+  await context.renderBlock(hash);
+  assert.match(surface.innerHTML, /Block not found in DNS lookup/);
+  assert.doesNotMatch(surface.innerHTML, /DNS-final|stake-confirmed anchor/);
   console.log('native settlement explorer tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

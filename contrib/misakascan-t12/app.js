@@ -1422,8 +1422,7 @@ async function refreshHomeInner(){
   try { supply = await rpc("getCoinSupply"); } catch { supply = null; }
   const nativeSettlement = await readNativeSettlement();
   // DNS-finality overlay status (kaspa-pq) — cheap, best-effort
-  let dns = null;
-  try { dns = await rpc("getDnsConfirmation"); } catch { dns = null; }
+  const { dns, vs, label: dnsLabel } = await readDnsView();
   await refreshBridgeAnchorBlue(dns);   // claude-bridge-fresh-v2
   // **This chain is not found by hashing, so it does not report a hashrate.**
   //
@@ -1459,11 +1458,11 @@ async function refreshHomeInner(){
   document.getElementById("footNet").textContent = dag.network || "—";
   const supplyVal = supply ? coin(supply.circulatingSompi)+" "+SYMBOL : "n/a";
   const supplySub = supply ? "max "+coin(supply.maxSompi)+" "+SYMBOL : "needs --utxoindex";
-  const dnsVal = nativeSettlement && nativeSettlement.dnsRetiredAt != null ? "PALW native settlement" : dns ? (dns.dnsConfirmed ? "DNS confirmed" : (dns.powConfirmed ? "PoW confirmed" : "pending"))
-                     : "n/a";
-  const dnsSub = nativeSettlement && nativeSettlement.dnsRetiredAt != null ? "DNS validator role retired" : dns ? `${ROLLOUT_STAGES[dns.rolloutStage]||("stage "+dns.rolloutStage)} · ${DNS_HEALTH[dns.health]||("health "+dns.health)}`
-                       + bridgeFreshNote(dns, sbs)
-                     : "overlay";
+  const dnsVal = nativeSettlement?.dnsRetiredAt != null ? "PALW native settlement"
+    : dnsLabel || (dns.dnsConfirmed ? "DNS confirmed" : (dns.powConfirmed ? "PoW confirmed" : "pending"));
+  const dnsSub = nativeSettlement?.dnsRetiredAt != null ? "DNS validator role retired" : dnsLabel ? "DNS finality"
+    : `${ROLLOUT_STAGES[dns.rolloutStage]||("stage "+dns.rolloutStage)} · ${DNS_HEALTH[dns.health]||("health "+dns.health)}`
+      + bridgeFreshNote(dns, sbs, vs);
   // ONE uniform grid: headline metrics + chain/overlay/economics detail, every box the same size
   // (dynamic TPS/BPS/Miners/Block reward come from the rolling rate window + tx sweep).
   const bps = bpsNow();
@@ -1883,8 +1882,13 @@ async function renderBlock(hash){
     <h1 class="page">Block</h1><div class="loading">Loading block…</div>`;
   let r;
   try { r = await rpc("getBlock", { hash: hash.toLowerCase(), includeTransactions: true }); }
-  catch (e) { return showErrFor(__g, `Block not found: ${esc(e.message)}`, hash); }
-  if (!r || !r.block) return showErrFor(__g, "Block not found.", hash);
+  catch (e) {
+    const message = String(e.message || e);
+    const kind = /cannot find header /i.test(message) ? "Block not found"
+      : /cannot find full block /i.test(message) ? "Block body unavailable" : "Block read failed";
+    return showErrFor(__g, `${kind} · ${esc(message)}`, hash);
+  }
+  if (!r || !r.block) return showErrFor(__g, "Block data unavailable.", hash);
   const blk = r.block, hd = blk.header, vd = blk.verboseData || {};
   const txs = blk.transactions || [];
   txs.forEach(t => { const id = t.verboseData && t.verboseData.transactionId; if (id) txCache.set(id, { tx: t, blockHash: hd.hash }); });
@@ -1892,43 +1896,47 @@ async function renderBlock(hash){
 
   // DNS finality for this block (kaspa-pq ADR-0009): is it covered by the stake-confirmed anchor,
   // and which validators have attested (scored) it? Best-effort — overlay calls never block the page.
-  let bdns = null; try { bdns = await rpc("getDnsConfirmation", { blockHash: String(hd.hash).toLowerCase() }); } catch {}
-  const _bDaa       = Number(hd.daaScore || 0);
+  const lookupHash = String(hd.hash).toLowerCase();
+  const [{ dns: bdns, label: dnsLabel }, blockNativeStatus, reserve] = await Promise.all([
+    readDnsView(lookupHash), readNativeSettlement(), readBlockReserve(lookupHash),
+  ]);
   const _anchorHash = bdns && bdns.lastDnsConfirmedAnchor ? String(bdns.lastDnsConfirmedAnchor).toLowerCase() : "";
   const _anchorDaa  = bdns ? Number(bdns.lastDnsConfirmedAnchorDaaScore || 0) : 0;
-  // Prefer the node's authoritative per-block evaluation (block_* from getDnsConfirmation(blockHash));
-  // fall back to the client-side heuristic only on older nodes that do not return them.
-  const _hasSrv     = bdns && (typeof bdns.blockIsDnsFinal === "boolean" || typeof bdns.blockIsConfirmedAnchor === "boolean");
-  const _isAnchor   = _hasSrv ? !!bdns.blockIsConfirmedAnchor
-                              : (_anchorHash && /[1-9a-f]/.test(_anchorHash) && _anchorHash === String(hd.hash).toLowerCase());
-  const _dnsFinal   = _hasSrv ? !!bdns.blockIsDnsFinal
-                              : (bdns && bdns.dnsConfirmed && _anchorDaa > 0 && vd.isChainBlock && _bDaa <= _anchorDaa);
-  const blockNativeStatus = await readNativeSettlement();
+  // Different blocks can share a DAA. Only an exact confirmed anchor identifies a
+  // block on peers missing per-block verdicts. Never override an explicit negative.
+  const _isAnchor = bdns?.dnsConfirmed === true && bdns.blockIsConfirmedAnchor !== false
+    && bdns.blockIsDnsFinal !== false && /^[0-9a-f]{128}$/.test(_anchorHash)
+    && /[1-9a-f]/.test(_anchorHash) && _anchorHash === lookupHash;
+  const _dnsFinal = bdns?.blockIsDnsFinal === true;
+  const scoreUnavailable = blockNativeStatus?.dnsRetiredAt != null ? "DNS voting retired"
+    : dnsLabel || (bdns?.blockFound === false ? "Block not found in DNS lookup"
+      : !_isAnchor && typeof bdns?.blockIsDnsFinal !== "boolean" ? "Block finality unavailable" : "");
   const _dnsCell = blockNativeStatus && blockNativeStatus.dnsRetiredAt != null
     ? `<span class="pill">DNS role retired</span> · <a href="#/finality">native settlement heads</a>`
+    : scoreUnavailable ? scoreUnavailable
     : _isAnchor
     ? '<span class="pill chain">stake-confirmed anchor</span>'
     : _dnsFinal
       ? `<span class="pill chain">DNS-final</span> <span class="dim">(≤ confirmed anchor @ DAA ${num(_anchorDaa)})</span>`
       : (bdns && bdns.dnsConfirmed)
-        ? `<span class="pill">not yet DNS-final</span> <span class="dim">(beyond the confirmed anchor @ DAA ${num(_anchorDaa)})</span>`
+        ? `<span class="pill">No DNS confirmation for this block</span>`
         : '<span class="dim">DNS overlay not confirming</span>';
-  // DNS score = the StakeScore (stake-weight) confirming this block's finality, plus the attestation
-  // shards in the recent window whose anchor sits at/above this block (so they transitively finalize it).
-  // A validator attests ~one anchor per epoch, so an exact-hash match is rare — coverage is the real signal.
-  const _coverAtts   = (attLog || []).filter(a => Number(a.targetDaa) >= _bDaa);
+  // Only attribute directly targeted shards. DAA order alone does not establish ancestry.
+  const _coverAtts = (attLog || []).filter(a => String(a.targetHash || "").toLowerCase() === lookupHash);
   const _coverShards = _coverAtts.reduce((s,a)=>s + (Number(a.nAtt)||1), 0);
   const _coverVals   = [...new Set(_coverAtts.map(a=>short(a.validatorId,8)))];
   let _scoreCell;
-  if (_isAnchor || _dnsFinal){
+  if (scoreUnavailable) {
+    _scoreCell = !bdns ? "DNS read failed" : bdns.available !== true ? "DNS unavailable" : "Unavailable";
+  } else if (_isAnchor || _dnsFinal){
     const _sd = (bdns && bdns.stakeDepth!=null && bdns.stakeDepth!=="")
       ? `<span class="pill chain">StakeScore ${esc(bdns.stakeDepth)} / ${esc(bdns.requiredStakeDepth)} req</span>` : "";
     const _ev = _coverAtts.length
-      ? `<span class="dim">${num(_coverShards)} attestation shard(s) in window confirm this block · ${_coverVals.join(", ")}</span>`
-      : `<span class="dim">confirmed by the stake-anchor (no shard in the recent window)</span>`;
+      ? `<span class="dim">${num(_coverShards)} attestation shard(s) directly target this block · ${_coverVals.join(", ")}</span>`
+      : `<span class="dim">no directly targeted shard in the recent window</span>`;
     _scoreCell = _sd ? `${_sd} ${_ev}` : _ev;
   } else if (bdns && bdns.dnsConfirmed){
-    _scoreCell = `<span class="dim">pending — beyond the confirmed anchor @ DAA ${num(_anchorDaa)}</span>`;
+    _scoreCell = `<span class="dim">No confirmed score for this block</span>`;
   } else {
     _scoreCell = '<span class="dim">DNS overlay not confirming</span>';
   }
@@ -1940,7 +1948,9 @@ async function renderBlock(hash){
     ["DAA score", num(hd.daaScore)],
     ["Blue score", num(hd.blueScore)],
     [blockNativeStatus && blockNativeStatus.dnsRetiredAt != null ? "PALW settlement" : "DNS finality", _dnsCell],
+    ["DNS block lookup", dnsBlockLookup(bdns)],
     ["DNS score", _scoreCell],
+    ["DNS security reserve", reserve],
     ["Blue work", `<span class="hash">${esc(hd.blueWork)}</span>`],
     ["Difficulty", Number(vd.difficulty||0).toLocaleString("en-US",{maximumFractionDigits:0})],
     ["Version", num(hd.version)],
@@ -2491,6 +2501,46 @@ async function scanOverlay(anchor){
   overlayStats.attShards = attShards;
 }
 
+// Voting can end under the current protocol before a native settlement fence exists.
+// Only getPalwSettlement can select the native settlement view.
+async function readDnsView(blockHash) {
+  const [dns, vs] = await Promise.all([
+    rpc("getDnsConfirmation", blockHash ? { blockHash } : {}).catch(() => null),
+    rpc("getValidatorStatus").catch(() => null),
+  ]);
+  const retired = vs?.mode === "retired";
+  const label = retired ? "DNS voting retired" : !dns ? "DNS read failed"
+    : dns.available !== true ? "DNS unavailable" : !vs ? "Validator status read failed" : "";
+  return { dns, vs, label };
+}
+
+function dnsBlockLookup(dns) {
+  if (!dns) return "DNS read failed";
+  if (dns.blockFound === false) return "Block not found in DNS lookup";
+  if (dns.blockFound !== true) return "Block lookup unavailable";
+  return "Block found" + (dns.blockDaaScore != null ? " · DAA " + esc(num(dns.blockDaaScore)) : "");
+}
+
+async function readBlockReserve(blockHash) {
+  try {
+    const answer = await rpc("getPalwAcceptanceReads", { reserveBlocks: [blockHash], outpoints: [] });
+    if (answer?.available !== true || !Array.isArray(answer.reserveBalances)) return "Reserve unavailable";
+    const rows = answer.reserveBalances.filter(row => row?.blockHash?.toLowerCase() === blockHash);
+    if (rows.length !== 1 || rows[0].known !== true) return "Reserve unknown";
+    const amount = rows[0].balanceSompi;
+    if (typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0) return amount + " sompi";
+    if (typeof amount === "string" && /^[0-9]+$/.test(amount)) return amount + " sompi";
+    return "Exact reserve unavailable";
+  } catch { return "Reserve read failed"; }
+}
+
+function dnsStatusView(view, status) {
+  const detail = !view.dns ? "DNS read failed" : view.dns.available !== true ? "DNS unavailable" : "";
+  const notes = [detail, !view.vs && "Validator status read failed", !status && "Settlement read failed"]
+    .filter(note => note && note !== view.label);
+  return '<h1 class="page">DNS finality</h1><div class="note">' + [view.label, ...notes].join(" · ") + '</div>';
+}
+
 async function readNativeSettlement() {
   try { return await rpc("getPalwSettlement", {daaScore: 0}); } catch { return null; }
 }
@@ -2562,7 +2612,7 @@ async function refreshNativeSettlement(generation) {
 }
 function armNativeSettlementRefresh(generation) {
   const refresh = () => refreshNativeSettlement(generation);
-  armPoll(refresh, 20000);
+  armPoll(() => generation === routeGen, refresh, 20000);
   onBlockAdded(refresh);
 }
 
@@ -2582,10 +2632,15 @@ async function renderOverlay(){
     <h1 class="page">PoS overlay <span class="dim" style="font-size:14px">(kaspa-pq staking &amp; DNS finality)</span></h1>
     <div class="loading">Loading overlay state…</div>`;
   // fresh DNS + local validator status; reuse cached bonds (kick a scan if stale)
-  let dns=null, vs=null, dag=null;
+  const view = await readDnsView();
+  if (generation !== routeGen) return;
+  if (view.label) {
+    viewFor(generation).innerHTML = dnsStatusView(view, status);
+    return;
+  }
+  const { dns, vs } = view;
+  let dag=null;
   try { dag = await rpc("getBlockDagInfo"); } catch {}
-  try { dns = await rpc("getDnsConfirmation"); } catch {}
-  try { vs  = await rpc("getValidatorStatus"); } catch {}
   if (dag) { overlayStats.ts = 0; await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); }
 
   const dnsRows = dns ? [
@@ -2630,7 +2685,7 @@ async function renderOverlay(){
 
     ${vsRows ? `<h2 class="sec">This node's validator</h2>
       <div class="kv">${vsRows.map(r=>`<div class="row"><div class="key">${r[0]}</div><div class="val">${r[1]}</div></div>`).join("")}</div>`
-      : `<h2 class="sec">This node's validator</h2><div class="note">DNS voting is inactive on this node. Historical validator and stake figures come from recorded bonds and attestations.</div>`}
+      : `<h2 class="sec">This node's validator</h2><div class="note">${vs ? "DNS voting is inactive on this node." : "Validator status read failed."} Historical validator and stake figures come from recorded bonds and attestations.</div>`}
 
     <h2 class="sec">Stake bonds (${bonds.length})</h2>
     ${bonds.length ? `<table class="tbl"><thead><tr><th>Bond (tx id)</th><th>Validator id</th><th class="num">Amount</th><th class="num">Activation DAA</th><th>Status</th></tr></thead><tbody>${
@@ -2704,6 +2759,13 @@ async function renderFinality(){
   const __g = routeGen;   // claude-route-guard-v1: the generation this render belongs to
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   finalFeed = []; finalKnown = new Set(); finalAnchor = null;
+  const view = await readDnsView();
+  if (generation !== routeGen) return;
+  if (view.label) {
+    viewFor(generation).innerHTML = dnsStatusView(view, status);
+    armPoll(() => generation === routeGen, renderFinality, 20000);
+    return;
+  }
   viewFor(__g).innerHTML = `<div class="crumbs"><a href="#/">Home</a> › DNS Finality</div>
     <h1 class="page">DNS-final blocks <span class="dim" style="font-size:14px">(stake-confirmed, in order)</span></h1>
     <div class="cards" id="finalCards"><div class="loading">Loading DNS-final chain…</div></div>
@@ -2711,17 +2773,25 @@ async function renderFinality(){
     <table class="tbl"><thead><tr>
       <th class="num">DAA</th><th class="num">Blue score</th><th class="num">Merged</th><th>Block</th><th>Age</th><th class="num">Attestations</th><th>Status</th>
     </tr></thead><tbody id="finalBody"><tr><td colspan="7" class="spin">Walking the selected chain…</td></tr></tbody></table>`;
-  await refreshFinality();
+  await refreshFinality(view);
   armPoll(()=>{ const s=curSeg(); return s==="finality"||s==="dns"; }, refreshFinality, 3000);
 }
 
-async function refreshFinality(){
+async function refreshFinality(initialView){
   if (finalBusy) return; finalBusy = true;
   try {
     const cards = document.getElementById("finalCards"), body = document.getElementById("finalBody");
     if (!cards || !body) return;   // navigated away mid-flight
-    let dns=null, dag=null;
-    try { dns = await rpc("getDnsConfirmation"); } catch {}
+    const generation = routeGen;
+    const view = initialView || await readDnsView();
+    if (generation !== routeGen) return;
+    if (view.label) {
+      finalAnchor = null;
+      await renderFinality();
+      return;
+    }
+    const { dns } = view;
+    let dag=null;
     try { dag = await rpc("getBlockDagInfo"); } catch {}
     if (dag) { try { await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); } catch {} }
 
@@ -2754,7 +2824,7 @@ async function refreshFinality(){
 
     cards.innerHTML = `
       <div class="card"><div class="k">Confirmed anchor</div><div class="v sm">${linkBlock(anchor)}</div><div class="sub">finality frontier</div></div>
-      <div class="card"><div class="k">Anchor DAA</div><div class="v">${num(anchorDaa)}</div><div class="sub">DNS-final ≤ this</div></div>
+      <div class="card"><div class="k">Anchor DAA</div><div class="v">${num(anchorDaa)}</div><div class="sub">anchor score</div></div>
       <div class="card"><div class="k">Lag from tip</div><div class="v sm">${num(lag)} DAA</div><div class="sub">sink @ ${num(sink)}</div></div>
       <div class="card"><div class="k">Health</div><div class="v sm">${esc(DNS_HEALTH[dns.health]||dns.health)}</div><div class="sub">${esc(ROLLOUT_STAGES[dns.rolloutStage]||dns.rolloutStage)} · ${num(finalFeed.length)} shown</div></div>`;
 
@@ -4709,11 +4779,12 @@ async function refreshBridgeAnchorBlue(dns){
     bridgeAnchor = { hash, blue: bs != null ? Number(bs) : null };
   } catch { bridgeAnchor = { hash, blue: null }; }
 }
-function bridgeFreshNote(dns, sbs){
+function bridgeFreshNote(dns, sbs, vs){
   if (bridgeNativeSettlement && bridgeNativeSettlement.dnsRetiredAt != null) {
     const s = bridgeNativeSettlement.nativeSettlement;
     return s && s.safe ? " · native settlement safe prefix available" : " · native settlement safe head unavailable";
   }
+  if (!vs || vs.mode === "retired" || dns?.available !== true) return " · EVM bridge status unavailable";
   const anchorDaa = Number(dns.lastDnsConfirmedAnchorDaaScore) || 0;
   if (!dns.dnsConfirmed)
     return ` · <b>EVM bridge paused</b> — DNS not confirmed` + (anchorDaa ? ` (last anchor DAA ${num(anchorDaa)})` : "");
