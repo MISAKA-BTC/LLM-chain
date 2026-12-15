@@ -57,6 +57,10 @@ use super::compact_headers::compact_headers;
 use super::{HeadersChunk, IBD_BATCH_SIZE, PruningPointUtxosetChunkStream, order::ParentFirstHeaders, progress::ProgressReporter};
 type BlockBody = Vec<Transaction>;
 
+async fn receive_pruning_trusted_data(route: &mut IncomingRoute) -> Result<kaspa_p2p_lib::pb::TrustedDataMessage, ProtocolError> {
+    dequeue_with_timeout!(route, Payload::TrustedData)
+}
+
 /// A missing header in the local import context cannot select a fence or a time baseline.
 async fn import_context_header(consensus: &ConsensusProxy, hash: BlockHash) -> Result<Arc<Header>, ProtocolError> {
     consensus.async_get_header(hash).await.map_err(|error| {
@@ -2351,6 +2355,7 @@ impl IbdFlow {
         // First, all pruning points up to the last are sent
         info!("IBD awaiting pruning point history");
         let msg = dequeue_with_timeout!(self.incoming_route, Payload::PruningPoints)?;
+        let history_received = Instant::now();
         info!("IBD received pruning point history");
         let pruning_points: PruningPointsList = Versioned(self.header_format, msg).try_into()?;
 
@@ -2399,9 +2404,18 @@ impl IbdFlow {
         // The latter, the trusted data entries, each represent a block (with daa) from the anticone of the pruning point
         // (including the PP itself), alongside indexing denoting the respective metadata headers or ghostdag data
         info!("IBD awaiting pruning trusted data");
-        let msg = dequeue_with_timeout!(self.incoming_route, Payload::TrustedData)?;
+        let receive_started = Instant::now();
+        let history_checks_ms = receive_started.duration_since(history_received).as_millis();
+        let received = receive_pruning_trusted_data(&mut self.incoming_route).await;
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_dequeue elapsed_ms={} history_checks_ms={history_checks_ms} ok={}",
+            self.router, receive_started.elapsed().as_millis(), received.is_ok());
+        let msg = received?;
         info!("IBD received pruning trusted data");
-        let pkg: TrustedDataPackage = Versioned(self.header_format, msg).try_into()?;
+        let decode_started = Instant::now();
+        let decoded = TrustedDataPackage::try_from(Versioned(self.header_format, msg));
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_convert elapsed_ms={} ok={}",
+            self.router, decode_started.elapsed().as_millis(), decoded.is_ok());
+        let pkg = decoded?;
         debug!("received trusted data with {} daa entries and {} ghostdag entries", pkg.daa_window.len(), pkg.ghostdag_window.len());
 
         let mut entry_stream = TrustedEntryStream::new(&self.router, &mut self.incoming_route, self.header_format);
@@ -2422,11 +2436,16 @@ impl IbdFlow {
         }
         // Create a topologically ordered vector of  trusted blocks - the pruning point and its anticone,
         // and their daa windows headers
-        let mut trusted_set = pkg.build_trusted_subdag(entries)?;
+        let validation_started = Instant::now();
+        let validated = pkg.build_trusted_subdag(entries);
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_subdag elapsed_ms={} ok={}",
+            self.router, validation_started.elapsed().as_millis(), validated.is_ok());
+        let trusted_set = validated?;
 
-        if self.ctx.config.enable_sanity_checks {
+        let apply_started = Instant::now();
+        let applied = if self.ctx.config.enable_sanity_checks {
             let con = self.ctx.consensus().unguarded_session_blocking();
-            trusted_set = staging
+            staging
                 .clone()
                 .spawn_blocking(move |c| {
                     let ref_proof = proof.clone();
@@ -2456,17 +2475,20 @@ impl IbdFlow {
                     }
                     Result::<_, ProtocolError>::Ok(trusted_set)
                 })
-                .await?;
+                .await
         } else {
-            trusted_set = staging
+            staging
                 .clone()
                 .spawn_blocking(move |c| {
                     c.apply_pruning_proof(proof, &trusted_set)?;
                     c.import_pruning_points(pruning_points)?;
                     Result::<_, ProtocolError>::Ok(trusted_set)
                 })
-                .await?;
-        }
+                .await
+        };
+        info!("IBD trusted data peer={} point={proof_pruning_point} stage=receiver_apply_import elapsed_ms={} ok={}",
+            self.router, apply_started.elapsed().as_millis(), applied.is_ok());
+        let trusted_set = applied?;
 
         // The proof is applied, so staging has level-0 GHOSTDAG data: every checkpoint the proof covers
         // (contained, per the pre-check) must be on the pruning point's selected chain.
@@ -3457,6 +3479,26 @@ fn storage_intake_open() -> Result<(), ProtocolError> {
 
 #[cfg(test)]
 mod switch_budget_tests {
+    #[tokio::test]
+    async fn trusted_data_receive_consumes_only_its_frame_and_preserves_order_errors() {
+        use super::{IncomingRoute, Payload, ProtocolError, receive_pruning_trusted_data};
+        use kaspa_p2p_lib::{make_message, pb::{DoneBlocksWithTrustedDataMessage, TrustedDataMessage}};
+
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut route = IncomingRoute::new(rx);
+        let done = make_message!(Payload::DoneBlocksWithTrustedData, DoneBlocksWithTrustedDataMessage {});
+        tx.try_send(make_message!(Payload::TrustedData, TrustedDataMessage::default())).unwrap();
+        tx.try_send(done.clone()).unwrap();
+
+        assert_eq!(receive_pruning_trusted_data(&mut route).await.unwrap(), TrustedDataMessage::default());
+        assert_eq!(route.recv().await.unwrap(), done);
+
+        tx.try_send(done).unwrap();
+        assert!(matches!(receive_pruning_trusted_data(&mut route).await, Err(ProtocolError::UnexpectedMessage(..))));
+        drop(tx);
+        assert!(matches!(receive_pruning_trusted_data(&mut route).await, Err(ProtocolError::ConnectionClosed)));
+    }
+
     #[test]
     fn stale_proof_outcomes_cannot_consume_or_overwrite_a_replacement_lease() {
         use super::{BlockHash, CandidateRejectReason, CandidateValidation, Duration, Header, IbdCandidateRegistry, Instant};

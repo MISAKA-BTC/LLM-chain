@@ -14,8 +14,8 @@ use kaspa_p2p_lib::{
         kaspad_message::Payload,
     },
 };
-use log::debug;
-use std::sync::Arc;
+use log::{debug, info};
+use std::{sync::Arc, time::Instant};
 
 use crate::{flow_context::FlowContext, flow_trait::Flow, ibd::IBD_BATCH_SIZE};
 
@@ -50,7 +50,9 @@ impl PruningPointAndItsAnticoneRequestsFlow {
             let consensus = self.ctx.consensus();
             let mut session = consensus.session().await;
 
+            let history_started = Instant::now();
             let pp_headers = session.async_pruning_point_headers().await;
+            let point = pp_headers.last().map(|header| header.hash);
             self.router
                 .enqueue(make_response!(
                     Payload::PruningPoints,
@@ -61,21 +63,36 @@ impl PruningPointAndItsAnticoneRequestsFlow {
                 ))
                 .await?;
 
-            let trusted_data = session.async_get_pruning_point_anticone_and_trusted_data().await?;
-            self.router
+            info!("IBD trusted data peer={} point={point:?} stage=history_enqueued elapsed_ms={}", self.router, history_started.elapsed().as_millis());
+            let build_started = Instant::now();
+            let trusted_data = session.async_get_pruning_point_anticone_and_trusted_data().await;
+            info!("IBD trusted data peer={} point={point:?} stage=source_build elapsed_ms={} ok={}",
+                self.router, build_started.elapsed().as_millis(), trusted_data.is_ok());
+            let trusted_data = trusted_data?;
+            let prepare_started = Instant::now();
+            let message = TrustedDataMessage {
+                daa_window: trusted_data
+                    .daa_window_blocks
+                    .iter()
+                    .map(|daa_block| (self.header_format, daa_block).into())
+                    .collect_vec(),
+                ghostdag_data: trusted_data.ghostdag_blocks.iter().map(|gd| gd.into()).collect_vec(),
+            };
+            let prepare_ms = prepare_started.elapsed().as_millis();
+            let enqueue_started = Instant::now();
+            let result = self.router
                 .enqueue(make_response!(
                     Payload::TrustedData,
-                    TrustedDataMessage {
-                        daa_window: trusted_data
-                            .daa_window_blocks
-                            .iter()
-                            .map(|daa_block| (self.header_format, daa_block).into())
-                            .collect_vec(),
-                        ghostdag_data: trusted_data.ghostdag_blocks.iter().map(|gd| gd.into()).collect_vec()
-                    },
+                    message,
                     request_id
                 ))
-                .await?;
+                .await;
+            // Enqueue includes local transport admission. It does not report when
+            // the codec or socket sent the message, or when the peer received it.
+            info!("IBD trusted data peer={} point={point:?} stage=source_enqueue prepare_ms={prepare_ms} elapsed_ms={} ok={} daa={} ghostdag={} anticone={}",
+                self.router, enqueue_started.elapsed().as_millis(), result.is_ok(),
+                trusted_data.daa_window_blocks.len(), trusted_data.ghostdag_blocks.len(), trusted_data.anticone.len());
+            result?;
 
             for hashes in trusted_data.anticone.chunks(IBD_BATCH_SIZE) {
                 for &hash in hashes {
