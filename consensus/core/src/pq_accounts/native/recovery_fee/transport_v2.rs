@@ -161,6 +161,7 @@ pub struct Block<'a> {
 
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct Effect {
+    selected_parent: Hash64,
     before: State,
     after: State,
     input: (TransactionOutpoint, UtxoEntry),
@@ -181,6 +182,13 @@ impl Effect {
             return Err(invalid());
         }
         Ok(effect)
+    }
+    /// Pin the isolated undo row to the same selected view used for validation.
+    pub fn matches_origin(&self, parent: Hash64, carrier: Hash64) -> bool {
+        self.selected_parent == parent && self.after.last_block == Some(carrier)
+    }
+    pub fn accepted_state(&self) -> &State {
+        &self.after
     }
     pub fn input(&self) -> &(TransactionOutpoint, UtxoEntry) {
         &self.input
@@ -488,7 +496,10 @@ pub fn preview(
         UtxoEntry::new(out.value, out.script_public_key.clone(), block.accepting_daa, false)));
     after.nonce = state.nonce.checked_add(1).ok_or_else(invalid)?;
     after.last_block = Some(block.block);
-    Ok(Effect { before: state.clone(), after, input: (input, funds), change, fee, required, signed_tx_hash: hash(raw) })
+    Ok(Effect {
+        selected_parent: block.window.parent, before: state.clone(), after, input: (input, funds), change,
+        fee, required, signed_tx_hash: hash(raw),
+    })
 }
 
 #[cfg(test)]

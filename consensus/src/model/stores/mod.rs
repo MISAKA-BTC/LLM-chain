@@ -15,6 +15,8 @@ pub(crate) mod gc2_certificates;
 pub mod ghostdag;
 pub mod headers;
 pub mod headers_selected_tip;
+#[cfg(feature = "private-integration-config")]
+pub(crate) mod isolated_recovery_v2;
 mod overlay_absent_cache;
 pub mod palw_class_carriage;
 pub mod palw_state_v2;
