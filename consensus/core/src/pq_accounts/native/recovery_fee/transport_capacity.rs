@@ -137,10 +137,19 @@ pub fn preflight_before_signing(
         VoteError::Verification(Rejection::OutsideVotingWindow) => Error::OutsideWindow,
         _ => Error::InvalidVotePlan,
     })?;
+    // The accepted freeze and its successor use the same roster. Its
+    // recorded vote count budgets repeat verification, so reject an
+    // impossible selected binding before using that count.
+    let roster_seats = plan.decision.roster.len();
+    let minimum_votes = 2 * ((roster_seats - 1) / 3) + 1;
     let prior_votes = match (plan.decision.authority, plan.prior_freeze) {
         (Authority::FreezeMlDsa87 { .. }, None) => None,
         (Authority::ActivateRecovery { freeze_decision, .. }, Some(prior))
-            if prior.purpose == Purpose::Freeze && prior.decision == freeze_decision && (3..=64).contains(&prior.vote_count) =>
+            if prior.purpose == Purpose::Freeze
+                && prior.decision == freeze_decision
+                && (minimum_votes..=roster_seats).contains(&usize::from(prior.vote_count))
+                && (1..=prior.vote_count).contains(&prior.frame_count)
+                && prior.frame_count <= PALW_OBJECT_CHUNK_MAX_COUNT =>
         {
             Some(prior.vote_count)
         }
@@ -357,10 +366,10 @@ mod tests {
         Hash64,
         config::params::palw_t12_shipped_params,
         mldsa87_primitives::p2pkh_mldsa87_spk,
-        pq_accounts::native::recovery_fee::Terms,
+        pq_accounts::native::recovery_fee::{Terms, transport::payload},
         tx::{PopulatedTransaction, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput, UtxoEntry},
     };
-    use misaka_pq_auth::governance_draft::Seat;
+    use misaka_pq_auth::governance_draft::{Seat, transport::package};
 
     fn budget() -> Budget {
         let none = Resources([0; 6]);
@@ -474,6 +483,12 @@ mod tests {
                     preflight_before_signing(&p, &template, &VotePlan { prior_freeze: None, ..plan }, 80, &b),
                     Err(Error::InvalidVotePlan)
                 );
+                for impossible in [Binding { vote_count: 5, ..prior }, Binding { frame_count: 0, ..prior }] {
+                    assert_eq!(
+                        preflight_before_signing(&p, &template, &VotePlan { prior_freeze: Some(impossible), ..plan }, 80, &b),
+                        Err(Error::InvalidVotePlan)
+                    );
+                }
                 charge_activation_rechecks(&mut measured, &b, prior.vote_count).unwrap();
                 assert_eq!(cost.slh_verifications, 14);
             }
@@ -496,11 +511,34 @@ mod tests {
             assert_eq!(preflight_before_signing(&p, &template, &plan, 81, &b), Err(Error::OutsideWindow));
             plan.decision.roster = &roster;
             plan.seats = &[0, 1, 3, 4, 6];
-            let cost = preflight_before_signing(&p, &template, &plan, 80, &b);
-            assert!(matches!(
-                cost,
-                Err(Error::InsufficientCapacity { required, available }) if required.0[1] > 595_840 && available.0[1] == 500_000
-            ));
+            // Package fixed-width bytes using the V1 encoder. The bytes are
+            // placeholders for cost comparison and have no signing authority.
+            let signature = [0; SEAT_BYTES - 1];
+            let votes = plan.seats.iter().map(|&seat| (seat, signature.as_slice())).collect::<Vec<_>>();
+            if purpose == Purpose::Activate {
+                assert_eq!(preflight_before_signing(&p, &template, &plan, 80, &b), Err(Error::InvalidVotePlan));
+                let (prior, _) = package(&FrozenDecision { roster: &roster, ..freeze }, &votes, plan.max_frame_bytes).unwrap();
+                plan.prior_freeze = Some(prior);
+                plan.decision.authority = Authority::ActivateRecovery {
+                    plan: h(26),
+                    freeze_decision: prior.decision,
+                    successor_policy: h(29),
+                    successor_descriptor: h(30),
+                };
+            }
+            let (binding, frames) = package(&plan.decision, &votes, plan.max_frame_bytes).unwrap();
+            assert_eq!(binding.archive_len(plan.max_frame_bytes).unwrap(), 149_245);
+            assert_eq!(frames.iter().map(Vec::len).collect::<Vec<_>>(), vec![89_519, 59_726]);
+            let (encoded, utxo) = carrier_with_payload(&p, purpose.label(), payload(binding));
+            let encoded = PopulatedTransaction::new(&encoded, vec![utxo]);
+            let frames = frames.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            let cost = preflight(&p, &encoded, &frames, 80, &b);
+            assert_eq!(cost, preflight_before_signing(&p, &encoded, &plan, 80, &b));
+            let Err(Error::InsufficientCapacity { required, available }) = cost else {
+                panic!("canonical five-vote transport must exceed the block budget")
+            };
+            assert_eq!(available.0[1], 500_000);
+            assert_eq!(required.0[1], if purpose == Purpose::Freeze { 628_032 } else { 728_820 });
         }
     }
 
