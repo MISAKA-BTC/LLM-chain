@@ -18,11 +18,15 @@ def paired_evidence(genesis, commit, completed, report, stages, cadence):
     require(stages["verified"] is True and stages["missing"] == []
             and len(stages["claims"]) == len(timing["jobs"]) == completed["freshClaims"] == 2,
             "missing Claim stage evidence")
+    for field in ("execClose", "finalMarker", "work", "source", "award"):
+        first, second = evidence["first"][field], evidence["second"][field]
+        require(first and second and first != second, f"missing or reused {field}")
     starts, claims, jobs = [], [], []
     for i, key in enumerate(("first", "second")):
         award, row, job = evidence[key], stages["claims"][i], timing["jobs"][i]
         require(award["claim"] and award["reservation"] and award["claim"] == row["claim"] == job["claim"]
                 and award["reservation"] == job["job"] and job["qualifiedAttempts"]
+                and job.get("execClose", award["execClose"]) == award["execClose"]
                 and award["slot"] == row["slot"] == i and award["award"] == job["award"]
                 and award["finalMarker"] == job["finalMarker"], "award, slot or measured attempt differs")
         replay, final, block = (row["receipts"][name] for name in ("replay", "final", "award"))
@@ -74,7 +78,18 @@ def assess(control):
     files = [workers / name for name in ("award-report.json", "claim-stage-evidence.json", "cadence-verdict.json")]
     for name, path in (("awardReport", files[0]), ("obligations", runtime / "retained-obligations.json")):
         require(completed[name] == dict(path=str(path), sha256=control.digest(path)), "completion artifact changed")
+    # The stopped log must reproduce both the award-time prefix and the
+    # final observation. replay_pair also recovers missing legacy EXEC IDs.
+    from testnet12_dag_miner import stopped_miners
+
+    replay = stopped_miners(workers)
+    require("replayedPair" in replay and replay["inputs"]["award-report.json"] == completed["awardReport"]["sha256"],
+            "missing or changed award replay")
     pair = paired_evidence(profile["genesis"], control.COMMIT, completed, *(control.read(p) for p in files))
+    for name, expected in replay["inputs"].items():
+        path = workers / name
+        require(control.digest(path) == expected, "stopped miner evidence changed")
+        files.append(path)
     summary = control.SESSION / "review/role-observer/summary.json"
     files.extend([summary, runtime / "completed.json", *(path for path, _ in available.values())])
     full = not missing and len(available) == 6 and control.read(summary)["status"] == "TWO_GENERATIONS_OBSERVED"
