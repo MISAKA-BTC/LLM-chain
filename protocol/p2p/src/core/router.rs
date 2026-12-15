@@ -453,8 +453,13 @@ impl Router {
         resources: tonic::codec::RetainedResources,
     ) -> Result<(), ProtocolError> {
         assert!(msg.payload.is_some(), "Kaspad P2P message should always have a value");
-        let msg = Outbound::with_resources(msg, &self.outgoing_budget, resources)
-            .map_err(|error| ProtocolError::LocalTransportCapacityUnavailable(error.to_string()))?;
+        let msg = Outbound::with_traced_resources(msg, &self.outgoing_budget, resources, |send, msg| {
+            if let Some(KaspadMessagePayload::PruningPointProof(proof)) = &msg.payload {
+                let format = self.properties().protocol_version.into();
+                crate::convert::pruning::trace_proof_send(send, format, proof, msg.response_id);
+            }
+        })
+        .map_err(|error| ProtocolError::LocalTransportCapacityUnavailable(error.to_string()))?;
         self.enqueue_admitted(msg)
     }
 
