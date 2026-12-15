@@ -48,6 +48,8 @@ pub use tokenizer_registration_v1::*;
 /// balances and spent/unknown outpoints are explicit; storage failures are errors.
 #[derive(Clone, Debug)]
 pub struct PalwAcceptanceReadsV1 {
+    /// Internal snapshot identity for local wallet reads. Never serialized on the RPC.
+    pub virtual_parents: BlockHashSet,
     pub sink: BlockHash,
     pub virtual_daa: u64,
     pub reserve_balances: Vec<(BlockHash, Option<u64>)>,

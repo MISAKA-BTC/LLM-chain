@@ -6025,6 +6025,7 @@ impl ConsensusApi for Consensus {
             })
             .collect::<ConsensusResult<Vec<_>>>()?;
         Ok(kaspa_consensus_core::api::PalwAcceptanceReadsV1 {
+            virtual_parents: state.parents.iter().copied().collect(),
             sink: state.ghostdag_data.selected_parent,
             virtual_daa: state.daa_score,
             reserve_balances,

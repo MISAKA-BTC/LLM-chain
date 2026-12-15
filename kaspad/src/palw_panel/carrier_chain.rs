@@ -162,6 +162,7 @@ pub(super) struct PreparedCarrierV1 {
     change: CarrierChangeV1,
 }
 struct CarrierChangeV1 {
+    previous: Option<TransactionOutpoint>,
     txid: TransactionId,
     index: u32,
     output: TransactionOutput,
@@ -171,7 +172,13 @@ impl PreparedCarrierV1 {
     pub(super) fn new(tx: kaspa_consensus_core::tx::Transaction, index: u32, daa: u64) -> Self {
         let txid = tx.id();
         let output = tx.outputs[index as usize].clone();
-        Self { tx, change: CarrierChangeV1 { txid, index, output, daa } }
+        // The book may already have advanced by the time submission returns.
+        // Bind the rolling reservation to the actual input, never a remembered tip.
+        let previous = match tx.inputs.as_slice() {
+            [input] => Some(input.previous_outpoint),
+            _ => None,
+        };
+        Self { tx, change: CarrierChangeV1 { previous, txid, index, output, daa } }
     }
     pub(super) fn id(&self) -> TransactionId {
         self.change.txid
@@ -189,11 +196,20 @@ impl SubmittedCarrierV1 {
         count: CarrierInFlightUpdateV1,
         persist: impl FnOnce(TransactionOutpoint),
     ) -> TransactionOutpoint {
-        let CarrierChangeV1 { txid, index, output, daa } = self.change;
+        let CarrierChangeV1 { txid, index, output, daa, .. } = self.change;
         book.record_change(txid, index, output, daa, count, persist)
     }
 }
 impl super::PalwPanelService {
+    /// A mempool submission only supplies the link. The RPC must independently
+    /// observe a live descendant before omitting a spent ancestor from its reply.
+    fn record_submitted_fee_link(&self, change: CarrierChangeV1) -> SubmittedCarrierV1 {
+        if let Some(previous) = change.previous {
+            self.flow_context.palw_reserve_successor(previous, TransactionOutpoint::new(change.txid, change.index));
+        }
+        SubmittedCarrierV1 { change }
+    }
+
     /// Existing lifecycle builder and its resource/error contract, unchanged.
     pub(super) fn prepare_lifecycle_carrier_v1(
         &self,
@@ -234,7 +250,7 @@ impl super::PalwPanelService {
     ) -> Result<SubmittedCarrierV1, String> {
         let PreparedCarrierV1 { tx, change } = prepared;
         self.submit_carrier_v1(session, tx, guard).await?;
-        Ok(SubmittedCarrierV1 { change })
+        Ok(self.record_submitted_fee_link(change))
     }
     /// Canonical/bootstrap/evaluation callers keep their original direct RPC door
     /// and exact ProtocolError; they do not acquire the overlay drill/RBF policy.
@@ -245,7 +261,7 @@ impl super::PalwPanelService {
     ) -> Result<SubmittedCarrierV1, kaspa_p2p_lib::common::ProtocolError> {
         let PreparedCarrierV1 { tx, change } = prepared;
         self.flow_context.submit_rpc_transaction(session, tx, kaspa_mining::mempool::tx::Orphan::Forbidden).await?;
-        Ok(SubmittedCarrierV1 { change })
+        Ok(self.record_submitted_fee_link(change))
     }
     /// Mandatory RBF keeps its original error and removed-transaction value.
     pub(super) async fn submit_prepared_replacement_v1(
@@ -256,6 +272,6 @@ impl super::PalwPanelService {
     {
         let PreparedCarrierV1 { tx, change } = prepared;
         let replaced = self.flow_context.submit_rpc_transaction_replacement(session, tx).await?;
-        Ok((SubmittedCarrierV1 { change }, replaced))
+        Ok((self.record_submitted_fee_link(change), replaced))
     }
 }

@@ -4,10 +4,10 @@ use super::collector::{CollectorFromConsensus, CollectorFromIndex};
 use crate::converter::feerate_estimate::{FeeEstimateConverter, FeeEstimateVerboseConverter};
 use crate::converter::{consensus::ConsensusConverter, index::IndexConverter, protocol::ProtocolConverter};
 use async_trait::async_trait;
-use kaspa_consensus_core::api::counters::ProcessingCounters;
+use kaspa_consensus_core::api::{PalwAcceptanceReadsV1, counters::ProcessingCounters};
 use kaspa_consensus_core::daa_score_timestamp::DaaScoreTimestamp;
 use kaspa_consensus_core::errors::block::RuleError;
-use kaspa_consensus_core::tx::{TransactionQueryResult, TransactionType};
+use kaspa_consensus_core::tx::{TransactionOutpoint, TransactionQueryResult, TransactionType};
 use kaspa_consensus_core::utxo::utxo_inquirer::UtxoInquirerError;
 use kaspa_consensus_core::{
     block::Block,
@@ -976,6 +976,27 @@ impl RpcCoreService {
             (false, false) => Ok(TransactionQuery::TransactionsOnly),
         }
     }
+}
+
+const PALW_ACCEPTANCE_READ_MAX_OUTPOINTS: usize = 64;
+
+fn palw_confirmed_fee_successors(
+    lock_point: kaspa_hashes::Hash64,
+    lock_daa: u64,
+    parents: &kaspa_consensus_core::BlockHashSet,
+    requested: &[TransactionOutpoint],
+    view: PalwAcceptanceReadsV1,
+) -> Vec<TransactionOutpoint> {
+    if view.sink != lock_point
+        || view.virtual_daa != lock_daa
+        || parents.is_empty()
+        || view.virtual_parents != *parents
+        || view.outpoints.len() != requested.len()
+        || view.outpoints.iter().zip(requested).any(|((point, _), expected)| point != expected)
+    {
+        return Vec::new();
+    }
+    view.outpoints.into_iter().filter_map(|(point, entry)| entry.map(|_| point)).collect()
 }
 
 fn palw_classless_producer_facts(
@@ -4051,7 +4072,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         request: GetPalwAcceptanceReadsRequest,
     ) -> RpcResult<GetPalwAcceptanceReadsResponse> {
         // Bounded and parsed before any read: at most 64 of each, 128-hex block hashes and `txid:index` outpoints.
-        if request.reserve_blocks.len() > 64 || request.outpoints.len() > 64 {
+        if request.reserve_blocks.len() > 64 || request.outpoints.len() > PALW_ACCEPTANCE_READ_MAX_OUTPOINTS {
             return Err(RpcError::General("at most 64 reserve blocks and 64 outpoints per request".into()));
         }
         let blocks = request.reserve_blocks.iter().map(|t| parse_hash64(t.trim(), "reserveBlocks")).collect::<RpcResult<Vec<_>>>()?;
@@ -5680,14 +5701,33 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // answers are assembled into one response, and this file already records what an answer
         // built from two chain points costs — see `fp_decode_rules_armed` below.
         let session = self.consensus_manager.consensus().unguarded_session();
-        let ((lock_point, lock_daa, locked_outpoints), facts, class_profile) = session
+        let flow_context = Arc::clone(&self.flow_context);
+        let ((lock_point, lock_daa, locked_outpoints), facts, class_profile, local_outpoints) = session
             .spawn_blocking(move |c| -> Result<_, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+                let probes = if class_id.is_none() {
+                    flow_context.palw_reserved_successor_probes(PALW_ACCEPTANCE_READ_MAX_OUTPOINTS)
+                } else {
+                    Vec::new()
+                };
+                let parents = (!probes.is_empty()).then(|| c.get_virtual_parents());
                 let locked = c.palw_locked_bond_outpoints_with_point_v1()?;
                 let facts = class_id.and_then(|class_id| c.palw_producer_facts_v2(class_id, bond));
                 // ADR-0118 Decision 3: the class's registered profile says which form its jobs
                 // commit their prompt ids in (a held class: Merkle on every network).
                 let class_profile = class_id.and_then(|class_id| c.palw_registered_class_carriage_v1(class_id)).map(|(p, _)| p);
-                Ok((locked, facts, class_profile))
+                let local_outpoints = if let Some(parents) = parents {
+                    // Equal DAA and sink alone do not identify a DAG's virtual UTXO set.
+                    let confirmed = c
+                        .get_palw_acceptance_reads_v1(Vec::new(), probes.clone())
+                        .ok()
+                        .filter(|_| c.get_virtual_parents() == parents)
+                        .map(|view| palw_confirmed_fee_successors(locked.0, locked.1, &parents, &probes, view))
+                        .unwrap_or_default();
+                    flow_context.palw_reserved_outpoints_at(&confirmed)
+                } else {
+                    flow_context.palw_reserved_outpoints()
+                };
+                Ok((locked, facts, class_profile, local_outpoints))
             })
             .await
             .map_err(|e| RpcError::General(format!("native collateral state unavailable: {e}")))?;
@@ -5695,7 +5735,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // (audit3 H3 + H12). A wallet that reads only the first spends the panel's fee outpoint.
         let mut locked_bond_outpoints: Vec<String> = locked_outpoints
             .into_iter()
-            .chain(self.flow_context.palw_reserved_outpoints())
+            .chain(local_outpoints)
             .map(|o| format!("{}:{}", o.transaction_id, o.index))
             .collect();
         locked_bond_outpoints.sort_unstable();
@@ -8951,6 +8991,40 @@ mod submit_block_shutdown_tests {
             Ok(SubmitBlockResponse { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::BlockInvalid) })
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn palw_fee_successors_require_matching_ledger_and_exact_response() {
+    use kaspa_consensus_core::tx::{ScriptPublicKey, UtxoEntry};
+    let point = kaspa_hashes::Hash64::from_u64_word(42);
+    let other = kaspa_hashes::Hash64::from_u64_word(43);
+    let first = TransactionOutpoint::new(point, 1);
+    let second = TransactionOutpoint::new(other, 2);
+    let parents: kaspa_consensus_core::BlockHashSet = [point].into_iter().collect();
+    let mut view = PalwAcceptanceReadsV1 {
+        virtual_parents: parents.clone(),
+        sink: point,
+        virtual_daa: 99,
+        reserve_balances: vec![],
+        outpoints: vec![(first, Some(UtxoEntry::new(1, ScriptPublicKey::default(), 1, false))), (second, None)],
+    };
+    let confirmed = |v| palw_confirmed_fee_successors(point, 99, &parents, &[first, second], v);
+    assert_eq!(confirmed(view.clone()), vec![first]);
+    view.sink = other;
+    assert!(confirmed(view.clone()).is_empty());
+    view.sink = point;
+    view.virtual_daa += 1;
+    assert!(confirmed(view.clone()).is_empty());
+    view.virtual_daa -= 1;
+    view.virtual_parents.insert(other);
+    assert!(confirmed(view.clone()).is_empty());
+    view.virtual_parents.remove(&other);
+    view.outpoints.reverse();
+    assert!(confirmed(view.clone()).is_empty());
+    view.outpoints.reverse();
+    view.outpoints.pop();
+    assert!(confirmed(view).is_empty());
 }
 
 #[cfg(test)]

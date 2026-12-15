@@ -52,7 +52,7 @@ use kaspa_p2p_mining::rule_engine::MiningRuleEngine;
 use kaspa_utils::iter::IterExtensions;
 use kaspa_utils::networking::PeerId;
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use std::{collections::hash_map::Entry, fmt::Display};
 use std::{
@@ -535,6 +535,96 @@ mod tests {
         assert!(all.contains(&configured), "the configured --palw-fee-outpoint must be answerable");
     }
 
+    #[test]
+    fn fee_reservations_require_a_live_unambiguous_successor() {
+        let point = |i| TransactionOutpoint::new(TransactionId::from_u64_word(i), 0);
+        let book = ReservedOutpoints::default();
+        book.reserve_successor(point(1), point(2));
+        assert_eq!(book.all(), [point(2)]);
+        assert!(book.successor_probes(64).is_empty());
+        book.reserve_successor(point(2), point(3));
+        book.reserve_successor(point(2), point(3));
+        let old = book.successor_probes(64);
+        assert_eq!(old, [point(3)]);
+        assert_eq!(book.project(&old), [point(3)]);
+        book.reserve_successor(point(3), point(4));
+        assert_eq!(book.project(&old), book.all(), "pending change arrived during the read");
+        book.reserve_successor(point(3), point(5));
+        book.reserve_successor(point(3), point(4));
+        assert!(book.successor_probes(64).is_empty());
+        assert_eq!(book.project(&[point(4)]), book.all(), "replacement is ambiguous");
+        let many = ReservedOutpoints::default();
+        for i in 0..64 {
+            many.reserve(point(i));
+            many.reserve_successor(point(i), point(i + 100));
+        }
+        assert_eq!(many.successor_probes(64).len(), 64);
+        many.reserve(point(64));
+        many.reserve_successor(point(64), point(164));
+        assert!(many.successor_probes(64).is_empty());
+        assert_eq!(many.all().len(), 130);
+    }
+
+    #[test]
+    #[ignore = "requires T12_FEE_AUDIT, audited spent, live and unknown rows"]
+    fn fee_reservations_replay_public_history() {
+        let parse = |s: &str| {
+            let (id, index) = s.split_once(':').unwrap();
+            TransactionOutpoint::new(id.parse().unwrap(), index.parse().unwrap())
+        };
+        let data = std::fs::read_to_string(std::env::var("T12_FEE_AUDIT").unwrap()).unwrap();
+        let book = ReservedOutpoints::default();
+        let mut expected = Vec::new();
+        let mut live = Vec::new();
+        for line in data.lines() {
+            let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+            match fields.as_slice() {
+                ["spent", from, to] => {
+                    book.reserve(parse(from));
+                    book.reserve_successor(parse(from), parse(to));
+                }
+                ["live", point, count] => {
+                    live.push((parse(point), count.parse::<usize>().unwrap()));
+                    expected.push(parse(point));
+                }
+                ["unknown", point] => {
+                    book.reserve(parse(point));
+                    expected.push(parse(point));
+                }
+                _ => panic!("invalid fee audit record"),
+            }
+        }
+        let full = book.all();
+        let probes = book.successor_probes(64);
+        assert_eq!((full.len(), probes.len(), expected.len()), (763, 3, 7));
+        live.sort_by_key(|(_, n)| *n);
+        assert_eq!(live.iter().map(|(_, n)| *n).collect::<Vec<_>>(), [209, 232, 315]);
+        for (tip, count) in live {
+            assert!(probes.contains(&tip));
+            let remaining: Vec<_> = probes.iter().copied().filter(|p| *p != tip).collect();
+            let restored = book.project(&remaining);
+            assert_eq!(restored.len(), 7 + count);
+            assert!(expected.iter().all(|p| restored.contains(p)));
+        }
+        expected.sort_unstable_by_key(|p| (p.transaction_id, p.index));
+        assert_eq!(book.project(&probes), expected);
+        assert_eq!(book.project(&[]), full);
+        assert_eq!(book.all(), full);
+        assert_eq!(book.inner.read().len(), 763);
+        let bytes = |entries: &[TransactionOutpoint]| {
+            let rows = entries.iter().map(|p| format!(r#""{}:{}""#, p.transaction_id, p.index)).collect::<Vec<_>>();
+            rows.join(",").len() + 2
+        };
+        println!(
+            "fee audit: JSON array bytes {} -> {}, retained rows {}, capacity {}, link bytes per entry {}",
+            bytes(&full),
+            bytes(&expected),
+            full.len(),
+            book.inner.read().capacity(),
+            std::mem::size_of::<FeeLinks>()
+        );
+    }
+
     /// **One peer's `found: false` must not end a node's life** (audit3 H2/H9).
     ///
     /// The server holds exactly one pruning-point snapshot and serves it only on an exact match, so
@@ -862,18 +952,92 @@ impl Drop for IbdRunningGuard {
 /// testable instead of being three lines inside `FlowContext`.
 #[derive(Default)]
 pub struct ReservedOutpoints {
-    inner: RwLock<std::collections::HashSet<kaspa_consensus_core::tx::TransactionOutpoint>>,
+    // Append-only. Indices stay stable even as the table grows, so recording a
+    // link never requires another copy of either 64-byte transaction ID.
+    inner: RwLock<indexmap::IndexMap<TransactionOutpoint, FeeLinks>>,
+}
+
+#[derive(Default)]
+struct FeeLinks {
+    previous: FeeLink,
+    next: FeeLink,
+}
+
+#[derive(Default, Copy, Clone, PartialEq)]
+enum FeeLink {
+    #[default]
+    Unknown,
+    Unique(usize),
+    Conflicting,
+}
+
+impl FeeLink {
+    fn record(&mut self, index: usize) {
+        *self = match *self {
+            Self::Unknown => Self::Unique(index),
+            Self::Unique(existing) if existing == index => *self,
+            _ => Self::Conflicting,
+        };
+    }
 }
 
 impl ReservedOutpoints {
-    pub fn reserve(&self, outpoint: kaspa_consensus_core::tx::TransactionOutpoint) {
-        self.inner.write().insert(outpoint);
+    pub fn reserve(&self, outpoint: TransactionOutpoint) {
+        self.inner.write().entry(outpoint).or_default();
     }
 
-    pub fn all(&self) -> Vec<kaspa_consensus_core::tx::TransactionOutpoint> {
-        let mut out: Vec<_> = self.inner.read().iter().copied().collect();
-        out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
+    fn reserve_successor(&self, previous: TransactionOutpoint, next: TransactionOutpoint) {
+        let mut state = self.inner.write();
+        let prior = state.get_index_of(&previous);
+        state.entry(next).or_default();
+        let Some(prior) = prior else { return };
+        if previous != next {
+            let current = state.get_index_of(&next).unwrap();
+            state[prior].next.record(current);
+            state[current].previous.record(prior);
+        }
+    }
+
+    fn successor_probes(&self, limit: usize) -> Vec<TransactionOutpoint> {
+        let state = self.inner.read();
+        let mut probes = Vec::new();
+        for (index, (point, links)) in state.iter().enumerate() {
+            let FeeLink::Unique(previous) = links.previous else { continue };
+            if links.next == FeeLink::Unknown && state[previous].next == FeeLink::Unique(index) {
+                // Never let hash iteration or truncation choose whose locks to hide.
+                if probes.len() == limit {
+                    return Vec::new();
+                }
+                probes.push(*point);
+            }
+        }
+        probes
+    }
+
+    fn project(&self, confirmed_successors: &[TransactionOutpoint]) -> Vec<TransactionOutpoint> {
+        let state = self.inner.read();
+        let mut consumed = HashSet::new();
+        for successor in confirmed_successors {
+            let Some(mut current) = state.get_index_of(successor) else { continue };
+            // A new submission or replacement can arrive during the ledger read.
+            if state[current].next != FeeLink::Unknown {
+                continue;
+            }
+            while let FeeLink::Unique(previous) = state[current].previous {
+                if state[previous].next != FeeLink::Unique(current) || !consumed.insert(previous) {
+                    break;
+                }
+                current = previous;
+            }
+        }
+        let mut out: Vec<_> = state.keys().enumerate().filter_map(|(i, p)| (!consumed.contains(&i)).then_some(*p)).collect();
+        drop(state);
+        out.sort_unstable_by_key(|outpoint| (outpoint.transaction_id, outpoint.index));
         out
+    }
+
+    pub fn all(&self) -> Vec<TransactionOutpoint> {
+        self.project(&[])
     }
 }
 
@@ -2194,6 +2358,23 @@ impl FlowContext {
     /// the configured `--palw-fee-outpoint` and every rolling successor are declared.
     pub fn palw_reserve_outpoint(&self, outpoint: kaspa_consensus_core::tx::TransactionOutpoint) {
         self.palw_reserved_outpoints.reserve(outpoint);
+    }
+
+    /// Record the actual input and change from a locally submitted fee payment.
+    /// An unreserved input does not establish a fee lineage.
+    pub fn palw_reserve_successor(&self, previous: TransactionOutpoint, next: TransactionOutpoint) {
+        self.palw_reserved_outpoints.reserve_successor(previous, next);
+    }
+
+    /// Probe only endpoints that can establish a known local fee lineage.
+    pub fn palw_reserved_successor_probes(&self, limit: usize) -> Vec<TransactionOutpoint> {
+        self.palw_reserved_outpoints.successor_probes(limit)
+    }
+
+    /// Wallet-facing projection from successor outpoints proven present at the
+    /// response's selected ledger. The reservation set remains available for reorg.
+    pub fn palw_reserved_outpoints_at(&self, confirmed_successors: &[TransactionOutpoint]) -> Vec<TransactionOutpoint> {
+        self.palw_reserved_outpoints.project(confirmed_successors)
     }
 
     /// Everything this node has reserved, for the wallet-facing RPC.
