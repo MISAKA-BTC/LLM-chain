@@ -148,3 +148,20 @@ B/archive-tests.log は終了した55e29f0c2の旧テスト実行ファイル5�
 - E/accounting26 の入力、blocks.sha256（SHA-256 b7035fb35277fc8a2be02ce2ebc4780915cd5eb2fb0f05beab7eb66e5123d83f）、verify-fees.py、result-01.json。初回のSSH接続タイムアウト後に再取得。91ブロックの保存資料から54件の手数料入力と収載元を突合。45件の合流先における46出力が金額・宛先とも一致。通常手数料計40,876,110 sompi、Worker 36,788,515、Validatorプール4,087,595。Validatorへの個別支払は未確認。DAA 30559の2収載元を合算して丸めるとWorkerが1 sompi不足、30520・30572・30585・30598の同一収載元で取引別に丸めると各1 sompi過大。
 - 6e41e826b65a966d5e586101648f5e6c3892c259、tree 535b1bc9851f10bdfc835bd52fc90ff99a94e384。合成した両枝で通常coinbase出力とpool、UTXO差分の往復・二重適用拒否を確認する試験。実DAG・元取引の再受理は別。ノード回帰は追加2テストを含むこの版で行う。c859bcf98とのRust差分はテスト専用2ファイル。既存ビルドの本体ソースを更新しない。
 - fc9162542、Node 24以降で node wasm/tests/t12-unsigned-batch.mjs B/overlap.json B/c859bcf98-native.json B/対象版 を実行。Bは実パスに置き換える。3組のJS・WASMを読み、独立した35プロセスで元入力、別額、アドレス対照、native照合・再呼出・不正入力拒否を確認。元の拒否はAPI呼出の明示的な失敗だけを合格にする。生成成功数には含めない。入力・ドライバー・全成果物の実行前後のSHAを照合。先行版と新規の比較用JSONによる負例 B/cc63f9be0/cross-negative-02.json は終了1。過大mass拒否12、正例成功12だが再呼出を含む3種の検査が失敗したので、総合結果を不合格とした。
+
+## 07:03、07:11版と07:17時点の照合
+
+- E/inbox/audit-24dni4p8 の指示書SHA-256 65c91341c10faf1a872f1796fa1b1b0ad446e89a0f407210da594435dc40466f。validator27 の先頭通過59件を E/validator27/reconcile.py で照合、追加出力0。旧33件の手数料計43,236,679と現行のvalidator枠4,087,595 sompiは受取額を表さない。DAA30609で未到来の32区間あり。E/validator27/result-01.json。旧権利を含む品質台帳の再生は未実施。
+- c9ff7013a と整形 fdd58e713 は30484→30485、同DAA、30487、飛越しの回帰。使用した旧100、新700の金額・参加率は合成。Borshの再読と実DB再起動を分ける。0f25b7e4018f087181f07518e3bc8013b2eeb0a3 ではExplorerの投票終了、native移行、DNS個別判定欠落、reserve既知0を分離。同DAA別hashによる推定を排除。独立レビュー指摘を再確認、node --check と native-settlement.cjs は終了0（E/scan-01.log）。旧枝フィードと複数出力表示は次差分。
+- E/inbox/audit-781ymff6 の指示書SHA-256 b3ed7fbf512cf6bd282da947057a8835d9998f1891a5dddac026055d2f0c6c6a。累計24件。E/gaps28/sha256 と4資料を固定。15時間の通常監視欠測8件は更新0の整理中と時刻が重なる。9回の走査開始からGHOSTDAG更新ログまで28.498〜108.854秒。個別に確認できた状態照会失敗はseat5の6,122.393、6,033.631 ms。通常監視の失敗メソッドと因果は未確定。IBDの送信予約拒否はrelay95 802、node0 915、seat7 953、seat5 0。再試行を含み得る。予約量はwire長と区別。
+- f96795704 は走査・DB書込の時間を解放後に記録、getPalwNodeStatusは1秒以上の完了時だけDEBUGで状態読取の区間を記録。import_usは起動待ち・配車・メタデータ読取を含む。キャンセル時は呼出側で追跡する。a5e321fa473e33b1935dc902d1152ad02433edb8 は論理枠拒否2件と全体枠拒否1,732件の先頭・末尾を試験専用の予算で再現。要求7,491,124,906 Bを実割当せず、拒否前後の予約と解放後の再試行を検査。両差分は独立静的レビュー済み。ソースtree bbf6b3be7c9ed885490adae3757248e0e4abe214 は試験用。ノード回帰、再起動、同時観測、選択状態の実機比較は保留。
+
+### SDK-024のローカル判定
+
+c859bcf98cd8290cbc3da187ca17d317f54611f6 のB/results.jsonlでnative 614.500秒、WASM 1086.800秒、いずれも終了0。Wallet 65件と通常除外の実データ1件を別実行して成功。Node 25.8.2、fc9162542 の35プロセス、B/c859bcf98/verification-01.json は終了0。アドレス8、元金額1,000,000 sompiのMass拒否12（作成成功0）、対照100,000,000 sompi成功12、6口座73出力の比較・再呼出3。Rust参照と未署名取引のID・手数料・Mass・釣銭・入出力額が一致。署名・送信なし。検査前後のJS/WASMは同一。Web 2種のこの測定はNode ESM。ブラウザと配布後の判定は別。速さの改善は主張しない。
+
+|B/c859bcf98 のWASM|SHA-256|
+|---|---|
+|nodejs-sdk|9782f9240e288cb9c02828aa246b7aa4d87c4041045d19e79fde2718197f0356|
+|web-sdk|bf0d62189693d1b94b682491187ef388643dbd32514f37b98ad29fcf23f11d97|
+|web-core|5750749a69c7b2ec1a0d649c0046b8e6c59ad5f0ff25e1b6d5186ef395acea04|
