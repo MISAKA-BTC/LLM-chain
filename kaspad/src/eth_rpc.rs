@@ -240,52 +240,8 @@ impl EthProvider for NodeEthProvider {
     }
 
     async fn account_at(&self, address: [u8; 20], block: BlockId) -> EthResult<Option<kaspa_consensus_core::evm::EvmAccountSnapshot>> {
-        // Resolve the selector → L1 block hash → that block's EVM snapshot (H-04).
-        // safe/finalized read certified canonical prefix heads; a
-        // numeric/earliest tag reads the historical block. Fail CLOSED if the
-        // resolved block has no snapshot (pruned / pre-activation) so a caller
-        // never silently gets latest state for a historical query.
         let session = self.consensus_manager.consensus().session().await;
-        session
-            .spawn_blocking(move |c| -> EthResult<Option<kaspa_consensus_core::evm::EvmAccountSnapshot>> {
-                let target = kaspa_consensus_core::evm::EvmAddress::from_bytes(address);
-                with_resolved_state_selector(c, &block, |l1| {
-                    // Selector did not resolve to a known block (e.g. a future number) ⇒ no account.
-                    let Some(l1) = l1 else {
-                        if matches!(&block, BlockId::Tag(t) if matches!(t.as_str(), "safe" | "finalized" | "latest" | "pending")) {
-                            return Err(EthRpcError::server("requested executed EVM head unavailable"));
-                        }
-                        return Ok(None);
-                    };
-                    // C-01 S7 (audit H-03): when the resolved block IS the canonical head, answer from
-                    // the O(1) flat point-lookup instead of materializing the full state. `Stale` (flat
-                    // store not at the head) falls through to the authoritative path below.
-                    if l1 == c.get_sink()
-                        && let Ok(kaspa_consensus_core::evm::FlatHeadAccount::AtHead(acct)) = c.get_evm_flat_account_at_head(target)
-                    {
-                        return Ok(acct);
-                    }
-                    // Hot path: the full snapshot is still in the reorg window (prefix 206).
-                    // §12: past the window the snapshot is pruned but the state is
-                    // reconstructable from the checkpoint/diff history — fall back to that.
-                    // Fail CLOSED throughout so a historical query never silently reads
-                    // latest (or empty) state.
-                    let snapshot = match c.get_evm_state_snapshot_of(l1) {
-                        Ok(Some(snap)) => Some(snap),
-                        Ok(None) | Err(_) => match c.reconstruct_evm_state_at(l1) {
-                            // Reconstructed + state-root-verified historical state (§12.4).
-                            Ok(Some(snap)) => Some(snap),
-                            // `l1` is not an EVM block (pre-activation): all accounts are the
-                            // empty genesis state ⇒ no entry for this address.
-                            Ok(None) => None,
-                            // EVM block but its history is not retained here, or is corrupt.
-                            Err(e) => return Err(EthRpcError::server(format!("EVM state unavailable at the requested block: {e}"))),
-                        },
-                    };
-                    Ok(snapshot.and_then(|snap| snap.accounts.into_iter().find(|a| a.address == target)))
-                })
-            })
-            .await
+        session.spawn_blocking(move |c| read_account_at(c, address, &block)).await
     }
 
     async fn eth_call(&self, req: EthCallRequest, block: BlockId) -> EthResult<Vec<u8>> {
@@ -1162,6 +1118,54 @@ fn with_resolved_state_selector<T>(
         }
     };
     then(l1)
+}
+
+/// Resolve account queries without treating a missing historical index or
+/// snapshot as evidence that the requested account is absent.
+fn read_account_at(
+    c: &(impl kaspa_consensus_core::api::ConsensusApi + ?Sized),
+    address: [u8; 20],
+    block: &BlockId,
+) -> EthResult<Option<kaspa_consensus_core::evm::EvmAccountSnapshot>> {
+    use kaspa_consensus_core::evm::{EvmAddress, FlatHeadAccount};
+
+    let target = EvmAddress::from_bytes(address);
+    with_resolved_state_selector(c, block, |l1| {
+        let Some(l1) = l1 else {
+            let number = match block {
+                BlockId::Number(number) => *number,
+                BlockId::Tag(tag) if tag == "earliest" => 0,
+                // The local hash index cannot distinguish a pruned mapping from
+                // an unknown hash. Neither establishes an empty account.
+                BlockId::Hash { .. } => return Err(EthRpcError::server("requested EVM block hash is unknown or its history is unavailable")),
+                BlockId::Tag(_) => return Err(EthRpcError::server("requested executed EVM head unavailable")),
+            };
+            let head = c
+                .get_evm_header_of(c.get_sink())
+                .map_err(|e| EthRpcError::server(format!("EVM head read: {e:?}")))?
+                .ok_or_else(|| EthRpcError::server("requested executed EVM head unavailable"))?;
+            if number > head.evm_number {
+                return Ok(None);
+            }
+            return Err(EthRpcError::server(format!("EVM history unavailable at block {number}")));
+        };
+        // The flat reader only represents the current head. If the sink moved
+        // during the read, use the snapshot of the originally resolved block.
+        if l1 == c.get_sink()
+            && let Ok(FlatHeadAccount::AtHead(account)) = c.get_evm_flat_account_at_head(target)
+            && l1 == c.get_sink()
+        {
+            return Ok(account);
+        }
+        let snapshot = match c.get_evm_state_snapshot_of(l1) {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) | Err(_) => c
+                .reconstruct_evm_state_at(l1)
+                .map_err(|e| EthRpcError::server(format!("EVM state unavailable at the requested block: {e}")))?
+                .ok_or_else(|| EthRpcError::server("EVM state unavailable at the requested block"))?,
+        };
+        Ok(snapshot.accounts.into_iter().find(|account| account.address == target))
+    })
 }
 
 /// Simulation requires an executed target. Missing certified heads are local
