@@ -87,7 +87,9 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
     };
     let initial_plan = EmergencyPlan { restrictions: h(200), frozen_policy: h(201), successor_policy: h(202),
         successor_descriptor: h(203), minimum_notice: 3 };
-    let total = Resources([500_000; 6]);
+    // The sixth dimension is retained bytes across both phases, not per-block Mass.
+    // Keep all 12 carriers until the history retention contract releases them.
+    let total = Resources([500_000, 500_000, 500_000, 500_000, 500_000, 1 << 20]);
     let policy = Policy { plan: &initial_plan, enrolled: h(100), payer: context, total, storage_mass: 500_000, slh_verify_work: 127 };
     let plan = EmergencyPlan { restrictions: policy.restrictions().unwrap(), ..initial_plan };
     let mut freeze = FrozenDecision {
@@ -100,7 +102,9 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
     freeze.authority = Authority::FreezeMlDsa87 { plan: enrolled };
     let mut policy = Policy { plan: &plan, enrolled, payer: Context { plan: enrolled, ..context }, ..policy };
     let zero = Resources([0; 6]);
-    let reserved = Reservations { used: zero, tb1: zero, court: zero, gc2: zero, storage_mass: 0 };
+    let mut reserved = Reservations { used: zero, tb1: zero, court: zero, gc2: zero, storage_mass: 0 };
+    let mut peak_transient = 0;
+    let mut saw_insufficient_stock = false;
     let mut history = BTreeSet::from([freeze.parent]);
     let mut parent = freeze.parent;
     let branch = |parent| Window {
@@ -152,6 +156,18 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
             }
             let effect = preview(&current, &params, &policy, &block, &decision, &populated).unwrap();
             assert_eq!(effect.required.0[2], 254);
+            let stock = reserved.used.0[5].checked_add(effect.required.0[5]).unwrap();
+            // Hold the other 548,576 bytes for previously booked obligations.
+            // A 500,000-byte free lane cannot retain both decisions' entire history.
+            if stock > 500_000 && !saw_insufficient_stock {
+                let mut limited = reserved;
+                limited.gc2.0[5] = total.0[5] - 500_000;
+                let full = Block { reserved: limited, ..block };
+                assert!(preview(&current, &params, &policy, &full, &decision, &populated).is_err());
+                saw_insufficient_stock = true;
+            }
+            reserved.used.0[5] = stock;
+            peak_transient = peak_transient.max(effect.required.0[1]);
             assert!(effect.required.0[1] < 500_000);
             assert_eq!(effect.fee, 100_000);
             effect.apply(&mut current, &mut funds).unwrap();
@@ -188,6 +204,8 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
         }
         let effect = preview(&current, &params, &policy, &block, &decision, &populated).unwrap();
         assert_eq!(effect.required.0[2], 127);
+        peak_transient = peak_transient.max(effect.required.0[1]);
+        reserved.used.0[5] = reserved.used.0[5].checked_add(effect.required.0[5]).unwrap();
         let effect = Effect::restore(&borsh::to_vec(&effect).unwrap()).unwrap();
         effect.apply(&mut current, &mut funds).unwrap();
         assert!(effect.apply(&mut current, &mut funds).is_err());
@@ -218,6 +236,10 @@ fn isolated_seven_seat_v2_collects_both_quorums_and_reverses_atomic_apply() {
     }
     assert_eq!(current.successor().unwrap().votes.len(), 5);
     assert_eq!(current.successor().unwrap().policy, plan.successor_policy);
+    assert!(saw_insufficient_stock);
+    assert!(reserved.used.0[5] <= total.0[5]);
+    assert!(peak_transient <= params.max_block_mass);
+    eprintln!("isolated recovery V2: 12 carriers, peak transient Mass {peak_transient}, retained bytes {}", reserved.used.0[5]);
     assert_eq!(current.nonce(), 12);
     assert_eq!(funds[&point].amount, 98_800_000);
     prior_apply.unwrap().undo(&mut current, &mut funds).unwrap();
