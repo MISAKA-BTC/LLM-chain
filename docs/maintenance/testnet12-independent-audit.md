@@ -64,30 +64,55 @@ done
 
 | ID | 修正commit | 状況と参照 | 残る実動確認 |
 |---|---|---|---|
-| T12-IBD-001 | `b6d5747da0c96de4f902cad396ce1f665a98d7c6`、`ba3649c82fe545c6c3c32c1aaa66f523a52476bc` | 初回・差分後のページ取得と起動前容量診断。Mac `ibd52.j9s1QN9A/test.log` の境界値を含む22件成功 | 旧peer混在、空DB・差分後の候補検証、切断再接続、Pruned・Archival |
+| T12-IBD-001 | `b6d5747da0c96de4f902cad396ce1f665a98d7c6`、`ba3649c82fe545c6c3c32c1aaa66f523a52476bc` | 初回・差分後のページ取得と起動前容量診断。`073e6de86`・`6624fac47` で検証DBの設定と予約を統一。Mac `ibd52.j9s1QN9A/test.log` の境界値を含む22件成功 | 旧peer混在、空DB・差分後の候補検証、切断再接続、Pruned・Archival |
 | T12-MINER-002 | `0eb5e145f52f2a0b4592e61242d8b87bfcfbc847` | Linux CのBASE直接・REALマージ未認可回帰 | 既存役務の搬送、認可前後の通常worker |
-| T12-OBS-003 | 変更なし | 競合時刻の観測のみ | 中継遅延、親待ちの切り分け |
-| T12-EVM-004 | `416e4184bc9d257dfa9b44439712cd94d956ba9c` | 履歴の欠落と実在状態にない口座を区別 | old DBの番号・hashとRPC照合 |
-| T12-PRUNE-005 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf`、`8bf5838a7f7fcffbc735dfd57a1f4a1b90d66fb7` | Linux PでCourt pinの比較。小入力で初回2,586 µs、常駐125 µs、再利用1,990 B | 公開規模の冷起動で予約不足。解消未確認 |
+| T12-OBS-003 | `e6921b1ff` | 親要求・応答・復号と親待ちを分離。重複受信で待機開始を更新しない | 複数peerでの遅延・欠測の原因特定 |
+| T12-EVM-004 | `416e4184bc9d257dfa9b44439712cd94d956ba9c` | Linux Hで履歴の欠落と実在状態にない口座を区別 | old DBの番号・hashとRPC照合 |
+| T12-PRUNE-005 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf`、`8bf5838a7f7fcffbc735dfd57a1f4a1b90d66fb7` | `1732c8fba`・`853cebf55` で専有時のみ検証済みの対向行を解放し再試行。Linux Pは先行版のCourt pinの比較。小入力で初回2,586 µs、常駐125 µs、再利用1,990 B | 公開規模の冷起動で予約不足。解消未確認 |
 | T12-OBS-006 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf` | 排他時間・submitの計測を追加 | 競合中のp99、RPCとの因果は未確定 |
 | T12-STUDIO-007 | Studio `062a2394d691db546b0433441bec17be24dbb7a6` | 別リポジトリ。探索12件成功 | 再梱包したdebの起動と再起動 |
 | T12-RET-008 | `bf20a304a523380bb0710eae34cdbf0a47efaad4` | Linux Sで保存枠21件成功。推論前の予約、書込時再確認 | 低空き競合と連続2 Jobの実測 |
 | T12-RPC-009 | `3a1f57db4b0ca600a76ec6ec656a6252e21bb91b` | Linux CでG14経路と同時点の認可を区別 | 公開旧Claimの表示 |
 | T12-OPS-010 | `0cac27646390b7aa653501febb1737f31d62e629` | Linux Cと4台照合用Preflight 27件成功 | 適格者の実受領、会計・決済再開 |
-| T12-RPC-011 | 変更なし | NotImplementedを確認 | 未提供の2照会を同期完了の根拠にしない |
+| T12-RPC-011 | 変更なし | 既存のエラー契約を維持。getHeadersのgRPCはhashのみで現clientが空配列に復号。getSubnetworkのgasLimitは根拠未定 | 未提供の2照会を同期完了の根拠にしない |
 | T12-OBS-012 | `35af471b1dcc09a712fa235ede062b1c68e8f811` | Linux PとMacの保存30件の分類照合 | 選択親変更時のログ |
 | T12-CLI-013 | `ac061e417b5a73284abd8f55f15d2aa0182fa9f2` | Mac M、CLI実行ファイルの経済表示回帰 | 配布版への反映 |
-| T12-RPC-014 | `91720cf1f671ceabdd881ca54ff91b309401ac55` | Macの独立した判定試験。IR以外は根の実測不一致と断定しない | 実行環境別の表示 |
+| T12-RPC-014 | `91720cf1f671ceabdd881ca54ff91b309401ac55` | Linux HとMacの判定試験。IR以外は根の実測不一致と断定しない | 実行環境別の表示 |
 | T12-RPC-015 | `e8e9d383d1461822721106c3ab0ade74aa888052` | Mac M、RPC 36件成功。バイナリ形式は別途切出し試験 | 公開28件の再取得 |
 | T12-WALLET-016 | `8c008226025de3d9b857a3b21a950a0c00792892` | Mac M、Wallet 51件成功。経過500→499→500 | 再配布SDKの実画面 |
 
-Linux x86_64 `91720cf1f671ceabdd881ca54ff91b309401ac55` の `check48/`、offline・locked・test profile。次の3試験群は終了0。Mac Mは後述の `mac50.kHbMlSZ6/full.json` と個別ログで追跡する。
+Linux x86_64 `91720cf1f671ceabdd881ca54ff91b309401ac55` の `check48/`、offline・locked・test profile。次の6試験群、計74件が成功。Mac Mは後述の `mac50.kHbMlSZ6/full.json` と個別ログで追跡する。
 
 - S `storage.log` は kaspa-utils。SHA-256 `0543a383a91f9d8ced79c9dec63fdeb655c381493c4302357b07b2c6f69da783`。
 - C `court.log` は kaspa-consensus-core、evm・private-integration-config。SHA-256 `a6c5215ccebd91ac449c585d049da6d378a05420b2d9df8b2c15c900a3c58eb9`。
 - P `prune.log` は kaspa-consensus、evm・private-integration-config。SHA-256 `ad8f608f828ee09ca86eb52ceec13d88a56216f6f3e289e98f989fb73e364c50`。
 
-受信側の8 GB制限でIBD一時枠は214,748,364 B、検証DB単体が369,098,752 B。事前警告は固定値不足を示す。実行中の空き、予約競合と解放は引き続き既存の検査に従う。送信予約3,006,673,650 Bの不足とは別件。履歴整理は既予約1,225,239,558 Bと新規7,491,124,906 Bの計8,716,364,464 Bに対し、Native枠は8,644,798,868 B。常駐時だけの短縮では71,565,596 Bの不足を解消できない。
+- H `historical.log` は EVM RPC 6件とNode 19件。SHA-256 `34df5477b5c13e1d235e489bf687a20a2c91c5a17ec25ea5d249c0d0567b2f86`。
+- `paging.log` は6件、`routes.log` は2件。SHA-256 は順に `92dca5bed465cd2d9d3e29fcccf1817a2a2a00720e8f2ccaf3336c6d5228e0b4`、`4ba26833183846dbabaafa8a01e57dd434431fe19f7bf88e9347e4767f07d8a2`。
+
+### Devnet統合候補の追加確認
+
+Mac `853cebf5563a3cc9f8cd9ae30bd9679b5647d6b6`、`mac53.di5de1ri/` の `command54.json`、`tests54.log`、`complete54.json`、`*-all.log` を参照。最初のCargoは終了0。子プロセスの出力が混ざり単行の照合が失敗した。5本の同じ試験実行ファイルを再実行し、各親プロセスの開始件数と最終集計を照合した。通常除外の60秒周期GCを含め、Consensus 24、DB 3、Flows 8、P2P 6、Node 18の計59件成功。子専用のscratch workerを単独成功に数えない。途中集計 `rerun54.json` は子側の件数を拾ったため使用しない。最終集計 `complete54.json` のSHA-256は `d5cc12920bf6215ce92a4c8ab5dd5f92b67a26753e631c9c4984560149c3031a`。先行版の件数は加算しない。
+
+- 001　受信側8 GBのIBD一時枠は214,748,364 B。専用DBの一時増分予約は369,098,752 Bから184,549,376 Bへ。RocksDBが出力した設定、書込み・読戻し、競合拒否・最後の参照解放と再試行を確認。liveデータの実占有と他のspillとの競合は実履歴で再測定する。未確定世代の破棄・確定世代の読取りと再openの局所試験を確認。監査側の公開送信予約最大3,092,837,979 B、隔離Archivalの49,375ヘッダー後のTrustedData待ち120.708秒は別段階。送信側の構築・予約・キュー、受信、確定前後の再接続、DAA 508の宣言再評価を含む通し試験は未完。
+- 003　debugの親要求候補と実要求を区別。成功時のみ要求投入・応答・復号と検査の経過を出力。親待ちはpool登録から処理可能になるまで。選択枝の確定時間は含まない。
+- 005　固定64 MiBの子試験で、他の予約を保持したまま8,719,760 Bの復元が容量不足となり、専有状態7,656 Bを解放した後で同じ完全検証に成功。共有中・別の点・原本不一致・ロック競合時は解放しない。実際の異なる2集合の同時保護、大規模な両行cold、再充填中のGCとRPCの遅延は未実証。履歴整理は既予約1,225,239,558 Bと新規7,491,124,906 Bの計8,716,364,464 Bに対し、Native枠は8,644,798,868 B。常駐時だけの短縮では71,565,596 Bの不足を解消できない。
+
+### 12月16日　隔離Devnet成果物
+
+`mac53.di5de1ri/private54-artifacts.json` と `build54-command.json` はMacの隔離版 `853cebf5563a3cc9f8cd9ae30bd9679b5647d6b6` の記録。3本で埋め込みcommitと複製後のSHA-256を照合した。公開配布用には使用しない。
+
+| 成果物 | SHA-256 |
+|---|---|
+| misaka-rfc12-private-node | `e4600c6af7a6c389d807392c8f3088c4a05e65569fe29f81956e0ee7632aec4b` |
+| misaka | `72dbffc430048049f9a022faf4c8aaa5eab6f8eb9a3979453f6dfdeefb010b07` |
+| palw-evidence | `9b3a1bbd634a0c578e6f12b8a7dcbc94d2b04b6ec9268ab38444dbd7b6626b55` |
+
+旧実走版 `573fed011` と候補の `--print-paid-devnet-genesis` を同じ保存済みmanifestとROLE解除設定で照会。`metadata54-{base,candidate}.log` の18項目は `build.sourceCommit` だけが異なり、genesis `88c9809c40e1…`、Params ID、Schedule ID、private clock設定を含む他の全項目が一致。CLIの起動ヘルプを確認。証拠ツールは `--help` 未対応で終了1のため、独立した空ディレクトリで `redemption-sync` を実行し、書込み・除外0件、終了0を確認。実資料の搬送試験は別に必要。
+
+006の追加監査で、GHOSTDAG更新0件でも書込み保持下限108.854秒、別標本でgetPalwNodeStatusが6.122秒で時間切れ。走査・ロックの各時間、台帳と実行状態の世代、同じ時間帯のRPC待ちを次回照合する。今回の候補での解消は未確認。対象16件の後に届いたOBS-017（上限なし時のDB未計測0）は別件として追跡する。
+
+今回の反映先はDevnetのソースと次回用隔離バイナリ。旧DB、会期、鍵、実行中のサービスを変更していない。今回の試験から新規2 Claim・4台G14 Final・600秒や公開網の発効条件の充足を推定しない。
 
 ## T12-IBD-001　空DBと差分同期後の候補確認で切断（重大、公開で未解決）
 
