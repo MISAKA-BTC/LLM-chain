@@ -1,6 +1,8 @@
+import os
+from pathlib import Path
 import unittest
 
-from testnet12_epoch35_fees import source_fees, split, wallet_age
+from testnet12_epoch35_fees import inspect, source_fees, split, wallet_age
 
 
 def transaction(txid, source, fee):
@@ -11,6 +13,13 @@ def transaction(txid, source, fee):
 
 
 class Epoch35Fees(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("T12_EPOCH_ROOT"), "requires the pinned fee history")
+    def test_public_selected_path_and_worker_outputs(self):
+        result = inspect(Path(os.environ["T12_EPOCH_ROOT"]) / "epoch35")
+        self.assertEqual((result["blocks"], result["transactions"], result["sourceGroups"]), (1425, 328, 289))
+        self.assertEqual((result["diffPerBlock"], result["changedDaa"]), (5, 135))
+        self.assertFalse(result["validatorSettlementVerified"])
+
     def test_five_public_rounding_differences(self):
         for daa, left, right, reserve, outputs in [
             (30143, 723237, 704837, 142806, [634354, 650914]),

@@ -102,15 +102,19 @@ def reconcile(old, follow, fleet, verified):
     return ("\n".join(fixture) + "\n").encode(), summary
 
 
+def inspect(root):
+    raw = (root / "fees-03.txt").read_bytes()
+    require(sha256(raw).hexdigest() == OLD_SHA, "old fixture digest")
+    data = [read_pinned(root / "age34" / name, digest) for name, digest in PINS.items()]
+    return reconcile(raw.decode("ascii"), *data)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="directory containing fees-03.txt and age34/")
     parser.add_argument("--output", type=Path, required=True, help="new T12_FEE_FOLLOW file")
     args = parser.parse_args()
-    raw = (args.root / "fees-03.txt").read_bytes()
-    require(sha256(raw).hexdigest() == OLD_SHA, "old fixture digest")
-    data = [read_pinned(args.root / "age34" / name, digest) for name, digest in PINS.items()]
-    fixture, summary = reconcile(raw.decode("ascii"), *data)
+    fixture, summary = inspect(args.root)
     with args.output.open("xb") as output:
         output.write(fixture)
     print(json.dumps(dict(summary, fixtureSha256=sha256(fixture).hexdigest()), sort_keys=True))

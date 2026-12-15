@@ -1,7 +1,10 @@
 import copy
+from hashlib import sha256
+import os
+from pathlib import Path
 import unittest
 
-from testnet12_fee_follow import reconcile
+from testnet12_fee_follow import inspect, reconcile
 
 
 def fixture():
@@ -90,3 +93,12 @@ class FeeFollow(unittest.TestCase):
                     verified["root"] = "other"
                 with self.assertRaises(ValueError):
                     reconcile(old, follow, fleet, verified)
+
+
+@unittest.skipUnless(os.getenv("T12_AGE_ROOT"), "requires the T12 fee history and successor observations")
+class PublicFeeHistory(unittest.TestCase):
+    def test_rebuild_follow_fixture_without_writing_the_inputs(self):
+        fixture, summary = inspect(Path(os.environ["T12_AGE_ROOT"]))
+        self.assertEqual(sha256(fixture).hexdigest(), "ef35977bd6a57a19057e0d1f52fef175700006203ef420b2784175f41d4dd465")
+        self.assertEqual((summary["added"], summary["addedFeesSompi"]), (26, 19627556))
+        self.assertFalse(summary["liveReorgVerified"])
