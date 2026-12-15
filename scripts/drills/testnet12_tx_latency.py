@@ -625,7 +625,8 @@ def main():
     try:
         result = evaluate(attach_logs(json.loads(args.events.read_bytes()), args.event_log), [json.loads(f.read_bytes()) for f in args.reports])
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-        result = dict(status='BLOCKED', errors={'trace': str(error)}, qualifyingRuns=0)
+        result = dict(status='BLOCKED', errors={'trace': str(error)}, qualifyingRuns=0,
+                      withdrawalTargetStatus='UNOBSERVED', tx09EvidenceStatus='BLOCKED')
     print(json.dumps(result, allow_nan=False))
     return int(result['status'] == 'BLOCKED')
 

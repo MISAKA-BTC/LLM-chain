@@ -6,9 +6,21 @@ from palw_holder_metrics import TCP, describe, report, resource_row
 
 class HolderMetricsTests(unittest.TestCase):
     def test_nearest_rank_and_unobserved(self):
-        self.assertEqual(describe(list(range(100, 0, -1))), dict(count=100, p95=95, p99=99, maximum=100))
+        self.assertEqual(describe(list(range(100, 0, -1))), dict(count=100, p50=50, p95=95, p99=99, maximum=100))
         self.assertIsNone(describe([])['p99'])
         self.assertEqual(describe([0])['p99'], 0)
+
+    def test_waiting_and_cutoffs_do_not_shorten_or_inflate_completed_samples(self):
+        samples = [('queue_us', 1), ('waiting_scan_count', 1), ('waiting_scan_count', 1),
+                   ('queue_to_ready_us', 20), ('queue_to_submit_us', 40),
+                   ('queue_to_ready_censored_us', 200), ('epoch_changed_count', 1),
+                   ('submit_to_selected_censored_us', 300), ('shutdown_count', 1)]
+        data = report([f'palw-holder-sample-v1 metric=minimal_{name} value={value}' for name, value in samples])['metrics']
+        self.assertEqual(data['minimal_waiting_scan_count']['count'], 2)
+        self.assertEqual(data['minimal_queue_to_ready_us']['p99'], 20)
+        self.assertEqual(data['minimal_queue_to_submit_us']['p99'], 40)
+        self.assertEqual(data['minimal_submit_to_selected_censored_us']['maximum'], 300)
+        self.assertIsNone(data['minimal_submit_to_selected_us']['p50'])
 
     def test_poll_and_separate_waits(self):
         rows = [

@@ -8,8 +8,10 @@ All intervals are local. A schedule read includes cached reads, decoding and
 callback work. Process I/O covers the node, not just RocksDB. Queue time ends
 at first successful disposition check. Submission ends at first observed
 selected identical statement, including retries and observation delay.
-Authority starts at observed absence of signed resident authority. Incomplete
-waits have no duration. No inference of protocol deadlines or Final.
+Authority starts at observed absence of signed resident authority. Ready and dispatch waits are
+reported separately. Censored durations are lower bounds for incomplete
+waits and never included in completed percentiles. Unobserved waits have
+no duration. No inference of protocol deadlines or Final.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -24,6 +26,10 @@ SAMPLES = {
     'poll_thread_cpu_ns', 'authority_missing', 'authority_wait_us', 'gc2_queued_routes',
     'gc2_schedule_read_us', 'minimal_material_read_us', 'minimal_material_bytes',
     'minimal_queue_us', 'minimal_submit_attempt', 'minimal_submit_to_selected_us',
+    'minimal_queue_to_ready_us', 'minimal_queue_to_submit_us', 'minimal_waiting_scan_count',
+    'minimal_complete_without_submit_count', 'minimal_obsolete_count', 'minimal_epoch_changed_count',
+    'minimal_shutdown_count', 'minimal_queue_censored_us', 'minimal_queue_to_ready_censored_us',
+    'minimal_queue_to_submit_censored_us', 'minimal_submit_to_selected_censored_us',
     'court_credit_read_us',
 }
 RESOURCES = {
@@ -111,7 +117,7 @@ def observe(line, data, events):
 def describe(values):
     values.sort()
     n = len(values)
-    return dict(count=n, p95=values[(95*n-1)//100] if n else None,
+    return dict(count=n, p50=values[(n-1)//2] if n else None, p95=values[(95*n-1)//100] if n else None,
                 p99=values[(99*n-1)//100] if n else None, maximum=values[-1] if n else None)
 
 
