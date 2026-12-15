@@ -104,6 +104,14 @@ BASEは直接失格。別途14時11分〜16時11分 JST のREAL 21件では、�
 
 `6ba1ffdf0` ではsnapshot・tipごとのpin収集と拒否、マーカー解放、書込待ち、最初の排他時間、後段の処理区間とyield、遅いRPC提出を区別する。通常のsubmitはunguarded sessionを使用するため、RPC内部処理の時間をそのまま書込ロック待ちに換算しない。既存の検証済みキャッシュはblock・rootと、元のBorsh全体のローカルSHA-256が現存行に一致する場合だけ利用する。両者のSOURCE_METAの和集合、未取得時の削除保留、キャッシュ不在時の全検証と資源予約を維持。冷状態での予約不足とマーカー全走査は残る。キャッシュがある場合の比較、実負荷の排他時間とRPC遅延、実際のpruning進行は確認待ち。上限変更・公開適用なし。
 
+## 旧責任と容量監査の観測点
+
+公開監査の選択DAA 30,310では4台の報酬68行が一致。未認証Final 6件はNotCertified・ゼロ。正額62件の合計は18,852,985,889,712 sompiでhalted=true、移動0。別のReceiptLicensed 15件は各1席の期限内受領、Court 0、必要2名の容量監査待ち。監査元はBの `reviewed/verify-30310.py`。通常RPCから監査受領済み人数の0と1を識別できないため、未受領とは断定しない。
+
+- 選択親の `palw_capacity_audit_candidates_v1` と `palw_audit_pool_of_claim_v1` が元契約・対象者・受領済み席を照合する。候補なしには複数の理由がある。
+- `kaspad/src/palw_audit_duty.rs` が順番・再実行・判定を処理し、受領票をCourtキューで運ぶ。ローカル再現・送出と台帳受理を分ける。
+- `audit_status_of_v1` と `PalwAuditStatusV1::has_v1` で監査者別、`audited_at_v1` で定足数到達、`palw_capacity_audit_gate_v1` で期限の意味を照合。履歴は選択親とClaim IDを固定してbranch切替・再起動・両IBDで比較する。通常RPCの人数取得と実台帳での旧責任の再開・成熟は未確認。新規採掘のMAD2許可を旧契約の完了根拠にしない。
+
 ## 事前移行V1・復旧搬送V2　隔離実装の再監査
 
 手動提出は廃止。移行V1は `fc054d036` で拘束・登録競合と資料未取得を区別。`d5e55e215` で同一DAAでも異なる親子を受け付ける。旧POSITIONは `73cfaeb39`、照合表示は `1ed15318c`。旧所有者のまま保全対象を導出し、同じ入力票の照合を独立実行の証拠にしない。
