@@ -93,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def compare(chrome, assets, cases_json, driver):
+def compare(chrome, assets, cases_json, driver, *, success="pass:6:73", extra_stages=()):
     with tempfile.TemporaryDirectory(prefix="t12-unsigned-") as profile, PrivateServer(("127.0.0.1", 0), Handler) as server:
         server.authority = f"127.0.0.1:{server.server_port}"
         server.origin = "http://" + server.authority
@@ -132,9 +132,9 @@ def compare(chrome, assets, cases_json, driver):
                     raise
             if proc.returncode or not server.finished.is_set():
                 return "browser"
-            if b'<output id="result">pass:6:73</output>' in dom:
+            if f'<output id="result">{success}</output>'.encode() in dom:
                 return "pass"
-            for stage in ("load", "inputs", "trap", "dynamic-code", "refusal", "retry", "control", "parity", "network", "storage"):
+            for stage in ("load", "inputs", "trap", "dynamic-code", "refusal", "retry", "control", "parity", "network", "storage") + extra_stages:
                 if f'<output id="result">fail:{stage}</output>'.encode() in dom:
                     return stage
             return "incomplete"

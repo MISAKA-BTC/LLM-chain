@@ -1,13 +1,15 @@
 // Node 24+ offline only. Arguments: age34 directory, Node SDK binding directory,
 // optional --legacy for bindings predating PALW balance metadata (still must pass rollback).
 'use strict';
-const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { resolve } = require('node:path');
-const { createHash } = require('node:crypto');
-const { setTimeout: delay } = require('node:timers/promises');
-
-const [root, bindings, flag] = process.argv.slice(2);
+// Chrome serves this same file as its module driver with the mock installed before WASM.
+const browser = typeof window !== 'undefined' && typeof document !== 'undefined';
+const assert = browser ? Object.assign(ok => { if (!ok) throw new Error('check failed'); }, {
+    equal: (a, b) => { if (!Object.is(a, b)) throw new Error('mismatch'); },
+    match: (value, pattern) => { if (typeof value !== 'string' || !pattern.test(value)) throw new Error('bad id'); },
+}) : require('node:assert/strict');
+const delay = ms => new Promise(done => setTimeout(done, ms));
+const later = browser ? callback => setTimeout(callback, 0) : setImmediate;
+const [root, bindings, flag] = browser ? [] : process.argv.slice(2);
 const legacy = flag === '--legacy';
 let phase = 'fixtures';
 let socket;
@@ -25,6 +27,9 @@ const sink = () => score.toString(16).padStart(128, '0');
 const key = p => p.transactionId + ':' + p.index;
 
 function fixture() {
+    const { readFileSync } = require('node:fs');
+    const { resolve } = require('node:path');
+    const { createHash } = require('node:crypto');
     assert(root && bindings && (!flag || legacy));
     const hash = bytes => createHash('sha256').update(bytes).digest('hex');
     const manifest = readFileSync(resolve(root, 'sdk.sha256'));
@@ -108,7 +113,9 @@ function response(method, params, inputs) {
 
 function installTransport(inputs) {
     // No server, resolver or fallback socket. Fail closed if a binding bypasses the shim.
-    require('node:net').Socket.prototype.connect = globalThis.fetch = () => { throw new Error('network disabled'); };
+    if (!browser) {
+        require('node:net').Socket.prototype.connect = globalThis.fetch = () => { throw new Error('network disabled'); };
+    }
     class Replay extends EventTarget {
         static CONNECTING = 0;
         static OPEN = 1;
@@ -121,7 +128,7 @@ function installTransport(inputs) {
             assert(!socket);
             this.url = url;
             socket = this;
-            setImmediate(() => {
+            later(() => {
                 this.readyState = Replay.OPEN;
                 this.emit('open');
             });
@@ -132,7 +139,7 @@ function installTransport(inputs) {
             this['on' + type]?.(event);
         }
         send(frame) {
-            const raw = typeof frame === 'string' ? frame : Buffer.from(frame).toString();
+            const raw = typeof frame === 'string' ? frame : new TextDecoder().decode(frame);
             // Echo the wire ID without passing a potentially 64-bit number through Number.
             const request = JSON.parse(raw, (name, value, ctx) => name === 'id' ? ctx.source : value);
             lastMethod = request.method;
@@ -140,7 +147,7 @@ function installTransport(inputs) {
             const params = response(request.method, request.params, inputs);
             const body = JSON.stringify({method: request.method, params});
             const reply = '{"id":' + request.id + ',' + body.slice(1);
-            setImmediate(() => this.emit('message', reply));
+            later(() => this.emit('message', reply));
         }
         close() {
             this.readyState = Replay.CLOSED;
@@ -189,10 +196,13 @@ function check(ctx, input, age) {
 }
 
 async function run() {
-    const inputs = fixture();
+    const inputs = browser ? await (await fetch('./cases.json')).json() : fixture();
+    assert.equal(inputs.length, 3);
+    assert.equal(new Set(inputs.map(row => key(row.outpoint))).size, 3);
     phase = 'load';
     installTransport(inputs);
-    const api = require(resolve(bindings, 'kaspa.js'));
+    const api = browser ? await import('./kaspa.js') : require(require('node:path').resolve(bindings, 'kaspa.js'));
+    if (browser) await api.default();
     const rpc = new api.RpcClient({url: endpoint, networkId, encoding: api.Encoding.SerdeJson});
     const processor = new api.UtxoProcessor({networkId, rpc});
     const accounts = inputs.map(() => new api.UtxoContext({processor}));
@@ -249,7 +259,33 @@ function fail(error) {
         failure: error?.code || error?.name || 'binding error', line: error?.stack?.match(/t12-wallet-rollback\.cjs:(\d+)/)?.[1]}));
     process.exit(1);
 }
-process.on('uncaughtException', fail);
-process.on('unhandledRejection', fail);
-setTimeout(() => fail(new Error('deadline')), 25000);
-run().then(summary => { console.log(JSON.stringify(summary)); process.exit(0); }, fail);
+if (!browser) {
+    process.on('uncaughtException', fail);
+    process.on('unhandledRejection', fail);
+    setTimeout(() => fail(new Error('deadline')), 25000);
+    run().then(summary => { console.log(JSON.stringify(summary)); process.exit(0); }, fail);
+} else {
+    const result = document.getElementById('result');
+    let finished = false;
+    function finish(status) {
+        if (finished) return;
+        finished = true;
+        result.textContent = status;
+        void fetch('./finish').catch(() => {});
+    }
+    function reject(error) {
+        const stage = error instanceof EvalError ? 'dynamic-code' :
+            error instanceof WebAssembly.RuntimeError ? 'trap' : phase;
+        finish('fail:' + stage);
+    }
+    addEventListener('error', event => reject(event.error));
+    addEventListener('unhandledrejection', event => reject(event.reason));
+    setTimeout(() => finish('fail:timeout'), 25000);
+    run().then(async summary => {
+        assert.equal(summary.notifications, 28);
+        assert.equal(summary.outputs, 3);
+        assert(summary.factsReads >= 29);
+        await delay(0);
+        finish('pass:3:28');
+    }).catch(reject);
+}
