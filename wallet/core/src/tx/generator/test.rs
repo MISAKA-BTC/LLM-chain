@@ -586,7 +586,7 @@ async fn t12_wallet_025_local_change_survives_rollback_but_ordinary_readdition_w
     context.insert(input.clone(), BORN, true).await?;
     let submission = context.register_outgoing_transaction(&pending, processor.utxo_observation_generation())?;
     context.finish_outgoing_transaction(submission, Ok(id)).await?;
-    context.handle_utxo_removed(vec![input], BORN).await?;
+    context.handle_utxo_removed(vec![input.clone()], BORN).await?;
     let events = processor.multiplexer().channel();
     let maturities = || {
         let mut kinds = Vec::new();
@@ -617,7 +617,21 @@ async fn t12_wallet_025_local_change_survives_rollback_but_ordinary_readdition_w
 
     // Expire the local submission normally. Removing the output must clear
     // its early-maturity exception even when the same outpoint returns.
+    context.insert(input.clone(), BORN + 100, true).await?;
+    assert_eq!(spendable(), [change.id()]);
+    assert_eq!(context.update_balance().await?.mature_total, Some(change.amount()));
+    let expiry = processor.multiplexer().channel();
     processor.handle_daa_score_change(BORN + 101).await?;
+    let mut totals = Vec::new();
+    while let Ok(event) = expiry.receiver.try_recv() {
+        if let Events::Balance { balance: Some(balance), .. } = &*event {
+            totals.push(balance.mature_total);
+        }
+    }
+    assert_eq!(totals.last(), Some(&Some(change.amount() + input.amount())));
+    processor.mock_set_palw_locks(vec![]);
+    assert_eq!(spendable().len(), 2);
+    context.remove(vec![input]).await?;
     assert!(!processor.outgoing().contains_key(&id));
     assert!(!context.context().outgoing.contains_key(&id));
     context.handle_utxo_removed(vec![change.clone()], BORN + 101).await?;
@@ -721,6 +735,19 @@ async fn palw_transport_failure_retains_inputs_and_rejection_never_restores_miss
         assert!(context.finish_outgoing_transaction(submission, Err(error.into())).await.is_err());
         assert_eq!(processor.outgoing().contains_key(&id), !removed);
         assert!(context.context().mature.is_empty());
+        if !removed {
+            context.remove(vec![input.clone()]).await?;
+            context.insert(input.clone(), 0, true).await?;
+            for locks in [vec![], vec![format!("{}:{}", input.transaction_id(), input.id().index)]] {
+                processor.mock_set_palw_locks(locks);
+                let balance = context.calculate_balance().await;
+                assert_eq!((balance.mature, balance.mature_total, balance.mature_restricted), (0, Some(0), Some(0)));
+                assert_eq!((balance.mature_utxo_count, context.mature_utxo_size()), (0, 0));
+                assert!(context.spendable_range(0, 1).is_empty());
+                assert!(crate::utxo::UtxoIterator::new(&context).next().is_none());
+            }
+            processor.mock_set_palw_locks(vec![]);
+        }
         context.clear().await?;
     }
     Ok(())

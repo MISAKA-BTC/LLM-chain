@@ -128,6 +128,10 @@ impl Default for Context {
 }
 
 impl Context {
+    fn reserved_for_submission(&self, entry: &UtxoEntryReference) -> bool {
+        self.outgoing.values().any(|tx| tx.utxo_entries().contains_key(entry.id_as_ref()))
+    }
+
     fn new_with_mature(mature: Vec<UtxoEntryReference>) -> Self {
         let map = mature.iter().map(|entry| (entry.id(), entry.clone())).collect();
         let explicit_mature = mature.iter().filter(|e| !e.is_coinbase()).map(|e| e.id()).collect();
@@ -269,9 +273,6 @@ impl UtxoContext {
         let Ok(locks) = self.processor().palw_locks() else { return false };
         let context = self.context();
         let id = entry.id_as_ref();
-        if context.outgoing.values().any(|tx| tx.utxo_entries().contains_key(id)) {
-            return false;
-        }
         if let Some(current) = context.map.get(id) {
             if current.block_daa_score() != entry.block_daa_score()
                 || current.is_coinbase() != entry.is_coinbase()
@@ -287,7 +288,7 @@ impl UtxoContext {
     }
 
     fn spendable_with_locks(&self, context: &Context, entry: &UtxoEntryReference, locks: Option<&PalwLocks>) -> bool {
-        if locks.is_some_and(|locks| locks.contains(&entry.outpoint().into())) {
+        if context.reserved_for_submission(entry) || locks.is_some_and(|locks| locks.contains(&entry.outpoint().into())) {
             return false;
         }
         if !entry.is_coinbase()
@@ -912,13 +913,21 @@ impl UtxoContext {
     fn calculate_balance_now(&self) -> Balance {
         let locks = self.processor().palw_locks();
         let context = self.context();
-        let mature: u64 = context.mature.iter().map(|e| e.as_ref().amount).sum();
+        // A selected-branch change can re-add an input after registration.
+        // Count it again only after reconciliation releases the submission.
+        let mut mature = 0u64;
+        let mut mature_count = 0usize;
         let mut restricted = 0u64;
         let mut restricted_mature_count = 0;
         let mut restricted_points = AHashSet::new();
         let restriction = locks.as_ref().ok().and_then(Option::as_ref);
-        if let Some(locks) = restriction {
-            for entry in &context.mature {
+        for entry in &context.mature {
+            if context.reserved_for_submission(entry) {
+                continue;
+            }
+            mature += entry.amount();
+            mature_count += 1;
+            if let Some(locks) = restriction {
                 let point = entry.outpoint().into();
                 if locks.contains(&point) && restricted_points.insert(point) {
                     restricted += entry.amount();
@@ -972,7 +981,7 @@ impl UtxoContext {
             Ok(None) => (mature + consumed).saturating_sub(outgoing),
             Err(_) => 0,
         };
-        let spendable_count = if locks.is_ok() { context.mature.len().saturating_sub(restricted_mature_count) } else { 0 };
+        let spendable_count = if locks.is_ok() { mature_count.saturating_sub(restricted_mature_count) } else { 0 };
         let mut balance = Balance::new(spendable, pending, outgoing_without_batch_tx, spendable_count, context.pending.len(), context.stasis.len());
         if !matches!(&locks, Ok(None)) {
             balance.mature_total = Some(mature);

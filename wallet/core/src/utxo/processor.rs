@@ -621,21 +621,35 @@ impl UtxoProcessor {
     }
 
     async fn handle_outgoing(&self, current_daa_score: u64, generation: u64) -> Result<()> {
+        let mut released: HashSet<UtxoContext> = HashSet::default();
         self.with_utxo_observation_generation(generation, || {
             let longevity = self.network_params()?.user_transaction_maturity_period_daa();
             self.inner.outgoing.retain(|_, outgoing| {
                 if !outgoing.originating_context().network_matches_processor() {
                     return true;
                 }
-                if outgoing.acceptance_daa_score() != 0 && (outgoing.acceptance_daa_score() + longevity) < current_daa_score {
-                    outgoing.originating_context().remove_outgoing_transaction(&outgoing.id());
+                let accepted = outgoing.acceptance_daa_score();
+                if accepted != 0 && current_daa_score.saturating_sub(accepted) > longevity {
+                    let context = outgoing.originating_context();
+                    if context.remove_outgoing_transaction(&outgoing.id()).is_some() {
+                        let state = context.context();
+                        if outgoing.utxo_entries().keys().any(|id| state.map.contains_key(id)) {
+                            released.insert(context.clone());
+                        }
+                    }
                     false
                 } else {
                     true
                 }
             });
             Ok(())
-        })
+        })?;
+        // Re-added inputs can become selectable on expiry alone. Publish
+        // after releasing the outgoing map and the generation guard.
+        for context in released {
+            context.update_balance_for_generation(generation).await?;
+        }
+        Ok(())
     }
 
     pub fn register_outgoing_transaction(&self, outgoing_transaction: OutgoingTransaction) {
