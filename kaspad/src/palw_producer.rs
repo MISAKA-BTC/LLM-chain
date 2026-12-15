@@ -49,6 +49,9 @@ pub(crate) mod local_publish;
 mod source_request;
 #[path = "palw_producer/projection_retry.rs"]
 mod projection_retry;
+mod retention_hold;
+mod retention_quote;
+use retention_hold::AttemptStorage;
 
 use std::sync::Arc;
 
@@ -545,6 +548,12 @@ struct ProducerInferenceStart {
     ns: u64,
 }
 
+impl ProducerInferenceStart {
+    fn follows(&self, old: &Self) -> bool {
+        self.scope == old.scope && self.job != old.job && self.parent != old.parent && self.blue > old.blue && self.ns > old.ns
+    }
+}
+
 fn observe_producer_inference_start(
     scope: ProducerInferenceScope,
     job: Hash64,
@@ -561,14 +570,14 @@ fn observe_producer_inference_start(
         warn!("PALW_PRODUCER_INFERENCE_CLOCK_UNAVAILABLE job={job} class={}", scope.class);
         return;
     };
-    let previous = PREVIOUS.lock().ok().and_then(|mut previous| {
-        previous.replace(ProducerInferenceStart { scope, job, parent, blue, ns })
-    });
+    let current = ProducerInferenceStart { scope, job, parent, blue, ns };
     // The node learns starts on its local branch. Changes in parent do not
     // establish a selected successor EXEC, and retries at one parent must not
     // masquerade as a cycle. This diagnostic never qualifies a cadence run.
-    let preceding = previous.as_ref().filter(|old| {
-        old.scope == scope && old.job != job && old.parent != parent && old.blue < blue && old.ns < ns
+    let preceding = PREVIOUS.lock().ok().and_then(|mut previous| {
+        let old = previous.take().filter(|old| current.follows(old));
+        *previous = Some(current);
+        old
     });
     info!("PALW_PRODUCER_INFERENCE_STARTED {}", serde_json::json!({
         "genesis": scope.genesis,
@@ -581,9 +590,9 @@ fn observe_producer_inference_start(
         "candidateBlue": blue,
         "importEpoch": scope.import_epoch,
         "processId": std::process::id(),
-        "clock": "CLOCK_MONOTONIC",
+        "clock": if cfg!(target_vendor = "apple") { "CLOCK_UPTIME_RAW" } else { "CLOCK_MONOTONIC" },
         "ns": ns.to_string(),
-        "previousJob": preceding.map(|old| old.job),
+        "previousJob": preceding.as_ref().map(|old| old.job),
         "intervalNs": preceding.map(|old| (ns - old.ns).to_string()),
         "awardSource": award.map(|(source, _)| serde_json::json!({
             "claim": source.claim, "reservation": source.reservation, "execClose": source.close, "slot": source.slot,
@@ -1331,7 +1340,7 @@ impl PalwProducerService {
     /// because only the code that produced material knows how to write it. This function's job is
     /// the obligation — that the bytes are on disk before the block that promises them is
     /// published — and that is the backend's business either way.
-    fn retain_execution(&self, attempt_id: Hash64, material: &[u8]) -> Result<(), String> {
+    fn retain_execution(&self, storage: &mut AttemptStorage, attempt_id: Hash64, material: &[u8]) -> Result<(), String> {
         let path = palw_retained_material_path(&self.config.retention_dir, &attempt_id);
         // Still the ONE codec — the retention file, the gossip broadcast and the seat's decode all
         // read these exact bytes — it is just applied one frame up now, where the backend is.
@@ -1339,42 +1348,13 @@ impl PalwProducerService {
         // written — a refusal here means no block promising them is published, so no liability is
         // taken on that the node has no room to keep. The reservation covers the write; once the
         // file exists the scan counts it.
-        let _storage = self.reserve_attempt_retention_write_v1(&path, material.len() as u64)?;
-        persist_attempt_material(&path, material).map_err(|e| format!("cannot retain {}: {e}", path.display()))
-    }
-
-    fn reserve_attempt_retention_write_v1(
-        &self,
-        path: &std::path::Path,
-        bytes: u64,
-    ) -> Result<Option<kaspa_utils::storage_budget::StorageReservation>, String> {
-        let storage = kaspa_utils::storage_budget::reserve_global(kaspa_utils::storage_budget::StorageCategory::PalwRetained, bytes)
-            .map_err(|refusal| format!("not retaining {}: {refusal}", path.display()))?;
-        if storage.is_none() {
-            let (free, total) = crate::palw_retention::volume_space_v1(&self.config.retention_dir)
-                .ok_or_else(|| format!("cannot measure the retention volume for {}", path.display()))?;
-            if !unbudgeted_attempt_storage_available(free, total, bytes) {
-                return Err(format!("not retaining {}: the capture would consume the retention volume reserve", path.display()));
-            }
-        }
-        Ok(storage)
+        storage.write(material.len() as u64, || {
+            persist_attempt_material(&path, material).map_err(|e| format!("cannot retain {}: {e}", path.display()))
+        })
     }
 
     fn attempt_retention_hold(&self) -> Option<String> {
-        if let Some(budget) = kaspa_utils::storage_budget::global() {
-            return budget.is_paused().then(|| "retention storage budget paused".to_owned());
-        }
-        let Some((free, total)) = crate::palw_retention::volume_space_v1(&self.config.retention_dir) else {
-            return Some("cannot measure the retention volume before starting work".to_owned());
-        };
-        // Every winning attempt must write a non-empty capture. Recheck its
-        // exact encoded size immediately before publication.
-        (!unbudgeted_attempt_storage_available(free, total, 1)).then(|| {
-            format!(
-                "attempt retention requires more than {} free bytes on the capture volume",
-                crate::palw_retention::retention_reserve_bytes_v1(total)
-            )
-        })
+        (!kaspa_utils::storage_budget::global_writable()).then(|| "retention storage budget paused".to_owned())
     }
 
     fn verification_key(&self) -> Vec<u8> {
@@ -2932,12 +2912,12 @@ impl PalwProducerService {
         // The ledger as it stands after this decision, where `getPalwNodeStatus` reads it — on the
         // refusal as much as on the grant, since the refusal is the state an operator asks about.
         self.flow_context.update_palw_runtime(crate::palw_backends::publish_memory_ledger_v1);
-        let _reserved = match reserved {
+        let (_reserved, profile) = match reserved {
             Ok(taken) => {
                 if taken.need_at_cap.is_some() {
                     crate::palw_prefill_run::note_narrowed_v1(PALW_PRODUCER, "producer", &format!("class {}", facts.class_id), &taken);
                 }
-                taken.reserved
+                (taken.reserved, taken.need.profile)
             }
             Err((refusal, need)) => {
                 return Err(format!(
@@ -2948,10 +2928,32 @@ impl PalwProducerService {
                 ));
             }
         };
+        // Reserve once for the whole draw, before the last parent check. The
+        // rider only stores its own capture. Exact writes can grow this hold.
+        let dir = &self.config.retention_dir;
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot prepare retention directory {}: {e}", dir.display()))?;
+        let needs_grace = rider.is_none() && !facts.is_base_class && !self.config.attempt_retention.is_zero()
+            && self.consensus_config.params.palw_model_panel_one_retention_v1_fence().is_some();
+        let grace = if needs_grace {
+            crate::palw_retention::attempt_pressure_grace_disk_quote_v1(dir).map_err(|e| e.to_string())?
+        } else {
+            0
+        };
+        let vocab = session.palw_registered_class_carriage_v1(facts.class_id).map(|(shape, _)| shape.vocab_size)
+            .or_else(|| backends.sdk().ledger().into_iter().find(|entry| entry.class_id() == facts.class_id)
+                .map(|entry| entry.profile.vocab_size)).unwrap_or(0);
+        let quote = retention_quote::attempt_retention_quote_v1(
+            profile.as_ref(), &job, vocab, if rider.is_none() { facts.witness_chunks } else { 0 }, grace,
+        )?;
+        let mut storage = AttemptStorage::acquire(dir, quote)
+            .map_err(|e| format!("holding before inference: class={} retention_quote={quote}: {e}", facts.class_id))?;
         // Backend preparation and resource admission may take time. Hold new
         // inference if the selected parent/state/history/import or active
         // consensus changed meanwhile; dropping this call releases its leases.
         self.checked_producer_context_v1(session, facts, &template, Some(context_epoch), funded_parent).await?;
+        if public_path.is_some() && read_public()? != source {
+            return Err("MOE3 source request changed before inference".into());
+        }
         let (job_for_blocking, prompt_for_blocking) = (job.clone(), prompt.clone());
         let tamper = self.config.drill_tamper_leaf;
         let (drill_fault, drill_sparse_seed) = (self.config.drill_fault, self.config.drill_sparse_fault_seed);
@@ -2998,7 +3000,7 @@ impl PalwProducerService {
                             observe_producer_inference_start(
                                 inference_scope,
                                 job_for_blocking.context_hash(),
-                                job_for_blocking.job_id,
+                                anchor,
                                 inference_parent,
                                 inference_blue,
                                 source,
@@ -3084,7 +3086,8 @@ impl PalwProducerService {
             .as_ref()
             .to_vec();
             let retention_pin = crate::palw_retention::pin_attempt_publication(message);
-            self.retain_execution(message, &run.material)?;
+            self.retain_execution(&mut storage, message, &run.material)?;
+            drop(storage);
             let announced = palw_attempt_announcement_v1(run.material, None);
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;
             riders_out
@@ -3265,7 +3268,7 @@ impl PalwProducerService {
             // The promise, kept before it is made. See `retain_execution`.
             require_fresh_routing_v2()?;
             let _retention_pin = crate::palw_retention::pin_attempt_publication(message);
-            self.retain_execution(message, &material)?;
+            self.retain_execution(&mut storage, message, &material)?;
             // **RFC-0007 Part II: the witness is the producer's obligation** (§II.7): a class whose attempts commit witness chunks keeps its
             // witness for the claim — the canonical serving set's `MatMul` outputs, in exactly the pinned number of chunks, with their
             // digests — before the block that promises it is published. A producer that cannot make it does not publish: a claim whose
@@ -3277,9 +3280,12 @@ impl PalwProducerService {
                     .ok_or("this class commits a witness and this node holds no IR artifact to make it from")?;
                 let (prompt_w, decode_w, dir) = (prompt.clone(), job.exact_decode_tokens, self.config.retention_dir.clone());
                 let chunks = facts.witness_chunks;
-                tokio::task::spawn_blocking(move || {
+                storage = tokio::task::spawn_blocking(move || {
                     let image = crate::palw_panel::sketch_witness_image_v1(&entry, &prompt_w, decode_w)?;
-                    crate::palw_panel::sketch_witness_retain_v1(&dir, &message, &image, chunks).map(|digests| digests.len())
+                    let manifest = 4 + 32 * u64::from(chunks);
+                    let bytes = (image.len() as u64).checked_add(manifest).ok_or("witness size overflow")?;
+                    storage.write(bytes, || crate::palw_panel::sketch_witness_retain_v1(&dir, &message, &image, chunks))?;
+                    Ok::<_, String>(storage)
                 })
                 .await
                 .map_err(|e| format!("the witness task did not finish: {e}"))?
@@ -3304,7 +3310,9 @@ impl PalwProducerService {
                 envelope = self.config.drill_answer_only.then(|| answer.clone());
                 let path = palw_retained_answer_path(&self.config.retention_dir, &message);
                 use crate::palw_retention::{RetainedPublication, publish_retained_file};
-                if let Err(e) = publish_retained_file(&path, &answer, RetainedPublication::Replace) {
+                if let Err(e) = storage.write(answer.len() as u64, || {
+                    publish_retained_file(&path, &answer, RetainedPublication::Replace).map_err(|e| e.to_string())
+                }) {
                     warn!("[{PALW_PRODUCER}] cannot retain the answer envelope for attempt {message}: {e}");
                 }
             }
@@ -3336,10 +3344,7 @@ impl PalwProducerService {
             // block submitted into it waits forever on its validation result — the AsyncRuntime's
             // join, and the process, with it (8+ minutes at 0 % CPU on a graph-v7@2048 producer whose
             // 97 s draw finished after SIGINT). So the submit and the announcement both yield to it.
-            if !facts.is_base_class
-                && !self.config.attempt_retention.is_zero()
-                && self.consensus_config.params.palw_model_panel_one_retention_v1_fence().is_some()
-            {
+            if needs_grace {
                 use crate::palw_retention::{attempt_pressure_grace_disk_quote_v1, stage_attempt_pressure_grace_v1};
                 let carried = kaspa_consensus_core::palw_attempt_material_v3::native_attempt_base_v3(&block.header.palw_commitment)
                     .map_err(|e| format!("cannot identify the model attempt before publication: {e}"))?;
@@ -3349,10 +3354,12 @@ impl PalwProducerService {
                 let path = palw_retained_material_path(&self.config.retention_dir, &message);
                 let quote = attempt_pressure_grace_disk_quote_v1(&path)
                     .map_err(|e| format!("cannot quote the local pressure grace for model attempt {message}: {e}"))?;
-                let _storage = self.reserve_attempt_retention_write_v1(&path, quote)?;
-                stage_attempt_pressure_grace_v1(&path, &_retention_pin, hash, material.len() as u64)
-                    .map_err(|e| format!("cannot retain the local pressure grace for model attempt {message}: {e}"))?;
+                storage.write(quote, || {
+                    stage_attempt_pressure_grace_v1(&path, &_retention_pin, hash, material.len() as u64)
+                        .map_err(|e| format!("cannot retain the local pressure grace for model attempt {message}: {e}"))
+                })?;
             }
+            drop(storage);
             self.checked_producer_publish_v1(session, context_epoch).await?;
             if self.consensus_config.params.palw_winner_schedule_policy().is_some_and(|p| block.header.daa_score >= p.activation_daa) {
                 session.async_palw_preflight_common_carrier(facts.chain_point,&block).await.map_err(|e| format!("native attempt preflight: {e}"))?;
@@ -3951,6 +3958,29 @@ mod da_ladder_tests {
 
 #[cfg(test)]
 mod attempt_lane_tests {
+    #[test]
+    fn producer_inference_observation_excludes_retries_and_import_changes() {
+        use super::{Hash64, ProducerInferenceScope, ProducerInferenceStart, TransactionOutpoint};
+        let hash = Hash64::from_u64_word;
+        let scope = ProducerInferenceScope {
+            genesis: hash(1), class: hash(2), bond: TransactionOutpoint::new(hash(3), 0), import_epoch: 4,
+        };
+        let old = ProducerInferenceStart { scope, job: hash(5), parent: hash(6), blue: 7, ns: 100 };
+        let mut next = ProducerInferenceStart { scope, job: hash(8), parent: hash(9), blue: 8, ns: 600_000_000_100 };
+        assert!(next.follows(&old));
+        next.scope.import_epoch += 1;
+        assert!(!next.follows(&old));
+        next.scope = scope;
+        next.parent = old.parent;
+        assert!(!next.follows(&old));
+        next.parent = hash(9);
+        next.ns = old.ns;
+        assert!(!next.follows(&old));
+        next.ns += 1;
+        next.job = old.job;
+        assert!(!next.follows(&old));
+    }
+
     use super::template_declares_an_attempt_lane;
     use kaspa_consensus_core::pow_layer0::{POW_ALGO_ID_KHEAVYHASH, POW_ALGO_ID_PALW_RECEIPT_V3, PalwAttemptLaneV1};
 

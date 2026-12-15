@@ -425,6 +425,9 @@ impl StorageSnapshot {
 
 #[derive(Default)]
 struct State {
+    // Included in PalwRetained reservations until a full scan started
+    // after publication succeeds. A scan racing publication cannot retire it.
+    retained_pending_scan: u64,
     usage_known: bool,
     scanned: [u64; STORAGE_CATEGORY_COUNT],
     reserved: [u64; STORAGE_CATEGORY_COUNT],
@@ -707,12 +710,17 @@ impl StorageBudget {
     /// Scan and probe, without changing the pause state.
     pub fn refresh_measurement(&self) {
         let _measurement = self.measurement_lock.lock();
+        let published = self.state.lock().retained_pending_scan;
         let scanned = self.scan();
         let free = (self.probe)(&self.config.root);
         let mut state = self.state.lock();
         state.usage_known = scanned.is_ok();
         match scanned {
-            Ok(counts) => state.scanned = counts,
+            Ok(counts) => {
+                state.scanned = counts;
+                state.reserved[StorageCategory::PalwRetained.index()] -= published;
+                state.retained_pending_scan -= published;
+            }
             Err(error) => log::warn!("[storage] incomplete allocation scan: {error}"),
         }
         state.physical_free = free;
@@ -1024,6 +1032,15 @@ impl StorageReservation {
         self.bytes
     }
 
+    /// Keep the written part of a retained-material reservation charged until
+    /// a complete measurement. Drop releases only the unused estimate.
+    pub fn handoff_retained(&mut self, bytes: u64) {
+        assert_eq!(self.category, StorageCategory::PalwRetained);
+        assert!(bytes <= self.bytes);
+        self.budget.state.lock().retained_pending_scan += bytes;
+        self.bytes -= bytes;
+    }
+
     pub fn category(&self) -> StorageCategory {
         self.category
     }
@@ -1197,6 +1214,26 @@ mod tests {
         b.assign_path(root.join("logs"), StorageCategory::Logs);
         b.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
         b
+    }
+
+    #[test]
+    fn retained_handoff_holds_written_bytes_until_the_next_complete_scan() {
+        let root = tempdir("producer-handoff");
+        let budget = budget_50mb(&root, 100 * MB);
+        budget.refresh_measurement();
+        let category = StorageCategory::PalwRetained;
+        let mut hold = budget.reserve(category, 3 * MB).unwrap();
+        hold.handoff_retained(2 * MB);
+        drop(hold);
+        assert_eq!(budget.snapshot().reserved[category.index()], 2 * MB);
+        assert!(budget.reserve(category, 2 * MB).is_err());
+        let other = budget.reserve(category, MB).unwrap();
+        budget.refresh_measurement();
+        assert_eq!(budget.snapshot().reserved[category.index()], MB);
+        drop(other);
+        budget.refresh_measurement();
+        assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
