@@ -112,6 +112,12 @@ BASEは直接失格。別途14時11分〜16時11分 JST のREAL 21件では、�
 - `kaspad/src/palw_audit_duty.rs` が順番・再実行・判定を処理し、受領票をCourtキューで運ぶ。ローカル再現・送出と台帳受理を分ける。
 - `audit_status_of_v1` と `PalwAuditStatusV1::has_v1` で監査者別、`audited_at_v1` で定足数到達、`palw_capacity_audit_gate_v1` で期限の意味を照合。履歴は選択親とClaim IDを固定してbranch切替・再起動・両IBDで比較する。通常RPCの人数取得と実台帳での旧責任の再開・成熟は未確認。新規採掘のMAD2許可を旧契約の完了根拠にしない。
 
+## T12-STUDIO-007　Linux debの既定起動（高）
+
+別リポジトリMISAKA-Studioの専用作業ツリーで、`062a2394d691db546b0433441bec17be24dbb7a6` に探索修正を固定。公開v0.1.2の `c9257516` と修正直前の `e99f8ce` で対象lib.rsは同一。Linuxの実行ファイルがbinにある場合、そのインストール先の `lib/MISAKA Studio/resources/misaka-studiod` を既存の同梱候補に続けて探索する。合意・鍵・インストール済み環境の変更はない。
+
+Linux x86_64、rustc 1.93.0、ネットワーク分離、環境変数初期化。対象lib.rsのSHA-256 `ac3af784c380608cf6088aa600d8b9f634ab55b25144f484ebe8992fc0acfb94`。直接ビルドしたライブラリ試験12件が全て成功。監査側のdeb（SHA-256 `b3d7c8d20fbbb0eacc300dd43478fec03a3db9bb45ee56a55a41a980c18340af`）を別の一時領域に展開し、実ファイルで旧探索は未発見、修正版は2回とも同梱ランタイムを特定した。証跡はLinuxビルド領域 `studio-062a239/{result.log,layout.rs,layout.log}`。修正版のdeb再作成、GUIの既定起動・再起動、公開配布は未実施。
+
 ## 事前移行V1・復旧搬送V2　隔離実装の再監査
 
 手動提出は廃止。移行V1は `fc054d036` で拘束・登録競合と資料未取得を区別。`d5e55e215` で同一DAAでも異なる親子を受け付ける。旧POSITIONは `73cfaeb39`、照合表示は `1ed15318c`。旧所有者のまま保全対象を導出し、同じ入力票の照合を独立実行の証拠にしない。
