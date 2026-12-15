@@ -259,13 +259,21 @@ mod tests {
     fn testnet12_qwen_8k_replays_the_one_forward_attempt_at_30278() {
         let params: Params = NetworkId::from_str("testnet-12").unwrap().into();
         let profile = palw_a16_context_row_profile_v7(8192).unwrap();
-        let anchor = Hash64::from_u64_word(42);
+        // Public attempt f180d16b… at DAA 30278. The independent audit
+        // encoded its 1,023 prompt IDs as little-endian u32s.
+        let anchor = h64(concat!(
+            "b441c288efb2239499e4f1e08f3f5fdc783bdd8ad35a0afc7b2c5a16f2670a47",
+            "677e74b63aa17086059e5e436e1536ca26e8a69d36185217f93499e87739ed3b"
+        ))
+        .unwrap();
         let canonical = palw_attempt_canonical_v1(&profile, false).unwrap();
         let (job, prompt) =
             palw_attempt_job_for_anchor_v1(&profile, &anchor, canonical, params.palw_prompt_ids_form_v1()).unwrap();
         let draw = attempt_draw(&params, Some(30278)).unwrap();
         let replay = palw_attempt_job_v1(job.clone(), draw);
 
+        let ids: Vec<u8> = prompt.iter().flat_map(|&id| u32::try_from(id).unwrap().to_le_bytes()).collect();
+        assert_eq!(sha256_hex(&ids), "c2b4830c008966975dd8671b4ed04ee1df2bb4516d15de411394e26a8b65e068");
         assert_eq!((prompt.len(), job.exact_decode_tokens), (1023, 2));
         assert_eq!((replay.declared_prefill_tokens, replay.exact_decode_tokens), (1023, 1));
         assert_eq!(replay.prompt_token_ids_hash, job.prompt_token_ids_hash);
