@@ -998,9 +998,11 @@ impl VirtualStateProcessor {
         let state_params = self.palw_state_params_v2.as_ref()?;
         let admission = self.palw_admission_params_v2.as_ref()?;
         let (chain_point, state) = self.palw_v2_reader_state(state_params).ok().flatten()?;
-        let virtual_read = self.virtual_stores.read();
-        let candidate_daa = virtual_read.state.get().ok()?.daa_score;
-        drop(virtual_read);
+        let virtual_state = self.virtual_stores.read().state.get().ok()?;
+        if self.gc2_virtual_ledger_tip_v1(&virtual_state).ok()? != chain_point {
+            return None;
+        }
+        let candidate_daa = virtual_state.daa_score;
         let budget_fences = self.palw_epoch_budget_fences_at(candidate_daa);
         let mut facts = kaspa_consensus_core::palw_producer_v2::palw_producer_facts_v4(
             &state,
@@ -1081,10 +1083,20 @@ impl VirtualStateProcessor {
             &class_id,
             extras.tir_public_conviction_active,
         );
-        facts.class_admission_refusal =
-            kaspa_consensus_core::palw_state_v2::palw_class_admits_claim_v1(&state, state_params, &extras, &class_id, candidate_daa)
-                .err()
-                .map(|refusal| refusal.to_string());
+        use kaspa_consensus_core::palw_state_v2::{PalwClassStatusV2, PalwStateV2Error, palw_class_admits_claim_v1};
+        // The attempt fold checks this before the registry's capacity and
+        // idle-only gates. Report the same class-local freeze to both callers.
+        // Use the candidate's fence because the placeholder in extras is the
+        // parent hash and may be genesis even though the candidate is not.
+        let class = state.class(&class_id)?;
+        facts.class_admission_refusal = if matches!(class.status, PalwClassStatusV2::Frozen { .. })
+            || (self.palw_common_admission_active_at(candidate_daa)
+                && !state.model_mining_authorized_at_cut(class_id, candidate_daa, extras.current_protocol_cut))
+        {
+            Some(PalwStateV2Error::FrozenClass(class_id).to_string())
+        } else {
+            palw_class_admits_claim_v1(&state, state_params, &extras, &class_id, candidate_daa).err().map(|refusal| refusal.to_string())
+        };
         // **Lane g14-court-capacity-r2: and the bounded court admission** (`palw_court_capacity_v1`, dormant): a fused-attention attempt
         // whose hard-deadline bucket is full would be SKIPPED (no claim, no reward), so the producer holds instead of spending an
         // inference. The retention is the one the attempt will carry (`candidate + min_trace_retention_daa`). `Ok` below the fence.

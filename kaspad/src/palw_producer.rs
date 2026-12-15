@@ -764,6 +764,12 @@ pub(crate) fn palw_producer_share_hold_v1(share: Option<(u64, u32)>, own_unmerge
     })
 }
 
+fn palw_producer_frozen_reason_v1(facts: &PalwProducerFactsV2) -> Option<&str> {
+    use kaspa_consensus_core::palw_state_v2::PalwStateV2Error;
+    let refusal = facts.class_admission_refusal.as_deref()?;
+    (refusal == PalwStateV2Error::FrozenClass(facts.class_id).to_string()).then_some(refusal)
+}
+
 /// **The attempt lane's pre-check, on the ledger the chain measures it by** (ADR-0152 P6).
 ///
 /// Below the fence (`rcore_plus` is `None`) — testnet-11, devnet, mainnet — this IS
@@ -1851,7 +1857,7 @@ impl PalwProducerService {
                     }
                     last_progress_at = std::time::Instant::now();
                     info!(
-                        "[{PALW_PRODUCER}] produced block #{produced} {hash} (class ticket under target; Layer-0 as the fence reads it)"
+                        "[{PALW_PRODUCER}] submitted block #{produced} {hash} (class ticket under target; selected-chain inclusion pending)"
                     );
                     // ADR-0164 F-M1: this lead's riders, if the operator asked for them and the fence is armed.
                     if self.config.riders > 0
@@ -2342,6 +2348,9 @@ impl PalwProducerService {
         template: &kaspa_consensus_core::block::BlockTemplate,
         expected_epoch: Option<u64>,
     ) -> Result<u64, String> {
+        if let Some(refusal) = palw_producer_frozen_reason_v1(facts) {
+            return Err(format!("holding: {refusal}"));
+        }
         let facts_view = (facts.chain_point, facts.daa_score);
         let template_view = (template.selected_parent_hash, template.block.header.daa_score);
         if facts_view != template_view {
@@ -2389,6 +2398,31 @@ impl PalwProducerService {
             same_instance,
             context,
         )?;
+        Ok(())
+    }
+
+    async fn checked_producer_class_before_submit_v1(
+        &self,
+        session: &kaspa_consensusmanager::ConsensusProxy,
+        class_id: Hash64,
+        bond: TransactionOutpoint,
+    ) -> Result<(), String> {
+        let current = palw_until_exit_v1(
+            &self.shutdown.listener,
+            session.clone().spawn_blocking(move |c| c.palw_producer_facts_v2(class_id, Some(bond))),
+        )
+        .await
+        .ok_or_else(|| PALW_PRODUCER_EXITING.to_string())?;
+        let hold = match current.as_ref() {
+            Some(facts) => palw_producer_frozen_reason_v1(facts).map(|why| {
+                format!("holding before submission at selected parent {} candidate DAA {}: {why}", facts.chain_point, facts.daa_score)
+            }),
+            None => Some(format!("holding before submitting class {class_id}: the selected class state is unavailable")),
+        };
+        if let Some(detail) = hold {
+            self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &detail));
+            return Err(detail);
+        }
         Ok(())
     }
 
@@ -3238,6 +3272,7 @@ impl PalwProducerService {
             }
             #[cfg(feature = "private-integration-config")]
             if let Some(path) = &award_export {
+                self.checked_producer_class_before_submit_v1(session, facts.class_id, bond).await?;
                 private_source::export(path, &block)?;
                 let selected = tokio::time::timeout(std::time::Duration::from_secs(90), async {
                     while session.async_get_sink().await != hash {
@@ -3264,6 +3299,7 @@ impl PalwProducerService {
             if local_turn.is_some() && !local_template_current(session, facts.chain_point, block.header.direct_parents()).await {
                 return Err("floor template superseded before local submission".into());
             }
+            self.checked_producer_class_before_submit_v1(session, facts.class_id, bond).await?;
             observe_source("submitting", Some(nonce_bucket), Some(hash));
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
                 .await
@@ -4838,6 +4874,32 @@ mod p6_tests {
         assert!(!binds(&f, &other), "any other hold holds, due claim or not");
         let floor = PalwProducerHoldV1::BelowProducerFloor { shortfall: 1, floor: 2 };
         assert!(!binds(&f, &floor), "a bond under the producer floor never binds (the admission refuses it too)");
+    }
+
+    #[test]
+    fn frozen_base_class_holds_new_work_and_preserves_receipt_readiness() {
+        use kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_CLASS_NOT_ADMITTING_V2;
+        use kaspa_consensus_core::palw_state_v2::PalwStateV2Error;
+
+        let p = params(1, false);
+        let st = state(AMPLE, 0, false);
+        let mut f = facts(&st, &p, 1);
+        assert!(f.is_base_class);
+        assert!(super::palw_producer_frozen_reason_v1(&f).is_none());
+
+        let freeze = PalwStateV2Error::FrozenClass(f.class_id).to_string();
+        f.class_admission_refusal = Some(freeze.clone());
+        f.binder_due = true;
+        let hold = palw_producer_ready_v1(&f, &KEY, None).unwrap_err();
+        assert_eq!(hold, PalwProducerHoldV1::NotReady(PALW_NOT_READY_CLASS_NOT_ADMITTING_V2));
+        assert_eq!(super::palw_producer_frozen_reason_v1(&f), Some(freeze.as_str()));
+        assert!(!super::palw_producer_binds_at_ceiling_v1(&f, &hold));
+        assert!(f.ready_to_spend_receipts(&KEY).is_ok());
+
+        f.class_admission_refusal = Some(PalwStateV2Error::FrozenClass(h64(2)).to_string());
+        assert!(super::palw_producer_frozen_reason_v1(&f).is_none());
+        f.class_admission_refusal = None;
+        assert!(palw_producer_ready_v1(&f, &KEY, None).is_ok());
     }
 
     /// **ADR-0165: the floor producer's hold is the fold's refusal, named** — while the chain's floor state is Probe or Normal the
