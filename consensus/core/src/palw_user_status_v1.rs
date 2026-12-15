@@ -194,6 +194,18 @@ pub fn palw_claim_lifecycle_json_v1(
     claim_id: &Hash64,
     clock: &PalwUserViewClockV1,
 ) -> Option<Value> {
+    claim_lifecycle_with_cut_v1(state, params, claim_id, clock, None)
+}
+
+fn claim_lifecycle_with_cut_v1(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    claim_id: &Hash64,
+    clock: &PalwUserViewClockV1,
+    cut: Option<u64>,
+) -> Option<Value> {
+    use crate::palw_producer_v2::palw_producer_class_hold_v1;
+
     let rfc18 = params.rfc0018_v1();
     let policy = rfc18.map(|m| &m.certification);
     let now = clock.next_daa;
@@ -211,6 +223,9 @@ pub fn palw_claim_lifecycle_json_v1(
         let held = final_reached && status == "pending";
         let fused = state.class(&claim.class_id).is_some_and(|c| c.fused_attention);
         let attempt_refusal = crate::palw_g14_gates_v1::palw_g14_route_attempt_refusal_for_class_v1(params, now, fused);
+        // This is the same class authorization predicate as the MAD2 view.
+        // It does not inspect a proposed producer bond, capacity, or a Ticket.
+        let mining_hold = palw_producer_class_hold_v1(state, claim.class_id, now, true, cut);
         let mut reasons = Vec::new();
         if let Some(code) = &void_code {
             reasons.push(coded(code));
@@ -245,6 +260,12 @@ pub fn palw_claim_lifecycle_json_v1(
             "newAttemptOfClassNow": match &attempt_refusal {
                 Some(why) => json!({ "admitted": false, "code": crate::palw_g14_gates_v1::PALW_G14_ROUTE_ABSENT_CODE_V1, "why": why }),
                 None => json!({ "admitted": true }),
+            },
+            "newAttemptOfClassNowScope": "g14-route-only",
+            "miningAuthorization": {
+                "scope": "common-model-policy",
+                "authorized": mining_hold.is_none(),
+                "why": mining_hold.map(|hold| hold.detail(claim.class_id)),
             },
             "reasons": reasons,
         }));
@@ -715,7 +736,7 @@ fn palw_status_view_unchecked_with_cut_v1(
 ) -> Option<Value> {
     let now = clock.next_daa;
     match view {
-        PalwStatusViewV1::ClaimLifecycle(c) => palw_claim_lifecycle_json_v1(state, params, &c, clock),
+        PalwStatusViewV1::ClaimLifecycle(c) => claim_lifecycle_with_cut_v1(state, params, &c, clock, cut),
         PalwStatusViewV1::ExecutorClaimsPage(bond, cursor) => {
             // Bound the scan even if none of the scanned claims belongs to this bond.
             let mut iter = state.claims_after(cursor);

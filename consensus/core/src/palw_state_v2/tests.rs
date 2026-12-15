@@ -8603,6 +8603,38 @@ fn a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut() {
 }
 
 #[test]
+fn historical_claim_status_separates_g14_route_from_current_mining_authorization() {
+    use crate::palw_user_status_v1::{PalwStatusViewV1, palw_status_view_with_cut_v1};
+    use crate::palw_user_views_v1::PalwUserViewClockV1;
+
+    let p = params();
+    let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let env = attempt(40, 1);
+    let tip = ctx(2, 101, 2);
+    let (state, _) = apply(&registered, &p, &tip, &[], Some(&env));
+    let claim = attempt_id_v2(&env.attempt);
+    let clock = PalwUserViewClockV1 { next_daa: 102, ..Default::default() };
+    for (cut, authorized) in [(102, false), (103, true)] {
+        let read = |view| palw_status_view_with_cut_v1(&state, &p, view, &clock, Some(cut)).unwrap();
+        let lifecycle = read(PalwStatusViewV1::ClaimLifecycle(claim));
+        let admission = read(PalwStatusViewV1::Mad2Admission(Some(env.attempt.class_id)));
+        assert_eq!(lifecycle["tipBlock"], tip.block.to_string());
+        assert_eq!(lifecycle["nowDaa"], clock.next_daa);
+        assert_eq!(lifecycle["tipBlock"], admission["selectedBlock"]);
+        assert_eq!(lifecycle["nowDaa"], admission["nowDaa"]);
+        assert_eq!(lifecycle["newAttemptOfClassNow"], serde_json::json!({ "admitted": true }));
+        assert_eq!(lifecycle["newAttemptOfClassNowScope"], "g14-route-only");
+        let mining = &lifecycle["miningAuthorization"];
+        assert_eq!(mining["authorized"], authorized);
+        assert_eq!(mining["authorized"], admission["model"]["miningAuthorized"]);
+        assert_eq!(mining["why"].is_null(), authorized);
+        if !authorized {
+            assert!(mining["why"].as_str().unwrap().contains("MAD2 authority is not enrolled"));
+        }
+    }
+}
+
+#[test]
 fn active_base_direct_attempt_refuses_missing_common_mining_authority() {
     use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
     let p = params();
