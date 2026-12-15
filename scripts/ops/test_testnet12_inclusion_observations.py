@@ -63,3 +63,47 @@ class InclusionTests(unittest.TestCase):
                 change(data, *data["overlap"][:2], data["nonCoin"][0])
                 with self.assertRaises(ValueError):
                     reconcile(data)
+
+
+class ArchivedAddressTests(unittest.TestCase):
+    def test_acceptance_window_does_not_include_extension(self):
+        from testnet12_inclusion_replay import check_coverage
+
+        accepted = {i: (148 if i < 181 else 149, {}) for i in range(197)}
+        self.assertEqual(check_coverage(accepted, 181), 181)
+        with self.assertRaises(ValueError):
+            check_coverage(accepted, 197)
+        accepted[181] = (148, {})
+        with self.assertRaises(ValueError):
+            check_coverage(accepted, 181)
+
+    def test_address_limit_is_independent_of_exact_utxo_reads(self):
+        from copy import deepcopy
+        from testnet12_inclusion_replay import check_views
+
+        tip = dict(daa=30624, h=identifier(1))
+        query = dict(available=True, sink=tip["h"], virtualDaa=30624, outpoints=[
+            dict(outpoint="a:0", present=False),
+            dict(outpoint="b:0", present=True, amount=10, blockDaaScore=30546,
+                 isCoinbase=True, scriptVersion=0, scriptHex="ad"),
+        ])
+        info = dict(virtualDaaScore=30624, networkId="testnet-12", hasUtxoIndex=True, isSynced=True)
+        baseline = dict(v=query, end=tip["h"], info=info, error="reply exceeds audit budget")
+        expected = {"a:0": None, "b:0": (10, 30546, 0, "ad")}
+        peers = {name: deepcopy(baseline) for name in "abcd"}
+        check_views(peers, tip, expected)
+        for change in [
+            lambda r: r.pop("error"),
+            lambda r: r.update(count=0),
+            lambda r: r["v"].update(available=False),
+            lambda r: r["v"]["outpoints"][0].update(present=True),
+            lambda r: r["v"]["outpoints"][1].update(blockDaaScore=30624),
+            lambda r: r["v"]["outpoints"].append(r["v"]["outpoints"][1]),
+        ]:
+            for count in [1, 4]:
+                with self.subTest(line=change.__code__.co_firstlineno, count=count):
+                    altered = deepcopy(peers)
+                    for name in "abcd"[:count]:
+                        change(altered[name])
+                    with self.assertRaises(ValueError):
+                        check_views(altered, tip, expected)
