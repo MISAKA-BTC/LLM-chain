@@ -14,13 +14,19 @@ class HolderMetricsTests(unittest.TestCase):
         samples = [('queue_us', 1), ('waiting_scan_count', 1), ('waiting_scan_count', 1),
                    ('queue_to_ready_us', 20), ('queue_to_submit_us', 40),
                    ('queue_to_ready_censored_us', 200), ('epoch_changed_count', 1),
-                   ('submit_to_selected_censored_us', 300), ('shutdown_count', 1)]
+                   ('submit_to_selected_censored_us', 300), ('shutdown_count', 1),
+                   ('invalid_scan_count', 1), ('scan_error_count', 1)]
         data = report([f'palw-holder-sample-v1 metric=minimal_{name} value={value}' for name, value in samples])['metrics']
         self.assertEqual(data['minimal_waiting_scan_count']['count'], 2)
         self.assertEqual(data['minimal_queue_to_ready_us']['p99'], 20)
         self.assertEqual(data['minimal_queue_to_submit_us']['p99'], 40)
         self.assertEqual(data['minimal_submit_to_selected_censored_us']['maximum'], 300)
         self.assertIsNone(data['minimal_submit_to_selected_us']['p50'])
+
+    def test_missed_dispatch_observation_is_not_a_submit(self):
+        data = report(['palw-holder-sample-v1 metric=holder_submit_observation_missed_count value=1'])['metrics']
+        self.assertEqual(data['holder_submit_observation_missed_count']['count'], 1)
+        self.assertEqual(data['minimal_submit_attempt']['count'], 0)
 
     def test_poll_and_separate_waits(self):
         rows = [

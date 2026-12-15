@@ -31,6 +31,26 @@ impl Observation {
         Self { queued, ready: queued, dispatch: queued, epoch, ..Default::default() }
     }
 
+    fn observe_scan(&mut self, epoch: u64, result: &io::Result<Disposition>) -> bool {
+        if self.epoch != epoch {
+            self.cut_off("minimal_epoch_changed_count");
+            return true;
+        }
+        match result {
+            Ok(state) => self.scan(*state),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                // The current view no longer accepts this row. This is a
+                // censored observation, not a claim about chain finality.
+                self.cut_off("minimal_invalid_scan_count");
+                true
+            }
+            Err(_) => {
+                timing::sample("minimal_scan_error_count", 1);
+                false
+            }
+        }
+    }
+
     fn scan(&mut self, state: Disposition) -> bool {
         if state == Disposition::Obsolete {
             self.cut_off("minimal_obsolete_count");
@@ -196,18 +216,13 @@ impl Worker{
     pub(super) fn fundable_packet(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<Option<Pending>>{
         if self.rows.is_empty(){return Ok(None)}
         self.cursor%=self.rows.len();let row=self.rows[self.cursor].clone();self.cursor=(self.cursor+1)%self.rows.len();
-        let state = self.disposition(native,tip,epoch,&row.payload)?;
-        if let Some(sample) = self.observations.get_mut(&row.action) {
-            let remove = if sample.epoch != epoch {
-                sample.cut_off("minimal_epoch_changed_count");
-                true
-            } else {
-                sample.scan(state)
-            };
-            if remove {
-                self.observations.remove(&row.action);
-            }
+        let result = self.disposition(native,tip,epoch,&row.payload);
+        if let Some(sample) = self.observations.get_mut(&row.action)
+            && sample.observe_scan(epoch, &result)
+        {
+            self.observations.remove(&row.action);
         }
+        let state = result?;
         Ok((state==Disposition::Ready).then_some(row))
     }
     // Only the last examined row can be returned for dispatch. Bind the
@@ -292,6 +307,19 @@ mod tests {
             assert!(!observation.dispatch.is_pending());
             assert!(!observation.submitted.is_pending());
         }
+    }
+
+    #[test]
+    fn timing_distinguishes_transient_errors_from_ended_observations() {
+        let mut observation = queued_observation();
+        let temporary = Err(io::Error::from(io::ErrorKind::WouldBlock));
+        assert!(!observation.observe_scan(0, &temporary));
+        assert!(observation.dispatch.is_pending());
+        assert!(observation.observe_scan(1, &temporary));
+        assert!(!observation.dispatch.is_pending());
+        let mut observation = queued_observation();
+        assert!(observation.observe_scan(0, &Err(invalid("allocation changed"))));
+        assert!(!observation.ready.is_pending());
     }
 
     #[test]

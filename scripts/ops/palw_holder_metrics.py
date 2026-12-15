@@ -30,6 +30,7 @@ SAMPLES = {
     'minimal_complete_without_submit_count', 'minimal_obsolete_count', 'minimal_epoch_changed_count',
     'minimal_shutdown_count', 'minimal_queue_censored_us', 'minimal_queue_to_ready_censored_us',
     'minimal_queue_to_submit_censored_us', 'minimal_submit_to_selected_censored_us',
+    'minimal_invalid_scan_count', 'minimal_scan_error_count', 'holder_submit_observation_missed_count',
     'court_credit_read_us',
 }
 RESOURCES = {
