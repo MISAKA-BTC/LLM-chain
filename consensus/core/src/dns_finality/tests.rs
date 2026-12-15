@@ -2813,7 +2813,11 @@ fn t12_legacy_quality_bonus_crosses_once_after_overlay_reread() {
             let Some((lo, hi)) = epochs_finalized_at(parent, child, len, depth) else { return Vec::new() };
             let due: Vec<_> = tallies(child).into_iter().filter(|(epoch, _)| (lo..=hi).contains(epoch)).collect();
             assert!(due.iter().all(|(_, tally)| tally.finalized));
-            deferred_quality_bonus_outputs_for_block(dns.stake_event_quality_floor_bps, Some(PALW_V2_MAX_DEFERRED_VALIDATOR_PAYOUTS), &due)
+            deferred_quality_bonus_outputs_for_block(
+                dns.stake_event_quality_floor_bps,
+                Some(PALW_V2_MAX_DEFERRED_VALIDATOR_PAYOUTS),
+                &due,
+            )
         };
         assert!(!tallies(30_484)[0].1.finalized);
         assert!(crossed(30_483, 30_484).is_empty());
