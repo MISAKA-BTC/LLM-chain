@@ -32,13 +32,18 @@ pub fn open() -> io::Result<Arc<DB>> {
     open_in(&base, budget)
 }
 
+/// Planned transient reservation for one capped proof DB. Use the same
+/// settings as `open` to check the configured allowance before IBD starts.
+pub fn required_budget_bytes() -> u64 {
+    StorageDbBounds::PRUNING_SCRATCH.transient_bound()
+}
+
 fn open_in(base: &Path, budget: Option<&Arc<storage_budget::StorageBudget>>) -> io::Result<Arc<DB>> {
     // Proof construction can hold consensus locks. Reserve from the last scan
     // without invoking reclaim callbacks that may need the same locks.
-    let bounds = budget.map(|_| StorageDbBounds::SMALL);
+    let bounds = budget.map(|_| StorageDbBounds::PRUNING_SCRATCH);
     let reservation = budget
-        .zip(bounds)
-        .map(|(b, limits)| b.reserve(storage_budget::StorageCategory::IbdSpill, limits.transient_bound()))
+        .map(|b| b.reserve(storage_budget::StorageCategory::IbdSpill, required_budget_bytes()))
         .transpose()
         .map_err(io::Error::other)?;
     fs::create_dir_all(base)?;
@@ -119,7 +124,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("storage-tmp");
         let mut cfg = StorageBudgetConfig::for_cap(root.path().to_owned(), 30_000_000_000);
-        let amount = StorageDbBounds::SMALL.transient_bound();
+        let amount = required_budget_bytes();
         cfg.budgets[StorageCategory::IbdSpill.index()] = amount;
         let budget = StorageBudget::with_probe(cfg, Arc::new(|_| Some(40_000_000_000)));
         budget.assign_path(base.clone(), StorageCategory::IbdSpill);
@@ -136,6 +141,38 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(budget.refresh().reserved[StorageCategory::IbdSpill.index()], 0);
         assert!(open_in(&base, Some(&budget)).is_ok());
+    }
+
+    #[test]
+    fn scratch_opens_under_default_8gb_cap_and_refuses_subthreshold_budget_before_writing() {
+        use storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory};
+        let root = tempfile::tempdir().unwrap();
+        let mut cfg = StorageBudgetConfig::for_cap(root.path().to_owned(), 8_000_000_000);
+        let spill = StorageCategory::IbdSpill.index();
+        let required = required_budget_bytes();
+        assert_eq!(cfg.budgets[spill], 214_748_364);
+        assert_eq!(required, 184_549_376);
+        assert!(StorageDbBounds::SMALL.transient_bound() > cfg.budgets[spill]);
+
+        let base = root.path().join("storage-tmp");
+        let budget = StorageBudget::with_probe(cfg.clone(), Arc::new(|_| Some(40_000_000_000)));
+        budget.assign_path(base.clone(), StorageCategory::IbdSpill);
+        budget.refresh();
+        let db = open_in(&base, Some(&budget)).unwrap();
+        db.put(b"proof-row", b"retained data").unwrap();
+        db.flush().unwrap();
+        assert_eq!(db.get(b"proof-row").unwrap().as_deref(), Some(&b"retained data"[..]));
+        assert_eq!(budget.refresh().reserved[spill], required);
+        drop(db);
+        assert_eq!(budget.refresh().reserved[spill], 0);
+
+        cfg.budgets[spill] = required - 1;
+        let too_small = StorageBudget::with_probe(cfg, Arc::new(|_| Some(40_000_000_000)));
+        too_small.refresh();
+        let refused_path = root.path().join("refused");
+        assert!(open_in(&refused_path, Some(&too_small)).is_err());
+        assert!(!refused_path.exists());
+        assert_eq!(too_small.refresh().reserved[spill], 0);
     }
 
     #[test]

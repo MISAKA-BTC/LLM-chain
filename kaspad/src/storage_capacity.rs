@@ -74,7 +74,7 @@ pub fn storage_budget_config(
 // Static lower bound for one pruning proof DB. The live reservation still
 // checks other writers, WAL, the physical margin and the measured volume.
 fn proof_scratch_shortfall(config: &StorageBudgetConfig) -> Option<(u64, u64)> {
-    let required = kaspa_database::prelude::StorageDbBounds::SMALL.transient_bound();
+    let required = kaspa_database::pruning_scratch::required_budget_bytes();
     let available = config.budgets[StorageCategory::IbdSpill.index()]
         .min(config.cap_bytes.saturating_sub(config.safety_margin_bytes));
     (available < required).then_some((available, required))
@@ -263,9 +263,11 @@ mod tests {
     #[test]
     fn proof_scratch_checks_the_effective_budget_before_network_start() {
         let mut config = StorageBudgetConfig::for_cap(PathBuf::from("/managed"), 8_000_000_000);
-        let required = kaspa_database::prelude::StorageDbBounds::SMALL.transient_bound();
+        let required = kaspa_database::pruning_scratch::required_budget_bytes();
         let spill = StorageCategory::IbdSpill.index();
-        assert_eq!(proof_scratch_shortfall(&config), Some((214_748_364, 369_098_752)));
+        assert_eq!(config.budgets[spill], 214_748_364);
+        assert_eq!(required, 184_549_376);
+        assert!(proof_scratch_shortfall(&config).is_none());
         for limit in [required - 1, required, required + 1] {
             config.budgets[spill] = limit;
             assert_eq!(proof_scratch_shortfall(&config).is_some(), limit < required);

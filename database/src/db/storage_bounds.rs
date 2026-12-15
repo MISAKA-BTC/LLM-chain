@@ -79,6 +79,18 @@ impl StorageDbBounds {
         bottommost_zstd_level: None,
     };
 
+    /// Ephemeral pruning proof DBs under the IBD spill budget. Smaller SSTs
+    /// and compactions keep the same two background jobs within one spill
+    /// reservation. Live proof data is separate from this transient estimate.
+    pub const PRUNING_SCRATCH: Self = Self {
+        max_total_wal_size: 32 << 20,
+        target_file_size_base: 16 << 20,
+        max_compaction_bytes: 64 << 20,
+        max_manifest_file_size: 8 << 20,
+        max_log_file_size: 4 << 20,
+        ..Self::SMALL
+    };
+
     /// Worst-case transient bytes one DB can hold beyond its live data under these bounds: the WAL
     /// tail, `max_background_jobs` concurrent compactions' outputs (one job may be a flush; counting
     /// all of them is the conservative figure), the MANIFEST and the info logs. The figure the
