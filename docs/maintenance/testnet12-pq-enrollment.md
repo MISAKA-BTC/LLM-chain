@@ -96,3 +96,26 @@ python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post --che
 3. `registrations` は移行する旧所有者ごとに1件。旧所有者、新受取人、PQ鍵、同意本文はHash64、旧認可・新鍵所持の署名資料と独立検証記録は各SHA-256。`ownerRecords` の1件に同一本文が認めた全権利IDを列挙し、登録と同じ相手・鍵・本文・検証記録に加えてnetwork、genesis、基準ブロック、nonce、期限DAAを拘束する。公開時には原文・署名・所有者登録台帳を照合する。これらのJSON自体は署名対象や新しい合意形式を定めない。
 4. 両側の `market` に旧注文・返金・売却代金・未精算・次の子での精算・繰延返金・手数料の照合記録SHA-256と全件数を記す。未確認はnullのまま保留する。未完了をゼロ扱いしない。
 5. RFC-0020 §12.7に従い、旧履歴・新旧規則・境界親・実際の旧資産・復旧・IBD・4台一致と配布物を検証する。公開発効は保留の解除と新たな明示判断を要する。
+
+## 第3.2版の独立照合
+
+同じ選択ブロックとその状態に対する登録・資産・市場の資料をそろえる。入力票は引き続き第3版。配布物の `templates/` は `--independent-templates` の出力を分割した未記入のひな型であり、監査結果は含まない。
+
+|照合ファイル|ダイジェスト欄|根拠|
+|---|---|---|
+|`inventory.json`|`inventorySha256`|独立した資産・債務棚卸しと支払い、報酬明細の対応|
+|`archive.json`|`archiveSha256`|同じ会計点まで復元した `t12-market-close` の出力|
+|`market.json`|`marketSha256`|独立に照合した市場の受理履歴、精算履歴と各件数|
+|`enrollment.json`|`enrollmentSha256`|登録主体・参照記録・復旧名簿と計画の照合|
+
+各ファイルの原本バイト列のSHA-256を `digests.json` に記録し、この一覧自体のSHA-256を独立した経路から取得して `MANIFEST_SHA256` に設定する。配布物の `SHA256SUMS` は未記入ファイルの整合確認にだけ使用する。作業票と証跡は配布物と分けて保存する。
+
+```sh
+python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post \
+  --check-independent working.json --independent-inventory inventory.json \
+  --recorded-market-history archive.json --independent-market-history market.json \
+  --independent-enrollment enrollment.json --independent-digests digests.json \
+  --independent-digests-sha256 "${MANIFEST_SHA256:?}"
+```
+
+終了0は指定資料間の整合を示す。資料の作成者・運営の独立性・署名・精算成立・台帳上の効力は別途確認する。DAA 24,338の履歴はこのDAA 30,039のキットに代用できない。発効候補の確定時には当該の親状態から再取得する。
