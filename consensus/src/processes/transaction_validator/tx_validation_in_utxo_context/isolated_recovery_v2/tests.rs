@@ -1,4 +1,6 @@
 use super::*;
+
+mod journal;
 use fips205::{slh_dsa_shake_256s::KG, traits::{KeyGen, SerDes, Signer}};
 use kaspa_consensus_core::{
     Hash64, config::params::{DEVNET_PARAMS, PqEnforcementMode}, mass::MassCalculator,
@@ -109,7 +111,8 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     };
     assert_eq!(raw.inputs[0].signature_script.len(), 32_480);
     assert_eq!(validator.validate_tx_in_isolation(&raw), Err(TxRuleError::TooBigSignatureScript(0, 16_384)));
-    assert_eq!(call(&raw, &block, None).unwrap().fee, 100_000);
+    let effect = call(&raw, &block, None).unwrap();
+    assert_eq!(effect.fee, 100_000);
     let mass = validator.mass_calculator.calc_non_contextual_masses(&raw).max().max(raw.mass());
     assert!(call(&raw, &block, Some((mass, 0.0))).is_ok());
     assert!(matches!(call(&raw, &block, Some((mass, 1.0))), Err(TxRuleError::FeerateTooLow)));
@@ -118,6 +121,7 @@ fn isolated_v2_native_acceptance_only_allows_valid_frames_and_preserves_rbf() {
     assert!(call(&raw, &early, None).is_err());
     let busy = Block { reserved: Reservations { court: Resources([0, 499_999, 0, 0, 0, 0]), ..reserved }, ..block };
     assert!(call(&raw, &busy, None).is_err());
+    journal::check_vote_lifecycle(&raw, &state, &effect);
     raw.inputs[0].signature_script.pop();
     assert!(matches!(call(&raw, &block, None), Err(TxRuleError::PqInputUnauthorized(0))));
 }
