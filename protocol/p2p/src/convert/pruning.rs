@@ -177,8 +177,15 @@ pub(crate) fn trace_proof_send(send: u64, format: HeaderFormat, proof: &PruningP
     kaspa_core::memory_budget::transport_trace(format_args!(
         "event=pruning_proof send={send} paged={} header_format={format} response_field_bytes={} response_varint_bytes={} \
          with_palw={} without_palw={} palw_bytes={} with_gc2={} level_count={} sent_per_level={:?}",
-        proof.page.is_some(), shape.response_field_bytes, shape.response_varint_bytes, shape.with_palw, shape.without_palw,
-        shape.palw_bytes, shape.with_gc2, shape.level_count, shape.sent_per_level(),
+        proof.page.is_some(),
+        shape.response_field_bytes,
+        shape.response_varint_bytes,
+        shape.with_palw,
+        shape.without_palw,
+        shape.palw_bytes,
+        shape.with_gc2,
+        shape.level_count,
+        shape.sent_per_level(),
     ));
 }
 
