@@ -44,7 +44,12 @@ def data_directories(paid):
     return result
 
 
+class StorageSampleUnavailable(ValueError):
+    """A complete managed storage scan is not available for this observation."""
+
+
 def storage_cut(paid, clients, tip):
+    """Pin the RPC observations. The cached disk scan may predate this tip."""
     request = dict(processMetrics=False, connectionMetrics=False, bandwidthMetrics=False, consensusMetrics=True,
                    storageMetrics=True, customMetrics=False)
     rows = []
@@ -53,9 +58,14 @@ def storage_cut(paid, clients, tip):
         if peer.call('getBlockDagInfo')['sink'] != tip:
             raise ContextMoved('storage observation started at a different tip')
         metrics = peer.call('getMetrics', request)
+        sample = metrics.get('storageMetrics')
+        size = sample.get('storageSizeBytes') if isinstance(sample, dict) else None
+        if size is None:
+            raise StorageSampleUnavailable('managed storage measurement unavailable for peer ' + str(len(rows)))
+        require(type(size) is int and 0 <= size < 2**64, 'invalid managed storage measurement')
         counters = metrics['consensusMetrics']
         rows.append(dict(peer=peer.call('getInfo')['p2pId'], dataDirectory=directory,
-                         managedAllocatedBytes=metrics['storageMetrics']['storageSizeBytes'],
+                         managedAllocatedBytes=size,
                          processedBlocks=counters['nodeBodiesProcessedCount'],
                          processedTransactions=counters['nodeTransactionsProcessedCount']))
         if peer.call('getBlockDagInfo')['sink'] != tip:
