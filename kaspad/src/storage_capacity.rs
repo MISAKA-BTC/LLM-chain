@@ -71,6 +71,15 @@ pub fn storage_budget_config(
     Ok(Some(config))
 }
 
+// Static lower bound for one pruning proof DB. The live reservation still
+// checks other writers, WAL, the physical margin and the measured volume.
+fn proof_scratch_shortfall(config: &StorageBudgetConfig) -> Option<(u64, u64)> {
+    let required = kaspa_database::prelude::StorageDbBounds::SMALL.transient_bound();
+    let available = config.budgets[StorageCategory::IbdSpill.index()]
+        .min(config.cap_bytes.saturating_sub(config.safety_margin_bytes));
+    (available < required).then_some((available, required))
+}
+
 /// The paths of the managed root, by category.
 pub struct ManagedPaths {
     pub db_dir: PathBuf,
@@ -86,6 +95,11 @@ pub struct ManagedPaths {
 /// Build, assign, install and measure the budget. Returns it (the daemon keeps the handle for the
 /// reclaimers and the service it registers later).
 pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths) -> Arc<StorageBudget> {
+    if let Some((available, required)) = proof_scratch_shortfall(&config) {
+        warn!(
+            "[storage] pruning proof scratch cannot fit before peer sync: effective ibd-spill={available} B, one DB requires {required} B. Check --storage-cap-bytes, safety margin and --storage-category-budget."
+        );
+    }
     for w in config.warnings() {
         warn!("[storage] {w}");
     }
@@ -245,6 +259,20 @@ pub fn reclaim_need(mode: ReclaimMode) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_scratch_checks_the_effective_budget_before_network_start() {
+        let mut config = StorageBudgetConfig::for_cap(PathBuf::from("/managed"), 8_000_000_000);
+        let required = kaspa_database::prelude::StorageDbBounds::SMALL.transient_bound();
+        let spill = StorageCategory::IbdSpill.index();
+        assert_eq!(proof_scratch_shortfall(&config), Some((214_748_364, 369_098_752)));
+        for limit in [required - 1, required, required + 1] {
+            config.budgets[spill] = limit;
+            assert_eq!(proof_scratch_shortfall(&config).is_some(), limit < required);
+        }
+        config.safety_margin_bytes = config.cap_bytes - required + 1;
+        assert_eq!(proof_scratch_shortfall(&config), Some((required - 1, required)));
+    }
 
     #[test]
     fn category_overrides_and_the_cap_parse_and_unknown_categories_are_refused() {
