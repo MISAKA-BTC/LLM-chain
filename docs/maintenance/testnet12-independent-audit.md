@@ -34,6 +34,25 @@
 | A05 P1 市場証跡 | TX-09のreorg時のroot比較、未払い・二重払い件数は入力内の照合を含む。自己申告だけで旧枝の残存支払いを否定できない | 4台の同じ選択点から実際の各脚・burn・EVM・UTXOと旧枝の履歴を確認。合成試験は公開実績0を保つ。出金目標600秒とRFCの保護要件を別表示する |
 | A06 P1 容量・長期 | [容量記録](../devnet/testnet12-public-capacity-evidence.md)の同位置での競合は試算。実負荷の最大量と継続可能性は未確定 | 最遅の適格申立て、資料再取得、並行事件、TB1・GC2、次世代の開始と解除を同じ親で追う。監視値・予約残・原期限を保存 |
 | A07 P1 アプリ | Studioの先行版の鍵試験、過去の受賞RPC確認は今回のPQ候補での操作を含まない | 同一版の実機で登録・独立バックアップ・更新・復旧・通常支出・EVM・採掘・売買と切断復帰を確認するまで未実証 |
+| A08 P1 最小GC2 | `minimal_review_vote.rs` の完全再実行の不一致と未完を同じ値で返し、期限・再起動で記録が失われる | `896d083d2` でworkerの完了前に元契約・割当・原期限付きの非署名診断を保存。review_ledgerが他役務へのI/O失敗の波及防止を再確認。`8a42b1560` で完了イベントに保存エラー種別を追加。認証済み資料によるCourtへの自動引継ぎは未完 |
+| A09 P1 停止後の照合 | `testnet12_dag_miner.py::stopped_miners` は初回PIDだけを許可。監督下再起動の新PIDを同じboot・バイナリ・設定・元の試行に結び付ける記録が不足 | 再起動後のPID記載だけで許可しない。両起動票・元登録・署名済み原本・テレメトリ・4台レビューの照合が必要 |
+| A10 P2 待機分布 | 最初の走査がWaitingでも計時を終え、世代交代や読取エラーでも未完が見えない | `721c48f90`・`6c0e041df` で初回走査・Ready・送信・選択を分離。世代変更や無効化による打切りと一時読取失敗・ロック取得逸失を記録。review_minerが再確認。強制終了中の未観測分や実負荷p99は未実証 |
+
+## 12月15日　修正後の照合
+
+- A03 は `42539d0f8` で既知3例を修正し、review_minerが独立再監査。2件限定の観測に別slotが混ざる場合は全枠照合を求める。同じMinerの中間再試行と無関係のMinerを128通りの固定seedの順序変更で区別した。直接の後継関係と未観測の枠は2件の観測だけでは確定できない。
+- A04 は `fd2f982fe` で未確認の送信を表示。A05 は `04b549d87` で600秒超過と保護証跡不足を別表示。review_valueが保存記録の保持と600秒＋1 nsでの公開保留を再確認。134通りの購入額と登録種別の組合せに対して、整数丸め・保存則と準備金1単位の不一致を試験した。実際の手数料・burn先の照合は別途必要。
+- `be25011d3` のPython回帰は統合176件、公開準備ツリー182件で成功。4台の応答順24通りで同じDAAのまま選択枝だけが変わった場合の拒否を確認。2ツリーの重複分は合算しない。対象は下記のテスト群。後続のRust差分は別検証。
+
+```sh
+set -e
+for name in paid_inference_timing testnet12_tx_latency testnet12_dag_miner testnet12_dag_parallel testnet12_cycle_waits paid_cycle_capacity paid_replay_publication_recovery rfc12_evm_market_reads testnet12_lifecycle_preflight testnet12_public_capacity palw_fleet_pin
+do
+    test -f "scripts/drills/tests/test_$name.py"
+    python3 -B -m unittest discover -s scripts/drills/tests -p "test_$name.py"
+done
+(cd scripts/ops && python3 -B -m unittest test_palw_holder_metrics test_testnet12_public_fence_preflight test_testnet12_pq_prepare test_testnet12_pq_migration_inputs test_testnet12_pq_recovery_inputs)
+```
 
 ## 証跡の範囲
 
