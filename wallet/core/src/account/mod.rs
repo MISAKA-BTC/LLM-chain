@@ -488,7 +488,7 @@ pub trait Account: AnySync + Send + Sync + 'static {
             // (None, secp256k1::PublicKey::from_secret_key_global(&secret_key).fingerprint())
             (None, None)
         } else {
-            let derivation = self.as_derivation_capable()?;
+            let derivation = self.clone().as_derivation_capable()?;
 
             let (derivation_path, _) =
                 build_derivate_paths(&derivation.account_kind(), derivation.account_index(), derivation.cosigner_index())?;
