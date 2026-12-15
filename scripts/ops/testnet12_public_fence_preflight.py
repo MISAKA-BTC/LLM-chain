@@ -134,7 +134,12 @@ def authority_summary(capture, identity, not_before, until, reasons):
     else:
         enrollment = "original_term_not_expired_unenrolled"
     probes, matches = {}, {}
-    for exposure in ("1", "100000000"):
+    exposures = ["1", "100000000"]
+    if "additionalExposureSompi" in capture:
+        diagnostic = capture["additionalExposureSompi"]
+        require(uint(diagnostic) and diagnostic > 0 and str(diagnostic) in view, "invalid_additional_exposure")
+        exposures.append(str(diagnostic))
+    for exposure in exposures:
         entry = view[exposure]
         require(entry["active"] is True and uint(entry["seats"]) and entry["seats"] <= 4096
                 and re.fullmatch("[0-9a-f]{64}", entry["digest"]), "invalid_candidate_probe")

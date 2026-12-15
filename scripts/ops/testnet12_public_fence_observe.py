@@ -56,7 +56,29 @@ def committed_parent(rows):
     return info
 
 
-def collect(peers):
+# The pinned wRPC adapter exposes the method and this exact JSON error as
+# a RuntimeError. Do not retry generic errors, malformed replies or timeouts.
+TB1_UNAVAILABLE = ("getPalwFenceSchedule: {'code': 0, 'message': "
+                   "'TB1 selected ledger unavailable at requested tip', 'data': None}")
+
+
+def collect(peers, *, exposure_sompi=None):
+    exposures = ["1", "100000000"]
+    if exposure_sompi is not None:
+        gate.require(gate.uint(exposure_sompi) and exposure_sompi > 0, "invalid_candidate_exposure")
+        if str(exposure_sompi) not in exposures:
+            exposures.append(str(exposure_sompi))
+    # This is a read-only observation. Never retarget a transaction, a
+    # signing request, or an existing checkpoint. Recollect all four peers.
+    for attempt in (1, 2):
+        sample = _collect_once(peers, exposures)
+        if sample is not None:
+            sample["candidateReadAttempts"] = attempt
+            return sample
+    raise RuntimeError(TB1_UNAVAILABLE)
+
+
+def _collect_once(peers, exposures):
     plan = pinned_document("testnet12-tb1-predecessor-public.json",
                            "324b91c4b6117adfd9e7310c2e30d5f4c1cb7d514e0bb174eb502167d7946380")
     roster = pinned_document("testnet12-tb1-successor-public/candidate-bindings.json",
@@ -79,10 +101,18 @@ def collect(peers):
                                                  "timingInput", "commonRolesActivationDaa")},
                     mad2={k: mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa", "authorityEnrolled",
                                               "authority")})
-        for exposure in ("1", "100000000"):
-            candidates = read_view(peer, "tb1-common-candidates", f"{block}/{exposure}/4096")
-            gate.require(candidates["point"] == block and candidates["exposureSompi"] == int(exposure)
-                         and candidates["maxCandidates"] == 4096, "candidate_probe_mismatch")
+        for exposure in exposures:
+            try:
+                candidates = read_view(peer, "tb1-common-candidates", f"{block}/{exposure}/4096")
+            except RuntimeError as exc:
+                if exc.args == (TB1_UNAVAILABLE,):
+                    return None
+                raise
+            gate.require(candidates["point"] == block and gate.uint(candidates["exposureSompi"])
+                         and candidates["exposureSompi"] == int(exposure) and type(candidates["maxCandidates"]) is int
+                         and candidates["maxCandidates"] == 4096 and type(candidates["commonRolesActive"]) is bool
+                         and isinstance(candidates["seats"], list) and len(candidates["seats"]) <= 4096,
+                         "candidate_probe_mismatch")
             ids = {identity(r) for r in candidates["seats"]}
             gate.require(len(ids) == len(candidates["seats"]), "duplicate_candidate")
             view[exposure] = dict(seats=len(ids), active=candidates["commonRolesActive"],
@@ -92,11 +122,15 @@ def collect(peers):
 
     with ThreadPoolExecutor(4) as pool:
         facts = list(pool.map(read, peers))
+        if None in facts:
+            return None
         after = observe(peers, block, map_peers=pool.map)
     gate.require(origin[1:] == gate.snapshot(after)[1:] and before["checkpoint"] == after["checkpoint"],
                  "observation_changed")
     result = dict(diagnosticOnly=True, before=before, after=after, committedParent=[r[0] for r in facts],
                   views=[r[1] for r in facts])
+    if len(exposures) == 3:
+        result["additionalExposureSompi"] = int(exposures[2])
     gate.check_committee(result, before["checkpoint"], [])
     gate.authority_summary(result, origin[1], origin[0], 28714, [])
     return result
@@ -112,13 +146,16 @@ def collect_selected(peers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
-    parser.add_argument("--selected-only", action="store_true",
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument("--candidate-exposure-sompi", type=int,
+                        help="additional read-only TB1 candidate probe at the requested exposure")
+    probes.add_argument("--selected-only", action="store_true",
                         help="capture the selected checkpoint for the selected DAA +100 diagnostic")
     args = parser.parse_args()
     gate.require(len(set(args.ports)) == 4 and all(0 < p < 65536 for p in args.ports), "distinct_ports_required")
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port, timeout=120))) for port in args.ports]
-        report = collect_selected(peers) if args.selected_only else collect(peers)
+        report = collect_selected(peers) if args.selected_only else collect(peers, exposure_sompi=args.candidate_exposure_sompi)
         print(json.dumps(report, sort_keys=True, allow_nan=False))
 
 
