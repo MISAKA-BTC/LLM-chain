@@ -14,10 +14,11 @@ use crate::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use kaspa_hashes::blake2b_512_keyed;
+pub use misaka_pq_auth::governance_draft::FrozenDecision;
 use misaka_pq_auth::{
     SignaturePolicy, verify,
     account::{AccountPolicy, KEY_PAIR_BYTES, recovery_fee::{Context, Input, Operation, Output, Request}},
-    governance_draft::{Authority, EmergencyPlan, FrozenDecision, recovery_v2::{Ballot, SIGNATURE_BYTES}},
+    governance_draft::{Authority, EmergencyPlan, recovery_v2::{Ballot, SIGNATURE_BYTES}},
 };
 use std::{collections::BTreeMap, io};
 

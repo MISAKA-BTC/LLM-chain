@@ -2,10 +2,9 @@
 use super::{TransactionValidator, TxResult, TxRuleError};
 use kaspa_consensus_core::{
     config::params::Params, network::NetworkType, palw_native_resource_v1::NativeCoverageV1,
-    pq_accounts::native::recovery_fee::transport_v2::{self, Block, Effect, Policy, State},
+    pq_accounts::native::recovery_fee::transport_v2::{self, Block, Effect, FrozenDecision, Policy, State},
     tx::{PopulatedTransaction, VerifiableTransaction},
 };
-use misaka_pq_auth::governance_draft::FrozenDecision;
 
 impl TransactionValidator {
     /// Recheck the exact selected prefix and transaction at acceptance. The
@@ -34,7 +33,7 @@ impl TransactionValidator {
             "isolated recovery V2", "selected recovery state changed or unavailable",
         ));
         let effect = transport_v2::preview(state, params, policy, block, decision, &populated).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::WouldBlock { unavailable() } else { TxRuleError::PqInputUnauthorized(0) }
+            if error.kind() == std::io::ErrorKind::InvalidData { TxRuleError::PqInputUnauthorized(0) } else { unavailable() }
         })?;
         if block.selected.parent() != selected || tx.tx().mass() != snapshot.mass() {
             return Err(unavailable());
