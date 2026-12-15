@@ -15,6 +15,24 @@ fn point(word: u64, daa_score: u64) -> PrecutPointV1 {
     PrecutPointV1 { block: hash(word), daa_score, utxo_commitment: hash(word + 100) }
 }
 
+struct Rights {
+    parent: PrecutPointV1,
+    unlocked: Option<bool>,
+    available: Option<bool>,
+}
+
+impl PrecutRightsV1 for Rights {
+    fn source_unencumbered(&self, parent: PrecutPointV1, _: TransactionOutpoint, _: Hash64) -> Option<bool> {
+        assert_eq!(parent, self.parent);
+        self.unlocked
+    }
+
+    fn successor_available(&self, parent: PrecutPointV1, _: Hash64, _: Hash64) -> Option<bool> {
+        assert_eq!(parent, self.parent);
+        self.available
+    }
+}
+
 #[test]
 fn precut_native_consent_and_frozen_balance() {
     let context = PrecutContextV1 {
@@ -29,6 +47,10 @@ fn precut_native_consent_and_frozen_balance() {
     };
     let inclusion = point(5, 15);
     let parent = point(6, 18);
+    let acceptance_parent = point(10, 14);
+    let rights = |parent| Rights { parent, unlocked: Some(true), available: Some(true) };
+    let acceptance_rights = rights(acceptance_parent);
+    let final_rights = rights(parent);
     let old = generate_key_pair([1; 32]);
     let old_key = old.verification_key.as_slice();
     let old_owner = blake2b_512_address_payload(old_key);
@@ -63,16 +85,18 @@ fn precut_native_consent_and_frozen_balance() {
     let witness =
         |release, possession| PrecutWitnessV1 { old_key, old_signature: release, new_keys: &new_keys, new_signatures: possession };
     let valid_witness = || witness(old_signature.as_slice(), &signatures);
-    let find = |id| (id == outpoint).then_some(&source);
+    let find = |id| Ok((id == outpoint).then_some(&source));
     let original = PrecutInventoryV1::new(context).unwrap();
     let mut state = original.clone();
     let view = |inclusion| PrecutAcceptanceV1 {
         selected_base: context.base,
         inclusion,
+        selected_parent: acceptance_parent,
         prior_policy: context.prior_policy,
         prior_policy_generation: context.prior_policy_generation,
     };
-    let accept = |state: &mut PrecutInventoryV1, body, proof, point| state.accept(body, proof, view(point), find, find);
+    let accept =
+        |state: &mut PrecutInventoryV1, body, proof, point| state.accept(body, proof, view(point), find, find, &acceptance_rights);
 
     for altered in [
         PrecutConsentV1 { nonce: 1, ..consent },
@@ -89,45 +113,93 @@ fn precut_native_consent_and_frozen_balance() {
     }
     assert!(accept(&mut state, consent, valid_witness(), point(5, 18)).is_err());
     let wrong_view = PrecutAcceptanceV1 { prior_policy_generation: 3, ..view(inclusion) };
-    assert!(state.accept(consent, valid_witness(), wrong_view, find, find).is_err());
+    assert!(state.accept(consent, valid_witness(), wrong_view, find, find, &acceptance_rights).is_err());
     let wrong_view = PrecutAcceptanceV1 { selected_base: point(91, 10), ..view(inclusion) };
-    assert!(state.accept(consent, valid_witness(), wrong_view, find, find).is_err());
-    assert!(state.accept(consent, valid_witness(), view(inclusion), find, |_| None).is_err());
-    assert!(state.accept(consent, valid_witness(), view(inclusion), find, |_| Some(&unsigned_source)).is_err());
+    assert!(state.accept(consent, valid_witness(), wrong_view, find, find, &acceptance_rights).is_err());
+    assert!(state.accept(consent, valid_witness(), view(inclusion), find, |_| Ok(None), &acceptance_rights).is_err());
+    assert!(
+        state.accept(consent, valid_witness(), view(inclusion), find, |_| Ok(Some(&unsigned_source)), &acceptance_rights).is_err()
+    );
     assert!(accept(&mut state, consent, witness(wrong_domain.as_slice(), &signatures), inclusion).is_err());
     assert!(accept(&mut state, consent, witness(old_signature.as_slice(), ml_signature.as_slice()), inclusion).is_err());
     let mut corrupted = signatures.clone();
     corrupted[MLDSA87_SIGNATURE_LEN] ^= 1;
     assert!(accept(&mut state, consent, witness(old_signature.as_slice(), &corrupted), inclusion).is_err());
+    for (unlocked, available, error) in [
+        (Some(false), Some(true), "precut source is encumbered or successor unavailable"),
+        (Some(true), Some(false), "precut source is encumbered or successor unavailable"),
+        (None, Some(true), RIGHTS_UNAVAILABLE),
+        (Some(true), None, RIGHTS_UNAVAILABLE),
+    ] {
+        let missing = Rights { parent: acceptance_parent, unlocked, available };
+        assert_eq!(state.accept(consent, valid_witness(), view(inclusion), find, find, &missing), Err(error));
+    }
     assert_eq!(accept(&mut state, consent, valid_witness(), inclusion), Ok(()));
     assert_eq!(accept(&mut state, consent, valid_witness(), inclusion), Err("precut nonce already used"));
+
+    let mut alternative_keys = new_keys.clone();
+    alternative_keys[MLDSA87_PUBKEY_LEN] ^= 1;
+    let (alternative, _) = AccountPolicy::prepare(context.network, new_owner, None, &alternative_keys, false).unwrap();
+    let conflict = PrecutConsentV1 {
+        outpoint: unsigned_outpoint,
+        old_utxo: old_utxo_commitment(&unsigned_source),
+        new_keys: alternative.key_commitment,
+        ..consent
+    };
+    let find_unsigned = |id| Ok((id == unsigned_outpoint).then_some(&unsigned_source));
+    assert_eq!(
+        state.accept(conflict, valid_witness(), view(inclusion), find_unsigned, find_unsigned, &acceptance_rights),
+        Err("precut source is encumbered or successor unavailable")
+    );
 
     let policy = (context.prior_policy, context.prior_policy_generation);
     let rows = [(outpoint, source.clone()), (unsigned_outpoint, unsigned_source.clone())];
     let selected = |candidate| [context.base, inclusion, parent].contains(&candidate);
-    let result = state.finalize(parent, 22, policy, rows.clone(), selected).unwrap();
+    let result = state.finalize(parent, 22, policy, Ok(rows.clone()), selected, &final_rights).unwrap();
     assert_eq!((result.migrated_total, result.frozen_total), (42, 21));
     assert_eq!(result.rows[0], PrecutRowV1 { outpoint, original: source.clone(), migration: Some(consent) });
     assert_eq!(result.rows[1], PrecutRowV1 { outpoint: unsigned_outpoint, original: unsigned_source.clone(), migration: None });
-    let permutation = state.finalize(parent, 22, policy, rows.clone().into_iter().rev(), selected).unwrap();
-    assert_eq!(result, permutation);
-    assert!(state.finalize(parent, 19, policy, rows.clone(), selected).is_err());
-    assert!(state.finalize(parent, 22, policy, [rows[0].clone(), rows[0].clone()], selected).is_err());
-    assert!(state.finalize(parent, 22, policy, rows.clone(), |candidate| candidate != context.base).is_err());
+    assert_eq!(result.parent, parent);
+    assert_eq!(
+        state.finalize(parent, 22, policy, Err::<[(TransactionOutpoint, UtxoEntry); 0], _>("unavailable"), selected, &final_rights),
+        Err(UTXOS_UNAVAILABLE)
+    );
+    let other_parent = point(12, 18);
+    let other_parent_result = state.finalize(other_parent, 22, policy, Ok(rows.clone()), selected, &rights(other_parent)).unwrap();
+    assert_eq!(other_parent_result.rows, result.rows);
+    assert_ne!(other_parent_result.migration, result.migration);
+    assert_ne!(other_parent_result.frozen_assets, result.frozen_assets);
 
-    let spent = state.finalize(parent, 20, policy, [rows[1].clone()], selected).unwrap();
+    for (unlocked, available) in [(Some(false), Some(true)), (Some(true), Some(false))] {
+        let blocked = Rights { parent, unlocked, available };
+        let frozen = state.finalize(parent, 22, policy, Ok(rows.clone()), selected, &blocked).unwrap();
+        assert_eq!((frozen.migrated_total, frozen.frozen_total), (0, 63));
+    }
+    for (unlocked, available) in [(None, Some(true)), (Some(true), None)] {
+        let missing = Rights { parent, unlocked, available };
+        assert_eq!(state.finalize(parent, 22, policy, Ok(rows.clone()), selected, &missing), Err(RIGHTS_UNAVAILABLE));
+    }
+    let reward = UtxoEntry { is_coinbase: true, ..source.clone() };
+    assert!(state.finalize(parent, 22, policy, Ok([(outpoint, reward)]), selected, &final_rights).is_err());
+    let permutation = state.finalize(parent, 22, policy, Ok(rows.clone().into_iter().rev()), selected, &final_rights).unwrap();
+    assert_eq!(result, permutation);
+    assert!(state.finalize(parent, 19, policy, Ok(rows.clone()), selected, &final_rights).is_err());
+    assert!(state.finalize(parent, 22, policy, Ok([rows[0].clone(), rows[0].clone()]), selected, &final_rights).is_err());
+    assert!(state.finalize(parent, 22, policy, Ok(rows.clone()), |candidate| candidate != context.base, &final_rights).is_err());
+
+    let spent = state.finalize(parent, 20, policy, Ok([rows[1].clone()]), selected, &final_rights).unwrap();
     assert_eq!((spent.migrated_total, spent.frozen_total), (0, 21));
-    let changed = state.finalize(parent, 20, policy, [(outpoint, unsigned_source)], selected).unwrap();
+    let changed = state.finalize(parent, 20, policy, Ok([(outpoint, unsigned_source)]), selected, &final_rights).unwrap();
     assert_eq!((changed.migrated_total, changed.frozen_total), (0, 21));
-    let expired = state.finalize(point(8, 19), 20, policy, rows.clone(), selected).unwrap();
+    let expired = state.finalize(point(8, 19), 20, policy, Ok(rows.clone()), selected, &rights(point(8, 19))).unwrap();
     assert_eq!((expired.migrated_total, expired.frozen_total), (0, 63));
 
-    let changed_policy = state.finalize(parent, 20, (context.prior_policy, 3), rows.clone(), selected).unwrap();
+    let changed_policy = state.finalize(parent, 20, (context.prior_policy, 3), Ok(rows.clone()), selected, &final_rights).unwrap();
     assert_eq!((changed_policy.migrated_total, changed_policy.frozen_total), (0, 63));
 
     let other_branch = |candidate| [context.base, parent].contains(&candidate);
-    let rolled_back = state.finalize(parent, 20, policy, rows.clone(), other_branch).unwrap();
+    let rolled_back = state.finalize(parent, 20, policy, Ok(rows.clone()), other_branch, &final_rights).unwrap();
     assert_eq!((rolled_back.migrated_total, rolled_back.frozen_total), (0, 63));
-    assert_eq!(rolled_back, original.finalize(parent, 20, policy, rows, selected).unwrap());
+    assert_eq!(rolled_back, original.finalize(parent, 20, policy, Ok(rows), selected, &final_rights).unwrap());
     assert_ne!((result.migration, result.frozen_assets), (rolled_back.migration, rolled_back.frozen_assets));
 }
