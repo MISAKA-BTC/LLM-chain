@@ -102,14 +102,28 @@ def collect(peers):
     return result
 
 
+def collect_selected(peers):
+    block = peers[0].call("getBlockDagInfo")["sink"]
+    with ThreadPoolExecutor(4) as pool:
+        samples = [observe(peers, block, map_peers=pool.map) for _ in range(2)]
+    # observe compares the independently read selected header on all four peers.
+    for sample in samples:
+        for node in sample["nodes"]:
+            node["selectedDaa"] = sample["checkpoint"]["daa"]
+    return dict(diagnosticOnly=True, before=samples[0], after=samples[1])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
+    parser.add_argument("--selected-only", action="store_true",
+                        help="capture the selected checkpoint for the selected DAA +100 diagnostic")
     args = parser.parse_args()
     gate.require(len(set(args.ports)) == 4 and all(0 < p < 65536 for p in args.ports), "distinct_ports_required")
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port, timeout=120))) for port in args.ports]
-        print(json.dumps(collect(peers), sort_keys=True, allow_nan=False))
+        report = collect_selected(peers) if args.selected_only else collect(peers)
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
 
 
 if __name__ == "__main__":

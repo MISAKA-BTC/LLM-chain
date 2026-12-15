@@ -16,6 +16,7 @@ IDENTITY = {
     "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
 }
 OLD_CUT = 24618
+SELECTED_CANDIDATE_LEAD_DAA = 100
 
 
 def require(condition, reason):
@@ -37,7 +38,7 @@ def digest64(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{128}", value) and int(value, 16)
 
 
-def snapshot(report):
+def selected_snapshot(report, *, require_peer_daa=True):
     at = datetime.fromisoformat(report["observedAt"])
     require(at.tzinfo is not None, "missing_timezone")
     cp = report["checkpoint"]
@@ -51,16 +52,25 @@ def snapshot(report):
     for row in [cp, *nodes]:
         require(all(row[k] == value for k, value in IDENTITY.items()), "profile_identity_mismatch")
     peers = {}
-    virtual = nodes[0]["virtualDaa"]
+    virtual = {}
     for node in nodes:
         peer = node["peer"]
         require(isinstance(peer, str) and peer.strip() and peer not in peers, "invalid_or_duplicate_peer")
         require(uint(node["importEpoch"]), "invalid_import_epoch")
         peers[peer] = node["importEpoch"]
         require(node["sink"] == cp["block"], "sink_mismatch")
-        require(uint(node["virtualDaa"]) and cp["daa"] <= node["virtualDaa"] == virtual,
-                "virtual_daa_mismatch")
+        if require_peer_daa:
+            require(uint(node.get("selectedDaa")) and node["selectedDaa"] == cp["daa"],
+                    "selected_daa_mismatch")
+        require(uint(node.get("virtualDaa")) and cp["daa"] <= node["virtualDaa"], "virtual_daa_mismatch")
+        virtual[peer] = node["virtualDaa"]
     return at, peers, virtual
+
+
+def snapshot(report):
+    at, peers, virtual = selected_snapshot(report, require_peer_daa=False)
+    require(len(set(virtual.values())) == 1, "virtual_daa_mismatch")
+    return at, peers, next(iter(virtual.values()))
 
 
 def check_committee(live, cp, reasons):
@@ -215,17 +225,40 @@ def pq_candidate(profile, live):
                          "pq_release_acceptance_unverified"])
 
 
+def pq_selected_candidate(profile, live):
+    """Report the selected DAA +100 candidate from a stable four-node observation."""
+    duty = profile["palw_common_duty"]
+    require(duty["recovery_daa"] == duty["winner_registration_daa"] == OLD_CUT, "wrong_old_cut")
+    start, peers, virtual_before = selected_snapshot(live["before"])
+    end, final_peers, virtual_after = selected_snapshot(live["after"])
+    cp = live["before"]["checkpoint"]
+    require(live["diagnosticOnly"] is True and start <= end and cp == live["after"]["checkpoint"]
+            and peers == final_peers, "pq_selected_observation_changed")
+    candidate = cp["daa"] + SELECTED_CANDIDATE_LEAD_DAA
+    require(OLD_CUT <= cp["daa"] and candidate < 2**64 - 1, "invalid_pq_candidate_height")
+    reasons = ["pq_activation_descriptor_unverified", "pq_crossing_parent_unverified",
+               "pq_migration_and_order_drain_unverified", "pq_recovery_and_capacity_unverified",
+               "pq_release_acceptance_unverified"]
+    return dict(candidateDaa=candidate, originSelectedDaa=cp["daa"], leadDaa=SELECTED_CANDIDATE_LEAD_DAA,
+                candidateBasis="selected_daa", candidateOnly=True, observedAt=end.isoformat(),
+                selectedCheckpoint=cp, virtualDaaBeforeByPeer=virtual_before, virtualDaaAfterByPeer=virtual_after,
+                activationParent=None, activationDescriptor=None, reasons=reasons)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--before", type=Path)
-    mode.add_argument("--pq-200", action="store_true", help="Record a single PQ candidate from the four-node capture only")
+    mode.add_argument("--pq-200", action="store_true", help="Review the historical virtual-DAA +200 observation")
+    mode.add_argument("--pq-100", action="store_true", help="Report selected DAA +100 from a four-node selected-only capture")
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--authority", type=Path)
     args = parser.parse_args()
     if args.pq_200 and args.authority is not None:
         parser.error("--pq-200 requires authority data from the same capture")
+    if args.pq_100 and args.authority is not None:
+        parser.error("--pq-100 requires the four-node selected-only capture")
     paths = {k: v for k, v in vars(args).items() if isinstance(v, Path)}
     result = dict(diagnosticOnly=True, activationAllowed=False, sha256={})
     try:
@@ -237,7 +270,11 @@ def main():
             expected = {"profile": PROFILE_SHA256, "before": BEFORE_SHA256}.get(name)
             require(expected is None or fingerprint == expected, name + "_sha256_mismatch")
             documents[name] = json.loads(raw, object_pairs_hook=unique_object)
-        diagnostic = pq_candidate if args.pq_200 else diagnose
+        diagnostic = diagnose
+        if args.pq_200:
+            diagnostic = pq_candidate
+        if args.pq_100:
+            diagnostic = pq_selected_candidate
         result.update(diagnostic(**documents), status="blocked")
         output = json.dumps(result, sort_keys=True, allow_nan=False)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:

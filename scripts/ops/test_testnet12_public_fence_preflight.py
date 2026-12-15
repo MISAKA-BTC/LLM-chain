@@ -128,6 +128,66 @@ class PublicFenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid_pq_candidate_height"):
             gate.pq_candidate(self.profile, self.live)
 
+    def selected_capture(self, daa=29214):
+        before = snapshot(daa, daa, "e" * 128)
+        after = deepcopy(before)
+        for sample in (before, after):
+            for i, node in enumerate(sample["nodes"]):
+                node.update(selectedDaa=daa, virtualDaa=daa + i)
+        after["nodes"][0]["virtualDaa"] = daa + 100
+        return dict(diagnosticOnly=True, before=before, after=after)
+
+    def test_pq_selected_candidate_uses_same_selected_daa_and_allows_distinct_virtual_daa(self):
+        report = gate.pq_selected_candidate(self.profile, self.selected_capture())
+        self.assertEqual(report["originSelectedDaa"], 29214)
+        self.assertEqual(report["candidateDaa"], 29314)
+        self.assertEqual(report["virtualDaaAfterByPeer"], {"0": 29314, "1": 29215, "2": 29216, "3": 29217})
+        self.assertTrue(report["candidateOnly"])
+        self.assertIsNone(report["activationParent"])
+        self.assertIsNone(report["activationDescriptor"])
+
+    def test_pq_selected_candidate_rejects_inconsistent_or_missing_observations(self):
+        for field, value in (("selectedDaa", 29215), ("selectedDaa", True), ("sink", "a" * 128),
+                             ("genesis", "d" * 128), ("params", "e" * 64), ("schedule", "f" * 64),
+                             ("peer", "1"), ("importEpoch", 1), ("virtualDaa", 29213), ("virtualDaa", 2**64)):
+            with self.subTest(field=field, value=value):
+                live = self.selected_capture()
+                live["after"]["nodes"][0][field] = value
+                with self.assertRaises(ValueError):
+                    gate.pq_selected_candidate(self.profile, live)
+        for field in ("selectedDaa", "virtualDaa"):
+            live = self.selected_capture()
+            del live["after"]["nodes"][0][field]
+            with self.subTest(missing=field), self.assertRaises(ValueError):
+                gate.pq_selected_candidate(self.profile, live)
+        live = self.selected_capture()
+        live["before"]["nodes"].pop()
+        with self.assertRaisesRegex(ValueError, "expected_four_nodes"):
+            gate.pq_selected_candidate(self.profile, live)
+        live = self.selected_capture()
+        live["after"]["checkpoint"]["blue"] += 1
+        with self.assertRaisesRegex(ValueError, "pq_selected_observation_changed"):
+            gate.pq_selected_candidate(self.profile, live)
+
+    def test_pq_selected_candidate_height_limit_and_no_cli_authorization(self):
+        daa = 2**64 - 102
+        self.assertEqual(gate.pq_selected_candidate(self.profile, self.selected_capture(daa))["candidateDaa"], daa + 100)
+        with self.assertRaisesRegex(ValueError, "invalid_pq_candidate_height"):
+            gate.pq_selected_candidate(self.profile, self.selected_capture(daa + 1))
+        with self.assertRaisesRegex(ValueError, "invalid_pq_candidate_height"):
+            gate.pq_selected_candidate(self.profile, self.selected_capture(24617))
+
+        profile = (json.dumps(self.profile, indent=2) + "\n").encode()
+        live = json.dumps(self.selected_capture()).encode()
+        argv = ["gate", "--profile", "profile", "--pq-100", "--live", "live"]
+        out = StringIO()
+        with patch("sys.argv", argv), patch.object(Path, "read_bytes", side_effect=[profile, live]), redirect_stdout(out):
+            self.assertEqual(gate.main(), 1)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["candidateDaa"], 29314)
+        self.assertIs(report["activationAllowed"], False)
+        self.assertEqual(report["status"], "blocked")
+
     def test_cli_never_authorizes(self):
         profile = (json.dumps(self.profile, indent=2) + "\n").encode()
         before = json.dumps(self.before).encode()
