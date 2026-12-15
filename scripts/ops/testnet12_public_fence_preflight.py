@@ -124,8 +124,15 @@ def authority_summary(capture, identity, not_before, until, reasons):
             and mad["kind"] == "palwMad2Admission", "authority_tip_or_plan_mismatch")
     require(type(mad["authorityEnrolled"]) is bool and mad["authorityEnrolled"] == (mad["authority"] is not None),
             "authority_enrollment_unavailable")
-    if not mad["authorityEnrolled"] and cp["daa"] >= until:
+    # This describes only the pinned original service term. The absence of a
+    # current authority cannot establish eligibility for a first-enrollment fence.
+    if mad["authorityEnrolled"]:
+        enrollment = "authority_present"
+    elif next_daa >= until:
+        enrollment = "original_term_closed_unenrolled"
         reasons.append("no_mad2_authority_before_original_expiry")
+    else:
+        enrollment = "original_term_not_expired_unenrolled"
     probes, matches = {}, {}
     for exposure in ("1", "100000000"):
         entry = view[exposure]
@@ -139,6 +146,7 @@ def authority_summary(capture, identity, not_before, until, reasons):
             matches[exposure] = sorted(seats)
     return dict(observedAt=end.isoformat(), block=cp["block"], daa=cp["daa"], virtualDaa=virtual,
                 nextDaa=next_daa, recovery=tb1["initialRecovery"]["state"], enrolled=mad["authorityEnrolled"],
+                originalServiceUntilExclusive=until, originalEnrollmentStatus=enrollment,
                 candidateCountsByExposureSompi=probes, matchedProvisionalSeats=matches, candidateSelectionProven=False)
 
 

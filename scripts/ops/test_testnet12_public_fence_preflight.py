@@ -78,6 +78,38 @@ class PublicFenceTests(unittest.TestCase):
         self.assertIn("unsigned_successor_unconfirmed", result["reasons"])
         self.assertNotIn("current_handover_missing", result["reasons"])
 
+    def test_original_mad2_term_uses_the_next_possible_block_and_distinguishes_existing_authority(self):
+        until = self.profile["palw_common_duty"]["model_governance"]["service_until_exclusive"]
+        self.assertEqual(until, 28714)
+        for daa, virtual, enrolled, expected in (
+            (28712, 28712, False, "original_term_not_expired_unenrolled"),
+            (28712, 28714, False, "original_term_closed_unenrolled"),
+            (28713, 28713, False, "original_term_closed_unenrolled"),
+            (28714, 28714, False, "original_term_closed_unenrolled"),
+            (30533, 30534, False, "original_term_closed_unenrolled"),
+            (30533, 30534, True, "authority_present"),
+        ):
+            with self.subTest(daa=daa, virtual=virtual, enrolled=enrolled):
+                block = "7" * 128
+                current = snapshot(daa, virtual, block)
+                timestamp, peers, _ = gate.snapshot(current)
+                tb1 = dict(nowDaa=daa, selectedTip=block, commonRolesActivationDaa=24618,
+                           timingInput="verified_plan", initialRecovery={"state": "absent"})
+                mad = dict(nowDaa=max(daa + 1, virtual), selectedDaa=daa, selectedBlock=block,
+                           kind="palwMad2Admission", authority={} if enrolled else None, authorityEnrolled=enrolled)
+                row = dict(tb1=tb1, mad2=mad)
+                for key in ("1", "100000000"):
+                    row[key] = dict(seats=24, active=True, digest="9" * 64)
+                capture = dict(before=current, after=deepcopy(current), diagnosticOnly=True,
+                               views=[deepcopy(row) for _ in range(4)])
+                reasons = []
+                summary = gate.authority_summary(capture, peers, timestamp, until, reasons)
+                self.assertEqual(summary["originalEnrollmentStatus"], expected)
+                self.assertEqual(summary["originalServiceUntilExclusive"], until)
+                self.assertFalse(summary["candidateSelectionProven"])
+                self.assertEqual("no_mad2_authority_before_original_expiry" in reasons,
+                                 expected == "original_term_closed_unenrolled")
+
     def test_distinct_authority_snapshot_never_silently_fills_the_activation_parent(self):
         current = snapshot(29220, 29220, "7" * 128)
         tb1 = dict(nowDaa=29220, selectedTip="7" * 128, commonRolesActivationDaa=24618,
