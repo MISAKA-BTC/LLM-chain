@@ -497,6 +497,9 @@ pub trait Account: AnySync + Send + Sync + 'static {
             (Some(derivation_path), Some(key_fingerprint))
         };
 
+        let processor = self.utxo_context().processor();
+        processor.refresh_palw_locks().await?;
+        processor.check_palw_inputs(bundle.iter().flat_map(|row| row.inputs.iter().map(|input| input.previous_outpoint)))?;
         match pskb_signer_for_address(bundle, signer, network_id, sign_for_address, derivation_path, key_fingerprint).await {
             Ok(signer) => Ok(signer),
             Err(e) => Err(Error::from(e.to_string())),

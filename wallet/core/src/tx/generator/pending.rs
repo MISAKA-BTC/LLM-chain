@@ -223,25 +223,23 @@ impl PendingTransaction {
         Ok(())
     }
 
-    /// Submit the transaction on the supplied rpc
+    /// Submit the transaction on the supplied rpc.
     pub async fn try_submit(&self, rpc: &Arc<DynRpcApi>) -> Result<RpcTransactionId> {
-        if let Some(context) = self.source_utxo_context() {
-            context.processor().refresh_palw_locks().await?;
-            self.check_context_palw_inputs()?;
-        }
-        // sanity check to prevent multiple invocations (for API use)
-        self.inner.is_submitted.load(Ordering::SeqCst).then(|| {
-            panic!("PendingTransaction::try_submit() called multiple times");
-        });
-        self.inner.is_submitted.store(true, Ordering::SeqCst);
-
         let rpc_transaction: RpcTransaction = self.rpc_transaction();
 
         // if we are running under UtxoProcessor
         if let Some(utxo_context) = self.inner.generator.source_utxo_context() {
             // lock UtxoProcessor notification ingest
-            let _lock = utxo_context.processor().notification_lock().await;
+            let processor = utxo_context.processor();
+            if processor.requires_palw_locks()
+                && !processor.try_rpc_api().is_some_and(|bound| Arc::ptr_eq(&bound, rpc))
+            {
+                return Err(Error::Custom("submit with the RPC bound to the PALW wallet".into()));
+            }
+            processor.refresh_palw_locks().await?;
+            let _lock = processor.notification_lock().await;
             self.check_context_palw_inputs()?;
+            self.mark_submitted();
 
             // register pending UTXOs with UtxoProcessor
             utxo_context.register_outgoing_transaction(self).await?;
@@ -261,8 +259,13 @@ impl PendingTransaction {
             }
         } else {
             // No UtxoProcessor present (API etc)
+            self.mark_submitted();
             Ok(rpc.submit_transaction(rpc_transaction, false).await?)
         }
+    }
+
+    fn mark_submitted(&self) {
+        assert!(!self.inner.is_submitted.swap(true, Ordering::SeqCst), "PendingTransaction::try_submit() called multiple times");
     }
 
     pub async fn log(&self) -> Result<()> {

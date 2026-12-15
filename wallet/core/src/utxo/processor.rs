@@ -76,6 +76,7 @@ pub struct Inner {
     palw_locks: Mutex<Option<Arc<PalwLocks>>>,
     palw_lock_revision: AtomicU64,
     palw_lock_refresh: AsyncMutex<()>,
+    palw_refresh_running: AtomicBool,
 }
 
 impl Inner {
@@ -114,6 +115,7 @@ impl Inner {
             palw_locks: Mutex::new(None),
             palw_lock_revision: AtomicU64::new(0),
             palw_lock_refresh: AsyncMutex::new(()),
+            palw_refresh_running: AtomicBool::new(false),
         }
     }
 }
@@ -285,6 +287,28 @@ impl UtxoProcessor {
         })
     }
 
+    // Notifications invalidate inline. The RPC reads run independently so the
+    // DAA and UTXO notifications that establish a new view can keep advancing.
+    fn schedule_palw_refresh(&self) {
+        if !self.is_connected() || !self.has_rpc() || self.inner.palw_refresh_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let processor = self.clone();
+        spawn(async move {
+            loop {
+                let revision = processor.inner.palw_lock_revision.load(Ordering::SeqCst);
+                processor.refresh_palw_balances().await;
+                processor.inner.palw_refresh_running.store(false, Ordering::SeqCst);
+                if processor.inner.palw_lock_revision.load(Ordering::SeqCst) == revision
+                    || !processor.is_connected()
+                    || processor.inner.palw_refresh_running.swap(true, Ordering::SeqCst)
+                {
+                    break;
+                }
+            }
+        });
+    }
+
     async fn refresh_palw_balances(&self) {
         let result = self.refresh_palw_locks().await;
         if let Err(error) = result {
@@ -414,7 +438,7 @@ impl UtxoProcessor {
         }
         self.inner.current_daa_score.store(current_daa_score, Ordering::SeqCst);
         if palw {
-            self.refresh_palw_balances().await;
+            self.schedule_palw_refresh();
         }
         self.refresh_dns_anchor(current_daa_score).await;
         self.notify(Events::DaaScoreChange { current_daa_score }).await?;
@@ -862,7 +886,7 @@ impl UtxoProcessor {
             Notification::VirtualChainChanged(_) => {
                 if self.requires_palw_locks() {
                     self.invalidate_palw_locks();
-                    self.refresh_palw_balances().await;
+                    self.schedule_palw_refresh();
                 }
             }
 
@@ -1266,6 +1290,7 @@ mod dns_observation_generation_tests {
         assert!(UtxoIterator::new(&context).next().is_none());
         assert!(matches!(context.remove(vec![entry.clone()]).await, Err(Error::UtxoContextNetworkMismatch)));
         processor.set_network_id(&network);
+        processor.mock_set_palw_locks(vec![]);
         assert!(UtxoIterator::new(&context).next().is_some());
 
         let pending = make_entry(28, false, 1_500);
@@ -1414,7 +1439,6 @@ mod dns_observation_generation_tests {
         context.extend_from_scan_for_generation(vec![], 1_550, processor.utxo_observation_generation()).await.unwrap();
         processor.mock_set_palw_locks(vec![]);
         assert!(UtxoIterator::new(&context).next().is_some(), "original-network fresh selection preserves lawful money");
-        processor.mock_set_palw_locks(vec![]);
         assert_eq!(context.balance().unwrap().mature, 2_000_000);
         processor.bind_rpc(None).await.unwrap();
         processor.mock_set_connected(true);
