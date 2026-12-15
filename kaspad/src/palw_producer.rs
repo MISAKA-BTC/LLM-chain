@@ -529,6 +529,71 @@ fn unbudgeted_attempt_storage_available(free: u64, total: u64, bytes: u64) -> bo
     crate::palw_retention::retention_reserve_bytes_v1(total).checked_add(bytes).is_some_and(|required| free >= required)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ProducerInferenceScope {
+    genesis: Hash64,
+    class: Hash64,
+    bond: TransactionOutpoint,
+    import_epoch: u64,
+}
+
+struct ProducerInferenceStart {
+    scope: ProducerInferenceScope,
+    job: Hash64,
+    parent: Hash64,
+    blue: u64,
+    ns: u64,
+}
+
+fn observe_producer_inference_start(
+    scope: ProducerInferenceScope,
+    job: Hash64,
+    anchor: Hash64,
+    parent: Hash64,
+    blue: u64,
+    award: Option<source_request::Source>,
+) {
+    static PREVIOUS: std::sync::Mutex<Option<ProducerInferenceStart>> = std::sync::Mutex::new(None);
+    let Some(ns) = misaka_palw_remote::host_monotonic_ns() else {
+        if let Ok(mut previous) = PREVIOUS.lock() {
+            *previous = None;
+        }
+        warn!("PALW_PRODUCER_INFERENCE_CLOCK_UNAVAILABLE job={job} class={}", scope.class);
+        return;
+    };
+    let previous = PREVIOUS.lock().ok().and_then(|mut previous| {
+        previous.replace(ProducerInferenceStart { scope, job, parent, blue, ns })
+    });
+    // The node learns starts on its local branch. Changes in parent do not
+    // establish a selected successor EXEC, and retries at one parent must not
+    // masquerade as a cycle. This diagnostic never qualifies a cadence run.
+    let preceding = previous.as_ref().filter(|old| {
+        old.scope == scope && old.job != job && old.parent != parent && old.blue < blue && old.ns < ns
+    });
+    info!("PALW_PRODUCER_INFERENCE_STARTED {}", serde_json::json!({
+        "genesis": scope.genesis,
+        "class": scope.class,
+        "bondTx": scope.bond.transaction_id,
+        "bondIndex": scope.bond.index,
+        "job": job,
+        "executionAnchor": anchor,
+        "parent": parent,
+        "candidateBlue": blue,
+        "importEpoch": scope.import_epoch,
+        "processId": std::process::id(),
+        "clock": "CLOCK_MONOTONIC",
+        "ns": ns.to_string(),
+        "previousJob": preceding.map(|old| old.job),
+        "intervalNs": preceding.map(|old| (ns - old.ns).to_string()),
+        "awardSource": award.map(|(source, _)| serde_json::json!({
+            "claim": source.claim, "reservation": source.reservation, "execClose": source.close, "slot": source.slot,
+        })),
+        "lease": null,
+        "roleGeneration": null,
+        "qualification": false,
+    }));
+}
+
 /// The wall-clock horizon of every retained capture that is not an attempt claim's: the bind +
 /// receipt windows at the frozen 120 s cadence are ~40 h, and two days of re-serving covers every
 /// claim that can still be licensed.
@@ -2890,6 +2955,19 @@ impl PalwProducerService {
         let (job_for_blocking, prompt_for_blocking) = (job.clone(), prompt.clone());
         let tamper = self.config.drill_tamper_leaf;
         let (drill_fault, drill_sparse_seed) = (self.config.drill_fault, self.config.drill_sparse_fault_seed);
+        let observe_inference = self.consensus_config.palw_drill_genesis_salt.is_none()
+            && !self.config.drill_answer_only
+            && !self.config.drill_floor_ignore_policy
+            && self.config.drill_real_submit_delay.is_none()
+            && rider.is_none();
+        let inference_scope = ProducerInferenceScope {
+            genesis: self.config.genesis_hash,
+            class: facts.class_id,
+            bond,
+            import_epoch: context_epoch,
+        };
+        let inference_parent = template.selected_parent_hash;
+        let inference_blue = template.block.header.blue_score;
         // ADR-0112 Decision 8: what one draw reads from storage, printed beside the draw. The
         // number that said the fleet's draws were page faults, made a line an operator can watch.
         let storage_before = crate::palw_backends::storage_snapshot_v1(&self.class_holdings);
@@ -2915,7 +2993,19 @@ impl PalwProducerService {
                         warn!("PALW DRILL (G-17 sparse): this draw lies at step leaf {leaf}, one of {of} candidates");
                         backend.execute_with_injected_fault(&job_for_blocking, &prompt_for_blocking, leaf)
                     }
-                    None => backend.execute(&job_for_blocking, &prompt_for_blocking),
+                    None => {
+                        if observe_inference {
+                            observe_producer_inference_start(
+                                inference_scope,
+                                job_for_blocking.context_hash(),
+                                job_for_blocking.job_id,
+                                inference_parent,
+                                inference_blue,
+                                source,
+                            );
+                        }
+                        backend.execute(&job_for_blocking, &prompt_for_blocking)
+                    }
                     Some(PALW_DRILL_TAMPER_AUTO_LEAF_V1) => {
                         let honest = backend.execute(&job_for_blocking, &prompt_for_blocking)?;
                         let leaf = palw_drill_auto_lie_leaf_v1(&honest.material).ok_or_else(|| {
