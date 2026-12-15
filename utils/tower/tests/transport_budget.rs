@@ -252,6 +252,20 @@ async fn trace_follows_admission_discard_reconnect_and_last_frame_owner() {
     };
     let local = bank(1 << 20);
     let message = || Blob { value: b"never log this payload".to_vec() };
+    let tiny = bank(1);
+    let mut rejected_send = None;
+    assert!(Outbound::with_traced_resources(message(), &tiny, Vec::new(), |send, _| rejected_send = Some(send)).is_err());
+    let raw = read();
+    let send = rejected_send.unwrap();
+    let estimate = raw.iter().find(|line| line.contains("event=estimate ")).unwrap();
+    assert_eq!(field(estimate, "send="), send);
+    assert_eq!(field(estimate, "encoded="), prost::Message::encoded_len(&message()) as u64);
+    let reject = raw.iter().find(|line| line.contains("scope=connection phase=retained requested=")).unwrap();
+    assert_eq!(field(reject, "send="), send);
+    assert_eq!(field(reject, "available="), 1);
+    assert_eq!(field(reject, "requested="), field(estimate, "retained="));
+    assert_eq!(tiny.snapshot().reserved_bytes, 0);
+
     assert!(Outbound::try_new(Blob { value: vec![0; 512 << 10] }, &local).is_err());
     let refused = read();
     assert!(refused.iter().any(|line| line.contains("scope=connection phase=codec requested=")));
@@ -286,6 +300,17 @@ async fn trace_follows_admission_discard_reconnect_and_last_frame_owner() {
         leases.push(field(line, "lease="));
     }
     assert_eq!(leases.len(), 4);
+    let mut remaining = 1 << 20;
+    for lease in &leases {
+        let reserve = encoded.iter().find(|line| line.contains("event=reserve ") && field(line, "lease=") == *lease).unwrap();
+        let available = field(reserve, "available_before=");
+        assert!(available >= field(reserve, "bytes="));
+        if field(reserve, "bank=") == next.trace_id() {
+            assert_eq!(available, remaining);
+            remaining -= field(reserve, "bytes=");
+        }
+    }
+    assert_eq!(remaining, (1 << 20) - next.snapshot().reserved_bytes);
     assert_eq!(encoded.iter().filter(|line| line.contains("event=to_tonic ")).count(), 2);
     assert!(!encoded.iter().any(|line| line.contains("event=release")));
     drop(slice);

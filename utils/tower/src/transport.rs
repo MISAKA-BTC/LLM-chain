@@ -105,7 +105,17 @@ impl<T: Message + RetainedSize> Outbound<T> {
         Self::with_resources(message, connection, Vec::new())
     }
     pub fn with_resources(message: T, connection: &Arc<MemoryBudget>, mut resources: RetainedResources) -> Result<Self, Status> {
-        Self::with_admission(message, connection, None, &mut resources)
+        Self::with_admission(message, connection, None, &mut resources, |_, _| {})
+    }
+    /// Attach payload-free shape diagnostics to the send ID, including rejected attempts.
+    /// The callback only runs while the transport debug target is enabled.
+    pub fn with_traced_resources(
+        message: T,
+        connection: &Arc<MemoryBudget>,
+        mut resources: RetainedResources,
+        trace: impl FnOnce(u64, &T),
+    ) -> Result<Self, Status> {
+        Self::with_admission(message, connection, None, &mut resources, trace)
     }
     /// Move an existing generation ticket without charging the same raw payload
     /// twice. Its purpose class stays Snapshot until its final transport owner drops.
@@ -115,13 +125,14 @@ impl<T: Message + RetainedSize> Outbound<T> {
         lease: MemoryLease,
         mut resources: RetainedResources,
     ) -> Result<Self, Status> {
-        Self::with_admission(message, connection, Some(lease), &mut resources)
+        Self::with_admission(message, connection, Some(lease), &mut resources, |_, _| {})
     }
     fn with_admission(
         message: T,
         connection: &Arc<MemoryBudget>,
         preallocated: Option<MemoryLease>,
         resources: &mut RetainedResources,
+        trace: impl FnOnce(u64, &T),
     ) -> Result<Self, Status> {
         let send = transport_trace_id();
         if send != 0 {
@@ -160,6 +171,15 @@ impl<T: Message + RetainedSize> Outbound<T> {
         let mut item =
             Self { send, message, raw: preallocated, local_raw: None, resources: std::mem::take(resources), scratch: Vec::new() };
         let owned = (std::mem::size_of::<T>() as u64).saturating_add(item.message.retained_heap_bytes()).saturating_add(128);
+        // Trace size even if the first raw admission fails. Keep the normal fast
+        // refusal path free of the extra encoded_len traversal when tracing is off.
+        let traced_peak = (send != 0).then(|| {
+            let encoded = item.message.encoded_len() as u64;
+            let peak = codec_peak(encoded);
+            transport_trace(format_args!("event=estimate send={send} encoded={encoded} retained={owned} codec={peak}"));
+            trace(send, &item.message);
+            peak
+        });
         if let Some(lease) = item.raw.as_mut() {
             if lease.bytes() < owned {
                 if send != 0 {
@@ -184,11 +204,7 @@ impl<T: Message + RetainedSize> Outbound<T> {
         item.local_raw =
             Some(connection.try_reserve_retained(MemoryClass::Transport, owned).map_err(|e| refused("connection", "retained", e))?);
         assigned("connection", "retained", item.local_raw.as_ref().unwrap());
-        let encoded = item.message.encoded_len() as u64;
-        let peak = codec_peak(encoded);
-        if send != 0 {
-            transport_trace(format_args!("event=estimate send={send} encoded={encoded} retained={owned} codec={peak}"));
-        }
+        let peak = traced_peak.unwrap_or_else(|| codec_peak(item.message.encoded_len() as u64));
         item.scratch
             .push(global_memory_budget().try_reserve(MemoryClass::Transport, peak).map_err(|e| refused("process", "codec", e))?);
         assigned("process", "codec", &item.scratch[0]);

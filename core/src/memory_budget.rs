@@ -123,7 +123,7 @@ impl MemoryBudget {
             headroom: OnceLock::new(),
         })
     }
-    fn charge(&self, class: MemoryClass, bytes: u64, pending: bool) -> Result<(), MemoryBudgetError> {
+    fn charge(&self, class: MemoryClass, bytes: u64, pending: bool) -> Result<u64, MemoryBudgetError> {
         let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
         let available = self
             .limit
@@ -152,7 +152,8 @@ impl MemoryBudget {
             usage.pending += bytes;
         }
         usage.classes = next_classes;
-        Ok(())
+        // Observed under the same lock and with the same live probe as this admission.
+        Ok(available)
     }
     pub fn set_headroom_probe(&self, probe: Box<dyn Fn() -> Option<u64> + Send + Sync>) -> Result<(), String> {
         self.headroom.set(probe).map_err(|_| "byte budget headroom probe is already installed".to_string())
@@ -187,7 +188,7 @@ impl MemoryBudget {
     #[track_caller]
     fn reserve_phase(self: &Arc<Self>, class: MemoryClass, bytes: u64, pending: bool) -> Result<MemoryLease, MemoryBudgetError> {
         let trace_id = if matches!(class, MemoryClass::Transport | MemoryClass::Snapshot) { transport_trace_id() } else { 0 };
-        self.charge(class, bytes, pending)?;
+        let available = self.charge(class, bytes, pending)?;
         let lease = MemoryLease(Arc::new(Reservation {
             trace_id,
             budget: Arc::clone(self),
@@ -199,7 +200,7 @@ impl MemoryBudget {
             let caller = std::panic::Location::caller();
             let file = caller.file().rsplit(['/', '\\']).next().unwrap_or_default();
             transport_trace(format_args!(
-                "event=reserve bank={} lease={trace_id} class={class:?} bytes={bytes} pending={pending} owner={file}:{}",
+                "event=reserve bank={} lease={trace_id} class={class:?} bytes={bytes} pending={pending} owner={file}:{} available_before={available}",
                 self.trace_id,
                 caller.line()
             ));
