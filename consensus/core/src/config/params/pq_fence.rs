@@ -529,6 +529,19 @@ impl CheckedFence {
         Ok(())
     }
 
+    /// Use the actual result of archival replay. Presence of a report for a
+    /// matching block is insufficient when its reconciliation digest differs.
+    pub fn check_archived_market(
+        &self,
+        state: &PalwChainStateV2,
+        observed: MarketCloseV1,
+    ) -> Result<(), &'static str> {
+        if Some(observed) != self.parent.market_close {
+            return Err("T12 PQ archival market reconciliation differs");
+        }
+        check_pq_market_drain(state)
+    }
+
     /// Evaluate each branch independently. The receipt belongs in reversible
     /// state. An activation observed on a detached branch is never sufficient.
     pub fn check_selected_transition(
@@ -808,6 +821,10 @@ mod tests {
             assert_eq!(checked.check_crossing_commitments(&header, s.parent.utxo_commitment, s.parent.evm_commitment), Ok(()));
             assert!(checked.check_crossing_commitments(&header, h(300), s.parent.evm_commitment).is_err());
             assert!(checked.check_crossing_commitments(&header, s.parent.utxo_commitment, h(300)).is_err());
+            let close = s.parent.market_close.unwrap();
+            let other = MarketCloseV1 { reconciliation: h(303), ..close };
+            assert_eq!(checked.check_archived_market(&parent, other), Err("T12 PQ archival market reconciliation differs"));
+            assert_eq!(checked.check_archived_market(&parent, close), check_pq_market_drain(&parent));
             if pending {
                 assert_eq!(evaluate(&header), Err("possible market payments remain in the payout queue"));
                 assert_eq!(parent.pending_payout(&refund_key), Some(&refund));

@@ -4278,19 +4278,12 @@ impl VirtualStateProcessor {
             let evm = self.evm_header_store.get(selected_parent)
                 .map_err(|_| "T12 PQ selected-parent EVM execution is unavailable")?.commitment_root();
             fence.check_crossing_commitments(&header, utxo, evm)?;
-            if !state.evm_settlements().is_empty() {
-                return Err("T12 PQ selected parent still has EVM MarketSettle obligations");
-            }
-            if state.pending_payouts_iter().any(|(key, _)| {
-                key.as_byte_slice()[0] == kaspa_consensus_core::palw_state_v2::PALW_STATE_V2_MODEL_PAYOUT_KEY_PREFIX
-            }) {
-                return Err("T12 PQ selected parent still has possible market payouts");
-            }
             let anchor = kaspa_consensus_core::palw_gc2::capacity_v1::CapacityAnchorV1 {
                 block: selected_parent, daa_score: header.daa_score, blue_score: header.blue_score, palw_state: state.state_root(),
             };
-            self.t12_pq_market_close.read().as_ref().and_then(|audit| audit.for_parent(anchor))
+            let close = self.t12_pq_market_close.read().as_ref().and_then(|audit| audit.for_parent(anchor))
                 .ok_or("missing archival reconciliation of accepted T12 orders and payments at the selected parent")?;
+            fence.check_archived_market(state, close)?;
             Err("missing authenticated T12 prior policy and generations, migration and freezing of rights, outstanding contracts, audited code, and independent recovery enrollment and emergency plan at the selected parent")
         }).map_err(|why| unavailable(why).into())
     }
