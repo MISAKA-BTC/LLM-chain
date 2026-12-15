@@ -1177,6 +1177,162 @@ mod dns_observation_generation_tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires the offline audit fixture identified by T12_WALLET_OVERLAP"]
+    async fn t12_wallet_audit_overlap_matches_cli_spendability() {
+        use crate::utxo::{UtxoContextBinding, UtxoIterator};
+        use kaspa_consensus_client::UtxoEntry;
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        use kaspa_rpc_core::GetPalwProducerFactsResponse;
+
+        #[derive(Deserialize)]
+        struct Audit {
+            rows: Vec<CliRow>,
+            sdk: SdkAudit,
+        }
+
+        #[derive(Deserialize)]
+        struct CliRow {
+            first: (String, String, u64, Vec<String>),
+            last: (String, String, u64, Vec<String>),
+            machine: (u8, f64, CliWallet, String),
+        }
+
+        #[derive(Deserialize)]
+        struct CliWallet {
+            ok: bool,
+            total: usize,
+            mature: CountAndAmount,
+            bonded: CountAndAmount,
+            reserved: CountAndAmount,
+            immature: CountAndAmount,
+            recent: Vec<CliUtxo>,
+        }
+
+        #[derive(Deserialize)]
+        struct CountAndAmount {
+            count: usize,
+            sompi: u64,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CliUtxo {
+            outpoint: String,
+            sompi: u64,
+            block_daa_score: u64,
+            coinbase: bool,
+            mature: bool,
+            bonded: bool,
+            reserved: bool,
+        }
+
+        #[derive(Deserialize)]
+        struct SdkAudit {
+            snapshots: Vec<SdkSnapshot>,
+        }
+
+        #[derive(Deserialize)]
+        struct SdkSnapshot {
+            first: (String, String, String, Vec<String>),
+            last: (String, String, String, Vec<String>),
+            direct: Vec<(String, String, String, bool)>,
+            mature: Vec<(String, String, String, bool)>,
+        }
+
+        let path = std::env::var_os("T12_WALLET_OVERLAP").expect("set T12_WALLET_OVERLAP to the audit JSON");
+        let bytes = std::fs::read(path).expect("could not read the audit fixture");
+        let audit: Audit = serde_json::from_slice(&bytes).expect("invalid audit fixture structure");
+        assert_eq!(audit.rows.len(), 7);
+        assert_eq!(audit.sdk.snapshots.len(), 2);
+        let snapshot = &audit.sdk.snapshots[0];
+        let sink: TransactionId = snapshot.first.1.parse().expect("invalid snapshot sink");
+        let daa: u64 = snapshot.first.2.parse().expect("invalid snapshot DAA");
+
+        let sdk_rows = |rows: &[(String, String, String, bool)]| -> HashSet<_> {
+            rows.iter().map(|(outpoint, amount, daa, coinbase)| {
+                (outpoint.clone(), amount.parse::<u64>().expect("invalid SDK amount"), daa.parse::<u64>().expect("invalid SDK UTXO DAA"), *coinbase)
+            }).collect()
+        };
+        let expected_sdk = sdk_rows(&snapshot.direct);
+        assert_eq!(expected_sdk.len(), 86);
+        for snapshot in &audit.sdk.snapshots {
+            for stamp in [&snapshot.first, &snapshot.last] {
+                assert!(stamp.1 == sink.to_string() && stamp.2.parse::<u64>().ok() == Some(daa));
+            }
+            assert_eq!((snapshot.direct.len(), snapshot.mature.len()), (86, 86));
+            assert!(sdk_rows(&snapshot.direct) == expected_sdk && sdk_rows(&snapshot.mature) == expected_sdk);
+        }
+
+        let mut cli_rows = HashSet::new();
+        let mut locked = Vec::new();
+        let mut bonded_total = 0;
+        for row in &audit.rows {
+            for stamp in [&row.first, &row.last] {
+                assert!(stamp.1 == sink.to_string() && stamp.2 == daa && stamp.3 == snapshot.first.3);
+            }
+            let wallet = &row.machine.2;
+            assert_eq!(row.machine.0, 0);
+            assert!(wallet.ok);
+            assert_eq!(wallet.total, wallet.recent.len());
+            assert_eq!((wallet.immature.count, wallet.immature.sompi), (0, 0));
+            for utxo in &wallet.recent {
+                assert!(utxo.mature);
+                assert!(cli_rows.insert((utxo.outpoint.clone(), utxo.sompi, utxo.block_daa_score, utxo.coinbase)));
+                if utxo.bonded || utxo.reserved {
+                    locked.push(utxo.outpoint.clone());
+                }
+                if utxo.bonded {
+                    bonded_total += utxo.sompi;
+                }
+            }
+        }
+        assert!(cli_rows == expected_sdk, "SDK and CLI observed different UTXOs");
+        assert_eq!(audit.rows.iter().map(|row| row.machine.2.bonded.count).sum::<usize>(), 13);
+        assert_eq!(bonded_total, 773_088_859_981_440);
+
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let processor = UtxoProcessor::new(None, Some(network), None, Some(Channel::unbounded()));
+        processor.mock_set_connected(true);
+        processor.inner.current_daa_score.store(daa, Ordering::SeqCst);
+        let facts = GetPalwProducerFactsResponse {
+            available: true, chain_point: sink.to_string(), daa_score: daa, locked_bond_outpoints: locked, ..Default::default()
+        };
+        processor.inner.palw_locks.lock().unwrap().replace(Arc::new(PalwLocks::parse(facts, sink, daa).unwrap()));
+        for row in &audit.rows {
+            let wallet = &row.machine.2;
+            let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+            let mut expected = HashSet::new();
+            for utxo in &wallet.recent {
+                let (txid, index) = utxo.outpoint.split_once(':').expect("invalid audit outpoint");
+                let point = TransactionOutpoint::new(
+                    txid.parse().expect("invalid audit transaction ID"),
+                    index.parse().expect("invalid audit outpoint index"),
+                );
+                if !utxo.bonded && !utxo.reserved {
+                    expected.insert(point);
+                }
+                let entry = UtxoEntry {
+                    address: None,
+                    outpoint: point.into(),
+                    amount: utxo.sompi,
+                    script_public_key: ScriptPublicKey::new(0, Default::default()),
+                    block_daa_score: utxo.block_daa_score,
+                    is_coinbase: utxo.coinbase,
+                };
+                assert!(context.insert(entry.into(), daa, false).await.is_ok());
+            }
+            let selected: HashSet<TransactionOutpoint> = UtxoIterator::new(&context).map(|entry| entry.outpoint().into()).collect();
+            assert!(selected == expected, "wallet selected a different set than the CLI");
+            let balance = context.update_balance().await.expect("could not calculate audit wallet balance");
+            let restricted = wallet.bonded.sompi + wallet.reserved.sompi;
+            assert_eq!((balance.mature, balance.mature_utxo_count), (wallet.mature.sompi, wallet.mature.count));
+            assert_eq!(balance.mature_total, Some(wallet.mature.sompi + restricted));
+            assert_eq!(balance.mature_restricted, Some(restricted));
+            assert_eq!(balance.palw_locks_known, Some(true));
+        }
+    }
+
+    #[tokio::test]
     async fn pending_coinbase_returns_to_stasis_when_daa_rolls_back() {
         use crate::utxo::UtxoContextBinding;
         use kaspa_consensus_client::UtxoEntry;
