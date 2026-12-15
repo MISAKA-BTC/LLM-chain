@@ -657,10 +657,7 @@ impl Wallet {
     }
 
     pub fn set_network_id(&self, network_id: &NetworkId) -> Result<()> {
-        if self.is_connected() {
-            return Err(Error::NetworkTypeConnected);
-        }
-        self.utxo_processor().set_network_id(network_id);
+        self.utxo_processor().try_set_network_id(network_id)?;
 
         if let Some(wrpc_client) = self.try_wrpc_client() {
             wrpc_client.set_network_id(network_id)?;

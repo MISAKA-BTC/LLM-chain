@@ -150,8 +150,7 @@ impl UtxoProcessor {
     #[wasm_bindgen(js_name = "setNetworkId")]
     pub fn set_network_id(&self, network_id: &NetworkIdT) -> Result<()> {
         let network_id = NetworkId::try_cast_from(network_id)?;
-        self.inner.processor.set_network_id(network_id.as_ref());
-        Ok(())
+        self.inner.processor.try_set_network_id(network_id.as_ref())
     }
 
     #[wasm_bindgen(getter, js_name = "isActive")]

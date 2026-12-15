@@ -81,6 +81,12 @@ pub enum UtxoEntryVariant {
     Stasis(UtxoEntryReference),
 }
 
+pub(crate) struct OutgoingSubmission {
+    generation: u64,
+    outgoing: OutgoingTransaction,
+    removed: Vec<UtxoEntryReference>,
+}
+
 pub struct Context {
     /// Mature (Confirmed) UTXOs
     pub(crate) mature: Vec<UtxoEntryReference>,
@@ -116,7 +122,8 @@ impl Default for Context {
 
 impl Context {
     fn new_with_mature(mature: Vec<UtxoEntryReference>) -> Self {
-        Self { mature, ..Default::default() }
+        let map = mature.iter().map(|entry| (entry.id(), entry.clone())).collect();
+        Self { mature, map, ..Default::default() }
     }
 
     pub fn clear(&mut self) {
@@ -420,11 +427,11 @@ impl UtxoContext {
     }
 
     pub async fn update_balance(&self) -> Result<Balance> {
-        {
-            let context = self.context();
-            self.require_context_network(&context)?;
-        }
-        let generation = self.processor().utxo_observation_generation();
+        self.update_balance_for_generation(self.processor().utxo_observation_generation()).await
+    }
+
+    pub(crate) async fn update_balance_for_generation(&self, generation: u64) -> Result<Balance> {
+        self.processor().with_utxo_observation_generation(generation, || self.require_context_network(&self.context()))?;
         let previous_balance = self.context().balance.clone();
         let mut balance = self.calculate_balance().await;
         balance.delta(&previous_balance);
@@ -432,63 +439,111 @@ impl UtxoContext {
             let mut context = self.context();
             self.require_context_network(&context)?;
             context.balance.replace(balance.clone());
-            Ok(())
+            drop(context);
+            self.processor().try_notify(Events::Balance { balance: Some(balance.clone()), id: self.id() })
         })?;
-        self.processor().notify(Events::Balance { balance: Some(balance.clone()), id: self.id() }).await?;
 
         Ok(balance)
     }
 
-    /// Process pending transaction. Remove mature UTXO entries and add them to the consumed set.
-    /// Produces a notification on the even multiplexer.
-    pub(crate) async fn register_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        self.processor().with_current_utxo_generation(|| {
-            {
-                let current_daa_score =
-                    self.processor().current_daa_score().ok_or(Error::MissingDaaScore("register_outgoing_transaction()"))?;
-
-                let mut context = self.context();
-                self.require_context_network(&context)?;
-                let pending_utxo_entries = pending_tx.utxo_entries();
-                context.mature.retain(|entry| !pending_utxo_entries.contains_key(&entry.id()));
-
-                let outgoing_transaction = OutgoingTransaction::new(current_daa_score, self.clone(), pending_tx.clone());
-                self.processor().register_outgoing_transaction(outgoing_transaction.clone());
-                context.outgoing.insert(outgoing_transaction.id(), outgoing_transaction);
-            }
-
-            Ok(())
-        })
-    }
-
-    pub(crate) async fn notify_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        let outgoing_tx =
-            self.processor().outgoing().get(&pending_tx.id()).expect("outgoing transaction for notification").value().clone();
-
-        if pending_tx.is_batch() {
-            let record = TransactionRecord::new_batch(self, &outgoing_tx, None)?;
-            self.processor().notify(Events::Pending { record }).await?;
-        } else {
-            let record = TransactionRecord::new_outgoing(self, &outgoing_tx, None)?;
-            self.processor().notify(Events::Pending { record }).await?;
-        }
-        self.update_balance().await?;
-        Ok(())
-    }
-
-    /// Cancel outgoing transaction in case of a submission error. Removes [`OutgoingTransaction`] from the
-    /// [`UtxoProcessor`] and returns UtxoEntries from the outgoing transaction back to the mature pool.
-    pub(crate) async fn cancel_outgoing_transaction(&self, pending_tx: &PendingTransaction) -> Result<()> {
-        self.processor().with_current_utxo_generation(|| {
+    /// Bind local accounting to the generation that selected and checked these inputs.
+    pub(crate) fn register_outgoing_transaction(
+        &self,
+        pending_tx: &PendingTransaction,
+        generation: u64,
+    ) -> Result<OutgoingSubmission> {
+        self.processor().with_utxo_observation_generation(generation, || {
+            let daa = self.processor().current_daa_score().ok_or(Error::MissingDaaScore("register_outgoing_transaction()"))?;
             let mut context = self.context();
             self.require_context_network(&context)?;
-            self.processor().cancel_outgoing_transaction(pending_tx.id());
-            let outgoing_transaction = context.outgoing.remove(&pending_tx.id()).expect("outgoing transaction");
-            outgoing_transaction.utxo_entries().iter().for_each(|(_, entry)| {
-                context.mature.sorted_insert_binary_asc_by_key(entry.clone(), |entry| entry.amount_as_ref());
+            let outgoing = OutgoingTransaction::new(daa, self.clone(), pending_tx.clone());
+            // Two generators can have selected the same input before either submitted.
+            // Batch transactions may legitimately spend a pending *output*.
+            let conflicts =
+                |other: &OutgoingTransaction| other.utxo_entries().keys().any(|id| pending_tx.utxo_entries().contains_key(id));
+            if context.outgoing.contains_key(&outgoing.id())
+                || context.outgoing.values().any(conflicts)
+                || self.processor().outgoing().iter().any(|row| conflicts(row.value()))
+            {
+                return Err(Error::custom("transaction or input already pending"));
+            }
+            let dashmap::mapref::entry::Entry::Vacant(slot) = self.processor().outgoing().entry(outgoing.id()) else {
+                return Err(Error::custom("transaction already pending"));
+            };
+            slot.insert(outgoing.clone());
+            let mut removed = Vec::new();
+            context.mature.retain(|entry| {
+                if !pending_tx.utxo_entries().contains_key(&entry.id()) {
+                    return true;
+                }
+                removed.push(entry.clone());
+                false
             });
-            Ok(())
+            context.outgoing.insert(outgoing.id(), outgoing.clone());
+            Ok(OutgoingSubmission { generation, outgoing, removed })
         })
+    }
+
+    /// A late reply must neither publish against nor roll back another submission.
+    /// The RPC result remains authoritative even if local notification fails.
+    pub(crate) async fn finish_outgoing_transaction(
+        &self,
+        submission: OutgoingSubmission,
+        result: Result<TransactionId>,
+    ) -> Result<TransactionId> {
+        let OutgoingSubmission { generation, outgoing, removed } = submission;
+        let id = outgoing.id();
+        let processor = self.processor();
+        let applied = processor.with_utxo_observation_generation(generation, || {
+            let mut context = self.context();
+            if !context.outgoing.get(&id).is_some_and(|row| row.same_submission(&outgoing)) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            if let Err(error) = &result {
+                // A transport failure can arrive after mempool admission. Keep the
+                // inputs reserved until normal ledger reconciliation in that case.
+                if processor.requires_palw_locks()
+                    && !matches!(error, Error::KaspaRpcClientResult(kaspa_rpc_core::RpcError::RejectedTransaction(tx, _)) if *tx == id)
+                {
+                    return Ok(());
+                }
+                if processor.outgoing().remove_if(&id, |_, row| row.same_submission(&outgoing)).is_none() {
+                    return Err(Error::StaleUtxoObservation);
+                }
+                context.outgoing.remove(&id);
+                // Synthetic batch inputs never belonged to this context.
+                for entry in removed {
+                    let key = entry.id();
+                    if context.map.get(&key).is_some_and(|current| Arc::ptr_eq(&current.utxo, &entry.utxo))
+                        && !context.pending.contains_key(&key)
+                        && !context.stasis.contains_key(&key)
+                        && !context.mature.iter().any(|other| other.id() == key)
+                        && !context.outgoing.values().any(|other| other.utxo_entries().contains_key(&key))
+                    {
+                        context.mature.sorted_insert_binary_asc_by_key(entry, |entry| entry.amount_as_ref());
+                    }
+                }
+                return Ok(());
+            }
+            if !processor.outgoing().get(&id).is_some_and(|row| row.same_submission(&outgoing)) {
+                return Err(Error::StaleUtxoObservation);
+            }
+            drop(context);
+            let record = if outgoing.is_batch() {
+                TransactionRecord::new_batch(self, &outgoing, None)?
+            } else {
+                TransactionRecord::new_outgoing(self, &outgoing, None)?
+            };
+            processor.try_notify(Events::Pending { record })
+        });
+        if let Err(error) = applied {
+            log_warn!("Skipping local wallet update for transaction {id}: {error}");
+        } else {
+            if let Err(error) = self.update_balance_for_generation(generation).await {
+                log_warn!("Wallet balance update after transaction {id}: {error}");
+            }
+        }
+        result
     }
 
     /// Insert `utxo_entry` into the `UtxoSet`.

@@ -546,6 +546,91 @@ async fn palw_reserving_an_outgoing_input_cannot_debit_an_unrelated_utxo() -> Re
     Ok(())
 }
 
+#[tokio::test]
+async fn palw_late_submission_replies_preserve_rpc_result_and_current_wallet() -> Result<()> {
+    use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor};
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let generator = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?;
+    let pending = generator.generate_transaction()?.unwrap();
+    let input = pending.utxo_entries().values().next().unwrap().clone();
+    let id = pending.id();
+    for accepted in [true, false] {
+        for rebind in [true, false] {
+            let processor = UtxoProcessor::new(None, Some(network), None, None);
+            processor.mock_set_connected(true);
+            let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+            context.insert(input.clone(), 0, true).await?;
+            let generation = processor.utxo_observation_generation();
+            let first = context.register_outgoing_transaction(&pending, generation)?;
+            assert!(context.context().mature.is_empty());
+
+            let second = if rebind {
+                processor.bind_rpc(None).await?;
+                processor.cleanup().await?;
+                processor.mock_set_connected(true);
+                assert!(matches!(context.register_outgoing_transaction(&pending, generation), Err(Error::StaleUtxoObservation)));
+                None
+            } else {
+                // Clear and re-import in the same generation. A txid is not a submission identity.
+                context.clear().await?;
+                context.insert(input.clone(), 0, true).await?;
+                Some(context.register_outgoing_transaction(&pending, generation)?)
+            };
+            let reply = if accepted { Ok(id) } else { Err(Error::custom("old rejection")) };
+            let result = context.finish_outgoing_transaction(first, reply).await;
+            if accepted {
+                assert_eq!(result?, id);
+            } else {
+                assert!(matches!(result, Err(Error::Custom(reason)) if reason == "old rejection"));
+            }
+            assert!(context.context().mature.is_empty());
+            if let Some(second) = second {
+                assert!(processor.outgoing().contains_key(&id));
+                let rejection = kaspa_rpc_core::RpcError::RejectedTransaction(id, "current rejection".into());
+                assert!(context.finish_outgoing_transaction(second, Err(rejection.into())).await.is_err());
+                assert_eq!(context.context().mature.len(), 1);
+            }
+            assert!(!processor.outgoing().contains_key(&id));
+            context.clear().await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn palw_transport_failure_retains_inputs_and_rejection_never_restores_missing_coins() -> Result<()> {
+    use crate::utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor};
+    use kaspa_rpc_core::RpcError;
+
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let pending = generator(network, &[50.0], &[], None, Fees::sender(Kaspa(1.0)), &[(output_address, Kaspa(20.0))])?
+        .generate_transaction()?
+        .unwrap();
+    let input = pending.utxo_entries().values().next().unwrap().clone();
+    let id = pending.id();
+    let processor = UtxoProcessor::new(None, Some(network), None, None);
+    processor.mock_set_connected(true);
+    processor.mock_set_palw_locks(vec![]);
+    let generation = processor.utxo_observation_generation();
+    let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+    for removed in [false, true] {
+        context.insert(input.clone(), 0, true).await?;
+        let submission = context.register_outgoing_transaction(&pending, generation)?;
+        let error = if removed {
+            context.remove(vec![input.clone()]).await?;
+            RpcError::RejectedTransaction(id, "rejected".into())
+        } else {
+            RpcError::ClientRequestTimeout
+        };
+        assert!(context.finish_outgoing_transaction(submission, Err(error.into())).await.is_err());
+        assert_eq!(processor.outgoing().contains_key(&id), !removed);
+        assert!(context.context().mature.is_empty());
+        context.clear().await?;
+    }
+    Ok(())
+}
+
 #[test]
 fn test_generator_empty_utxo_noop() -> Result<()> {
     let generator = make_generator(test_network_id(), &[], &[], None, Fees::None, change_address, PaymentDestination::Change).unwrap();

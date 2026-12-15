@@ -239,33 +239,25 @@ impl PendingTransaction {
             processor.refresh_palw_locks().await?;
             let _lock = processor.notification_lock().await;
             self.check_context_palw_inputs()?;
-            self.mark_submitted();
-
-            // register pending UTXOs with UtxoProcessor
-            utxo_context.register_outgoing_transaction(self).await?;
-
-            // try to submit transaction
-            match rpc.submit_transaction(rpc_transaction, false).await {
-                Ok(id) => {
-                    // on successful submit, create a notification
-                    utxo_context.notify_outgoing_transaction(self).await?;
-                    Ok(id)
-                }
-                Err(error) => {
-                    // in case of failure, remove transaction UTXOs from the consumed list
-                    utxo_context.cancel_outgoing_transaction(self).await?;
-                    Err(error.into())
-                }
-            }
+            let generation = self.generator().source_utxo_generation().ok_or(Error::StaleUtxoObservation)?;
+            self.mark_submitted()?;
+            let submission = utxo_context.register_outgoing_transaction(self, generation).inspect_err(|_| {
+                self.inner.is_submitted.store(false, Ordering::SeqCst);
+            })?;
+            let result = rpc.submit_transaction(rpc_transaction, false).await.map_err(Error::from);
+            utxo_context.finish_outgoing_transaction(submission, result).await
         } else {
             // No UtxoProcessor present (API etc)
-            self.mark_submitted();
+            self.mark_submitted()?;
             Ok(rpc.submit_transaction(rpc_transaction, false).await?)
         }
     }
 
-    fn mark_submitted(&self) {
-        assert!(!self.inner.is_submitted.swap(true, Ordering::SeqCst), "PendingTransaction::try_submit() called multiple times");
+    fn mark_submitted(&self) -> Result<()> {
+        if self.inner.is_submitted.swap(true, Ordering::SeqCst) {
+            return Err(Error::custom("transaction already submitted"));
+        }
+        Ok(())
     }
 
     pub async fn log(&self) -> Result<()> {
