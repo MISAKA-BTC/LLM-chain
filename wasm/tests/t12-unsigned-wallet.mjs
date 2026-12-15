@@ -1,0 +1,86 @@
+// Offline Testnet-12 comparison. Run with Node 24+, passing the audit's overlap.json,
+// native t12-wallet-unsigned JSON output and one Node or ES module binding directory.
+// The explicit entries API has no node connection. Check connected Wallet selectors
+// separately with the same fixture in the UtxoProcessor regression.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [fixture, reference, bindings, target] = process.argv.slice(2);
+assert(['nodejs', 'web'].includes(target), 'target must be nodejs or web');
+const module = await import(pathToFileURL(resolve(bindings, 'kaspa.js')));
+const api = target === 'nodejs' ? module.default : module;
+if (target === 'web') {
+    await api.default({ module_or_path: readFileSync(resolve(bindings, 'kaspa_bg.wasm')) });
+}
+const native = JSON.parse(readFileSync(reference, 'utf8'));
+const { rows } = JSON.parse(readFileSync(fixture, 'utf8'), (_, v, ctx) =>
+    typeof v === 'number' && !Number.isSafeInteger(v) ? BigInt(ctx.source) : v);
+const networkId = 'testnet-12';
+const amount = 1_000_000n;
+let tested = 0;
+let eligible = 0;
+
+function summary(pending, allowed) {
+    const tx = pending.transaction;
+    assert(tx.inputs.length > 0);
+    for (const input of tx.inputs) {
+        const { transactionId, index } = input.previousOutpoint;
+        assert(allowed.has(transactionId + ':' + index));
+        assert.equal(input.signatureScript?.length ?? 0, 0);
+    }
+    assert.equal(pending.minimumSignatures, 1);
+    assert.equal(pending.aggregateInputAmount, pending.aggregateOutputAmount + pending.feeAmount);
+    const mass = api.calculateTransactionMass(networkId, tx, 1);
+    assert(mass > 0n && mass <= pending.mass);
+    assert(api.calculateTransactionFee(networkId, tx, 1) > 0n);
+    assert(api.updateTransactionMass(networkId, tx, 1));
+    assert.equal(tx.mass, mass);
+    return {
+        id: pending.id, fees: String(pending.feeAmount), mass: String(pending.mass),
+        change: String(pending.changeAmount), input: String(pending.aggregateInputAmount),
+        output: String(pending.aggregateOutputAmount)
+    };
+}
+
+for (const { machine } of rows) {
+    const balance = machine[2];
+    const ordinary = balance.recent.filter(x => x.mature && !x.bonded && !x.reserved);
+    assert.equal(ordinary.length, balance.mature.count);
+    assert.equal(ordinary.reduce((n, x) => n + BigInt(x.sompi), 0n), BigInt(balance.mature.sompi));
+    if (!ordinary.length) continue;
+    const address = new api.Address(balance.address);
+    const allowed = new Set(ordinary.map(x => x.outpoint));
+    const entries = ordinary.map(x => {
+        const [transactionId, index] = x.outpoint.split(':');
+        return {
+            address, outpoint: { transactionId, index: Number(index) }, amount: BigInt(x.sompi),
+            blockDaaScore: BigInt(x.blockDaaScore), isCoinbase: x.coinbase,
+            scriptPublicKey: api.payToAddressScript(address)
+        };
+    });
+    const params = { entries, networkId, outputs: [{ address, amount }], changeAddress: address, priorityFee: 0n };
+    const estimate = await api.estimateTransactions(params);
+    const batch = await api.createTransactions(params);
+    assert(batch.transactions.length > 0);
+    const actual = batch.transactions.map(tx => summary(tx, allowed));
+    assert.deepEqual(actual, native[tested]);
+    assert.equal(estimate.transactions, actual.length);
+    assert.equal(estimate.fees, actual.reduce((n, tx) => n + BigInt(tx.fees), 0n));
+    assert.equal(estimate.mass, actual.reduce((n, tx) => n + BigInt(tx.mass), 0n));
+    const generator = new api.Generator(params);
+    for (const expected of actual) {
+        assert.deepEqual(summary(await generator.next(), allowed), expected);
+    }
+    assert.equal(await generator.next(), null);
+    assert.throws(() => new api.Generator({ ...params, networkId: 'testnet-13' }),
+        err => !(err instanceof WebAssembly.RuntimeError) && /network/i.test(String(err)));
+    tested++;
+    eligible += allowed.size;
+}
+assert.equal(tested, native.length);
+assert.equal(tested, 6);
+assert.equal(eligible, 73);
+assert.equal(typeof api.calculateStorageMass(networkId, [2_000_000], [1_000_000]), 'bigint');
+console.log(JSON.stringify({ target, tested, eligible, unsigned: true }));
