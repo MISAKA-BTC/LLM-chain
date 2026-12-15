@@ -101,15 +101,26 @@ def read_observations(directory, pids, binary, *, stopped=False):
 
 def match_paid_starts(rows, evidence, chain_clock_mode):
     require(chain_clock_mode in ('wall', 'accelerated'), 'missing or unknown chain clock')
+    # The supervisor may observe multiple miners. Identify the award worker
+    # before grouping attempts, so a different worker cannot mask a retry.
+    claims = {evidence[name]['claim'] for name in ('first', 'second')}
+    miners = {r['node_id'] for r in rows if r['kind'] == 'paid_ticket_evaluated'
+              and r.get('claim_id') in claims}
+    require(len(miners) == 1, 'job starts do not belong to the same ordinary miner')
+    miner = miners.pop()
     starts = defaultdict(list)
     attempts = defaultdict(dict)
     boots = set()
     for row in rows:
+        if row['node_id'] != miner:
+            continue
         require(row['genesis'] == evidence['genesis'] and row['timestamp_basis'] == 'occurrence'
                 and row['role'] == 'miner' and row['boot_id'], 'invalid paid inference occurrence')
         kind = row['kind']
         if kind not in ('inference_started', 'inference_finished', 'paid_ticket_evaluated'):
             continue
+        stamp = row['host_monotonic_ns']
+        require(type(stamp) is str and stamp.isascii() and stamp.isdecimal(), 'invalid inference occurrence time')
         boots.add(row['boot_id'])
         phases = attempts[row['attempt_id']]
         require(kind not in phases, 'duplicate paid attempt phase')
@@ -120,7 +131,6 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
     require(evidence['first']['execClose'] and evidence['second']['execClose']
             and evidence['first']['execClose'] != evidence['second']['execClose'],
             'parallel slots in one EXEC do not measure a successor interval')
-    measured_nodes = set()
     jobs = []
     for name in ('first', 'second'):
         award = evidence[name]
@@ -132,7 +142,6 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
             begin, end, ticket = (phases[k] for k in ('inference_started', 'inference_finished', 'paid_ticket_evaluated'))
             require(begin['node_id'] and all(r['node_id'] == begin['node_id'] for r in (end, ticket)),
                     'paid attempt crossed miner workers')
-            measured_nodes.add(begin['node_id'])
             require(all(r['job_id'] == award['reservation'] and r['execution_anchor'] == award['execClose']
                         and int(r['exec_slot']) == award['slot']
                         and r['attempt_label'] == (award['containerAttempt'] if 'canonicalAttempt' in award else award['attempt'])
@@ -145,8 +154,12 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
         # the reviewed EXEC anchor and slot measures this selected job.
         selected = [r for r in starts[job]
                     if r['execution_anchor'] == award['execClose'] and int(r['exec_slot']) == award['slot']]
-        measured_nodes.update(r['node_id'] for r in selected)
-        require(len(measured_nodes) == 1, 'job starts do not belong to the same ordinary miner')
+        # The two-award review certifies one slot per EXEC. An additional
+        # slot requires the full selected-slot inventory (measure_model_cadence).
+        # Do not silently use the winning slot's later start.
+        require(all(r['job_id'] == job and int(r['exec_slot']) == award['slot']
+                    for group in starts.values() for r in group if r['execution_anchor'] == award['execClose']),
+                'parallel starts require a complete selected EXEC slot review')
         selected_start = min(int(r['host_monotonic_ns']) for r in selected)
         jobs.append(dict(job=job, execClose=award['execClose'], claim=award['claim'], finalMarker=award['finalMarker'], award=award['award'],
                          firstInferenceStartNs=selected_start, qualifiedAttempts=[p['inference_started']['attempt_id'] for p in hits]))
@@ -154,12 +167,13 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
     began, ended = (j['firstInferenceStartNs'] for j in jobs)
     require(first['job'] != second['job'] and first['claim'] != second['claim'] and began < ended,
             'expected two distinct newly inferred jobs in order')
-    require(not any(began <= min(int(r['host_monotonic_ns']) for r in job_starts) <= ended for job, job_starts in starts.items()
-                    if job not in (first['job'], second['job'])), 'another job started between the reviewed pair')
+    require(not any(began <= int(r['host_monotonic_ns']) <= ended
+                    for job, group in starts.items() if job not in (first['job'], second['job'])
+                    for r in group), 'another job started between the reviewed pair')
     elapsed = ended - began
     within_target = elapsed <= 600_000_000_000
     return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall' and within_target,
-                clock='CLOCK_MONOTONIC', bootId=boots.pop(), nodeId=measured_nodes.pop(), jobs=jobs, intervalNs=elapsed,
+                clock='CLOCK_MONOTONIC', bootId=boots.pop(), nodeId=miner, jobs=jobs, intervalNs=elapsed,
                 targetSeconds=600, within600Seconds=within_target, faultCadenceStatus='UNOBSERVED')
 
 

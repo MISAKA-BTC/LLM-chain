@@ -1,3 +1,4 @@
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -52,6 +53,35 @@ class PaidCadence(unittest.TestCase):
             match_paid_starts(self.rows[:3]+[dict(r, execution_anchor='close0') for r in self.rows[3:]], same, 'wall')
         with self.assertRaisesRegex(ValueError, 'same ordinary miner'):
             match_paid_starts(self.rows[:3]+[dict(r, node_id='miner-1') for r in self.rows[3:]], self.evidence, 'wall')
+
+    def test_unreviewed_earlier_parallel_slot_cannot_hide_a_700_second_gap(self):
+        for row in self.rows:
+            row['host_monotonic_ns'] = str(int(row['host_monotonic_ns']) + 101_000_000_000)
+        earlier = dict(self.rows[0], job_id='other-slot', exec_slot=1, attempt_id='parallel',
+                       host_monotonic_ns='1000000000')
+        with self.assertRaisesRegex(ValueError, 'complete selected EXEC'):
+            match_paid_starts([earlier, *self.rows], self.evidence, 'wall')
+
+    def test_interleaved_miner_and_retry_order_property(self):
+        rng = random.Random(34001)
+        for row in self.rows:
+            row['host_monotonic_ns'] = str(int(row['host_monotonic_ns']) + 100)
+        for _ in range(128):
+            early = dict(self.rows[0], job_id='other', attempt_id='before', execution_anchor='prior',
+                         host_monotonic_ns=str(rng.randrange(100)))
+            inside = dict(early, attempt_id='retry', execution_anchor='intervening',
+                          host_monotonic_ns=str(rng.randrange(101, 600_000_000_100)))
+            batch = [early, inside, *self.rows]
+            rng.shuffle(batch)
+            with self.assertRaisesRegex(ValueError, 'another job'):
+                match_paid_starts(batch, self.evidence, 'wall')
+            inside.update(node_id='miner-1', boot_id='different')
+            self.assertEqual(match_paid_starts(batch, self.evidence, 'wall')['intervalNs'], 600_000_000_000)
+
+    def test_occurrence_timestamps_must_be_unsigned_decimal_strings(self):
+        for stamp in ('-1', '+1', ' 1', '١', '1.5', True, None, 0):
+            with self.subTest(stamp=stamp), self.assertRaisesRegex(ValueError, 'invalid inference'):
+                match_paid_starts([dict(self.rows[0], host_monotonic_ns=stamp), *self.rows[1:]], self.evidence, 'wall')
 
     def test_receipts_without_new_actual_work_do_not_pass(self):
         for rows in ([], self.rows[3:], self.rows[1:], self.rows[:-1]):
