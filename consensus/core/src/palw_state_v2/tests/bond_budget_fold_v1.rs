@@ -846,16 +846,17 @@ fn t12_epoch25_same_daa_allocation_reverts_each_selected_child() {
     // One then two samples of 700 in the seven-epoch average give weights
     // floor(100^1.5) and floor(200^1.5). Accrual alone creates no payout.
     let mut roots = std::collections::HashSet::new();
-    for (child, index, start_daa, weight, accrued_sompi) in [
-        (&state, 15, 29_200, 1_000, 460_921_896_115_200),
-        (&first, 16, 29_920, 2_828, 320_084_650_080),
-        (&second, 16, 29_920, 2_828, 640_169_300_160),
-        (&next, 16, 29_920, 2_828, 960_253_950_240),
+    for (child, index, start_daa, average, weight, accrued_sompi) in [
+        (&state, 15, 29_200, 100, 1_000, 460_921_896_115_200),
+        (&first, 16, 29_920, 200, 2_828, 320_084_650_080),
+        (&second, 16, 29_920, 200, 2_828, 640_169_300_160),
+        (&next, 16, 29_920, 200, 2_828, 960_253_950_240),
     ] {
         let sum_a = PalwAllocationWeightV1::from_u64(weight);
         let budget = child.bond_budget().unwrap();
+        assert_eq!(budget.assignment_row(&bond_key(1)).unwrap().effective, [(h64(1), 700)]);
         let model = budget.model_row(&h64(1)).unwrap();
-        assert_eq!((model.epoch, model.capital, model.weight), (index, 700, sum_a));
+        assert_eq!((model.epoch, model.capital, model.weight), (index, average, sum_a));
         assert_eq!(budget.header.allocation, Some(PalwAllocationEpochV1 { index, start_daa, sum_a, accrued_sompi }));
         assert!(child.pending_payouts_iter().next().is_none());
         assert!(roots.insert(child.state_root()));
