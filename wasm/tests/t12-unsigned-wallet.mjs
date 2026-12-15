@@ -83,12 +83,17 @@ for (const { machine } of (reproduce ? [rows[Number(slot)]] : rows)) {
             case 'create': {
                 const batch = await api.createTransactions(params);
                 assert(batch.transactions.length > 0);
+                console.error('createTransactions returned unsigned candidates');
                 for (const pending of batch.transactions) summary(pending, allowed);
                 break;
             }
-            case 'generator':
-                summary(await new api.Generator(params).next(), allowed);
+            case 'generator': {
+                const pending = await new api.Generator(params).next();
+                assert(pending);
+                console.error('Generator.next returned an unsigned candidate');
+                summary(pending, allowed);
                 break;
+            }
         }
         console.log(JSON.stringify({ target, slot, mode, eligible: entries.length, version: api.version() }));
         continue;
