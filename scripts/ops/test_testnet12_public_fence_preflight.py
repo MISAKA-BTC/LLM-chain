@@ -146,6 +146,23 @@ class PublicFenceTests(unittest.TestCase):
         self.assertIsNone(report["activationParent"])
         self.assertIsNone(report["activationDescriptor"])
 
+    def test_peer_order_does_not_mask_branch_changes_at_constant_daa(self):
+        from itertools import permutations
+        for order in permutations(range(4)):
+            live = self.selected_capture()
+            after = live['after']
+            after['nodes'] = [after['nodes'][i] for i in order]
+            result = gate.pq_selected_candidate(self.profile, live)
+            self.assertEqual(result['candidateDaa'], 29314)
+            self.assertIsNone(result['activationParent'])
+            # All peers can agree again after a reorg at the same DAA.
+            # The old observation still cannot serve as a stable pin.
+            after['checkpoint']['block'] = 'f' * 128
+            for node in after['nodes']:
+                node['sink'] = after['checkpoint']['block']
+            with self.assertRaisesRegex(ValueError, 'pq_selected_observation_changed'):
+                gate.pq_selected_candidate(self.profile, live)
+
     def test_pq_selected_candidate_rejects_inconsistent_or_missing_observations(self):
         for field, value in (("selectedDaa", 29215), ("selectedDaa", True), ("sink", "a" * 128),
                              ("genesis", "d" * 128), ("params", "e" * 64), ("schedule", "f" * 64),
