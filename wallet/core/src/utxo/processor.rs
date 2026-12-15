@@ -1535,6 +1535,89 @@ mod dns_observation_generation_tests {
     }
 
     #[tokio::test]
+    #[ignore = "set T12_AGE_WALLET to the output of testnet12_age_pages.py --wallet-out"]
+    async fn t12_wallet_age34_replays_paired_account_and_seat7_locks() {
+        use crate::utxo::{UtxoContextBinding, UtxoIterator};
+        use kaspa_consensus_client::UtxoEntry;
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+        use kaspa_rpc_core::GetPalwProducerFactsResponse;
+
+        #[derive(Deserialize)]
+        struct Account {
+            sink: String,
+            daa: u64,
+            script: String,
+            locks: Vec<String>,
+            bond: String,
+            rows: Vec<(String, u64, u64, bool)>,
+        }
+
+        let path = std::env::var_os("T12_AGE_WALLET").expect("missing paired account");
+        let account: Account = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let daa = account.daa;
+        assert_eq!((daa, account.rows.len(), account.locks.len()), (30_626, 1_782, 246));
+        assert!(account.sink.starts_with("b9551e52") && account.bond.starts_with("e3469ff8"));
+        assert!(account.locks.contains(&account.bond));
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let processor = UtxoProcessor::new(None, Some(network), None, Some(Channel::unbounded()));
+        processor.mock_set_connected(true);
+        processor.inner.current_daa_score.store(daa, Ordering::SeqCst);
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let script: ScriptPublicKey = format!("0000{}", account.script).parse().unwrap();
+        let mut all = HashSet::new();
+        let mut expected = HashSet::new();
+        for (key, amount, born, coinbase) in account.rows {
+            let (id, index) = key.split_once(':').unwrap();
+            let point = TransactionOutpoint::new(id.parse().unwrap(), index.parse().unwrap());
+            assert!(all.insert(point));
+            if daa - born >= (if coinbase { 1_000 } else { 100 }) && key != account.bond {
+                expected.insert(point);
+            }
+            let entry = UtxoEntry {
+                address: None,
+                outpoint: point.into(),
+                amount,
+                script_public_key: script.clone(),
+                block_daa_score: born,
+                is_coinbase: coinbase,
+            };
+            context.insert(entry.into(), daa, false).await.unwrap();
+        }
+        assert_eq!(expected.len(), 1_581);
+        let unknown = context.update_balance().await.unwrap();
+        assert_eq!((unknown.mature, unknown.palw_locks_known), (0, Some(false)));
+        assert_eq!(unknown.mature_total, Some(236_312_417_719_368));
+        assert_eq!((unknown.pending, unknown.pending_utxo_count, unknown.stasis_utxo_count), (86_503_014, 106, 94));
+
+        // The captures agree on the outputs. Replay at the earlier paired observation
+        // with its own seat7 reservation set, not the later page DAA.
+        let sink = account.sink.parse().unwrap();
+        let facts = GetPalwProducerFactsResponse {
+            available: true,
+            chain_point: account.sink,
+            daa_score: daa,
+            locked_bond_outpoints: account.locks,
+            ..Default::default()
+        };
+        processor.inner.palw_locks.lock().unwrap().replace(Arc::new(PalwLocks::parse(facts, sink, daa).unwrap()));
+        let balance = context.update_balance().await.unwrap();
+        assert_eq!(balance.palw_locks_known, Some(true));
+        assert_eq!((balance.mature_total, balance.mature_restricted), (Some(236_312_417_719_368), Some(3_119_145_986_560)));
+        assert_eq!((balance.mature, balance.mature_utxo_count), (233_193_271_732_808, 1_581));
+        let selected: HashSet<TransactionOutpoint> = UtxoIterator::new(&context).map(|entry| entry.outpoint().into()).collect();
+        assert!(selected == expected);
+        let mut paged = HashSet::new();
+        for start in (0..context.mature_utxo_size()).step_by(1000) {
+            for entry in context.spendable_range(start, start + 1000) {
+                let point: TransactionOutpoint = entry.outpoint().into();
+                assert!(paged.insert(point));
+            }
+        }
+        assert!(paged == expected);
+        assert!(context.spendable_range(expected.len(), usize::MAX).is_empty());
+    }
+
+    #[tokio::test]
     #[ignore = "requires the offline audit fixture identified by T12_WALLET_OVERLAP"]
     async fn t12_wallet_audit_overlap_matches_cli_spendability() {
         use crate::utxo::{UtxoContextBinding, UtxoIterator};
