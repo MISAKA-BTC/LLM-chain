@@ -84,6 +84,14 @@ BASEは直接失格。別途14時11分〜16時11分 JST のREAL 21件では、�
 
 対象回帰は `active_base_direct_attempt_refuses_missing_common_mining_authority`、`active_real_attempt_without_common_mining_authority_is_skipped_when_merged`、`base_direct_work_distinguishes_class_freeze_and_missing_mining_authorization`、`real_work_rechecks_the_selected_parent_before_submission`。通常の凍結と解除、他クラスの継続、先端交代、再起動・再編、公開4台での再確認は未実証。
 
+同じ監査ではFALLBACK由来の `SeatReadinessProvedV2` が合流で受理され、4台で :5 のspan更新（30,280→30,293）と旧F002のDAA 15,819の未使用出力を確認した。既存責任の搬送を新規採掘の認可不足で止めない。producerのreceipt準備判定と実際のreadiness搬送の回帰を区別する。
+
+## T12-OBS-003　同じ親のHeartbeat競合と親取得待ち（原因未確定）
+
+公開監査からの報告では、配布版 `2b67d21d6`、DAA 30,294・Blue 124,116の同親競合で、`c7b2d85d…` の生成ログから受理までA 34.989秒、D 40.950秒、B 138.590秒。Bはpeer 3、同期済み表示でもヘッダー未取得で、親受理時に子がUnorphanedとなった。1件除外後のDAA 30,295で4台の選択枝とrootは一致。生成と受理の時差には転送以外の待機を含む。単一観測から恒常的な遅延、原因や分位点を推定しない。
+
+監査元はseat5の `reviewed/verify-reorg.py`、`verify-fleet.py`、`check-propagation.py`。対応する経路は `flow_context.rs::unorphan_blocks`、`flowcontext/orphans.rs`。通常中継と子先着の双方で、親の要求・応答、検証、キュー、子の復帰、選択枝とrootの収束を別々に計測する。隔離再現・新旧の遅延比較は未実施。
+
 ## 事前移行V1・復旧搬送V2　隔離実装の再監査
 
 手動提出は廃止。移行V1は `fc054d036` で拘束・登録競合と資料未取得を区別。`d5e55e215` で同一DAAでも異なる親子を受け付ける。旧POSITIONは `73cfaeb39`、照合表示は `1ed15318c`。旧所有者のまま保全対象を導出し、同じ入力票の照合を独立実行の証拠にしない。
