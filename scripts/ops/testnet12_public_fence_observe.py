@@ -105,11 +105,7 @@ def collect(peers):
 def collect_selected(peers):
     block = peers[0].call("getBlockDagInfo")["sink"]
     with ThreadPoolExecutor(4) as pool:
-        samples = [observe(peers, block, map_peers=pool.map) for _ in range(2)]
-    # observe compares the independently read selected header on all four peers.
-    for sample in samples:
-        for node in sample["nodes"]:
-            node["selectedDaa"] = sample["checkpoint"]["daa"]
+        samples = [observe(peers, block, map_peers=pool.map, include_selected_daa=True) for _ in range(2)]
     return dict(diagnosticOnly=True, before=samples[0], after=samples[1])
 
 

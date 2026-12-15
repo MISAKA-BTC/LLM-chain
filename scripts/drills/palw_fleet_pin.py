@@ -31,7 +31,7 @@ def selected(rpc, block):
                 palwCommitment=hash64(header["palwStateRoot"]), utxoCommitment=hash64(header["utxoCommitment"]))
 
 
-def observe(peers, block, *, map_peers=map):
+def observe(peers, block, *, map_peers=map, include_selected_daa=False):
     hash64(block)
     require(len(peers) == 4, "exactly four nodes required")
 
@@ -54,7 +54,11 @@ def observe(peers, block, *, map_peers=map):
     # A reorg or a pruning import while the remaining peers were read invalidates this observation.
     def confirm(rpc, node):
         require(identity(rpc) == node, "peer or import generation changed")
-        require(selected(rpc, block)["parent"] == common["parent"], "pinned parent changed")
+        current = selected(rpc, block)
+        require(current["parent"] == common["parent"], "pinned parent changed")
+        if include_selected_daa:
+            require(all(current[field] == common[field] for field in current), "selected header changed")
+            node["selectedDaa"] = current["daa"]
         dag = rpc.call("getBlockDagInfo")
         node.update(sink=hash64(dag["sink"]), virtualDaa=dag["virtualDaaScore"])
         return node
