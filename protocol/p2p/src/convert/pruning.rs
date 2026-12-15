@@ -452,11 +452,64 @@ mod tests {
         assert!(rx.feed(msg).is_err());
     }
 
-    #[test]
-    fn proof_pages_round_trip_across_levels_and_preserve_legacy_order() {
+    // wire29/groups.json: minimum reported available bytes across all requests.
+    // This is a local test bank, not a proposed transport or page limit.
+    const WIRE29_MIN_AVAILABLE: u64 = 251_359_099;
+
+    fn page_charge(frame: &protowire::KaspadMessage) -> (u64, u64) {
+        use kaspa_utils_tower::transport::RetainedSize;
+        let retained = std::mem::size_of_val(frame) as u64 + frame.retained_heap_bytes() + 128;
+        let scratch = (frame.encoded_len() as u64 + (64 << 10)) * 3;
+        (retained, scratch)
+    }
+
+    // Exercise outbound admission, encoder and HTTP frame ownership without a socket.
+    async fn send_proof_page(
+        page: PruningPointProofMessage,
+        bank: &Arc<kaspa_core::memory_budget::MemoryBudget>,
+    ) -> PruningPointProofMessage {
+        use kaspa_utils_tower::transport::{BudgetedProstCodec, Outbound};
+        use tonic::{
+            codec::{Codec, EncodeBody},
+            codegen::Body,
+        };
+
+        let frame = crate::make_response!(protowire::kaspad_message::Payload::PruningPointProof, page, u32::MAX);
+        let (retained, scratch) = page_charge(&frame);
+        let total = retained + scratch;
+        assert!(total <= WIRE29_MIN_AVAILABLE);
+        let queued = Outbound::try_new(frame, bank).unwrap();
+        let admitted = bank.snapshot();
+        assert_eq!((admitted.reserved_bytes, admitted.pending_bytes), (total, scratch));
+        let mut codec = BudgetedProstCodec::<protowire::KaspadMessage, protowire::KaspadMessage>::default();
+        let mut body = Box::pin(EncodeBody::new_client(codec.encoder(), futures::stream::iter([Ok(queued)]), None, None));
+        let bytes = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx)).await.unwrap().unwrap().into_data().unwrap();
+        drop(body);
+        assert_eq!(bytes[0], 0);
+        assert_eq!(u32::from_be_bytes(bytes[1..5].try_into().unwrap()) as usize, bytes.len() - 5);
+        let wire = bytes.slice(5..);
+        drop(bytes);
+        let encoded = bank.snapshot();
+        assert_eq!((encoded.reserved_bytes, encoded.pending_bytes), (total, 0));
+        let decoded = protowire::KaspadMessage::decode(wire.as_ref()).unwrap();
+        drop(wire);
+        assert_eq!(bank.snapshot().reserved_bytes, 0);
+        assert_eq!(decoded.response_id, u32::MAX);
+        let Some(protowire::kaspad_message::Payload::PruningPointProof(page)) = decoded.payload else {
+            panic!("missing proof response");
+        };
+        page
+    }
+
+    #[tokio::test]
+    async fn proof_pages_round_trip_across_levels_and_preserve_legacy_order() {
+        use kaspa_core::memory_budget::{MemoryBudget, MemoryClass};
+        use kaspa_utils_tower::transport::Outbound;
+
         let mut proof = example();
         let level = &mut Arc::make_mut(&mut proof)[0];
         level.resize(24_000, level[0].clone());
+        let bank = MemoryBudget::new(WIRE29_MIN_AVAILABLE, [WIRE29_MIN_AVAILABLE; 4]);
         let mut rx = ProofReceiver::new(FORMAT);
         let mut tx = ProofSender::new(FORMAT, proof.clone(), rx.request().stream_id).unwrap();
         let first_request = rx.request();
@@ -465,7 +518,56 @@ mod tests {
         let first_count = first.page.as_ref().unwrap().headers.len();
         assert_eq!(ProofSendShape::new(&first, 0).sent_per_level(), &[first_count, 0, 0, 0]);
         assert!(tx.pull(first_request).is_err());
-        assert!(rx.feed(first).unwrap().is_none());
+        assert!(rx.feed(send_proof_page(first, &bank).await).unwrap().is_none());
+
+        // The first page is private to this receiver. Cancel the next queued
+        // response before encoding, then drop both endpoints of the old stream.
+        let stale = rx.request();
+        assert_eq!(stale.offset as usize, first_count);
+        let (next, _) = tx.pull(rx.request()).unwrap();
+        let frame = crate::make_response!(protowire::kaspad_message::Payload::PruningPointProof, next, u32::MAX);
+        let (retained, scratch) = page_charge(&frame);
+        let total = retained + scratch;
+        assert!(total <= WIRE29_MIN_AVAILABLE);
+        // Only reserve accounting tickets for local pressure. Exactly one byte
+        // short admits the raw reservation but must unwind it on codec refusal.
+        let pressure = bank.try_reserve_retained(MemoryClass::Transport, WIRE29_MIN_AVAILABLE - total + 1).unwrap();
+        let retry = frame.clone();
+        let (retry_retained, retry_scratch) = page_charge(&retry);
+        let refusal = Outbound::try_new(frame, &bank).unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::ResourceExhausted);
+        assert!(refusal.message().contains(&format!("{scratch} bytes ({} available)", scratch - 1)));
+        assert_eq!(bank.snapshot().reserved_bytes, pressure.bytes());
+        assert_eq!(bank.snapshot().pending_bytes, 0);
+        drop(pressure);
+        assert_eq!(bank.snapshot().reserved_bytes, 0);
+        // A protobuf clone can have different capacities. Use its own quote.
+        let retry_total = retry_retained + retry_scratch;
+        assert!(retry_total <= WIRE29_MIN_AVAILABLE);
+        let pressure = bank.try_reserve_retained(MemoryClass::Transport, WIRE29_MIN_AVAILABLE - retry_total).unwrap();
+        let cancelled = Outbound::try_new(retry, &bank).unwrap();
+        assert_eq!(bank.snapshot().reserved_bytes, WIRE29_MIN_AVAILABLE);
+        assert_eq!(bank.snapshot().pending_bytes, retry_scratch);
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        sender.try_send(cancelled).unwrap();
+        drop(receiver);
+        assert!(sender.is_closed());
+        assert_eq!(bank.snapshot().reserved_bytes, pressure.bytes());
+        drop(pressure);
+        drop((rx, tx));
+        assert_eq!(bank.snapshot().reserved_bytes, 0);
+        assert_eq!(Arc::strong_count(&proof), 1);
+
+        let mut rx = ProofReceiver::new(FORMAT);
+        // Choose distinct fixture IDs deterministically, independent of the RNG.
+        rx.stream_id = if stale.stream_id == 1 { 2 } else { 1 };
+        assert_ne!(rx.request().stream_id, stale.stream_id);
+        assert_eq!(rx.request().offset, 0);
+        let mut tx = ProofSender::new(FORMAT, proof.clone(), rx.request().stream_id).unwrap();
+        let mut stale = stale;
+        stale.offset = 0;
+        assert!(tx.pull(stale).is_err());
+        let mut pages = 0;
         let received = loop {
             let (page, done) = tx.pull(rx.request()).unwrap();
             assert!(page.encoded_len() <= PAGE_BYTES);
@@ -473,13 +575,15 @@ mod tests {
                 let count = page.page.as_ref().unwrap().headers.len();
                 assert_eq!(ProofSendShape::new(&page, 0).sent_per_level(), &[count.saturating_sub(2), 0, count.min(2), 0]);
             }
-            let decoded = PruningPointProofMessage::decode(page.encode_to_vec().as_slice()).unwrap();
+            let decoded = send_proof_page(page, &bank).await;
             let result = rx.feed(decoded).unwrap();
+            pages += 1;
             assert_eq!(done, result.is_some());
             if let Some(result) = result {
                 break result;
             }
         };
+        assert!(pages >= 2);
         assert_eq!(received, *proof);
         assert!(Arc::ptr_eq(&received[0][0], &received[2][1]));
         assert!(rx.feed(legacy(&example())).is_err());
