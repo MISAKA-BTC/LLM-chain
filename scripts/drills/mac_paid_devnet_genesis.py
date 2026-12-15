@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -28,17 +29,41 @@ def install(path, data):
     return path.read_bytes()
 
 
-def public_key(path):
-    seed = path.read_bytes() if path.exists() else install(path, secrets.token_bytes(32))
-    if len(seed) != 32 or path.stat().st_mode & 0o077:
-        raise ValueError(f"invalid seed length or permissions at {path}")
+def _derive_public_key(executable, seed):
     result = subprocess.run(
-        ["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
-        input=PRIVATE_PREFIX + seed, stdout=subprocess.PIPE, check=True,
+        [executable, "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+        input=PRIVATE_PREFIX + seed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        timeout=10, check=True,
     )
     if len(result.stdout) != len(PUBLIC_PREFIX) + 2592 or not result.stdout.startswith(PUBLIC_PREFIX):
         raise ValueError("expected an ML-DSA-87 public key")
     return result.stdout[len(PUBLIC_PREFIX):]
+
+
+def check_genesis_openssl():
+    """Test the exact seed-only DER operation before touching seat custody."""
+    configured = os.environ.get("OPENSSL")
+    candidates = [configured] if configured is not None else [
+        "openssl", "/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl",
+    ]
+    for candidate in candidates:
+        executable = shutil.which(candidate)
+        if not executable:
+            continue
+        try:
+            _derive_public_key(executable, bytes(32))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        return executable
+    raise ValueError("ML-DSA-87 seed-only DER requires a compatible OpenSSL. Set OPENSSL to its executable path.")
+
+
+def public_key(path, executable=None):
+    executable = executable or check_genesis_openssl()
+    seed = path.read_bytes() if path.exists() else install(path, secrets.token_bytes(32))
+    if len(seed) != 32 or path.stat().st_mode & 0o077:
+        raise ValueError(f"invalid seed length or permissions at {path}")
+    return _derive_public_key(executable, seed)
 
 
 def smollm2_opening():
@@ -63,14 +88,15 @@ def prepare(state, smollm2=False, short_court=False):
         raise ValueError("expected four existing seat custody directories")
     # Only the commitment to the local nonce is part of the public manifest.
     isolation = hashlib.sha3_512(bytes.fromhex((state / "genesis-salt").read_text().strip())).digest()
-    predecessors = [public_key(d / "predecessor.seed") for d in custody]
-    treasury = public_key(custody[0] / "treasury.seed")
+    executable = check_genesis_openssl()
+    predecessors = [public_key(d / "predecessor.seed", executable) for d in custody]
+    treasury = public_key(custody[0] / "treasury.seed", executable)
     bonds = []
     for n in range(8):
         for role in ("owner", "operator"):
-            bonds.append(public_key(custody[n % 4] / f"bond-{n}-{role}.seed"))
+            bonds.append(public_key(custody[n % 4] / f"bond-{n}-{role}.seed", executable))
     ballots, stops, resumes = [
-        [public_key(d / f"mad2-{role}.seed") for d in custody] for role in ("ballot", "stop", "resume")
+        [public_key(d / f"mad2-{role}.seed", executable) for d in custody] for role in ("ballot", "stop", "resume")
     ]
     keys = [treasury, *predecessors, *bonds, *ballots, *stops, *resumes]
     if len(set(keys)) != len(keys):

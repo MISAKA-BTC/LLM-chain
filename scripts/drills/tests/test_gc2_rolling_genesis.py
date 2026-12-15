@@ -5,9 +5,10 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mac_paid_devnet_genesis import prepare_gc2_rolling_court
+from mac_paid_devnet_genesis import prepare_gc2_rolling_court, public_key
 
 
 def pin(data):
@@ -15,6 +16,14 @@ def pin(data):
 
 
 class CombinedGenesisTest(unittest.TestCase):
+    def test_incompatible_pinned_openssl_never_creates_a_seed_or_silently_falls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            seed = Path(directory) / "predecessor.seed"
+            with patch.dict("os.environ", OPENSSL=str(Path(directory) / "missing")):
+                with self.assertRaisesRegex(ValueError, "ML-DSA-87"):
+                    public_key(seed)
+            self.assertFalse(seed.exists())
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
