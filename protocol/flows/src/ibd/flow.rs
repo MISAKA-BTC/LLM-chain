@@ -1777,19 +1777,14 @@ impl IbdFlow {
                     Ok(prepared_import) => {
                         // The commit barrier. Everything above this line is reversible by
                         // cancelling staging; nothing below it is.
-                        if let Err(e) = self.authorize_commit(&staging.session().await).await {
+                        // Drop the session read guard before cancellation joins
+                        // a pruning worker that can need the write side.
+                        let authorization = self.authorize_commit(&staging.session().await).await;
+                        if let Err(e) = authorization {
                             warn!("{}", e);
                             staging.cancel();
                             return Err(e);
                         }
-                        record_stage(
-                            RecoveryStage::CandidateCommitted,
-                            None,
-                            None,
-                            Some(self.router.to_string()),
-                            self.ctx.chain_participation().state().as_str(),
-                            "staging committed",
-                        );
                         // The swap, with the adoption decision re-checked against the defender
                         // under the same lock that performs it.
                         //
@@ -1841,6 +1836,14 @@ impl IbdFlow {
                         // From here the node runs the new chain regardless of what the rest of the
                         // IBD does, so a later failure must not be reported and forgotten.
                         self.ctx.mark_active_consensus_replaced();
+                        record_stage(
+                            RecoveryStage::CandidateCommitted,
+                            None,
+                            None,
+                            Some(self.router.to_string()),
+                            self.ctx.chain_participation().state().as_str(),
+                            "staging committed",
+                        );
                         info!(
                             "Header download stage of IBD with headers proof completed successfully from {}. Committed staging consensus.",
                             self.router
