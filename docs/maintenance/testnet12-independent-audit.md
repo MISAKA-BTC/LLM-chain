@@ -58,9 +58,13 @@ done
 
 公開系への障害注入は行わない。再現には独立したfixtureを使用し、旧新の入力・選択親・時計・期待値・実測・除外理由を保持する。境界値と入力変異、保存則、並行処理、資料欠落・容量不足、再編・再起動の既存回帰は実ノードの複合障害や連続運転と別に判定する。運転中の固定版の変更や、途中介入による成功の計上を行わない。
 
-## T12-IBD-001　空DBからの同期停止（重大、公開で未解決）
+## T12-IBD-001　空DBと差分同期後の候補確認で切断（重大、公開で未解決）
 
 公開専任監査からの引き継ぎ。2026年12月15日16時09分26秒 JST、配布版 testnet12-palw-24618 の protocol 108 で空DBの受信側が virtual DAA 0 のまま切断。公開4台の照合点は選択DAA 30,278・Blue 124,051。送信側の予約要求2,931,730,374 B、利用可能2,201,869,992 B。予約量とwire実長は別に記録する。12月13日の受信上限超過とは切り分ける。監査側の元証跡は seat5 の public.log / public.jsonl、seat7 の public-source.log、node0 の history/hour.txt / warnings.txt。こちらでの再現は未実施。
+
+16時27分57秒〜16時36分38秒 JST の独立観測では、選択DAA 24,338の停止済みDBの複製からヘッダーと本体を各16,612件処理。16時36分34秒599にIBD完了、同601に未検証候補5件。送信予約2,931,730,383 Bが利用可能2,201,869,992 Bを超え、35秒075に候補 `297425e71283d8df3dda123a0e53b1ca6e0bb2dde1a492fe00607845b839c5157458257360431d8be5f61524479f14eeb899e4fd5bc3953875ee9b3ac978dd3b` のproofを取得できず切断。終了時はpeer 0、isSynced=false、選択DAA 30,285・Blue 124,081、通常ノードは30,288。短時間の観測であり恒久停止かは未確定。監査側の証跡は B の history-run/catchup.log、finish.json、catchup.jsonl、reviewed/catchup-source.log。
+
+統合 `0eb5e145f` で `sync_and_validate_pruning_proof` と `fetch_challenger_proof` はともに `pull_pruning_proof` を通る。各試行は当初の期限を守り、エラー時に部分組立を破棄する。候補確認では旧応答の排出と検証権の再照合が必要。両経路で再接続後の先頭ページからの再取得、検証結果と選択状態の一致、peer維持と同期状態を別々に記録する。IBD完了ログ単独で参加可能と判定しない。
 
 候補の既存差分 `b6d5747da` が Mac `55e29f0c2` と統合 `e52fabdff` の両方に含まれることを確認。送信側は `protocol/flows/src/v7/request_pp_proof.rs`、受信は `protocol/flows/src/ibd/flow.rs`、組立ては `protocol/p2p/src/convert/pruning.rs`。新旧で分割要求の有無が異なる。新版同士は1ページ8 MiB、全体2 GiB、最大1,024ページ、レベルと順序を照合する。旧要求は単一応答の上限内に限る。全体上限内に当該履歴が収まるか、切断後にどこから再取得できるかは実測が必要。旧配布版同士での改善や公開ノードへの反映を示す証拠はない。
 
@@ -76,7 +80,9 @@ BASEは直接失格。別途14時11分〜16時11分 JST のREAL 21件では、�
 
 旧producer factsの受付検査では、attemptが先に行うクラス凍結・共通採掘許可の判定が抜けていた。`4f86f6bcd` は同一選択先端の候補DAAで照合し、新規Job前と提出前に対象クラスを止める。旧receiptの履行と他クラスの許可は継続する。レビューで従来の6本のドリルがログの先頭句を数えていることを確認し、`bfcb9d9a5` で `produced block #` を維持した。提出・選択枝への取込み・受賞の証拠を分ける。送信直前の最新状態の再読取後に生じる競合や合流時の変更は合意が裁定する。
 
-対象回帰は `frozen_base_class_holds_new_work_and_preserves_receipt_readiness`。通常の凍結と解除、他クラスの継続、先端交代、再起動・再編、公開4台での再確認は未実証。
+照会DAA 30,286の4台で、7クラス全てMAD2未登録、採掘未認可、MOE3市場なし。BASEの2件は候補親と提出前後の親が同一で未準備理由が空、採掘認可は偽。REALでは生成中に親が替わった事例もある。統合 `0eb5e145f` はクラスの凍結・停止、委員未登録、採掘未認可、元規則で必要な配賦不足を区別する。既存のRPC欄を利用し、合意条件を維持する。
+
+対象回帰は `active_base_direct_attempt_refuses_missing_common_mining_authority`、`active_real_attempt_without_common_mining_authority_is_skipped_when_merged`、`base_direct_work_distinguishes_class_freeze_and_missing_mining_authorization`、`real_work_rechecks_the_selected_parent_before_submission`。通常の凍結と解除、他クラスの継続、先端交代、再起動・再編、公開4台での再確認は未実証。
 
 ## 事前移行V1・復旧搬送V2　隔離実装の再監査
 
