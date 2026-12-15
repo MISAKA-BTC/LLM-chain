@@ -15,7 +15,8 @@ function extract(name) {
 }
 const surface = { innerHTML: '' };
 const context = vm.createContext({
-  finalFeed: [], finalKnown: new Set(), finalAnchor: null, routeGen: 1, pollTimer: null, bridgeAnchor: { hash: null, blue: null }, bridgeNativeSettlement: null,
+  finalFeed: [], finalBusy: null, FINAL_FEED_LIMIT: 150, FINAL_WALK_MAX: 60,
+  routeGen: 1, pollTimer: null, bridgeAnchor: { hash: null, blue: null }, bridgeNativeSettlement: null,
   viewFor: () => surface, clearInterval: () => {}, armPoll: () => {}, onBlockAdded: () => {},
   esc: value => String(value ?? '').replace(/</g, '&lt;'),
   linkBlock: hash => `<a>${hash}</a>`, num: String,
@@ -24,6 +25,7 @@ const context = vm.createContext({
   rpc: async () => context.status,
 });
 vm.runInContext(['readDnsView', 'dnsBlockLookup', 'readBlockReserve', 'dnsStatusView',
+  'dnsHash', 'walkChainBack', 'refreshFinality',
   'renderBlock', 'renderTxTable', 'readNativeSettlement', 'readinessWaitText', 'nativeReadinessView', 'nativeSettlementView', 'renderOverlay', 'renderFinality',
   'refreshBridgeAnchorBlue', 'bridgeFreshNote', 'showNativeSettlement', 'refreshNativeSettlement', 'armNativeSettlementRefresh'].map(extract).join('\n'), context);
 (async () => {
@@ -151,9 +153,9 @@ vm.runInContext(['readDnsView', 'dnsBlockLookup', 'readBlockReserve', 'dnsStatus
   assert.match(surface.innerHTML, /DNS unavailable/);
   assert.match(surface.innerHTML, /DNS security reserve<.*>0 sompi</);
   assert.doesNotMatch(surface.innerHTML, /pending|native settlement|DNS-final/);
-  const block = await context.readDnsView(hash);
+  const blockView = await context.readDnsView(hash);
   assert.equal(requests.getDnsConfirmation.blockHash, hash);
-  assert.equal(context.dnsBlockLookup(block.dns), 'Block found · DAA 30559');
+  assert.equal(context.dnsBlockLookup(blockView.dns), 'Block found · DAA 30559');
   assert.match(context.dnsBlockLookup({ blockFound: false }), /not found/);
   assert.match(context.dnsBlockLookup({ available: false }), /lookup unavailable/);
   assert.match(context.dnsBlockLookup(null), /read failed/);
@@ -219,9 +221,99 @@ vm.runInContext(['readDnsView', 'dnsBlockLookup', 'readBlockReserve', 'dnsStatus
   dns.blockIsDnsFinal = true;
   await context.renderBlock(hash);
   assert.match(surface.innerHTML, /DNS-final/);
+  dns.dnsConfirmed = false;
+  await context.renderBlock(hash);
+  assert.doesNotMatch(surface.innerHTML, /DNS-final|stake-confirmed anchor/);
+  dns.dnsConfirmed = true;
   dns.blockFound = false;
   await context.renderBlock(hash);
   assert.match(surface.innerHTML, /Block not found in DNS lookup/);
   assert.doesNotMatch(surface.innerHTML, /DNS-final|stake-confirmed anchor/);
+
+  const nodes = { finalCards: {}, finalBody: {} };
+  Object.assign(context, {
+    document: { getElementById: id => nodes[id] }, DNS_HEALTH: {}, ROLLOUT_STAGES: {},
+    maybeRefreshOverlay: async () => {}, recentLow: null,
+  });
+  const [a, b, c, d] = ['11', '22', '33', '44'].map(byte => byte.repeat(64));
+  const block = (id, parent) => ({ block: {
+    header: { hash: id, daaScore: 30559, parentsByLevel: [parent ? [parent] : []] },
+    verboseData: { isChainBlock: true, selectedParentHash: parent },
+  } });
+  const blocks = new Map([[a, block(a)], [b, block(b, a)], [c, block(c)], [d, block(d, c)]]);
+  let head = a;
+  const respond = async (method, args) => {
+    if (method === 'getBlock') return blocks.get(args.hash);
+    if (method === 'getDnsConfirmation') return { available: true, dnsConfirmed: !!head, lastDnsConfirmedAnchor: head };
+    if (method === 'getBlockDagInfo') return { virtualDaaScore: 30559 };
+    return replies[method];
+  };
+  context.rpc = respond;
+  const checkFeed = (...expected) => assert.deepEqual(Array.from(context.finalFeed, x => x.hash), expected);
+  await context.renderFinality();
+  assert.doesNotMatch(surface.innerHTML, /Verified per-block|irreversible/);
+  checkFeed(a);
+  head = b;
+  await context.refreshFinality();
+  checkFeed(b, a);
+  head = c;
+  await context.refreshFinality();
+  checkFeed(c);
+  assert(!nodes.finalBody.innerHTML.includes(a));
+  head = null;
+  await context.refreshFinality();
+  checkFeed();
+  assert.doesNotMatch(nodes.finalBody.innerHTML, /treat a payment as final|DNS-final/);
+
+  blocks.set(c, block(c, d));
+  head = d;
+  await context.refreshFinality();
+  checkFeed();
+  blocks.set(c, block(c));
+
+  // A mismatched parent response cannot join a previous branch, even at equal DAA.
+  head = a;
+  await context.refreshFinality();
+  blocks.set(c, block(a));
+  head = d;
+  await context.refreshFinality();
+  checkFeed(d);
+  blocks.set(c, block(c));
+  blocks.set(b, block(b, d));
+  blocks.get(b).block.header.parentsByLevel = [[a]];
+  head = b;
+  await context.refreshFinality();
+  checkFeed(b);
+  blocks.set(b, block(b, a));
+
+  // A second observation invalidates a walk whose anchor changed under it.
+  head = c;
+  context.rpc = async (method, args) => {
+    if (method === 'getBlock') head = a;
+    return respond(method, args);
+  };
+  await context.refreshFinality();
+  checkFeed();
+  assert.doesNotMatch(nodes.finalBody.innerHTML, /DNS-final/);
+
+  // A newer route can finish while a previous generation is still awaiting a header.
+  let releaseHeader, startedHeader;
+  const waiting = new Promise(done => { startedHeader = done; });
+  context.rpc = async (method, args) => {
+    if (method !== 'getBlock') return respond(method, args);
+    return new Promise(done => { releaseHeader = done; startedHeader(); });
+  };
+  const stale = context.refreshFinality();
+  await Promise.race([waiting, stale.then(() => assert.fail('expected a pending block read'))]);
+  context.routeGen++;
+  context.rpc = respond;
+  head = d;
+  await context.renderFinality();
+  checkFeed(d, c);
+  const currentBody = nodes.finalBody.innerHTML;
+  releaseHeader(block(a));
+  await stale;
+  checkFeed(d, c);
+  assert.equal(nodes.finalBody.innerHTML, currentBody);
   console.log('native settlement explorer tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

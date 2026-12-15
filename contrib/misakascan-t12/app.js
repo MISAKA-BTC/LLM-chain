@@ -1907,7 +1907,7 @@ async function renderBlock(hash){
   const _isAnchor = bdns?.dnsConfirmed === true && bdns.blockIsConfirmedAnchor !== false
     && bdns.blockIsDnsFinal !== false && /^[0-9a-f]{128}$/.test(_anchorHash)
     && /[1-9a-f]/.test(_anchorHash) && _anchorHash === lookupHash;
-  const _dnsFinal = bdns?.blockIsDnsFinal === true;
+  const _dnsFinal = bdns?.dnsConfirmed === true && bdns.blockIsDnsFinal === true;
   const scoreUnavailable = blockNativeStatus?.dnsRetiredAt != null ? "DNS voting retired"
     : dnsLabel || (bdns?.blockFound === false ? "Block not found in DNS lookup"
       : !_isAnchor && typeof bdns?.blockIsDnsFinal !== "boolean" ? "Block finality unavailable" : "");
@@ -2718,47 +2718,48 @@ async function renderOverlay(){
 // Live, ordered list of blocks that have passed DNS finality: the selected-chain
 // blocks at or below the stake-confirmed anchor (ADR-0009). Newest first; as the
 // anchor advances, newly-finalized blocks are prepended (and briefly highlighted).
-let finalFeed = [];            // newest-first: {hash, daa, blue, ts, isChain}
-let finalKnown = new Set();    // lowercase hashes already in finalFeed
-let finalAnchor = null;        // last anchor hash we walked back from
-let finalBusy = false;         // re-entry guard for the poll
+let finalFeed = [];            // newest-first: {hash, daa, blue, ts, merges}
+let finalBusy = null;          // route generation currently refreshing
 const FINAL_FEED_LIMIT = 150;  // cap the rendered feed
 const FINAL_WALK_MAX = 60;     // max blocks to walk per refresh
 
-// Walk the selected chain backward from `fromHash`, collecting blocks until we reach
-// `stopAt` (exclusive), run out of chain, or hit `limit`. Returns newest-first. Every
-// block on this walk is a selected-chain block at/below the anchor ⇒ DNS-final.
-async function walkChainBack(fromHash, stopAt, limit){
-  const out = []; let cur = fromHash;
-  const stop = stopAt ? String(stopAt).toLowerCase() : null;
-  for (let i=0; i<limit && cur && /[1-9a-f]/i.test(cur); i++){
-    if (stop && String(cur).toLowerCase() === stop) break;
-    let r; try { r = await rpc("getBlock", { hash: String(cur).toLowerCase(), includeTransactions:false }); } catch { break; }
-    if (!r || !r.block) break;
-    const hd = r.block.header, vd = r.block.verboseData || {};
-    // mergeSet = {selectedParent} ∪ {parallel blocks merged}; the selected parent is mergeSetBlues[0]
-    // and is itself the next chain block — so parallel (non-chain) blocks absorbed = mergeset − 1.
-    // DAA counts every DAG block, hence daa(B) − daa(selectedParent) = 1 + (parallel merged).
+function dnsHash(value){
+  return typeof value === "string" && /^[0-9a-f]{128}$/i.test(value) && /[1-9a-f]/i.test(value)
+    ? value.toLowerCase() : null;
+}
+
+// Only an exact selected-parent link to the old head permits reusing the old feed.
+async function walkChainBack(fromHash, stopAt, limit, generation){
+  const out = [], seen = new Set();
+  let cur = dnsHash(fromHash);
+  while (cur && cur !== stopAt && out.length < limit && !seen.has(cur)){
+    let r; try { r = await rpc("getBlock", { hash: cur, includeTransactions:false }); } catch { break; }
+    if (generation !== routeGen) return null;
+    const hd = r?.block?.header, vd = r?.block?.verboseData;
+    if (dnsHash(hd?.hash) !== cur || vd?.isChainBlock !== true) break;
+    seen.add(cur);
     const merges = Math.max(0, (vd.mergeSetBluesHashes||[]).length + (vd.mergeSetRedsHashes||[]).length - 1);
-    out.push({ hash: hd.hash, daa: Number(hd.daaScore||0), blue: Number(hd.blueScore||0), ts: Number(hd.timestamp||0), isChain: !!vd.isChainBlock, merges });
-    cur = vd.selectedParentHash;
+    out.push({ hash: cur, daa: Number(hd.daaScore||0), blue: Number(hd.blueScore||0), ts: Number(hd.timestamp||0), merges });
+    cur = dnsHash(vd.selectedParentHash);
+    const parents = hd.parentsByLevel?.[0];
+    if (parents != null && (!Array.isArray(parents) || !parents.some(h => dnsHash(h) === cur))) cur = null;
   }
-  return out;
+  if (seen.has(cur)) return { rows: [], connected: false };
+  return { rows: out, connected: !!cur && cur === stopAt };
 }
 
 async function renderFinality(){
   const generation = routeGen;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  finalFeed = [];
   const status = await readNativeSettlement();
   if (generation !== routeGen) return;
   if (status && status.dnsRetiredAt != null) {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     showNativeSettlement(status, generation);
     armNativeSettlementRefresh(generation);
     return;
   }
   const __g = routeGen;   // claude-route-guard-v1: the generation this render belongs to
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-  finalFeed = []; finalKnown = new Set(); finalAnchor = null;
   const view = await readDnsView();
   if (generation !== routeGen) return;
   if (view.label) {
@@ -2769,53 +2770,80 @@ async function renderFinality(){
   viewFor(__g).innerHTML = `<div class="crumbs"><a href="#/">Home</a> › DNS Finality</div>
     <h1 class="page">DNS-final blocks <span class="dim" style="font-size:14px">(stake-confirmed, in order)</span></h1>
     <div class="cards" id="finalCards"><div class="loading">Loading DNS-final chain…</div></div>
-    <div class="note" style="margin:10px 0">Every block below sits on the selected chain at or below the stake-confirmed anchor — <b>irreversible under DNS finality</b> (ADR-0009). Newest first; the anchor advances as validators attest. This is the <b>selected-chain backbone</b>: <b>Merged</b> counts the parallel blocks each chain block absorbs but which aren't on the chain. Those merged blocks are finalized too, as part of the chain's past. On testnet-12 DAA is the chain's clock (about one step per 120 s), not a block count, so it does not step by the number of blocks between rows. Verified per-block via <span class="mono">getDnsConfirmation(blockHash)</span>.</div>
+    <div class="note" style="margin:10px 0">The node reports the confirmed DNS anchor through <span class="mono">getDnsConfirmation</span>. This list follows selected parents from that anchor using <span class="mono">getBlock</span>. Several blocks can share a DAA score. Merged counts parallel blocks outside this list.</div>
     <table class="tbl"><thead><tr>
       <th class="num">DAA</th><th class="num">Blue score</th><th class="num">Merged</th><th>Block</th><th>Age</th><th class="num">Attestations</th><th>Status</th>
     </tr></thead><tbody id="finalBody"><tr><td colspan="7" class="spin">Walking the selected chain…</td></tr></tbody></table>`;
   await refreshFinality(view);
-  armPoll(()=>{ const s=curSeg(); return s==="finality"||s==="dns"; }, refreshFinality, 3000);
+  armPoll(() => generation === routeGen, refreshFinality, 3000);
 }
 
 async function refreshFinality(initialView){
-  if (finalBusy) return; finalBusy = true;
+  const generation = routeGen;
+  if (finalBusy === generation) return;
+  finalBusy = generation;
   try {
     const cards = document.getElementById("finalCards"), body = document.getElementById("finalBody");
     if (!cards || !body) return;   // navigated away mid-flight
-    const generation = routeGen;
     const view = initialView || await readDnsView();
     if (generation !== routeGen) return;
     if (view.label) {
-      finalAnchor = null;
-      await renderFinality();
+      finalFeed = [];
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      cards.innerHTML = "";
+      body.innerHTML = "";
+      const status = await readNativeSettlement();
+      if (generation !== routeGen) return;
+      if (status?.dnsRetiredAt != null) {
+        showNativeSettlement(status, generation);
+        armNativeSettlementRefresh(generation);
+        return;
+      }
+      viewFor(generation).innerHTML = dnsStatusView(view, status);
+      armPoll(() => generation === routeGen, renderFinality, 20000);
       return;
     }
     const { dns } = view;
-    let dag=null;
-    try { dag = await rpc("getBlockDagInfo"); } catch {}
-    if (dag) { try { await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); } catch {} }
-
-    const anchor = dns && dns.lastDnsConfirmedAnchor ? String(dns.lastDnsConfirmedAnchor).toLowerCase() : "";
-    const anchorOk = !!(anchor && /[1-9a-f]/i.test(anchor) && dns && dns.dnsConfirmed);
-    if (!anchorOk){
+    const anchor = dns.dnsConfirmed === true && dnsHash(dns.lastDnsConfirmedAnchor);
+    if (!anchor){
+      finalFeed = [];
       cards.innerHTML = `<div class="card"><div class="k">DNS finality</div><div class="v sm">${dns?(dns.powConfirmed?"PoW only":"pending"):"n/a"}</div><div class="sub">${dns?esc(DNS_HEALTH[dns.health]||dns.health):""}</div></div>`;
-      body.innerHTML = `<tr><td colspan="7" class="dim">DNS finality is not confirming yet${dns?` — stage ${esc(ROLLOUT_STAGES[dns.rolloutStage]||dns.rolloutStage)}`:""}. Blocks become DNS-final once a bonded validator's attestations advance a selected-chain anchor past the required StakeScore (see <a href="#/overlay">PoS overlay</a>). On testnet-12 DNS finality activates only once at least 6 validators hold at least 120,000,000 ${SYMBOL} of active stake; validators are funded after launch. Until then, treat a payment as final only at finality depth (600 blue, about 4 hours) or once a <b>Final</b> PALW anchor covers it (<span class="mono">getPalwSettlement</span>).</td></tr>`;
-      finalAnchor = null;
+      body.innerHTML = '<tr><td colspan="7" class="dim">No confirmed DNS anchor available.</td></tr>';
       return;
     }
 
     const anchorDaa = Number(dns.lastDnsConfirmedAnchorDaaScore||0);
     const fresh = new Set();
-    if (!finalFeed.length){
-      const seed = await walkChainBack(anchor, null, FINAL_WALK_MAX);
-      finalFeed = seed; finalFeed.forEach(b => finalKnown.add(b.hash.toLowerCase()));
-    } else if (anchor !== finalAnchor){
-      const added = await walkChainBack(anchor, finalAnchor, FINAL_WALK_MAX);
-      const news = added.filter(b => !finalKnown.has(b.hash.toLowerCase()));
-      news.forEach(b => { finalKnown.add(b.hash.toLowerCase()); fresh.add(b.hash.toLowerCase()); });
-      finalFeed = news.concat(finalFeed).slice(0, FINAL_FEED_LIMIT);
+    const previous = finalFeed;
+    const changed = anchor !== previous[0]?.hash;
+    if (changed) {
+      finalFeed = [];
+      cards.innerHTML = "";
+      body.innerHTML = '<tr><td colspan="7">Reading the selected chain…</td></tr>';
     }
-    finalAnchor = anchor;
+    let dag=null;
+    try { dag = await rpc("getBlockDagInfo"); } catch {}
+    if (generation !== routeGen) return;
+    if (dag) { try { await maybeRefreshOverlay(dag.sink, recentLow || dag.sink); } catch {} }
+    if (generation !== routeGen) return;
+    if (changed) {
+      const walk = await walkChainBack(anchor, previous[0]?.hash, FINAL_WALK_MAX, generation);
+      if (generation !== routeGen || !walk) return;
+      const latest = await readDnsView();
+      if (generation !== routeGen) return;
+      if (latest.label || latest.dns?.dnsConfirmed !== true || dnsHash(latest.dns.lastDnsConfirmedAnchor) !== anchor) {
+        body.innerHTML = '<tr><td colspan="7">DNS anchor changed or unavailable. Waiting for an update.</td></tr>';
+        return;
+      }
+      if (walk.connected) {
+        walk.rows.forEach(b => fresh.add(b.hash));
+        if (previous.some(b => fresh.has(b.hash))) {
+          body.innerHTML = '<tr><td colspan="7">Inconsistent selected-parent history.</td></tr>';
+          return;
+        }
+      }
+      finalFeed = (walk.connected ? walk.rows.concat(previous) : walk.rows).slice(0, FINAL_FEED_LIMIT);
+    }
 
     const attBy = {};
     (attLog||[]).forEach(a => { const k=String(a.targetHash||"").toLowerCase(); if(k) attBy[k]=(attBy[k]||0)+(Number(a.nAtt)||1); });
@@ -2839,8 +2867,8 @@ async function refreshFinality(initialView){
         <td class="dim" title="${esc(dt(b.ts))}">${b.ts?ago(b.ts):"—"}</td>
         <td class="num">${att?num(att):'<span class="dim">—</span>'}</td>
         <td>${isA?'<span class="pill blue">confirmed anchor</span>':'<span class="pill chain">DNS-final</span>'}</td></tr>`;
-    }).join("") || `<tr><td colspan="7" class="dim">No DNS-final blocks yet.</td></tr>`;
-  } finally { finalBusy = false; }
+    }).join("") || '<tr><td colspan="7" class="dim">Selected-chain history unavailable.</td></tr>';
+  } finally { if (finalBusy === generation) finalBusy = null; }
 }
 
 /* ----------------------- kaspa-pq EVM LANE (ADR-0020) ------------------ */
