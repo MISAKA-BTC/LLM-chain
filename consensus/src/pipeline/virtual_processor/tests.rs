@@ -35,6 +35,33 @@ fn copy_closed_fixture_db(source: &std::path::Path, target: &std::path::Path) {
     assert!(status.success(), "could not copy sealed DB {source:?} into {target:?}");
 }
 
+#[test]
+fn t12_direct_consensus_construction_refuses_unpaired_pq_pin() {
+    use crate::consensus::Consensus;
+    use kaspa_consensus_core::{Hash64, config::params::palw_t12_shipped_params, mining_rules::MiningRules};
+    use kaspa_consensus_notify::root::ConsensusNotificationRoot;
+    use kaspa_database::{create_temp_db, prelude::ConnBuilder};
+    use std::sync::Arc;
+
+    let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
+    let mut config = ConfigBuilder::new(DEVNET_PARAMS).build();
+    config.params = palw_t12_shipped_params();
+    config.params.t12_pq_rules = Some(Hash64::from_u64_word(42));
+    let (sender, _receiver) = async_channel::unbounded();
+    let result = Consensus::new(
+        db,
+        Arc::new(config),
+        Default::default(),
+        Arc::new(ConsensusNotificationRoot::new(sender)),
+        Default::default(),
+        Default::default(),
+        0,
+        Arc::new(MiningRules::default()),
+    );
+    let error = result.err().expect("a direct Config caller must not bypass the T12 launch gate");
+    assert!(error.to_string().contains("T12 requires a dedicated PQ fence"));
+}
+
 /// Pin the actual admission caller, including the writes that survive a fee-rate rejection.
 #[tokio::test]
 async fn native_rbf_uses_largest_mass_and_writes_fee_only_after_success() {

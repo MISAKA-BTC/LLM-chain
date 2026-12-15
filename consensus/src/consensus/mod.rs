@@ -357,6 +357,14 @@ impl Consensus {
         mining_rules: Arc<MiningRules>,
     ) -> Result<Self, kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1> {
         let params = &config.params;
+        // Library callers can construct or modify Config without going through
+        // ConfigBuilder. Fail before restoring storage or starting processors.
+        let invalid_pq = |why: &str| {
+            kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1::unsupported::<Self>("T12 PQ startup", why)
+        };
+        if kaspa_consensus_core::config::params::pq_fence::checked_t12_fence(params).map_err(invalid_pq)?.is_some() {
+            params.validate_palw_v2().map_err(|why| invalid_pq(&why.to_string()))?;
+        }
         let perf_params = &config.perf;
         let is_consensus_exiting: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
 
