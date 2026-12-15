@@ -1730,6 +1730,24 @@ mod tests {
         store.set_tip_batch(&mut batch, block, &PalwChainStateV2::genesis()).unwrap();
         db.write(batch).unwrap();
         assert_eq!(store.load_tip_cached(&params()).unwrap().unwrap().0, block);
+        // A valid cold snapshot fits alone but not alongside the cached tip.
+        // Exercise real reservation failure and recovery with the pressure
+        // lease held throughout, including the second full restoration.
+        let mut batch = WriteBatch::default();
+        store.set_pruning_snapshot_batch(&mut batch, block, &PalwChainStateV2::genesis()).unwrap();
+        db.write(batch).unwrap();
+        let bytes = store.pruning_snapshot_record().unwrap().unwrap().carriage_borsh;
+        let full = preflight_native_carriage_v1(bytes.as_slice(), bytes.len() as u64).unwrap().memory_requests_v1().unwrap();
+        let pressure = budget.try_reserve_retained(MemoryClass::Native, native_cap - full).unwrap();
+        let mut pins = kaspa_consensus_core::BlockHashSet::default();
+        assert!(matches!(store.collect_court_pins(&params(), Some(block), &mut pins), Err(StoreError::LocalResourceUnavailable(_))));
+        let before = budget.snapshot().reserved_bytes;
+        assert!(store.release_resident_court_pins(None, &mut pins).unwrap());
+        let after = budget.snapshot().reserved_bytes;
+        assert!(after < before);
+        assert!(!store.collect_court_pins(&params(), Some(block), &mut pins).unwrap());
+        println!("Court cold retry under pressure: released={} request={full}", before - after);
+        drop(pressure);
         std::fs::write(std::env::var_os("MISAKA_NATIVE_PRESSURE_RESULT").unwrap(), b"passed").unwrap();
     }
 
