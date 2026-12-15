@@ -189,12 +189,12 @@ class PreparationTests(unittest.TestCase):
             self.assertFalse(result["manualSubmissionRequired"])
             self.assertFalse(result["inventoryComplete"])
             self.assertFalse(result["component"]["activationAllowed"])
-            self.assertFalse(result["rustComponentCompared"])
+            self.assertFalse(result["componentReceiptMatched"])
             self.assertEqual(result["positions"][0]["recipient"], digest(2))
             self.assertEqual(result["positions"][0]["disposition"], "freeze")
             receipt = directory / "post-frozen-positions.json"
             receipt.write_text(json.dumps(result["component"]))
-            self.assertTrue(prep.ledger_preparation(observed, directory)["rustComponentCompared"])
+            self.assertTrue(prep.ledger_preparation(observed, directory)["componentReceiptMatched"])
             receipt.write_text(json.dumps(dict(result["component"], blue=1)))
             with self.assertRaisesRegex(ValueError, "component mismatch"):
                 prep.ledger_preparation(observed, directory)

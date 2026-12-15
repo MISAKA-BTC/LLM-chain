@@ -5,7 +5,6 @@
 pub mod market;
 pub mod precut;
 
-
 use crate::{
     Hash64,
     config::{genesis::PALW_T12_GENESIS, params::Params},

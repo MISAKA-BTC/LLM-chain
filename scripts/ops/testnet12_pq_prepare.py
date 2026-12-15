@@ -623,11 +623,11 @@ def ledger_preparation(origin, directory):
     compared = False
     if receipt.exists():
         actual, _ = load(receipt)
-        gate.require(encoded(actual) == encoded(summary), "selected Rust POSITION component mismatch")
+        gate.require(encoded(actual) == encoded(summary), "selected POSITION component mismatch")
         compared = True
     return dict(scope="selected_legacy_positions_only", manualSubmissionRequired=False,
                 recoveryEnrollmentVerified=False, emergencyPlanVerified=False,
-                inventoryComplete=False, rustComponentCompared=compared,
+                inventoryComplete=False, componentReceiptMatched=compared,
                 component=summary, positions=projected, captureSha256=origin["captureSha256"])
 
 
