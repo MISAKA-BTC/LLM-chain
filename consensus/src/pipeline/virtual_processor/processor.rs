@@ -2932,7 +2932,7 @@ impl VirtualStateProcessor {
                         )? {
                             PalwCandidateResultV3::Prepared(prepared) => Some(prepared),
                             PalwCandidateResultV3::Refused { stage, why } => {
-                                info!("Block {current} is disqualified from virtual chain (Manifest {stage}): {why}");
+                                info!("Block {current} is disqualified from virtual chain (Manifest {stage}): {why} scope=candidate origin=own-block parent={selected_parent} daa={pov_daa_score}");
                                 self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                                 chain_disqualified_counter += 1;
                                 continue;
@@ -3087,7 +3087,7 @@ impl VirtualStateProcessor {
                                         .into());
                                     }
                                     palw_candidate_v3::PalwCandidateResultV3::Refused { stage, why } => {
-                                        info!("Block {current} is disqualified from virtual chain (PALW {stage}): {why}");
+                                        info!("Block {current} is disqualified from virtual chain (PALW {stage}): {why} scope=candidate origin=own-block parent={selected_parent} daa={pov_daa_score}");
                                         self.statuses_store.write().set(current, StatusDisqualifiedFromChain).unwrap();
                                         chain_disqualified_counter += 1;
                                         continue;

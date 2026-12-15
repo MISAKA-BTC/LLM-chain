@@ -7,6 +7,29 @@
 use super::*;
 use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction};
 
+// Read the same semantic partition as the fold, including rounds rejected by policy.
+fn merged_work_color(view: &kaspa_consensus_core::palw_mergeset_v1::ClassifiedMergesetV1, member: &BlockHash) -> &'static str {
+    if view.genuine_reds().contains(member) {
+        "genuine-red"
+    } else if view.blues().contains(member) {
+        "blue"
+    } else if view.rounds().contains(member) {
+        "round"
+    } else {
+        "unknown"
+    }
+}
+
+#[test]
+fn merge_diagnostics_never_default_to_blue() {
+    let h = BlockHash::from_u64_word;
+    let view = kaspa_consensus_core::palw_mergeset_v1::classify_palw_mergeset_v1([h(1)], [h(2), h(3)], |hash| hash == h(3));
+    assert_eq!(merged_work_color(&view, &h(1)), "blue");
+    assert_eq!(merged_work_color(&view, &h(2)), "genuine-red");
+    assert_eq!(merged_work_color(&view, &h(3)), "round");
+    assert_eq!(merged_work_color(&view, &h(4)), "unknown");
+}
+
 pub(super) struct PreparedPalwCandidateV3 {
     pub next: kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1,
     pub staged: PalwUtxoCommitV2,
@@ -945,6 +968,7 @@ impl VirtualStateProcessor {
             })
         };
         let mut bmr1_candidate_body = None;
+        let merged_view;
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
             extras.pq_t12_step = pq_t12_step;
@@ -1197,13 +1221,8 @@ impl VirtualStateProcessor {
             extras.own_job_anchor = own_job_anchor;
             // **ADR-0165 / ADR-0125 semantic amendment: the genuine reds of this block's mergeset** — the floor state machine reads a merged
             // attempt's colour from them (a RED REAL attempt never extends a Probe or Normal).
-            extras.merged_reds = ctx
-                .ghostdag_data
-                .classify_palw_mergeset_v1(|member| self.ghostdag_manager.is_round_block(member))
-                .genuine_reds()
-                .iter()
-                .copied()
-                .collect();
+            merged_view = ctx.ghostdag_data.classify_palw_mergeset_v1(|member| self.ghostdag_manager.is_round_block(member));
+            extras.merged_reds = merged_view.genuine_reds().iter().copied().collect();
             // **Lane PA (`palw_audit_1004_v1`, RF-3 / P-F5): the beacon** a draw reads in place of this block's own hash.
             extras.audit_1004_draw_seed_source =
                 self.palw_audit_1004_draw_seed_source(ctx.selected_parent(), point.daa_score);
@@ -1631,12 +1650,16 @@ impl VirtualStateProcessor {
                         outcomes,
                     }
                 });
-                // A skipped merged work is the block standing while a
-                // piece of its anticone is refused — say which and why,
-                // because a silent skip of real work is the defect class
-                // ADR-0058 exists to close.
-                for (blue, why) in merged_preskips.iter().chain(merged_skips.iter()) {
-                    info!("PALW: merged blue {blue} carried work this chain point refused (the accepting block stands): {why}");
+                // A fold can still be discarded. Its observations do not establish canonical acceptance.
+                let scope = if projecting { "projection" } else { "candidate" };
+                for (stage, skips) in [("prepare", merged_preskips.iter()), ("fold", merged_skips.iter())] {
+                    for (member, why) in skips {
+                        let color = merged_work_color(&merged_view, member);
+                        info!(
+                            "PALW: merged work refused scope={scope} origin=merge stage={stage} source={member} color={color} target={current} parent={selected_parent} daa={} reason={why}",
+                            point.daa_score
+                        );
+                    }
                 }
                 // `palw_model_court_window`: a class registered past the fence commits its own court
                 // window — say which, once per registration, so an operator (and the flag-day drill)
