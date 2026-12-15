@@ -1,7 +1,8 @@
 import hashlib
+import json
 import unittest
 
-from testnet12_pq_recovery_inputs import T12_GENESIS, check, commitments, template
+from testnet12_pq_recovery_inputs import ENROLLMENT_FIELDS, T12_GENESIS, check, commitments, compare_enrollment, template
 
 
 def digest(byte):
@@ -106,8 +107,10 @@ class RecoveryInputsTest(unittest.TestCase):
             check(data)
 
     def test_five_votes_and_dual_freeze_witness_cannot_fit(self):
-        with self.assertRaisesRegex(ValueError, "cannot fit"):
-            check(filled(7))
+        seven = filled(7)
+        seven["capacity"] = None
+        with self.assertRaisesRegex(ValueError, "5 SLH signatures alone require 595840.*500000.*95840"):
+            check(seven)
         data = filled()
         data["capacity"]["freeze"].update(
             payer_policy="ML-DSA-87 AND SLH-DSA-SHAKE-256s", carrier_transient_mass=150_000,
@@ -125,6 +128,60 @@ class RecoveryInputsTest(unittest.TestCase):
         data["capacity"]["activation"]["carrier_transient_mass"] = 100_000
         with self.assertRaisesRegex(ValueError, "activation.carrier_transient_mass"):
             check(data)
+
+
+class RecoveryEnrollmentAuditTest(unittest.TestCase):
+    def setUp(self):
+        self.data = filled()
+        self.audit = {
+            "version": 1,
+            "selected_parent": digest(81),
+            "selected_state": digest(82),
+            "authority": "t12_activation_manifest",
+            "authority_reference": digest(83),
+            "enrollment": json.loads(json.dumps({k: self.data[k] for k in ENROLLMENT_FIELDS})),
+        }
+
+    def compare(self, *, audit_pin=None, packet_pin=None, parent=None, state=None):
+        raw = json.dumps(self.audit).encode()
+        digest_pin = hashlib.sha256(raw).hexdigest()
+        return compare_enrollment(
+            {"recovery": self.data, "enrollmentEvidence": packet_pin or digest_pin}, raw,
+            audit_sha256=audit_pin or digest_pin, selected_parent=parent or digest(81), selected_state=state or digest(82),
+        )
+
+    def test_matches_only_pinned_audit_and_does_not_authorize(self):
+        report = self.compare()
+        self.assertEqual(report["status"], "matched_independent_enrollment_audit")
+        self.assertIs(report["authorization_verified"], False)
+        self.assertEqual(report["selected_parent"], digest(81))
+        self.assertEqual(report["declared_remaining_transient_mass"]["activation"], 9_600)
+        with self.assertRaisesRegex(ValueError, "SHA-256 pin mismatch"):
+            self.compare(audit_pin="ab" * 32)
+        with self.assertRaisesRegex(ValueError, "enrollment audit reference"):
+            self.compare(packet_pin="ab" * 32)
+        with self.assertRaisesRegex(ValueError, "wrong selected_parent"):
+            self.compare(parent=digest(84))
+        with self.assertRaisesRegex(ValueError, "wrong selected_state"):
+            self.compare(state=digest(84))
+
+    def test_compares_order_evidence_and_authorized_plan(self):
+        enrollment = self.audit["enrollment"]
+        seats = enrollment["seats"]
+        seats.reverse()
+        with self.assertRaisesRegex(ValueError, "mismatch in seats"):
+            self.compare()
+        seats.reverse()
+        seats[0]["possession_evidence"] = digest(99)
+        with self.assertRaisesRegex(ValueError, "mismatch in seats"):
+            self.compare()
+        seats[0]["possession_evidence"] = self.data["seats"][0]["possession_evidence"]
+        enrollment["plan"]["successor_descriptor"] = digest(99)
+        with self.assertRaisesRegex(ValueError, "mismatch in plan"):
+            self.compare()
+        self.audit["authority"] = "legacy_freeze"
+        with self.assertRaisesRegex(ValueError, "unrecognized plan authority"):
+            self.compare()
 
 
 if __name__ == "__main__":

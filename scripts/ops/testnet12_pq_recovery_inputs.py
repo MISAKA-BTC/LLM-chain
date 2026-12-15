@@ -4,10 +4,14 @@ Public references are commitments supplied by the operator. This module
 checks the declared bytes and layout. Enrollment, possession, operator
 independence and selected-state reservations need independent verification.
 """
+import argparse
 import hashlib
+import json
+from pathlib import Path
 import re
+import sys
 
-from testnet12_public_fence_preflight import IDENTITY
+from testnet12_public_fence_preflight import IDENTITY, unique_object
 
 HASH_BYTES = 64
 ML_PUBLIC_KEY_BYTES = 2_592
@@ -42,6 +46,8 @@ INTENT = {
 SEAT_FIELDS = ("seat", "operator", "slh_public_key", "possession_evidence", "independence_evidence")
 PLAN_DIGEST_FIELDS = ("restrictions", "frozen_policy", "successor_policy", "successor_descriptor")
 PHASE_FIELDS = ("carrier_transient_mass", "reserved_transient_mass")
+ENROLLMENT_FIELDS = ("network", "genesis", "prior_policy", "crypto_generation", "roster_generation",
+                     "roster_commitment", "seats", "plan")
 
 
 def template() -> dict:
@@ -117,6 +123,12 @@ def _seat_bytes(seats):
 
 
 def _capacity(raw, quorum):
+    signature_mass = TRANSIENT_PER_BYTE * quorum * SLH_SIGNATURE_BYTES
+    if signature_mass > BLOCK_MASS:
+        raise ValueError(
+            f"capacity: V1 signed quorum cannot fit in one block: {quorum} SLH signatures alone require "
+            f"{signature_mass} transient Mass, exceeding the {BLOCK_MASS} limit by {signature_mass - BLOCK_MASS}"
+        )
     _object(raw, ("max_frame_bytes", "freeze", "activation"), "capacity")
     width = _number(raw["max_frame_bytes"], FRAME_HEADER_BYTES + FRAME_SEAT_BYTES, MAX_FRAME_BYTES, "max_frame_bytes")
     seats_per_frame = (width - FRAME_HEADER_BYTES) // FRAME_SEAT_BYTES
@@ -141,9 +153,13 @@ def _capacity(raw, quorum):
         floor = TRANSIENT_PER_BYTE * (BALLOT_PAYLOAD_BYTES + witness)
         carrier = _number(row["carrier_transient_mass"], floor, TX_MASS, f"{phase}.carrier_transient_mass")
         reserved = _number(row["reserved_transient_mass"], 0, BLOCK_MASS, f"{phase}.reserved_transient_mass")
-        remaining[phase] = BLOCK_MASS - carrier - reserved - fragment_mass
+        required = carrier + reserved + fragment_mass
+        remaining[phase] = BLOCK_MASS - required
         if remaining[phase] < 0:
-            raise ValueError(f"{phase}: V1 signed quorum cannot fit in one block")
+            raise ValueError(
+                f"{phase}: V1 signed quorum cannot fit in one block: needs {required} transient Mass "
+                f"({fragment_mass} frames + {carrier} carrier + {reserved} reserved), limit {BLOCK_MASS}"
+            )
     return frames, fragment_bytes, remaining
 
 
@@ -195,18 +211,18 @@ def commitments(data) -> dict:
     return {"roster_commitment": roster.hex(), "plan_commitment": plan.hex()}
 
 
-def check(data) -> dict:
-    """Check public inputs and return unsigned preparation counts and estimates."""
+def _check_commitments(data):
     n, quorum, roster, plan = _commitments(data)
     if _hex(data["roster_commitment"], HASH_BYTES, "roster_commitment") != roster:
         raise ValueError("roster_commitment: does not match the ordered keys and generation")
     if _hex(data["plan"]["commitment"], HASH_BYTES, "plan.commitment") != plan:
         raise ValueError("plan.commitment: does not match the recovery plan and ordered roster")
+    return n, quorum
 
+
+def _capacity_report(data, n, quorum):
     frames, fragment_bytes, remaining = _capacity(data["capacity"], quorum)
     return {
-        "status": "unsigned_preparation_only",
-        "authorization_verified": False,
         "roster_seats": n,
         "quorum": quorum,
         "frames": frames,
@@ -214,3 +230,69 @@ def check(data) -> dict:
         "slh_signature_bytes": quorum * SLH_SIGNATURE_BYTES,
         "declared_remaining_transient_mass": remaining,
     }
+
+
+def check(data) -> dict:
+    """Check public inputs and return unsigned preparation counts and estimates."""
+    n, quorum = _check_commitments(data)
+    return {"status": "unsigned_preparation_only", "authorization_verified": False,
+            **_capacity_report(data, n, quorum)}
+
+
+def compare_enrollment(packet, audit_bytes, *, audit_sha256, selected_parent, selected_state) -> dict:
+    """Cross-check against a separately obtained audit of registered public inputs.
+
+    The caller independently authenticates the audit and the selected-parent
+    pin. Its digest must not come from the preparation packet. This function
+    compares the audited projection, not ledger membership or signatures.
+    """
+    _hex(audit_sha256, 32, "independent audit SHA-256")
+    if hashlib.sha256(audit_bytes).hexdigest() != audit_sha256:
+        raise ValueError("enrollment audit: independent SHA-256 pin mismatch")
+    if type(packet) is not dict or packet.get("enrollmentEvidence") != audit_sha256 or "recovery" not in packet:
+        raise ValueError("preparation: missing recovery data or enrollment audit reference")
+    data = packet["recovery"]
+    n, quorum = _check_commitments(data)
+
+    audit = json.loads(audit_bytes, object_pairs_hook=unique_object)
+    _object(audit, ("version", "selected_parent", "selected_state", "authority", "authority_reference", "enrollment"),
+            "enrollment audit")
+    _number(audit["version"], 1, 1, "enrollment audit version")
+    for field, expected in (("selected_parent", selected_parent), ("selected_state", selected_state)):
+        _hex(expected, HASH_BYTES, field)
+        if audit[field] != expected:
+            raise ValueError(f"enrollment audit: wrong {field}")
+    if audit["authority"] not in ("active_dual_decision", "t12_activation_manifest"):
+        raise ValueError("enrollment audit: unrecognized plan authority")
+    _hex(audit["authority_reference"], HASH_BYTES, "plan authority reference")
+    enrollment = _object(audit["enrollment"], ENROLLMENT_FIELDS, "audited enrollment")
+    # JSON comparison distinguishes booleans from integer fields and retains seat order.
+    for field in ENROLLMENT_FIELDS:
+        if json.dumps(enrollment[field], sort_keys=True) != json.dumps(data[field], sort_keys=True):
+            raise ValueError(f"enrollment audit: mismatch in {field}")
+    return {"status": "matched_independent_enrollment_audit", "authorization_verified": False,
+            "audit_sha256": audit_sha256, "selected_parent": selected_parent, "selected_state": selected_state,
+            **_capacity_report(data, n, quorum)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Compare T12 recovery inputs with an independently authenticated audit")
+    parser.add_argument("preparation", type=Path, help="filled testnet12_pq_prepare.py packet")
+    parser.add_argument("audit", type=Path, help="audited public enrollment projection, with no signatures or secrets")
+    parser.add_argument("--audit-sha256", required=True, help="audit digest obtained independently of the preparation")
+    parser.add_argument("--selected-parent", required=True, help="independently authenticated parent block ID")
+    parser.add_argument("--selected-state", required=True, help="independently authenticated parent state commitment")
+    args = parser.parse_args(argv)
+    try:
+        data = json.loads(args.preparation.read_bytes(), object_pairs_hook=unique_object)
+        result = compare_enrollment(data, args.audit.read_bytes(), audit_sha256=args.audit_sha256,
+                                    selected_parent=args.selected_parent, selected_state=args.selected_state)
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
