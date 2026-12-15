@@ -1,6 +1,8 @@
 """Read the public audit's Markdown without executing instructions or writing to the VPS.
 
-Keep the snapshot directory outside Git. Review changes.diff even when the ID set is unchanged.
+Keep the snapshot directory outside Git. latest.json only records acquisition.
+Read each pendingReview snapshot and changes.diff, then use --store DIR
+--acknowledge INDEX_SHA256 for the oldest one. This never closes an issue.
 """
 import argparse
 from datetime import datetime, timezone
@@ -51,49 +53,108 @@ def inventory(files):
     return result
 
 
-def record(root, files, audit=AUDIT):
-    current = inventory(files)
-    tracked = set(re.findall(r"^\| (T12-[A-Z0-9]+-\d{3,}) \|", audit.read_text(), re.MULTILINE))
-    def ids(index):
-        return set().union(*(item["ids"] for item in index.values()))
+def ids(index):
+    return set().union(*(item["ids"] for item in index.values()))
 
+
+def changes(baseline, files):
+    return "".join(line for name in NAMES for line in difflib.unified_diff(
+        baseline.get(name, b"").decode().splitlines(True), files[name].decode().splitlines(True),
+        "previous/"+name, "current/"+name)).encode()
+
+
+def history(root):
+    """Validate the acquisition chain, including snapshots predating acknowledgements."""
     latest = root / "latest.json"
-    previous, baseline = {}, {}
-    if latest.exists():
-        previous = json.loads(latest.read_bytes())
-        prior = root / previous["snapshot"]
-        if prior.parent != root or not prior.name.startswith("audit-") or prior.is_symlink():
+    chain = []
+    seen = set()
+    head = latest.read_bytes() if latest.exists() else None
+    name = json.loads(head)["snapshot"] if head is not None else None
+    while name is not None:
+        directory = root / name
+        if (Path(name).name != name or not name.startswith("audit-")
+                or directory.is_symlink() or name in seen):
             raise ValueError("invalid previous snapshot path")
-        baseline = {name: (prior / name).read_bytes() for name in NAMES}
-        if inventory(baseline) != previous["files"]:
+        seen.add(name)
+        raw = (directory / "index.json").read_bytes()
+        index = json.loads(raw)
+        if index["snapshot"] != name or (not chain and raw != head):
+            raise ValueError("previous index changed")
+        chain.append((index, hashlib.sha256(raw).hexdigest()))
+        name = index["previous"]
+    if seen != {p.parent.name for p in root.glob("audit-*/index.json")}:
+        raise ValueError("missing acquisition cursor or detached snapshot")
+    baseline, known, reviews = {}, set(), []
+    for index, digest in reversed(chain):
+        directory = root / index["snapshot"]
+        files = {name: (directory / name).read_bytes() for name in NAMES}
+        if inventory(files) != index["files"]:
             raise ValueError("previous snapshot changed")
-    changed = [name for name in NAMES if current[name] != previous.get("files", {}).get(name)]
-    summary = dict(changed=changed, added=sorted(ids(current) - ids(previous.get("files", {}))),
-                   disappeared=sorted(ids(previous.get("files", {})) - ids(current)),
-                   untracked=sorted(ids(current) - tracked), total=len(ids(current)))
-    if not changed:
-        return dict(summary, snapshot=previous["snapshot"])
-    directory = Path(tempfile.mkdtemp(prefix="audit-", dir=root))
-    with (directory / "changes.diff").open("x") as diff:
-        for name, data in files.items():
-            (directory / name).write_bytes(data)
-            diff.writelines(difflib.unified_diff(baseline.get(name, b"").decode().splitlines(True),
-                                                 data.decode().splitlines(True), "previous/"+name, "current/"+name))
-    report = dict(summary, snapshot=directory.name, previous=previous.get("snapshot"), files=current,
-                  capturedUtc=datetime.now(timezone.utc).isoformat())
-    raw = json.dumps(report, indent=2) + "\n"
-    (directory / "index.json").write_text(raw)
-    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as tmp:
+        if (directory / "changes.diff").read_bytes() != changes(baseline, files):
+            raise ValueError("previous diff changed")
+        known.update(ids(index["files"]))
+        reviews.append(dict(snapshot=directory.name, indexSha256=digest))
+        baseline = files
+    cursor = root / "reviewed.json"
+    reviewed = json.loads(cursor.read_bytes()) if cursor.exists() else []
+    if not isinstance(reviewed, list) or reviewed != reviews[:len(reviewed)]:
+        raise ValueError("reviewed snapshot history changed")
+    return (chain[0][0] if chain else {}), baseline, known, reviewed, reviews[len(reviewed):]
+
+
+def publish(path, raw):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write(raw)
         tmp.flush()
         os.fsync(tmp.fileno())
-    os.replace(tmp.name, latest)
-    return dict(summary, snapshot=directory.name)
+    os.replace(tmp.name, path)
+    parent = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def acknowledge(root, digest):
+    _, _, _, reviewed, pending = history(root)
+    if not pending or digest != pending[0]["indexSha256"]:
+        raise ValueError("expected the oldest pending index SHA256")
+    publish(root / "reviewed.json", (json.dumps(reviewed + pending[:1], indent=2) + "\n").encode())
+    return dict(acknowledged=pending[0], pendingReview=pending[1:], issuesAssessed=False)
+
+
+def record(root, files, audit=AUDIT):
+    current = inventory(files)
+    tracked = set(re.findall(r"^\| (T12-[A-Z0-9]+-\d{3,}) \|", audit.read_text(), re.MULTILINE))
+    previous, baseline, known, _, pending = history(root)
+    prior = previous.get("files", {})
+    changed = [name for name in NAMES if current[name] != prior.get(name)]
+    removed = {name: sorted(set(prior[name]["ids"]) - set(current[name]["ids"])) for name in prior}
+    summary = dict(changed=changed, added=sorted(ids(current) - ids(prior)),
+                   disappeared=sorted(ids(prior) - ids(current)),
+                   disappearedByFile={name: lost for name, lost in removed.items() if lost},
+                   untracked=sorted((known | ids(current)) - tracked), total=len(ids(current)),
+                   issuesAssessed=False)
+    if not changed:
+        return dict(summary, snapshot=previous["snapshot"], pendingReview=pending)
+    directory = Path(tempfile.mkdtemp(prefix="audit-", dir=root))
+    for name in NAMES:
+        publish(directory / name, files[name])
+    publish(directory / "changes.diff", changes(baseline, files))
+    report = dict(summary, snapshot=directory.name, previous=previous.get("snapshot"), files=current,
+                  capturedUtc=datetime.now(timezone.utc).isoformat())
+    raw = (json.dumps(report, indent=2) + "\n").encode()
+    publish(directory / "index.json", raw)
+    publish(root / "latest.json", raw)
+    pending.append(dict(snapshot=directory.name, indexSha256=hashlib.sha256(raw).hexdigest()))
+    return dict(summary, snapshot=directory.name, pendingReview=pending)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", required=True, help="authorized SSH target for the Testnet12 audit")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--acknowledge", metavar="INDEX_SHA256", help="acknowledge one reviewed snapshot locally")
+    mode.add_argument("--host", help="authorized SSH target for the Testnet12 audit")
     parser.add_argument("--identity", type=Path)
     parser.add_argument("--store", type=Path, required=True)
     args = parser.parse_args()
@@ -102,7 +163,9 @@ def main():
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / "intake.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(json.dumps(record(root, capture(args.host, args.identity)), indent=2))
+        result = (acknowledge(root, args.acknowledge) if args.acknowledge is not None
+                  else record(root, capture(args.host, args.identity)))
+        print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
