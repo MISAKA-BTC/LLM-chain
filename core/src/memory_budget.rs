@@ -13,6 +13,32 @@ pub enum MemoryClass {
     Native,
     Cache,
 }
+// Correlate leases across layers without retaining owners or exposing process addresses.
+// Zero denotes disabled tracing. Budget IDs also cover banks created before logging starts.
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+const TRANSPORT_TRACE: &str = "kaspa_core::memory_budget::transport";
+
+#[doc(hidden)]
+pub fn transport_trace_id() -> u64 {
+    if log::log_enabled!(target: TRANSPORT_TRACE, log::Level::Debug) { next_id() } else { 0 }
+}
+
+#[doc(hidden)]
+pub fn transport_trace(event: fmt::Arguments<'_>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        let elapsed = START.get_or_init(std::time::Instant::now).elapsed().as_micros();
+        log::debug!(target: TRANSPORT_TRACE, "transport mono_us={elapsed} {event}");
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = event;
+}
+
 const CLASSES: usize = 4;
 const MIB: u64 = 1 << 20;
 const DEFAULT_TRANSPORT_BUDGET: u64 = 1536 * MIB;
@@ -70,6 +96,7 @@ struct Usage {
 /// All classes share one total. Class caps are ceilings within it, never extra pools.
 pub type ExternalMemoryAccounting = dyn Fn([u64; CLASSES], u64) -> Result<(), String> + Send + Sync;
 pub struct MemoryBudget {
+    trace_id: u64,
     limit: u64,
     class_limits: [u64; CLASSES],
     usage: Mutex<Usage>,
@@ -82,8 +109,13 @@ impl fmt::Debug for MemoryBudget {
     }
 }
 impl MemoryBudget {
+    #[doc(hidden)]
+    pub fn trace_id(&self) -> u64 {
+        self.trace_id
+    }
     pub fn new(limit: u64, class_limits: [u64; CLASSES]) -> Arc<Self> {
         Arc::new(Self {
+            trace_id: next_id(),
             limit,
             class_limits,
             usage: Mutex::new(Usage::default()),
@@ -142,22 +174,37 @@ impl MemoryBudget {
         let usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
         self.external.get().map_or(Ok(()), |hook| hook(usage.classes, usage.pending))
     }
+    #[track_caller]
     pub fn try_reserve(self: &Arc<Self>, class: MemoryClass, bytes: u64) -> Result<MemoryLease, MemoryBudgetError> {
         self.reserve_phase(class, bytes, true)
     }
     /// Charge a known retained allocation whose construction boundary is not
     /// represented by this lease. Prefer try_reserve before new construction.
+    #[track_caller]
     pub fn try_reserve_retained(self: &Arc<Self>, class: MemoryClass, bytes: u64) -> Result<MemoryLease, MemoryBudgetError> {
         self.reserve_phase(class, bytes, false)
     }
+    #[track_caller]
     fn reserve_phase(self: &Arc<Self>, class: MemoryClass, bytes: u64, pending: bool) -> Result<MemoryLease, MemoryBudgetError> {
+        let trace_id = if matches!(class, MemoryClass::Transport | MemoryClass::Snapshot) { transport_trace_id() } else { 0 };
         self.charge(class, bytes, pending)?;
-        Ok(MemoryLease(Arc::new(Reservation {
+        let lease = MemoryLease(Arc::new(Reservation {
+            trace_id,
             budget: Arc::clone(self),
             class,
             bytes,
             pending: AtomicU64::new(if pending { bytes } else { 0 }),
-        })))
+        }));
+        if trace_id != 0 {
+            let caller = std::panic::Location::caller();
+            let file = caller.file().rsplit(['/', '\\']).next().unwrap_or_default();
+            transport_trace(format_args!(
+                "event=reserve bank={} lease={trace_id} class={class:?} bytes={bytes} pending={pending} owner={file}:{}",
+                self.trace_id,
+                caller.line()
+            ));
+        }
+        Ok(lease)
     }
     pub fn snapshot(&self) -> MemoryBudgetSnapshot {
         let usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
@@ -171,6 +218,7 @@ impl MemoryBudget {
 }
 #[derive(Debug)]
 struct Reservation {
+    trace_id: u64,
     budget: Arc<MemoryBudget>,
     class: MemoryClass,
     bytes: u64,
@@ -188,6 +236,13 @@ impl Drop for Reservation {
             // require the stale row's bytes in order to make progress.
             let _ = external(usage.classes, usage.pending);
         }
+        drop(usage);
+        if self.trace_id != 0 {
+            transport_trace(format_args!(
+                "event=release bank={} lease={} class={:?} bytes={}",
+                self.budget.trace_id, self.trace_id, self.class, self.bytes
+            ));
+        }
     }
 }
 /// Clones share a reservation: bytes return only when the last clone is dropped.
@@ -195,6 +250,10 @@ impl Drop for Reservation {
 #[derive(Clone, Debug)]
 pub struct MemoryLease(Arc<Reservation>);
 impl MemoryLease {
+    #[doc(hidden)]
+    pub fn trace_id(&self) -> u64 {
+        self.0.trace_id
+    }
     pub fn bytes(&self) -> u64 {
         self.0.bytes
     }
@@ -215,11 +274,25 @@ impl MemoryLease {
         if bytes > available || Arc::strong_count(&self.0) != 1 {
             return Err(MemoryBudgetError { class, requested_bytes: bytes, available_bytes: available, external_reason: None });
         }
+        let trace_id = if matches!(class, MemoryClass::Transport | MemoryClass::Snapshot) { transport_trace_id() } else { 0 };
         let source = Arc::get_mut(&mut self.0).expect("unique lease checked");
         source.bytes -= bytes;
         let pending = source.pending.load(Ordering::Relaxed).min(bytes);
         source.pending.fetch_sub(pending, Ordering::Relaxed);
-        Ok(Self(Arc::new(Reservation { budget: Arc::clone(&source.budget), class, bytes, pending: AtomicU64::new(pending) })))
+        let child = Self(Arc::new(Reservation {
+            trace_id,
+            budget: Arc::clone(&source.budget),
+            class,
+            bytes,
+            pending: AtomicU64::new(pending),
+        }));
+        if trace_id != 0 {
+            transport_trace(format_args!(
+                "event=split bank={} source={} lease={trace_id} class={class:?} bytes={bytes}",
+                source.budget.trace_id, source.trace_id
+            ));
+        }
+        Ok(child)
     }
     /// Consolidate unique tickets from the same bank/class without reserving
     /// the transferred bytes again. Refusal returns the original ticket.
@@ -235,7 +308,10 @@ impl MemoryLease {
         let destination = Arc::get_mut(&mut self.0).expect("unique merge target");
         destination.bytes += source.bytes;
         destination.pending.fetch_add(source.pending.swap(0, Ordering::Relaxed), Ordering::Relaxed);
-        source.bytes = 0;
+        let transferred = std::mem::take(&mut source.bytes);
+        if source.trace_id != 0 || destination.trace_id != 0 {
+            transport_trace(format_args!("event=merge source={} lease={} bytes={transferred}", source.trace_id, destination.trace_id));
+        }
         Ok(())
     }
     /// Increase a uniquely owned reservation before growing its allocation.
@@ -248,6 +324,9 @@ impl MemoryLease {
         source.budget.charge(class, additional, true)?;
         source.bytes += additional;
         source.pending.fetch_add(additional, Ordering::Relaxed);
+        if source.trace_id != 0 {
+            transport_trace(format_args!("event=grow lease={} additional={additional} bytes={}", source.trace_id, source.bytes));
+        }
         Ok(())
     }
 }

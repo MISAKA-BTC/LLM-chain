@@ -219,3 +219,81 @@ async fn reply_conversion_keeps_both_owners_then_transfers_to_http_frame() {
     assert_eq!(shared.snapshot().reserved_bytes, 0);
     assert_eq!(local.snapshot().reserved_bytes, 0);
 }
+
+// Restrict collection to this test's current-thread executor. Other parallel
+// tests may allocate leases but must not contribute to these event counts.
+thread_local! {
+    static EVENTS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+struct TransportTrace;
+impl log::Log for TransportTrace {
+    fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
+        meta.target() == "kaspa_core::memory_budget::transport" && EVENTS.with(|events| events.borrow().is_some())
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            EVENTS.with(|events| events.borrow_mut().as_mut().unwrap().push(record.args().to_string()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn trace_follows_admission_discard_reconnect_and_last_frame_owner() {
+    log::set_logger(&TransportTrace).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
+    EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
+    let read = || EVENTS.with(|events| std::mem::take(events.borrow_mut().as_mut().unwrap()));
+    let field = |line: &str, name: &str| {
+        line.split_ascii_whitespace().find_map(|part| part.strip_prefix(name)).unwrap().parse::<u64>().unwrap()
+    };
+    let local = bank(1 << 20);
+    let message = || Blob { value: b"never log this payload".to_vec() };
+    assert!(Outbound::try_new(Blob { value: vec![0; 512 << 10] }, &local).is_err());
+    let refused = read();
+    assert!(refused.iter().any(|line| line.contains("scope=connection phase=codec requested=")));
+    assert_eq!(local.snapshot().reserved_bytes, 0);
+
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    tx.try_send(Outbound::try_new(message(), &local).unwrap()).unwrap();
+    drop(rx);
+    let cancelled = read();
+    assert!(cancelled.iter().any(|line| line.contains("event=discard_before_encode")));
+    assert_eq!(cancelled.iter().filter(|line| line.contains("event=release")).count(), 4);
+    assert_eq!(local.snapshot().reserved_bytes, 0);
+
+    let next = bank(1 << 20);
+    assert_ne!(next.trace_id(), local.trace_id());
+    let item = Outbound::try_new(message(), &next).unwrap();
+    let mut codec = BudgetedProstCodec::<Blob, Blob>::default();
+    let mut body = EncodeBody::new_client(codec.encoder(), futures::stream::iter([Ok(item)]), None, None);
+    let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    let slice = frame.slice(5..);
+    drop(frame);
+    drop(body);
+    let encoded = read();
+    assert!(encoded.iter().all(|line| line.contains("mono_us=") && !line.contains("never log")));
+    let start = encoded.iter().find(|line| line.contains("event=start ")).unwrap();
+    assert_eq!(field(start, "connection="), next.trace_id());
+    let send = field(start, "send=");
+    assert!(encoded.iter().any(|line| line.contains("event=encode ") && field(line, "send=") == send));
+    let mut leases = Vec::new();
+    for line in encoded.iter().filter(|line| line.contains("event=assign ")) {
+        assert_eq!(field(line, "send="), send);
+        leases.push(field(line, "lease="));
+    }
+    assert_eq!(leases.len(), 4);
+    assert_eq!(encoded.iter().filter(|line| line.contains("event=to_tonic ")).count(), 2);
+    assert!(!encoded.iter().any(|line| line.contains("event=release")));
+    drop(slice);
+    let mut released: Vec<_> =
+        read().iter().filter(|line| line.contains("event=release ")).map(|line| field(line, "lease=")).collect();
+    leases.sort_unstable();
+    released.sort_unstable();
+    assert_eq!(released, leases);
+    assert_eq!(next.snapshot().reserved_bytes, 0);
+    EVENTS.with(|events| *events.borrow_mut() = None);
+}
