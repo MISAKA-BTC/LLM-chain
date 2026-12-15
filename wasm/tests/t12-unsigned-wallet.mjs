@@ -138,6 +138,14 @@ if (!reproduce) {
     assert.equal(tested, native.length);
     assert.equal(tested, 6);
     assert.equal(eligible, 73);
-    assert.equal(typeof api.calculateStorageMass(networkId, [2_000_000], [1_000_000]), 'bigint');
+    for (const invalid of [0, -1, 1.5, NaN, Infinity, 1n, '1', Number.MAX_SAFE_INTEGER + 1]) {
+        assert.equal(api.calculateStorageMass(networkId, [invalid], [1_000_000]), undefined);
+        assert.equal(api.calculateStorageMass(networkId, [2_000_000], [invalid]), undefined);
+    }
+    for (const invalid of [null, undefined, 2_000_000]) {
+        assert.equal(api.calculateStorageMass(networkId, invalid, [1_000_000]), undefined);
+    }
+    assert.equal(api.calculateStorageMass(networkId, [Number.MAX_SAFE_INTEGER], [1_000_000]), 1_000_000n);
+    assert.equal(api.calculateStorageMass(networkId, [2_000_000], [1_000_000]), 500_000n);
     console.log(JSON.stringify({ target, tested, eligible, unsigned: true }));
 }

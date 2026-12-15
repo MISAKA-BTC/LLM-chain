@@ -90,7 +90,8 @@ pub fn calculate_unsigned_transaction_fee(
 }
 
 /// `calculateStorageMass()` is a helper function to compute the storage mass of inputs and outputs.
-/// This function can be use to calculate the storage mass of transaction inputs and outputs.
+/// Inputs and outputs must be positive safe integers in sompi. Invalid amounts
+/// produce undefined. This value-only estimate assumes plurality one.
 /// Note that the storage mass is only a component of the total transaction mass. You are not
 /// meant to use this function by itself and should use `calculateTransactionMass()` instead.
 /// This function purely exists for diagnostic purposes and to help with complex algorithms that
@@ -105,10 +106,23 @@ pub fn calculate_storage_mass(network_id: NetworkIdT, input_values: &NumberArray
     let network_id = NetworkId::try_owned_from(network_id)?;
     let params = TransactionParams::try_from(network_id)?;
 
-    let input_values =
-        Array::from(input_values).to_vec().iter().map(|v| UtxoCell::new(1, v.as_f64().unwrap() as u64)).collect::<Vec<UtxoCell>>();
-    let output_values =
-        Array::from(output_values).to_vec().iter().map(|v| UtxoCell::new(1, v.as_f64().unwrap() as u64)).collect::<Vec<UtxoCell>>();
+    // The JS helper takes number[], unlike the generator's bigint amounts.
+    // Invalid or lossy observations are unavailable, never rounded UTXOs.
+    let cells = |values: &NumberArray| -> Option<Vec<UtxoCell>> {
+        if !Array::is_array(values) {
+            return None;
+        }
+        Array::from(values)
+            .iter()
+            .map(|v| {
+                let amount = v.as_f64()?;
+                (amount > 0.0 && amount <= 9_007_199_254_740_991.0 && amount.fract() == 0.0)
+                    .then(|| UtxoCell::new(1, amount as u64))
+            })
+            .collect()
+    };
+    let Some(input_values) = cells(input_values) else { return Ok(None) };
+    let Some(output_values) = cells(output_values) else { return Ok(None) };
 
     let storage_mass = calc_storage_mass(false, input_values.into_iter(), output_values.into_iter(), params.storage_mass_parameter);
 
