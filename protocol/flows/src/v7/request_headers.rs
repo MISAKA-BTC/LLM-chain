@@ -13,13 +13,27 @@ use log::debug;
 
 use crate::{flow_context::FlowContext, flow_trait::Flow};
 
-fn retry_header_page_size(error: ProtocolError, count: usize) -> Result<usize, ProtocolError> {
-    // Router::enqueue raises this before try_send, so the peer has not seen
-    // any of this page. No other transport failure permits retry here.
-    if count > 1 && matches!(&error, ProtocolError::LocalTransportCapacityUnavailable(_)) {
-        Ok(count / 2)
-    } else {
-        Err(error)
+// Return true only for enqueued frames: the peer owes exactly one
+// RequestNextHeaders for each of those, including the last frame.
+fn advance_header_page(
+    page: &mut std::ops::Range<usize>,
+    total: usize,
+    sent: Result<(), ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    match sent {
+        Ok(()) => {
+            let count = page.len();
+            page.start = page.end;
+            page.end = total.min(page.start.saturating_add(count));
+            Ok(true)
+        }
+        // Router rejects this before try_send. The rejected protobuf is
+        // gone, so rebuild only a prefix from the same ordered hashes.
+        Err(ProtocolError::LocalTransportCapacityUnavailable(_)) if page.len() > 1 => {
+            page.end = page.start + page.len() / 2;
+            Ok(false)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -121,24 +135,19 @@ impl RequestHeadersFlow {
                 let last = *hashes.last().expect("caller ensured that high and low are valid and different");
                 debug!("Got {} header hashes above {}", hashes.len(), low);
 
-                let mut offset = 0;
-                let mut page_size = hashes.len();
-                while offset < hashes.len() {
-                    page_size = page_size.min(hashes.len() - offset);
-                    let end = offset + page_size;
+                let mut page = 0..hashes.len();
+                while !page.is_empty() {
+                    let range = page.clone();
                     let page_hashes = Arc::clone(&hashes);
                     let block_headers = session.clone().spawn_blocking(move |c| {
-                        Self::read_header_page(c, &page_hashes[offset..end], header_format)
+                        Self::read_header_page(c, &page_hashes[range], header_format)
                     }).await?;
                     let response = make_response!(Payload::BlockHeaders, BlockHeadersMessage { block_headers }, request_id);
-                    if let Err(error) = self.router.enqueue(response).await {
-                        // The rejected protobuf has been dropped. Retain only
-                        // the authenticated range's hashes and rebuild its prefix.
-                        page_size = retry_header_page_size(error, page_size)?;
+                    if !advance_header_page(&mut page, hashes.len(), self.router.enqueue(response).await)? {
+                        debug!("Retrying unsent headers above {low} at offset {} with {} headers", page.start, page.len());
                         continue;
                     }
 
-                    offset = end;
                     drop(session);
                     dequeue!(self.incoming_route, Payload::RequestNextHeaders)?;
                     session = consensus.session().await;
@@ -172,12 +181,27 @@ mod ancestry_tests {
     #[test]
     fn only_unqueued_capacity_refusal_splits_a_nonempty_page() {
         let capacity = || ProtocolError::LocalTransportCapacityUnavailable("test budget".into());
-        assert_eq!(retry_header_page_size(capacity(), 5).unwrap(), 2);
-        assert_eq!(retry_header_page_size(capacity(), 2).unwrap(), 1);
-        assert!(matches!(retry_header_page_size(capacity(), 1), Err(ProtocolError::LocalTransportCapacityUnavailable(_))));
-        assert!(matches!(retry_header_page_size(ProtocolError::ConnectionClosed, 5), Err(ProtocolError::ConnectionClosed)));
-        assert!(matches!(retry_header_page_size(ProtocolError::OutgoingRouteCapacityReached("test peer".into()), 5),
-            Err(ProtocolError::OutgoingRouteCapacityReached(_))));
+        let mut page = 0..5;
+        let mut delivered = Vec::new();
+        let mut acknowledgements = 0;
+        for (expected, result) in [(0..5, Err(capacity())), (0..2, Ok(())), (2..4, Err(capacity())), (2..3, Ok(())),
+                                   (3..4, Ok(())), (4..5, Ok(()))] {
+            assert_eq!(page, expected);
+            if advance_header_page(&mut page, 5, result).unwrap() {
+                delivered.extend(expected);
+                acknowledgements += 1;
+            }
+        }
+        assert_eq!(page, 5..5);
+        assert_eq!(delivered, vec![0, 1, 2, 3, 4]);
+        assert_eq!(acknowledgements, 4);
+        for (mut page, error) in [(4..5, capacity()), (1..5, ProtocolError::ConnectionClosed),
+                                  (1..5, ProtocolError::OutgoingRouteCapacityReached("test peer".into()))] {
+            let before = page.clone();
+            let before_error = error.to_string();
+            assert_eq!(advance_header_page(&mut page, 5, Err(error)).unwrap_err().to_string(), before_error);
+            assert_eq!(page, before);
+        }
     }
 
     fn scope(epoch: u64) -> ChainHistoryScopeV1 {
