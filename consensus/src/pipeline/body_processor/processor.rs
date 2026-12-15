@@ -190,7 +190,14 @@ impl BlockBodyProcessor {
         }
 
         // Wait until all workers are idle before exiting
+        let id = self.db.shutdown_trace_id();
+        kaspa_utils::shutdown_trace::record(format_args!("event=body_intake_end db={id} queued={}", self.receiver.len()));
         self.task_manager.wait_for_idle();
+        kaspa_utils::shutdown_trace::record(format_args!(
+            "event=body_pending_empty db={id} queued={} owners={}",
+            self.receiver.len(),
+            Arc::strong_count(self)
+        ));
 
         // Pass the exit signal on to the following processor
         self.sender.send(VirtualStateProcessingMessage::Exit).unwrap();
@@ -338,5 +345,15 @@ impl BlockBodyProcessor {
 
         // Write the genesis body
         self.commit_body(self.genesis.hash, &[], self.genesis.build_genesis_transactions().into(), &Default::default())
+    }
+}
+
+impl Drop for BlockBodyProcessor {
+    fn drop(&mut self) {
+        kaspa_utils::shutdown_trace::record(format_args!(
+            "event=body_last_owner db={} db_refs={}",
+            self.db.shutdown_trace_id(),
+            Arc::strong_count(&self.db)
+        ));
     }
 }

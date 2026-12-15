@@ -169,7 +169,7 @@ impl ConsensusManager {
         let mut g = self.inner.write();
         while let Some(handle) = g.handles.pop_front() {
             drop(g);
-            handle.join().unwrap();
+            kaspa_utils::shutdown_trace::join(handle, "manager").unwrap();
             g = self.inner.write();
         }
 
@@ -271,7 +271,7 @@ impl StagingConsensus {
     pub fn cancel(self) {
         self.staging.ctl.stop();
         for handle in self.handles {
-            handle.join().unwrap();
+            kaspa_utils::shutdown_trace::join(handle, "staging_cancel").unwrap();
         }
         // Drop staging (and DB refs therein) so that the delete operation below succeeds
         drop(self.staging);

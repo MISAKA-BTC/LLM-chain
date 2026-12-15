@@ -408,13 +408,17 @@ impl Consensus {
         //
 
         // Pool for header and body processors
-        let block_processors_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(perf_params.block_processors_num_threads)
-                .thread_name(|i| format!("block-pool-{i}"))
-                .build()
-                .unwrap(),
-        );
+        let mut pool_builder = rayon::ThreadPoolBuilder::new()
+            .num_threads(perf_params.block_processors_num_threads)
+            .thread_name(|i| format!("block-pool-{i}"));
+        if kaspa_utils::shutdown_trace::enabled() {
+            // Never capture an Arc here. An exit callback must not keep the DB alive.
+            let id = db.shutdown_trace_id();
+            pool_builder = pool_builder.exit_handler(move |i| {
+                kaspa_utils::shutdown_trace::record(format_args!("event=block_pool_exit_hook db={id} index={i}"));
+            });
+        }
+        let block_processors_pool = Arc::new(pool_builder.build().unwrap());
         // We need a dedicated thread-pool for the virtual processor to avoid possible deadlocks probably caused by the
         // combined usage of `par_iter` (in virtual processor) and `rayon::spawn` (in header/body processors).
         // See for instance https://github.com/rayon-rs/rayon/issues/690
@@ -999,6 +1003,16 @@ impl Consensus {
             thread::Builder::new().name("virtual-processor".to_string()).spawn(move || virtual_processor.worker()).unwrap(),
             thread::Builder::new().name("pruning-processor".to_string()).spawn(move || pruning_processor.worker()).unwrap(),
         ];
+        if kaspa_utils::shutdown_trace::enabled() {
+            for handle in &handles {
+                kaspa_utils::shutdown_trace::record(format_args!(
+                    "event=worker_assigned db={} worker={:?} role={}",
+                    self.db.shutdown_trace_id(),
+                    handle.thread().id(),
+                    handle.thread().name().unwrap_or("unknown")
+                ));
+            }
+        }
         self.processors_started.store(true, Ordering::Release);
         info!("Consensus startup: block processors started after {} s", startup_at.elapsed().as_secs());
         handles
@@ -1046,6 +1060,12 @@ impl Consensus {
     pub fn signal_exit(&self) {
         self.processors_started.store(false, Ordering::Release);
         self.is_consensus_exiting.store(true, Ordering::Relaxed);
+        kaspa_utils::shutdown_trace::record(format_args!(
+            "event=exit_requested db={} shared_submitted={} queued={}",
+            self.db.shutdown_trace_id(),
+            self.counters.blocks_submitted.load(Ordering::Relaxed),
+            self.block_sender.len()
+        ));
         self.block_sender.send(BlockProcessingMessage::Exit).unwrap();
     }
 
@@ -1053,7 +1073,7 @@ impl Consensus {
         self.signal_exit();
         // Wait for async consensus processors to exit
         for handle in wait_handles {
-            handle.join().unwrap();
+            kaspa_utils::shutdown_trace::join(handle, "consensus_shutdown").unwrap();
         }
     }
 
