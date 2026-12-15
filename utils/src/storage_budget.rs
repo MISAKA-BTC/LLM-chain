@@ -1205,9 +1205,9 @@ mod tests {
 
     #[test]
     fn uncapped_storage_usage_reports_only_a_complete_measurement() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("node");
-        let external = temp.path().join("logs");
+        let temp = tempdir("uncapped-usage");
+        let root = temp.join("node");
+        let external = temp.join("logs");
         std::fs::create_dir(&root).unwrap();
         let usage = StorageUsage::new(root.clone(), [(external.clone(), StorageCategory::Logs)], None);
         assert_eq!(usage.measured_bytes(), None);
@@ -1225,9 +1225,10 @@ mod tests {
         assert!(actual > 0);
         assert_eq!(usage.measured_bytes(), Some(actual));
 
-        std::fs::rename(&root, temp.path().join("missing")).unwrap();
+        std::fs::rename(&root, temp.join("missing")).unwrap();
         assert!(usage.refresh().is_err());
         assert_eq!(usage.measured_bytes(), None);
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
