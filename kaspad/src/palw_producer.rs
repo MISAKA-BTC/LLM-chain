@@ -847,6 +847,105 @@ fn palw_producer_class_hold_for_work_v1(
     })
 }
 
+fn read_public_source(
+    path: Option<&std::path::Path>,
+    genesis: Hash64,
+    parent: Hash64,
+) -> Result<Option<source_request::Source>, String> {
+    let Some(path) = path else { return Ok(None) };
+    match source_request::read(path, genesis, parent) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result.map_err(|e| e.to_string()),
+    }
+}
+
+/// The template binds the start of work. Publication can follow ordinary
+/// parent advancement, but cannot borrow another artifact's authorization.
+#[derive(Clone, Copy)]
+struct ProducerWorkAuthority {
+    scope: ProducerInferenceScope,
+    artifact: Hash64,
+    parent: Hash64,
+    daa: u64,
+    funded_parent: Option<Hash64>,
+}
+
+impl ProducerWorkAuthority {
+    fn check_source(self, path: Option<&std::path::Path>, source: Option<source_request::Source>) -> Result<(), String> {
+        if path.is_some() && read_public_source(path, self.scope.genesis, self.parent)? != source {
+            return Err("MOE3 source request changed".into());
+        }
+        Ok(())
+    }
+
+    fn publication_parent_matches(
+        self,
+        api: &dyn ConsensusApi,
+        selected: Hash64,
+        public_source: bool,
+        local_direct: Option<&[Hash64]>,
+    ) -> bool {
+        if (public_source || local_direct.is_some()) && selected != self.parent {
+            return false;
+        }
+        local_direct.is_none_or(|direct| {
+            api.get_virtual_parents() == direct.iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
+        })
+    }
+
+    /// Run on a blocking worker. Return only the checked position, never a
+    /// store guard or snapshot that could survive through execution.
+    fn check(
+        self,
+        api: &dyn ConsensusApi,
+        start_root: Option<Hash64>,
+        current: impl Fn() -> bool,
+        participating: impl FnOnce() -> bool,
+    ) -> Result<(Hash64, u64), String> {
+        if !current() {
+            return Err("active consensus changed".into());
+        }
+        let facts = api.palw_producer_facts_v2(self.scope.class, Some(self.scope.bond))
+            .ok_or("selected class state unavailable")?;
+        let selected = (facts.chain_point, facts.daa_score);
+        let check = || -> Result<(), String> {
+            if facts.class_id != self.scope.class || facts.artifact_root != self.artifact {
+                return Err("class or artifact changed".into());
+            }
+            if let Some(hold) = palw_producer_class_hold_for_work_v1(&facts, self.funded_parent) {
+                return Err(hold.detail(facts.class_id));
+            }
+            let epoch = if let Some(root) = start_root {
+                if selected != (self.parent, self.daa) {
+                    return Err("template parent or clock changed before inference".into());
+                }
+                api.palw_producer_context_v1(self.parent, self.daa, root)?
+            } else {
+                let (import, stable) = api.pruning_import_status().map_err(|why| why.to_string())?;
+                if !stable || import.active.is_some() {
+                    return Err("producer import is incomplete".into());
+                }
+                import.epoch
+            };
+            if api.is_consensus_in_transitional_ibd_state() {
+                return Err("producer consensus is transitioning".into());
+            }
+            let allowed = participating();
+            if !self.matches_selected(api, selected) {
+                return Err("selected view changed during authorization".into());
+            }
+            palw_producer_epoch_guard_v1(Some(self.scope.import_epoch), allowed, current(), Ok(epoch))?;
+            Ok(())
+        };
+        check().map_err(|why| format!("evaluation_parent={} candidate_daa={} {why}", selected.0, selected.1))?;
+        Ok(selected)
+    }
+
+    fn matches_selected(self, api: &dyn ConsensusApi, selected: (Hash64, u64)) -> bool {
+        api.palw_producer_view_current_v1(selected.0, selected.1, self.scope.import_epoch)
+    }
+}
+
 /// **The attempt lane's pre-check, on the ledger the chain measures it by** (ADR-0152 P6).
 ///
 /// Below the fence (`rcore_plus` is `None`) — testnet-11, devnet, mainnet — this IS
@@ -1890,7 +1989,9 @@ impl PalwProducerService {
             self.flow_context.update_palw_runtime(|r| {
                 r.draws = draws + u64::from(outcome.is_ok());
                 r.network_lost = network_lost;
-                r.last_draw_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
+                if outcome.is_ok() {
+                    r.last_draw_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
+                }
             });
             match outcome {
                 Ok(Some((hash, claim))) => {
@@ -2452,29 +2553,48 @@ impl PalwProducerService {
     async fn checked_producer_class_before_submit_v1(
         &self,
         session: &kaspa_consensusmanager::ConsensusProxy,
-        class_id: Hash64,
-        bond: TransactionOutpoint,
-        funded_parent: Option<Hash64>,
+        authority: ProducerWorkAuthority,
+        candidate: Hash64,
+        public_path: Option<&std::path::Path>,
+        source: Option<source_request::Source>,
+        local_direct: Option<&[Hash64]>,
+        final_gate: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let current = palw_until_exit_v1(
+        let manager = self.consensus_manager.clone();
+        let flow = self.flow_context.clone();
+        let checked = palw_until_exit_v1(
             &self.shutdown.listener,
-            session.clone().spawn_blocking(move |c| c.palw_producer_facts_v2(class_id, Some(bond))),
+            session.clone().spawn_blocking(move |api| {
+                authority.check(api, None, || manager.is_current_consensus_v1(api), || flow.is_consensus_participation_allowed())
+            }),
         )
         .await
         .ok_or_else(|| PALW_PRODUCER_EXITING.to_string())?;
-        let hold = match current.as_ref() {
-            Some(facts) => palw_producer_class_hold_for_work_v1(facts, funded_parent).map(|hold| {
-                format!(
-                    "holding before submission at selected parent {} candidate DAA {}: {}",
-                    facts.chain_point, facts.daa_score, hold.detail(facts.class_id)
-                )
-            }),
-            None => Some(format!("holding before submitting class {class_id}: the selected class state is unavailable")),
-        };
-        if let Some(detail) = hold {
+        // The worker may have completed before this future was scheduled again.
+        // Revalidate the published parent, clock and import epoch together
+        // without waiting for a writer or refreshing the partition gate.
+        let checked = checked.and_then(|selected| {
+            final_gate()?;
+            authority.check_source(public_path, source)?;
+            let current = !self.exiting() && self.flow_context.chain_participation().allows_participation()
+                && session.with_consensus_api_v1(|api| {
+                    authority.publication_parent_matches(api, selected.0, public_path.is_some() && source.is_some(), local_direct)
+                        && authority.matches_selected(api, selected)
+                        && self.consensus_manager.is_current_consensus_v1(api)
+                });
+            current.then_some(selected).ok_or_else(|| format!(
+                "evaluation_parent={} candidate_daa={} selected view or participation changed before submission", selected.0, selected.1
+            ))
+        });
+        let selected = checked.map_err(|why| {
+            let detail = format!(
+                "stage=before_submit decision=held class={} template_parent={} candidate={candidate} {why}", authority.scope.class, authority.parent
+            );
             self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &detail));
-            return Err(detail);
-        }
+            detail
+        })?;
+        info!("[{PALW_PRODUCER}] stage=before_submit decision=allowed class={} template_parent={} evaluation_parent={} candidate_daa={} candidate={candidate}",
+              authority.scope.class, authority.parent, selected.0, selected.1);
         Ok(())
     }
 
@@ -2539,13 +2659,7 @@ impl PalwProducerService {
                     .then(|| std::env::var_os("MISAKA_T12_MOE3_SOURCE_REQUEST")).flatten()
             }).map(std::path::PathBuf::from)
         } else { None };
-        let read_public = || -> Result<_, String> {
-            let Some(path) = &public_path else { return Ok(None) };
-            match source_request::read(path, self.config.genesis_hash, facts.chain_point) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                result => result.map_err(|e| e.to_string()),
-            }
-        };
+        let read_public = || read_public_source(public_path.as_deref(), self.config.genesis_hash, facts.chain_point);
         let source = read_public()?;
         source_request::require_matching(required_source, source)?;
         #[cfg(feature = "private-integration-config")]
@@ -2947,13 +3061,6 @@ impl PalwProducerService {
         )?;
         let mut storage = AttemptStorage::acquire(dir, quote)
             .map_err(|e| format!("holding before inference: class={} retention_quote={quote}: {e}", facts.class_id))?;
-        // Backend preparation and resource admission may take time. Hold new
-        // inference if the selected parent/state/history/import or active
-        // consensus changed meanwhile; dropping this call releases its leases.
-        self.checked_producer_context_v1(session, facts, &template, Some(context_epoch), funded_parent).await?;
-        if public_path.is_some() && read_public()? != source {
-            return Err("MOE3 source request changed before inference".into());
-        }
         let (job_for_blocking, prompt_for_blocking) = (job.clone(), prompt.clone());
         let tamper = self.config.drill_tamper_leaf;
         let (drill_fault, drill_sparse_seed) = (self.config.drill_fault, self.config.drill_sparse_fault_seed);
@@ -2970,6 +3077,19 @@ impl PalwProducerService {
         };
         let inference_parent = template.selected_parent_hash;
         let inference_blue = template.block.header.blue_score;
+        let inference_root = template.block.header.palw_state_root;
+        let authority = ProducerWorkAuthority {
+            scope: inference_scope,
+            artifact: facts.artifact_root,
+            parent: inference_parent,
+            daa: template.block.header.daa_score,
+            funded_parent,
+        };
+        let inference_session = session.clone();
+        let inference_path = public_path.clone();
+        let manager = self.consensus_manager.clone();
+        let flow = self.flow_context.clone();
+        let exit = self.shutdown.listener.clone();
         // ADR-0112 Decision 8: what one draw reads from storage, printed beside the draw. The
         // number that said the fleet's draws were page faults, made a line an operator can watch.
         let storage_before = crate::palw_backends::storage_snapshot_v1(&self.class_holdings);
@@ -2980,6 +3100,41 @@ impl PalwProducerService {
         let (run, answer_ids, backend) = palw_until_exit_v1(
             &self.shutdown.listener,
             tokio::task::spawn_blocking(move || {
+                // Check after waiting for a worker, before counting or starting
+                // any inference. Release every consensus handle before execution.
+                let checked = inference_session.with_consensus_api_v1(|api| {
+                    let selected = authority.check(
+                        api, Some(inference_root), || manager.is_current_consensus_v1(api),
+                        || !exit.is_triggered() && flow.is_consensus_participation_allowed(),
+                    )?;
+                    if inference_path.is_some() {
+                        authority.check_source(inference_path.as_deref(), source)?;
+                        if !flow.chain_participation().allows_participation() || !authority.matches_selected(api, selected)
+                            || !manager.is_current_consensus_v1(api)
+                        {
+                            return Err("selected view or participation changed during source check".to_string());
+                        }
+                    }
+                    Ok(selected)
+                });
+                drop((inference_session, manager));
+                let selected = checked.map_err(|why| {
+                    let detail = format!(
+                        "stage=before_inference decision=held class={} template_parent={inference_parent} {why}", inference_scope.class
+                    );
+                    flow.update_palw_runtime(|runtime| {
+                        if !exit.is_triggered() {
+                            runtime.set_producer("holding", &detail);
+                        }
+                    });
+                    detail
+                })?;
+                drop(flow);
+                if exit.is_triggered() {
+                    return Err(PALW_PRODUCER_EXITING.to_string());
+                }
+                info!("[{PALW_PRODUCER}] stage=before_inference decision=allowed class={} evaluation_parent={} candidate_daa={}",
+                      inference_scope.class, selected.0, selected.1);
                 let run = match tamper {
                     // G14 audit G-17: a lie of another kind, through the family's own drill path.
                     None if drill_fault.is_some() => {
@@ -3367,17 +3522,24 @@ impl PalwProducerService {
             if public_path.is_some() && (read_public()? != source || (source.is_some() && session.async_get_sink().await != facts.chain_point)) {
                 return Err("MOE3 source request changed before publication".into());
             }
-            require_fresh_routing_v2()?;
-            #[cfg(feature = "private-integration-config")]
-            if (params.private_paid_qf1() || params.is_paid_devnet())
-                && !private_source::floor_turn(facts.chain_point)
-                && !floor_finish.as_ref().is_some_and(|permit| permit.is_file())
-            {
-                return Err("isolated producer turn ended before submission".into());
-            }
+            // Refresh routing and any isolated turn after waiting for the
+            // authorization worker, before the final selected-view check.
+            let final_gate = || -> Result<(), String> {
+                require_fresh_routing_v2()?;
+                #[cfg(feature = "private-integration-config")]
+                if (params.private_paid_qf1() || params.is_paid_devnet())
+                    && !private_source::floor_turn(facts.chain_point)
+                    && !floor_finish.as_ref().is_some_and(|permit| permit.is_file())
+                {
+                    return Err("isolated producer turn ended before submission".into());
+                }
+                Ok(())
+            };
             #[cfg(feature = "private-integration-config")]
             if let Some(path) = &award_export {
-                self.checked_producer_class_before_submit_v1(session, facts.class_id, bond, funded_parent).await?;
+                self.checked_producer_class_before_submit_v1(
+                    session, authority, hash, public_path.as_deref(), source, None, final_gate,
+                ).await?;
                 private_source::export(path, &block)?;
                 let selected = tokio::time::timeout(std::time::Duration::from_secs(90), async {
                     while session.async_get_sink().await != hash {
@@ -3392,6 +3554,13 @@ impl PalwProducerService {
                 palw_until_exit_v1(&self.shutdown.listener, self.flow_context.broadcast_palw_material(message, announced)).await;
                 return Ok(Some((hash, message)));
             }
+            #[cfg(feature = "private-integration-config")]
+            let local_direct = local_turn.as_ref().map(|_| block.header.direct_parents());
+            #[cfg(not(feature = "private-integration-config"))]
+            let local_direct = None;
+            self.checked_producer_class_before_submit_v1(
+                session, authority, hash, public_path.as_deref(), source, local_direct, final_gate,
+            ).await?;
             if !facts.is_base_class {
                 info!(
                     "[{PALW_PRODUCER}] submitting model attempt block {hash}, claim {message}, class {} at template DAA {} after {} s; local validation and public acceptance are still pending",
@@ -3400,11 +3569,6 @@ impl PalwProducerService {
                     template_at.elapsed().as_secs()
                 );
             }
-            #[cfg(feature = "private-integration-config")]
-            if local_turn.is_some() && !local_template_current(session, facts.chain_point, block.header.direct_parents()).await {
-                return Err("floor template superseded before local submission".into());
-            }
-            self.checked_producer_class_before_submit_v1(session, facts.class_id, bond, funded_parent).await?;
             observe_source("submitting", Some(nonce_bucket), Some(hash));
             palw_until_exit_v1(&self.shutdown.listener, self.flow_context.submit_rpc_block(session, block))
                 .await
@@ -5029,6 +5193,149 @@ mod p6_tests {
             assert!(!super::palw_producer_binds_at_ceiling_v1(&f, &hold));
             assert!(f.ready_to_spend_receipts(&KEY).is_ok());
         }
+    }
+
+    #[test]
+    fn queued_real_work_and_final_submission_require_live_authority() {
+        use kaspa_consensus_core::{
+            errors::pruning::PruningImportResult, palw_producer_v2::PalwProducerClassHoldV1, pruning::PruningImportSessionStateV1,
+        };
+        use std::cell::Cell;
+
+        struct Live {
+            facts: PalwProducerFactsV2,
+            tip: Hash64,
+            epoch: u64,
+            stable: bool,
+        }
+        impl super::ConsensusApi for Live {
+            fn palw_producer_facts_v2(&self, class: Hash64, bond: Option<TransactionOutpoint>) -> Option<PalwProducerFactsV2> {
+                assert_eq!((class, bond), (h64(2), Some(outpoint(1))));
+                Some(self.facts.clone())
+            }
+            fn palw_producer_view_current_v1(&self, parent: Hash64, daa: u64, epoch: u64) -> bool {
+                self.stable && (self.tip, self.facts.daa_score, self.epoch) == (parent, daa, epoch)
+            }
+            fn get_virtual_parents(&self) -> kaspa_consensus_core::BlockHashSet {
+                [self.tip, h64(4)].into_iter().collect()
+            }
+            fn is_consensus_in_transitional_ibd_state(&self) -> bool {
+                !self.stable
+            }
+            fn palw_producer_context_v1(&self, parent: Hash64, daa: u64, root: Hash64) -> Result<u64, String> {
+                assert_eq!((parent, daa, root), (h64(1), CANDIDATE, h64(9)));
+                Ok(self.epoch)
+            }
+            fn pruning_import_status(&self) -> PruningImportResult<(PruningImportSessionStateV1, bool)> {
+                Ok((PruningImportSessionStateV1 { epoch: self.epoch, ..Default::default() }, self.stable))
+            }
+        }
+
+        let mut f = facts(&state(AMPLE, 0, false), &params(1, false), 1);
+        f.class_id = h64(2);
+        f.is_base_class = false;
+        let authority = super::ProducerWorkAuthority {
+            scope: super::ProducerInferenceScope { genesis: h64(0), class: f.class_id, bond: outpoint(1), import_epoch: 7 },
+            artifact: f.artifact_root,
+            parent: f.chain_point,
+            daa: f.daa_score,
+            funded_parent: None,
+        };
+        let mut live = Live { tip: f.chain_point, facts: f, epoch: 7, stable: true };
+        let starts = Cell::new(0);
+        let submits = Cell::new(0);
+        let advance = |live: &Live, root: Option<Hash64>, same_instance: bool, participating: bool| {
+            // The session can be replaced while the worker reads the selected state.
+            let current = Cell::new(true);
+            let selected = authority.check(live, root, || current.replace(same_instance), || participating)?;
+            let counter = if root.is_some() { &starts } else { &submits };
+            counter.set(counter.get() + 1);
+            Ok::<_, String>(selected)
+        };
+        let start = Some(h64(9));
+        for stage in [start, None] {
+            assert!(advance(&live, stage, false, true).is_err());
+            assert!(advance(&live, stage, true, false).is_err());
+            live.epoch += 1;
+            assert!(advance(&live, stage, true, true).is_err());
+            live.epoch -= 1;
+            live.stable = false;
+            assert!(advance(&live, stage, true, true).is_err());
+            live.stable = true;
+            live.facts.artifact_root = h64(99);
+            assert!(advance(&live, stage, true, true).is_err());
+            live.facts.artifact_root = authority.artifact;
+            live.tip = h64(3);
+            assert!(advance(&live, stage, true, true).is_err());
+            live.tip = authority.parent;
+            for hold in [PalwProducerClassHoldV1::MiningAuthorityNotEnrolled, PalwProducerClassHoldV1::MiningNotAuthorized] {
+                live.facts.class_hold = Some(hold);
+                assert!(advance(&live, stage, true, true).is_err());
+            }
+            live.facts.class_hold = None;
+        }
+        assert_eq!((starts.get(), submits.get()), (0, 0));
+        assert_eq!(advance(&live, start, true, true).unwrap(), (h64(1), CANDIDATE));
+        let evaluated = authority.check(&live, None, || true, || true).unwrap();
+        // Worker returned, same parent and clock, but the import was replaced
+        // before the publication future could be polled again.
+        live.epoch += 1;
+        assert!(!authority.matches_selected(&live, evaluated));
+        live.epoch -= 1;
+        assert!(authority.matches_selected(&live, evaluated));
+        live.facts.daa_score += 1;
+        assert!(!authority.matches_selected(&live, evaluated));
+        live.facts.daa_score -= 1;
+        assert!(authority.publication_parent_matches(&live, live.tip, true, None));
+        assert!(authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(4), h64(1)])));
+        assert!(!authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(1)])));
+        // Same DAA, different selected parent during execution. A fresh grant
+        // permits publication but cannot start another job on the old template.
+        live.tip = h64(3);
+        live.facts.chain_point = live.tip;
+        live.facts.class_hold = Some(PalwProducerClassHoldV1::MiningNotAuthorized);
+        assert!(advance(&live, None, true, true).is_err());
+        live.facts.class_hold = None;
+        assert!(advance(&live, start, true, true).is_err());
+        assert_eq!(advance(&live, None, true, true).unwrap(), (h64(3), CANDIDATE));
+        assert!(authority.publication_parent_matches(&live, live.tip, false, None));
+        assert!(!authority.publication_parent_matches(&live, live.tip, true, None));
+        assert!(!authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(3), h64(4)])));
+        assert_eq!((starts.get(), submits.get()), (1, 1));
+    }
+
+    #[test]
+    fn a_public_source_cannot_appear_change_or_disappear_during_a_worker_wait() {
+        use kaspa_consensus_core::{
+            palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+            palw_state_v2::moe3_award::{SourceContract, source_template_request_at},
+        };
+        let authority = super::ProducerWorkAuthority {
+            scope: super::ProducerInferenceScope { genesis: h64(6), class: h64(2), bond: outpoint(1), import_epoch: 7 },
+            artifact: h64(8),
+            parent: h64(7),
+            daa: CANDIDATE,
+            funded_parent: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("request.json");
+        let path = Some(file.as_path());
+        let job = Moe2AwardReference { claim: h64(1), attempt: [2; 32], close: h64(3), slot: 4, reservation: h64(5) };
+        let source = Some((job, SourceContract::Expiry));
+        assert!(authority.check_source(path, None).is_ok());
+        assert!(authority.check_source(path, source).is_err());
+        let write = |expiry| {
+            let extra = String::from_utf8(source_template_request_at(authority.scope.genesis, job, expiry)).unwrap();
+            let request = serde_json::json!({"parent":authority.parent, "extraData":extra});
+            std::fs::write(&file, serde_json::to_vec(&request).unwrap()).unwrap();
+        };
+        write(true);
+        assert!(authority.check_source(path, source).is_ok());
+        assert!(authority.check_source(path, None).is_err());
+        write(false);
+        assert!(authority.check_source(path, source).is_err());
+        std::fs::remove_file(&file).unwrap();
+        assert!(authority.check_source(path, source).is_err());
     }
 
     #[test]

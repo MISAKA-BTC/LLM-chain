@@ -1158,6 +1158,12 @@ pub trait ConsensusApi: Send + Sync {
         Err("local producer context is unavailable".into())
     }
 
+    /// Recheck the checked ledger tip, virtual clock and stable import generation
+    /// as one local publication before starting or releasing producer work.
+    fn palw_producer_view_current_v1(&self, _parent: BlockHash, _daa: u64, _epoch: u64) -> bool {
+        false
+    }
+
     /// **What the free-prompt lane would charge one commitment, before anyone pays to carry it**
     /// (ADR-0148; `GetPalwFreePromptPrice`): the fold's own price at the virtual's DAA, and the
     /// bond's room for it. `None` off `ConsensusV2` and where the node holds no PALW state.

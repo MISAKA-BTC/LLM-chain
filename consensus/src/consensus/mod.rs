@@ -1463,6 +1463,20 @@ impl Consensus {
             line,
         })
     }
+
+    fn checked_sink_snapshot_v1(&self) -> ConsensusResult<(BlockHash, Arc<crate::model::stores::virtual_state::VirtualState>)> {
+        let (_, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
+        let parent = match (self.config.params.isolated_gc2_profile_at(state.daa_score), sidecar) {
+            (None, None) => Ok(state.ghostdag_data.selected_parent),
+            (Some(profile), Some(row)) => {
+                row.check_view(profile, &state)
+                    .map_err(|e| ConsensusError::GeneralOwned(format!("published GC2 ledger unavailable: {e}")))?;
+                Ok(row.ledger_tip)
+            }
+            _ => Err(ConsensusError::GeneralOwned("published virtual state lacks its matching GC2 profile/sidecar".into())),
+        }?;
+        Ok((parent, state))
+    }
 }
 
 impl ConsensusApi for Consensus {
@@ -3625,6 +3639,26 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_producer_context_v1(parent, daa, root)
     }
 
+    fn palw_producer_view_current_v1(&self, parent: BlockHash, daa: u64, epoch: u64) -> bool {
+        let Ok((tip, snapshot)) = self.checked_sink_snapshot_v1() else { return false };
+        if tip != parent || snapshot.daa_score != daa {
+            return false;
+        }
+        // Reuse the nonblocking identity and import checks. No guard survives
+        // this call and GC2 uses its validated ledger tip, not the DAG parent.
+        let view = kaspa_consensus_core::palw_producer_v2::PalwProviderDaCurrentViewV1::new(daa, epoch, snapshot);
+        // Give a concurrent writer a bounded opportunity to finish. Keep
+        // the original Arc and epoch pinned across all checks. Never adopt
+        // another selected view under an earlier authorization.
+        for _ in 0..2 {
+            if self.palw_provider_da_view_current_v1(&view) {
+                return true;
+            }
+            std::thread::yield_now();
+        }
+        self.palw_provider_da_view_current_v1(&view)
+    }
+
     fn palw_fp_commitment_price_v1(
         &self,
         class_id: kaspa_hashes::Hash64,
@@ -5388,16 +5422,7 @@ impl ConsensusApi for Consensus {
     }
 
     fn get_checked_sink_v1(&self) -> ConsensusResult<BlockHash> {
-        let (_, state, sidecar) = self.lkg_virtual_state.load_gc2_versioned();
-        match (self.config.params.isolated_gc2_profile_at(state.daa_score), sidecar) {
-            (None, None) => Ok(state.ghostdag_data.selected_parent),
-            (Some(profile), Some(row)) => {
-                row.check_view(profile, &state)
-                    .map_err(|e| ConsensusError::GeneralOwned(format!("published GC2 ledger unavailable: {e}")))?;
-                Ok(row.ledger_tip)
-            }
-            _ => Err(ConsensusError::GeneralOwned("published virtual state lacks its matching GC2 profile/sidecar".into())),
-        }
+        self.checked_sink_snapshot_v1().map(|(parent, _)| parent)
     }
 
     fn get_sink(&self) -> BlockHash {
