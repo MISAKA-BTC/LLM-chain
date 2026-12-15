@@ -10,6 +10,7 @@ import re
 import select
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -20,6 +21,8 @@ from protected_claim_observation import hash64, require
 
 GIB = 1024**3
 RESERVE = 12 * GIB
+STOP_TIMEOUT = 300
+KILL_WAIT = 30
 
 
 def rpc(port, method, params=None):
@@ -94,24 +97,63 @@ def copy_database(src, app, table_cache=None):
         (app.parent / (app.name + "-input.json")).write_text(json.dumps(original, sort_keys=True))
 
 
-def stop_owned(proc, record):
-    # A shutdown log precedes final process teardown. A late crash or a
-    # surviving child must keep this run out of the verified set.
-    requested = proc.poll() is None
-    if requested:
-        proc.terminate()
-    code = proc.wait()
+def db_identity(app):
+    # RocksDB files can rotate. Track the directory of this private copy.
+    network = app / "misaka-testnet-12"
+    for directory in (app, network, network / "datadir"):
+        info = directory.lstat()
+        require(stat.S_ISDIR(info.st_mode), "database path is not a real directory")
+    return [info.st_dev, info.st_ino]
+
+
+def stop_owned(proc, record, *, timeout=STOP_TIMEOUT, app=None, expected_db=None):
+    # Only a parent wait can establish the child's exit. The shutdown banner and
+    # thread samples can precede both a clean exit and a late crash.
+    evidence = dict(pid=proc.pid, requested=False, returncode=None, exitSignal=None, groupRemaining=None,
+                    requestMonotonicNs=None, waitStartedMonotonicNs=None, waitCompletedMonotonicNs=None,
+                    timeoutSeconds=timeout, timedOut=False, timeoutMonotonicNs=None, forced=False,
+                    killRequestedMonotonicNs=None, killWaitTimedOut=False, dbBefore=expected_db, dbAfter=None)
     try:
-        os.killpg(proc.pid, 0)
-    except ProcessLookupError:
-        remaining = False
-    else:
-        remaining = True
-    record.write_text(json.dumps(dict(pid=proc.pid, requested=requested, returncode=code, groupRemaining=remaining)))
-    require(requested and code == 0 and not remaining, f"node shutdown failed: {record.name}, exit={code}, groupRemaining={remaining}")
+        if proc.poll() is None:
+            evidence["requestMonotonicNs"] = time.monotonic_ns()
+            proc.terminate()
+            # Popen can discover an already-exited child in terminate's own poll.
+            evidence["requested"] = proc.returncode is None
+        evidence["waitStartedMonotonicNs"] = time.monotonic_ns()
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            evidence.update(timedOut=True, timeoutMonotonicNs=time.monotonic_ns())
+            if proc.poll() is None:
+                evidence.update(forced=True, killRequestedMonotonicNs=time.monotonic_ns())
+                proc.kill()  # Only the child we spawned, never a PID from a file.
+            try:
+                code = proc.wait(timeout=KILL_WAIT)
+            except subprocess.TimeoutExpired:
+                evidence["killWaitTimedOut"] = True
+                raise
+        evidence.update(waitCompletedMonotonicNs=time.monotonic_ns(), returncode=code,
+                        exitSignal=-code if code < 0 else None)
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            evidence["groupRemaining"] = False
+        else:
+            evidence["groupRemaining"] = True
+        if app is not None:
+            evidence["dbAfter"] = db_identity(app)
+    finally:
+        record.write_text(json.dumps(evidence))
+    require(evidence["requested"] and not evidence["timedOut"] and not evidence["forced"]
+            and code == 0 and evidence["groupRemaining"] is False,
+            f"node shutdown failed: {record.name}, exit={code}, groupRemaining={evidence['groupRemaining']}")
+    require(evidence["dbAfter"] == expected_db, "database identity changed during node lifetime")
 
 
-def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, label=None):
+def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, label=None,
+          stop_timeout=STOP_TIMEOUT, expected_db=None):
+    identity = db_identity(app)
+    require(expected_db is None or identity == expected_db, "database identity changed before start")
     label = label or app.name
     log = stack.enter_context((app.parent / (label + ".log")).open("xb"))
     proc = subprocess.Popen([
@@ -121,7 +163,8 @@ def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, l
         *([f"--override-params-file={params_file}"] if params_file else []),
         *peers, *(["--archival"] if archival else []),
     ], cwd=app.parent, start_new_session=True, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
-    stack.callback(stop_owned, proc, app.parent / (label + "-exit.json"))
+    stack.callback(stop_owned, proc, app.parent / (label + "-exit.json"),
+                   timeout=stop_timeout, app=app, expected_db=identity)
     return proc
 
 
@@ -136,6 +179,17 @@ def pinned(port, block):
                 status["importSessionPhase"] in ("legacy-stable", "idle"), "incomplete import")
         return {**header, "parentState": hash64(page["stateRoot"]), "genesis": status["genesisHash"],
                 "params": status["consensusParamsId"], "schedule": status["consensusScheduleId"]}
+
+
+def receiver_epoch(port, *, expected=None):
+    # The import epoch is local to one DB. Never compare it across peers.
+    status = rpc(port, "getPalwNodeStatus")
+    epoch = status["importSessionEpoch"]
+    require(status["importSessionAvailable"] is True and status["pruningImportStable"] is True
+            and type(epoch) is int and 0 <= epoch < 2**64
+            and status["importSessionPhase"] == ("legacy-stable" if epoch == 0 else "idle"), "unstable receiver import generation")
+    require(expected is None or epoch == expected, "reopened receiver import generation differs")
+    return epoch
 
 
 def archival_samples(port, pin, auxiliary=None, *, expected=None):
@@ -181,7 +235,10 @@ def main():
     ap.add_argument("--archival-reference", type=Path, help="check the retained historical body against a captured peer")
     ap.add_argument("--scratch", type=Path, required=True)
     ap.add_argument("--timeout", type=int, default=21600)
+    ap.add_argument("--stop-timeout", type=int, default=STOP_TIMEOUT,
+                    help="seconds per owned child before forced cleanup and failed verification")
     args = ap.parse_args()
+    require(args.stop_timeout > 0, "positive shutdown timeout required")
     require({n for _, n in socket.if_nameindex()} == {"lo"}, "loopback-only network namespace required")
     require(bool(args.old_db) == bool(args.old_tip), "old DB and exact old tip must be supplied together")
     require(re.fullmatch(r"[0-9a-f]{40}", args.commit) and re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid commit/digest")
@@ -231,22 +288,25 @@ def main():
         declarations[class_id] = expected_digest
     copy_database(source, root / "source", table_cache)
     copy_database(old, root / "receiver")
+    receiver_db = db_identity(root / "receiver")
     deadline = time.monotonic() + args.timeout
     with ExitStack() as stack:
         connections = ["--connect=127.0.0.1:42911"]
         if args.receiver_checkpoint:
             require(re.fullmatch(r"[0-9]+:[0-9a-f]{128}:[0-9a-f]{64}", args.receiver_checkpoint), "invalid receiver checkpoint")
             connections.append("--trusted-checkpoint=" + args.receiver_checkpoint)
-        recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile)
+        recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile,
+                     stop_timeout=args.stop_timeout, expected_db=receiver_db)
         before = await_sink([recv], 42922, root, deadline)
         (root / "before.json").write_text(json.dumps(before))
         expected = args.old_tip or rpc(42922, "getPalwNodeStatus")["genesisHash"]
         require(before["sink"] == expected and expected != args.pin, "receiver did not start at expected original state")
         if args.old_tip:
-            initial_status = rpc(42922, "getPalwNodeStatus")
+            initial_epoch = receiver_epoch(42922)
             observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
-        server = start(stack, binary, root/"source", 42911, 42912, donor_args, False, profile)
+        server = start(stack, binary, root/"source", 42911, 42912, donor_args, False, profile,
+                       stop_timeout=args.stop_timeout)
         require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
         if declarations:
             startup_log = (root / "source.log").read_text()
@@ -282,9 +342,9 @@ def main():
                 and args.pin in interval["addedChainBlockHashes"] and not interval["removedChainBlockHashes"]
                 and any(row["acceptingBlockHash"] == args.pin for row in interval["acceptedTransactionIds"]), "acceptance mismatch")
         (root / "accepted.json").write_text(json.dumps(interval))
+        epoch = receiver_epoch(42922)
         if args.old_tip:
-            final_status = rpc(42922, "getPalwNodeStatus")
-            require(initial_status["importSessionEpoch"] == final_status["importSessionEpoch"],
+            require(initial_epoch == epoch,
                     "receiver imported a new pruning generation during branch replacement")
             change = rpc(42922, "getVirtualChainFromBlock", dict(startHash=args.old_tip, includeAcceptedTransactionIds=True))
             removed = change["removedChainBlockHashes"]
@@ -296,13 +356,15 @@ def main():
     # without a donor so a missing import cannot be repaired behind the check.
     with ExitStack() as stack:
         isolated = ["--outpeers=0", *connections[1:]]
-        reopened = start(stack, binary, root/"receiver", 42921, 42922, isolated, args.archival, profile, label="reopened")
+        reopened = start(stack, binary, root/"receiver", 42921, 42922, isolated, args.archival, profile, label="reopened",
+                         stop_timeout=args.stop_timeout, expected_db=receiver_db)
         require(await_sink([reopened], 42922, root, deadline)["sink"] == args.pin, "reopened receiver lost tip")
         require(pinned(42922, args.pin) == actual, "reopened receiver pin differs")
         require(rpc(42922, "getVirtualChainFromBlock", common) == interval, "reopened acceptance mismatch")
         if args.archival:
             archival_samples(42922, actual, auxiliary, expected=samples)
             report["archivalBodiesRechecked"] = True
+        report["receiverImportEpoch"] = receiver_epoch(42922, expected=epoch)
     report["receiverReopened"] = True
     report["exits"] = {name: json.loads((root / (name + "-exit.json")).read_text())
                        for name in ("source", "receiver", "reopened")}

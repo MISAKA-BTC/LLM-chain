@@ -4,11 +4,12 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from palw_isolated_peer_history import RESERVE, archival_samples, observe_removal, stop_owned
+from palw_isolated_peer_history import KILL_WAIT, RESERVE, archival_samples, db_identity, observe_removal, receiver_epoch, start, stop_owned
 
 
 class PeerHistoryTest(unittest.TestCase):
@@ -68,20 +69,119 @@ class PeerHistoryTest(unittest.TestCase):
             with child:
                 self.assertEqual(child.stdout.readline(), b"ready\n")
                 stop_owned(child, record)
-            self.assertEqual(json.loads(record.read_text()),
-                             dict(pid=child.pid, requested=True, returncode=0, groupRemaining=False))
+            result = json.loads(record.read_text())
+            self.assertEqual(result["pid"], child.pid)
+            self.assertTrue(result["requested"])
+            self.assertEqual(result["returncode"], 0)
+            self.assertIsNone(result["exitSignal"])
+            self.assertFalse(result["groupRemaining"] or result["timedOut"] or result["forced"])
+            self.assertLessEqual(result["requestMonotonicNs"], result["waitStartedMonotonicNs"])
+            self.assertLessEqual(result["waitStartedMonotonicNs"], result["waitCompletedMonotonicNs"])
 
     def test_late_crash_surviving_group_or_unrequested_exit_fails(self):
-        for first, code, remaining in [(None, -11, False), (None, 0, True), (0, 0, False)]:
+        for first, code, remaining in [(None, -11, False), (None, 1, False), (None, 0, True), (0, 0, False)]:
             with self.subTest(code=code, remaining=remaining), tempfile.TemporaryDirectory() as tmp:
-                proc = Mock(pid=73)
+                proc = Mock(pid=73, returncode=None)
                 proc.poll.return_value = first
                 proc.wait.return_value = code
                 record = Path(tmp) / "receiver-exit.json"
                 with patch("palw_isolated_peer_history.os.killpg", side_effect=None if remaining else ProcessLookupError):
                     with self.assertRaisesRegex(ValueError, "node shutdown failed"):
                         stop_owned(proc, record)
-                self.assertEqual(json.loads(record.read_text())["returncode"], code)
+                result = json.loads(record.read_text())
+                self.assertEqual(result["returncode"], code)
+                self.assertEqual(result["exitSignal"], -code if code < 0 else None)
+                self.assertEqual(result["groupRemaining"], remaining)
+                self.assertEqual(result["requested"], first is None)
+                if first is not None:
+                    proc.terminate.assert_not_called()
+                    self.assertIsNone(result["requestMonotonicNs"])
+
+    def test_timeout_fails_even_if_cleanup_wait_returns_zero(self):
+        for late, code in [(None, -9), (None, 0), (0, 0)]:
+            with self.subTest(late=late, code=code), tempfile.TemporaryDirectory() as tmp:
+                proc = Mock(pid=73, returncode=None)
+                proc.poll.side_effect = [None, late]
+                proc.wait.side_effect = [subprocess.TimeoutExpired("node", 5), code]
+                record = Path(tmp) / "receiver-exit.json"
+                with patch("palw_isolated_peer_history.os.killpg", side_effect=ProcessLookupError), \
+                     patch("palw_isolated_peer_history.time.monotonic_ns", side_effect=[10, 20, 30, 40, 50]):
+                    with self.assertRaisesRegex(ValueError, "node shutdown failed"):
+                        stop_owned(proc, record, timeout=5)
+                self.assertEqual(proc.wait.call_args_list, [call(timeout=5), call(timeout=KILL_WAIT)])
+                result = json.loads(record.read_text())
+                self.assertTrue(result["timedOut"])
+                self.assertEqual(result["timeoutMonotonicNs"], 30)
+                self.assertEqual(result["forced"], late is None)
+                self.assertEqual(result["exitSignal"], 9 if code == -9 else None)
+                if late is None:
+                    proc.kill.assert_called_once_with()
+                    self.assertEqual(result["killRequestedMonotonicNs"], 40)
+                    self.assertEqual(result["waitCompletedMonotonicNs"], 50)
+                else:
+                    proc.kill.assert_not_called()
+                    self.assertIsNone(result["killRequestedMonotonicNs"])
+                    self.assertEqual(result["waitCompletedMonotonicNs"], 40)
+
+    def test_unreaped_child_leaves_incomplete_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Mock(pid=73, returncode=None)
+            proc.poll.return_value = None
+            proc.wait.side_effect = subprocess.TimeoutExpired("node", 5)
+            record = Path(tmp) / "receiver-exit.json"
+            with self.assertRaises(subprocess.TimeoutExpired):
+                stop_owned(proc, record, timeout=5)
+            result = json.loads(record.read_text())
+            self.assertTrue(result["forced"] and result["killWaitTimedOut"])
+            for field in ("waitCompletedMonotonicNs", "returncode", "groupRemaining"):
+                self.assertIsNone(result[field])
+
+    def test_same_database_required_at_shutdown_and_before_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "receiver"
+            db = app / "misaka-testnet-12/datadir"
+            db.mkdir(parents=True)
+            identity = db_identity(app)
+            with patch("palw_isolated_peer_history.subprocess.Popen") as spawn, \
+                 patch("palw_isolated_peer_history.os.killpg", side_effect=ProcessLookupError):
+                proc = spawn.return_value
+                proc.pid, proc.returncode = 73, None
+                proc.poll.return_value = None
+                proc.wait.return_value = 0
+                for label in ("receiver", "reopened"):
+                    with ExitStack() as stack:
+                        start(stack, "node", app, 1, 2, [], False, label=label, expected_db=identity)
+                    evidence = json.loads((app.parent / (label + "-exit.json")).read_text())
+                    self.assertEqual(evidence["dbBefore"], identity)
+                    self.assertEqual(evidence["dbAfter"], identity)
+                with self.assertRaisesRegex(ValueError, "identity changed during"), ExitStack() as stack:
+                    start(stack, "node", app, 1, 2, [], False, label="replaced", expected_db=identity)
+                    db.rename(db.with_name("original"))
+                    db.mkdir()
+                with self.assertRaisesRegex(ValueError, "identity changed before"), ExitStack() as stack:
+                    start(stack, "node", app, 1, 2, [], False, label="wrong", expected_db=identity)
+                db.rmdir()
+                db.symlink_to(db.with_name("original"), target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "not a real directory"), ExitStack() as stack:
+                    start(stack, "node", app, 1, 2, [], False, label="link", expected_db=identity)
+                self.assertEqual(spawn.call_count, 3)
+
+    def test_same_directory_cannot_hide_a_changed_or_unstable_import_generation(self):
+        status = dict(importSessionAvailable=True, pruningImportStable=True,
+                      importSessionPhase="legacy-stable", importSessionEpoch=0)
+        with patch("palw_isolated_peer_history.rpc", return_value=status):
+            self.assertEqual(receiver_epoch(42922, expected=0), 0)
+            status.update(importSessionPhase="idle", importSessionEpoch=1)
+            with self.assertRaisesRegex(ValueError, "generation differs"):
+                receiver_epoch(42922, expected=0)
+            self.assertEqual(receiver_epoch(42922, expected=1), 1)
+            for field, value in (("importSessionAvailable", False), ("pruningImportStable", False),
+                                 ("importSessionPhase", "utxo-stream"), ("importSessionEpoch", True),
+                                 ("importSessionPhase", "legacy-stable"), ("importSessionEpoch", 0),
+                                 ("importSessionEpoch", 2**64)):
+                with self.subTest(field=field), patch.dict(status, {field: value}):
+                    with self.assertRaisesRegex(ValueError, "unstable receiver"):
+                        receiver_epoch(42922, expected=1)
 
     def test_requires_live_removal_of_original_selected_block(self):
         client = Mock(buf=b"frames")
