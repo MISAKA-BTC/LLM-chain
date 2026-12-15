@@ -4199,9 +4199,13 @@ impl VirtualStateProcessor {
         let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
             return Ok(None);
         };
-        // PALW replay begins with an empty state before its first mapped
-        // native block. There is no selected authority state at that point.
-        if state.last_point().is_none() && self.evm_pq_launch.is_some_and(|p| point.daa_score < p.activation_daa) {
+        // The historical readers also allow the initial state without a
+        // last point when it represents genesis. A later missing parent
+        // point must still fail selected-parent authentication.
+        if selected_parent == self.genesis.hash
+            && state.last_point().is_none()
+            && self.evm_pq_launch.is_some_and(|p| point.daa_score < p.activation_daa)
+        {
             return Ok(None);
         }
         let header = self.headers_store.get_header(selected_parent)

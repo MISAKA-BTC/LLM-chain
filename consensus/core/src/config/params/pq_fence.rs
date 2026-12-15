@@ -397,7 +397,7 @@ impl CheckedFence {
 
     /// A branch beyond the cut must inherit its own receipt. The crossing
     /// inventory is only used at the crossing and is never reused here.
-    pub fn prepare_continued_step(
+    fn prepare_continued_step(
         &self,
         header: &Header,
         state: &PalwChainStateV2,
@@ -740,11 +740,6 @@ mod tests {
                 assert_eq!(next_step, checked.prepare_step(&child_header, &cold, &after, next_point).unwrap().unwrap());
                 assert_eq!(next_step.insertion(&cold, &next_point, next.evm_pq_launch), Ok(None));
                 assert!(checked.prepare_continued_step(&child_header, &parent, next_point).is_err());
-                let foreign = CheckedFence { id: h(132), ..checked };
-                assert_eq!(
-                    foreign.prepare_continued_step(&child_header, &cold, next_point),
-                    Err("wrong or missing parent PQ receipt"),
-                );
                 let undone = revert_delta_v2(&cold, &restored, &params).unwrap();
                 assert_eq!(undone.state_root(), parent.state_root());
                 assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
@@ -752,6 +747,11 @@ mod tests {
                 assert_eq!(
                     checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),
                     Ok(Some(step)),
+                );
+                let foreign = CheckedFence { id: h(132), ..checked };
+                assert_eq!(
+                    foreign.prepare_continued_step(&child_header, &cold, next_point),
+                    Err("wrong or missing parent PQ receipt"),
                 );
                 let mut wrong = restored.clone();
                 if let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &mut wrong.entries[0] {
