@@ -19,6 +19,8 @@ MARKET_COUNTS = (
 )
 RIGHT_FIELDS = ("id", "kind", "asset", "owner", "quantity", "terms")
 OBLIGATION_FIELDS = ("id", "asset", "beneficiary", "liableParty", "quantity", "contract", "dueDaa", "status", "reader")
+REGISTRATION_FIELDS = ("owner", "recipient", "pqKey", "statement", "legacySignature", "pqPossessionSignature",
+                       "verificationReceipt")
 
 
 def template():
@@ -70,6 +72,7 @@ def _market(row):
     _keys(row, ("reconciliation", *MARKET_COUNTS), "market reconciliation fields")
     _hash(row["reconciliation"], 64, "market reconciliation evidence")
     for count in MARKET_COUNTS:
+        _require(row[count] is not None, "market reconciliation count missing")
         _daa(row[count], "market reconciliation count")
         _require(row[count] == 0, "legacy market settlement incomplete")
 
@@ -106,7 +109,7 @@ def check(data):
 
     registrations = _rows(
         migration["registrations"],
-        ("owner", "recipient", "pqKey", "statement", "legacySignature", "pqPossessionSignature", "verificationReceipt"),
+        REGISTRATION_FIELDS,
         "owner registration", key="owner",
     )
     recipient_keys = set()

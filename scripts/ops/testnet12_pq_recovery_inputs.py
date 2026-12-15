@@ -249,8 +249,10 @@ def compare_enrollment(packet, audit_bytes, *, audit_sha256, selected_parent, se
     _hex(audit_sha256, 32, "independent audit SHA-256")
     if hashlib.sha256(audit_bytes).hexdigest() != audit_sha256:
         raise ValueError("enrollment audit: independent SHA-256 pin mismatch")
-    if type(packet) is not dict or packet.get("enrollmentEvidence") != audit_sha256 or "recovery" not in packet:
+    if type(packet) is not dict or packet.get("enrollmentEvidence") is None or "recovery" not in packet:
         raise ValueError("preparation: missing recovery data or enrollment audit reference")
+    if packet["enrollmentEvidence"] != audit_sha256:
+        raise ValueError("preparation: enrollment audit reference mismatch")
     data = packet["recovery"]
     n, quorum = _check_commitments(data)
 

@@ -180,7 +180,7 @@ class RecoveryEnrollmentAuditTest(unittest.TestCase):
         self.assertEqual(report["declared_remaining_transient_mass"]["activation"], 9_600)
         with self.assertRaisesRegex(ValueError, "SHA-256 pin mismatch"):
             self.compare(audit_pin="ab" * 32)
-        with self.assertRaisesRegex(ValueError, "enrollment audit reference"):
+        with self.assertRaisesRegex(ValueError, "enrollment audit reference mismatch"):
             self.compare(packet_pin="ab" * 32)
         with self.assertRaisesRegex(ValueError, "wrong selected_parent"):
             self.compare(parent=digest(84))

@@ -113,6 +113,25 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected submission shape"):
             prep.gaps(origin, pending)
 
+    def test_gaps_visits_submitted_rows_even_when_template_has_no_row(self):
+        origin, packet = setup_packet()
+        packet["assets"]["inventory"]["rights"][0]["terms"] = None
+        packet["assets"]["migration"]["obligations"][0]["dueDaa"] = None
+        packet["assets"]["migration"]["registrations"][0]["pqKey"] = None
+        packet["ownerRecords"][0]["rights"] = None
+        result = prep.gaps(origin, packet)
+        self.assertCountEqual(result["missingFields"], [
+            "assets.inventory.rights[0].terms",
+            "assets.migration.obligations[0].dueDaa",
+            "assets.migration.registrations[0].pqKey",
+            "ownerRecords[0].rights",
+        ])
+        self.assertEqual(prep.safe_reason(FileNotFoundError(2, "missing", "sensitive-file-name")),
+                         "required evidence file missing")
+        packet["assets"]["inventory"]["rights"][0]["unknown"] = "sensitive-example"
+        with self.assertRaisesRegex(ValueError, "unexpected submission shape"):
+            prep.gaps(origin, packet)
+
     def test_market_audit_is_for_the_parent_only(self):
         origin, _ = setup_packet()
         cp = origin["checkpoint"]

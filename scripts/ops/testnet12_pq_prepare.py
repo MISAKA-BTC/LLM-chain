@@ -14,6 +14,8 @@ import testnet12_pq_migration_inputs as migration
 import testnet12_pq_recovery_inputs as recovery
 
 NETWORK = "testnet-12"
+OWNER_RECORD_FIELDS = ("owner", "rights", "statement", "verificationReceipt", "network", "genesis", "checkpoint",
+                       "nonce", "deadlineDaa", "recipient", "pqKey")
 INDEPENDENT_DIGEST_FIELDS = ("inventorySha256", "archiveSha256", "marketSha256", "enrollmentSha256")
 
 
@@ -467,9 +469,7 @@ def migration_inputs(origin, packet):
     authorized_owners = set()
     gate.require(type(packet["ownerRecords"]) is list, "invalid owner records")
     for row in packet["ownerRecords"]:
-        gate.require(type(row) is dict and set(row) == {"owner", "rights", "statement", "verificationReceipt",
-                     "network", "genesis", "checkpoint", "nonce", "deadlineDaa", "recipient", "pqKey"},
-                     "wrong owner evidence fields")
+        migration._keys(row, OWNER_RECORD_FIELDS, "wrong owner evidence fields")
         migration._hash(row["owner"], 128, "invalid owner")
         match = by_owner.get(row["owner"])
         gate.require(match and all(row[k] == match[k] for k in ("recipient", "pqKey", "statement", "verificationReceipt"))
@@ -494,6 +494,14 @@ def gaps(origin, packet):
     """List missing public fields without echoing supplied values or inferring a zero balance."""
     skeleton = check_source(origin, packet)
     missing = []
+    row_fields = {
+        "assets.inventory.rights": migration.RIGHT_FIELDS,
+        "assets.migration.rights": (*migration.RIGHT_FIELDS, "disposition", "recipient"),
+        "assets.inventory.obligations": migration.OBLIGATION_FIELDS,
+        "assets.migration.obligations": migration.OBLIGATION_FIELDS,
+        "assets.migration.registrations": migration.REGISTRATION_FIELDS,
+        "ownerRecords": OWNER_RECORD_FIELDS,
+    }
 
     def visit(form, submitted, prefix):
         if isinstance(form, dict):
@@ -510,10 +518,12 @@ def gaps(origin, packet):
                 gate.require(len(form) == len(submitted), "missing native reward links")
                 for i, row in enumerate(submitted):
                     visit(form[i], row, f"{prefix}[{i}]")
-            elif form and prefix in ("assets.inventory.rights", "assets.migration.rights"):
-                check_positions(origin, submitted)
+            elif prefix in row_fields:
+                row_form = dict.fromkeys(row_fields[prefix])
                 for i, row in enumerate(submitted):
-                    visit(form[0], row, f"{prefix}[{i}]")
+                    visit(row_form, row, f"{prefix}[{i}]")
+                if form:
+                    check_positions(origin, submitted)
         elif submitted is None:
             missing.append(prefix)
 
@@ -578,7 +588,9 @@ def market_summary(origin, report):
 
 
 def safe_reason(error):
-    # Parser exceptions may contain portions of a submitted file.
+    # Parser and filesystem exceptions may contain submitted values or paths.
+    if isinstance(error, FileNotFoundError):
+        return "required evidence file missing"
     if type(error) is ValueError and re.fullmatch(r"[a-zA-Z0-9 _.:,-]{1,140}", str(error)):
         return str(error)
     return "invalid or unavailable evidence"

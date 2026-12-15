@@ -80,6 +80,13 @@ class MigrationInputsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(data)
 
+    def test_unsubmitted_market_count_is_distinct_from_positive_or_invalid_count(self):
+        for value, reason in ((None, "count missing"), (1, "settlement incomplete"), (False, "reconciliation count$")):
+            data = fixture()
+            data["inventory"]["market"]["unpaidFees"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, reason):
+                check(data)
+
     def test_rejects_altered_or_ambiguous_original_liabilities(self):
         for key, value in (("dueDaa", True), ("dueDaa", 2), ("status", "pending"), ("reader", digest(59))):
             data = fixture()
