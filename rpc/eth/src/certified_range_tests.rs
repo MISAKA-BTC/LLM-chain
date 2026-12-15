@@ -9,6 +9,7 @@ enum Call {
     Tag(String),
     Logs(u64, u64),
     Fees(u64),
+    Account(BlockId),
 }
 struct Provider {
     safe: Option<u64>,
@@ -59,6 +60,14 @@ impl EthProvider for Provider {
     }
     async fn latest_account(&self, _: [u8; 20]) -> EthResult<Option<EvmAccountSnapshot>> {
         unreachable!()
+    }
+    async fn account_at(&self, _: [u8; 20], selector: BlockId) -> EthResult<Option<EvmAccountSnapshot>> {
+        self.calls.lock().unwrap().push(Call::Account(selector));
+        if self.read_fault {
+            Err(EthRpcError::server("requested historical state unavailable"))
+        } else {
+            Ok(None)
+        }
     }
     async fn eth_call(&self, _: EthCallRequest, _: BlockId) -> EthResult<Vec<u8>> {
         unreachable!()
@@ -213,5 +222,31 @@ async fn certified_range_real_zero_number_is_distinct_from_an_absent_head() {
             *provider.calls.lock().unwrap(),
             vec![Call::Tag(tag.into()), Call::Tag(tag.into()), Call::Logs(0, 0), Call::Tag(tag.into()), Call::Fees(0)]
         );
+    }
+}
+
+#[tokio::test]
+async fn historical_account_read_error_is_distinct_from_a_verified_empty_account() {
+    let address = format!("0x{}", "11".repeat(20));
+    let hash = format!("0x{}", "a7".repeat(32));
+    for (selector, expected) in [
+        (json!("0x6ef9"), BlockId::Number(28_409)),
+        (json!({"blockNumber":"0x6ef9"}), BlockId::Number(28_409)),
+        (json!({"blockHash":hash,"requireCanonical":true}), BlockId::Hash { hash: [0xa7; 32], require_canonical: true }),
+    ] {
+        for method in ["eth_getBalance", "eth_getTransactionCount"] {
+            for read_fault in [false, true] {
+                let provider = Arc::new(Provider { safe: None, finalized: None, read_fault, calls: Mutex::new(Vec::new()) });
+                let answer = reply(provider.clone(), method, json!([address, selector])).await;
+                assert_eq!(*provider.calls.lock().unwrap(), vec![Call::Account(expected.clone())]);
+                if read_fault {
+                    assert_eq!(answer["error"]["code"], codes::SERVER_ERROR);
+                    assert!(answer.get("result").is_none());
+                } else {
+                    success(&answer);
+                    assert_eq!(answer["result"], "0x0");
+                }
+            }
+        }
     }
 }
