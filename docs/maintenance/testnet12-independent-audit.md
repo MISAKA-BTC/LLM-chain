@@ -112,7 +112,7 @@ BASEは直接失格。別途14時11分〜16時11分 JST のREAL 21件では、�
 
 - 選択親の `palw_capacity_audit_candidates_v1` と `palw_audit_pool_of_claim_v1` が元契約・対象者・受領済み席を照合する。候補なしには複数の理由がある。
 - `kaspad/src/palw_audit_duty.rs` が順番・再実行・判定を処理し、受領票をCourtキューで運ぶ。ローカル再現・送出と台帳受理を分ける。
-- `audit_status_of_v1` と `PalwAuditStatusV1::has_v1` で監査者別、`audited_at_v1` で定足数到達、`palw_capacity_audit_gate_v1` で期限の意味を照合。履歴は選択親とClaim IDを固定してbranch切替・再起動・両IBDで比較する。通常RPCの人数取得と実台帳での旧責任の再開・成熟は未確認。新規採掘のMAD2許可を旧契約の完了根拠にしない。
+- `audit_status_of_v1` と `PalwAuditStatusV1::has_v1` で監査者別、`audited_at_v1` で定足数到達、`palw_capacity_audit_gate_v1` で期限の意味を照合。履歴は選択親とClaim IDを固定してbranch切替・再起動・両IBDで比較する。人数の表示は下記T12-OPS-010で追加。実台帳での旧責任の再開・成熟は未確認。新規採掘のMAD2許可を旧契約の完了根拠にしない。
 
 ## T12-STUDIO-007　Linux debの既定起動（高）
 
@@ -127,13 +127,22 @@ Linux x86_64、rustc 1.93.0、ネットワーク分離、環境変数初期化�
 - 統合版 `741663a5b` と `a5ffe51d0` は、Producerの実際のprefill幅、capture、checkpoint、語彙、Job長、回答、witnessと管理ファイルを見積もり、推論前に同一プロセスの保存枠を確保する。容量指定時は既存のPalwRetained予算を使い、書込み済みの量は次の完全走査まで保留する。未指定時は同一ボリュームの進行中予約と最低空きの両方を照合する。親と公開原資要求の再確認、書込直前の実サイズ検査、必須資料が保存できない場合の提出停止を維持する。
 - 事前値は推定。未知の語彙とIRのfallbackで過大になる可能性がある。witness等の実データが想定を超える場合、他プロセスの消費、I/O障害は保存時にも判定する。別プロセスの予約は集約していない。
 - `c70d59f16` と `a5ffe51d0` は通常の非drill・非riderのbackend.execute呼出直前に `PALW_PRODUCER_INFERENCE_STARTED` を出す。演算器内部の最初の命令時刻とは区別する。ホスト内単調時計、プロセス、genesis、bond、class、Job、anchor、選択親、Blue、import世代、取得できる原資要求を記録する。代理値、再起動、同一親での再試行を合格に数えない。leaseとROLE世代が不明な行は空欄で `qualification=false`。600秒判定には通常Minerの正規の連続2 Job・選択履歴との突合が必要。
-- Macの部品試験は `round31/ret41.dZfhDhTS/test.log` で25件成功。既存依存を読む独立rustc試験で、容量モジュール、見積、予約と観測条件を対象とした。通常ノード全体・8台の証明には使わない。
+- `bf20a304a` は書き込み前に並行する予約の残量と物理余裕を合算し、回収後の再予約を維持。Macの部品試験は `round31/ret41.njW1uP4f/test.log` で26件成功。走査と同時の保存、部分ファイル、走査失敗と復旧を含む。既存依存を読む独立rustc試験で、容量モジュール、見積、予約と観測条件を対象とした。通常ノード全体・8台の証明には使わない。
 
 ## T12-RPC-009　旧ClaimのG14受付表示と現在の採掘認可（中）
 
 公開4台の選択DAA 30,328・評価30,329で旧Claim 4件がG14側は許可、同じBASEのMAD2採掘認可は偽。監査元は `reviewed/check-contracts.py`。選択DAA 30,324の1 sompi診断候補24件に以前の4候補が含まれていても、初回復旧・準備、EXEC/PANEL/ROLE Ready、jointReady、MAD2は未成立。承認済み条件・鍵拘束・認可は別々に確認する。
 
-`3a1f57db4` は旧Claimの `newAttemptOfClassNow` を互換のまま残し、`newAttemptOfClassNowScope` でG14経路に限定した表示と明示する。`miningAuthorization` は同じ状態と評価DAA、同じ発効境界で共通モデルの採掘認可と保留理由を返す。個々のbond、容量、抽選、受賞は保証しない。旧Claim境界・採掘認可・保存枠・履歴読取・pruningをLinuxの `ret42` に集約。公開反映と4台での照合は未実施。
+`3a1f57db4` は旧Claimの `newAttemptOfClassNow` を互換のまま残し、`newAttemptOfClassNowScope` でG14経路に限定した表示と明示する。`miningAuthorization` は同じ状態と評価DAA、同じ発効境界で共通モデルの採掘認可と保留理由を返す。個々のbond、容量、抽選、受賞は保証しない。旧Claim境界・採掘認可・保存枠・履歴読取・pruningをLinuxの `ret43` に集約。公開反映と4台での照合は未実施。
+
+## T12-OPS-010　旧Claimの追加監査者不足（高）
+
+公開監査の `reviewed/check-capacity.py` はDAA 30,330〜30,331の状態資料と容量監査表を照合し、旧15件がすべて1/2、別の旧Final 6件が2/2と報告した。15件の提出者は :5。Panel :7、受領済み監査者 :0 が8件、逆が7件。稼働中の3つのbondのうち、残る1票に使えるものはない。bondは実際の照合ではtxidを含めて識別する。追加の独立監査者の可用性は未確認。
+
+- `527d0e98d` は旧Claimの `claim-lifecycle.capacityAudit` で元の受付DAAに対する必要数と有効な受領数、充足DAAを返す。未達のときだけ既存の監査候補から受領者を除いた `additionalEligibleBonds` を併記。非該当と不明を未受領0件から区別する。
+- `0cac27646` の `scripts/drills/testnet12_lifecycle_preflight.py` では候補マニフェストに `legacyCapacityAudit` を指定すると、選択ブロック `block`、台帳観測から取得した稼働名簿 `activeBonds`（txid:indexの配列）、`claimIds`（1〜64件）を読み込む。4台でtip、評価DAAと受領状況を照合し、対象ごとに不足数を記録。入力がない会期では未計測。結果は旧責任の診断だけに使用し、新規Jobの開始可否に混ぜない。
+- 開始時の鍵・支払可能UTXO・資料取得・再実行・受付を保証しない。元のヘッダー・Job・artifact・選択状態を揃えた上で、追加適格者による通常監査の実行と4台の状態、精算の観測が残る。代理署名・選出変更・期限変更は未実施。
+- Python回帰27件成功。15件の不足、別の6件の充足、追加候補がある場合、別枝、別DAA、名簿重複を模擬。実網観測の再現成功には数えない。
 
 ## 事前移行V1・復旧搬送V2　隔離実装の再監査
 
