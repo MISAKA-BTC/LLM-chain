@@ -504,8 +504,20 @@ impl PruningProcessor {
         let store = self.palw_state_v2_store.read().clone();
         for (stage, snapshot) in [("snapshot", Some(point)), ("tip", None)] {
             let started = Instant::now();
-            let hit = store.collect_court_pins(&bundle.state, snapshot, &mut pins)
-                .map_err(|e| format!("Court pin {stage} after {} ms: {e}", started.elapsed().as_millis()))?;
+            let result = store.collect_court_pins(&bundle.state, snapshot, &mut pins);
+            if let Err(kaspa_database::prelude::StoreError::LocalResourceUnavailable(_)) = &result {
+                // Keep the verified pins, not two complete states. Snapshot is
+                // first, so this can either finish tip early or release snapshot.
+                let other = snapshot.is_none().then_some(point);
+                if store.release_resident_court_pins(other, &mut pins).map_err(|e| format!("Court pin peer row: {e}"))? {
+                    info!("Court pin {stage} at {point}: released exclusive opposite row, retrying once");
+                    let hit = store.collect_court_pins(&bundle.state, snapshot, &mut pins)
+                        .map_err(|e| format!("Court pin {stage} retry after {} ms: {e}", started.elapsed().as_millis()))?;
+                    info!("Court pin {stage} retry at {point}: resident={hit}, union={}, elapsed_ms={}", pins.len(), started.elapsed().as_millis());
+                    return Ok(pins);
+                }
+            }
+            let hit = result.map_err(|e| format!("Court pin {stage} after {} ms: {e}", started.elapsed().as_millis()))?;
             info!("Court pin {stage} at {point}: resident={hit}, union={}, elapsed_ms={}", pins.len(), started.elapsed().as_millis());
         }
         Ok(pins)
