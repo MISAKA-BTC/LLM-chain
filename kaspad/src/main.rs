@@ -108,5 +108,10 @@ pub fn main() {
     Arc::new(Signals::new(&core)).init();
 
     core.run();
-    info!("Kaspad has stopped...");
+    kaspa_utils::shutdown_trace::record(format_args!("event=core_run_returned"));
+    drop(core);
+    // Only the parent can attest to process exit and the exit code. A
+    // service join may have failed, and OS resources can still be live.
+    info!("Kaspad main is returning; process exit pending");
+    kaspa_utils::shutdown_trace::record(format_args!("event=main_returning"));
 }
