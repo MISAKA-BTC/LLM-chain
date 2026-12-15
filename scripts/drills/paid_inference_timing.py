@@ -250,7 +250,8 @@ def measure_model_cadence(rows, review):
                 bootId=review['bootId'], clock=review['clock'], genesis=review['genesis'], network=review['network'],
                 reservations=list(expected), reservationStartsNs=[first[key] for key in expected],
                 executionAnchors=list(anchors), startsNs=starts, intervalsNs=intervals, phases=details,
-                p50Ns=percentile(50), p95Ns=percentile(95), maxNs=max(ordered, default=None), targetNs=limit,
+                p50Ns=percentile(50), p95Ns=percentile(95), p99Ns=percentile(99),
+                maxNs=max(ordered, default=None), targetNs=limit,
                 exceededIntervals=breaches, insufficientPhases=insufficient, edgeGapsNs=gaps, status=status)
 
 

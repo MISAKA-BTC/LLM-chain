@@ -91,6 +91,19 @@ class ModelCadence(unittest.TestCase):
                            network='network', clock='CLOCK_MONOTONIC', bootId='boot',
                            phases={'before': [1, boundary], 'fault': [boundary, 20 + 5 * self.limit]})
 
+    def test_nearest_rank_p99_is_distinct_from_p95_and_max(self):
+        jobs, rows = [], []
+        start = 10
+        for i in range(101):
+            start += i
+            job = dict(self.review['jobs'][0], reservation=f'job-{i}', execClose=f'anchor-{i}')
+            jobs.append(job)
+            rows.append(dict(self.rows[0], job_id=job['reservation'], execution_anchor=job['execClose'],
+                             host_monotonic_ns=str(start)))
+        review = dict(self.review, jobs=jobs, phases={'all': [1, start]})
+        result = measure_model_cadence(rows, review)
+        self.assertEqual([result[key] for key in ('p50Ns', 'p95Ns', 'p99Ns', 'maxNs')], [50, 95, 99, 100])
+
     def test_boundary_breach_cannot_be_hidden_by_phase_split_or_retry(self):
         result = measure_model_cadence(self.rows, self.review)
         self.assertEqual(result['status'], 'OBSERVED_WITHIN_TARGET')
