@@ -1479,6 +1479,62 @@ mod dns_observation_generation_tests {
     }
 
     #[tokio::test]
+    async fn t12_wallet_balances33_deducts_one_bond_across_four_reports() {
+        use crate::utxo::{UtxoContextBinding, UtxoIterator};
+        use kaspa_consensus_client::UtxoEntry;
+        use kaspa_consensus_core::tx::TransactionOutpoint;
+
+        // balances33/d/pair.json reports only aggregate coinbase values. Use synthetic
+        // outpoints and split the mature coinbase subtotal across the reported count.
+        const DAA: u64 = 30_626;
+        const TOTAL: u64 = 236_312_417_719_368;
+        const BOND: u64 = 3_119_145_986_560;
+        const OTHER: u64 = 16_878_974_280_140;
+        const COINS: u64 = 1_580;
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let processor = UtxoProcessor::new(None, Some(network), None, Some(Channel::unbounded()));
+        processor.mock_set_connected(true);
+        processor.inner.current_daa_score.store(DAA, Ordering::SeqCst);
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let point = |n: u64| {
+            let mut bytes = [0; 64];
+            bytes[..8].copy_from_slice(&n.to_le_bytes());
+            TransactionOutpoint::new(TransactionId::from_bytes(bytes), 0)
+        };
+        let coins = TOTAL - BOND - OTHER;
+        for n in 1..=COINS + 2 {
+            let (amount, block_daa_score) = match n {
+                1 => (BOND, 2_737),
+                2 => (OTHER, 5_300),
+                _ => (coins / COINS + if n == 3 { coins % COINS } else { 0 }, 20_000),
+            };
+            let entry = UtxoEntry {
+                address: None,
+                outpoint: point(n).into(),
+                amount,
+                script_public_key: ScriptPublicKey::new(0, Default::default()),
+                block_daa_score,
+                is_coinbase: n > 2,
+            };
+            context.insert(entry.into(), DAA, false).await.unwrap();
+        }
+        // Isolate only the reported collateral. The residual is not a live spendability estimate.
+        let bond = point(1);
+        processor.mock_set_palw_locks(vec![format!("{}:0", bond.transaction_id); 4]);
+        for _ in 0..2 {
+            let balance = context.update_balance().await.unwrap();
+            assert_eq!((balance.mature_total, balance.mature_restricted), (Some(TOTAL), Some(BOND)));
+            assert_eq!((balance.mature, balance.mature_utxo_count), (233_193_271_732_808, 1_581));
+        }
+        let selected: HashSet<TransactionOutpoint> = UtxoIterator::new(&context).map(|entry| entry.outpoint().into()).collect();
+        assert_eq!(selected.len(), 1_581);
+        assert!(!selected.contains(&bond));
+        assert!(processor.check_palw_inputs([bond]).is_err());
+        assert_eq!(context.mature_utxo_size(), 1_581);
+        assert_eq!(context.spendable_range(1_580, 1_582).len(), 1);
+    }
+
+    #[tokio::test]
     #[ignore = "requires the offline audit fixture identified by T12_WALLET_OVERLAP"]
     async fn t12_wallet_audit_overlap_matches_cli_spendability() {
         use crate::utxo::{UtxoContextBinding, UtxoIterator};
