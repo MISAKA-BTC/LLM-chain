@@ -187,9 +187,12 @@ def attach_post_inventory(origin, directory):
     market_summary(dict(origin, checkpoint=child), report)
     gate.require(report["daa"] == cp["daa"], "wrong accounting point")
     holdings = [dict(asset=r["line"], owner=r["legacyOwner"], quantity=r["atoms"]) for r in report["legacyHoldings"]]
-    return dict(origin, postInventory=dict(captureSha256=digest, marketSha256=report_sha,
-                child=child["block"], exportSha256=carriage["sha256"], holdings=holdings,
-                legacyLines=[m["line"] for m in report["models"] if m["convertedAmounts"] is not None]))
+    inventory = dict(captureSha256=digest, marketSha256=report_sha,
+                     child=child["block"], exportSha256=carriage["sha256"], holdings=holdings,
+                     legacyLines=[m["line"] for m in report["models"] if m["convertedAmounts"] is not None])
+    if report["queuedNativePayouts"]:
+        inventory["queuedNativePayouts"] = report["queuedNativePayouts"]
+    return dict(origin, postInventory=inventory)
 
 
 def archive_pin(origin):
@@ -214,6 +217,64 @@ def archive_result(origin, report):
     # Never fill independent inventory, owner consent or EVM order counts from these counters.
     return dict(scope=report["scope"], reconciliation=report["reconciliation"],
                 independentOrderAuditVerified=False, marketSettlementVerified=False)
+
+
+def independent_templates(origin):
+    """Leave the independently obtained values blank and prefill only the pinned identities."""
+    pin = archive_pin(origin)
+    packet = blank(origin)
+    inventory = {k: packet["assets"]["inventory"][k] for k in ("coverage", "rights", "obligations")}
+    payout_links = [dict(key=row["key"], payee=row["payee"], obligationId=None, beneficiary=None,
+                         verificationReceipt=None)
+                    for row in origin["postInventory"].get("queuedNativePayouts", [])]
+    return dict(inventory=dict(pin=pin, inventory=inventory, rewardLinks=packet.get("rewardLinks", []),
+                               payoutLinks=payout_links),
+                market=dict(pin=pin, archiveReportSha256=None, acceptedHistorySha256=None,
+                            settlementHistorySha256=None, **dict.fromkeys(migration.MARKET_COUNTS)))
+
+
+def compare_migration_exports(origin, packet, inventory_export, archive_export, market_export):
+    """Compare independently acquired projections; their source records still need authentication."""
+    independent, inventory_sha = inventory_export
+    archive, archive_sha = archive_export
+    market, market_sha = market_export
+    pin = archive_pin(origin)
+    migration._keys(independent, ("pin", "inventory", "payoutLinks", "rewardLinks"), "independent inventory report")
+    migration._keys(market, ("pin", "archiveReportSha256", "acceptedHistorySha256", "settlementHistorySha256",
+                             *migration.MARKET_COUNTS), "independent market report")
+    gate.require(all(encoded(report["pin"]) == encoded(pin) for report in (independent, market)),
+                 "independent report checkpoint mismatch")
+    gate.require(inventory_sha == packet["inventoryEvidence"], "independent inventory digest mismatch")
+    inventory = packet["assets"]["inventory"]
+    migration.compare_inventory(inventory, independent["inventory"])
+    gate.require(encoded(independent["rewardLinks"]) == encoded(packet.get("rewardLinks", [])),
+                 "reward links differ from independent export")
+    obligations = {row["id"]: row for row in inventory["obligations"]}
+    payouts = {row["key"]: row for row in origin["postInventory"].get("queuedNativePayouts", [])}
+    links = migration._rows(independent["payoutLinks"], ("key", "obligationId", "payee", "beneficiary",
+                            "verificationReceipt"), "independent payout link", key="key")
+    gate.require(links.keys() == payouts.keys(), "incomplete independent native payout links")
+    for key, link in links.items():
+        migration._hash(link["verificationReceipt"], 64, "missing payout verification evidence")
+        migration._hash(link["obligationId"], 128, "missing payout obligation id")
+        debt = obligations.pop(link["obligationId"], None)
+        gate.require(debt and link["payee"] == payouts[key]["payee"] and
+                     link["beneficiary"] == debt["beneficiary"] and debt["quantity"] == payouts[key]["sompi"],
+                     "native payout differs from preserved obligation")
+
+    archive_result(origin, archive)
+    gate.require(market["archiveReportSha256"] == archive_sha and market_sha == inventory["market"]["reconciliation"],
+                 "market reconciliation digest mismatch")
+    for field in ("acceptedHistorySha256", "settlementHistorySha256"):
+        migration._hash(market[field], 64, "missing independent market history evidence")
+    gate.require(len({inventory_sha, archive_sha, market_sha, market["acceptedHistorySha256"],
+                      market["settlementHistorySha256"]}) == 5, "distinct independent records required")
+    for count in migration.MARKET_COUNTS:
+        migration._daa(market[count], "independent market history count")
+        gate.require(market[count] == inventory["market"][count] and
+                     (count not in archive or market[count] == archive[count]), "independent market history differs")
+    return dict(independentInventoryCompared=True, nativePayoutObligationsCompared=len(links),
+                independentMarketHistoryCompared=True, marketSettlementVerified=False)
 
 
 def attach_vesting(origin, directory):
@@ -447,8 +508,11 @@ def market_summary(origin, report):
                          0 < int(amounts["realSompi"]) + int(amounts["virtualSompi"]) < 2**128,
                          "market reserve mismatch")
             gate.require(int(amounts["holderAtoms"]) == holders.get(line, 0), "POSITION totals differ")
-    for payout in report["queuedNativePayouts"]:
+    payouts = migration._rows(report["queuedNativePayouts"], ("key", "payee", "sompi"), "native payout", key="key")
+    for payout in payouts.values():
+        migration._hash(payout["payee"], 128, "invalid legacy payee")
         migration._quantity(payout["sompi"], "invalid legacy payout")
+        gate.require(int(payout["sompi"]) < 2**64, "native payout exceeds u64")
     return dict(scope="parent_palw_inventory_only", marketSettlementVerified=False, parentDaa=report["daa"],
                 modelLines=len(models), legacyHoldings=len(seen), distinctLegacyOwners=len({o for _, o in seen}),
                 retainedClaims=len(report["retainedClaims"]),
@@ -468,6 +532,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--post-directory", type=Path)
+    parser.add_argument("--independent-inventory", type=Path,
+                        help="separate JSON with pin, inventory (coverage, rights, obligations), payoutLinks and rewardLinks")
+    parser.add_argument("--recorded-market-history", type=Path, help="same-pin t12-market-close JSON")
+    parser.add_argument("--independent-market-history", type=Path,
+                        help="same-pin JSON with archiveReportSha256, acceptedHistorySha256, settlementHistorySha256 and seven counts")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--capture-post", nargs=4, type=int, metavar="PORT")
@@ -476,12 +545,16 @@ def main():
     mode.add_argument("--check-enrollment", type=Path, help="check only recovery roster, plan and declared capacity")
     mode.add_argument("--check-migration", type=Path, help="check only old ownership, evidence and dispositions")
     mode.add_argument("--check", type=Path)
+    mode.add_argument("--check-independent", type=Path, help="joint check requiring three independent comparison files")
+    mode.add_argument("--independent-templates", action="store_true", help="print inventory and market report templates")
     mode.add_argument("--gaps", type=Path)
     mode.add_argument("--market", type=Path)
     mode.add_argument("--archive-pin", action="store_true")
     mode.add_argument("--archive-report", type=Path)
     args = parser.parse_args()
-    result = dict(activationAllowed=False, signaturesVerified=False, ledgerWrites=False)
+    result = dict(activationAllowed=False, signaturesVerified=False, ledgerWrites=False,
+                  independentInventoryCompared=False, independentMarketHistoryCompared=False,
+                  marketSettlementVerified=False)
     try:
         if args.capture:
             capture_local(args.capture, args.directory)
@@ -502,10 +575,22 @@ def main():
         if args.template:
             print(json.dumps(blank(origin), indent=2, allow_nan=False))
             return 0
-        if args.check:
-            packet, digest = load(args.check)
+        if args.independent_templates:
+            print(json.dumps(independent_templates(origin), indent=2, allow_nan=False))
+            return 0
+        paths = (args.independent_inventory, args.recorded_market_history, args.independent_market_history)
+        exports = None
+        if args.check_independent or any(paths):
+            gate.require(args.check or args.check_migration or args.check_independent,
+                         "independent comparison files require a migration check")
+            gate.require(all(paths), "independent inventory, recorded and independent market history required")
+            exports = tuple(load(path) for path in paths)
+        if args.check or args.check_independent:
+            packet, digest = load(args.check or args.check_independent)
             gate.require("postInventory" in origin, "post-state inventory required for migration check")
-            result.update(review(origin, packet), inputSha256=digest, postInventoryCompared=True)
+            review_result = review(origin, packet)
+            compared = compare_migration_exports(origin, packet, *exports) if exports else {}
+            result.update(review_result, **compared, inputSha256=digest, postInventoryCompared=True)
         elif args.check_enrollment:
             packet, digest = load(args.check_enrollment)
             result.update(scope="offline_enrollment_only", recovery=enrollment_inputs(origin, packet),
@@ -513,7 +598,9 @@ def main():
         elif args.check_migration:
             packet, digest = load(args.check_migration)
             gate.require("postInventory" in origin, "post-state inventory required for migration check")
-            result.update(scope="offline_migration_only", assets=migration_inputs(origin, packet),
+            assets = migration_inputs(origin, packet)
+            compared = compare_migration_exports(origin, packet, *exports) if exports else {}
+            result.update(scope="offline_migration_only", assets=assets, **compared,
                           inputSha256=digest, captureSha256=origin["captureSha256"], enrollmentChecked=False)
         elif args.gaps:
             packet, _ = load(args.gaps)

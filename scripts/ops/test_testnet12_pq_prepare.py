@@ -1,10 +1,13 @@
 """Offline preparation tests. All records here are synthetic data."""
+from contextlib import redirect_stdout
 from copy import deepcopy
 from hashlib import sha256
+from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from test_testnet12_pq_migration_inputs import fixture, digest
 from test_testnet12_pq_recovery_inputs import filled
@@ -118,7 +121,7 @@ class PreparationTests(unittest.TestCase):
                           holderAtoms="200000000", inventoryAtoms="1", issuedAtoms="200000004",
                           retiredAtoms="3", realSompi="10", virtualSompi="0", lockedSeedSompi="10"))],
                       legacyHoldings=[dict(line=digest(1), legacyOwner=digest(2), whole="2", atoms="200000000")],
-                      retainedClaims=[], queuedNativePayouts=[dict(sompi="11")])
+                      retainedClaims=[], queuedNativePayouts=[dict(key=digest(8), payee=digest(9), sompi="11")])
         result = prep.market_summary(origin, report)
         self.assertEqual(result["queuedSompi"], "11")
         self.assertFalse(result["marketSettlementVerified"])
@@ -126,7 +129,9 @@ class PreparationTests(unittest.TestCase):
                      lambda p: p["models"][0]["convertedAmounts"].update(retiredAtoms="4"),
                      lambda p: p["models"][0]["convertedAmounts"].update(realSompi="9"),
                      lambda p: p["legacyHoldings"].clear(), lambda p: p["legacyHoldings"][0].update(whole="3"),
-                     lambda p: p["legacyHoldings"].append(p["legacyHoldings"][0])):
+                     lambda p: p["legacyHoldings"].append(p["legacyHoldings"][0]),
+                     lambda p: p["queuedNativePayouts"].append(p["queuedNativePayouts"][0]),
+                     lambda p: p["queuedNativePayouts"][0].update(payee=None)):
             bad = deepcopy(report)
             edit(bad)
             with self.assertRaises(ValueError):
@@ -195,6 +200,100 @@ class PreparationTests(unittest.TestCase):
                        dict(unpaidRefunds=1), dict(unpaidSales=1), dict(unsettledLegs=1), dict(reconciliation="0"*128)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 prep.archive_result(origin, dict(report, **change))
+
+    def test_independent_inventory_and_old_market_history_match_at_one_pin(self):
+        origin, packet = setup_packet()
+        debt = packet["assets"]["inventory"]["obligations"][0]
+        origin.update(vestingRoot=digest(78), postInventory=dict(
+            child=digest(77), legacyLines=[], holdings=[],
+            queuedNativePayouts=[dict(key=digest(62), payee=digest(63), sompi=debt["quantity"])]))
+        packet.update(source=deepcopy(origin), format="t12-offline-inventory-2")
+        pin = prep.archive_pin(origin)
+        counters = dict.fromkeys(prep.migration.MARKET_COUNTS, 0)
+        archive = {k: pin[k] for k in ("genesis", "params", "schedule", "block", "daa", "blue", "vestingStateRoot")}
+        archive.update(scope="recorded_market_liabilities_only", activationAllowed=False, reconciliation=digest(79),
+                       **{k: counters[k] for k in ("openOrders", "unpaidRefunds", "unpaidSales", "unsettledLegs")})
+        market = dict(pin=pin, archiveReportSha256=digest(80, 64), acceptedHistorySha256=digest(81, 64),
+                      settlementHistorySha256=digest(82, 64), **counters)
+        supplied = packet["assets"]["inventory"]
+        independent = dict(pin=pin, rewardLinks=[], inventory=deepcopy({
+            k: supplied[k] for k in ("coverage", "rights", "obligations")}),
+            payoutLinks=[dict(key=digest(62), obligationId=debt["id"], payee=digest(63),
+                              beneficiary=debt["beneficiary"], verificationReceipt=digest(83, 64))])
+
+        def compare(item=independent, history=market, archive_report=archive, submission=packet):
+            prep.migration_inputs(origin, submission)
+            return prep.compare_migration_exports(
+                origin, submission, (item, packet["inventoryEvidence"]), (archive_report, digest(80, 64)),
+                (history, supplied["market"]["reconciliation"]))
+
+        compared = compare()
+        self.assertEqual(compared["nativePayoutObligationsCompared"], 1)
+        self.assertTrue(compared["independentMarketHistoryCompared"])
+        self.assertFalse(compared["marketSettlementVerified"])
+        for fields in (dict(pin=dict(pin, block=digest(61))), dict(archiveReportSha256=digest(61, 64)),
+                       dict(acceptedHistorySha256=market["settlementHistorySha256"]), dict(nextChildSettlements=1),
+                       dict(deferredRefunds=None), dict(unpaidFees=False)):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                compare(history=dict(market, **fields))
+        for changes in (dict(payoutLinks=[]),
+                        dict(payoutLinks=[dict(independent["payoutLinks"][0], payee=digest(60))]),
+                        dict(rewardLinks=[dict(claim=digest(61))])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                compare(item=dict(independent, **changes))
+        for collection in ("rights", "obligations"):
+            omitted = deepcopy(packet)
+            for side in ("inventory", "migration"):
+                omitted["assets"][side][collection].pop()
+            with self.subTest(collection=collection), self.assertRaisesRegex(ValueError, "differ from independent export"):
+                compare(submission=omitted)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+
+            def save(name, value):
+                data = json.dumps(value).encode()
+                (path / name).write_bytes(data)
+                return sha256(data).hexdigest()
+
+            def cli(*args):
+                output = StringIO()
+                argv = ["prepare", "--directory", tmp, "--post-directory", tmp, *map(str, args)]
+                with patch.object(prep.sys, "argv", argv), patch.object(prep, "source", return_value=origin), \
+                        patch.object(prep, "attach_post_inventory", return_value=origin), redirect_stdout(output):
+                    code = prep.main()
+                return code, json.loads(output.getvalue())
+
+            packet["inventoryEvidence"] = save("inventory.json", independent)
+            market["archiveReportSha256"] = save("archive.json", archive)
+            manifest_sha = save("market.json", market)
+            for side in ("inventory", "migration"):
+                packet["assets"][side]["market"]["reconciliation"] = manifest_sha
+            save("packet.json", packet)
+            packet_path = path / "packet.json"
+            files = ("--independent-inventory", path / "inventory.json", "--recorded-market-history",
+                     path / "archive.json", "--independent-market-history", path / "market.json")
+            code, templates = cli("--independent-templates")
+            self.assertEqual(code, 0)
+            self.assertIsNone(templates["market"]["unpaidFees"])
+            self.assertIsNone(templates["inventory"]["payoutLinks"][0]["obligationId"])
+            code, incomplete = cli("--check-independent", packet_path)
+            self.assertEqual(code, 2)
+            self.assertFalse(incomplete["independentMarketHistoryCompared"])
+            code, legacy = cli("--check", packet_path)
+            self.assertEqual(code, 0)
+            self.assertFalse(legacy["independentMarketHistoryCompared"])
+            code, combined = cli("--check-independent", packet_path, *files)
+            self.assertEqual(code, 0)
+            self.assertTrue(combined["independentMarketHistoryCompared"])
+            self.assertFalse(combined["activationAllowed"])
+            self.assertFalse(combined["signaturesVerified"])
+            (path / "market.json").write_text('{"privateKey":"example-secret","privateKey":null}')
+            code, rejected = cli("--check-independent", packet_path, *files)
+            self.assertEqual(code, 2)
+            self.assertFalse(rejected["independentMarketHistoryCompared"])
+            self.assertNotIn("example-secret", json.dumps(rejected))
+            self.assertNotIn("privateKey", json.dumps(rejected))
 
     def test_omission_on_both_sides_of_migration_does_not_pass(self):
         origin, packet = setup_packet()

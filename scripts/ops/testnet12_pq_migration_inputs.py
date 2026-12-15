@@ -166,5 +166,22 @@ def check(data):
         "frozenRights": frozen,
         "preservedObligations": len(obligations),
         "matchedRegistrations": len(registrations),
-        "marketReconciled": True,
+        "marketCountsMatch": True,
+        "marketSettlementVerified": False,
     }
+
+
+def compare_inventory(inventory, independent):
+    """Require a separate projection of the complete rights and obligations at the same pin."""
+    fields = ("coverage", "rights", "obligations")
+    _keys(independent, fields, "independent inventory projection")
+    _keys(independent["coverage"], KINDS, "incomplete independent category coverage")
+    _require(independent["coverage"] == inventory["coverage"], "category evidence differs from independent export")
+    _require(_rows(independent["rights"], RIGHT_FIELDS, "independent right") ==
+             _rows(inventory["rights"], RIGHT_FIELDS, "inventory right"),
+             "rights differ from independent export")
+    external = _rows(independent["obligations"], OBLIGATION_FIELDS, "independent obligation")
+    for row in external.values():
+        _daa(row["dueDaa"], "independent obligation deadline")
+    _require(external == _rows(inventory["obligations"], OBLIGATION_FIELDS, "inventory obligation"),
+             "obligations differ from independent export")
