@@ -379,15 +379,19 @@ impl UtxoProcessor {
         let generation = self.utxo_observation_generation();
         // Selection keeps global rows until the matching context mutation commits.
         // A switch while a notification is awaited cannot orphan the remaining rows.
-        let (mature_entries, revived_entries) = self.with_utxo_observation_generation(generation, || {
+        let (mature_entries, revived_entries, stowed_entries) = self.with_utxo_observation_generation(generation, || {
             let params = self.network_params()?;
             let mut mature_entries = Vec::new();
             let mut revived_entries = Vec::new();
+            let mut stowed_entries = Vec::new();
             for entry in self.inner.pending.iter() {
-                if entry.utxo_context().network_matches_processor()
-                    && matches!(entry.maturity(&params, current_daa_score), Maturity::Confirmed)
-                {
-                    mature_entries.push(entry.value().clone());
+                if !entry.utxo_context().network_matches_processor() {
+                    continue;
+                }
+                match entry.maturity(&params, current_daa_score) {
+                    Maturity::Confirmed => mature_entries.push(entry.value().clone()),
+                    Maturity::Stasis => stowed_entries.push(entry.value().clone()),
+                    Maturity::Pending => {}
                 }
             }
             for entry in self.inner.stasis.iter() {
@@ -400,7 +404,7 @@ impl UtxoProcessor {
                     Maturity::Stasis => {}
                 }
             }
-            Ok((mature_entries, revived_entries))
+            Ok((mature_entries, revived_entries, stowed_entries))
         })?;
 
         // ------
@@ -421,6 +425,14 @@ impl UtxoProcessor {
 
         for (context, utxos) in revivals.into_iter() {
             context.revive_for_generation(utxos, generation).await?;
+        }
+
+        let stowed =
+            HashMap::group_from(stowed_entries.into_iter().map(|utxo| (utxo.inner.utxo_context.clone(), utxo.inner.entry.clone())));
+        for (context, utxos) in stowed {
+            if context.stow_pending_coinbases_for_generation(utxos, current_daa_score, generation).await? {
+                updated_contexts.insert(context);
+            }
         }
 
         for context in updated_contexts.into_iter() {
@@ -971,6 +983,53 @@ pub(crate) fn dns_shortcut_after_poll(observation: Option<(bool, u64)>) -> u64 {
 mod dns_observation_generation_tests {
     use super::*;
     use kaspa_consensus_core::dns_finality::{DnsCoinbaseSettlement, coinbase_spend_settled};
+
+    #[tokio::test]
+    async fn pending_coinbase_returns_to_stasis_when_daa_rolls_back() {
+        use crate::utxo::UtxoContextBinding;
+        use kaspa_consensus_client::UtxoEntry;
+        use kaspa_consensus_core::tx::{ScriptPublicKey, TransactionOutpoint};
+
+        let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+        let processor = UtxoProcessor::new(None, Some(network), None, Some(Channel::unbounded()));
+        processor.mock_set_connected(true);
+        processor.inner.current_daa_score.store(1_500, Ordering::SeqCst);
+        assert_eq!(processor.network_params().unwrap().coinbase_transaction_stasis_period_daa(), 500);
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let entry: crate::utxo::UtxoEntryReference = UtxoEntry {
+            address: None,
+            outpoint: TransactionOutpoint::new(TransactionId::from_bytes([37; 64]), 0).into(),
+            amount: 2_000_000,
+            script_public_key: ScriptPublicKey::new(0, Default::default()),
+            block_daa_score: 1_000,
+            is_coinbase: true,
+        }
+        .into();
+        context.insert(entry.clone(), 1_500, false).await.unwrap();
+        assert_eq!(context.update_balance().await.unwrap().pending, entry.amount());
+        let events = processor.multiplexer().channel();
+
+        processor.handle_daa_score_change(1_499).await.unwrap();
+        assert!(context.context().map.contains_key(&entry.id()));
+        assert!(!context.context().pending.contains_key(&entry.id()));
+        assert!(context.context().stasis.contains_key(&entry.id()));
+        assert!(!processor.pending().contains_key(&entry.id()));
+        assert!(processor.stasis().contains_key(&entry.id()));
+        let balance = context.balance().unwrap();
+        assert_eq!((balance.pending, balance.stasis_utxo_count), (0, 1));
+        assert!(matches!(*events.receiver.try_recv().unwrap(), Events::DaaScoreChange { current_daa_score: 1_499 }));
+        assert!(matches!(*events.receiver.try_recv().unwrap(), Events::Stasis { .. }));
+        assert!(matches!(*events.receiver.try_recv().unwrap(), Events::Balance { .. }));
+
+        processor.handle_daa_score_change(1_500).await.unwrap();
+        assert!(processor.pending().contains_key(&entry.id()));
+        assert!(!processor.stasis().contains_key(&entry.id()));
+        let balance = context.balance().unwrap();
+        assert_eq!((balance.pending, balance.stasis_utxo_count), (entry.amount(), 0));
+        assert!(matches!(*events.receiver.try_recv().unwrap(), Events::DaaScoreChange { current_daa_score: 1_500 }));
+        assert!(matches!(*events.receiver.try_recv().unwrap(), Events::Pending { .. }));
+        assert!(matches!(*events.receiver.try_recv().unwrap(), Events::Balance { .. }));
+    }
 
     #[tokio::test]
     async fn rfc0012_actual_money_mutation_serializes_with_network_switch_and_stale_promotion_keeps_rows() {

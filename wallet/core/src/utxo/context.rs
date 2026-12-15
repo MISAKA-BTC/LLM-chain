@@ -592,6 +592,58 @@ impl UtxoContext {
         Ok(())
     }
 
+    /// A selected DAA rollback may put an unspent Pending coinbase back in Stasis.
+    pub(crate) async fn stow_pending_coinbases_for_generation(
+        &self,
+        utxos: Vec<UtxoEntryReference>,
+        current_daa_score: u64,
+        generation: u64,
+    ) -> Result<bool> {
+        let stowed = self.processor().with_utxo_observation_generation(generation, || {
+            let mut context = self.context();
+            self.require_context_network(&context)?;
+            let params = self.processor().network_params()?;
+            let mut stowed = Vec::new();
+            if self.processor().current_daa_score() != Some(current_daa_score) {
+                return Ok(stowed);
+            }
+            for observed in utxos {
+                let id = observed.id_as_ref();
+                let Some(entry) = context.pending.get(id) else { continue };
+                if !Arc::ptr_eq(&observed.utxo, &entry.utxo)
+                    || !entry.is_coinbase()
+                    || !matches!(entry.maturity(&params, current_daa_score), Maturity::Stasis)
+                    || context.stasis.contains_key(id)
+                    || self.processor().stasis().contains_key(id)
+                {
+                    continue;
+                }
+                // The outpoint's identity is stable, but its entry can have
+                // changed since selection or belong to another context.
+                {
+                    let Some(global) = self.processor().pending().get(id) else { continue };
+                    if !Arc::ptr_eq(&self.inner, &global.utxo_context().inner)
+                        || !Arc::ptr_eq(&entry.utxo, &global.entry().utxo)
+                    {
+                        continue;
+                    }
+                }
+                let entry = context.pending.remove(id).expect("pending entry is locked");
+                self.processor().pending().remove(id);
+                context.stasis.insert(entry.id(), entry.clone());
+                self.processor().stasis().insert(entry.id(), PendingUtxoEntryReference::new(entry.clone(), self.clone()));
+                stowed.push(entry);
+            }
+            Ok(stowed)
+        })?;
+        let changed = !stowed.is_empty();
+        for (txid, entries) in HashMap::group_from(stowed.into_iter().map(|entry| (entry.transaction_id(), entry))) {
+            let record = TransactionRecord::new_stasis(self, txid, &entries);
+            self.processor().notify(Events::Stasis { record }).await?;
+        }
+        Ok(changed)
+    }
+
     /// This function handles `Stasis` to `Pending` transformation.
     pub async fn revive(&self, utxos: Vec<UtxoEntryReference>) -> Result<()> {
         self.revive_for_generation(utxos, self.processor().utxo_observation_generation()).await
