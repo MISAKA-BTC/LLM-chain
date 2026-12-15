@@ -1113,9 +1113,46 @@ impl StorageReservation {
     /// both here and by the subsequent filesystem probe.
     pub fn required_free_before_retained_write(&self) -> Option<u64> {
         let state = self.budget.state.lock();
-        self.budget.pending(&state)
-            .checked_sub(state.retained_pending_scan)?
-            .checked_add(self.budget.config.physical_margin_bytes)
+        self.required_free(&state)
+    }
+
+    fn required_free(&self, state: &State) -> Option<u64> {
+        self.budget.pending(state).checked_sub(state.retained_pending_scan)?.checked_add(self.budget.config.physical_margin_bytes)
+    }
+
+    /// Check the target volume before creating an independent scratch directory.
+    /// A point-in-time check only. Do not scan, reclaim or hold the state lock during I/O.
+    pub fn check_fresh_allocation(&self, path: &Path) -> Result<(), StorageRefusal> {
+        let refused = |reason, available| StorageRefusal { category: self.category, requested: self.bytes, reason, available };
+        let required_now = || {
+            let state = self.budget.state.lock();
+            if state.paused {
+                return Err(refused(StorageRefusalReason::Paused, 0));
+            }
+            if !state.usage_known {
+                return Err(refused(StorageRefusalReason::UnknownUsage, 0));
+            }
+            // The last scan can belong to a deleted generation. No outstanding
+            // reservation in this envelope can rely on those bytes being written.
+            let extra = match self.category.reservation_mode() {
+                ReservationMode::Additive => 0,
+                ReservationMode::Envelope => {
+                    let i = self.category.index();
+                    state.reserved[i].min(state.scanned[i])
+                }
+            };
+            self.required_free(&state)
+                .and_then(|bytes| bytes.checked_add(extra))
+                .ok_or_else(|| refused(StorageRefusalReason::PhysicalVolume, 0))
+        };
+        let before = required_now()?;
+        let free = (self.budget.probe)(path).ok_or_else(|| refused(StorageRefusalReason::UnknownVolume, 0))?;
+        let required = before.max(required_now()?);
+        if free < required {
+            let other = required.saturating_sub(self.bytes);
+            return Err(refused(StorageRefusalReason::PhysicalVolume, free.saturating_sub(other)));
+        }
+        Ok(())
     }
 
     /// Keep the written part of a retained-material reservation charged until
@@ -1602,6 +1639,35 @@ mod tests {
         assert!(small.iter().sum::<u64>() <= 50 * MB);
         assert_eq!(small[StorageCategory::ActiveDb.index()], small[StorageCategory::StagingDb.index()]);
         assert!(StorageBudgetConfig::for_cap(PathBuf::from("/x"), 50 * MB).warnings().is_empty());
+    }
+
+    #[test]
+    fn fresh_allocation_includes_a_reservation_grown_during_the_probe() {
+        let root = tempdir("fresh-inflight");
+        let config = StorageBudgetConfig::for_cap(root.clone(), 50 * MB);
+        let available = config.physical_margin_bytes + MB + 1;
+        let inflight = Arc::new(Mutex::new(None::<StorageReservation>));
+        let during_probe = Arc::downgrade(&inflight);
+        let budget = StorageBudget::with_probe(
+            config,
+            Arc::new(move |_| {
+                let inflight = during_probe.upgrade().unwrap();
+                let mut guard = inflight.lock();
+                if let Some(other) = guard.as_mut() {
+                    other.ensure(2).unwrap();
+                    return Some(available);
+                }
+                Some(1 << 40)
+            }),
+        );
+        let scratch = budget.reserve(StorageCategory::IbdSpill, MB).unwrap();
+        *inflight.lock() = Some(budget.reserve(StorageCategory::PalwRetained, 1).unwrap());
+        let refusal = scratch.check_fresh_allocation(&root).unwrap_err();
+        assert_eq!(refusal.reason, StorageRefusalReason::PhysicalVolume);
+        assert_eq!(refusal.available, MB - 1);
+        drop(inflight.lock().take());
+        scratch.check_fresh_allocation(&root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Deliverable 5a: two concurrent tasks cannot both count the same free bytes.

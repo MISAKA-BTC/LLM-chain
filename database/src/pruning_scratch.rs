@@ -28,7 +28,10 @@ fn lock(file: &fs::File) -> io::Result<()> {
 
 pub fn open() -> io::Result<Arc<DB>> {
     let budget = storage_budget::global();
-    let base = if budget.is_some() { storage_budget::managed_temp_dir() } else { std::env::temp_dir().join("rusty-kaspa") };
+    let base = match budget {
+        Some(b) => b.root().join(storage_budget::STORAGE_TMP_DIR),
+        None => std::env::temp_dir().join("rusty-kaspa"),
+    };
     open_in(&base, budget)
 }
 
@@ -46,6 +49,9 @@ fn open_in(base: &Path, budget: Option<&Arc<storage_budget::StorageBudget>>) -> 
         .map(|b| b.reserve(storage_budget::StorageCategory::IbdSpill, required_budget_bytes()))
         .transpose()
         .map_err(io::Error::other)?;
+    if let Some(hold) = &reservation {
+        hold.check_fresh_allocation(base).map_err(io::Error::other)?;
+    }
     fs::create_dir_all(base)?;
     let directory = tempfile::Builder::new().prefix(PREFIX).tempdir_in(base)?;
     #[cfg(unix)]
@@ -117,6 +123,59 @@ pub fn reclaim(_base: &Path, _horizon: Duration) -> u64 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scratch_rechecks_physical_space_with_an_inflight_producer_before_creating_any_files() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use storage_budget::{StorageBudget, StorageBudgetConfig, StorageCategory, StorageRefusal, StorageRefusalReason};
+
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("storage-tmp");
+        let config = StorageBudgetConfig::for_cap(root.path().to_owned(), 8_000_000_000);
+        let quote = 1 << 20;
+        let needed = config.physical_margin_bytes + required_budget_bytes() + quote;
+        let free = Arc::new(AtomicU64::new(40_000_000_000));
+        let probe = free.clone();
+        let budget = StorageBudget::with_probe(
+            config,
+            Arc::new(move |_| {
+                let available = probe.load(Ordering::SeqCst);
+                (available != 0).then_some(available)
+            }),
+        );
+        budget.assign_path(base.clone(), StorageCategory::IbdSpill);
+        let producer = budget.reserve(StorageCategory::PalwRetained, quote).unwrap();
+        let before = budget.snapshot();
+        for (available, reason) in [(needed - 1, StorageRefusalReason::PhysicalVolume), (0, StorageRefusalReason::UnknownVolume)] {
+            free.store(available, Ordering::SeqCst);
+            let error = open_in(&base, Some(&budget)).err().expect("scratch must refuse before opening");
+            assert_eq!(error.get_ref().unwrap().downcast_ref::<StorageRefusal>().unwrap().reason, reason);
+            assert!(!base.exists());
+            assert_eq!(budget.snapshot().reserved, before.reserved);
+            assert_eq!(budget.snapshot().physical_free, before.physical_free);
+        }
+        free.store(needed, Ordering::SeqCst);
+        let db = open_in(&base, Some(&budget)).unwrap();
+        assert_eq!(budget.snapshot().reserved[StorageCategory::IbdSpill.index()], required_budget_bytes());
+        // Keep a scan of the old directory after its final owner has gone.
+        free.store(40_000_000_000, Ordering::SeqCst);
+        budget.refresh_measurement();
+        assert!(budget.snapshot().scanned[StorageCategory::IbdSpill.index()] > 0);
+        drop(db);
+        assert_eq!(budget.snapshot().reserved, before.reserved);
+        // A new, still unwritten spill cannot be credited for the old directory.
+        let other = budget.reserve(StorageCategory::IbdSpill, quote).unwrap();
+        free.store(needed + quote - 1, Ordering::SeqCst);
+        let error = open_in(&base, Some(&budget)).err().expect("the previous directory cannot fund a new DB");
+        assert_eq!(error.get_ref().unwrap().downcast_ref::<StorageRefusal>().unwrap().reason, StorageRefusalReason::PhysicalVolume);
+        assert_eq!(budget.snapshot().reserved[StorageCategory::IbdSpill.index()], quote);
+        free.store(needed + quote, Ordering::SeqCst);
+        drop(open_in(&base, Some(&budget)).unwrap());
+        drop(other);
+        assert_eq!(budget.snapshot().reserved, before.reserved);
+        drop(producer);
+        assert_eq!(budget.snapshot().reserved[StorageCategory::PalwRetained.index()], 0);
+    }
 
     #[test]
     fn scratch_reserves_before_open_and_releases_with_last_db_reference() {
