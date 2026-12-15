@@ -19,9 +19,67 @@ pub(super) struct Worker{root:PathBuf,id:Hash64,settings:Settings,max_facts:u32,
 #[derive(Default)]
 struct Observation {
     queued: timing::Wait,
+    ready: timing::Wait,
+    dispatch: timing::Wait,
     submitted: timing::Wait,
     epoch: u64,
 }
+impl Observation {
+    fn queued(epoch: u64) -> Self {
+        let mut queued = timing::Wait::default();
+        queued.begin();
+        Self { queued, ready: queued, dispatch: queued, epoch, ..Default::default() }
+    }
+
+    fn scan(&mut self, state: Disposition) -> bool {
+        if state == Disposition::Obsolete {
+            self.cut_off("minimal_obsolete_count");
+            return true;
+        }
+        // Keep the original first-scan sample. A Waiting result does not
+        // end the wait for a fundable packet or for a submission attempt.
+        self.queued.finish("minimal_queue_us");
+        match state {
+            Disposition::Waiting => {
+                timing::sample("minimal_waiting_scan_count", 1);
+            }
+            Disposition::Ready => {
+                self.ready.finish("minimal_queue_to_ready_us");
+            }
+            Disposition::Complete => {
+                if self.dispatch.is_pending() {
+                    timing::sample("minimal_complete_without_submit_count", 1);
+                }
+                self.submitted.finish("minimal_submit_to_selected_us");
+                self.cut_off_unsubmitted();
+                return true;
+            }
+            Disposition::Obsolete => unreachable!(),
+        }
+        false
+    }
+
+    fn submit(&mut self) {
+        // This hook runs when dispatch can actually attempt submission.
+        // Funding and send-queue waits after Ready still count here.
+        self.dispatch.finish("minimal_queue_to_submit_us");
+        self.submitted.begin();
+        timing::sample("minimal_submit_attempt", 1);
+    }
+
+    fn cut_off_unsubmitted(&mut self) {
+        self.queued.finish("minimal_queue_censored_us");
+        self.ready.finish("minimal_queue_to_ready_censored_us");
+        self.dispatch.finish("minimal_queue_to_submit_censored_us");
+    }
+
+    fn cut_off(&mut self, reason: &'static str) {
+        timing::sample(reason, 1);
+        self.cut_off_unsubmitted();
+        self.submitted.finish("minimal_submit_to_selected_censored_us");
+    }
+}
+
 fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
 fn hash(b:&[u8])->Hash64{Hash64::from_bytes(*blake2b_simd::blake2b(b).as_array())}
 impl Worker{
@@ -131,9 +189,7 @@ impl Worker{
         let new_bytes=self.bytes.checked_add(n as u64).filter(|n|*n<=self.settings.maximum_bytes).ok_or_else(||invalid("minimal collector bytes exhausted"))?;
         retain_once(&self.root,&format!("minimal-collected-{}-approval-{}",self.id,self.rows.len()),&payload)?;
         if timing::enabled() {
-            let sample = self.observations.entry(action).or_default();
-            sample.epoch = epoch;
-            sample.queued.begin();
+            self.observations.insert(action, Observation::queued(epoch));
         }
         self.rows.push(Pending{action,payload});self.bytes=new_bytes;Ok(())
     }
@@ -142,14 +198,14 @@ impl Worker{
         self.cursor%=self.rows.len();let row=self.rows[self.cursor].clone();self.cursor=(self.cursor+1)%self.rows.len();
         let state = self.disposition(native,tip,epoch,&row.payload)?;
         if let Some(sample) = self.observations.get_mut(&row.action) {
-            if sample.epoch != epoch || state == Disposition::Obsolete {
-                self.observations.remove(&row.action);
+            let remove = if sample.epoch != epoch {
+                sample.cut_off("minimal_epoch_changed_count");
+                true
             } else {
-                sample.queued.finish("minimal_queue_us");
-                if state == Disposition::Complete {
-                    sample.submitted.finish("minimal_submit_to_selected_us");
-                    self.observations.remove(&row.action);
-                }
+                sample.scan(state)
+            };
+            if remove {
+                self.observations.remove(&row.action);
             }
         }
         Ok((state==Disposition::Ready).then_some(row))
@@ -157,14 +213,15 @@ impl Worker{
     // Only the last examined row can be returned for dispatch. Bind the
     // attempt to exact bytes. Retrying must not reset the first start.
     pub(super) fn observe_submit(&mut self, payload: &[u8], epoch: u64) {
+        if !timing::enabled() { return; }
         let Some(index) = self.cursor.checked_sub(1).or_else(|| self.rows.len().checked_sub(1)) else { return };
         let Some(row) = self.rows.get(index).filter(|row| row.payload.as_slice() == payload) else { return };
-        let sample = self.observations.entry(row.action).or_default();
+        let sample = self.observations.entry(row.action).or_insert_with(|| Observation { epoch, ..Default::default() });
         if sample.epoch != epoch {
+            sample.cut_off("minimal_epoch_changed_count");
             *sample = Observation { epoch, ..Default::default() };
         }
-        sample.submitted.begin();
-        timing::sample("minimal_submit_attempt", 1);
+        sample.submit();
     }
     pub(super) fn poll_credit(&mut self,native:&dyn ConsensusApi,tip:Hash64,epoch:u64)->io::Result<()>{
         if self.rows.is_empty(){return Ok(())}
@@ -186,5 +243,63 @@ impl Worker{
             native.gc2_submit_certificate_v1(original,&frame)?;
         }
         Ok(())
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        for observation in self.observations.values_mut() {
+            observation.cut_off("minimal_shutdown_count");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn queued_observation() -> Observation {
+        let mut wait = timing::Wait::default();
+        wait.start_at(Instant::now());
+        Observation { queued: wait, ready: wait, dispatch: wait, ..Default::default() }
+    }
+
+    #[test]
+    fn first_scan_does_not_end_the_wait_for_a_fundable_packet_or_dispatch() {
+        let mut observation = queued_observation();
+        assert!(!observation.scan(Disposition::Waiting));
+        assert!(!observation.queued.is_pending());
+        assert!(observation.ready.is_pending());
+        assert!(observation.dispatch.is_pending());
+
+        assert!(!observation.scan(Disposition::Waiting));
+        assert!(!observation.scan(Disposition::Ready));
+        assert!(!observation.ready.is_pending());
+        assert!(observation.dispatch.is_pending());
+        observation.submit();
+        assert!(!observation.dispatch.is_pending());
+    }
+
+    #[test]
+    fn obsolete_waits_and_out_of_band_completion_end_pending_observations() {
+        for disposition in [Disposition::Obsolete, Disposition::Complete] {
+            let mut observation = queued_observation();
+            assert!(!observation.scan(Disposition::Waiting));
+            observation.submitted.start_at(Instant::now());
+            assert!(observation.scan(disposition));
+            assert!(!observation.ready.is_pending());
+            assert!(!observation.dispatch.is_pending());
+            assert!(!observation.submitted.is_pending());
+        }
+    }
+
+    #[test]
+    fn an_unobserved_journal_entry_has_no_elapsed_time() {
+        let mut observation = Observation::default();
+        assert!(!observation.scan(Disposition::Ready));
+        assert!(!observation.queued.is_pending());
+        assert!(!observation.ready.is_pending());
+        assert!(!observation.dispatch.is_pending());
     }
 }

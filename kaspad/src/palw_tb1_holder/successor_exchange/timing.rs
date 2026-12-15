@@ -114,7 +114,7 @@ fn thread_cpu_ns() -> Option<u128> {
     None
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Wait(Option<Instant>);
 
 impl Wait {
@@ -124,8 +124,12 @@ impl Wait {
         }
     }
 
-    fn start_at(&mut self, now: Instant) {
+    pub(super) fn start_at(&mut self, now: Instant) {
         self.0.get_or_insert(now);
+    }
+
+    pub(super) fn is_pending(&self) -> bool {
+        self.0.is_some()
     }
 
     pub(super) fn finish(&mut self, metric: &'static str) {
