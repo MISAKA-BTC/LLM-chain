@@ -47,6 +47,21 @@ class FleetPinTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pinned ledger"):
             observe(self.nodes, h(2))
 
+    def test_selected_score_changes_on_confirmation_with_the_same_parent(self):
+        rpc = self.nodes[1]
+        read = rpc.call
+        scores = iter([28, 29])
+
+        def observe_change(method, params=None):
+            response = read(method, params)
+            if method == "getBlock":
+                response["block"]["header"]["daaScore"] = next(scores)
+            return response
+
+        rpc.call = observe_change
+        with self.assertRaisesRegex(ValueError, "selected header changed"):
+            observe(self.nodes, h(2), include_selected_daa=True)
+
     def test_pin_leaves_selected_branch_during_reads(self):
         self.nodes[0].selected = iter([True, False])
         with self.assertRaisesRegex(ValueError, "not selected"):
@@ -55,7 +70,9 @@ class FleetPinTest(unittest.TestCase):
     def test_parallel_observation_preserves_order_and_rechecks_selection(self):
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(4) as pool:
-            result = observe(self.nodes, h(2), map_peers=pool.map)
+            result = observe(self.nodes, h(2), map_peers=pool.map, include_selected_daa=True)
+            self.assertEqual([n["selectedDaa"] for n in result["nodes"]], [28] * 4)
+            self.assertEqual([n["virtualDaa"] for n in result["nodes"]], [29] * 4)
             self.assertEqual([n["peer"] for n in result["nodes"]], ["0", "1", "2", "3"])
             changed = [Node(i) for i in range(4)]
             changed[2].selected = iter([True, False])
