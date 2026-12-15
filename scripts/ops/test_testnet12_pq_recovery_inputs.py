@@ -1,8 +1,11 @@
+from contextlib import redirect_stderr
 import hashlib
+from io import StringIO
 import json
 import unittest
+from unittest.mock import MagicMock, patch
 
-from testnet12_pq_recovery_inputs import ENROLLMENT_FIELDS, T12_GENESIS, check, commitments, compare_enrollment, template
+from testnet12_pq_recovery_inputs import ENROLLMENT_FIELDS, T12_GENESIS, check, commitments, compare_enrollment, main, read_evidence, template
 
 
 def digest(byte):
@@ -149,6 +152,25 @@ class RecoveryEnrollmentAuditTest(unittest.TestCase):
             {"recovery": self.data, "enrollmentEvidence": packet_pin or digest_pin}, raw,
             audit_sha256=audit_pin or digest_pin, selected_parent=parent or digest(81), selected_state=state or digest(82),
         )
+
+    def test_recovery_cli_hides_file_errors_and_bounds_reads(self):
+        size_limit = 64 << 20
+        path = MagicMock()
+        stream = path.open.return_value.__enter__.return_value
+        oversized = MagicMock()
+        oversized.__len__.return_value = size_limit + 1
+        stream.read.return_value = oversized
+        with self.assertRaisesRegex(ValueError, "record too large"):
+            read_evidence(path)
+        stream.read.assert_called_once_with(size_limit + 1)
+
+        argv = ["preparation", "audit", "--audit-sha256", "a" * 64,
+                "--selected-parent", digest(81), "--selected-state", digest(82)]
+        output = StringIO()
+        with patch("testnet12_pq_recovery_inputs.read_evidence", side_effect=OSError("example-secret")), \
+                redirect_stderr(output):
+            self.assertEqual(main(argv), 2)
+        self.assertEqual(output.getvalue(), "invalid or unavailable recovery evidence\n")
 
     def test_matches_only_pinned_audit_and_does_not_authorize(self):
         report = self.compare()

@@ -275,6 +275,15 @@ def compare_enrollment(packet, audit_bytes, *, audit_sha256, selected_parent, se
             **_capacity_report(data, n, quorum)}
 
 
+def read_evidence(path):
+    limit = 64 << 20
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("record too large")
+    return raw
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Compare T12 recovery inputs with an independently authenticated audit")
     parser.add_argument("preparation", type=Path, help="filled testnet12_pq_prepare.py packet")
@@ -284,11 +293,11 @@ def main(argv=None):
     parser.add_argument("--selected-state", required=True, help="independently authenticated parent state commitment")
     args = parser.parse_args(argv)
     try:
-        data = json.loads(args.preparation.read_bytes(), object_pairs_hook=unique_object)
-        result = compare_enrollment(data, args.audit.read_bytes(), audit_sha256=args.audit_sha256,
+        data = json.loads(read_evidence(args.preparation), object_pairs_hook=unique_object)
+        result = compare_enrollment(data, read_evidence(args.audit), audit_sha256=args.audit_sha256,
                                     selected_parent=args.selected_parent, selected_state=args.selected_state)
-    except (OSError, ValueError) as exc:
-        print(str(exc), file=sys.stderr)
+    except (OSError, ValueError, RecursionError, TypeError):
+        print("invalid or unavailable recovery evidence", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True))
     return 0

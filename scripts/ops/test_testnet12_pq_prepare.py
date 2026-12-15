@@ -269,27 +269,55 @@ class PreparationTests(unittest.TestCase):
             manifest_sha = save("market.json", market)
             for side in ("inventory", "migration"):
                 packet["assets"][side]["market"]["reconciliation"] = manifest_sha
-            save("packet.json", packet)
             packet_path = path / "packet.json"
             files = ("--independent-inventory", path / "inventory.json", "--recorded-market-history",
-                     path / "archive.json", "--independent-market-history", path / "market.json")
+                     path / "archive.json", "--independent-market-history", path / "market.json",
+                     "--independent-enrollment", path / "enrollment.json", "--independent-digests", path / "digests.json")
             code, templates = cli("--independent-templates")
             self.assertEqual(code, 0)
             self.assertIsNone(templates["market"]["unpaidFees"])
             self.assertIsNone(templates["inventory"]["payoutLinks"][0]["obligationId"])
+            self.assertIsNone(templates["enrollment"]["authority"])
+            self.assertIsNone(templates["digests"]["enrollmentSha256"])
+            audit = dict(templates["enrollment"], authority="t12_activation_manifest", authority_reference=digest(84),
+                         enrollment={field: packet["recovery"][field] for field in prep.recovery.ENROLLMENT_FIELDS})
+
+            def pin_audit(audited):
+                packet["enrollmentEvidence"] = save("enrollment.json", audited)
+                save("packet.json", packet)
+                return save("digests.json", dict(inventorySha256=packet["inventoryEvidence"],
+                                                archiveSha256=market["archiveReportSha256"], marketSha256=manifest_sha,
+                                                enrollmentSha256=packet["enrollmentEvidence"]))
+
+            pin_sha = pin_audit(audit)
             code, incomplete = cli("--check-independent", packet_path)
             self.assertEqual(code, 2)
             self.assertFalse(incomplete["independentMarketHistoryCompared"])
             code, legacy = cli("--check", packet_path)
             self.assertEqual(code, 0)
             self.assertFalse(legacy["independentMarketHistoryCompared"])
-            code, combined = cli("--check-independent", packet_path, *files)
+            code, combined = cli("--check-independent", packet_path, *files, "--independent-digests-sha256", pin_sha)
             self.assertEqual(code, 0)
             self.assertTrue(combined["independentMarketHistoryCompared"])
+            self.assertTrue(combined["independentEnrollmentCompared"])
+            self.assertFalse(combined["recovery"]["authorization_verified"])
             self.assertFalse(combined["activationAllowed"])
             self.assertFalse(combined["signaturesVerified"])
+            for field, wrong in (("selected_parent", origin["checkpoint"]["parent"]),
+                                 ("selected_state", origin["checkpoint"]["parentStateRoot"])):
+                pin_sha = pin_audit(dict(audit, **{field: wrong}))
+                code, rejected = cli("--check-independent", packet_path, *files, "--independent-digests-sha256", pin_sha)
+                with self.subTest(field=field):
+                    self.assertEqual(code, 2)
+                    self.assertIn(field, rejected["reason"])
+                    self.assertFalse(rejected["independentEnrollmentCompared"])
+                    self.assertFalse(rejected["independentMarketHistoryCompared"])
+            pin_sha = pin_audit(audit)
+            code, rejected = cli("--check-independent", packet_path, *files, "--independent-digests-sha256", digest(85, 64))
+            self.assertEqual(code, 2)
+            self.assertIn("manifest mismatch", rejected["reason"])
             (path / "market.json").write_text('{"privateKey":"example-secret","privateKey":null}')
-            code, rejected = cli("--check-independent", packet_path, *files)
+            code, rejected = cli("--check-independent", packet_path, *files, "--independent-digests-sha256", pin_sha)
             self.assertEqual(code, 2)
             self.assertFalse(rejected["independentMarketHistoryCompared"])
             self.assertNotIn("example-secret", json.dumps(rejected))

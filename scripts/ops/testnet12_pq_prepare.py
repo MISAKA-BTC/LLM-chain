@@ -14,6 +14,7 @@ import testnet12_pq_migration_inputs as migration
 import testnet12_pq_recovery_inputs as recovery
 
 NETWORK = "testnet-12"
+INDEPENDENT_DIGEST_FIELDS = ("inventorySha256", "archiveSha256", "marketSha256", "enrollmentSha256")
 
 
 def capture(peers, out):
@@ -116,9 +117,7 @@ def encoded(obj):
 
 
 def load(path):
-    with path.open("rb") as stream:
-        raw = stream.read((64 << 20) + 1)
-    gate.require(len(raw) <= 64 << 20, "record too large")
+    raw = recovery.read_evidence(path)
     return json.loads(raw, object_pairs_hook=gate.unique_object), hashlib.sha256(raw).hexdigest()
 
 
@@ -227,10 +226,25 @@ def independent_templates(origin):
     payout_links = [dict(key=row["key"], payee=row["payee"], obligationId=None, beneficiary=None,
                          verificationReceipt=None)
                     for row in origin["postInventory"].get("queuedNativePayouts", [])]
-    return dict(inventory=dict(pin=pin, inventory=inventory, rewardLinks=packet.get("rewardLinks", []),
+    enrollment = dict(version=1, selected_parent=pin["block"], selected_state=pin["vestingStateRoot"],
+                      authority=None, authority_reference=None,
+                      enrollment={field: packet["recovery"][field] for field in recovery.ENROLLMENT_FIELDS})
+    return dict(digests=dict.fromkeys(INDEPENDENT_DIGEST_FIELDS), enrollment=enrollment,
+                inventory=dict(pin=pin, inventory=inventory, rewardLinks=packet.get("rewardLinks", []),
                                payoutLinks=payout_links),
                 market=dict(pin=pin, archiveReportSha256=None, acceptedHistorySha256=None,
                             settlementHistorySha256=None, **dict.fromkeys(migration.MARKET_COUNTS)))
+
+
+def check_independent_digests(digests, manifest_sha, expected_sha, exports):
+    migration._hash(expected_sha, 64, "missing independent digest manifest pin")
+    gate.require(manifest_sha == expected_sha, "independent digest manifest mismatch")
+    migration._keys(digests, INDEPENDENT_DIGEST_FIELDS, "independent digests")
+    for field in INDEPENDENT_DIGEST_FIELDS:
+        migration._hash(digests[field], 64, "missing independent file digest")
+    gate.require(len(set(digests.values())) == len(INDEPENDENT_DIGEST_FIELDS), "independent file digests overlap")
+    for field, (_, actual) in zip(INDEPENDENT_DIGEST_FIELDS[:3], exports, strict=True):
+        gate.require(digests[field] == actual, "independent migration file digest mismatch")
 
 
 def compare_migration_exports(origin, packet, inventory_export, archive_export, market_export):
@@ -537,6 +551,9 @@ def main():
     parser.add_argument("--recorded-market-history", type=Path, help="same-pin t12-market-close JSON")
     parser.add_argument("--independent-market-history", type=Path,
                         help="same-pin JSON with archiveReportSha256, acceptedHistorySha256, settlementHistorySha256 and seven counts")
+    parser.add_argument("--independent-enrollment", type=Path, help="same-pin audited recovery JSON")
+    parser.add_argument("--independent-digests", type=Path, help="JSON with SHA-256 pins of independently acquired records")
+    parser.add_argument("--independent-digests-sha256", help="digest manifest SHA-256 obtained from an independent source")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--capture-post", nargs=4, type=int, metavar="PORT")
@@ -545,8 +562,8 @@ def main():
     mode.add_argument("--check-enrollment", type=Path, help="check only recovery roster, plan and declared capacity")
     mode.add_argument("--check-migration", type=Path, help="check only old ownership, evidence and dispositions")
     mode.add_argument("--check", type=Path)
-    mode.add_argument("--check-independent", type=Path, help="joint check requiring three independent comparison files")
-    mode.add_argument("--independent-templates", action="store_true", help="print inventory and market report templates")
+    mode.add_argument("--check-independent", type=Path, help="joint check requiring four independent records and their pinned digest manifest")
+    mode.add_argument("--independent-templates", action="store_true", help="print inventory, market, enrollment and digest templates")
     mode.add_argument("--gaps", type=Path)
     mode.add_argument("--market", type=Path)
     mode.add_argument("--archive-pin", action="store_true")
@@ -554,6 +571,7 @@ def main():
     args = parser.parse_args()
     result = dict(activationAllowed=False, signaturesVerified=False, ledgerWrites=False,
                   independentInventoryCompared=False, independentMarketHistoryCompared=False,
+                  independentEnrollmentCompared=False,
                   marketSettlementVerified=False)
     try:
         if args.capture:
@@ -580,9 +598,15 @@ def main():
             return 0
         paths = (args.independent_inventory, args.recorded_market_history, args.independent_market_history)
         exports = None
-        if args.check_independent or any(paths):
-            gate.require(args.check or args.check_migration or args.check_independent,
-                         "independent comparison files require a migration check")
+        independent_options = (args.independent_enrollment, args.independent_digests, args.independent_digests_sha256)
+        if args.check_independent:
+            gate.require(all(paths + independent_options), "four independent records and a pinned digest manifest required")
+            exports = tuple(load(path) for path in paths)
+            digests, manifest_sha = load(args.independent_digests)
+            check_independent_digests(digests, manifest_sha, args.independent_digests_sha256, exports)
+        elif any(paths + independent_options):
+            gate.require(args.check or args.check_migration, "comparison files require a migration check")
+            gate.require(not any(independent_options), "audit and digest options require --check-independent")
             gate.require(all(paths), "independent inventory, recorded and independent market history required")
             exports = tuple(load(path) for path in paths)
         if args.check or args.check_independent:
@@ -590,6 +614,14 @@ def main():
             gate.require("postInventory" in origin, "post-state inventory required for migration check")
             review_result = review(origin, packet)
             compared = compare_migration_exports(origin, packet, *exports) if exports else {}
+            if args.check_independent:
+                pin = archive_pin(origin)
+                review_result["recovery"] = recovery.compare_enrollment(
+                    packet, recovery.read_evidence(args.independent_enrollment),
+                    audit_sha256=digests["enrollmentSha256"], selected_parent=pin["block"],
+                    selected_state=pin["vestingStateRoot"],
+                )
+                compared["independentEnrollmentCompared"] = True
             result.update(review_result, **compared, inputSha256=digest, postInventoryCompared=True)
         elif args.check_enrollment:
             packet, digest = load(args.check_enrollment)
