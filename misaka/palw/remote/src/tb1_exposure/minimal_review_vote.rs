@@ -197,7 +197,14 @@ impl ReplayWorker{
                 let result=replay_selected_minimal_facts(&model,&work);
                 let result = result.map(|facts| ReplayStatus::completed(facts, retain));
                 let outcome=match &result{Ok(ReplayStatus::Matched(_))=>"ok",Ok(ReplayStatus::Mismatch(_))=>"mismatch",_=>"error"};
-                phase.finish(outcome,Some(work.claim),result.as_ref().err().map(|e|e.kind()));
+                // A later poll may never run on this branch. Preserve the I/O
+                // result at completion independently of the gateway notice.
+                let failure = match &result {
+                    Ok(ReplayStatus::Mismatch(Some(Err(kind)))) => Some(*kind),
+                    Err(error) => Some(error.kind()),
+                    _ => None,
+                };
+                phase.finish(outcome, Some(work.claim), failure);
                 result
             })?;
         self.running=Some((id,h));Ok(ReplayStatus::Pending)
