@@ -89,6 +89,9 @@ fn generate(balance: Balance) -> Result<Option<Vec<UnsignedTransaction>>, &'stat
     let mut transactions = Vec::new();
     while let Some(pending) = generator.generate_transaction().map_err(|_| "could not generate unsigned transaction")? {
         let transaction = pending.transaction();
+        if pending.minimum_signatures() != 1 || transaction.inputs.iter().any(|input| input.sig_op_count != 1) {
+            return Err("unexpected signature requirements");
+        }
         if transaction.inputs.is_empty() || transaction.inputs.iter().any(|input| !input.signature_script.is_empty()) {
             return Err("expected a transaction with unsigned inputs");
         }

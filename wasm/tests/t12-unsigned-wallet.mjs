@@ -7,14 +7,21 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [fixture, reference, bindings, target] = process.argv.slice(2);
+// With --repro in place of the reference, run exactly one original r3 case per
+// process. The separate full native comparison remains required after reproduction.
+const [fixture, reference, bindings, target, slot, mode] = process.argv.slice(2);
+const reproduce = reference === '--repro';
+if (reproduce) {
+    assert(['0', '4'].includes(slot) && (target === 'nodejs' || slot === '0'));
+    assert(['control', 'estimate', 'create', 'generator'].includes(mode));
+}
 assert(['nodejs', 'web'].includes(target), 'target must be nodejs or web');
 const module = await import(pathToFileURL(resolve(bindings, 'kaspa.js')));
 const api = target === 'nodejs' ? module.default : module;
 if (target === 'web') {
     await api.default({ module_or_path: readFileSync(resolve(bindings, 'kaspa_bg.wasm')) });
 }
-const native = JSON.parse(readFileSync(reference, 'utf8'));
+const native = reproduce ? null : JSON.parse(readFileSync(reference, 'utf8'));
 const { rows } = JSON.parse(readFileSync(fixture, 'utf8'), (_, v, ctx) =>
     typeof v === 'number' && !Number.isSafeInteger(v) ? BigInt(ctx.source) : v);
 const networkId = 'testnet-12';
@@ -29,6 +36,7 @@ function summary(pending, allowed) {
         const { transactionId, index } = input.previousOutpoint;
         assert(allowed.has(transactionId + ':' + index));
         assert.equal(input.signatureScript?.length ?? 0, 0);
+        assert.equal(input.sigOpCount, 1);
     }
     assert.equal(pending.minimumSignatures, 1);
     assert.equal(pending.aggregateInputAmount, pending.aggregateOutputAmount + pending.feeAmount);
@@ -44,11 +52,12 @@ function summary(pending, allowed) {
     };
 }
 
-for (const { machine } of rows) {
+for (const { machine } of (reproduce ? [rows[Number(slot)]] : rows)) {
     const balance = machine[2];
     const ordinary = balance.recent.filter(x => x.mature && !x.bonded && !x.reserved);
     assert.equal(ordinary.length, balance.mature.count);
     assert.equal(ordinary.reduce((n, x) => n + BigInt(x.sompi), 0n), BigInt(balance.mature.sompi));
+    if (reproduce) assert(ordinary.length > 0);
     if (!ordinary.length) continue;
     const address = new api.Address(balance.address);
     const allowed = new Set(ordinary.map(x => x.outpoint));
@@ -61,6 +70,29 @@ for (const { machine } of rows) {
         };
     });
     const params = { entries, networkId, outputs: [{ address, amount }], changeAddress: address, priorityFee: 0n };
+    if (reproduce) {
+        switch (mode) {
+            case 'control':
+                assert(entries.every(e => api.addressFromScriptPublicKey(e.scriptPublicKey, networkId).toString() === balance.address));
+                break;
+            case 'estimate': {
+                const estimate = await api.estimateTransactions(params);
+                assert(estimate.fees > 0n && estimate.mass > 0n && estimate.transactions > 0);
+                break;
+            }
+            case 'create': {
+                const batch = await api.createTransactions(params);
+                assert(batch.transactions.length > 0);
+                for (const pending of batch.transactions) summary(pending, allowed);
+                break;
+            }
+            case 'generator':
+                summary(await new api.Generator(params).next(), allowed);
+                break;
+        }
+        console.log(JSON.stringify({ target, slot, mode, eligible: entries.length, version: api.version() }));
+        continue;
+    }
     const estimate = await api.estimateTransactions(params);
     const batch = await api.createTransactions(params);
     assert(batch.transactions.length > 0);
@@ -79,8 +111,10 @@ for (const { machine } of rows) {
     tested++;
     eligible += allowed.size;
 }
-assert.equal(tested, native.length);
-assert.equal(tested, 6);
-assert.equal(eligible, 73);
-assert.equal(typeof api.calculateStorageMass(networkId, [2_000_000], [1_000_000]), 'bigint');
-console.log(JSON.stringify({ target, tested, eligible, unsigned: true }));
+if (!reproduce) {
+    assert.equal(tested, native.length);
+    assert.equal(tested, 6);
+    assert.equal(eligible, 73);
+    assert.equal(typeof api.calculateStorageMass(networkId, [2_000_000], [1_000_000]), 'bigint');
+    console.log(JSON.stringify({ target, tested, eligible, unsigned: true }));
+}
