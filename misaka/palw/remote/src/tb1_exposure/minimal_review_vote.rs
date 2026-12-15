@@ -25,7 +25,7 @@ pub struct SignedMinimalApprovalV1 {
 }
 pub enum MinimalReviewPoll {
     Pending,
-    Mismatch { diagnostic: String, first_observation: bool },
+    Mismatch { diagnostic: String, first_observation: bool, persistence_error: Option<io::ErrorKind> },
     Approved(SignedMinimalApprovalV1),
 }
 #[derive(Clone, Debug)]
@@ -145,12 +145,17 @@ impl MismatchRecord {
 #[derive(Clone)]
 enum ReplayStatus {
     Pending,
-    Mismatch,
+    Mismatch(Option<Result<bool, io::ErrorKind>>),
     Matched(CanonicalExecutionFactsV1),
 }
-impl From<Option<CanonicalExecutionFactsV1>> for ReplayStatus {
-    fn from(completed: Option<CanonicalExecutionFactsV1>) -> Self {
-        completed.map_or(Self::Mismatch, Self::Matched)
+impl ReplayStatus {
+    // The journal records the input view, not a finding against the current
+    // branch. Finish this local write before reporting a completed mismatch.
+    fn completed(facts: Option<CanonicalExecutionFactsV1>, retain: impl FnOnce() -> io::Result<bool>) -> Self {
+        match facts {
+            Some(facts) => Self::Matched(facts),
+            None => Self::Mismatch(Some(retain().map_err(|e| e.kind()))),
+        }
     }
 }
 type ReplayResult=io::Result<ReplayStatus>;
@@ -160,7 +165,8 @@ struct ReplayWorker{
     finished:std::collections::VecDeque<(Hash64,ReplayResult)>,
 }
 impl ReplayWorker{
-    fn poll(&mut self,native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf)->ReplayResult{
+    fn poll(&mut self,native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,
+        retain:impl FnOnce() -> io::Result<bool> + Send + 'static)->ReplayResult{
         if self.running.as_ref().is_some_and(|(_,h)|h.is_finished()){
             let(id,h)=self.running.take().expect("completed replay");
             if self.finished.len()==32{self.finished.pop_front();}
@@ -168,7 +174,12 @@ impl ReplayWorker{
         }
         let id=approval(s).id();
         if let Some(i)=self.finished.iter().position(|(k,_)|*k==id){
-            if let Ok(facts)=&self.finished[i].1{return Ok(facts.clone())}
+            if let Ok(facts) = &mut self.finished[i].1 {
+                return Ok(match facts {
+                    ReplayStatus::Mismatch(notice) => ReplayStatus::Mismatch(notice.take()),
+                    _ => facts.clone(),
+                });
+            }
             return self.finished.remove(i).expect("finished replay").1;
         }
         if self.running.is_some(){return Ok(ReplayStatus::Pending)}
@@ -184,17 +195,19 @@ impl ReplayWorker{
                 let phase=observation.begin(start,end,
                     concat!(file!(),"::ReplayWorker::poll::worker"));
                 let result=replay_selected_minimal_facts(&model,&work);
-                let outcome=match &result{Ok(Some(_))=>"ok",Ok(None)=>"mismatch",Err(_)=>"error"};
+                let result = result.map(|facts| ReplayStatus::completed(facts, retain));
+                let outcome=match &result{Ok(ReplayStatus::Matched(_))=>"ok",Ok(ReplayStatus::Mismatch(_))=>"mismatch",_=>"error"};
                 phase.finish(outcome,Some(work.claim),result.as_ref().err().map(|e|e.kind()));
-                result.map(ReplayStatus::from)
+                result
             })?;
         self.running=Some((id,h));Ok(ReplayStatus::Pending)
     }
 }
-fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf)->ReplayResult{
+fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf,
+        retain:impl FnOnce() -> io::Result<bool> + Send + 'static)->ReplayResult{
     static WORKER:std::sync::OnceLock<std::sync::Mutex<ReplayWorker>>=std::sync::OnceLock::new();
     WORKER.get_or_init(Default::default).lock().map_err(|_|io::Error::other("minimal replay worker unavailable"))?
-        .poll(native,tip,s,model)
+        .poll(native,tip,s,model,retain)
 }
 /// Both roles require an actual full replay, exact original CCU and finite authority.
 pub fn poll_local_approval(
@@ -249,32 +262,38 @@ pub fn poll_local_review(
         recheck()?;authorize(&policy)?;
         return Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}));
     }
-    let facts = match replay(native,tip,&scope,root.join(&cfg.model))? {
+    let diagnostic = format!("{name}.mismatch-v1");
+    let record = MismatchRecord {
+        version: 1,
+        context: MismatchContext {
+            genesis: cfg.genesis,
+            source: scope.source,
+            execution_anchor: scope.execution_anchor,
+            role,
+            allocation: row.allocation,
+            operator: scope.candidate.operator_id,
+            panel: scope.candidate.panel_id,
+            original_deadline_ms: scope.allocation.original_deadline_ms,
+            original_deadline_daa: scope.allocation.original_deadline_daa,
+            liability_lot: scope.allocation.liability_lot,
+            responsibility_source: scope.allocation.responsibility_source,
+        },
+        tip,
+        import_epoch: epoch,
+        observed_daa: policy.admitted_daa,
+    };
+    let journal = directory.to_owned();
+    let filename = diagnostic.clone();
+    let facts = match replay(native,tip,&scope,root.join(&cfg.model),
+        move || record.retain(&journal, &filename))? {
         ReplayStatus::Pending => return Ok(MinimalReviewPoll::Pending),
-        ReplayStatus::Mismatch => {
+        ReplayStatus::Mismatch(notice) => {
             recheck()?;
-            let diagnostic = format!("{name}.mismatch-v1");
-            let record = MismatchRecord {
-                version: 1,
-                context: MismatchContext {
-                    genesis: cfg.genesis,
-                    source: scope.source,
-                    execution_anchor: scope.execution_anchor,
-                    role,
-                    allocation: row.allocation,
-                    operator: scope.candidate.operator_id,
-                    panel: scope.candidate.panel_id,
-                    original_deadline_ms: scope.allocation.original_deadline_ms,
-                    original_deadline_daa: scope.allocation.original_deadline_daa,
-                    liability_lot: scope.allocation.liability_lot,
-                    responsibility_source: scope.allocation.responsibility_source,
-                },
-                tip,
-                import_epoch: epoch,
-                observed_daa: policy.admitted_daa,
-            };
-            let first_observation = record.retain(directory, &diagnostic)?;
-            return Ok(MinimalReviewPoll::Mismatch { diagnostic, first_observation });
+            return Ok(MinimalReviewPoll::Mismatch {
+                diagnostic,
+                first_observation: notice == Some(Ok(true)),
+                persistence_error: notice.and_then(Result::err),
+            });
         }
         ReplayStatus::Matched(facts) => facts,
     };
@@ -301,7 +320,8 @@ mod tests {
 
     #[test]
     fn completed_mismatch_preserves_the_first_observation_and_original_duty() {
-        assert!(matches!(ReplayStatus::from(None), ReplayStatus::Mismatch));
+        let failed = ReplayStatus::completed(None, || Err(io::ErrorKind::PermissionDenied.into()));
+        assert!(matches!(failed, ReplayStatus::Mismatch(Some(Err(io::ErrorKind::PermissionDenied)))));
         let h = Hash64::from_u64_word;
         let mut record = MismatchRecord {
             version: 1,
@@ -324,7 +344,10 @@ mod tests {
         };
         let root = tempfile::tempdir().unwrap();
         let name = "fixture.mismatch-v1";
-        assert!(record.retain(root.path(), name).unwrap());
+        let completed = ReplayStatus::completed(None, || record.retain(root.path(), name));
+        assert!(matches!(completed, ReplayStatus::Mismatch(Some(Ok(true)))));
+        // No further eligible poll is needed to make the observation durable.
+        assert!(root.path().join(name).is_file());
         record.tip = h(25);
         record.observed_daa += 1;
         assert!(!record.retain(root.path(), name).unwrap());

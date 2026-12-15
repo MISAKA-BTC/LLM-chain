@@ -46,8 +46,10 @@ impl Gateway {
             for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
                 let vote = match self.authority.poll_minimal(native,params,tip,set.source.claim,role,&self.root)? {
                     MinimalReviewPoll::Pending => continue,
-                    MinimalReviewPoll::Mismatch { diagnostic, first_observation } => {
-                        if first_observation {
+                    MinimalReviewPoll::Mismatch { diagnostic, first_observation, persistence_error } => {
+                        if let Some(kind) = persistence_error {
+                            warn!("[palw-minimal-review] replay mismatch claim={} role={role:?} diagnostic write failed: {kind:?}", set.source.claim);
+                        } else if first_observation {
                             warn!("[palw-minimal-review] complete replay mismatch claim={} role={role:?} journal={diagnostic}; awaiting independent Court evidence", set.source.claim);
                         }
                         continue;
