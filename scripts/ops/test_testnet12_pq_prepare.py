@@ -303,6 +303,22 @@ class PreparationTests(unittest.TestCase):
             self.assertFalse(combined["recovery"]["authorization_verified"])
             self.assertFalse(combined["activationAllowed"])
             self.assertFalse(combined["signaturesVerified"])
+            inventory_audit = combined["parentInventoryAudit"]
+            self.assertFalse(inventory_audit["parentInventoryReady"])
+            self.assertEqual(inventory_audit["selectedPointValues"], {
+                "anchor": {"block": pin["block"], "daa_score": pin["daa"], "blue_score": pin["blue"],
+                           "palw_state": pin["vestingStateRoot"]},
+                "utxo_commitment": pin["utxoCommitment"],
+            })
+            self.assertEqual(inventory_audit["enrollmentProjectionValues"]["emergency_plan"],
+                             packet["recovery"]["plan"]["commitment"])
+            self.assertEqual(inventory_audit["evidenceSha256"]["inventorySha256"], packet["inventoryEvidence"])
+            self.assertEqual(inventory_audit["evidenceSha256"]["manifestSha256"], pin_sha)
+            self.assertEqual(inventory_audit["marketArchiveProjection"]["reconciliation"], archive["reconciliation"])
+            self.assertIn("market_close", inventory_audit["missingParentInventoryFields"])
+            self.assertIn("evm_commitment", inventory_audit["missingParentInventoryFields"])
+            self.assertNotIn("parentInventoryAudit", legacy)
+            self.assertNotIn(packet["recovery"]["seats"][0]["slh_public_key"], json.dumps(inventory_audit))
             for field, wrong in (("selected_parent", origin["checkpoint"]["parent"]),
                                  ("selected_state", origin["checkpoint"]["parentStateRoot"])):
                 pin_sha = pin_audit(dict(audit, **{field: wrong}))
@@ -312,6 +328,7 @@ class PreparationTests(unittest.TestCase):
                     self.assertIn(field, rejected["reason"])
                     self.assertFalse(rejected["independentEnrollmentCompared"])
                     self.assertFalse(rejected["independentMarketHistoryCompared"])
+                    self.assertNotIn("parentInventoryAudit", rejected)
             pin_sha = pin_audit(audit)
             code, rejected = cli("--check-independent", packet_path, *files, "--independent-digests-sha256", digest(85, 64))
             self.assertEqual(code, 2)

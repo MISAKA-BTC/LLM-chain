@@ -291,6 +291,48 @@ def compare_migration_exports(origin, packet, inventory_export, archive_export, 
                 independentMarketHistoryCompared=True, marketSettlementVerified=False)
 
 
+def parent_inventory_audit(pin, packet, digests, manifest_sha, archive):
+    """Report auditable inputs after the independent comparisons have succeeded."""
+    roster = packet["recovery"]
+    return {
+        "scope": "historical_parent_inventory_evidence",
+        "parentInventoryReady": False,
+        "selectedPointValues": {
+            "anchor": {
+                "block": pin["block"], "daa_score": pin["daa"], "blue_score": pin["blue"],
+                "palw_state": pin["vestingStateRoot"],
+            },
+            "utxo_commitment": pin["utxoCommitment"],
+        },
+        "enrollmentProjectionValues": {
+            "prior_policy": roster["prior_policy"],
+            "prior_policy_generation": roster["crypto_generation"],
+            "recovery_roster": roster["roster_commitment"],
+            "emergency_plan": roster["plan"]["commitment"],
+        },
+        "evidenceSha256": dict(digests, manifestSha256=manifest_sha),
+        "marketArchiveProjection": {
+            "scope": archive["scope"],
+            "reconciliation": archive["reconciliation"],
+        },
+        "missingParentInventoryFields": {
+            "evm_commitment": "selected-block EVM commitment",
+            "owner_registry": "canonical owner registry from authenticated selected state",
+            "key_generations": "canonical key-generation registry from authenticated selected state",
+            "migration": "canonical migration commitment for authenticated legacy and PQ authorizations",
+            "frozen_assets": "canonical commitment to the preserved frozen rights",
+            "outstanding_contracts": "canonical commitment to retained obligations and their original terms",
+            "market_close": "complete accepted order, settlement and EVM history reconciliation from the selected parent",
+            "audited_code": "canonical audited code commitment",
+        },
+        "unverifiedRequirements": [
+            "actual activation-boundary selection",
+            "enrollment authority, key possession and signatures",
+            "selected-state reconstruction of canonical inventory commitments",
+        ],
+    }
+
+
 def attach_vesting(origin, directory):
     """Join separately authenticated native legs, keeping zero rows and reserves out of owner rights."""
     report, digest = load(directory / "post-vesting.json")
@@ -622,6 +664,7 @@ def main():
                     selected_state=pin["vestingStateRoot"],
                 )
                 compared["independentEnrollmentCompared"] = True
+                compared["parentInventoryAudit"] = parent_inventory_audit(pin, packet, digests, manifest_sha, exports[1][0])
             result.update(review_result, **compared, inputSha256=digest, postInventoryCompared=True)
         elif args.check_enrollment:
             packet, digest = load(args.check_enrollment)
