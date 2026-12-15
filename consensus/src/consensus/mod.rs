@@ -3653,6 +3653,12 @@ impl ConsensusApi for Consensus {
         self.virtual_processor.palw_locked_bond_outpoints_checked_v3_impl()
     }
 
+    fn palw_locked_bond_outpoints_with_point_v1(
+        &self,
+    ) -> Result<(BlockHash, u64, Vec<TransactionOutpoint>), kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+        self.virtual_processor.palw_locked_bond_outpoints_with_point_v1_impl()
+    }
+
     fn palw_locked_bond_outpoints_v2(&self) -> Vec<kaspa_consensus_core::tx::TransactionOutpoint> {
         self.virtual_processor.palw_locked_bond_outpoints_v2_impl()
     }

@@ -1224,6 +1224,16 @@ pub trait ConsensusApi: Send + Sync {
             crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
         ))
     }
+    /// Authoritative wallet lock set with the selected ledger point and virtual DAA
+    /// that were used to evaluate it.
+    fn palw_locked_bond_outpoints_with_point_v1(
+        &self,
+    ) -> Result<(BlockHash, u64, Vec<TransactionOutpoint>), crate::palw_state_v2::PalwStateV2Error> {
+        Err(crate::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(
+            crate::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
+        ))
+    }
+
     /// Authenticate one realized GC2 service payout bundle against the current
     /// selected branch and spendable native UTXO. Stored local receipts are
     /// candidates only; restart and reorg must call this reader again.

@@ -978,6 +978,22 @@ impl RpcCoreService {
     }
 }
 
+fn palw_classless_producer_facts(
+    point: kaspa_hashes::Hash64,
+    daa_score: u64,
+    locked_bond_outpoints: Vec<String>,
+    palw_retention_dir: String,
+) -> GetPalwProducerFactsResponse {
+    GetPalwProducerFactsResponse {
+        available: true,
+        chain_point: point.to_string(),
+        daa_score,
+        locked_bond_outpoints,
+        palw_retention_dir,
+        ..Default::default()
+    }
+}
+
 #[async_trait]
 impl RpcApi for RpcCoreService {
     async fn submit_block_call(
@@ -5664,9 +5680,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // answers are assembled into one response, and this file already records what an answer
         // built from two chain points costs — see `fp_decode_rules_armed` below.
         let session = self.consensus_manager.consensus().unguarded_session();
-        let (locked_outpoints, facts, class_profile) = session
+        let ((lock_point, lock_daa, locked_outpoints), facts, class_profile) = session
             .spawn_blocking(move |c| -> Result<_, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
-                let locked = c.palw_locked_bond_outpoints_checked_v3()?;
+                let locked = c.palw_locked_bond_outpoints_with_point_v1()?;
                 let facts = class_id.and_then(|class_id| c.palw_producer_facts_v2(class_id, bond));
                 // ADR-0118 Decision 3: the class's registered profile says which form its jobs
                 // commit their prompt ids in (a held class: Merkle on every network).
@@ -5677,20 +5693,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             .map_err(|e| RpcError::General(format!("native collateral state unavailable: {e}")))?;
         // Consensus-locked collateral AND this node's own reserved funding outpoints, in one list
         // (audit3 H3 + H12). A wallet that reads only the first spends the panel's fee outpoint.
-        let locked_bond_outpoints: Vec<String> = locked_outpoints
+        let mut locked_bond_outpoints: Vec<String> = locked_outpoints
             .into_iter()
             .chain(self.flow_context.palw_reserved_outpoints())
             .map(|o| format!("{}:{}", o.transaction_id, o.index))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
             .collect();
+        locked_bond_outpoints.sort_unstable();
+        locked_bond_outpoints.dedup();
         if class_id.is_none() {
-            return Ok(GetPalwProducerFactsResponse {
-                available: !locked_bond_outpoints.is_empty(),
-                locked_bond_outpoints,
-                palw_retention_dir,
-                ..Default::default()
-            });
+            return Ok(palw_classless_producer_facts(lock_point, lock_daa, locked_bond_outpoints, palw_retention_dir));
         }
         let Some(facts) = facts else {
             return Ok(GetPalwProducerFactsResponse::default());
@@ -8940,6 +8951,17 @@ mod submit_block_shutdown_tests {
             Ok(SubmitBlockResponse { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::BlockInvalid) })
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn palw_classless_facts_report_an_authoritative_empty_wallet_lock_view() {
+    let point = kaspa_hashes::Hash64::from_u64_word(42);
+    let facts = palw_classless_producer_facts(point, 0, Vec::new(), String::new());
+    assert!(facts.available);
+    assert_eq!(facts.chain_point, point.to_string());
+    assert_eq!(facts.daa_score, 0);
+    assert!(facts.locked_bond_outpoints.is_empty());
 }
 
 #[cfg(test)]

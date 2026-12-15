@@ -5085,14 +5085,20 @@ impl VirtualStateProcessor {
     pub fn palw_locked_bond_outpoints_checked_v3_impl(
         &self,
     ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
-        self.palw_locked_bond_outpoints_checked_v3_at(self.lkg_virtual_state.load().daa_score)
+        self.palw_locked_bond_outpoints_with_point_v1_impl().map(|(_, _, outpoints)| outpoints)
     }
-    fn palw_locked_bond_outpoints_checked_v3_at(
+
+    pub fn palw_locked_bond_outpoints_with_point_v1_impl(
         &self,
-        now_daa: u64,
-    ) -> Result<Vec<TransactionOutpoint>, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
-        let Some(params) = self.palw_state_params_v2.as_ref() else { return Ok(Vec::new()) };
-        let Some((_, state)) = self.palw_v2_reader_state(params).map_err(|e| bond_exit_store_error_v1(e).into_state_error_v1())?
+    ) -> Result<(BlockHash, u64, Vec<TransactionOutpoint>), kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+        let captured = self.lkg_virtual_state.load_full();
+        let now_daa = captured.daa_score;
+        let Some(params) = self.palw_state_params_v2.as_ref() else {
+            return Ok((captured.ghostdag_data.selected_parent, now_daa, Vec::new()));
+        };
+        let Some((point, state)) = self
+            .palw_v2_reader_state_with_activation_restore_v1(params, &captured, false)
+            .map_err(|e| bond_exit_store_error_v1(e).into_state_error_v1())?
         else {
             return Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(
                 kaspa_consensus_core::palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1::HistoryUnavailable,
@@ -5104,7 +5110,7 @@ impl VirtualStateProcessor {
             .into_iter()
             .collect();
         out.sort_by(|a, b| (a.transaction_id, a.index).cmp(&(b.transaction_id, b.index)));
-        Ok(out)
+        Ok((point, now_daa, out))
     }
     /// Historical diagnostic compatibility only. Funding and wallet callers
     /// must use the checked answer, which can represent unavailable own state.
@@ -5645,7 +5651,7 @@ impl VirtualStateProcessor {
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
-        self.palw_v2_reader_state_with_activation_restore_v1(params, false)
+        self.palw_v2_reader_state_with_activation_restore_v1(params, &self.lkg_virtual_state.load_full(), false)
     }
 
     /// Startup-only reader; never used by a regular template or worker poll.
@@ -5655,12 +5661,13 @@ impl VirtualStateProcessor {
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
     > {
-        self.palw_v2_reader_state_with_activation_restore_v1(params, true)
+        self.palw_v2_reader_state_with_activation_restore_v1(params, &self.lkg_virtual_state.load_full(), true)
     }
 
     fn palw_v2_reader_state_with_activation_restore_v1(
         &self,
         params: &kaspa_consensus_core::palw_state_v2::PalwStateParamsV2,
+        captured: &VirtualState,
         restore_activation_history: bool,
     ) -> kaspa_database::prelude::StoreResult<
         Option<(BlockHash, Arc<kaspa_consensus_core::palw_native_resource_v1::NativeChainStateV1>)>,
@@ -5678,8 +5685,7 @@ impl VirtualStateProcessor {
                 }
             })
         };
-        let captured = self.lkg_virtual_state.load_full();
-        let sink = self.gc2_virtual_ledger_tip_v1(&captured)
+        let sink = self.gc2_virtual_ledger_tip_v1(captured)
             .map_err(|e| kaspa_database::prelude::StoreError::LocalResourceUnavailable(e.to_string()))?;
         // Release the local snapshot mutex before any native history read.
         let cached = self.palw_reader_snapshot.lock().as_ref()
