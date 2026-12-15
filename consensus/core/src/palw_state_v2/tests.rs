@@ -8602,6 +8602,80 @@ fn a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut() {
     assert!(!state.common_model_mining_authorized(h64(1), 100));
 }
 
+#[test]
+fn active_base_direct_attempt_refuses_missing_common_mining_authority() {
+    use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
+    let p = params();
+    let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let id = h64(1);
+    assert_eq!(state.class(&id).unwrap().status, PalwClassStatusV2::Active);
+    assert_eq!(palw_producer_class_hold_v1(&state, id, 101, false, Some(101)), None);
+    assert_eq!(
+        palw_producer_class_hold_v1(&state, id, 101, true, Some(101)),
+        Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled),
+    );
+
+    let env = attempt(40, 1);
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
+    let result = apply_palw_transition_v7(
+        &state, &p, None, &ctx(2, 101, 2), &[], PalwBlockWorkV3::Attempt(&env), &[],
+        Hash64::default(), false, false, false, false, &extras,
+    );
+    assert!(matches!(result, Err(PalwStateV2Error::FrozenClass(class)) if class == id));
+    assert!(state.claim(&attempt_id_v2(&env.attempt)).is_none());
+}
+
+#[test]
+fn active_real_attempt_without_common_mining_authority_is_skipped_when_merged() {
+    use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
+    let p = params();
+    let id = h64(2);
+    let artifact = h64(12);
+    let mut objects = register_class_and_bond();
+    objects.push(PalwConsensusObjectV2::ClassRegistered {
+        class_id: id,
+        artifact_root: artifact,
+        slash_value_per_pwu: 5,
+        pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
+        initial_target: u128::MAX,
+        share_permille: 300,
+        activation_daa: 0,
+        admission: None,
+    });
+    let (state, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 100, 1), &objects, None);
+    assert_eq!(state.class(&id).unwrap().status, PalwClassStatusV2::Active);
+    assert_eq!(palw_producer_class_hold_v1(&state, id, 100, true, Some(101)), None);
+    assert_eq!(
+        palw_producer_class_hold_v1(&state, id, 101, true, Some(101)),
+        Some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled),
+    );
+
+    let env = attempt_for_class(20, 2, id, bond_key(1), vec![7; 4], op_id(21), artifact);
+    let carrying_block = h64(0xB1);
+    let merged = [PalwMergedWorkV1 {
+        carrying_block,
+        work: PalwBlockWorkV3::Attempt(&env),
+        execution_key: Hash64::default(),
+        subsidy: 0,
+        escrow_carve: None,
+        bits: 0,
+        job_anchor: Hash64::default(),
+    }];
+    let admission = crate::palw_admission_v2::PalwAdmissionParamsV2::new(500).unwrap();
+    let point = ctx(2, 101, 2);
+    let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
+    let fold = |work: &[PalwMergedWorkV1<'_>]| {
+        apply_palw_transition_v7(
+            &state, &p, Some(&admission), &point, &[], PalwBlockWorkV3::None, work,
+            Hash64::default(), false, false, false, false, &extras,
+        ).unwrap()
+    };
+    let (after, _, skips) = fold(&merged);
+    assert_eq!(skips, vec![(carrying_block, PalwStateV2Error::FrozenClass(id).to_string())]);
+    assert_eq!(after.state_root(), fold(&[]).0.state_root());
+    assert!(after.claim(&attempt_id_v2(&env.attempt)).is_none());
+}
+
 // ---- P0-11: the lifecycle objects reach a chain through transactions ----
 
 /// **The liveness this network did not have.** A claim finalizes because a BLOCK can carry

@@ -1083,19 +1083,18 @@ impl VirtualStateProcessor {
             &class_id,
             extras.tir_public_conviction_active,
         );
-        use kaspa_consensus_core::palw_state_v2::{PalwClassStatusV2, PalwStateV2Error, palw_class_admits_claim_v1};
+        use kaspa_consensus_core::palw_producer_v2::{PalwProducerClassHoldV1, palw_producer_class_hold_v1};
         // The attempt fold checks this before the registry's capacity and
-        // idle-only gates. Report the same class-local freeze to both callers.
-        // Use the candidate's fence because the placeholder in extras is the
-        // parent hash and may be genesis even though the candidate is not.
-        let class = state.class(&class_id)?;
-        facts.class_admission_refusal = if matches!(class.status, PalwClassStatusV2::Frozen { .. })
-            || (self.palw_common_admission_active_at(candidate_daa)
-                && !state.model_mining_authorized_at_cut(class_id, candidate_daa, extras.current_protocol_cut))
-        {
-            Some(PalwStateV2Error::FrozenClass(class_id).to_string())
+        // idle-only gates. The facts use the candidate's common-admission
+        // fence because the placeholder block in extras is the parent.
+        let common_admission = self.palw_common_admission_active_at(candidate_daa);
+        facts.class_hold = palw_producer_class_hold_v1(&state, class_id, candidate_daa, common_admission, extras.current_protocol_cut);
+        facts.class_admission_refusal = if let Some(hold) = facts.class_hold {
+            Some(hold.detail(class_id))
         } else {
-            palw_class_admits_claim_v1(&state, state_params, &extras, &class_id, candidate_daa).err().map(|refusal| refusal.to_string())
+            kaspa_consensus_core::palw_state_v2::palw_class_admits_claim_v1(&state, state_params, &extras, &class_id, candidate_daa)
+                .err()
+                .map(|refusal| refusal.to_string())
         };
         // **Lane g14-court-capacity-r2: and the bounded court admission** (`palw_court_capacity_v1`, dormant): a fused-attention attempt
         // whose hard-deadline bucket is full would be SKIPPED (no claim, no reward), so the producer holds instead of spending an
@@ -1157,11 +1156,14 @@ impl VirtualStateProcessor {
         // A lead reserves a whole block against its artifact's allocation. A locally
         // valid work ticket can otherwise be merged and refused by the accepting fold.
         if facts.class_admission_refusal.is_none() {
-            facts.class_admission_refusal = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
+            if let Err(refusal) = kaspa_consensus_core::palw_producer_v2::palw_lead_model_opportunity_v1(
                 &state, state_params, &class_id, &facts.artifact_root, extras.artifact_root_ownership_active, candidate_daa,
-            )
-            .err()
-            .map(|refusal| refusal.to_string());
+            ) {
+                if refusal == kaspa_consensus_core::palw_bond_budget_v1::PalwBudgetRefusalV1::ModelBlockOpportunity {
+                    facts.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
+                }
+                facts.class_admission_refusal = Some(refusal.to_string());
+            }
         }
         // **RFC-0002 Part II Proposal A (`palw_class_seating`): and the class is seated for the named bond**, the fold's
         // seating door asked before an inference is spent (`Ok` below the fence).
