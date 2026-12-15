@@ -13,7 +13,7 @@
 //! `verify_material` against the replay's roots, which is exactly the check a panel seat signs on.
 //!
 //! ```text
-//! palw-job-replay --network testnet-12 --block-daa 30278 --artifact qwen25-1.5b-a16.palwart \
+//! palw-job-replay --network testnet-12 --block-daa 30278 --artifact qwen25-1.5b-a16-8k.palwart \
 //!                 --anchor <128-hex> [--material <claim>.material] [--label host-a]
 //! ```
 //!
