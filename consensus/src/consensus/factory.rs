@@ -374,6 +374,7 @@ fn orphan_consensus_dirs(root: &std::path::Path, store: &MultiConsensusManagemen
 }
 
 pub struct Factory {
+    open_generations: parking_lot::Mutex<std::collections::BTreeMap<u64, std::sync::Weak<()>>>,
     management_store: Arc<RwLock<MultiConsensusManagementStore>>,
     config: Config,
     db_root_dir: PathBuf,
@@ -473,6 +474,7 @@ impl Factory {
             wal_dir,
             cache_budget,
             staging_reservation: parking_lot::Mutex::new(None),
+            open_generations: Default::default(),
             #[cfg(test)]
             retained_fixture_clock_v1: None,
         };
@@ -550,6 +552,12 @@ impl Factory {
         freed
     }
 
+    fn track_generation(&self, key: u64, db: &kaspa_database::prelude::DB) {
+        let mut generations = self.open_generations.lock();
+        generations.retain(|_, lifetime| lifetime.strong_count() != 0);
+        generations.insert(key, db.open_lifetime());
+    }
+
     /// Inventory the management DB before touching a generation. A failed removal
     /// retains its row (and staging reservation) so the same cleanup can be retried.
     fn remove_unused_generations(&self, include_inactive: bool) -> Result<(), Box<dyn Error>> {
@@ -594,6 +602,11 @@ impl Factory {
         for key in keys {
             if key == active || !(include_inactive || metadata.staging_consensus_key == Some(key)) {
                 continue;
+            }
+            // An owned session or a running DB destructor can outlive the
+            // consensus controller and even the last processing worker.
+            if self.open_generations.lock().get(&key).is_some_and(|lifetime| lifetime.strong_count() != 0) {
+                return Err(format!("consensus generation {key} is still open").into());
             }
             let dir = self.db_root_dir.join(format!("consensus-{key:03}"));
             match fs::remove_dir_all(&dir) {
@@ -660,6 +673,7 @@ impl ConsensusFactory for Factory {
             .with_storage_bounds(self.consensus_storage_bounds())
             .build()
             .unwrap();
+        self.track_generation(entry.key, &db);
         Self::register_low_space_flush(&db);
 
         let session_lock = SessionLock::new();
@@ -751,6 +765,7 @@ impl ConsensusFactory for Factory {
                 self.delete_staging_entry();
                 open_error(&error)
             })?;
+        self.track_generation(entry.key, &db);
         Self::register_low_space_flush(&db);
 
         // A privately armed test fixture was fingerprinted before constructing
@@ -965,7 +980,13 @@ mod g14_orphan_dir_tests {
         drop(store);
         let (instance, ctl) = factory.new_staging_consensus().unwrap();
         assert_eq!(factory.management_store.write().staging_consensus_entry().unwrap().key, next + 1);
+        let held = instance.unguarded_session();
         drop((instance, ctl));
+        factory.delete_staging_entry();
+        assert_eq!(factory.management_store.write().staging_consensus_entry().unwrap().key, next + 1);
+        assert!(factory.new_staging_consensus().is_err());
+        assert!(factory.db_root_dir.join(format!("consensus-{:03}", next + 1)).is_dir());
+        drop(held);
         factory.delete_staging_entry();
         assert!(factory.management_store.write().staging_consensus_entry().is_none());
         assert_eq!(fs::read(active_dir.join("claim")).unwrap(), b"pending");
