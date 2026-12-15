@@ -52,7 +52,7 @@ fn generate(balance: Balance) -> Result<Option<Vec<UnsignedTransaction>>, &'stat
         return Ok(None);
     }
 
-    let address: Address = balance.address.parse().map_err(|_| "invalid balance address")?;
+    let address = Address::try_from(balance.address.as_str()).map_err(|_| "invalid balance address")?;
     let script_public_key = pay_to_address_script_pq(&address).map_err(|_| "balance address has no PQ payment script")?;
     let utxos = spendable
         .map(|entry| {
