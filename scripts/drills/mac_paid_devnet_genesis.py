@@ -220,7 +220,9 @@ def prepare_gc2_rolling_court(state, source, source_pin, dealer_file, dealer_pin
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("state", type=Path)
+    parser.add_argument("state", type=Path, nargs="?")
+    parser.add_argument("--check-openssl", action="store_true",
+                        help="check ML-DSA-87 public derivation before reserving a session, without accessing seat keys")
     parser.add_argument("--smollm2", action="store_true", help="commit the SmolLM2-1.7B TIR class at genesis")
     parser.add_argument("--short-court", action="store_true", help="prepare a separate SmolLM2 genesis with deadline-based Court")
     derived = parser.add_mutually_exclusive_group()
@@ -235,6 +237,18 @@ if __name__ == "__main__":
     parser.add_argument("--protected-successors", type=int)
     parser.add_argument("--source-pin", help="SHA-256 of the source manifest")
     args = parser.parse_args()
+    if args.check_openssl:
+        if any(value is not None and value is not False for key, value in vars(args).items() if key != "check_openssl"):
+            parser.error("--check-openssl is a standalone read-only operation")
+        try:
+            executable = Path(check_genesis_openssl()).resolve(strict=True)
+            print(json.dumps({"executable": str(executable), "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+                              "operation": "ML-DSA-87 seed-only DER public key"}))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        raise SystemExit(0)
+    if args.state is None:
+        parser.error("state is required when preparing a genesis")
     rolling_options = (args.initial_role_terms, args.initial_role_opening, args.protected_successors)
     if args.gc2_rolling_court_from is not None:
         if not (args.source_pin and args.gc2_dealer_descriptor and args.gc2_dealer_pin) or args.smollm2 or args.short_court or any(v is not None for v in rolling_options):
