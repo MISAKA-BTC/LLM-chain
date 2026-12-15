@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 // With --repro in place of the reference, run exactly one original r3 case per
 // process. The separate full native comparison remains required after reproduction.
-const [fixture, reference, bindings, target, slot, mode] = process.argv.slice(2);
+const [fixture, reference, bindings, target, slot, mode, expectation] = process.argv.slice(2);
 const reproduce = reference === '--repro' || reference === '--positive';
 if (reproduce) {
     assert(['0', '4'].includes(slot) && (target === 'nodejs' || slot === '0'));
@@ -80,6 +80,18 @@ for (const { machine } of (reproduce ? [rows[Number(slot)]] : rows)) {
     });
     const params = { entries, networkId, outputs: [{ address, amount }], changeAddress: address, priorityFee: 0n };
     if (reproduce) {
+        if (expectation === '--expect-mass-refusal') {
+            assert(reference === '--repro' && mode !== 'control');
+            const attempt = async () => {
+                if (mode === 'estimate') return api.estimateTransactions(params);
+                if (mode === 'create') return api.createTransactions(params);
+                return new api.Generator(params).next();
+            };
+            await assert.rejects(attempt, err => !(err instanceof WebAssembly.RuntimeError) &&
+                String(err) === 'Storage mass exceeds maximum');
+            console.log(JSON.stringify({ target, slot, mode, sompi: String(amount), refusal: 'storage-mass' }));
+            continue;
+        }
         switch (mode) {
             case 'control':
                 assert(entries.every(e => api.addressFromScriptPublicKey(e.scriptPublicKey, networkId).toString() === balance.address));
