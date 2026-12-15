@@ -140,6 +140,51 @@ fn both_unsigned_envelopes_conserve_principal_and_refuse_caps_or_non_escrow_fee(
 }
 
 #[test]
+fn restart_before_payout_rpc_preserves_unconfirmed_dispatch_and_never_resubmits() {
+    let params = Params::from(NetworkId::with_suffix(NetworkType::Testnet, 12));
+    let (mut p, mut plan, prefix) = fixture();
+    let key = ValidatorKey::from_seed([19; 32]);
+    p.escrow = kaspa_hashes::blake2b_512_address_payload(key.public_key());
+    plan.request.policy = p.id();
+    let [source, fee, _] = plan.funding.map(|f| f.point);
+    let row = LockRow {
+        request: plan.request,
+        source_tx: source.transaction_id,
+        source_index: source.index,
+        fee_tx: fee.transaction_id,
+        fee_index: fee.index,
+        fee: 1,
+        paid: None,
+        intent_tx: Hash64::from_u64_word(43),
+        block: prefix.block,
+        daa: p.activation_daa,
+    };
+    let escrow = UtxoEntry::new(p.max_amount, p.escrow_script(), row.daa, false);
+    let intent = Envelope::prepare(&params, &p, &plan, prefix, Some(row), [escrow.clone(), escrow]).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("vault");
+    Journal::initialize(&dir, p).unwrap();
+    let mut journal = Journal::open(&dir, p, plan, 100).unwrap();
+    assert_eq!(journal.report().unwrap()["payoutDispatchUnconfirmed"], false);
+    let Action::Submit(tx) = journal.dispatch(intent.clone(), Some(row), &key, 110).unwrap() else {
+        panic!("first dispatch must be handed off exactly once")
+    };
+    // Deliberately drop the action before invoking RPC.
+    drop(journal);
+    let journal_bytes = std::fs::read(dir.join("records")).unwrap();
+    let mut restarted = Journal::open(&dir, p, plan, 120).unwrap();
+    for now in [121, 122] {
+        assert!(matches!(restarted.dispatch(intent.clone(), Some(row), &key, now).unwrap(), Action::Held));
+        let report = restarted.report().unwrap();
+        assert_eq!(report["payoutDispatchUnconfirmed"], true);
+        assert_eq!(report["payoutDispatchMs"], 110);
+        assert_eq!(report["payoutTx"], serde_json::to_value(tx.id()).unwrap());
+        assert!(report["recipientAllMs"].is_null());
+        assert_eq!(std::fs::read(dir.join("records")).unwrap(), journal_bytes);
+    }
+}
+
+#[test]
 fn four_readers_must_match_and_even_one_safety_fault_survives_restart() {
     let (p, plan, prefix) = fixture();
     let root = tempfile::tempdir().unwrap();

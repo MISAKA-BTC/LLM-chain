@@ -42,7 +42,7 @@ pub(crate) enum Command {
         #[arg(long)]
         journal: PathBuf,
     },
-    /// Sign and submit at most once per stage, then follow the same request through protection.
+    /// Sign and submit at most once per stage. An unconfirmed dispatch stays on hold pending four-node reconciliation.
     Run(Run),
 }
 

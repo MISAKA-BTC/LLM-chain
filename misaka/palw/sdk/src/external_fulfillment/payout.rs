@@ -37,7 +37,15 @@ pub struct Plan {
 struct Attempt {
     intent: Envelope,
     signed: Option<(Hash64, Vec<u8>)>,
+    // Persisted before handing the transaction to the caller. This timestamp
+    // does not prove that the RPC began, returned, or accepted the transaction.
     sent_ms: Option<u64>,
+}
+
+impl Attempt {
+    fn dispatch_may_have_started(&self) -> bool {
+        self.sent_ms.is_some()
+    }
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -192,6 +200,7 @@ impl Journal {
             "lockFee":r.lock.as_ref().map(|a|a.intent.fee),"protectedAllMs":r.protected.map(|v|v.0),
             "protectedBlock":r.protected.map(|v|v.2.block),"protectedRoot":r.protected.map(|v|v.2.root),
             "payoutTx":tx(&r.pay),"payoutDispatchMs":sent(&r.pay),"payoutFee":r.pay.as_ref().map(|a|a.intent.fee),
+            "payoutDispatchUnconfirmed":r.received.is_none() && r.pay.as_ref().is_some_and(Attempt::dispatch_may_have_started),
             "recipientAllMs":r.received.map(|v|v.0),"elapsedMs":elapsed,"payoutProtectedAllMs":r.settled.map(|v|v.0),
             "recipientBlock":r.received.map(|v|v.1.paid.map(|p|p.block)),
             "settlementBlock":r.settled.map(|v|v.1.block),"settlementRoot":r.settled.map(|v|v.1.root),
@@ -369,8 +378,10 @@ impl Journal {
             if tx.id() != *id || borsh::to_vec(&tx)? != *bytes || intent.verify(&tx, &policy, row).is_err() {
                 return self.stop();
             }
-            // Submission outcome unknown. Keep polling acceptance and UTXOs.
-            if old.sent_ms.is_some() {
+            // The same marker survives both a crash before RPC and a lost
+            // submission response. Current UTXOs and an empty local mempool
+            // cannot distinguish them. Keep polling without another submit.
+            if old.dispatch_may_have_started() {
                 return Ok(Action::Held);
             }
             tx
