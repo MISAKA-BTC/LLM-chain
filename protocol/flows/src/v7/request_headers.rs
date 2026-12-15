@@ -13,6 +13,16 @@ use log::debug;
 
 use crate::{flow_context::FlowContext, flow_trait::Flow};
 
+fn retry_header_page_size(error: ProtocolError, count: usize) -> Result<usize, ProtocolError> {
+    // Router::enqueue raises this before try_send, so the peer has not seen
+    // any of this page. No other transport failure permits retry here.
+    if count > 1 && matches!(&error, ProtocolError::LocalTransportCapacityUnavailable(_)) {
+        Ok(count / 2)
+    } else {
+        Err(error)
+    }
+}
+
 /// Each callback owns exactly one consensus session. Only a complete verdict
 /// retains it for the first header page. DEFAULT_TIMEOUT is the receiver's
 /// existing response window, shared by all slices of this ancestry request.
@@ -105,38 +115,52 @@ impl RequestHeadersFlow {
             while low != high {
                 debug!("Getting block headers between {} and {}", high, low);
 
-                // We spawn the I/O-intensive operation of reading a bunch of headers as a tokio blocking task
-                let (block_headers, last) =
-                    session.spawn_blocking(move |c| Self::get_headers_between(c, low, high, max_blocks, header_format)).await?;
-                debug!("Got {} header hashes above {}", block_headers.len(), low);
-                low = last;
-                self.router.enqueue(make_response!(Payload::BlockHeaders, BlockHeadersMessage { block_headers }, request_id)).await?;
+                let hashes = Arc::new(session.clone().spawn_blocking(move |c| {
+                    c.get_hashes_between(low, high, max_blocks).map(|(hashes, _)| hashes)
+                }).await?);
+                let last = *hashes.last().expect("caller ensured that high and low are valid and different");
+                debug!("Got {} header hashes above {}", hashes.len(), low);
 
-                dequeue!(self.incoming_route, Payload::RequestNextHeaders)?;
-                session = consensus.session().await;
+                let mut offset = 0;
+                let mut page_size = hashes.len();
+                while offset < hashes.len() {
+                    page_size = page_size.min(hashes.len() - offset);
+                    let end = offset + page_size;
+                    let page_hashes = Arc::clone(&hashes);
+                    let block_headers = session.clone().spawn_blocking(move |c| {
+                        Self::read_header_page(c, &page_hashes[offset..end], header_format)
+                    }).await?;
+                    let response = make_response!(Payload::BlockHeaders, BlockHeadersMessage { block_headers }, request_id);
+                    if let Err(error) = self.router.enqueue(response).await {
+                        // The rejected protobuf has been dropped. Retain only
+                        // the authenticated range's hashes and rebuild its prefix.
+                        page_size = retry_header_page_size(error, page_size)?;
+                        continue;
+                    }
+
+                    offset = end;
+                    drop(session);
+                    dequeue!(self.incoming_route, Payload::RequestNextHeaders)?;
+                    session = consensus.session().await;
+                }
+                low = last;
             }
 
+            drop(session);
             self.router.enqueue(make_response!(Payload::DoneHeaders, DoneHeadersMessage {}, request_id)).await?;
         }
     }
 
-    /// Helper function to get a bunch of headers between `low` and `high` and to parse them into pb structs.
-    /// Returns the hash of the highest block obtained, to be used as `low` for the next call
-    fn get_headers_between(
+    fn read_header_page(
         consensus: &dyn ConsensusApi,
-        low: BlockHash,
-        high: BlockHash,
-        max_blocks: usize,
-        header_format: kaspa_p2p_lib::convert::header::HeaderFormat,
-    ) -> Result<(Vec<pb::BlockHeader>, BlockHash), ProtocolError> {
-        let hashes = consensus.get_hashes_between(low, high, max_blocks)?.0;
-        let last = *hashes.last().expect("caller ensured that high and low are valid and different");
-        debug!("obtained {} header hashes above {}", hashes.len(), low);
+        hashes: &[BlockHash],
+        header_format: HeaderFormat,
+    ) -> Result<Vec<pb::BlockHeader>, ProtocolError> {
         let mut block_headers = Vec::with_capacity(hashes.len());
-        for hash in hashes {
+        for &hash in hashes {
             block_headers.push(<pb::BlockHeader>::from((header_format, &*consensus.get_header(hash)?)));
         }
-        Ok((block_headers, last))
+        Ok(block_headers)
     }
 }
 
@@ -144,6 +168,17 @@ impl RequestHeadersFlow {
 mod ancestry_tests {
     use super::*;
     use std::{cell::Cell, future::ready};
+
+    #[test]
+    fn only_unqueued_capacity_refusal_splits_a_nonempty_page() {
+        let capacity = || ProtocolError::LocalTransportCapacityUnavailable("test budget".into());
+        assert_eq!(retry_header_page_size(capacity(), 5).unwrap(), 2);
+        assert_eq!(retry_header_page_size(capacity(), 2).unwrap(), 1);
+        assert!(matches!(retry_header_page_size(capacity(), 1), Err(ProtocolError::LocalTransportCapacityUnavailable(_))));
+        assert!(matches!(retry_header_page_size(ProtocolError::ConnectionClosed, 5), Err(ProtocolError::ConnectionClosed)));
+        assert!(matches!(retry_header_page_size(ProtocolError::OutgoingRouteCapacityReached("test peer".into()), 5),
+            Err(ProtocolError::OutgoingRouteCapacityReached(_))));
+    }
 
     fn scope(epoch: u64) -> ChainHistoryScopeV1 {
         ChainHistoryScopeV1 { import_epoch: epoch, pruning_point: BlockHash::default() }
