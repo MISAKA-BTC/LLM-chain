@@ -58,6 +58,37 @@ done
 
 公開系への障害注入は行わない。再現には独立したfixtureを使用し、旧新の入力・選択親・時計・期待値・実測・除外理由を保持する。境界値と入力変異、保存則、並行処理、資料欠落・容量不足、再編・再起動の既存回帰は実ノードの複合障害や連続運転と別に判定する。運転中の固定版の変更や、途中介入による成功の計上を行わない。
 
+## 12月15日　公開障害と修正候補の対応
+
+公開監査VPSの `/root/t12-public-audit/TESTNET12_DEVNET_FIXES.md` と照合。以下は隔離候補と既存の試験記録。公開再検証は全行未実施。いずれも発効高さ、既存契約、署名条件、配布版を変更しない。公式配布バイナリは未作成で、下記SHA-256は試験用実行ファイルに限る。
+
+| ID | 修正commit | 状況と参照 | 残る実動確認 |
+|---|---|---|---|
+| T12-IBD-001 | `b6d5747da0c96de4f902cad396ce1f665a98d7c6`、`ba3649c82fe545c6c3c32c1aaa66f523a52476bc` | 初回・差分後のページ取得と起動前容量診断。Mac `ibd52.j9s1QN9A/test.log` の境界値を含む22件成功 | 旧peer混在、空DB・差分後の候補検証、切断再接続、Pruned・Archival |
+| T12-MINER-002 | `0eb5e145f52f2a0b4592e61242d8b87bfcfbc847` | Linux CのBASE直接・REALマージ未認可回帰 | 既存役務の搬送、認可前後の通常worker |
+| T12-OBS-003 | 変更なし | 競合時刻の観測のみ | 中継遅延、親待ちの切り分け |
+| T12-EVM-004 | `416e4184bc9d257dfa9b44439712cd94d956ba9c` | 履歴の欠落と実在状態にない口座を区別 | old DBの番号・hashとRPC照合 |
+| T12-PRUNE-005 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf`、`8bf5838a7f7fcffbc735dfd57a1f4a1b90d66fb7` | Linux PでCourt pinの比較。小入力で初回2,586 µs、常駐125 µs、再利用1,990 B | 公開規模の冷起動で予約不足。解消未確認 |
+| T12-OBS-006 | `6ba1ffdf0b39b03dc1c8df45a34ecc43bda974cf` | 排他時間・submitの計測を追加 | 競合中のp99、RPCとの因果は未確定 |
+| T12-STUDIO-007 | Studio `062a2394d691db546b0433441bec17be24dbb7a6` | 別リポジトリ。探索12件成功 | 再梱包したdebの起動と再起動 |
+| T12-RET-008 | `bf20a304a523380bb0710eae34cdbf0a47efaad4` | Linux Sで保存枠21件成功。推論前の予約、書込時再確認 | 低空き競合と連続2 Jobの実測 |
+| T12-RPC-009 | `3a1f57db4b0ca600a76ec6ec656a6252e21bb91b` | Linux CでG14経路と同時点の認可を区別 | 公開旧Claimの表示 |
+| T12-OPS-010 | `0cac27646390b7aa653501febb1737f31d62e629` | Linux Cと4台照合用Preflight 27件成功 | 適格者の実受領、会計・決済再開 |
+| T12-RPC-011 | 変更なし | NotImplementedを確認 | 未提供の2照会を同期完了の根拠にしない |
+| T12-OBS-012 | `35af471b1dcc09a712fa235ede062b1c68e8f811` | Linux PとMacの保存30件の分類照合 | 選択親変更時のログ |
+| T12-CLI-013 | `ac061e417b5a73284abd8f55f15d2aa0182fa9f2` | Mac M、CLI実行ファイルの経済表示回帰 | 配布版への反映 |
+| T12-RPC-014 | `91720cf1f671ceabdd881ca54ff91b309401ac55` | Macの独立した判定試験。IR以外は根の実測不一致と断定しない | 実行環境別の表示 |
+| T12-RPC-015 | `e8e9d383d1461822721106c3ab0ade74aa888052` | Mac M、RPC 36件成功。バイナリ形式は別途切出し試験 | 公開28件の再取得 |
+| T12-WALLET-016 | `8c008226025de3d9b857a3b21a950a0c00792892` | Mac M、Wallet 51件成功。経過500→499→500 | 再配布SDKの実画面 |
+
+Linux x86_64 `91720cf1f671ceabdd881ca54ff91b309401ac55` の `check48/`、offline・locked・test profile。次の3試験群は終了0。Mac Mは後述の `mac50.kHbMlSZ6/full.json` と個別ログで追跡する。
+
+- S `storage.log` は kaspa-utils。SHA-256 `0543a383a91f9d8ced79c9dec63fdeb655c381493c4302357b07b2c6f69da783`。
+- C `court.log` は kaspa-consensus-core、evm・private-integration-config。SHA-256 `a6c5215ccebd91ac449c585d049da6d378a05420b2d9df8b2c15c900a3c58eb9`。
+- P `prune.log` は kaspa-consensus、evm・private-integration-config。SHA-256 `ad8f608f828ee09ca86eb52ceec13d88a56216f6f3e289e98f989fb73e364c50`。
+
+受信側の8 GB制限でIBD一時枠は214,748,364 B、検証DB単体が369,098,752 B。事前警告は固定値不足を示す。実行中の空き、予約競合と解放は引き続き既存の検査に従う。送信予約3,006,673,650 Bの不足とは別件。履歴整理は既予約1,225,239,558 Bと新規7,491,124,906 Bの計8,716,364,464 Bに対し、Native枠は8,644,798,868 B。常駐時だけの短縮では71,565,596 Bの不足を解消できない。
+
 ## T12-IBD-001　空DBと差分同期後の候補確認で切断（重大、公開で未解決）
 
 公開専任監査からの引き継ぎ。2026年12月15日16時09分26秒 JST、配布版 testnet12-palw-24618 の protocol 108 で空DBの受信側が virtual DAA 0 のまま切断。公開4台の照合点は選択DAA 30,278・Blue 124,051。送信側の予約要求2,931,730,374 B、利用可能2,201,869,992 B。予約量とwire実長は別に記録する。12月13日の受信上限超過とは切り分ける。監査側の元証跡は seat5 の public.log / public.jsonl、seat7 の public-source.log、node0 の history/hour.txt / warnings.txt。こちらでの再現は未実施。
