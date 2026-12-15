@@ -1951,6 +1951,9 @@ impl ConsensusSessionOwned {
     pub async fn async_pruning_import_status(
         &self,
     ) -> kaspa_consensus_core::errors::pruning::PruningImportResult<(PruningImportSessionStateV1, bool)> {
+        // Status-only callers need startup recovery to have completed even
+        // when they do not hold the long-lived pruning session read guard.
+        self.startup.wait().await;
         self.clone().spawn_blocking(move |c| c.pruning_import_status()).await
     }
     pub async fn async_clear_pruning_utxo_set_for_session(

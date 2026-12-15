@@ -2087,9 +2087,15 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // `Consensus params fingerprint:` / `Consensus fence schedule:` lines print — so "is this
         // node the release?" is a read, not a grep of a log that may have rolled (ADR-0122 §6.1).
         let params = &self.config.params;
-        let rt = self.flow_context.palw_runtime();
-        let session = self.consensus_manager.consensus().session().await;
+        // A single metadata read takes pruning_meta_stores.read() around
+        // both the import epoch and stable marker. No chain/body reads here.
+        // Keep settlement and other multi-read RPCs on guarded sessions.
+        let session = self.consensus_manager.consensus().unguarded_session();
         let (import, import_stable) = session.async_pruning_import_status().await.map_err(|e| RpcError::General(e.to_string()))?;
+        let rt = self.flow_context.palw_runtime();
+        if !session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)) {
+            return Err(RpcError::General("PALW status consensus instance changed during observation".into()));
+        }
         let import_phase = match import.active {
             Some(_) if import.utxos_imported => "awaiting-completion",
             Some(_) if import.utxos_started => "utxo-stream",
