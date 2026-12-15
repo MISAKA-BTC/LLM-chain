@@ -2134,6 +2134,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         _connection: Option<&DynRpcConnection>,
         _request: GetPalwNodeStatusRequest,
     ) -> RpcResult<GetPalwNodeStatusResponse> {
+        let started = Instant::now();
         // The boot identity is read off the config this node runs — the same two values its
         // `Consensus params fingerprint:` / `Consensus fence schedule:` lines print — so "is this
         // node the release?" is a read, not a grep of a log that may have rolled (ADR-0122 §6.1).
@@ -2142,9 +2143,31 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         // both the import epoch and stable marker. No chain/body reads here.
         // Keep settlement and other multi-read RPCs on guarded sessions.
         let session = self.consensus_manager.consensus().unguarded_session();
-        let (import, import_stable) = session.async_pruning_import_status().await.map_err(|e| RpcError::General(e.to_string()))?;
+        let session_ready = Instant::now();
+        // The import interval includes startup recovery, blocking dispatch and both metadata reads.
+        let status = session.async_pruning_import_status().await;
+        let import_done = Instant::now();
+        let log_slow = |runtime_done: Instant, outcome: &'static str| {
+            let end = Instant::now();
+            if end.duration_since(started) >= Duration::from_secs(1) {
+                debug!(
+                    "GetPalwNodeStatus: outcome={outcome} total_us={} session_us={} import_us={} runtime_us={} finish_us={}",
+                    end.duration_since(started).as_micros(),
+                    session_ready.duration_since(started).as_micros(),
+                    import_done.duration_since(session_ready).as_micros(),
+                    runtime_done.duration_since(import_done).as_micros(),
+                    end.duration_since(runtime_done).as_micros(),
+                );
+            }
+        };
+        let (import, import_stable) = status.map_err(|e| {
+            log_slow(import_done, "import_error");
+            RpcError::General(e.to_string())
+        })?;
         let rt = self.flow_context.palw_runtime();
+        let runtime_done = Instant::now();
         if !session.with_consensus_api_v1(|api| self.consensus_manager.is_current_consensus_v1(api)) {
+            log_slow(runtime_done, "instance_changed");
             return Err(RpcError::General("PALW status consensus instance changed during observation".into()));
         }
         let import_phase = match import.active {
@@ -2155,7 +2178,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             None if import.epoch == 0 => "legacy-stable",
             None => "idle",
         };
-        Ok(GetPalwNodeStatusResponse {
+        let response = GetPalwNodeStatusResponse {
             consensus_params_id: self.boot_consensus_params_id.get_or_init(|| params.consensus_params_id().to_string()).clone(),
             fence_schedule: params.fence_schedule_v1(),
             consensus_schedule_id: params.consensus_schedule_id().to_string(),
@@ -2209,7 +2232,9 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
             import_session_point: import.active.map(|token| token.point.to_string()).unwrap_or_default(),
             import_session_phase: import_phase.into(),
             pruning_import_stable: import_stable,
-        })
+        };
+        log_slow(runtime_done, "ok");
+        Ok(response)
     }
 
     async fn get_palw_registration_terms_call(

@@ -695,7 +695,7 @@ impl PruningProcessor {
         info!("Starting Header and Block pruning...");
         let ghostdag_started = Instant::now();
 
-        let ghostdag_updates = {
+        let (ghostdag_updates, write_started) = {
             let mut counter = 0;
             let mut batch = WriteBatch::default();
             // At this point keep_relations only holds level-0 relations which is the correct filtering criteria for primary GHOSTDAG
@@ -715,17 +715,20 @@ impl PruningProcessor {
                     self.ghostdag_store.update_batch(&mut batch, kept, &Arc::new(mutable_ghostdag.into())).unwrap();
                 }
             }
+            let write_started = Instant::now();
             self.db.write(batch).unwrap();
-            counter
+            (counter, write_started)
         };
-        let ghostdag_elapsed = ghostdag_started.elapsed();
+        let ghostdag_finished = Instant::now();
 
         // No need to hold the prune guard while we continue populating keep_relations.
         initial.complete();
         info!(
-            "Pruning {new_pruning_point}: ghostdag_cleanup_us={} scanned={} updated={ghostdag_updates}",
-            ghostdag_elapsed.as_micros(),
+            "Pruning {new_pruning_point}: ghostdag_cleanup_us={} scanned={} updated={ghostdag_updates} ghostdag_scan_us={} ghostdag_write_us={}",
+            ghostdag_finished.duration_since(ghostdag_started).as_micros(),
             keep_relations.len(),
+            write_started.duration_since(ghostdag_started).as_micros(),
+            ghostdag_finished.duration_since(write_started).as_micros(),
         );
 
         // Add additional levels only after filtering GHOSTDAG data via level 0
