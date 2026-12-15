@@ -536,10 +536,42 @@ def run_in_namespace(cfg, run, parent, input_digest):
     sync_directory(run)
 
 
+def check_archive_memory(required, proc=Path("/proc"), root=Path("/sys/fs/cgroup")):
+    # Same Linux physical and ancestor limits, rounding and Native class reserve
+    # as core/src/memory_budget.rs. A lower bound from a previous refusal can
+    # reject an undersized job early. It never authorizes any allocation.
+    need(type(required) is int and 0 < required < 2**64, "invalid Native byte floor")
+    memory = {r[0]: int(r[1]) * 1024 for line in (proc / "meminfo").read_text().splitlines()
+              if (r := line.split()) and r[0] in ("MemTotal:", "MemAvailable:") and r[2:] == ["kB"]}
+    need("MemTotal:" in memory and "MemAvailable:" in memory, "missing Linux memory information")
+    capacity = memory["MemTotal:"]
+    groups = [line[3:] for line in (proc / "self/cgroup").read_text().splitlines() if line.startswith("0::/")]
+    need(len(groups) == 1 and ".." not in Path(groups[0]).parts, "missing unified cgroup path")
+    group = root / groups[0].lstrip("/")
+    while True:
+        ceiling = group / "memory.max"
+        if group != root or ceiling.exists():
+            limit = ceiling.read_text().strip()
+            if limit != "max":
+                capacity = min(capacity, int(limit))
+        if group == root:
+            break
+        group = group.parent
+    total = capacity // 10 * 7
+    native = total - min(total // 8, 128 << 20)
+    need(native >= required, f"insufficient archive Native budget: {native} < {required}")
+    need(memory["MemAvailable:"] >= required, "insufficient available RAM for archive replay")
+    return dict(requiredBytes=required, effectiveBytes=capacity, nativeLimitBytes=native,
+                availableBytes=memory["MemAvailable:"])
+
+
 def archive_inputs(path, output):
     cfg = read(path)
+    memory = check_archive_memory(cfg.pop("minimumNativeBytes")) if "minimumNativeBytes" in cfg else None
     only_fields(cfg, ("backup", "backupManifestSha256", "minimumFreeBytes", "binary", "binarySha256",
                       "profile", "profileSha256", "pin", "pinSha256"), "archival preflight")
+    if memory is not None:
+        cfg["memoryPreflight"] = memory
     backup = canonical(cfg["backup"])
     need(backup_manifest_sha(backup) == exact_hex(cfg["backupManifestSha256"], 64, "backup digest"),
          "unexpected archive manifest")
@@ -564,6 +596,8 @@ def archive_in_namespace(cfg, run, parent, input_digest):
     prepare_process_limits()
     backup = Path(cfg["backup"])
     scope = isolated(parent, backup)
+    if "memoryPreflight" in cfg:
+        save(run / "memory-preflight.json", cfg["memoryPreflight"])
     area = run / "archive"
     area.mkdir(mode=0o700)
     app, copied = overlay_copy(area, cfg)

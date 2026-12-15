@@ -12,6 +12,26 @@ from testnet12_migration_copy import prepare
 
 
 class OfflineMigration(unittest.TestCase):
+    def test_archive_preflight_uses_effective_ancestor_and_available_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            group = proc / "cgroup"
+            (proc / "self").mkdir()
+            (proc / "self/cgroup").write_text("0::/parent/job\n")
+            (group / "parent/job").mkdir(parents=True)
+            (group / "parent/job/memory.max").write_text("max")
+            (group / "parent/memory.max").write_text(str(4 << 30))
+            (proc / "meminfo").write_text("MemTotal: 24000000 kB\nMemAvailable: 17000000 kB\n")
+            required = 1_277_534_996 + 10_185_182_616
+            with self.assertRaisesRegex(ValueError, "Native budget"):
+                migration.check_archive_memory(required, proc, group)
+            (group / "parent/memory.max").write_text(str(16 << 30))
+            result = migration.check_archive_memory(required, proc, group)
+            self.assertEqual(result["nativeLimitBytes"], (16 << 30) // 10 * 7 - (128 << 20))
+            (proc / "meminfo").write_text("MemTotal: 24000000 kB\nMemAvailable: 1000 kB\n")
+            with self.assertRaisesRegex(ValueError, "available RAM"):
+                migration.check_archive_memory(required, proc, group)
+
     def test_archive_requires_unchanged_pin_and_complete_scores(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
