@@ -916,31 +916,31 @@ do you confirm? (answer y/n or pass --yes to the Kaspad command line to confirm 
     // **G14 capacity lane: the storage budget, before any database opens** (off without
     // `--storage-cap-bytes`). Installed process-wide so the consensus factory, the IBD spill and the
     // intake gates find it; every DB below is opened with footprint bounds when it is in force.
+    let storage_root = app_dir.join(network.to_prefixed());
+    let managed_storage_paths = crate::storage_capacity::ManagedPaths {
+        db_dir: db_dir.clone(),
+        consensus_db_dir: consensus_db_dir.clone(),
+        meta_db_dir: meta_db_dir.clone(),
+        utxoindex_db_dir: utxoindex_db_dir.clone(),
+        log_dir: runtime.log_dir.as_ref().map(PathBuf::from),
+        wal_dir: wal_dir.clone(),
+        #[cfg(unix)]
+        qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from),
+    };
     let storage_budget = match crate::storage_capacity::storage_budget_config(
         args.storage_cap_bytes,
         args.storage_safety_margin_bytes,
         &args.storage_category_budgets,
-        app_dir.join(network.to_prefixed()),
+        storage_root.clone(),
     ) {
-        Ok(Some(storage_config)) => Some(crate::storage_capacity::install_storage_budget(
-            storage_config,
-            &crate::storage_capacity::ManagedPaths {
-                db_dir: db_dir.clone(),
-                consensus_db_dir: consensus_db_dir.clone(),
-                meta_db_dir: meta_db_dir.clone(),
-                utxoindex_db_dir: utxoindex_db_dir.clone(),
-                log_dir: runtime.log_dir.as_ref().map(PathBuf::from),
-                wal_dir: wal_dir.clone(),
-                #[cfg(unix)]
-                qf1_holder_dir: args.palw_tb1_holder_dir.as_ref().map(PathBuf::from),
-            },
-        )),
+        Ok(Some(storage_config)) => Some(crate::storage_capacity::install_storage_budget(storage_config, &managed_storage_paths)),
         Ok(None) => None,
         Err(why) => {
             println!("{why}");
             exit(1);
         }
     };
+    let uncapped_storage_usage = storage_budget.is_none().then(|| managed_storage_paths.observe(storage_root));
     let small_db_bounds = storage_budget.as_ref().map(|_| kaspa_database::prelude::StorageDbBounds::SMALL);
 
     if !args.archival
@@ -2045,7 +2045,8 @@ Do you confirm? (y/n)";
             system_info,
             mining_rule_engine.clone(),
         )
-        .with_palw_class_ledger_provider(palw_class_ledger_provider),
+        .with_palw_class_ledger_provider(palw_class_ledger_provider)
+        .with_uncapped_storage_usage(uncapped_storage_usage.clone()),
     );
     let grpc_service_broadcasters: usize = 3; // TODO: add a command line argument or derive from other arg/config/host-related fields
     let grpc_service = if !args.disable_grpc {
@@ -2624,6 +2625,8 @@ Do you confirm? (y/n)";
     if let Some(budget) = &storage_budget {
         let standing = crate::storage_capacity::log_rotation_reservation(budget).into_iter().collect();
         async_runtime.register(Arc::new(crate::storage_capacity::StorageBudgetService::new(Arc::clone(budget), standing)));
+    } else if let Some(usage) = uncapped_storage_usage {
+        async_runtime.register(Arc::new(crate::storage_capacity::StorageBudgetService::observe(usage)));
     }
     // **ADR-0067 Decision 6: declarations this node did not watch arrive.** A pruned sync brings
     // the class table and no carriage rows, so an operator on such a node supplies them. The

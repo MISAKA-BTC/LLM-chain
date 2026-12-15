@@ -527,6 +527,13 @@ fn submit_block_report(result: Result<(), ProtocolError>) -> RpcResult<SubmitBlo
     }
 }
 
+fn storage_metrics_from_sample(requested: bool, sample: impl FnOnce() -> Option<u64>) -> Option<StorageMetrics> {
+    if !requested {
+        return None;
+    }
+    sample().map(|storage_size_bytes| StorageMetrics { storage_size_bytes })
+}
+
 pub struct RpcCoreService {
     consensus_manager: Arc<ConsensusManager>,
     notifier: Arc<Notifier<Notification, ChannelConnection>>,
@@ -550,6 +557,7 @@ pub struct RpcCoreService {
     p2p_tower_counters: Arc<TowerConnectionCounters>,
     grpc_tower_counters: Arc<TowerConnectionCounters>,
     system_info: SystemInfo,
+    uncapped_storage_usage: Option<Arc<kaspa_utils::storage_budget::StorageUsage>>,
     fee_estimate_cache: ExpiringCache<RpcFeeEstimate>,
     fee_estimate_verbose_cache: ExpiringCache<kaspa_mining::errors::MiningManagerResult<GetFeeEstimateExperimentalResponse>>,
     mining_rule_engine: Arc<MiningRuleEngine>,
@@ -904,6 +912,7 @@ impl RpcCoreService {
             p2p_tower_counters,
             grpc_tower_counters,
             system_info,
+            uncapped_storage_usage: None,
             fee_estimate_cache: ExpiringCache::new(Duration::from_millis(500), Duration::from_millis(1000)),
             fee_estimate_verbose_cache: ExpiringCache::new(Duration::from_millis(500), Duration::from_millis(1000)),
             mining_rule_engine,
@@ -916,6 +925,11 @@ impl RpcCoreService {
     /// without calling it — every construction site today — answers from the chain alone.
     pub fn with_palw_class_ledger_provider(mut self, provider: Option<Arc<dyn PalwClassLedgerProvider>>) -> Self {
         self.palw_class_ledger_provider = provider;
+        self
+    }
+
+    pub fn with_uncapped_storage_usage(mut self, usage: Option<Arc<kaspa_utils::storage_budget::StorageUsage>>) -> Self {
+        self.uncapped_storage_usage = usage;
         self
     }
 
@@ -6979,13 +6993,11 @@ Use getBalancesByAddresses for balances, or consolidate the address's UTXOs.",
             None
         };
 
-        // Reuse the last complete managed-root scan. Polling metrics must not
-        // rescan RocksDB or count outstanding write reservations as disk usage.
-        let storage_metrics = req.storage_metrics.then(|| {
-            let storage_size_bytes = kaspa_utils::storage_budget::global().map_or(0, |budget| {
-                budget.snapshot().scanned.iter().copied().fold(0u64, u64::saturating_add)
-            });
-            StorageMetrics { storage_size_bytes }
+        // Read only the cached measurement. Missing or failed scans leave
+        // the existing optional storage section absent.
+        let storage_metrics = storage_metrics_from_sample(req.storage_metrics, || match kaspa_utils::storage_budget::global() {
+            Some(budget) => budget.snapshot().measured_bytes(),
+            None => self.uncapped_storage_usage.as_ref().and_then(|usage| usage.measured_bytes()),
         });
 
         let custom_metrics: Option<HashMap<String, CustomMetricValue>> = None;
@@ -8927,5 +8939,19 @@ mod submit_block_shutdown_tests {
             submit_block_report(Err(ProtocolError::RuleError(RuleError::NoTransactions))),
             Ok(SubmitBlockResponse { report: SubmitBlockReport::Reject(SubmitBlockRejectReason::BlockInvalid) })
         ));
+    }
+}
+
+#[cfg(test)]
+mod storage_metrics_tests {
+    use super::storage_metrics_from_sample;
+
+    #[test]
+    fn storage_metrics_distinguish_an_absent_sample_from_measured_zero() {
+        assert!(storage_metrics_from_sample(false, || panic!("storage metrics not requested")).is_none());
+        assert!(storage_metrics_from_sample(true, || None).is_none());
+        for bytes in [0, 16_384] {
+            assert_eq!(storage_metrics_from_sample(true, || Some(bytes)).unwrap().storage_size_bytes, bytes);
+        }
     }
 }

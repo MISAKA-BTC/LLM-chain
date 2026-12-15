@@ -16,7 +16,7 @@ use kaspa_core::{
     trace, warn,
 };
 use kaspa_utils::storage_budget::{
-    FnReclaimer, ReclaimMode, STORAGE_TMP_DIR, StorageBudget, StorageBudgetConfig, StorageCategory, StorageReservation,
+    FnReclaimer, ReclaimMode, STORAGE_TMP_DIR, StorageBudget, StorageBudgetConfig, StorageCategory, StorageReservation, StorageUsage,
     reclaim_log_archives, reclaim_temp_dir,
 };
 use std::{
@@ -92,6 +92,32 @@ pub struct ManagedPaths {
     pub qf1_holder_dir: Option<PathBuf>,
 }
 
+impl ManagedPaths {
+    fn assignments(&self, root: &Path) -> Vec<(PathBuf, StorageCategory)> {
+        let mut paths = vec![
+            (self.consensus_db_dir.clone(), StorageCategory::ActiveDb),
+            (self.meta_db_dir.clone(), StorageCategory::ActiveDb),
+            (self.utxoindex_db_dir.clone(), StorageCategory::ActiveDb),
+            (root.join("palw-retention"), StorageCategory::PalwRetained),
+            (root.join("palw-panel"), StorageCategory::PalwRetained),
+            (root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill),
+        ];
+        paths.extend(self.log_dir.iter().cloned().map(|path| (path, StorageCategory::Logs)));
+        // An external WAL dir is still the node's bytes.
+        paths.extend(self.wal_dir.iter().cloned().map(|path| (path, StorageCategory::WalMaintenance)));
+        paths
+    }
+
+    pub fn observe(&self, root: PathBuf) -> Arc<StorageUsage> {
+        let paths = self.assignments(&root);
+        #[cfg(unix)]
+        let holder_dir = self.qf1_holder_dir.clone();
+        #[cfg(not(unix))]
+        let holder_dir = None;
+        Arc::new(StorageUsage::new(root, paths, holder_dir))
+    }
+}
+
 /// Build, assign, install and measure the budget. Returns it (the daemon keeps the handle for the
 /// reclaimers and the service it registers later).
 pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths) -> Arc<StorageBudget> {
@@ -107,18 +133,8 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
     #[cfg(unix)]
     let config = StorageBudgetConfig { qf1_holder_dir: paths.qf1_holder_dir.clone(), ..config };
     let budget = StorageBudget::new(config);
-    budget.assign_path(paths.consensus_db_dir.clone(), StorageCategory::ActiveDb);
-    budget.assign_path(paths.meta_db_dir.clone(), StorageCategory::ActiveDb);
-    budget.assign_path(paths.utxoindex_db_dir.clone(), StorageCategory::ActiveDb);
-    budget.assign_path(root.join("palw-retention"), StorageCategory::PalwRetained);
-    budget.assign_path(root.join("palw-panel"), StorageCategory::PalwRetained);
-    budget.assign_path(root.join(STORAGE_TMP_DIR), StorageCategory::IbdSpill);
-    if let Some(log_dir) = &paths.log_dir {
-        budget.assign_path(log_dir.clone(), StorageCategory::Logs);
-    }
-    if let Some(wal_dir) = &paths.wal_dir {
-        // An external WAL dir is still the node's bytes; it is measured wherever it lives.
-        budget.assign_path(wal_dir.clone(), StorageCategory::WalMaintenance);
+    for (path, category) in paths.assignments(&root) {
+        budget.assign_path(path, category);
     }
     let _ = std::fs::create_dir_all(root.join(STORAGE_TMP_DIR));
     if kaspa_utils::storage_budget::install_global(Arc::clone(&budget)).is_err() {
@@ -181,39 +197,54 @@ pub fn log_rotation_reservation(budget: &Arc<StorageBudget>) -> Option<StorageRe
     }
 }
 
-/// **The monitor**: measures the managed root every [`STORAGE_SCAN_PERIOD`] and drives the
-/// low-space pause. The scan runs on a blocking thread.
+/// Measures the managed root on a blocking thread. Only the capped service
+/// participates in storage enforcement.
+#[derive(Clone)]
+enum StorageMonitor {
+    Budget(Arc<StorageBudget>),
+    Usage(Arc<StorageUsage>),
+}
+
 pub struct StorageBudgetService {
-    budget: Arc<StorageBudget>,
+    monitor: StorageMonitor,
     _standing: Vec<StorageReservation>,
     shutdown: kaspa_utils::triggers::SingleTrigger,
 }
 
 impl StorageBudgetService {
     pub fn new(budget: Arc<StorageBudget>, standing: Vec<StorageReservation>) -> Self {
-        Self { budget, _standing: standing, shutdown: Default::default() }
+        Self { monitor: StorageMonitor::Budget(budget), _standing: standing, shutdown: Default::default() }
+    }
+
+    pub fn observe(usage: Arc<StorageUsage>) -> Self {
+        Self { monitor: StorageMonitor::Usage(usage), _standing: Vec::new(), shutdown: Default::default() }
     }
 
     async fn worker(self: &Arc<Self>) {
         let mut last_summary = std::time::Instant::now();
-        let mut was_paused = self.budget.is_paused();
+        let mut was_paused = matches!(&self.monitor, StorageMonitor::Budget(budget) if budget.is_paused());
         loop {
-            let budget = Arc::clone(&self.budget);
-            let snapshot = match tokio::task::spawn_blocking(move || budget.refresh()).await {
-                Ok(s) => s,
-                Err(e) => {
-                    warn!("[storage] the measurement task failed: {e}");
-                    continue;
+            let monitor = self.monitor.clone();
+            match tokio::task::spawn_blocking(move || match monitor {
+                StorageMonitor::Budget(budget) => Ok(Some(budget.refresh())),
+                StorageMonitor::Usage(usage) => usage.refresh().map(|()| None),
+            })
+            .await
+            {
+                Ok(Ok(Some(snapshot))) => {
+                    if snapshot.paused != was_paused || last_summary.elapsed() >= STORAGE_SUMMARY_PERIOD {
+                        if snapshot.paused {
+                            warn!("[storage] {}", snapshot.summary_line());
+                        } else {
+                            info!("[storage] {}", snapshot.summary_line());
+                        }
+                        last_summary = std::time::Instant::now();
+                        was_paused = snapshot.paused;
+                    }
                 }
-            };
-            if snapshot.paused != was_paused || last_summary.elapsed() >= STORAGE_SUMMARY_PERIOD {
-                if snapshot.paused {
-                    warn!("[storage] {}", snapshot.summary_line());
-                } else {
-                    info!("[storage] {}", snapshot.summary_line());
-                }
-                last_summary = std::time::Instant::now();
-                was_paused = snapshot.paused;
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => warn!("[storage] incomplete allocation scan: {e}"),
+                Err(e) => warn!("[storage] the measurement task failed: {e}"),
             }
             tokio::select! {
                 _ = tokio::time::sleep(STORAGE_SCAN_PERIOD) => {}
