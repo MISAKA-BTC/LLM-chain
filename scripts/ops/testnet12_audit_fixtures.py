@@ -9,6 +9,10 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
+ESCROW_SHA256 = "398dbc94c9a8993b04a208a38a24df60263aabcd7f31083472e32672d6e2ae58"
+RED_CLAIM = ("13f264d7db588783d6a6977badf1a075cd713838d94d6428cb68016315027657"
+             "db64023e8fe172ad43e5e6b529b6c9a8ad7d3e4530c6f42f4c5e393729cb60f0")
+
 INPUTS = {
     "exit13/reserved-audit.json": "238adf167b2171059474e93986665ba70b1c132d32e46d4a26fcb804b11e5f6d",
     "merge20/triple.json": "dc25d8488b19636607ad6e77523cc111c7a57ebed1356043ec83ebc7d5664345",
@@ -23,10 +27,14 @@ def require(test, reason):
         raise ValueError(reason)
 
 
-def read(root, path):
-    raw = (root / path).read_bytes()
-    require(sha256(raw).hexdigest() == INPUTS[path], "changed audit fixture " + path)
+def read_pinned(path, digest):
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == digest, "changed audit fixture " + str(path))
     return json.loads(raw)
+
+
+def read(root, path):
+    return read_pinned(root / path, INPUTS[path])
 
 
 def fee_rows(audit):
@@ -67,6 +75,12 @@ def check_merge(peers, origins, cases, coverage):
     require(len(sources) == len(blocks) == len(base["sources"]) == 3 and blocks == {r[0] for r in base["sources"]},
             "source mismatch")
     require({r[1] for r in sources} == {"round"} and len({r[2] for r in sources}) == 1, "different role or transaction")
+    _, counts = check_coverage(cases, coverage)
+    return dict(peers=len(peers), mergeDaa=base["mergeDaa"], roundSources=len(blocks), acceptanceRows=len(matches),
+                coverage=counts, ledgerReplayVerified=False, feeAccountingVerified=False)
+
+
+def check_coverage(cases, coverage):
     claims = {r["cid"]: r for r in coverage["rows"]}
     require(len(claims) == len(coverage["rows"]) == len(cases) == len({r["cid"] for r in cases}) == 62, "duplicate claim")
     for r in cases:
@@ -75,21 +89,63 @@ def check_merge(peers, origins, cases, coverage):
         require(c["chain"] == (r["role"] == "parent"), "chain membership mismatch")
     counts = Counter(r["role"] for r in cases)
     require(counts == {"blue": 38, "parent": 23, "red": 1}, "unexpected coverage classification")
-    return dict(peers=len(peers), mergeDaa=base["mergeDaa"], roundSources=len(blocks), acceptanceRows=len(matches),
-                coverage=counts, ledgerReplayVerified=False, feeAccountingVerified=False)
+    return claims, counts
+
+
+def check_legacy_escrow(cases, coverage, escrow):
+    """Cross-check fixed observations. Coinbase acceptance is separate from a recorded Claim Final."""
+    claims, counts = check_coverage(cases, coverage)
+    rows = escrow["rows"]
+    by_claim = {r["claim"]: r for r in rows}
+    require(len(rows) == len(by_claim) == 62 and by_claim.keys() == claims.keys(), "duplicate or missing escrow claim")
+    require(len({r["coinbase"] for r in rows}) == len({r["source"] for r in rows}) == 62, "duplicate coinbase or carrier")
+    for case in cases:
+        cid = case["cid"]
+        row = by_claim[cid]
+        require((row["source"], row["sourceDaa"], row["merge"], row["role"]) ==
+                (case["carrier"], case["daa"], case["merge"], case["role"]), "escrow source or merge mismatch")
+        require(case["daa"] <= case["mergeDaa"] <= case["final"], "inconsistent DAA order")
+        # This equality describes these 62 observations only, not a general acceptance rule.
+        parent = case["parent"] == case["carrier"]
+        require(parent == (case["role"] == "parent") and row["accepted"] is parent, "source coinbase acceptance mismatch")
+        require((cid == RED_CLAIM) == (case["role"] == "red"), "wrong historical Red claim")
+    red = by_claim[RED_CLAIM]
+    red_case = next(r for r in cases if r["cid"] == RED_CLAIM)
+    totals = escrow["totals"]
+    require(totals["subsidy"] >= totals["escrow"] >= totals["buyback"] >= 0 and
+            totals["escrow"] - totals["buyback"] == totals["net"] == 18_852_985_889_712, "escrow totals mismatch")
+    amount = sum(c["amount"] for c in claims.values())
+    require(amount == 16_967_687_300_778, "coverage amount mismatch")
+    return dict(claims=len(claims), roles=counts, sourceCoinbasesAccepted=sum(r["accepted"] for r in rows),
+                escrowTotalsSompi=totals, coverageAmountSompi=amount,
+                red=dict(claim=RED_CLAIM, carrier=red["source"], merge=red["merge"], sourceDaa=red["sourceDaa"],
+                         mergeDaa=red_case["mergeDaa"], recordedFinalDaa=red_case["final"], sourceCoinbase=red["coinbase"],
+                         sourceCoinbaseAccepted=red["accepted"], sourceOutputs=red["outputCount"],
+                         mergeOutputs=red["mergeOutputs"], matches=red["matches"], equalValues=red["equalValues"]),
+                workAcceptanceReplayVerified=False, maturity="undetermined", payment="undetermined",
+                reason="No maturity transition or payment receipt in these three observations")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--fees", required=True, type=Path, help="new T12_FEE_AUDIT file for the Rust regression")
+    parser.add_argument("--fees", type=Path, help="new T12_FEE_AUDIT file for the Rust regression")
+    parser.add_argument("--escrow", type=Path, help="original merge20/escrow21.json, also usable without --fees")
     args = parser.parse_args()
-    audit, *merge = [read(args.root, name) for name in INPUTS]
-    rows = fee_rows(audit)
-    report = check_merge(*merge)
-    with args.fees.open("xb") as out:
-        out.write(rows)
-    print(json.dumps(dict(report, feeFixtureSha256=sha256(rows).hexdigest()), sort_keys=True))
+    if not args.fees and not args.escrow:
+        parser.error("supply --fees or --escrow")
+    cases = read(args.root, "merge20/cases.json")
+    coverage = read(args.root, "vest16/result19.json")
+    report = {}
+    if args.escrow:
+        report["legacyEscrow"] = check_legacy_escrow(cases, coverage, read_pinned(args.escrow, ESCROW_SHA256))
+    if args.fees:
+        rows = fee_rows(read(args.root, "exit13/reserved-audit.json"))
+        report.update(check_merge(read(args.root, "merge20/triple.json"), read(args.root, "merge20/origins.json"), cases, coverage))
+        with args.fees.open("xb") as out:
+            out.write(rows)
+        report["feeFixtureSha256"] = sha256(rows).hexdigest()
+    print(json.dumps(report, sort_keys=True))
 
 
 if __name__ == "__main__":
