@@ -7,11 +7,19 @@ import argparse
 from collections import Counter
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 
 ESCROW_SHA256 = "398dbc94c9a8993b04a208a38a24df60263aabcd7f31083472e32672d6e2ae58"
 RED_CLAIM = ("13f264d7db588783d6a6977badf1a075cd713838d94d6428cb68016315027657"
              "db64023e8fe172ad43e5e6b529b6c9a8ad7d3e4530c6f42f4c5e393729cb60f0")
+
+EXEC24 = {
+    "verified.json": "c2e68e30143b2da1738aef89319ac49007678acc1981aa6b2c16becfc2c987cc",
+    "full.json": "9d107831d332adb26d2624cd304e426c96acc520bd672f38646e9487006ee4bc",
+    "checked.json": "3ed83d8548746526ee8ec4eab0c3a91facbbcac6d777362c95088dbbfe27a292",
+    "now.json": "2062c19a33ad61532189eed6ca96939d6a1d36ce52fb2faddee635597d28562d",
+}
 
 INPUTS = {
     "exit13/reserved-audit.json": "238adf167b2171059474e93986665ba70b1c132d32e46d4a26fcb804b11e5f6d",
@@ -126,17 +134,96 @@ def check_legacy_escrow(cases, coverage, escrow):
                 reason="No maturity transition or payment receipt in these three observations")
 
 
+def exec24_positions(verified, now):
+    # The labels are observation identifiers. The later four-node read has
+    # one common tip and does not replay the four historical positions.
+    expected = {"b": (30546, 401066066550240), "c": (30546, 401386151200320),
+                "a": (30547, 401706235850400), "d": (30547, 402026320500480)}
+    positions = {}
+    ties = verified["ties"]
+    require(len(ties) == 4 and {row[0] for row in ties} == set(expected), "missing or duplicate position")
+    for label, daa, block, root, amount in ties:
+        require((daa, amount) == expected[label] and type(amount) is int and type(daa) is int,
+                "position DAA or amount mismatch")
+        require(block not in positions and all(re.fullmatch("[0-9a-f]{128}", value) for value in (block, root)),
+                "duplicate or invalid selected hash")
+        positions[block] = dict(label=label, daa=daa, root=root, accruedSompi=amount)
+    require(len({r["root"] for r in positions.values()}) == 4, "duplicate position root")
+    require(now.keys() == expected.keys() and verified["times"] == {k: v["at"] for k, v in now.items()},
+            "different current observation")
+    selected = now["a"]["selected"]
+    require(selected not in positions and re.fullmatch("[0-9a-f]{128}", selected), "mixed current and historical positions")
+    for row in now.values():
+        require(row["tip"] == row["budget"] == row["last"] == row["selected"] == selected
+                and row["virtual"] == row["daa"] == 30602 and row["epoch"]["accruedSompi"] == 436915547359200,
+                "current selected view differs")
+    return positions, dict(selected=selected, daa=30602, accruedSompi=436915547359200)
+
+
+def check_exec24(verified, full, checked, now):
+    """Join the recorded PXR1 identities. No signatures or chain transitions are executed here."""
+    original = checked["results"]
+    records = original + full["extra"]
+    members = {r["k"]: r for r in records}
+    require(len(original) == checked["records"] == full["original"] == 235
+            and len(records) == len(members) == full["unique"] == verified["members"] == verified["signatures"] == 451,
+            "duplicate or missing EXEC member")
+    require(checked["negative"] == 470 and verified["negative"] == full["negative"] == 902,
+            "different recorded signature counts")
+    for row in records:
+        require(all(re.fullmatch(f"[0-9a-f]{{{size}}}", row[key]) for key, size in
+                    (("k", 128), ("pre", 128), ("message", 128), ("pk", 64), ("bond", 136)))
+                and all(type(row[key]) is int and row[key] >= 0 for key in ("r", "i", "daa")), "invalid EXEC identity")
+    require(len({(r["r"], r["i"]) for r in records}) == full["roundPermits"] == 451, "repeated round and permit")
+    require(all(len({r[key] for r in records}) == 451 for key in ("message", "pre")), "reused EXEC message or preimage")
+    require(len({r["pk"] for r in records}) == verified["publicKeys"] == full["keys"] == 2
+            and len({r["bond"] for r in records}) == len({(r["bond"], r["pk"]) for r in records}) == full["bonds"] == 2,
+            "inconsistent observed bond and key")
+    groups = full["groups"]
+    keys = {g["k"] for g in groups}
+    ids = [key for g in groups for key in g["ids"]]
+    require(len(groups) == len(keys) == 5 and keys.isdisjoint(members)
+            and len(ids) == 451 and set(ids) == members.keys(), "duplicate or missing merge membership")
+    summary = []
+    for group in groups:
+        rows = [members[key] for key in group["ids"]]
+        # One key per group is an observed count, never an admission rule.
+        require(len(rows) == group["length"] == group["last"] - group["first"] + 1 and group["missing"] == 0
+                and sorted(r["r"] for r in rows) == list(range(group["first"], group["last"] + 1))
+                and all(r["daa"] + 1 == group["daa"] for r in rows)
+                and sorted({r["i"] for r in rows}) == group["index"]
+                and len({r["pk"] for r in rows}) == group["distinctKeys"], "wrong EXEC merge group")
+        summary.append(dict(merge=group["k"], daa=group["daa"], members=len(rows), distinctKeys=group["distinctKeys"]))
+    prior = {r["k"] for r in original}
+    matched = {(g["k"], g["length"], g["first"], g["last"]) for g in groups if prior.issuperset(g["ids"])}
+    require(len(matched) == len(checked["cases"]) == checked["groups"] == 3
+            and sum(row[1] for row in matched) == checked["grouped"] == 233
+            and matched == {(r["parent"], r["size"], r["first"], r["last"]) for r in checked["cases"]},
+            "original merge groups differ")
+    positions, current = exec24_positions(verified, now)
+    return dict(members=len(records), groups=summary, observedRoundPermits=full["roundPermits"],
+                observedPublicKeys=full["keys"], positionsBySelectedHash=positions, current=current,
+                signatureVerificationPerformed=False, legacyContractReplayVerified=False,
+                redClassificationVerified=False, reorgVerified=False, syncVerified=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("root", type=Path)
+    parser.add_argument("root", type=Path, nargs="?")
+    parser.add_argument("--exec24", type=Path, metavar="DIR", help="fixed historical EXEC and same-DAA observations")
     parser.add_argument("--fees", type=Path, help="new T12_FEE_AUDIT file for the Rust regression")
     parser.add_argument("--escrow", type=Path, help="original merge20/escrow21.json, also usable without --fees")
     args = parser.parse_args()
-    if not args.fees and not args.escrow:
-        parser.error("supply --fees or --escrow")
-    cases = read(args.root, "merge20/cases.json")
-    coverage = read(args.root, "vest16/result19.json")
+    if not (args.fees or args.escrow or args.exec24):
+        parser.error("supply --fees, --escrow or --exec24")
+    if args.fees or args.escrow:
+        if not args.root:
+            parser.error("root is required with --fees or --escrow")
+        cases = read(args.root, "merge20/cases.json")
+        coverage = read(args.root, "vest16/result19.json")
     report = {}
+    if args.exec24:
+        report["exec24"] = check_exec24(*(read_pinned(args.exec24 / name, digest) for name, digest in EXEC24.items()))
     if args.escrow:
         report["legacyEscrow"] = check_legacy_escrow(cases, coverage, read_pinned(args.escrow, ESCROW_SHA256))
     if args.fees:
