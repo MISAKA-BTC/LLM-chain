@@ -3,6 +3,7 @@ use super::*;
 use kaspa_consensus_core::{Hash64, palw_minimal_review_v1::ReviewRoleV1};
 use std::{io::Write, net::{SocketAddr, TcpStream}, path::PathBuf};
 use misaka_palw_remote::tb1_exposure::resident_authority::MinimalGatewaySettingsV1 as Settings;
+use misaka_palw_remote::tb1_exposure::minimal_review_vote::MinimalReviewPoll;
 pub(super) struct Gateway {
     root:PathBuf, collectors:Vec<SocketAddr>, authority:super::worker_authority::Authority,
     cursor:Option<Hash64>, polled:Option<Instant>, warned:Option<Instant>,
@@ -43,7 +44,16 @@ impl Gateway {
         self.cursor=page.last().map(|set|set.source.claim);
         for set in page {
             for role in [ReviewRoleV1::G14,ReviewRoleV1::GateC] {
-                let Some(vote)=self.authority.poll_minimal(native,params,tip,set.source.claim,role,&self.root)? else{continue};
+                let vote = match self.authority.poll_minimal(native,params,tip,set.source.claim,role,&self.root)? {
+                    MinimalReviewPoll::Pending => continue,
+                    MinimalReviewPoll::Mismatch { diagnostic, first_observation } => {
+                        if first_observation {
+                            warn!("[palw-minimal-review] complete replay mismatch claim={} role={role:?} journal={diagnostic}; awaiting independent Court evidence", set.source.claim);
+                        }
+                        continue;
+                    }
+                    MinimalReviewPoll::Approved(vote) => vote,
+                };
                 let mut frame=b"MNR3".to_vec();
                 frame.extend_from_slice(&(vote.payload.len() as u32).to_le_bytes());frame.extend_from_slice(&vote.payload);
                 if !self.authority.reserve_minimal_send(&self.root,&frame,kaspa_core::time::unix_now())?{continue;}

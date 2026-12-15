@@ -5,7 +5,9 @@ use super::{common_keys::read_operator_seed, stable_import_epoch,
 use kaspa_consensus_core::{Hash64, api::ConsensusApi, config::params::Params,
     palw_canonical_ccu_v1::CanonicalExecutionFactsV1,
     palw_minimal_review_v1::{self as review, MinimalCandidateV1, MinimalAllocationV1,
-        SelectedMinimalWorkV1, MinimalReplayApprovalV1, ReviewRoleV1, ReplayVerdictV1}};
+        SelectedMinimalWorkV1, MinimalReplayApprovalV1, ReviewRoleV1, ReplayVerdictV1},
+    palw_state_v2::PalwBondKeyV2};
+use borsh::{BorshDeserialize, BorshSerialize};
 use libcrux_ml_dsa::ml_dsa_87;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_512};
@@ -21,6 +23,11 @@ pub struct MinimalReviewSettingsV2 {
 pub struct SignedMinimalApprovalV1 {
     pub claim: Hash64, pub role: ReviewRoleV1, pub allocation: Hash64, pub payload: Vec<u8>,
 }
+pub enum MinimalReviewPoll {
+    Pending,
+    Mismatch { diagnostic: String, first_observation: bool },
+    Approved(SignedMinimalApprovalV1),
+}
 #[derive(Clone, Debug)]
 pub struct MinimalWorkerScopeV1 {
     pub worker_configuration: Hash64, pub duty: Hash64, pub binding: Hash64,
@@ -30,6 +37,31 @@ pub struct MinimalWorkerScopeV1 {
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
     source: SelectedMinimalWorkV1, allocation: MinimalAllocationV1, candidate: MinimalCandidateV1,
+    execution_anchor: Hash64,
+}
+/// Local unsigned diagnostic. Public openings and a native Court relation
+/// are required separately before a discrepancy can justify a Court action.
+#[derive(Debug, PartialEq, Eq, BorshDeserialize, BorshSerialize)]
+struct MismatchContext {
+    genesis: Hash64,
+    source: SelectedMinimalWorkV1,
+    execution_anchor: Hash64,
+    role: ReviewRoleV1,
+    allocation: Hash64,
+    operator: Hash64,
+    panel: Hash64,
+    original_deadline_ms: u64,
+    original_deadline_daa: u64,
+    liability_lot: u64,
+    responsibility_source: PalwBondKeyV2,
+}
+#[derive(BorshDeserialize, BorshSerialize)]
+struct MismatchRecord {
+    version: u16,
+    context: MismatchContext,
+    tip: Hash64,
+    import_epoch: u64,
+    observed_daa: u64,
 }
 fn invalid(s: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData,s) }
 fn digest(raw: &[u8]) -> Hash64 { Hash64::from_bytes(Sha3_512::digest(raw).into()) }
@@ -57,11 +89,12 @@ fn read_scope(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,claim:Hash64,role:Re
         let Some(set)=state.minimal_review_candidate_set(claim)? else{return Ok(())};
         let Some(allocation)=state.minimal_review_allocation(claim,role)? else{return Ok(())};
         if state.minimal_review_signed_approval(claim,role)?.is_some()||set.source.profile!=cfg.profile{return Ok(())}
-        if kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_locator(state,claim,role,allocation.id())?.is_none(){return Ok(())}
+        let Some((_, execution_anchor)) = kaspa_consensus_core::palw_fast_worker_v1::minimal_review::replay_locator(state,claim,role,allocation.id())?
+            else{return Ok(())};
         let selected=allocation.selected().ok_or_else(||invalid("minimal allocation has no selected candidate"))?;
         let candidate=set.candidates.iter().find(|c|c.panel_id==selected).ok_or_else(||invalid("minimal allocation lost candidate"))?;
         if candidate.operator_id!=cfg.operator{return Ok(())}
-        result=Some(Scope{source:set.source,allocation,candidate:candidate.clone()});Ok(())
+        result=Some(Scope{source:set.source,allocation,candidate:candidate.clone(),execution_anchor});Ok(())
     })?;
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)?;
     if !called{return Err(io::ErrorKind::WouldBlock.into())}Ok(result)
@@ -94,7 +127,33 @@ fn check_accounting(native:&dyn ConsensusApi,tip:Hash64,epoch:u64,s:&Scope,facts
     kaspa_consensus_core::palw_fast_worker_v1::current(native,tip,epoch)
 }
 
-type ReplayResult=io::Result<Option<CanonicalExecutionFactsV1>>;
+impl MismatchRecord {
+    fn retain(&self, directory: &Path, filename: &str) -> io::Result<bool> {
+        if let Some(raw) = optional_file(&directory.join(filename), 4096)? {
+            let saved: Self = borsh::from_slice(&raw)?;
+            if saved.version != self.version || saved.context != self.context {
+                return Err(invalid("minimal replay mismatch journal changes the original duty"));
+            }
+            File::open(directory)?.sync_all()?;
+            return Ok(false);
+        }
+        retain_once(directory, filename, &borsh::to_vec(self)?)?;
+        Ok(true)
+    }
+}
+
+#[derive(Clone)]
+enum ReplayStatus {
+    Pending,
+    Mismatch,
+    Matched(CanonicalExecutionFactsV1),
+}
+impl From<Option<CanonicalExecutionFactsV1>> for ReplayStatus {
+    fn from(completed: Option<CanonicalExecutionFactsV1>) -> Self {
+        completed.map_or(Self::Mismatch, Self::Matched)
+    }
+}
+type ReplayResult=io::Result<ReplayStatus>;
 #[derive(Default)]
 struct ReplayWorker{
     running:Option<(Hash64,std::thread::JoinHandle<ReplayResult>)>,
@@ -112,9 +171,9 @@ impl ReplayWorker{
             if let Ok(facts)=&self.finished[i].1{return Ok(facts.clone())}
             return self.finished.remove(i).expect("finished replay").1;
         }
-        if self.running.is_some(){return Ok(None)}
+        if self.running.is_some(){return Ok(ReplayStatus::Pending)}
         let Some(work)=native.palw_minimal_review_replay_work_v1(tip,s.source.claim,s.allocation.role,s.allocation.id())?
-            else{return Ok(None)};
+            else{return Ok(ReplayStatus::Pending)};
         let observation=super::runtime_events::review(native,tip,&work);
         let h=std::thread::Builder::new().name("palw-minimal-replay".into())
             .spawn(move||{
@@ -127,9 +186,9 @@ impl ReplayWorker{
                 let result=replay_selected_minimal_facts(&model,&work);
                 let outcome=match &result{Ok(Some(_))=>"ok",Ok(None)=>"mismatch",Err(_)=>"error"};
                 phase.finish(outcome,Some(work.claim),result.as_ref().err().map(|e|e.kind()));
-                result
+                result.map(ReplayStatus::from)
             })?;
-        self.running=Some((id,h));Ok(None)
+        self.running=Some((id,h));Ok(ReplayStatus::Pending)
     }
 }
 fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf)->ReplayResult{
@@ -141,15 +200,15 @@ fn replay(native:&dyn ConsensusApi,tip:Hash64,s:&Scope,model:PathBuf)->ReplayRes
 pub fn poll_local_approval(
     native:&dyn ConsensusApi,params:&Params,tip:Hash64,claim:Hash64,role:ReviewRoleV1,
     root:&Path,authorize:&mut dyn FnMut(&MinimalWorkerScopeV1)->io::Result<()>,
-)->io::Result<Option<SignedMinimalApprovalV1>>{
-    let Some(profile)=params.palw_fast_final600 else{return Ok(None)};
-    let Some(raw)=optional_file(&root.join("minimal-review-worker.json"),8192)? else{return Ok(None)};
+)->io::Result<MinimalReviewPoll>{
+    let Some(profile)=params.palw_fast_final600 else{return Ok(MinimalReviewPoll::Pending)};
+    let Some(raw)=optional_file(&root.join("minimal-review-worker.json"),8192)? else{return Ok(MinimalReviewPoll::Pending)};
     let cfg:MinimalReviewSettingsV2=serde_json::from_slice(&raw)?;
     if cfg.version!=3||cfg.genesis!=params.genesis.hash||cfg.profile!=profile.id()||cfg.operator==Hash64::default(){
         return Err(invalid("minimal worker settings differ from adopted profile or operator"));
     }
     let epoch=stable_import_epoch(native).map_err(io::Error::other)?;
-    let Some(scope)=read_scope(native,tip,epoch,claim,role,&cfg)? else{return Ok(None)};
+    let Some(scope)=read_scope(native,tip,epoch,claim,role,&cfg)? else{return Ok(MinimalReviewPoll::Pending)};
     let row=approval(&scope);let message=review::approval_message(&row);
     let seed_path=root.join(&cfg.worker_seed);
     let directory=seed_path.parent().ok_or_else(||invalid("minimal seed lacks original journal directory"))?;
@@ -176,9 +235,37 @@ pub fn poll_local_approval(
             .ok_or_else(||invalid("minimal approval lost locally replayed facts"))?;
         check_accounting(native,tip,epoch,&scope,&borsh::from_slice(&facts)?)?;
         recheck()?;authorize(&policy)?;
-        return Ok(Some(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}));
+        return Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}));
     }
-    let Some(facts)=replay(native,tip,&scope,root.join(&cfg.model))? else{return Ok(None)};
+    let facts = match replay(native,tip,&scope,root.join(&cfg.model))? {
+        ReplayStatus::Pending => return Ok(MinimalReviewPoll::Pending),
+        ReplayStatus::Mismatch => {
+            recheck()?;
+            let diagnostic = format!("{name}.mismatch-v1");
+            let record = MismatchRecord {
+                version: 1,
+                context: MismatchContext {
+                    genesis: cfg.genesis,
+                    source: scope.source,
+                    execution_anchor: scope.execution_anchor,
+                    role,
+                    allocation: row.allocation,
+                    operator: scope.candidate.operator_id,
+                    panel: scope.candidate.panel_id,
+                    original_deadline_ms: scope.allocation.original_deadline_ms,
+                    original_deadline_daa: scope.allocation.original_deadline_daa,
+                    liability_lot: scope.allocation.liability_lot,
+                    responsibility_source: scope.allocation.responsibility_source,
+                },
+                tip,
+                import_epoch: epoch,
+                observed_daa: policy.admitted_daa,
+            };
+            let first_observation = record.retain(directory, &diagnostic)?;
+            return Ok(MinimalReviewPoll::Mismatch { diagnostic, first_observation });
+        }
+        ReplayStatus::Matched(facts) => facts,
+    };
     recheck()?;check_accounting(native,tip,epoch,&scope,&facts)?;authorize(&policy)?;
     let signer=ml_dsa_87::generate_key_pair(read_operator_seed(&seed_path)?);
     if signer.verification_key.as_slice()!=scope.candidate.signing_key{return Err(invalid("minimal seed differs from assigned operator"));}
@@ -191,5 +278,49 @@ pub fn poll_local_approval(
     if review::verify_approval(&payload,&scope.candidate.signing_key)?!=row{return Err(invalid("minimal signature changed statement"));}
     retain_once(directory,&format!("{name}.approval"),&payload)?;
     recheck()?;
-    Ok(Some(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}))
+    Ok(MinimalReviewPoll::Approved(SignedMinimalApprovalV1{claim,role,allocation:row.allocation,payload}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kaspa_consensus_core::{palw_canonical_ccu_v1::WorkAccountingBindingV1, palw_state_v2::PalwBlockContextV2,
+        tx::TransactionOutpoint};
+
+    #[test]
+    fn completed_mismatch_preserves_the_first_observation_and_original_duty() {
+        assert!(matches!(ReplayStatus::from(None), ReplayStatus::Mismatch));
+        let h = Hash64::from_u64_word;
+        let mut record = MismatchRecord {
+            version: 1,
+            context: MismatchContext {
+                genesis: h(26),
+                source: SelectedMinimalWorkV1 {
+                    version: review::VERSION, network: h(1), profile: h(2), original_admission: h(3), claim: h(4),
+                    original_block: h(5), registration_id: h(6), model: h(7), review_policy: h(8), review_candidates: h(9),
+                    work_key: h(10), execution_contract: h(11), four_roots: [h(12); 4], result_commitment: h(13),
+                    miner_operator: h(14), work: WorkAccountingBindingV1 {
+                        model_version: h(15), meter: h(16), work_profile: h(17), facts: h(18), ccu: 1, job_max: 2,
+                    },
+                    accepted: PalwBlockContextV2 { block: h(5), daa_score: 2, blue_score: 3, subsidy: 0 },
+                },
+                execution_anchor: h(19), role: ReviewRoleV1::G14, allocation: h(20), operator: h(21), panel: h(22),
+                original_deadline_ms: 6000, original_deadline_daa: 100, liability_lot: 7,
+                responsibility_source: PalwBondKeyV2(TransactionOutpoint::new(h(23), 0)),
+            },
+            tip: h(24), import_epoch: 2, observed_daa: 29,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let name = "fixture.mismatch-v1";
+        assert!(record.retain(root.path(), name).unwrap());
+        record.tip = h(25);
+        record.observed_daa += 1;
+        assert!(!record.retain(root.path(), name).unwrap());
+        let saved: MismatchRecord = borsh::from_slice(&std::fs::read(root.path().join(name)).unwrap()).unwrap();
+        assert_eq!((saved.tip, saved.observed_daa), (h(24), 29));
+        assert_eq!(saved.context, record.context);
+        record.context.original_deadline_daa += 1;
+        assert_eq!(record.retain(root.path(), name).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 }
