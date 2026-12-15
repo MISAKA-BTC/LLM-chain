@@ -178,3 +178,34 @@ c859bcf98cd8290cbc3da187ca17d317f54611f6 のB/results.jsonlでnative 614.500秒�
 2ed513c50 のChrome試験で、Node ESM成功済みのc859bcf98がWeb CoreとWeb SDKとも不合格。B/c859bcf98/browser-01.json は終了1で通知欠落。B/diagnose.py で読込後のcontrol時に動的コード生成でEvalError、通知経路も補強した browser-02.json は両方dynamic-code、終了1。workflow-core 0.18のyield_executor初回が関数を文字列から構築し、WASMを許可し動的JSを許可しないポリシーに抵触する。既存のAPIがPromiseを解決できない。ab1f886e1a1da1eb1157add9b336c0c213d63627（tree dc10067501a481a3d63fced831bb278bfa77dcc7）は生成・見積の各取引の後にsetTimeoutへ解決関数を渡す。例外は呼出元に返す。初回も待機が発生し背景タブの遅延は未測定。独立レビュー済み、B/batch-04.logでビルド開始、未判定。Chromeは新規一時プロファイルとloopback限定の配信、CSPとブラウザ設定で通信制限。OSレベルの通信隔離ではない。
 
 Macでは既存成果物と照合した旧55e29f0c2の使用終了deps重複分のみ整理（B/retire-links.log、25,748,729,856→25,748,733,952 B）。共有領域のため実回復は僅少。変更で失効したc859bcf98のnative用consensus-core中間物2点を停止時にロック・lsof・対象SHA確認後に整理（B/retire-native.log、25,762,754,560→26,395,467,776 B）。固定版・運用バイナリ・台帳と試験証跡を維持。
+
+## 07:32〜07:44　追加指示と独立照合
+
+累計24件。以下は受領確認。未解決を含む。公開対象は冒頭の版を維持する。
+
+- E/inbox/audit-xl3v1vm_ 指示書SHA-256 0d83cec9db84cb4f3bd2156f197c094e0cc174708ea938d33ea4a1b2358cb102。MINER-002・OBS-012 のnode0 #666–694、DAA 30545–30615を4b92beb16で照合。E/resume31/tests02.log 3試験成功、result02.json はREAL 29件、4台が各ブロック保持、選択枝上は全件Red、Claim未検出116照会（DAA30619で32、30620で84）。accepted 28、merged blue 28、両方27。評価親不明につきRed原因と同じ親での認可を断定できない。
+- E/resume31/inputs.sha256 の64ファイルと公開bond参照資料を用い、OpenSSL 3.6.3で独立再検査（verify_local.py、check-01.log 終了0、0.714140秒）。ML-DSA-87 29件成功、別context・変更メッセージ計58件拒否、Ticket 29件、候補・取込先58件のheaderと状態の原像、31種のrootを照合。headerのcommitmentは親状態を拘束する。参照83 Claimとの照合や上記のRPC観測を、各親の完全再生・提出時の認可・提出後の状態変化の立証に用いない。
+- ab5b71237 は実際に拒否しているtemplate projectionと自候補の評価親を区別。2c14b5082f63d9b8c250156092cb765b67a1269c は推論待ち・提出待ちの間に変わり得るclass、artifact、許可、import世代、選択親、DAA、稼働中の合意instanceを再確認。通常の親進行を許し、親指定の有償依頼と隔離turnは個別に固定。既存の保持・Court・資料役務を継続する。独立レビューを受け、最終待機後にroutingと隔離許可も更新し、失敗で最終抽選時刻を進めない。同じArcと世代に限り競合時に最大2回再照合。引き続き競合すれば保留し、自然当選を失う可能性あり。同期I/O・競合時の性能、実DB・許可済み自然当選は要検証。B/batch-05.log で試験中。
+- E/inbox/audit-cccnxgh1 指示書SHA-256 9e452103eb45b8344ca4967d239118714e2f22c8f4d24c67da5ff898ea995480。IBD-001・STOP-021 はE/resume31/pre.sha256、送信元DAA24338。隔離受信側3,063ヘッダーで中断、その後の再起動同期は07:43時点未判定。81e0ca2a4 は実codecとキュー解放・新規streamの試験。244163969 は停止要求、worker、join、最終DB所有者を単調時計で追う任意診断。exit hookはjoinと区別。修正候補の実ノード確認は未実施。
+- E/inbox/audit-9lbx7vn3 指示書SHA-256 e70aa39eac91e4689023a731e1a698cf92b5be1d0cf9e684886ac0f09d87a350。Wallet・台帳の追加回帰。E/inclusion32/verified.json に同額6組、受理出力3,799,913 sompiと通常取引再収載。受理元・成熟を分けて検証する。公開での二重計上は未観測。
+
+### SDK-024と資源回帰
+
+B/batch-04.log、ab1f886e1a1da1eb1157add9b336c0c213d63627、終了0。WASMのSHA-256はnodejs-sdk fe58dd54cec323cec102b58bd49674c850745553836ae6f5c56cc9a6f0af6964、web-core 9bb8f2571dbf9fa70c3f8abdd27da3c4df90cc9162d217ae2b52757784c3acdf、web-sdk d0c42af0be5231c74dd11e699a153077d4217d4bf5c26bcd8d46aa360ebb7d46。B/ab1f886e1/verification-01.json と browser-01.json 終了0。元の1,000,000 sompiは12/12がMass拒否、生成成功0件。100,000,000 sompi対照12/12、ネイティブ対照との照合3件成功。Chromeの制約を変更せず両Web版とも6口座・適格73、拒否18と再試行終端12を確認。CSP不具合の修正を候補に残す。署名・送信なし。資源回帰38、transport 10成功。速度改善の採択なし。
+
+B/retire-native-55.log に旧55e29f0c2で失効した中間物64点の個別確認と整理を記録。未使用確認後の実空き27,231,768,576 B（前26,170,613,760 B）。Linuxでは既存VPS監査を維持、重複ビルドなし。
+
+### 隔離した固定版での比較基準
+
+E/archive-lrx8nu8t、archive-02.log 終了0。573fed01174f9b3a802defc94e383bcf26645829 の停止済みarchival複製、ループバック限定。初回56.737秒、再開57.090秒。同じdatadirのdev/inode・sink・取込世代0。両方の終了0、親のcontext終了待ち1.098418秒と1.092845秒。ecb8f6c77 の6本の独立RPCは全件応答、呼出時間は順に初回と再開（ms）。
+
+| RPC | 初回 | 再開 |
+|---|---:|---:|
+| getServerInfo | 0.462 | 0.336 |
+| getBlockDagInfo | 0.370 | 0.338 |
+| getPalwNodeStatus | 0.581 | 0.621 |
+| getMetrics | 0.391 | 0.348 |
+| getPalwClassEconomics | 3.869 | 2.483 |
+| getPalwFenceSchedule | 9.322 | 8.632 |
+
+同一旧版の単発診断。同期中の停止・長期負荷・新候補での改善・EXEC周期・Finalの合格判定には数えない。
