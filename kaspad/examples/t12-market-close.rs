@@ -3,12 +3,17 @@
 //! service startup, network access, profile fallback or adoption of the result.
 use kaspa_consensus::{
     consensus::{Consensus, factory::MultiConsensusManagementStore},
-    model::stores::palw_state_v2::DbPalwStateV2Store,
+    model::stores::{
+        block_transactions::DbBlockTransactionsStore,
+        palw_state_v2::DbPalwStateV2Store,
+        statuses::{DbStatusesStore, StatusesStoreReader},
+    },
     pipeline::ProcessingCounters,
 };
 use kaspa_consensus_core::{
     Hash64,
     api::ConsensusApi,
+    blockstatus::BlockStatus,
     config::{
         ConfigBuilder,
         params::{OverrideParams, Params},
@@ -98,6 +103,64 @@ fn audit_log(message: fmt::Arguments<'_>) {
     let _ = writeln!(io::stderr().lock(), "{message}");
 }
 
+// Match the full audit's ancestry and availability requirements before decoding
+// block bodies and PALW deltas or reverting state.
+fn preflight_history(
+    anchor: CapacityAnchorV1,
+    genesis: Hash64,
+    mut scores: impl FnMut(Hash64) -> Result<(u64, u64)>,
+    mut parent_of: impl FnMut(Hash64) -> Result<Hash64>,
+    mut check_rows: impl FnMut(Hash64, bool) -> Result<()>,
+) -> Result<u64> {
+    if anchor.block == genesis {
+        return Err("market archive pin must follow genesis".into());
+    }
+    let mut id = anchor.block;
+    let (mut daa, mut blue) = scores(id).map_err(|e| format!("read pinned header {id}: {e}"))?;
+    if (daa, blue) != (anchor.daa_score, anchor.blue_score) {
+        return Err("market archive header scores differ from pin".into());
+    }
+    let mut checked = 0;
+    loop {
+        check_rows(id, id == genesis).map_err(|e| format!("at {id} DAA {daa} Blue {blue}: {e}"))?;
+        if id == genesis {
+            return Ok(checked);
+        }
+        let parent = parent_of(id).map_err(|e| format!("read selected parent at {id} DAA {daa}: {e}"))?;
+        let (parent_daa, parent_blue) =
+            scores(parent).map_err(|e| format!("read parent header {parent} of {id} DAA {daa}: {e}"))?;
+        if parent_blue >= blue || parent_daa > daa {
+            return Err(format!(
+                "parent {parent} DAA {parent_daa} Blue {parent_blue} is out of order at {id} DAA {daa} Blue {blue}"
+            )
+            .into());
+        }
+        checked += 1;
+        (id, daa, blue) = (parent, parent_daa, parent_blue);
+    }
+}
+
+fn check_history_rows(
+    status: BlockStatus,
+    genesis: bool,
+    has_body: impl FnOnce() -> Result<bool>,
+    has_delta: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    if !status.has_block_body() {
+        return Err(format!("block body unavailable according to status {status:?}").into());
+    }
+    if !genesis && status != BlockStatus::StatusUTXOValid {
+        return Err(format!("selected block has status {status:?}, expected UTXO-valid").into());
+    }
+    if !has_body().map_err(|e| format!("read block body key: {e}"))? {
+        return Err("missing block body row".into());
+    }
+    if !genesis && !has_delta().map_err(|e| format!("read PALW delta key: {e}"))? {
+        return Err("missing PALW delta row".into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [root, overrides, checkpoint] = args.as_slice() else {
@@ -136,12 +199,11 @@ fn main() -> Result<()> {
         return Err("independent post-state pin differs from the archive tip".into());
     }
     drop(state);
-    drop(store);
     let config = ConfigBuilder::new(params).skip_adding_genesis().set_archival().build();
     let (tx, _rx) = async_channel::unbounded();
     audit_log(format_args!("T12 market archive retained tip matched; checking cold startup"));
     let consensus = Consensus::new(
-        db,
+        db.clone(),
         Arc::new(config),
         SessionLock::new(),
         Arc::new(ConsensusNotificationRoot::new(tx)),
@@ -162,7 +224,31 @@ fn main() -> Result<()> {
         return Err("archive selected path or commitment differs from pin".into());
     }
     let anchor = CapacityAnchorV1 { block: pin.block, daa_score: pin.daa, blue_score: pin.blue, palw_state: pin.vesting_state_root };
-    audit_log(format_args!("T12 market archive selected point matched; starting history walk"));
+    audit_log(format_args!("T12 market archive selected point matched; checking history row availability"));
+    let bodies = DbBlockTransactionsStore::new(db.clone(), Empty);
+    let statuses = DbStatusesStore::new(db, Empty);
+    let checked = preflight_history(
+        anchor,
+        pin.genesis,
+        |id| {
+            let header = consensus.get_header(id)?;
+            Ok((header.daa_score, header.blue_score))
+        },
+        |id| Ok(consensus.get_selected_parent_hash(id)?),
+        |id, genesis| {
+            check_history_rows(
+                statuses.get(id).map_err(|e| format!("read status: {e}"))?,
+                genesis,
+                || Ok(bodies.has(id)?),
+                || Ok(store.has_delta(id)?),
+            )
+        },
+    )
+    .map_err(|e| format!("T12 market archive history preflight: {e}"))?;
+    if management.active_consensus_dir_name()?.as_ref() != Some(&directory) || consensus.get_checked_sink_v1()? != pin.block {
+        return Err("archive changed during history preflight".into());
+    }
+    audit_log(format_args!("T12 market archive found required rows for {checked} blocks and genesis; starting full history walk"));
     let result = consensus.t12_pq_market_close_with_progress_v1(
         anchor,
         |checked, block, daa| audit_log(format_args!("T12 market archive checked {checked} blocks; cursor {block} DAA {daa}")),
@@ -182,4 +268,73 @@ fn main() -> Result<()> {
         "unpaidSales":result.unpaid_sales,"unsettledLegs":result.unsettled_legs})
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preflight_accepts_equal_daa_and_stops_at_genesis() {
+        let genesis = Hash64::from_bytes([1; 64]);
+        let parent = Hash64::from_bytes([2; 64]);
+        let tip = Hash64::from_bytes([3; 64]);
+        let anchor = CapacityAnchorV1 { block: tip, daa_score: 5, blue_score: 2, palw_state: tip };
+        let mut rows = Vec::new();
+        let checked = preflight_history(
+            anchor,
+            genesis,
+            |id| Ok(if id == tip { (5, 2) } else if id == parent { (5, 1) } else { (0, 0) }),
+            |id| {
+                if id == tip {
+                    Ok(parent)
+                } else {
+                    assert_eq!(id, parent);
+                    Ok(genesis)
+                }
+            },
+            |id, is_genesis| {
+                rows.push((id, is_genesis));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(checked, 2);
+        assert_eq!(rows, [(tip, false), (parent, false), (genesis, true)]);
+    }
+
+    #[test]
+    fn preflight_rejects_mixed_pin_or_out_of_order_parent() {
+        let genesis = Hash64::from_bytes([1; 64]);
+        let tip = Hash64::from_bytes([2; 64]);
+        let anchor = CapacityAnchorV1 { block: tip, daa_score: 5, blue_score: 2, palw_state: tip };
+        let bad_pin = preflight_history(anchor, genesis, |_| Ok((4, 2)), |_| panic!(), |_, _| panic!()).unwrap_err();
+        assert!(bad_pin.to_string().contains("scores differ from pin"));
+        for parent_scores in [(5, 2), (6, 1)] {
+            let error = preflight_history(
+                anchor,
+                genesis,
+                |id| Ok(if id == tip { (5, 2) } else { parent_scores }),
+                |_| Ok(genesis),
+                |id, _| {
+                    assert_eq!(id, tip);
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("is out of order"));
+        }
+    }
+
+    #[test]
+    fn preflight_requires_body_and_delta_with_genesis_delta_exception() {
+        let valid = BlockStatus::StatusUTXOValid;
+        assert!(check_history_rows(valid, true, || Ok(true), || panic!()).is_ok());
+        let body = check_history_rows(valid, true, || Ok(false), || panic!()).unwrap_err();
+        assert_eq!(body.to_string(), "missing block body row");
+        let delta = check_history_rows(valid, false, || Ok(true), || Ok(false)).unwrap_err();
+        assert_eq!(delta.to_string(), "missing PALW delta row");
+        let status = check_history_rows(BlockStatus::StatusHeaderOnly, false, || panic!(), || panic!()).unwrap_err();
+        assert!(status.to_string().contains("StatusHeaderOnly"));
+    }
 }
