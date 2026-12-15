@@ -75,6 +75,34 @@ class CycleWaits(unittest.TestCase):
             with self.assertRaises(ValueError):
                 interval([self.attempts[0], last], self.utc, self.lines)
 
+    def test_producer_rows_use_wall_windows_without_changing_monotonic_target(self):
+        def warning(seconds, message):
+            return beat(0, seconds, '', 0).split(' [INFO')[0] + ' [WARN ] [palw-producer] ' + message
+
+        changed = ('holding: producer selected context unavailable: '
+                   'producer template/facts no longer match the selected parent and clock')
+        missing = 'no block template: local native context unavailable; virtual resolution was not completed: gap'
+        lines = [self.lines[0], warning(0, changed), self.lines[1], warning(20, changed),
+                 warning(22, 'unrelated ' + changed), self.lines[2], warning(599, missing),
+                 warning(620, changed), warning(621, missing)]
+        timing = interval(self.attempts, [self.utc[0], self.utc[1] - 200], lines)
+        counts = timing['anchorTiming']['producerWarningRows']
+        self.assertEqual(counts['betweenStarts'], dict(parentOrDaaChanged=1, localContextUnavailable=1))
+        self.assertEqual(counts['fromAnchorToStart'], [
+            dict(parentOrDaaChanged=1, localContextUnavailable=0),
+            dict(parentOrDaaChanged=0, localContextUnavailable=1)])
+        self.assertEqual((timing['intervalNs'], timing['over600Count']), (600_000_000_000, 0))
+
+    def test_bad_warning_clock_does_not_hide_measured_interval(self):
+        suffix = (" [WARN ] [palw-producer] holding: producer selected context unavailable: "
+                  "producer template/facts no longer match the selected parent and clock")
+        self.attempts[1]['startNs'] += 4
+        for stamp in ('2026-12-14 01:00:01', 'bad timestamp'):
+            result = interval(self.attempts, self.utc, self.lines + [stamp + suffix])
+            self.assertEqual(result['anchorTiming']['producerWarningRows'],
+                             dict(unavailable='invalid warning timestamp', malformed=1))
+            self.assertEqual((result['excessNs'], result['over600Count']), (4, 1))
+
     def test_parent_observations_exclude_outside_rows_and_keep_repeats(self):
         row = (f'PALW V2 state tip stood at {33:0128x} while the template selected parent is '
                f'{34:0128x}; re-derived the parent state over 1 reverted and 2 applied deltas')

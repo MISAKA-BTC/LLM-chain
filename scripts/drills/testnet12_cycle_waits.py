@@ -41,6 +41,20 @@ def summarize(values):
         'p%dNs' % p: ordered[(p*n-1)//100] if n else None for p in (50, 95, 99, 100)})
 
 
+# These messages have no claim or caller identifier. Attribute them only
+# to half-open wall-clock windows on the node, never to a particular job.
+PRODUCER = re.compile(r'^(\S+ \S+) \[WARN *\] \[palw-producer\] (.*)$')
+STALE = ('holding: producer selected context unavailable: '
+         'producer template/facts no longer match the selected parent and clock')
+MISSING = 'no block template: local native context unavailable; virtual resolution was not completed:'
+
+
+def producer_rows(events, lo, hi):
+    rows = [(stamp, kind) for stamp, kind in events if lo <= stamp < hi]
+    return dict(parentOrDaaChanged=sum(kind == 'changed' for _, kind in rows),
+                localContextUnavailable=sum(kind == 'missing' for _, kind in rows))
+
+
 def interval(attempts, utc, lines):
     require(len(attempts) == 2 and [a['slot'] for a in attempts] == [0, 1], 'need two ordered slots without retries')
     first, second = attempts
@@ -55,13 +69,21 @@ def interval(attempts, utc, lines):
     if utc[0] >= utc[1]:
         result['anchorTimingUnavailable'] = 'non-increasing UTC'
         return result
-    beats, gaps = [], []
+    beats, gaps, producer = [], [], []
+    malformed = 0
     for line in lines:
         match = BEAT.match(line)
         if match:
             stamp, seq, block, role = match.groups()
             beats.append((log_ns(stamp), int(seq), block, role))
             gaps.append([])
+        elif '[palw-producer]' in line:
+            row = PRODUCER.match(line)
+            if row and (row[2] == STALE or row[2].startswith(MISSING)):
+                try:
+                    producer.append((log_ns(row[1]), 'changed' if row[2] == STALE else 'missing'))
+                except (ValueError, OverflowError):
+                    malformed += 1
         elif gaps and 'while the template selected parent is' in line:
             parent = PARENT.search(line)
             if parent:
@@ -95,7 +117,12 @@ def interval(attempts, utc, lines):
                         reverted=sum(int(row[2]) for row in rows), applied=sum(int(row[3]) for row in rows),
                         gapByRowCount={key: summarize(values)
                                        for key, values in zip(('zero', 'one', 'twoOrMore'), by_count)})
-    result['anchorTiming'] = dict(parentLogObservations=observations, logIntervalNs=window[-1][0]-window[0][0],
+    producer_windows = dict(unavailable="invalid warning timestamp", malformed=malformed) if malformed else dict(
+        betweenStarts=producer_rows(producer, *utc),
+        fromAnchorToStart=[producer_rows(producer, beats[i][0], at) for i, at in zip((left, right), utc, strict=True)],
+    )
+    result['anchorTiming'] = dict(parentLogObservations=observations, producerWarningRows=producer_windows,
+                                   logIntervalNs=window[-1][0]-window[0][0],
                                    logToStartUtcNs=waits, waitChangeNs=waits[1]-waits[0],
                                    gaps={k: summarize(v) for k, v in groups.items()})
     return result
