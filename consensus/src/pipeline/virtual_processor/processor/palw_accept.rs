@@ -4269,6 +4269,9 @@ impl VirtualStateProcessor {
         }
         let header = self.headers_store.get_header(selected_parent)
             .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        if header.hash != selected_parent {
+            return Err(unavailable("selected-parent header has the wrong identity").into());
+        }
         fence.prepare_candidate_step(&header, state, point, || self.read_t12_pq_crossing_inventory(fence, &header, state))
             .map_err(|why| unavailable(why).into())
     }
