@@ -814,6 +814,67 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     }
 }
 
+/// epoch25/past.json supplies the four amounts and prior count. The block IDs and
+/// capital are synthetic. The candidate's scheduled subsidy is a fold input even
+/// when a heartbeat's own coinbase subsidy is zero (epoch25/compare.json).
+#[test]
+fn t12_epoch25_same_daa_allocation_reverts_each_selected_child() {
+    use crate::config::params::{
+        PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1, PALW_T12_G14_18400_DAA_V1, PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI,
+    };
+
+    let mut budget = mirror(PALW_T12_G14_18400_DAA_V1, None);
+    budget.allocation = Some((budget.from_daa, palw_model_bond_allocation_estimate_v1()));
+    let p = params().with_worker_carve_permille(PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1).unwrap().with_bond_budget(Some(budget));
+    let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 27_760, 1), &register_class_and_bond(), None);
+    let assign = assignment(bond_key(1), vec![(h64(1), 700)], 1);
+    let (assigned, _) = apply(&registered, &p, &ctx(2, 27_761, 2), &[assign], None);
+    let (mut state, _) = apply(&assigned, &p, &ctx(3, 28_480, 3), &[], None);
+
+    // Season through epoch 14. Two distinct selected blocks per DAA give
+    // 1,440 accruals in epoch 15. No pre-filled allocation header or delta.
+    let step = |parent: &PalwChainStateV2, id, daa| {
+        let point = PalwBlockContextV2 { subsidy: PALW_T12_GENESIS_BLOCK_SUBSIDY_SOMPI, ..ctx(id, daa, id) };
+        apply(parent, &p, &point, &[], None)
+    };
+    for i in 0..1_440 {
+        state = step(&state, 4 + i, 29_200 + i / 2).0;
+    }
+    let (first, d1) = step(&state, 1_444, 29_920);
+    let (second, d2) = step(&first, 1_445, 29_920);
+    let (next, d3) = step(&second, 1_446, 29_921);
+    // One then two samples of 700 in the seven-epoch average give weights
+    // floor(100^1.5) and floor(200^1.5). Accrual alone creates no payout.
+    let mut roots = std::collections::HashSet::new();
+    for (child, index, start_daa, weight, accrued_sompi) in [
+        (&state, 15, 29_200, 1_000, 460_921_896_115_200),
+        (&first, 16, 29_920, 2_828, 320_084_650_080),
+        (&second, 16, 29_920, 2_828, 640_169_300_160),
+        (&next, 16, 29_920, 2_828, 960_253_950_240),
+    ] {
+        let sum_a = PalwAllocationWeightV1::from_u64(weight);
+        let budget = child.bond_budget().unwrap();
+        let model = budget.model_row(&h64(1)).unwrap();
+        assert_eq!((model.epoch, model.capital, model.weight), (index, 700, sum_a));
+        assert_eq!(budget.header.allocation, Some(PalwAllocationEpochV1 { index, start_daa, sum_a, accrued_sompi }));
+        assert!(child.pending_payouts_iter().next().is_none());
+        assert!(roots.insert(child.state_root()));
+    }
+    let mut restored = next.clone();
+    let steps = [(&state, &first, &d1), (&first, &second, &d2), (&second, &next, &d3)];
+    for (parent, _, delta) in steps.iter().copied().rev() {
+        restored = revert_delta_v2(&restored, delta, &p).unwrap();
+        assert_eq!(&restored, parent);
+        assert_eq!(restored.state_root(), parent.state_root());
+    }
+    assert!(apply_delta_v2(&restored, &d2, &p).is_err(), "the second 29920 needs the first 29920");
+    for (_, child, delta) in steps {
+        restored = apply_delta_v2(&restored, delta, &p).unwrap();
+        assert_eq!(&restored, child);
+        assert_eq!(restored.state_root(), child.state_root());
+    }
+}
+
 /// **Tail `0xEF` is the bond budget's and nobody else's** — disjoint from the tails the neighbouring lanes took.
 #[test]
 fn the_bond_budget_tail_is_0xef_and_disjoint() {
