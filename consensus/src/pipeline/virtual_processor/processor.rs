@@ -2487,6 +2487,11 @@ impl VirtualStateProcessor {
             }
         };
 
+        // The restored base can come from a tip or a pruning snapshot that
+        // predates this build. Authenticate its migration receipt before
+        // consuming any cached work on either leg.
+        self.check_t12_pq_retained_state(from, palw_state.as_deref())?;
+
         // Avoid reorging if disqualified status is already known
         if self.statuses_store.read().get(to).unwrap() == StatusDisqualifiedFromChain {
             return Ok(from);
@@ -2535,7 +2540,13 @@ impl VirtualStateProcessor {
                         state.try_delta_v1(&delta, params, true).map_err(crate::processes::palw_state_walk::PalwStateWalkError::from)
                     });
                 match reverted {
-                    Ok(previous) => *state = previous,
+                    Ok(previous) => {
+                        if !matches!(&self.t12_pq_fence, Ok(None)) {
+                            let parent = self.gc2_security_parent_at_v1(current)?;
+                            self.check_t12_pq_retained_state(parent, Some(&previous))?;
+                        }
+                        *state = previous;
+                    }
                     Err(why) => {
                         if let Some(context) = why.native_context_v1() {
                             return Err(PalwLocalTransitionFaultV1::Context(context));
@@ -2651,7 +2662,10 @@ impl VirtualStateProcessor {
                                     .map_err(crate::processes::palw_state_walk::PalwStateWalkError::from)
                             });
                         match applied {
-                            Ok(next) => *state = next,
+                            Ok(next) => {
+                                self.check_t12_pq_retained_state(current, Some(&next))?;
+                                *state = next;
+                            }
                             Err(why) => {
                                 if let Some(context) = why.native_context_v1() {
                                     return Err(PalwLocalTransitionFaultV1::Context(context));
@@ -4194,6 +4208,9 @@ impl VirtualStateProcessor {
                 other => virtual_palw_parent_from_tip_v2(other, parent, true)?,
             }
         } else { None };
+
+        self.check_t12_pq_retained_state(virtual_ghostdag_data.selected_parent, virtual_palw_state.as_deref())
+            .map_err(PalwLocalTransitionFaultV1::into_rule_error_v1)?;
 
         // RFC-0008 v2: augment virtual from the same parent snapshot used for
         // the UTXO locks and fees below. The original selected parent is kept.
@@ -6838,20 +6855,27 @@ impl VirtualStateProcessor {
     }
 
     pub(crate) fn gc2_check_intrusive_import_v1(&self, target: BlockHash) -> PruningImportResult<()> {
-        let Some(profile) = self.native_redemption_params_v33.isolated_gc2_profile() else { return Ok(()) };
+        let profile = self.native_redemption_params_v33.isolated_gc2_profile();
+        if profile.is_none() && matches!(&self.t12_pq_fence, Ok(None)) {
+            return Ok(());
+        }
         let unavailable = |why: String| PruningImportError::PruningPointImportContextUnavailable(target, why);
         let header = self.headers_store.get_header(target).map_err(|why| unavailable(why.to_string()))?;
-        let stored = crate::model::stores::gc2_ledger::DbGc2LedgerStore::new(self.db.clone())
-            .virtual_record().map_err(|why| unavailable(why.to_string()))?;
-        if gc2_history_checked_v1::gc2_import_would_replace_active_v1(
-            profile.manifest().activation_daa, self.lkg_virtual_state.load().daa_score, stored.is_some(),
-        ) {
-            return Err(unavailable("intrusive import would replace an active GC2 ledger".to_owned()));
+        if let Some(profile) = profile {
+            let stored = crate::model::stores::gc2_ledger::DbGc2LedgerStore::new(self.db.clone())
+                .virtual_record().map_err(|why| unavailable(why.to_string()))?;
+            if gc2_history_checked_v1::gc2_import_would_replace_active_v1(
+                profile.manifest().activation_daa, self.lkg_virtual_state.load().daa_score, stored.is_some(),
+            ) {
+                return Err(unavailable("intrusive import would replace an active GC2 ledger".to_owned()));
+            }
         }
-        self.gc2_check_pruning_import_target_v1(&header)
+        self.check_pruning_import_target_v1(&header)
     }
 
-    fn gc2_check_pruning_import_target_v1(&self, header:&Header)->PruningImportResult<()> {
+    fn check_pruning_import_target_v1(&self, header:&Header)->PruningImportResult<()> {
+        self.check_t12_pq_pruning_target(header)
+            .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
         let Some(profile)=self.native_redemption_params_v33.isolated_gc2_profile() else{return Ok(())};
         let unavailable=|why:&str|PruningImportError::PruningPointImportContextUnavailable(header.hash,why.to_owned());
         let replay="GC2 requires ordinary retained block and certificate history from the original adopted checkpoint";
@@ -6886,7 +6910,7 @@ impl VirtualStateProcessor {
             });
         }
         let target=self.headers_store.get_header(point).map_err(unavailable)?;
-        self.gc2_check_pruning_import_target_v1(&target)?;
+        self.check_pruning_import_target_v1(&target)?;
         let mut meta = self.pruning_meta_stores.write();
         let old = meta.import_session().map_err(unavailable)?;
         let epoch = old.epoch.checked_add(1).ok_or_else(|| PruningImportError::PruningImportSessionRefused {
@@ -6981,7 +7005,7 @@ impl VirtualStateProcessor {
         let header = self.headers_store.get_header(target).map_err(|why| {
             PruningImportError::PruningPointImportContextUnavailable(target, format!("UTXO import mapping header: {why}"))
         })?;
-        self.gc2_check_pruning_import_target_v1(&header)?;
+        self.check_pruning_import_target_v1(&header)?;
         let scheme = self.utxo_commitment_scheme_at(header.daa_score);
         if multiset.scheme() != scheme {
             return Err(PruningImportError::PruningPointImportContextUnavailable(
@@ -7023,11 +7047,11 @@ impl VirtualStateProcessor {
                 reason: "target changed before UTXO clear".into(),
             });
         }
-        if self.native_redemption_params_v33.isolated_gc2_profile().is_some(){
+        if self.native_redemption_params_v33.isolated_gc2_profile().is_some() || !matches!(&self.t12_pq_fence, Ok(None)) {
             let target=pruning.pruning_point().map_err(|why|PruningImportError::PruningPointImportContextUnavailable(
-                BlockHash::default(),format!("GC2 import target: {why}")))?;
+                BlockHash::default(),format!("import target: {why}")))?;
             let header=self.headers_store.get_header(target).map_err(|why|PruningImportError::PruningPointImportContextUnavailable(target,why.to_string()))?;
-            self.gc2_check_pruning_import_target_v1(&header)?;
+            self.check_pruning_import_target_v1(&header)?;
         }
         let mut meta = self.pruning_meta_stores.write();
         let mut batch = WriteBatch::default();
@@ -7184,7 +7208,7 @@ impl VirtualStateProcessor {
         };
         require_target(self.pruning_point_store.read().pruning_point().map_err(|e| unavailable("pruning-point store", e))?)?;
         let new_pruning_point_header = self.headers_store.get_header(new_pruning_point).map_err(|e| unavailable("L1 header", e))?;
-        self.gc2_check_pruning_import_target_v1(&new_pruning_point_header)?;
+        self.check_pruning_import_target_v1(&new_pruning_point_header)?;
         let new_pruning_point_transactions =
             self.block_transactions_store.get(new_pruning_point).map_err(|e| unavailable("block transactions", e))?;
         if !new_pruning_point_transactions.first().is_some_and(|tx| tx.is_coinbase()) {
@@ -7379,9 +7403,9 @@ impl VirtualStateProcessor {
         let unavailable = |where_: &str, e: StoreError| {
             PruningImportError::PruningPointImportContextUnavailable(point, format!("completion {where_}: {e}"))
         };
-        if self.native_redemption_params_v33.isolated_gc2_profile().is_some(){
-            let header=self.headers_store.get_header(point).map_err(|e|unavailable("GC2 header",e))?;
-            self.gc2_check_pruning_import_target_v1(&header)?;
+        if self.native_redemption_params_v33.isolated_gc2_profile().is_some() || !matches!(&self.t12_pq_fence, Ok(None)) {
+            let header=self.headers_store.get_header(point).map_err(|e|unavailable("target header",e))?;
+            self.check_pruning_import_target_v1(&header)?;
         }
         let mismatch = |what: &str| PruningImportError::PruningPointImportGenerationMismatch(point, what.into());
         let virtual_read = self.virtual_stores.read();
@@ -7774,6 +7798,11 @@ impl VirtualStateProcessor {
         // A valid historic root is not permission to replace the live PALW tip.
         // Every IBD caller establishes this target through its pruning history first.
         require_target(self.pruning_point_store.read().pruning_point().map_err(context_error)?)?;
+        if !matches!(&self.t12_pq_fence, Ok(None)) {
+            let header = self.headers_store.get_header(pruning_point).map_err(context_error)?;
+            self.check_t12_pq_pruning_target(&header)
+                .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
+        }
         // **Which header commits this state.** `Header::palw_state_root` commits the root of the
         // state as-of the block's SELECTED PARENT — the chain walk compares exactly that
         // (`header.palw_state_root != parent_root` disqualifies). This carriage is the state as-of
@@ -7892,6 +7921,8 @@ impl VirtualStateProcessor {
                 ));
             }
         }
+        self.check_t12_pq_retained_state(pruning_point, Some(&state))
+            .map_err(|fault| PruningImportError::PruningImportRuleError(fault.into_rule_error_v1()))?;
         // Install uses the actual typed, authenticated state and its rebuilt
         // indices, never the sender's byte length or local Serve metadata. Keep
         // this operation's demand reserved through the durable WAL barrier.

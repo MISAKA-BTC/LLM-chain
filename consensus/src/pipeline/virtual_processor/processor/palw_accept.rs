@@ -4186,6 +4186,59 @@ impl VirtualStateProcessor {
         Some(kaspa_consensus_core::palw_g14_values_v1::palw_g14_batch_replay_profile_estimate_v1(service_profile))
     }
 
+    /// Check the branch's adoption receipt after existing replay or restore
+    /// checks have authenticated its retained PALW state.
+    pub(super) fn check_t12_pq_retained_state(
+        &self,
+        point: BlockHash,
+        state: Option<&kaspa_consensus_core::palw_state_v2::PalwChainStateV2>,
+    ) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("retained T12 PQ state", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(());
+        };
+        let header = self.headers_store.get_header(point).map_err(|_| unavailable("missing retained point header"))?;
+        if header.hash != point {
+            return Err(unavailable("retained point header has the wrong identity").into());
+        }
+        let state = state.ok_or_else(|| unavailable("missing retained PALW state"))?;
+        if point == self.genesis.hash
+            && state.last_point().is_none()
+            && header.daa_score == self.genesis.daa_score
+            && !fence.requires_adoption(header.daa_score)
+        {
+            return Ok(());
+        }
+        fence.check_retained_state(&header, state).map_err(|why| unavailable(why).into())
+    }
+
+    /// A post-cut pruning snapshot requires an independent authorized PQ
+    /// origin. A peer's header and state commitment do not establish it.
+    pub(super) fn check_t12_pq_pruning_target(&self, header: &Header) -> Result<(), PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::palw_native_resource_v1::NativeCoverageV1;
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("T12 PQ pruning import", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(());
+        };
+        let origin_missing = "independently authenticated T12 PQ pruning origin is unavailable";
+        if fence.requires_adoption(header.daa_score) {
+            return Err(unavailable(origin_missing).into());
+        }
+        // The import can publish its own one-parent virtual view, whose rule
+        // clock may already reach the cut even though the snapshot is earlier.
+        if header.daa_score.checked_add(1).is_none_or(|daa| fence.requires_adoption(daa)) {
+            self.ghostdag_store.get_data(header.hash).map_err(|_| unavailable("missing pruning target DAG state"))?;
+            let ghostdag = self.ghostdag_manager.ghostdag(&[header.hash]);
+            let daa = self.window_manager.block_daa_window(&ghostdag)
+                .map_err(|_| unavailable("missing pruning target virtual DAA window"))?.daa_score;
+            if fence.requires_adoption(daa) {
+                return Err(unavailable(origin_missing).into());
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve only in the candidate fold, which owns the reconstructed
     /// selected-parent state and validates the child's PALW commitment.
     pub(super) fn prepare_t12_pq_candidate_step(

@@ -252,8 +252,12 @@ impl PalwKernelRouteStateV1 {
     /// Branch-local read only. Never import a receipt from peer metadata
     /// or infer it from the current time, node settings or virtual tip.
     pub(crate) fn pq_t12_receipt(&self) -> Result<Option<Hash64>> {
+        self.pq_t12_adoption().map(|row| row.map(|adoption| adoption.1))
+    }
+
+    pub(crate) fn pq_t12_adoption(&self) -> Result<Option<Adoption>> {
         self.aux.get(&(TABLE, T12_RECEIPT.to_vec()))
-            .map(|raw| adoption(Hash64::from_bytes(self.header.policy.network_domain), raw).map(|row| row.1)).transpose()
+            .map(|raw| adoption(Hash64::from_bytes(self.header.policy.network_domain), raw)).transpose()
     }
 
     pub fn pq_normal_active(&self, daa: u64) -> Result<bool> {

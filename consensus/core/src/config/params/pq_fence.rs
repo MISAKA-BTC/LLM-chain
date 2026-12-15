@@ -373,13 +373,30 @@ impl CheckedFence {
         if child.daa_score < header.daa_score {
             return Err("invalid historical T12 PQ transition");
         }
+        self.check_retained_state(header, state)?;
+        Ok(None)
+    }
+
+    pub fn requires_adoption(&self, daa_score: u64) -> bool {
+        daa_score >= self.at
+    }
+
+    /// The caller authenticates the stored root against its existing replay
+    /// or restore context. Cache contents cannot supply the approved fence ID.
+    pub fn check_retained_state(&self, header: &Header, state: &PalwChainStateV2) -> Result<(), &'static str> {
         self.selected_anchor(header, state)?;
-        // The kernel route may not exist in older history. If present, its
-        // receipt and network must still be validated.
-        if state.kernel_route_state_v1().is_some() && self.selected_receipt(state)?.is_some() {
+        self.check_retained_receipt(header.daa_score, state)
+    }
+
+    fn check_retained_receipt(&self, daa_score: u64, state: &PalwChainStateV2) -> Result<(), &'static str> {
+        let receipt = if state.kernel_route_state_v1().is_some() { self.selected_receipt(state)? } else { None };
+        if self.requires_adoption(daa_score) {
+            return (receipt == Some(self.id)).then_some(()).ok_or("wrong or missing parent PQ receipt");
+        }
+        if receipt.is_some() {
             return Err("premature PQ receipt");
         }
-        Ok(None)
+        Ok(())
     }
 
     pub fn prepare_step(
@@ -407,9 +424,7 @@ impl CheckedFence {
         if anchor.daa_score < self.at || child.daa_score < anchor.daa_score || child.daa_score == u64::MAX {
             return Err("PQ continuation is outside the adopted branch");
         }
-        if self.selected_receipt(state)? != Some(self.id) {
-            return Err("wrong or missing parent PQ receipt");
-        }
+        self.check_retained_receipt(header.daa_score, state)?;
         self.checked_child_step(anchor, header, child)
     }
 
@@ -440,7 +455,13 @@ impl CheckedFence {
         if route.header.policy.network_domain != self.network.as_bytes() {
             return Err("PQ authority state or network differs");
         }
-        route.pq_t12_receipt().map_err(|_| "malformed T12 PQ receipt")
+        let Some((_, id, at, parent, root, _)) = route.pq_t12_adoption().map_err(|_| "malformed T12 PQ receipt")? else {
+            return Ok(None);
+        };
+        if (at, parent, root) != (self.at, self.parent.anchor.block, self.parent.anchor.palw_state) {
+            return Err("PQ receipt differs from the approved crossing");
+        }
+        Ok(Some(id))
     }
 
     /// Compare the executed commitments observed by the caller with both
@@ -750,6 +771,14 @@ mod tests {
                 assert!(apply_delta_v2(&child, &restored, &params).is_err());
                 let cold = PalwStateCarriageV2::from_state(&child).into_state(&params, None).unwrap();
                 assert_eq!(cold.state_root(), child.state_root());
+                assert_eq!(checked.check_retained_state(&child_header, &cold), Ok(()));
+                let mut legacy = stored.clone();
+                legacy.last_point = Some(point);
+                let legacy = legacy.into_state(&params, None).unwrap();
+                assert_eq!(
+                    checked.check_retained_state(&child_header, &legacy),
+                    Err("wrong or missing parent PQ receipt"),
+                );
                 let mut after = s.parent;
                 after.anchor = CapacityAnchorV1 { block: point.block, daa_score: point.daa_score, blue_score: point.blue_score, palw_state: cold.state_root() };
                 let next_point = PalwBlockContextV2 { block: h(131), daa_score: at + 2, blue_score: 10, subsidy: 0 };
@@ -762,12 +791,26 @@ mod tests {
                 let undone = revert_delta_v2(&cold, &restored, &params).unwrap();
                 assert_eq!(undone.state_root(), parent.state_root());
                 assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
+                assert_eq!(checked.check_retained_state(&header, &undone), Ok(()));
                 assert!(checked.prepare_continued_step(&header, &undone, next_point).is_err());
                 assert_eq!(
                     checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),
                     Ok(Some(step)),
                 );
                 let foreign = CheckedFence { id: h(132), ..checked };
+                assert_eq!(foreign.check_retained_state(&child_header, &cold), Err("wrong or missing parent PQ receipt"));
+                let foreign_parent = CheckedFence {
+                    parent: ParentInventoryV1 {
+                        anchor: CapacityAnchorV1 { block: h(133), ..foreign.parent.anchor },
+                        ..foreign.parent
+                    },
+                    id,
+                    ..foreign
+                };
+                assert_eq!(
+                    foreign_parent.check_retained_state(&child_header, &cold),
+                    Err("PQ receipt differs from the approved crossing"),
+                );
                 assert_eq!(
                     foreign.prepare_continued_step(&child_header, &cold, next_point),
                     Err("wrong or missing parent PQ receipt"),
