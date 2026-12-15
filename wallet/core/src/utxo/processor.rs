@@ -69,6 +69,7 @@ pub struct Inner {
     wallet_bus: Option<Channel<WalletBusMessage>>,
     notification_guard: AsyncRwLock<()>,
     connect_disconnect_guard: AsyncMutex<()>,
+    sync_binding: AsyncMutex<()>,
     metrics: Arc<Metrics>,
     metrics_kinds: Mutex<Vec<MetricsUpdateKind>>,
     connection_signaler: Mutex<Option<Sender<std::result::Result<(), String>>>>,
@@ -115,6 +116,7 @@ impl Inner {
             wallet_bus,
             notification_guard: Default::default(),
             connect_disconnect_guard: Default::default(),
+            sync_binding: Default::default(),
             metrics: Arc::new(Metrics::default()),
             metrics_kinds: Mutex::new(vec![]),
             connection_signaler: Mutex::new(None),
@@ -173,10 +175,11 @@ impl UtxoProcessor {
     pub async fn bind_rpc(&self, rpc: Option<Rpc>) -> Result<()> {
         // Rebinding must be able to invalidate an in-flight handshake without
         // waiting for the previous server to reply.
+        // Serialize the handoff with notification application (write side)
+        // and handshake publication, without holding either guard for RPC I/O.
+        let handoff = self.notification_lock().await;
+        let sync_binding = self.inner.sync_binding.lock().await;
         let previous = {
-            // Serialize the handoff with notification application (write side).
-            // A submit uses the read side too and does not block a detach.
-            let _handoff = self.notification_lock().await;
             let mut generation = self.inner.dns_anchor_connection_generation.lock().unwrap();
             let previous = self.try_rpc_api().zip(self.take_listener());
             self.inner.rpc_binding.fetch_add(1, Ordering::SeqCst);
@@ -190,6 +193,8 @@ impl UtxoProcessor {
         self.metrics().bind_rpc(rpc_api);
         self.sync_proc().bind_rpc(rpc).await?;
         let _ = self.inner.subscription_changed.sender.try_send(());
+        drop(sync_binding);
+        drop(handoff);
         if let Some((api, id)) = previous {
             Self::release_listener(&api, id).await;
         }
@@ -848,6 +853,7 @@ impl UtxoProcessor {
         if self.requires_palw_locks() {
             self.refresh_palw_balances().await;
         }
+        let _sync_binding = self.inner.sync_binding.lock().await;
         self.with_utxo_observation_generation(started, || self.try_notify(Events::UtxoProcStart))?;
         self.sync_proc().track(is_synced).await?;
         self.with_utxo_observation_generation(started, || {
