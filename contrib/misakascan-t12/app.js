@@ -389,26 +389,22 @@ function bpsNow(){
   return (dt > 0 && db >= 0) ? db/dt : null;
 }
 
-// Current block reward (per-block coinbase subsidy, in sompi) — derived live from the coinbase
-// emission in the recent window (see refreshTxFeedInner). NOTE: we do NOT use the REST
-// /info/blockreward + /info/halving endpoints: those read Kaspa's stock deflationary table
-// (500→440 MSK), which does not match Misaka's real ~2.3 MSK/block emission. Deriving from the
-// actual coinbase keeps the figure honest for this chain.
-let blockSubsidy = null;              // sompi; min coinbase-output-sum over the recent window
+// DAG coinbase outputs can include fees and deferred allocations.
+let meanCoinbaseOutputs = null;              // sample mean of observed coinbase output sums in sompi
 
 // Latest-transactions feed: derived node-direct from getBlocks(includeTransactions:true) so it
 // is always live (independent of the Postgres tx index, which can lag). Also yields the recent
-// miner-payout set (distinct largest-coinbase-output addresses) and the live TPS estimate.
+// set of known coinbase output addresses and the live TPS estimate.
 let txFeed = [];                      // newest-first: {txid, kind, addr, value, ins, outs, block, ts, coinbase}
 let txKnown = new Set();              // txids already in txFeed
 let txShown = new Set();              // txids already painted (flash only new arrivals)
 let txFeedBusy = false;
 const TX_FEED_LIMIT = 25;
 const TX_FEED_REFRESH_MS = 4000;
-let recentMiners = 0;                 // distinct coinbase-payout addresses in the window
+let recentOutputAddresses = null;                 // distinct coinbase-payout addresses in the window
 let tpsEma = null;                    // smoothed non-coinbase tx/s over the recent window
 let txFeedTs = 0;
-function dropTxFeed(){ txFeed = []; txKnown = new Set(); txShown = new Set(); recentMiners = 0; tpsEma = null; blockSubsidy = null; }
+function dropTxFeed(){ txFeed = []; txKnown = new Set(); txShown = new Set(); recentOutputAddresses = null; tpsEma = null; meanCoinbaseOutputs = null; }
 
 // formatting helpers for the hero band
 function fmtHashrate(hs){
@@ -1464,7 +1460,7 @@ async function refreshHomeInner(){
     : `${ROLLOUT_STAGES[dns.rolloutStage]||("stage "+dns.rolloutStage)} · ${DNS_HEALTH[dns.health]||("health "+dns.health)}`
       + bridgeFreshNote(dns, sbs, vs);
   // ONE uniform grid: headline metrics + chain/overlay/economics detail, every box the same size
-  // (dynamic TPS/BPS/Miners/Block reward come from the rolling rate window + tx sweep).
+  // (dynamic TPS/BPS/coinbase statistics come from the rolling rate window + tx sweep).
   const bps = bpsNow();
   const circ = supply ? Number(supply.circulatingSompi)/10**DECIMALS : null;
   const maxc = supply ? Number(supply.maxSompi)/10**DECIMALS : null;
@@ -1511,14 +1507,14 @@ async function refreshHomeInner(){
     { sec:"PALW consensus", k:"BPS", v: bpsShown==null?"—":bpsShown.toLocaleString("en-US",{maximumFractionDigits:4}), s:"DAG blocks/s" },
     { sec:"PALW consensus", k:"TPS", v: tpsEma==null?"—":tpsEma.toLocaleString("en-US",{maximumFractionDigits:2}), s:"excl. coinbase" },
     { sec:"PALW consensus", k:"Mempool", v: num(info.mempoolSize), s:"txs waiting" },
-    { sec:"PALW consensus", k:"Miners", v: recentMiners?num(recentMiners):"—", s:"recent payouts", href:"#/miners" },
+    { sec:"PALW consensus", k:"Output addresses", v: recentOutputAddresses==null?"—":num(recentOutputAddresses), s:"known coinbase addresses", href:"#/miners" },
 
     { sec:"Supply", k:"Circulating", v: circ==null?"—":fmtCompact(circ)+" "+SYMBOL,
       // NOT "mined": on this chain the overwhelming majority of circulating supply is the genesis
       // premine, and calling 47% of the cap "mined" claimed an emission history that never happened.
       s: minedPct==null?"supply":(minedPct.toLocaleString("en-US",{maximumFractionDigits:2})+"% of cap"), cls:"good" },
-    { sec:"Supply", k:"Block reward", v: blockSubsidy==null?"—":(Number(blockSubsidy)/10**DECIMALS).toLocaleString("en-US",{maximumFractionDigits:2})+" "+SYMBOL,
-      s: palw ? "mean minted/block · rest escrowed" : "per block" },
+    { sec:"Supply", k:"Coinbase outputs", v: meanCoinbaseOutputs==null?"—":(Number(meanCoinbaseOutputs)/10**DECIMALS).toLocaleString("en-US",{maximumFractionDigits:DECIMALS})+" "+SYMBOL,
+      s:"sample mean including fees" },
     { sec:"Supply", k:"Max supply", v: maxc==null?"—":fmtCompact(maxc)+" "+SYMBOL, s:"MSK cap" },
 
     { sec:"Network", k:"Network", v: esc(dag.network||"—"), s:"v"+esc(info.serverVersion||"?"), cls:"acc" },
@@ -1778,7 +1774,7 @@ function linkAddrShort(a){ return `<a class="hash" href="#/address/${esc(a)}">${
 
 // Throttled, node-direct sweep of the recent DAG window for transactions. Independent of the
 // Postgres tx index (which can lag) → the feed is always live. Also derives the recent
-// miner-payout set and the live (non-coinbase) TPS estimate.
+// coinbase address count and the live (non-coinbase) TPS estimate.
 async function maybeRefreshTxFeed(sink){
   if (txFeedBusy) return;
   if (Date.now() - txFeedTs < TX_FEED_REFRESH_MS) return;
@@ -1786,6 +1782,9 @@ async function maybeRefreshTxFeed(sink){
   try { await refreshTxFeedInner(sink); } catch {} finally { txFeedTs = Date.now(); txFeedBusy = false; }
 }
 async function refreshTxFeedInner(sink){
+  // Do not present the last sample as current if the new sweep fails or is empty.
+  meanCoinbaseOutputs = null;
+  recentOutputAddresses = null;
   // getBlocks returns blocks FORWARD of lowHash, so anchor a window behind the sink. Reuse the
   // recent-blocks anchor when available; otherwise walk selectedParentHash back from the sink.
   let anchor = recentLow;
@@ -1802,14 +1801,8 @@ async function refreshTxFeedInner(sink){
   const blocks = gb.blocks || [];
   if (!blocks.length){ renderTxFeed(); return; }   // swept, nothing forward → paint the empty-state note
 
-  const miners = new Set();
+  const sample = observedCoinbase(blocks);
   let nNonCoinbase = 0, minTs = Infinity, maxTs = 0;
-  // **Mean coinbase, not minimum.** The minimum is not the subsidy on this chain: a PALW block
-  // withholds its claim's escrowed worker reward from its own coinbase (ADR-0042 Decision 10) and
-  // pays it out only when that claim reaches Final, so per-block coinbase legitimately ranges from
-  // near zero to several times the base. Taking the smallest sample reported 0.0037 MSK/block on
-  // the previous network against a measured ~573 MSK/block actually minted.
-  let cbSum = 0, cbBlocks = 0;
   const fresh = [];
   const windowIds = new Set();        // every non-coinbase txid in THIS sweep's window (dedup floor)
   for (const blk of blocks){
@@ -1818,17 +1811,12 @@ async function refreshTxFeedInner(sink){
     if (bts){ if (bts<minTs) minTs=bts; if (bts>maxTs) maxTs=bts; }
     for (const t of (blk.transactions||[])){
       const kind = txKind(t);
-      // true largest output (by value) is the representative payee — miner subsidy for coinbase,
-      // recipient/change for a transfer. If it has no address (non-standard), addr stays null.
+      if (kind.key === "coinbase") continue;
+      // For the transfer feed, use the largest output as a representative address.
       const outs = (t.outputs||[]);
       let maxOut=null, value=0;
       for (const o of outs){ const v=Number(o.value||0); value+=v; if (!maxOut || v>Number(maxOut.value||0)) maxOut=o; }
       const addr = (maxOut && maxOut.verboseData && maxOut.verboseData.scriptPublicKeyAddress) || null;
-      if (kind.key === "coinbase"){                 // mining issuance → Miners stat + subsidy, not the feed
-        if (addr) miners.add(addr);
-        if (value>0){ cbSum += value; cbBlocks++; }
-        continue;
-      }
       nNonCoinbase++;
       const id = t.verboseData && t.verboseData.transactionId;
       if (!id) continue;
@@ -1846,8 +1834,8 @@ async function refreshTxFeedInner(sink){
     // bound dedup memory without resurrecting in-window txs: floor = this window's ids ∪ feed ids
     if (txKnown.size > 4000) txKnown = new Set([...windowIds, ...txFeed.map(t=>t.txid)]);
   }
-  recentMiners = miners.size;
-  if (cbBlocks > 0) blockSubsidy = cbSum / cbBlocks;        // mean minted per block (sompi)
+  recentOutputAddresses = sample.sampled ? sample.known : null;
+  meanCoinbaseOutputs = sample.mean;
   const span = (maxTs>minTs) ? (maxTs-minTs)/1000 : 0;
   if (span > 0){ const tps = nNonCoinbase/span; tpsEma = (tpsEma==null) ? tps : (tpsEma*0.6 + tps*0.4); }
   renderTxFeed();
@@ -2157,7 +2145,7 @@ async function renderTx(txid){
     <div class="txbox"><b>Inputs &amp; outputs</b>
       <div class="io">
         <div class="side"><div class="dim" style="margin-bottom:4px">Inputs (${inputs.length})</div>
-          ${coinbase?'<div class="line muted">Coinbase — newly minted</div>':
+          ${coinbase?'<div class="line muted">Coinbase outputs</div>':
             inputs.map(i=>{const op=i.previousOutpoint||{};return `<div class="line">${linkTx(op.transactionId)} <span class="dim">#${esc(op.index||0)}</span></div>`;}).join("")||'<div class="line muted">—</div>'}
         </div>
         <div class="arrow">➔</div>
@@ -4630,9 +4618,9 @@ async function renderMiners(){
   const __g = routeGen;   // claude-route-guard-v1: the generation this render belongs to
   if (pollTimer) { clearInterval(pollTimer); pollTimer=null; }
   viewFor(__g).innerHTML = `<div class="crumbs"><a href="#/">Home</a> › Miners</div>
-    <h1 class="page">Miners <span class="dim" style="font-size:14px">(recent coinbase payout ranking)</span></h1>
+    <h1 class="page">Miners <span class="dim" style="font-size:14px">(recent coinbase outputs)</span></h1>
     <div class="cards" id="minerCards"><div class="loading">Loading miner stats…</div></div>
-    <h2 class="sec">Ranking</h2>
+    <h2 class="sec">Sampled addresses</h2>
     <div id="minerWrap"><div class="spin">Scanning recent blocks…</div></div>`;
   await refreshMiners();
   armPoll(()=>curSeg()==="miners", refreshMiners, 20000);
@@ -4648,23 +4636,77 @@ async function refreshMiners(){
   try { do { minersPending=false; try { await minersScanRender(); } catch {} } while (minersPending && curSeg()==="miners"); }
   finally { minersBusy=false; }
 }
+function observedCoinbase(blocks){
+  const entries = new Map();
+  let outputs = 0, sampled = 0;
+  for (const block of blocks) {
+    // Only the first transaction is a coinbase. Never guess from missing inputs.
+    const tx = block.transactions?.[0];
+    if (!Array.isArray(tx?.inputs) || !isCoinbaseTx(tx) || !Array.isArray(tx.outputs)) continue;
+    if (typeof tx.subnetworkId !== "string" || SUBNET[tx.subnetworkId.toLowerCase()]?.key !== "coinbase") continue;
+    sampled++;
+    for (const output of tx.outputs) {
+      const raw = output?.verboseData?.scriptPublicKeyAddress;
+      const address = typeof raw === "string" && raw.trim() ? raw : null;
+      const row = entries.get(address) || { count: 0, sum: 0n };
+      const value = output?.value;
+      const exact = typeof value === "bigint" || Number.isSafeInteger(value)
+        || (typeof value === "string" && /^[0-9]{1,20}$/.test(value));
+      const amount = exact ? BigInt(value) : null;
+      if (amount == null || amount < 0n || amount > 0xffffffffffffffffn) row.sum = null;
+      else if (row.sum != null) row.sum += amount;
+      row.count++;
+      outputs++;
+      entries.set(address, row);
+    }
+  }
+  const known = entries.size - Number(entries.has(null));
+  let sum = 0n;
+  for (const { sum: amount } of entries.values()) {
+    if (amount == null) return { entries, sampled, known, outputs, mean: null };
+    sum += amount;
+  }
+  const mean = sampled && sum <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(sum) / sampled : null;
+  return { entries, sampled, known, outputs, mean };
+}
+
+function renderObservedCoinbase(blocks, cards, wrap){
+  const { entries, sampled, known, outputs } = observedCoinbase(blocks);
+  cards.innerHTML = [
+    ["DAG blocks sampled", blocks.length], ["Coinbases read", sampled],
+    ["Outputs", outputs], ["Known addresses", known],
+  ].map(([title, count]) => `<div class="card"><div class="k">${title}</div><div class="v sm">${num(count)}</div></div>`).join("");
+  const note = '<div class="note">Observed DAG outputs include all allocations and may be off the selected chain. Mining wins, recipient roles and settlement cannot be inferred from this sample.</div>';
+  if (!outputs) {
+    wrap.innerHTML = note + '<div class="note">No coinbase outputs available in this sample.</div>';
+    return;
+  }
+  const rows = [...entries].map(([address, row]) => `<tr>
+    <td>${address ? linkAddrShort(address) : "Address unavailable"}</td>
+    <td class="num">${num(row.count)}</td>
+    <td class="num">${row.sum == null ? "Exact total unavailable" : row.sum.toLocaleString("en-US")}</td>
+  </tr>`).join("");
+  wrap.innerHTML = note + `<table class="tbl"><thead><tr><th>Output address</th><th class="num">Outputs</th>
+    <th class="num">Total (sompi)</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
 async function minersScanRender(){
   {
     const { blocks, dag } = await collectRecentBlocks({ walkBack:70, maxBlocks:150, includeTx:true });
     const cardsEl=document.getElementById("minerCards"), wrap=document.getElementById("minerWrap");
     if (!cardsEl || !wrap) return;
-    // **No hashrate column on a PALW lane.** Blocks here are won by running a pinned model, so
-    // "share × network hashrate" was share of a quantity nothing on this network produces. The
-    // honest per-miner figure is the share itself, and the honest network figure is the cadence.
-    const palwLane = isPalwLane(overlayStats.powAlgoId);
-    let netHsEst = null;
-    if (!palwLane) {
-      try {
-        const e = await rpc("estimateNetworkHashesPerSecond", { windowSize: 1000 });
-        const v = Number(e && e.networkHashesPerSecond);
-        if (Number.isFinite(v)) netHsEst = v;
-      } catch {}
+    // A PALW coinbase may contain several worker outputs and other allocations.
+    // A sample can span a lane change while the overlay is still loading.
+    if (!blocks.length || isPalwLane(overlayStats.powAlgoId) || blocks.some(b => ![1, 2, 3].includes(b.header?.powAlgoId))) {
+      renderObservedCoinbase(blocks, cardsEl, wrap);
+      return;
     }
+    let netHsEst = null;
+    try {
+      const e = await rpc("estimateNetworkHashesPerSecond", { windowSize: 1000 });
+      const v = Number(e && e.networkHashesPerSecond);
+      if (Number.isFinite(v)) netHsEst = v;
+    } catch {}
     const tally=new Map(); let minTs=Infinity,maxTs=0,totalCb=0;
     for (const b of blocks){ const bts=Number((b.header&&b.header.timestamp)||0); if (bts){ if(bts<minTs)minTs=bts; if(bts>maxTs)maxTs=bts; }
       for (const t of (b.transactions||[])){ if (!isCoinbaseTx(t)) continue;
@@ -4675,27 +4717,23 @@ async function minersScanRender(){
     const netHs = netHsEst != null ? netHsEst : (dag ? Number(dag.difficulty||0)*2 : 0);
     const spanSec = (maxTs>minTs) ? (maxTs-minTs)/1000 : 0;
     cardsEl.innerHTML = [
-      ["Miners seen", num(list.length), "distinct payout addrs"],
+      ["Estimated miners", num(list.length), "distinct payout addrs"],
       ["Blocks sampled", num(totalCb), spanSec?("over "+fmtDur(spanSec)):"recent window"],
-      palwLane
-        ? ["Consensus", "PALW", powLaneLabel(overlayStats.powAlgoId).text]
-        : ["Network hashrate", fmtHashrate(netHs), netHsEst!=null ? "node estimate" : "≈ difficulty ×2 (fallback)"],
+      ["Network hashrate", fmtHashrate(netHs), netHsEst!=null ? "node estimate" : "≈ difficulty ×2 (fallback)"],
       ["Avg DAG block time", spanSec&&totalCb? (spanSec/totalCb).toLocaleString("en-US",{maximumFractionDigits:2})+" s":"—", "wall-clock / DAG block"],
     ].map(c=>`<div class="card"><div class="k">${c[0]}</div><div class="v sm">${c[1]}</div><div class="sub">${c[2]}</div></div>`).join("");
     if (!list.length){ wrap.innerHTML = `<div class="note">No coinbase payouts found in the sampled window.</div>`; return; }
-    wrap.innerHTML = `<table class="tbl"><thead><tr><th class="num">#</th><th>Miner (payout address)</th>
-        <th class="num">Blocks</th><th>Share</th>${palwLane?"":'<th class="num">Est. hashrate</th>'}<th class="num">Reward (window)</th></tr></thead><tbody>${
+    wrap.innerHTML = `<table class="tbl"><thead><tr><th class="num">#</th><th>Estimated miner</th>
+        <th class="num">Blocks</th><th>Share</th><th class="num">Est. hashrate</th><th class="num">Largest outputs</th></tr></thead><tbody>${
       list.map((m,i)=>{ const share=totalCb?m.blocks/totalCb:0;
         return `<tr><td class="num">${i+1}</td>
           <td>${linkAddrShort(m.addr)}</td>
           <td class="num">${num(m.blocks)}</td>
           <td><div class="sharebar"><i style="width:${(share*100).toFixed(1)}%"></i></div><span class="dim" style="font-size:11px">${(share*100).toFixed(1)}%</span></td>
-          ${palwLane?"":`<td class="num">${fmtHashrate(share*netHs)}</td>`}
+          <td class="num">${fmtHashrate(share*netHs)}</td>
           <td class="num coin">${coin(m.reward)} ${SYMBOL}</td></tr>`; }).join("")
     }</tbody></table>
-    <div class="note" style="margin-top:8px">Ranking by coinbase blocks won in the recent on-chain window (node-direct). ${palwLane
-      ? "Blocks on this lane are won by running a pinned model, not by hashing, so there is no hashrate to estimate \u2014 share of blocks is the whole measure."
-      : "Estimated hashrate = share \u00d7 network hashrate (node-estimated)."} Pool labels are not applied (raw payout addresses).</div>`;
+    <div class="note" style="margin-top:8px">Each block is attributed to its largest coinbase output for this estimate. Estimated hashrate is the resulting share multiplied by the network rate.</div>`;
   }
 }
 
