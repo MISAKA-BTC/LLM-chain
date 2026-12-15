@@ -1,0 +1,143 @@
+{
+  "scope": "testnet-12 read-only observations",
+  "activationAllowed": false,
+  "reserved": false,
+  "candidateBasis": "selected_daa",
+  "leadDaa": 100,
+  "attempts": [
+    {
+      "selectedFileSha256": "a48919b83ff88277f9467179906b9659ab5fa5348b12b9fd90a8c5da2a5cfce3",
+      "observations": [
+        {
+          "observedAt": "2026-12-15T05:03:24.119457+00:00",
+          "checkpoint": {
+            "block": "8e36e4df293f2e8609b7a4c7523d403be1ce5ec0b393da29eac4f79478af9f23371b4033eb4c2ea2f9fe2997b4f959171cc3805c43bea3f524972f2e40c4f710",
+            "blue": 123854,
+            "daa": 30230,
+            "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+            "palwCommitment": "8a74857efd920c04e0a5eec9f8704b9b20101075fce755b676c06779355eaf521ca87f47c680f2ffbb27c7eb16cf1485248c646bf66907cda60ade3818c82477",
+            "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+            "parent": "bdfcd9c93bb8b259c0e9915d83692c7a808380b641bf64bc26830b2c82e08378acf289c2c44c81de15925a8fedec2ff442f3801dd5069fa311b608986a181407",
+            "parentStateRoot": "8a74857efd920c04e0a5eec9f8704b9b20101075fce755b676c06779355eaf521ca87f47c680f2ffbb27c7eb16cf1485248c646bf66907cda60ade3818c82477",
+            "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+            "utxoCommitment": "c0dbb9fcef7a6b6ed00b90cef32c53a62639b70bea03b829a30f43eb5cf01b4e82d06ec3844fdb1c59a5f1491f0ce813a75185be9590731d0a3407fc8ef7b2ff"
+          },
+          "selectedDaa": [
+            30230,
+            30230,
+            30230,
+            30230
+          ],
+          "virtualDaa": [
+            30231,
+            30231,
+            30231,
+            30231
+          ],
+          "peersAtCheckpoint": 0
+        },
+        {
+          "observedAt": "2026-12-15T05:03:26.265378+00:00",
+          "checkpoint": {
+            "block": "8e36e4df293f2e8609b7a4c7523d403be1ce5ec0b393da29eac4f79478af9f23371b4033eb4c2ea2f9fe2997b4f959171cc3805c43bea3f524972f2e40c4f710",
+            "blue": 123854,
+            "daa": 30230,
+            "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+            "palwCommitment": "8a74857efd920c04e0a5eec9f8704b9b20101075fce755b676c06779355eaf521ca87f47c680f2ffbb27c7eb16cf1485248c646bf66907cda60ade3818c82477",
+            "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+            "parent": "bdfcd9c93bb8b259c0e9915d83692c7a808380b641bf64bc26830b2c82e08378acf289c2c44c81de15925a8fedec2ff442f3801dd5069fa311b608986a181407",
+            "parentStateRoot": "8a74857efd920c04e0a5eec9f8704b9b20101075fce755b676c06779355eaf521ca87f47c680f2ffbb27c7eb16cf1485248c646bf66907cda60ade3818c82477",
+            "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+            "utxoCommitment": "c0dbb9fcef7a6b6ed00b90cef32c53a62639b70bea03b829a30f43eb5cf01b4e82d06ec3844fdb1c59a5f1491f0ce813a75185be9590731d0a3407fc8ef7b2ff"
+          },
+          "selectedDaa": [
+            30230,
+            30230,
+            30230,
+            30230
+          ],
+          "virtualDaa": [
+            30231,
+            30231,
+            30231,
+            30231
+          ],
+          "peersAtCheckpoint": 0
+        }
+      ],
+      "reasons": [
+        "sink_mismatch"
+      ],
+      "candidateDaa": null
+    },
+    {
+      "selectedFileSha256": "55ff04130bdd483f6b13a3478ddf0f20995944c6e53c80d42c96c1bc8d24ae6d",
+      "observations": [
+        {
+          "observedAt": "2026-12-15T05:03:57.963497+00:00",
+          "checkpoint": {
+            "block": "c415833b3e3ee4abff079eeeb55f0d564839b7395364fefb2a6208246097baac359e216ac51fc164368e7454144e6a163f6073d7926cc31d124e1b83907096fe",
+            "blue": 123855,
+            "daa": 30230,
+            "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+            "palwCommitment": "b3a2e648822674ecd162513af03ecbf6b8bff4ed6f8327fceb473acab3e7c303b902818f982ba2f69d9168d134ad3eb91fefa90bcc9b3747b12f0e2a7cc870c1",
+            "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+            "parent": "8e36e4df293f2e8609b7a4c7523d403be1ce5ec0b393da29eac4f79478af9f23371b4033eb4c2ea2f9fe2997b4f959171cc3805c43bea3f524972f2e40c4f710",
+            "parentStateRoot": "b3a2e648822674ecd162513af03ecbf6b8bff4ed6f8327fceb473acab3e7c303b902818f982ba2f69d9168d134ad3eb91fefa90bcc9b3747b12f0e2a7cc870c1",
+            "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+            "utxoCommitment": "f4307f9f0b569bc9fa738c04e9283a3e6acacea669a170ee0a5166dcfe37a89804926d7df089ca49f846bd84677d51295a5416172c743acac00a9f00c2ec6612"
+          },
+          "selectedDaa": [
+            30230,
+            30230,
+            30230,
+            30230
+          ],
+          "virtualDaa": [
+            30231,
+            30231,
+            30231,
+            30231
+          ],
+          "peersAtCheckpoint": 4
+        },
+        {
+          "observedAt": "2026-12-15T05:04:00.844948+00:00",
+          "checkpoint": {
+            "block": "c415833b3e3ee4abff079eeeb55f0d564839b7395364fefb2a6208246097baac359e216ac51fc164368e7454144e6a163f6073d7926cc31d124e1b83907096fe",
+            "blue": 123855,
+            "daa": 30230,
+            "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+            "palwCommitment": "b3a2e648822674ecd162513af03ecbf6b8bff4ed6f8327fceb473acab3e7c303b902818f982ba2f69d9168d134ad3eb91fefa90bcc9b3747b12f0e2a7cc870c1",
+            "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+            "parent": "8e36e4df293f2e8609b7a4c7523d403be1ce5ec0b393da29eac4f79478af9f23371b4033eb4c2ea2f9fe2997b4f959171cc3805c43bea3f524972f2e40c4f710",
+            "parentStateRoot": "b3a2e648822674ecd162513af03ecbf6b8bff4ed6f8327fceb473acab3e7c303b902818f982ba2f69d9168d134ad3eb91fefa90bcc9b3747b12f0e2a7cc870c1",
+            "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+            "utxoCommitment": "f4307f9f0b569bc9fa738c04e9283a3e6acacea669a170ee0a5166dcfe37a89804926d7df089ca49f846bd84677d51295a5416172c743acac00a9f00c2ec6612"
+          },
+          "selectedDaa": [
+            30230,
+            30230,
+            30230,
+            30230
+          ],
+          "virtualDaa": [
+            30231,
+            30231,
+            30231,
+            30231
+          ],
+          "peersAtCheckpoint": 4
+        }
+      ],
+      "reasons": [
+        "pq_activation_descriptor_unverified",
+        "pq_crossing_parent_unverified",
+        "pq_migration_and_order_drain_unverified",
+        "pq_recovery_and_capacity_unverified",
+        "pq_release_acceptance_unverified"
+      ],
+      "candidateDaa": 30330
+    }
+  ]
+}
