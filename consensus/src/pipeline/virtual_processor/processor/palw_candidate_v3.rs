@@ -305,6 +305,7 @@ impl VirtualStateProcessor {
             // than a second copy of it.
             subsidy: self.coinbase_manager.calc_block_subsidy(header.daa_score),
         };
+        let pq_t12_step = self.prepare_t12_pq_candidate_step(ctx.selected_parent(), state, point)?;
         // Unit C step 3: the block's own objects, in its own acceptance
         // order. Read from the acceptance data this validation just
         // produced rather than from the store — the store row is written
@@ -946,6 +947,7 @@ impl VirtualStateProcessor {
         let mut bmr1_candidate_body = None;
         let mut transition_extras = prefix_dependencies.attach_v1(&fp_answers, {
             let mut extras = self.palw_transition_extras_for_objects(state, &point, &objects).into_legacy_extras();
+            extras.pq_t12_step = pq_t12_step;
             if let Some(policy) = extras.exec_schedule_policy {
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::control::is_control;
                 use kaspa_consensus_core::palw_state_v2::exec_carrier::LookupError;

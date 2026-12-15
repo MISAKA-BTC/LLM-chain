@@ -84,6 +84,30 @@ pub enum Phase {
     Continued,
 }
 
+// RFC-0020 §12.7 requires an independently approved descriptor and digest.
+// No T12 cut is currently pinned. These are review-time inputs, never runtime
+// configuration, peer data or an observed tip.
+const APPROVED_T12_PQ_FENCE: Option<(PqFenceV1, Hash64)> = None;
+
+/// Resolve only the dedicated T12 cut. Isolated legacy launch rules on other
+/// networks are handled by their existing validator.
+pub fn checked_t12_fence(params: &Params) -> Result<Option<CheckedFence>, &'static str> {
+    if !params.is_palw_testnet12_genesis() {
+        return if params.t12_pq_rules.is_none() { Ok(None) } else { Err("T12 PQ commitment on another network") };
+    }
+    if params.evm_pq_launch.is_none() && params.t12_pq_rules.is_none() {
+        return Ok(None);
+    }
+    if params.evm_pq_launch.is_none() || params.t12_pq_rules.is_none() {
+        return Err("T12 requires a dedicated PQ fence; launch rules and the rules commitment are both required");
+    }
+    let (descriptor, approved_id) = APPROVED_T12_PQ_FENCE.ok_or("T12 PQ fence has no independently approved descriptor")?;
+    let mut prior = params.clone();
+    prior.evm_pq_launch = None;
+    prior.t12_pq_rules = None;
+    descriptor.check(&prior, params, approved_id).map(Some)
+}
+
 /// Lower bounds only. These do not reserve any capacity or include headers,
 /// fee inputs, public keys, competing work, or verification cost.
 #[derive(Debug, PartialEq, Eq)]
@@ -328,6 +352,36 @@ impl CheckedStep {
 }
 
 impl CheckedFence {
+    /// Resolve the inventory only for a crossing. Historical replay and
+    /// continuation both authenticate the selected branch directly.
+    pub fn prepare_candidate_step(
+        &self,
+        header: &Header,
+        state: &PalwChainStateV2,
+        child: crate::palw_state_v2::PalwBlockContextV2,
+        inventory: impl FnOnce() -> Result<ParentInventoryV1, &'static str>,
+    ) -> Result<Option<CheckedStep>, &'static str> {
+        if header.daa_score >= self.at {
+            return self.prepare_continued_step(header, state, child).map(Some);
+        }
+        if child.daa_score >= self.at {
+            if self.selected_anchor(header, state)? != self.parent.anchor {
+                return Err("PQ adoption selected parent changed");
+            }
+            return self.prepare_step(header, state, &inventory()?, child);
+        }
+        if child.daa_score < header.daa_score {
+            return Err("invalid historical T12 PQ transition");
+        }
+        self.selected_anchor(header, state)?;
+        // The kernel route may not exist in older history. If present, its
+        // receipt and network must still be validated.
+        if state.kernel_route_state_v1().is_some() && self.selected_receipt(state)?.is_some() {
+            return Err("premature PQ receipt");
+        }
+        Ok(None)
+    }
+
     pub fn prepare_step(
         &self,
         header: &Header,
@@ -338,12 +392,56 @@ impl CheckedFence {
         if matches!(self.check_selected_transition(header, state, observed, child.daa_score)?, Phase::Historical) {
             return Ok(None);
         }
+        self.checked_child_step(observed.anchor, header, child).map(Some)
+    }
+
+    /// A branch beyond the cut must inherit its own receipt. The crossing
+    /// inventory is only used at the crossing and is never reused here.
+    pub fn prepare_continued_step(
+        &self,
+        header: &Header,
+        state: &PalwChainStateV2,
+        child: crate::palw_state_v2::PalwBlockContextV2,
+    ) -> Result<CheckedStep, &'static str> {
+        let anchor = self.selected_anchor(header, state)?;
+        if anchor.daa_score < self.at || child.daa_score < anchor.daa_score || child.daa_score == u64::MAX {
+            return Err("PQ continuation is outside the adopted branch");
+        }
+        if self.selected_receipt(state)? != Some(self.id) {
+            return Err("wrong or missing parent PQ receipt");
+        }
+        self.checked_child_step(anchor, header, child)
+    }
+
+    fn checked_child_step(
+        &self,
+        anchor: CapacityAnchorV1,
+        header: &Header,
+        child: crate::palw_state_v2::PalwBlockContextV2,
+    ) -> Result<CheckedStep, &'static str> {
         if child.block == Hash64::default() || child.block == header.hash || child.blue_score <= header.blue_score {
             return Err("invalid PQ child point");
         }
-        Ok(Some(CheckedStep { anchor: observed.anchor, child, network: self.network, profile: self.profile, id: self.id }))
+        Ok(CheckedStep { anchor, child, network: self.network, profile: self.profile, id: self.id })
     }
 
+    fn selected_anchor(&self, header: &Header, state: &PalwChainStateV2) -> Result<CapacityAnchorV1, &'static str> {
+        let last = state.last_point().ok_or("missing PQ selected parent state")?;
+        if crate::hashing::header::hash(header) != header.hash
+            || (header.hash, header.daa_score, header.blue_score) != (last.block, last.daa_score, last.blue_score)
+        {
+            return Err("PQ selected parent differs from the observed state");
+        }
+        Ok(CapacityAnchorV1 { block: last.block, daa_score: last.daa_score, blue_score: last.blue_score, palw_state: state.state_root() })
+    }
+
+    fn selected_receipt(&self, state: &PalwChainStateV2) -> Result<Option<Hash64>, &'static str> {
+        let route = state.kernel_route_state_v1().ok_or("missing PQ authority state")?;
+        if route.header.policy.network_domain != self.network.as_bytes() {
+            return Err("PQ authority state or network differs");
+        }
+        route.pq_t12_receipt().map_err(|_| "malformed T12 PQ receipt")
+    }
 
     /// Evaluate each branch independently. The receipt belongs in reversible
     /// state. An activation observed on a detached branch is never sufficient.
@@ -354,19 +452,10 @@ impl CheckedFence {
         observed: &ParentInventoryV1,
         child_daa: u64,
     ) -> Result<Phase, &'static str> {
-        let a = observed.anchor;
-        if crate::hashing::header::hash(header) != header.hash
-            || (header.hash, header.daa_score, header.blue_score) != (a.block, a.daa_score, a.blue_score)
-            || state.last_point().map(|p| (p.block, p.daa_score, p.blue_score)) != Some((a.block, a.daa_score, a.blue_score))
-        {
+        if self.selected_anchor(header, state)? != observed.anchor {
             return Err("PQ selected parent differs from the observed state");
         }
-        let route = state.kernel_route_state_v1().ok_or("missing PQ authority state")?;
-        if route.header.policy.network_domain != self.network.as_bytes() || state.state_root() != a.palw_state {
-            return Err("PQ authority state or network differs");
-        }
-        let receipt = route.pq_t12_receipt().map_err(|_| "malformed T12 PQ receipt")?;
-        let phase = self.phase(observed, receipt, child_daa)?;
+        let phase = self.phase(observed, self.selected_receipt(state)?, child_daa)?;
         if matches!(phase, Phase::Cross(_)) {
             if header.version < crate::constants::EVM_HEADER_VERSION
                 || header.utxo_commitment != observed.utxo_commitment
@@ -374,7 +463,8 @@ impl CheckedFence {
             {
                 return Err("PQ selected parent commitments differ");
             }
-            route.check_t12_occupancy(self.profile.legacy_reserved, self.profile.contracts)
+            state.kernel_route_state_v1().ok_or("missing PQ authority state")?
+                .check_t12_occupancy(self.profile.legacy_reserved, self.profile.contracts)
                 .map_err(|_| "PQ address occupied by an old right or contract")?;
             check_pq_market_drain(state)?;
         }
@@ -512,6 +602,19 @@ mod tests {
     }
 
     #[test]
+    fn normal_t12_config_refuses_unpinned_pq_even_with_matching_params() {
+        let (descriptor, prior, next) = fixture();
+        assert!(matches!(checked_t12_fence(&prior), Ok(None)));
+        assert!(descriptor.check(&prior, &next, descriptor.id().unwrap()).is_ok());
+        assert!(matches!(checked_t12_fence(&next), Err("T12 PQ fence has no independently approved descriptor")));
+        assert!(next.validate_palw_v2().is_err());
+        let mut launch_only = next;
+        launch_only.t12_pq_rules = None;
+        assert!(checked_t12_fence(&launch_only).is_err());
+        assert!(launch_only.validate_palw_v2().is_err());
+    }
+
+    #[test]
     fn pq_fence_rejects_rosters_that_cannot_carry_one_block_of_v1_recovery_signatures() {
         let (stage, prior, next) = fixture();
         assert_eq!(next.max_block_mass, 500_000);
@@ -607,7 +710,11 @@ mod tests {
                     at + 1, Default::default(), 9, h(123),
                 ).with_evm_commitment(h(124));
                 let point = PalwBlockContextV2 { block: child_header.hash, daa_score: at + 1, blue_score: 9, subsidy: 0 };
-                let step = checked.prepare_step(&header, &parent, &s.parent, point).unwrap().unwrap();
+                assert_eq!(
+                    checked.prepare_candidate_step(&header, &parent, point, || Err("missing inventory")),
+                    Err("missing inventory"),
+                );
+                let step = checked.prepare_candidate_step(&header, &parent, point, || Ok(s.parent)).unwrap().unwrap();
                 assert!(step.insertion(&parent, &point, None).is_err());
                 assert!(step.insertion(&parent, &PalwBlockContextV2 { block: h(130), ..point }, next.evm_pq_launch).is_err());
                 let row = step.insertion(&parent, &point, next.evm_pq_launch).unwrap().unwrap();
@@ -627,11 +734,25 @@ mod tests {
                 let mut after = s.parent;
                 after.anchor = CapacityAnchorV1 { block: point.block, daa_score: point.daa_score, blue_score: point.blue_score, palw_state: cold.state_root() };
                 let next_point = PalwBlockContextV2 { block: h(131), daa_score: at + 2, blue_score: 10, subsidy: 0 };
-                let next_step = checked.prepare_step(&child_header, &cold, &after, next_point).unwrap().unwrap();
+                let next_step = checked.prepare_candidate_step(&child_header, &cold, next_point, || {
+                    panic!("continuation must use the authenticated parent state and receipt")
+                }).unwrap().unwrap();
+                assert_eq!(next_step, checked.prepare_step(&child_header, &cold, &after, next_point).unwrap().unwrap());
                 assert_eq!(next_step.insertion(&cold, &next_point, next.evm_pq_launch), Ok(None));
+                assert!(checked.prepare_continued_step(&child_header, &parent, next_point).is_err());
+                let foreign = CheckedFence { id: h(132), ..checked };
+                assert_eq!(
+                    foreign.prepare_continued_step(&child_header, &cold, next_point),
+                    Err("wrong or missing parent PQ receipt"),
+                );
                 let undone = revert_delta_v2(&cold, &restored, &params).unwrap();
                 assert_eq!(undone.state_root(), parent.state_root());
                 assert_eq!(undone.kernel_route_state_v1().unwrap().pq_t12_receipt().unwrap(), None);
+                assert!(checked.prepare_continued_step(&header, &undone, next_point).is_err());
+                assert_eq!(
+                    checked.prepare_candidate_step(&header, &undone, point, || Ok(s.parent)),
+                    Ok(Some(step)),
+                );
                 let mut wrong = restored.clone();
                 if let PalwDeltaEntryV2::KernelRouteRow { new: Some(raw), .. } = &mut wrong.entries[0] {
                     let mut forged = row;

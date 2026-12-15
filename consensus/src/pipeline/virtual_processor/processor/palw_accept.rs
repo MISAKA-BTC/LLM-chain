@@ -4186,6 +4186,34 @@ impl VirtualStateProcessor {
         Some(kaspa_consensus_core::palw_g14_values_v1::palw_g14_batch_replay_profile_estimate_v1(service_profile))
     }
 
+    /// Resolve only in the candidate fold, which owns the reconstructed
+    /// selected-parent state and validates the child's PALW commitment.
+    pub(super) fn prepare_t12_pq_candidate_step(
+        &self,
+        selected_parent: BlockHash,
+        state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+        point: kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
+    ) -> Result<Option<kaspa_consensus_core::config::params::pq_fence::CheckedStep>, PalwLocalTransitionFaultV1> {
+        use kaspa_consensus_core::{palw_native_resource_v1::NativeCoverageV1, palw_source_bootstrap_v1::PalwSourceBootstrapContextFaultV1};
+        let unavailable = |why: &str| NativeCoverageV1::unsupported::<Self>("T12 PQ fence", why);
+        let Some(fence) = self.t12_pq_fence.as_ref().map_err(|why| unavailable(why))? else {
+            return Ok(None);
+        };
+        // PALW replay begins with an empty state before its first mapped
+        // native block. There is no selected authority state at that point.
+        if state.last_point().is_none() && self.evm_pq_launch.is_some_and(|p| point.daa_score < p.activation_daa) {
+            return Ok(None);
+        }
+        let header = self.headers_store.get_header(selected_parent)
+            .map_err(|_| PalwLocalTransitionFaultV1::Context(PalwSourceBootstrapContextFaultV1::HistoryUnavailable))?;
+        fence.prepare_candidate_step(&header, state, point, || {
+            // The offline market audit alone cannot supply this inventory.
+            // Keep the crossing blocked until normal selected-state readers
+            // can reconstruct all of the migration and recovery commitments.
+            Err("authenticated T12 PQ selected-parent inventory is unavailable")
+        }).map_err(|why| unavailable(why).into())
+    }
+
     /// The extras every production fold and every acceptance rehearsal carry (ADR-0088 D11,
     /// ADR-0089 D9). The action list is the EVM step's and is added by the caller that has it.
     /// The fold's extras for the block `point` names — every fence resolved at its DAA score, and
@@ -4262,6 +4290,7 @@ impl VirtualStateProcessor {
             gc2_protocol_profile: self.native_redemption_params_v33.isolated_gc2_profile_at(daa_score),
             gc2_selected_certification: None,
             private_moe2_exec_close: None,
+            // Attached only by the candidate owner after selected-parent authentication.
             pq_t12_step: None,
             pq_authority_profile: self.evm_pq_launch.filter(|profile| daa_score >= profile.activation_daa),
             pq_authority_carriers: Vec::new(),

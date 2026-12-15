@@ -554,6 +554,7 @@ pub struct VirtualStateProcessor {
     // Config
     pub(super) genesis: GenesisBlock,
     pub(super) evm_pq_launch: Option<kaspa_consensus_core::pq_accounts::LaunchRules>,
+    t12_pq_fence: Result<Option<kaspa_consensus_core::config::params::pq_fence::CheckedFence>, &'static str>,
     pub(super) utxo_commitment_v2: Option<kaspa_consensus_core::config::params::ForkActivation>,
     pub(super) max_block_parents: kaspa_consensus_core::config::params::ForkedParam<u16>,
     pub(super) mergeset_size_limit: kaspa_consensus_core::config::params::ForkedParam<u64>,
@@ -1598,6 +1599,7 @@ impl VirtualStateProcessor {
 
             genesis: params.genesis.clone(),
             evm_pq_launch: params.evm_pq_launch,
+            t12_pq_fence: kaspa_consensus_core::config::params::pq_fence::checked_t12_fence(params),
             utxo_commitment_v2: params.utxo_commitment_v2,
             pow_blake2b_sha3_activation: params.pow_blake2b_sha3_activation,
             pow_palw_activation: params.pow_palw_activation,

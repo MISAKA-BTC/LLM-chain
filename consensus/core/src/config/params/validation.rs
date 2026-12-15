@@ -283,10 +283,11 @@ impl Params {
         if let Some(profile) = &self.evm_pq_launch {
             use crate::palw_mode_v2::PalwModeV2Error::Invalid;
             profile.validate_pins().map_err(Invalid)?;
-            // Legacy LaunchRules cannot authorize the T12 cut on their own.
-            // No production T12 descriptor or activation values are installed.
             if self.is_palw_testnet12_genesis() {
-                return Err(Invalid("T12 requires a dedicated PQ fence with authenticated migration and recovery"));
+                pq_fence::checked_t12_fence(self).map_err(Invalid)?;
+                // A pinned descriptor still needs a normal-node source of the
+                // authenticated, selected-parent migration and recovery inventory.
+                return Err(Invalid("T12 PQ selected-parent inventory source is unavailable"));
             }
             let certificate_bytes = pq_fence::quorum_cost(profile.recovery_roster.len(), self.mass_per_tx_byte)
                 .ok_or(Invalid("PQ certificate byte mass overflow"))?.freeze_carrier_bytes;
