@@ -167,10 +167,11 @@ pub fn install_storage_budget(config: StorageBudgetConfig, paths: &ManagedPaths)
         snapshot.summary_line()
     );
     let (fits_volume, staging) = staging_volume_startup(budget.config(), snapshot.physical_free);
+    let volume = budget.root().display();
     if !fits_volume {
-        warn!("[storage] before peer sync: {staging}. Staging creation will recheck after reclaim.");
+        warn!("[storage] before peer sync on managed root {volume}: {staging}. Staging creation will recheck after reclaim.");
     } else {
-        info!("[storage] before peer sync: {staging}. Other reservations and the cap still apply.");
+        info!("[storage] before peer sync on managed root {volume}: {staging}. Other reservations and the cap still apply.");
     }
     if snapshot.charge_total > budget.config().cap_bytes {
         warn!(
@@ -360,6 +361,17 @@ mod tests {
             assert_eq!(budget.snapshot().reserved[category.index()], 0);
             assert_eq!(std::fs::read(&marker).unwrap(), b"original");
         }
+
+        // The last startup sample fits. Change only the probe to check that the
+        // live reservation sees both subsequent loss of space and recovery.
+        free.store(required + margin - 1, Ordering::Relaxed);
+        let failure = budget.reserve_after_reclaim(category, required).unwrap_err();
+        assert_eq!(failure.reason, kaspa_utils::storage_budget::StorageRefusalReason::PhysicalVolume);
+        assert_eq!(failure.available, required - 1);
+        free.store(required + margin, Ordering::Relaxed);
+        drop(budget.reserve_after_reclaim(category, required).unwrap());
+        assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"original");
     }
 
     #[test]
