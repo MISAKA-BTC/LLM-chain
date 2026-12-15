@@ -8,10 +8,56 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from palw_isolated_peer_history import RESERVE, observe_removal, stop_owned
+from palw_isolated_peer_history import RESERVE, archival_samples, observe_removal, stop_owned
 
 
 class PeerHistoryTest(unittest.TestCase):
+    def test_reopen_rechecks_historical_bodies_even_with_unchanged_tip(self):
+        pin = dict(genesis="1"*128, parent="2"*128, block="3"*128)
+        auxiliary = dict(blockHash="4"*128, txMerkleRoot="5"*128, transactionIds=["6"*128, "7"*128])
+        bodies = {block: dict(header=dict(hash=block, hashMerkleRoot=auxiliary["txMerkleRoot"]),
+                              verboseData=dict(isHeaderOnly=False, isChainBlock=True), evmPayload=[],
+                              transactions=[dict(verboseData=dict(transactionId=tx, hash=tx)) for tx in auxiliary["transactionIds"]])
+                  for block in [*pin.values(), auxiliary["blockHash"]]}
+
+        def get_body(port, method, params):
+            self.assertEqual((port, method, params["includeTransactions"]), (42922, "getBlock", True))
+            return dict(block=bodies[params["hash"]])
+
+        with patch("palw_isolated_peer_history.rpc", side_effect=get_body):
+            expected = archival_samples(42922, pin, auxiliary)
+            self.assertEqual(set(expected), set(bodies))
+            archival_samples(42922, pin, auxiliary, expected=expected)
+            old = bodies[pin["genesis"]]
+            old["transactions"].reverse()
+            with self.assertRaisesRegex(ValueError, "samples differ"):
+                archival_samples(42922, pin, auxiliary, expected=expected)
+            old["transactions"].reverse()
+            tx = old["transactions"][0]["verboseData"]
+            tx["hash"] = "9"*128
+            with self.assertRaisesRegex(ValueError, "samples differ"):
+                archival_samples(42922, pin, auxiliary, expected=expected)
+            tx["hash"] = tx["transactionId"]
+            old["evmPayload"] = [42]
+            with self.assertRaisesRegex(ValueError, "samples differ"):
+                archival_samples(42922, pin, auxiliary, expected=expected)
+            old["evmPayload"] = []
+            old["header"]["hashMerkleRoot"] = "8"*128
+            with self.assertRaisesRegex(ValueError, "samples differ"):
+                archival_samples(42922, pin, auxiliary, expected=expected)
+            old["header"]["hashMerkleRoot"] = auxiliary["txMerkleRoot"]
+            referenced = bodies[auxiliary["blockHash"]]
+            referenced["transactions"].reverse()
+            with self.assertRaisesRegex(ValueError, "referenced transactions"):
+                archival_samples(42922, pin, auxiliary, expected=expected)
+            referenced["transactions"].reverse()
+            referenced["verboseData"]["isHeaderOnly"] = True
+            with self.assertRaisesRegex(ValueError, "lost body"):
+                archival_samples(42922, pin, auxiliary, expected=expected)
+            old["transactions"] = []
+            with self.assertRaisesRegex(ValueError, "lost body"):
+                archival_samples(42922, pin, expected={k: expected[k] for k in pin.values()})
+
     def test_shutdown_checks_real_exit_and_process_group(self):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / "receiver-exit.json"

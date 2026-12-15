@@ -138,6 +138,30 @@ def pinned(port, block):
                 "params": status["consensusParamsId"], "schedule": status["consensusScheduleId"]}
 
 
+def archival_samples(port, pin, auxiliary=None, *, expected=None):
+    blocks = [pin["genesis"], pin["parent"], pin["block"]]
+    if auxiliary is not None:
+        blocks.append(hash64(auxiliary["blockHash"]))
+    samples = {}
+    for block in dict.fromkeys(blocks):
+        body = rpc(port, "getBlock", {"hash": block, "includeTransactions": True})["block"]
+        require(body["header"]["hash"] == block and body["verboseData"]["isHeaderOnly"] is False
+                and body["transactions"], f"archival receiver lost body at {block}")
+        sample = dict(txMerkleRoot=hash64(body["header"]["hashMerkleRoot"]),
+                      transactionIds=[hash64(tx["verboseData"]["transactionId"]) for tx in body["transactions"]],
+                      # An unchanged transaction ID does not bind every signature or the mass.
+                      transactionHashes=[hash64(tx["verboseData"]["hash"]) for tx in body["transactions"]],
+                      evmPayloadSha256=hashlib.sha256(bytes(body["evmPayload"])).hexdigest())
+        if auxiliary is not None and block == auxiliary["blockHash"]:
+            require(body["verboseData"]["isChainBlock"] is True and sample["txMerkleRoot"] == auxiliary["txMerkleRoot"]
+                    and sample["transactionIds"] == auxiliary["transactionIds"],
+                    "archival receiver lacks the referenced transactions")
+        samples[block] = sample
+    if expected is not None:
+        require(samples == expected, "reopened archival body samples differ")
+    return samples
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary", type=Path, required=True)
@@ -242,23 +266,15 @@ def main():
             require(checkpoint["daa"] == int(daa) and actual["params"] == fingerprint,
                     "completed receiver does not match the operator checkpoint")
         if args.archival:
-            historical = {}
-            for h in [actual["genesis"], actual["parent"], args.pin]:
-                b = rpc(42922, "getBlock", {"hash": h, "includeTransactions": True})["block"]
-                require(b["header"]["hash"] == h and not b["verboseData"]["isHeaderOnly"] and b["transactions"],
-                        f"archival receiver lost body at {h}")
-                historical[h] = len(b["transactions"])
-            if args.archival_reference:
-                reference = json.loads(args.archival_reference.read_text())["auxiliaryBodySource"]
-                block = hash64(reference["blockHash"])
-                body = rpc(42922, "getBlock", {"hash": block, "includeTransactions": True})["block"]
-                ids = [tx["verboseData"]["transactionId"] for tx in body["transactions"]]
-                require(body["header"]["hash"] == block and body["header"]["hashMerkleRoot"] == reference["txMerkleRoot"]
-                        and body["verboseData"]["isChainBlock"] and not body["verboseData"]["isHeaderOnly"]
-                        and ids and ids == reference["transactionIds"], "archival receiver lacks the referenced transactions")
-                historical[block] = len(ids)
+            auxiliary = (json.loads(args.archival_reference.read_text())["auxiliaryBodySource"]
+                         if args.archival_reference else None)
+            samples = archival_samples(42922, actual, auxiliary)
+            if auxiliary is not None:
+                ids = samples[auxiliary["blockHash"]]["transactionIds"]
                 (root / "archival-referenced-transaction-ids.json").write_text(json.dumps(ids))
-            (root / "archival-sampled-body-counts.json").write_text(json.dumps(historical))
+            (root / "archival-body-samples.json").write_text(json.dumps(samples))
+            counts = {block: len(sample["transactionIds"]) for block, sample in samples.items()}
+            (root / "archival-sampled-body-counts.json").write_text(json.dumps(counts))
         # Check the actual accepted transaction IDs for the last step on both independently executed views.
         common = dict(startHash=actual["parent"], includeAcceptedTransactionIds=True)
         interval = rpc(42922, "getVirtualChainFromBlock", common)
@@ -284,6 +300,9 @@ def main():
         require(await_sink([reopened], 42922, root, deadline)["sink"] == args.pin, "reopened receiver lost tip")
         require(pinned(42922, args.pin) == actual, "reopened receiver pin differs")
         require(rpc(42922, "getVirtualChainFromBlock", common) == interval, "reopened acceptance mismatch")
+        if args.archival:
+            archival_samples(42922, actual, auxiliary, expected=samples)
+            report["archivalBodiesRechecked"] = True
     report["receiverReopened"] = True
     report["exits"] = {name: json.loads((root / (name + "-exit.json")).read_text())
                        for name in ("source", "receiver", "reopened")}
