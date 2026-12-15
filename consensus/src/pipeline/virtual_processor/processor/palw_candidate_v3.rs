@@ -20,6 +20,42 @@ fn merged_work_color(view: &kaspa_consensus_core::palw_mergeset_v1::ClassifiedMe
     }
 }
 
+// Even a strict fold can be a disposable producer template. None of these
+// observations establishes that the target was committed or selected.
+struct WorkRefusalLog<'a> {
+    producer: bool,
+    projecting: bool,
+    parent: BlockHash,
+    point: &'a kaspa_consensus_core::palw_state_v2::PalwBlockContextV2,
+    view: &'a kaspa_consensus_core::palw_mergeset_v1::ClassifiedMergesetV1,
+}
+
+impl WorkRefusalLog<'_> {
+    fn visit(&self, prepare: &[(BlockHash, String)], fold: &[(BlockHash, String)], mut emit: impl FnMut(std::fmt::Arguments<'_>)) {
+        let scope = match (self.producer, self.projecting) {
+            (true, true) => "template-projection",
+            (true, false) => "template",
+            (false, true) => "projection",
+            (false, false) => "candidate",
+        };
+        let (target, parent, daa) = (self.point.block, self.parent, self.point.daa_score);
+        for (stage, skips) in [("prepare", prepare), ("fold", fold)] {
+            for (source, why) in skips {
+                // The fold also reports nonfatal own attempts and riders under ctx.block.
+                let (kind, origin, color) = if *source == target {
+                    ("own", "own-block", "self")
+                } else {
+                    ("merged", "merge", merged_work_color(self.view, source))
+                };
+                emit(format_args!(
+                    "PALW: {kind} work refused scope={scope} origin={origin} stage={stage} source={source} color={color} \
+                     target={target} parent={parent} daa={daa} reason={why}"
+                ));
+            }
+        }
+    }
+}
+
 #[test]
 fn merge_diagnostics_never_default_to_blue() {
     let h = BlockHash::from_u64_word;
@@ -28,6 +64,62 @@ fn merge_diagnostics_never_default_to_blue() {
     assert_eq!(merged_work_color(&view, &h(2)), "genuine-red");
     assert_eq!(merged_work_color(&view, &h(3)), "round");
     assert_eq!(merged_work_color(&view, &h(4)), "unknown");
+}
+
+#[test]
+fn work_refusals_distinguish_template_projection_and_candidate_at_their_own_parent() {
+    use kaspa_consensus_core::{palw_mergeset_v1::classify_palw_mergeset_v1, palw_state_v2::PalwBlockContextV2};
+
+    let h = BlockHash::from_u64_word;
+    let source = h(1);
+    let unknown = h(2);
+    let prepare = [(unknown, "missing".to_string())];
+    let mut rows = Vec::new();
+    // The same carrier at one DAA can be evaluated under distinct parents.
+    for (producer, projecting, id) in [(true, false, 10), (false, true, 20), (false, false, 30)] {
+        let point = PalwBlockContextV2 { block: h(id), daa_score: 30_547, blue_score: 1, subsidy: 0 };
+        let view = if producer {
+            classify_palw_mergeset_v1([source], [], |_| false)
+        } else {
+            classify_palw_mergeset_v1([], [source], |_| false)
+        };
+        let fold = [(source, "is frozen".to_string()), (point.block, "exposure".to_string())];
+        WorkRefusalLog { producer, projecting, parent: h(id - 1), point: &point, view: &view }
+            .visit(&prepare, &fold, |line| rows.push(line.to_string()));
+    }
+    // Template projection can stop after preparation, before any fold.
+    let point = PalwBlockContextV2 { block: h(40), daa_score: 30_547, blue_score: 1, subsidy: 0 };
+    let view = classify_palw_mergeset_v1([], [source], |_| false);
+    let mut projection = Vec::new();
+    WorkRefusalLog { producer: true, projecting: true, parent: h(39), point: &point, view: &view }
+        .visit(&prepare, &[], |line| projection.push(line.to_string()));
+    assert_eq!(projection.len(), 1);
+    assert!(projection[0].contains("scope=template-projection origin=merge stage=prepare"));
+    assert_eq!(rows.len(), 9);
+    for (chunk, (scope, id, color)) in
+        rows.chunks_exact(3).zip([("template", 10, "blue"), ("projection", 20, "genuine-red"), ("candidate", 30, "genuine-red")])
+    {
+        let target = h(id);
+        let at = format!("target={target} parent={} daa=30547", h(id - 1));
+        assert_eq!(
+            chunk[0],
+            format!(
+                "PALW: merged work refused scope={scope} origin=merge stage=prepare source={unknown} color=unknown {at} reason=missing"
+            )
+        );
+        assert_eq!(
+            chunk[1],
+            format!(
+                "PALW: merged work refused scope={scope} origin=merge stage=fold source={source} color={color} {at} reason=is frozen"
+            )
+        );
+        assert_eq!(
+            chunk[2],
+            format!(
+                "PALW: own work refused scope={scope} origin=own-block stage=fold source={target} color=self {at} reason=exposure"
+            )
+        );
+    }
 }
 
 pub(super) struct PreparedPalwCandidateV3 {
@@ -1387,6 +1479,12 @@ impl VirtualStateProcessor {
                         None => observed.is_none_or(|fee| fee.relay_charge() == 0),
                     }
                 });
+                // Fee projection returns before the authoritative fold. Only
+                // report actual preparation refusals, never a synthetic verdict.
+                WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
+                    .visit(&merged_preskips, &[], |line| {
+                        info!("{line}");
+                    });
                 return Ok(PalwCandidateResultV3::Projected {
                     fees: fees.manifest,
                     relay,
@@ -1605,7 +1703,14 @@ impl VirtualStateProcessor {
         });
         match outcome {
             Ok((next, delta, merged_skips, assignment_materials)) => {
+                let log_refusals = || {
+                    WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
+                        .visit(&merged_preskips, &merged_skips, |line| {
+                            info!("{line}");
+                        });
+                };
                 if producer {
+                    log_refusals();
                     // The owner observes only its disposable UTXO accumulator.
                     // Dropping these values cannot publish a PALW state, delta,
                     // case material, class carriage or Court observation.
@@ -1650,17 +1755,7 @@ impl VirtualStateProcessor {
                         outcomes,
                     }
                 });
-                // A fold can still be discarded. Its observations do not establish canonical acceptance.
-                let scope = if projecting { "projection" } else { "candidate" };
-                for (stage, skips) in [("prepare", merged_preskips.iter()), ("fold", merged_skips.iter())] {
-                    for (member, why) in skips {
-                        let color = merged_work_color(&merged_view, member);
-                        info!(
-                            "PALW: merged work refused scope={scope} origin=merge stage={stage} source={member} color={color} target={current} parent={selected_parent} daa={} reason={why}",
-                            point.daa_score
-                        );
-                    }
-                }
+                log_refusals();
                 // `palw_model_court_window`: a class registered past the fence commits its own court
                 // window — say which, once per registration, so an operator (and the flag-day drill)
                 // can read what every node derived. Empty below the fence.
