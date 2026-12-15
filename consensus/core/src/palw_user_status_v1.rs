@@ -185,6 +185,44 @@ fn certification_json(
     })
 }
 
+fn capacity_audit_json(
+    state: &PalwChainStateV2,
+    params: &PalwStateParamsV2,
+    claim_id: &Hash64,
+    claim: &crate::palw_state_v2::PalwClaimStateV2,
+) -> Value {
+    use crate::palw_audit_door_v1::{
+        palw_audit_pool_of_claim_v1, palw_capacity_audit_gate_v1, palw_capacity_awaits_audit_v1, palw_capacity_claim_k_aud_v1,
+    };
+
+    let receipts = state.audit_status_of_v1(claim_id);
+    let Some(audited_at) = palw_capacity_audit_gate_v1(params, claim, receipts) else {
+        return json!({
+            "status": if receipts.is_some() { "unknown" } else { "not-applicable" },
+            "validReceipts": null, "requiredReceipts": null, "satisfied": null, "auditedAtDaa": null, "awaiting": null,
+        });
+    };
+    // The rooted row counts distinct, accepted auditors. The fold never
+    // re-evaluates these receipts against the current audit pool.
+    let awaiting = palw_capacity_awaits_audit_v1(params, claim, receipts);
+    let mut view = json!({
+        "status": "applicable",
+        "validReceipts": receipts.map_or(0, |status| status.receipts.len()),
+        "requiredReceipts": palw_capacity_claim_k_aud_v1(params, claim),
+        "satisfied": audited_at.is_some(),
+        "auditedAtDaa": audited_at,
+        "awaiting": awaiting,
+    });
+    if awaiting {
+        view["additionalEligibleBonds"] = json!(palw_audit_pool_of_claim_v1(state, params, claim_id, claim)
+            .iter()
+            .filter(|bond| !receipts.is_some_and(|status| status.has_v1(bond)))
+            .map(palw_bond_key_text_v1)
+            .collect::<Vec<_>>());
+    }
+    view
+}
+
 /// **`claimLifecycle`**: a chain claim (phase, void reason with its code, Gate C state with its code, the certification row: draws,
 /// approvals of k/m, deadline, held reward, outcome) or, when no chain claim has the id, a kernel-route claim's certification row and
 /// its held Final reward. `None` when neither is held.
@@ -257,6 +295,7 @@ fn claim_lifecycle_with_cut_v1(
                 view["heldAttestorLots"] = json!(held_gate_c_lots_v1(state, r));
                 view
             }),
+            "capacityAudit": capacity_audit_json(state, params, claim_id, claim),
             "newAttemptOfClassNow": match &attempt_refusal {
                 Some(why) => json!({ "admitted": false, "code": crate::palw_g14_gates_v1::PALW_G14_ROUTE_ABSENT_CODE_V1, "why": why }),
                 None => json!({ "admitted": true }),
@@ -301,6 +340,10 @@ fn claim_lifecycle_with_cut_v1(
             "amountSompi": h.amount, "heldDaa": h.held_daa, "producerBond": hex64(&h.producer_bond), "posterBond": hex64(&h.poster_bond),
         })),
         "certification": row.as_ref().map(|r| certification_json(r, policy, state.round_seed_anchor().map(|anchor| anchor.span))),
+        "capacityAudit": {
+            "status": "unknown", "validReceipts": null, "requiredReceipts": null,
+            "satisfied": null, "auditedAtDaa": null, "awaiting": null,
+        },
         "reasons": [coded(code)],
     }))
 }

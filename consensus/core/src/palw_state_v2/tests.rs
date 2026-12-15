@@ -8603,6 +8603,68 @@ fn a_legacy_active_class_requires_explicit_admission_for_new_work_at_the_cut() {
 }
 
 #[test]
+fn historical_claim_status_reports_capacity_audit_receipts_and_remaining_pool() {
+    use crate::config::params::ForkActivation;
+    use crate::palw_aggregate_liability_v1::{PalwCapacityLiabilityV1, PalwCapacityStepV1};
+    use crate::palw_user_status_v1::palw_claim_lifecycle_json_v1;
+    use crate::palw_user_views_v1::{PalwUserViewClockV1, palw_bond_key_text_v1};
+
+    let legacy = params();
+    let (parent, _) = apply(&PalwChainStateV2::genesis(), &legacy, &ctx(1, 100, 1), &register_class_and_bond(), None);
+    let env = attempt(40, 1);
+    let claim_id = attempt_id_v2(&env.attempt);
+    let (mut state, _) = apply(&parent, &legacy, &ctx(2, 101, 2), &[], Some(&env));
+    let claim = state.claims.get_mut(&claim_id).unwrap();
+    claim.phase = PalwClaimPhaseV2::ReceiptLicensed { licensed_daa: 110 };
+    claim.escrowed_reward = 1;
+    state.last_point = Some(ctx(3, 130, 3));
+    let credited = legacy.clone()
+        .with_capacity_liability(Some(PalwCapacityLiabilityV1 {
+            activation: ForkActivation::new(100),
+            steps: vec![PalwCapacityStepV1 { from_daa: 100, rho: 250, q_credit_permille: 1000 }],
+        }))
+        .with_capacity_stage2_mirrors(Some(100), vec![bond_key(1), bond_key(2), bond_key(3)], None);
+    let clock = PalwUserViewClockV1 { next_daa: 131, ..Default::default() };
+    let read = |state: &PalwChainStateV2, params: &PalwStateParamsV2| {
+        palw_claim_lifecycle_json_v1(state, params, &claim_id, &clock).unwrap()["capacityAudit"].clone()
+    };
+
+    let non_applicable = read(&state, &legacy);
+    assert_eq!(non_applicable["status"], "not-applicable");
+    assert!(non_applicable["validReceipts"].is_null());
+    assert!(non_applicable.get("additionalEligibleBonds").is_none());
+
+    let empty = read(&state, &credited);
+    assert_eq!(empty["status"], "applicable");
+    assert_eq!(empty["validReceipts"], 0);
+    assert_eq!(empty["requiredReceipts"], 2);
+    assert_eq!(empty["satisfied"], false);
+    assert_eq!(empty["awaiting"], true);
+    assert_eq!(empty["additionalEligibleBonds"].as_array().unwrap().len(), 2);
+
+    let first = crate::palw_audit_door_v1::PalwAuditStatusV1::default().with_v1(bond_key(2), 120);
+    state.audit_receipts.insert(claim_id, first.clone());
+    let pending = read(&state, &credited);
+    assert_eq!(pending["validReceipts"], 1);
+    assert_eq!(pending["satisfied"], false);
+    assert_eq!(pending["additionalEligibleBonds"], serde_json::json!([palw_bond_key_text_v1(&bond_key(3))]));
+    let unknown = read(&state, &legacy);
+    assert_eq!(unknown["status"], "unknown");
+    assert!(unknown["satisfied"].is_null());
+    assert!(unknown["requiredReceipts"].is_null());
+
+    state.audit_receipts.insert(claim_id, first.with_v1(bond_key(3), 126));
+    state.claims.get_mut(&claim_id).unwrap().phase = PalwClaimPhaseV2::Final { final_daa: 127 };
+    let complete = read(&state, &credited);
+    assert_eq!(complete["validReceipts"], 2);
+    assert_eq!(complete["requiredReceipts"], 2);
+    assert_eq!(complete["satisfied"], true);
+    assert_eq!(complete["auditedAtDaa"], 126);
+    assert_eq!(complete["awaiting"], false);
+    assert!(complete.get("additionalEligibleBonds").is_none());
+}
+
+#[test]
 fn historical_claim_status_separates_g14_route_from_current_mining_authorization() {
     use crate::palw_user_status_v1::{PalwStatusViewV1, palw_status_view_with_cut_v1};
     use crate::palw_user_views_v1::PalwUserViewClockV1;
