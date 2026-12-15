@@ -87,7 +87,48 @@ pub enum Phase {
 // RFC-0020 §12.7 requires an independently approved descriptor and digest.
 // No T12 cut is currently pinned. These are review-time inputs, never runtime
 // configuration, peer data or an observed tip.
-const APPROVED_T12_PQ_FENCE: Option<(PqFenceV1, Hash64)> = None;
+#[derive(Clone, Copy)]
+struct ApprovedCut {
+    descriptor: PqFenceV1,
+    approved_id: Hash64,
+    launch: crate::pq_accounts::LaunchRules,
+}
+
+const APPROVED_T12_PQ_FENCE: Option<ApprovedCut> = None;
+
+/// Called after all profile overrides, before ConfigBuilder exposes a network
+/// identity or opens storage. Local settings cannot supply a cut or waive it.
+pub(in crate::config) fn install_approved_cut(params: &mut Params) -> Result<(), &'static str> {
+    if !params.is_palw_testnet12_genesis() || params.is_paid_devnet() {
+        return Ok(());
+    }
+    match APPROVED_T12_PQ_FENCE {
+        None => checked_t12_fence(params).map(|_| ()),
+        Some(cut) => cut.install(params),
+    }
+}
+
+impl ApprovedCut {
+    fn install(&self, params: &mut Params) -> Result<(), &'static str> {
+        // Re-building an existing Config may already carry both fields. Do
+        // not overwrite a partial, stale or locally substituted configuration.
+        let pin = self.descriptor.rules_pin()?;
+        match (params.evm_pq_launch, params.t12_pq_rules) {
+            (None, None) => {}
+            (Some(launch), Some(rules)) if launch == self.launch && rules == pin => {}
+            _ => return Err("T12 PQ settings differ from approved launch"),
+        }
+        let mut prior = params.clone();
+        prior.evm_pq_launch = None;
+        prior.t12_pq_rules = None;
+        let mut target = prior.clone();
+        target.evm_pq_launch = Some(self.launch);
+        target.t12_pq_rules = Some(pin);
+        self.descriptor.check(&prior, &target, self.approved_id)?;
+        *params = target;
+        Ok(())
+    }
+}
 
 /// Resolve only the dedicated T12 cut. Isolated legacy launch rules on other
 /// networks are handled by their existing validator.
@@ -101,7 +142,10 @@ pub fn checked_t12_fence(params: &Params) -> Result<Option<CheckedFence>, &'stat
     if params.evm_pq_launch.is_none() || params.t12_pq_rules.is_none() {
         return Err("T12 requires a dedicated PQ fence; launch rules and the rules commitment are both required");
     }
-    let (descriptor, approved_id) = APPROVED_T12_PQ_FENCE.ok_or("T12 PQ fence has no independently approved descriptor")?;
+    let ApprovedCut { descriptor, approved_id, launch } = APPROVED_T12_PQ_FENCE.ok_or("T12 PQ fence has no independently approved descriptor")?;
+    if Some(launch) != params.evm_pq_launch {
+        return Err("T12 PQ settings differ from approved launch");
+    }
     let mut prior = params.clone();
     prior.evm_pq_launch = None;
     prior.t12_pq_rules = None;
@@ -636,6 +680,31 @@ mod tests {
         next.t12_pq_rules = Some(stage.rules_pin().unwrap());
         stage.next_params = next.consensus_params_id();
         (stage, prior, next)
+    }
+
+    #[test]
+    fn compiled_cut_installs_both_fields_atomically_and_binds_the_exact_profile() {
+        let (descriptor, mut params, next) = fixture();
+        let before = (params.consensus_params_id(), params.consensus_schedule_id());
+        install_approved_cut(&mut params).unwrap();
+        assert_eq!((params.consensus_params_id(), params.consensus_schedule_id()), before);
+        let cut = ApprovedCut {
+            descriptor, approved_id: descriptor.id().unwrap(), launch: next.evm_pq_launch.unwrap(),
+        };
+        let bad = ApprovedCut { approved_id: Hash64::default(), ..cut };
+        assert!(bad.install(&mut params).is_err());
+        assert_eq!((params.consensus_params_id(), params.consensus_schedule_id()), before);
+        assert!(params.evm_pq_launch.is_none() && params.t12_pq_rules.is_none());
+        cut.install(&mut params).unwrap();
+        cut.install(&mut params).unwrap();
+        assert_eq!(params.consensus_params_id(), next.consensus_params_id());
+        assert_eq!(params.consensus_schedule_id(), next.consensus_schedule_id());
+        params.t12_pq_rules = None;
+        assert!(cut.install(&mut params).is_err());
+        assert!(params.t12_pq_rules.is_none());
+        params.t12_pq_rules = Some(Hash64::default());
+        assert!(cut.install(&mut params).is_err());
+        assert_eq!(params.t12_pq_rules, Some(Hash64::default()));
     }
 
     #[test]

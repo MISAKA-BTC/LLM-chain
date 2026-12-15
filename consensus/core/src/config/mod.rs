@@ -349,7 +349,10 @@ impl ConfigBuilder {
     ///
     /// No shipped preset can reach the panic: `palw_credit` is `None` on all of them, and
     /// [`Params::validate_palw_v1`] returns `Ok` for `None`.
-    pub fn build(self) -> Config {
+    pub fn build(mut self) -> Config {
+        if let Err(e) = params::pq_fence::install_approved_cut(&mut self.config.params) {
+            panic!("invalid T12 PQ launch profile: {e}");
+        }
         if let Err(e) = self.config.params.validate_palw_v1() {
             panic!(
                 "network {} installs a PALW fence that does not validate: {e}. \
