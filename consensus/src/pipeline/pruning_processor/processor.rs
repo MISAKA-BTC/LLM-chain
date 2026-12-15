@@ -41,7 +41,7 @@ use kaspa_consensus_core::{
     pruning::{PruningPointProof, PruningPointTrustedData},
     trusted::ExternalGhostdagData,
 };
-use kaspa_consensusmanager::SessionLock;
+use kaspa_consensusmanager::{SessionLock, SessionWriteGuard};
 use kaspa_core::{debug, info, trace, warn};
 use kaspa_database::prelude::{BatchDbWriter, DB, MemoryWriter, StoreResultExt};
 use kaspa_muhash::MuHash;
@@ -57,6 +57,90 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+/// Owns one pruning write phase so ordinary error returns also report the
+/// interval. Drop the guard before logging to keep logging off the lock tail.
+struct PruningWritePhase<'a> {
+    guard: Option<SessionWriteGuard<'a>>,
+    point: BlockHash,
+    phase: &'static str,
+    stage: &'static str,
+    wait: Duration,
+    acquired_at: Instant,
+    held: Duration,
+    max_slice: Duration,
+    yield_wait: Duration,
+    yields: u64,
+    completed: bool,
+}
+
+impl<'a> PruningWritePhase<'a> {
+    fn acquire(lock: &'a SessionLock, point: BlockHash, phase: &'static str, stage: &'static str) -> Self {
+        let waiting_at = Instant::now();
+        let guard = lock.blocking_write();
+        let acquired_at = Instant::now();
+        Self {
+            guard: Some(guard),
+            point,
+            phase,
+            stage,
+            wait: acquired_at.duration_since(waiting_at),
+            acquired_at,
+            held: Duration::ZERO,
+            max_slice: Duration::ZERO,
+            yield_wait: Duration::ZERO,
+            yields: 0,
+            completed: false,
+        }
+    }
+
+    fn close_slice(&mut self, ended_at: Instant) {
+        let slice = ended_at.duration_since(self.acquired_at);
+        self.held += slice;
+        self.max_slice = self.max_slice.max(slice);
+    }
+
+    fn blocking_yield(&mut self) {
+        let yielding_at = Instant::now();
+        self.close_slice(yielding_at);
+        self.guard.as_mut().expect("pruning write phase owns its guard").blocking_yield();
+        self.acquired_at = Instant::now();
+        self.yield_wait += self.acquired_at.duration_since(yielding_at);
+        self.yields += 1;
+    }
+
+    fn complete(mut self) {
+        self.completed = true;
+    }
+}
+
+impl Drop for PruningWritePhase<'_> {
+    fn drop(&mut self) {
+        self.close_slice(Instant::now());
+        drop(self.guard.take());
+        info!(
+            "Pruning {}: write_phase={} stage={} completed={} wait_us={} held_us={} max_slice_us={} yield_calls={} yield_us={}",
+            self.point,
+            self.phase,
+            self.stage,
+            self.completed,
+            self.wait.as_micros(),
+            self.held.as_micros(),
+            self.max_slice.as_micros(),
+            self.yields,
+            self.yield_wait.as_micros(),
+        );
+    }
+}
+
+#[derive(Default)]
+struct CourtPinReleaseStats {
+    scanned: usize,
+    pinned: usize,
+    committed_markers: usize,
+    committed_payloads: usize,
+    committed_batches: usize,
+}
 
 pub enum PruningProcessingMessage {
     Exit,
@@ -523,20 +607,28 @@ impl PruningProcessor {
         Ok(pins)
     }
 
-    fn release_court_evm_pins(&self, pins: &BlockHashSet) -> Result<(), String> {
+    fn release_court_evm_pins(&self, pins: &BlockHashSet, stats: &mut CourtPinReleaseStats) -> Result<(), String> {
         use crate::model::stores::block_transactions::BlockTransactionsStoreReader;
         let prefix = [kaspa_database::registry::DatabaseStorePrefixes::Qf1RetainedEvmPayload as u8];
         for row in self.db.iterator(rocksdb::IteratorMode::From(&prefix, rocksdb::Direction::Forward)) {
             let (key, _) = row.map_err(|e| e.to_string())?;
             let Some(suffix) = key.strip_prefix(prefix.as_slice()) else { break };
+            stats.scanned += 1;
             let hash = BlockHash::try_from_slice(suffix).map_err(|_| "invalid Court payload pin")?;
-            if pins.contains(&hash) { continue; }
+            if pins.contains(&hash) {
+                stats.pinned += 1;
+                continue;
+            }
             let mut batch = WriteBatch::default();
-            if !self.block_transactions_store.has(hash).map_err(|e| e.to_string())? {
+            let delete_payload = !self.block_transactions_store.has(hash).map_err(|e| e.to_string())?;
+            if delete_payload {
                 self.evm_payload_store.delete_batch(&mut batch, hash).map_err(|e| e.to_string())?;
             }
             batch.delete(key);
             self.db.write(batch).map_err(|e| e.to_string())?;
+            stats.committed_markers += 1;
+            stats.committed_payloads += usize::from(delete_payload);
+            stats.committed_batches += 1;
         }
         Ok(())
     }
@@ -580,20 +672,30 @@ impl PruningProcessor {
 
         info!("Header and Block pruning: waiting for consensus write permissions...");
 
-        let wait_started = Instant::now();
-        let mut prune_guard = self.pruning_lock.blocking_write();
-        let first_acquired = Instant::now();
-        info!("Pruning {new_pruning_point}: write_wait_ms={}", first_acquired.duration_since(wait_started).as_millis());
-
+        let mut initial = PruningWritePhase::acquire(&self.pruning_lock, new_pruning_point, "initial", "court-pins");
         let court_evm_pins = self.court_evm_pins(new_pruning_point)?;
+        initial.stage = "court-marker-release";
         let release_started = Instant::now();
-        self.release_court_evm_pins(&court_evm_pins)
-            .map_err(|e| format!("Court pin release after {} ms: {e}", release_started.elapsed().as_millis()))?;
-        info!("Pruning {new_pruning_point}: pin_release_ms={}", release_started.elapsed().as_millis());
+        let mut release_stats = CourtPinReleaseStats::default();
+        let release = self.release_court_evm_pins(&court_evm_pins, &mut release_stats);
+        let release_elapsed = release_started.elapsed();
+        info!(
+            "Pruning {new_pruning_point}: pin_release_ms={} complete={} scanned={} pinned={} committed_markers={} committed_payload_deletes={} committed_batches={}",
+            release_elapsed.as_millis(),
+            release.is_ok(),
+            release_stats.scanned,
+            release_stats.pinned,
+            release_stats.committed_markers,
+            release_stats.committed_payloads,
+            release_stats.committed_batches,
+        );
+        release.map_err(|e| format!("Court pin release after {} ms: {e}", release_elapsed.as_millis()))?;
 
+        initial.stage = "ghostdag-cleanup";
         info!("Starting Header and Block pruning...");
+        let ghostdag_started = Instant::now();
 
-        {
+        let ghostdag_updates = {
             let mut counter = 0;
             let mut batch = WriteBatch::default();
             // At this point keep_relations only holds level-0 relations which is the correct filtering criteria for primary GHOSTDAG
@@ -614,12 +716,17 @@ impl PruningProcessor {
                 }
             }
             self.db.write(batch).unwrap();
-            info!("Header and Block pruning: updated ghostdag data for {} blocks", counter);
-        }
+            counter
+        };
+        let ghostdag_elapsed = ghostdag_started.elapsed();
 
-        // No need to hold the prune guard while we continue populating keep_relations
-        drop(prune_guard);
-        info!("Pruning {new_pruning_point}: initial_write_held_ms={}", first_acquired.elapsed().as_millis());
+        // No need to hold the prune guard while we continue populating keep_relations.
+        initial.complete();
+        info!(
+            "Pruning {new_pruning_point}: ghostdag_cleanup_us={} scanned={} updated={ghostdag_updates}",
+            ghostdag_elapsed.as_micros(),
+            keep_relations.len(),
+        );
 
         // Add additional levels only after filtering GHOSTDAG data via level 0
         for (level, level_proof) in proof.iter().enumerate().skip(1) {
@@ -653,13 +760,7 @@ impl PruningProcessor {
             }
         }
 
-        let traversal_wait = Instant::now();
-        prune_guard = self.pruning_lock.blocking_write();
-        let mut lock_acquire_time = Instant::now();
-        let wait_ms = lock_acquire_time.duration_since(traversal_wait).as_millis();
-        let mut max_slice = Duration::ZERO;
-        let mut yield_elapsed = Duration::ZERO;
-        let mut yields = 0u64;
+        let mut traversal = PruningWritePhase::acquire(&self.pruning_lock, new_pruning_point, "traversal", "tips-and-chain-index");
         let mut reachability_read = self.reachability_store.upgradable_read();
 
         {
@@ -709,6 +810,11 @@ impl PruningProcessor {
 
         // Now we traverse the anti-future of the new pruning point starting from origin and going up.
         // The most efficient way to traverse the entire DAG from the bottom-up is via the reachability tree
+        info!(
+            "Pruning {new_pruning_point}: traversal_setup_us={}",
+            traversal.acquired_at.elapsed().as_micros()
+        );
+        traversal.stage = "dag-rows";
         let mut queue = VecDeque::<BlockHash>::from_iter(reachability_read.get_children(ORIGIN).unwrap().iter().copied());
         let (mut counter, mut traversed) = (0, 0);
         #[cfg(test)]
@@ -736,21 +842,16 @@ impl PruningProcessor {
             // Obtain the tree children of `current` and push them to the queue before possibly being deleted below
             queue.extend(reachability_read.get_children(current).unwrap().iter());
 
-            // If we have the lock for more than a few milliseconds, release and recapture to allow consensus progress during pruning
-            if lock_acquire_time.elapsed() > Duration::from_millis(5) {
+            // Release and recapture to allow consensus progress during pruning.
+            if traversal.acquired_at.elapsed() > Duration::from_millis(5) {
                 drop(reachability_read);
-                // An exit signal was received. Exit from this long running process.
                 if self.is_consensus_exiting.load(Ordering::Relaxed) {
-                    drop(prune_guard);
+                    traversal.stage = "shutdown";
+                    drop(traversal);
                     info!("Header and Block pruning interrupted: Process is exiting");
                     return Err("consensus is exiting".into());
                 }
-                max_slice = max_slice.max(lock_acquire_time.elapsed());
-                let yielded = Instant::now();
-                prune_guard.blocking_yield();
-                lock_acquire_time = Instant::now();
-                yield_elapsed += lock_acquire_time.duration_since(yielded);
-                yields += 1;
+                traversal.blocking_yield();
                 reachability_read = self.reachability_store.upgradable_read();
             }
 
@@ -947,12 +1048,7 @@ impl PruningProcessor {
         }
 
         drop(reachability_read);
-        drop(prune_guard);
-        max_slice = max_slice.max(lock_acquire_time.elapsed());
-        info!(
-            "Pruning {new_pruning_point}: traversal_wait_ms={wait_ms} max_work_slice_us={} yield_calls={yields} yield_us={}",
-            max_slice.as_micros(), yield_elapsed.as_micros()
-        );
+        traversal.complete();
 
         info!("Header and Block pruning completed: traversed: {}, pruned {}", traversed, counter);
         info!(
@@ -1096,5 +1192,23 @@ impl PruningProcessor {
             built_data.ghostdag_blocks.iter().map(|gd| gd.hash).collect::<BlockHashSet>()
         );
         info!("Trusted data was rebuilt successfully following pruning");
+    }
+}
+
+#[cfg(test)]
+mod write_phase_tests {
+    use super::*;
+
+    #[test]
+    fn pruning_write_phase_releases_its_guard_on_early_return() {
+        fn defer(lock: &SessionLock) -> Result<(), &'static str> {
+            let _phase = PruningWritePhase::acquire(lock, BlockHash::default(), "initial", "court-pins");
+            Err("pin source unavailable")
+        }
+
+        let lock = SessionLock::new();
+        assert_eq!(defer(&lock), Err("pin source unavailable"));
+        let phase = PruningWritePhase::acquire(&lock, BlockHash::default(), "initial", "court-pins");
+        phase.complete();
     }
 }
