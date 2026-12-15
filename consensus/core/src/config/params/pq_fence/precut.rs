@@ -168,7 +168,8 @@ impl PrecutInventoryV1 {
             || view.selected_parent.block == Hash64::default()
             || view.selected_parent.utxo_commitment == Hash64::default()
             || view.selected_parent.daa_score < self.context.base.daa_score
-            || view.selected_parent.daa_score >= inclusion.daa_score
+            || view.selected_parent.block == inclusion.block
+            || view.selected_parent.daa_score > inclusion.daa_score
             || !(self.context.first_daa..=self.context.last_daa).contains(&inclusion.daa_score)
             || inclusion.daa_score > consent.expires_daa
             || consent.expires_daa >= self.context.cut_daa

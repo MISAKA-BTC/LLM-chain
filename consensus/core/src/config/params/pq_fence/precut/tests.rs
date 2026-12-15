@@ -112,6 +112,10 @@ fn precut_native_consent_and_frozen_balance() {
         assert!(accept(&mut state, altered, valid_witness(), inclusion).is_err());
     }
     assert!(accept(&mut state, consent, valid_witness(), point(5, 18)).is_err());
+    // A selected child may share its parent's DAA without sharing its hash.
+    assert!(accept(&mut state, consent, valid_witness(), acceptance_parent).is_err());
+    assert!(accept(&mut state, consent, valid_witness(), point(5, 13)).is_err());
+    assert_eq!(accept(&mut original.clone(), consent, valid_witness(), point(5, 14)), Ok(()));
     let wrong_view = PrecutAcceptanceV1 { prior_policy_generation: 3, ..view(inclusion) };
     assert!(state.accept(consent, valid_witness(), wrong_view, find, find, &acceptance_rights).is_err());
     let wrong_view = PrecutAcceptanceV1 { selected_base: point(91, 10), ..view(inclusion) };
