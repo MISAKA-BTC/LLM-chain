@@ -65,7 +65,7 @@ use crate::tx::{
 };
 use crate::utxo::{NetworkParams, UtxoContext, UtxoEntryReference};
 use kaspa_consensus_client::UtxoEntry;
-use kaspa_consensus_core::config::params::{Params, PqEnforcementMode};
+use kaspa_consensus_core::config::params::{PqEnforcementMode, TransactionParams};
 use kaspa_consensus_core::constants::UNACCEPTED_DAA_SCORE;
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::tx::{ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint, TransactionOutput};
@@ -80,7 +80,7 @@ use std::collections::VecDeque;
 /// neither pay to nor change into a legacy address once PQ enforcement is
 /// active. On non-PQ networks it is the plain [`pay_to_address_script`].
 fn pq_aware_output_script(network_id: NetworkId, address: &Address) -> Result<ScriptPublicKey> {
-    if matches!(Params::from(network_id).pq_enforcement, PqEnforcementMode::Consensus) {
+    if matches!(TransactionParams::from(network_id).pq_enforcement, PqEnforcementMode::Consensus) {
         Ok(pay_to_address_script_pq(address)?)
     } else {
         Ok(pay_to_address_script(address))
@@ -383,7 +383,7 @@ impl Generator {
 
         let network_type = NetworkType::from(network_id);
         let network_params = NetworkParams::from(network_id);
-        let mass_calculator = MassCalculator::new(&network_id.into());
+        let mass_calculator = MassCalculator::for_network(network_id);
 
         let (final_transaction_outputs, final_transaction_amount) = match final_transaction_destination {
             PaymentDestination::Change => {

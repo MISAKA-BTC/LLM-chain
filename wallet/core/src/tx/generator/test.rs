@@ -6,7 +6,7 @@
 
 use crate::error::Error;
 use crate::result::Result;
-use crate::tx::{Fees, MassCalculator, PaymentDestination};
+use crate::tx::{Fees, MAXIMUM_STANDARD_TRANSACTION_MASS, MassCalculator, PaymentDestination};
 use crate::utxo::UtxoEntryReference;
 use crate::{tx::PaymentOutputs, utils::kaspa_to_sompi};
 use kaspa_addresses::Address;
@@ -482,6 +482,30 @@ pub(crate) fn change_address(network_type: NetworkType) -> Address {
 
 pub(crate) fn output_address(network_type: NetworkType) -> Address {
     kaspa_wallet_keys::kaspa_pq::derive_keypair("simnet", 0, 0, 1, &[0xcd; 64]).address(network_type.into())
+}
+
+#[test]
+fn testnet_12_generator_constructs_pq_payment_from_network_defaults() -> Result<()> {
+    let network = NetworkId::with_suffix(NetworkType::Testnet, 12);
+    let payment_amount = kaspa_to_sompi(20.0);
+    let generator = generator(
+        network,
+        &[50.0],
+        &[],
+        None,
+        Fees::sender(Kaspa(1.0)),
+        &[(output_address, Sompi(payment_amount))],
+    )?;
+
+    let pending = generator.generate_transaction()?.expect("payment funded by one simulated UTXO");
+    let tx = pending.transaction();
+    let payment_script = kaspa_txscript::pay_to_address_script_pq(&output_address(NetworkType::Testnet))?;
+    assert_eq!(tx.inputs.len(), 1);
+    assert!(tx.outputs.iter().any(|output| output.value == payment_amount && output.script_public_key == payment_script));
+    assert!((1..=MAXIMUM_STANDARD_TRANSACTION_MASS).contains(&pending.mass()));
+    assert!(pending.fees() > 0);
+    assert!(generator.generate_transaction()?.is_none());
+    Ok(())
 }
 
 #[test]

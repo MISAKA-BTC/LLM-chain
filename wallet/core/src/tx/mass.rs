@@ -7,8 +7,13 @@ use crate::result::Result;
 use kaspa_consensus_client as kcc;
 use kaspa_consensus_client::UtxoEntryReference;
 use kaspa_consensus_core::mass::calc_storage_mass as consensus_calc_storage_mass;
+use kaspa_consensus_core::network::NetworkId;
 use kaspa_consensus_core::tx::{SCRIPT_VECTOR_SIZE, Transaction, TransactionInput, TransactionOutput};
-use kaspa_consensus_core::{config::params::Params, constants::*, subnets::SUBNETWORK_ID_SIZE};
+use kaspa_consensus_core::{
+    config::params::{Params, TransactionParams},
+    constants::*,
+    subnets::SUBNETWORK_ID_SIZE,
+};
 use kaspa_hashes::{HASH_SIZE, HASH64_SIZE};
 
 // pub const ECDSA_SIGNATURE_SIZE: u64 = 64;
@@ -221,11 +226,19 @@ pub struct MassCalculator {
 
 impl MassCalculator {
     pub fn new(consensus_params: &Params) -> Self {
+        Self::with_transaction_params(consensus_params.into())
+    }
+
+    pub fn for_network(network_id: NetworkId) -> Self {
+        Self::with_transaction_params(network_id.into())
+    }
+
+    fn with_transaction_params(params: TransactionParams) -> Self {
         Self {
-            mass_per_tx_byte: consensus_params.mass_per_tx_byte,
-            mass_per_script_pub_key_byte: consensus_params.mass_per_script_pub_key_byte,
-            mass_per_sig_op: consensus_params.mass_per_sig_op,
-            storage_mass_parameter: consensus_params.storage_mass_parameter,
+            mass_per_tx_byte: params.mass_per_tx_byte,
+            mass_per_script_pub_key_byte: params.mass_per_script_pub_key_byte,
+            mass_per_sig_op: params.mass_per_sig_op,
+            storage_mass_parameter: params.storage_mass_parameter,
         }
     }
 

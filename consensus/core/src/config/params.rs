@@ -475,6 +475,51 @@ pub enum PqEnforcementMode {
     Consensus,
 }
 
+/// Network defaults needed to construct a transaction and estimate its mass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransactionParams {
+    pub mass_per_tx_byte: u64,
+    pub mass_per_script_pub_key_byte: u64,
+    pub mass_per_sig_op: u64,
+    pub storage_mass_parameter: u64,
+    pub pq_enforcement: PqEnforcementMode,
+}
+
+const DEFAULT_TRANSACTION_PARAMS: TransactionParams = TransactionParams {
+    mass_per_tx_byte: 1,
+    mass_per_script_pub_key_byte: 10,
+    mass_per_sig_op: 10000,
+    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    pq_enforcement: PqEnforcementMode::Consensus,
+};
+
+impl From<NetworkId> for TransactionParams {
+    fn from(network: NetworkId) -> Self {
+        // Transaction construction is also available on targets that cannot assemble
+        // the native PALW genesis state. Resolve these preset defaults before any such work.
+        match network.network_type {
+            NetworkType::Mainnet | NetworkType::Devnet | NetworkType::Simnet => DEFAULT_TRANSACTION_PARAMS,
+            NetworkType::Testnet => match network.suffix {
+                Some(10 | 11 | 12) => DEFAULT_TRANSACTION_PARAMS,
+                Some(x) => panic!("Testnet suffix {} is not supported (this build knows 10, 11 and 12)", x),
+                None => panic!("Testnet suffix not provided"),
+            },
+        }
+    }
+}
+
+impl From<&Params> for TransactionParams {
+    fn from(params: &Params) -> Self {
+        Self {
+            mass_per_tx_byte: params.mass_per_tx_byte,
+            mass_per_script_pub_key_byte: params.mass_per_script_pub_key_byte,
+            mass_per_sig_op: params.mass_per_sig_op,
+            storage_mass_parameter: params.storage_mass_parameter,
+            pq_enforcement: params.pq_enforcement,
+        }
+    }
+}
+
 /// **ADR-0065 D1's parameter: a fence and the window it turns on.**
 ///
 /// Two fields rather than a bare `ForkActivation` because the rule needs a duration, and a
@@ -8468,8 +8513,8 @@ pub const MAINNET_PARAMS: Params = Params {
     // Note that storage mass will kick in and gradually penalize also for lower lengths (generalized KIP-0009, plurality will be high).
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -8481,10 +8526,10 @@ pub const MAINNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
 
     // kaspa-pq emission: there is no flat pre-deflationary phase — the decay
     // table in `SUBSIDY_BY_MONTH_TABLE` (15B over 20 years at 5%/yr) applies from
@@ -8815,7 +8860,7 @@ pub const MAINNET_PARAMS: Params = Params {
     // PALW LLM PoW: inert on mainnet until its own fork ADR schedules it.
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020: EVM lane inert in P1 (no executor yet); the testnet value flips to
@@ -8882,8 +8927,8 @@ pub const TESTNET_PARAMS: Params = Params {
     // Note that storage mass will kick in and gradually penalize also for lower lengths (generalized KIP-0009, plurality will be high).
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -8895,10 +8940,10 @@ pub const TESTNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
     // kaspa-pq emission: there is no flat pre-deflationary phase — the decay
     // table in `SUBSIDY_BY_MONTH_TABLE` (15B over 20 years at 5%/yr) applies from
     // genesis, so `deflationary_phase_daa_score` is 0. That makes
@@ -9258,7 +9303,7 @@ pub const TESTNET_PARAMS: Params = Params {
     // sound. This line is the safety switch; the redesign is the fix.
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020 (O13 activation): EVM lane GENESIS-ACTIVE on testnet — every
@@ -9308,8 +9353,8 @@ pub const SIMNET_PARAMS: Params = Params {
     max_signature_script_len: 16_384,
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -9321,10 +9366,10 @@ pub const SIMNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
 
     skip_proof_of_work: true, // For simnet only, PoW can be simulated by default
     max_block_level: 250,
@@ -9643,7 +9688,7 @@ pub const SIMNET_PARAMS: Params = Params {
     // PALW LLM PoW: simnet keeps instant local kHeavyHash (simulation/tests must not need a model).
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020: EVM lane inert in P1 (no executor yet); the testnet value flips to
@@ -15045,7 +15090,7 @@ pub fn palw_v2_params_on_base(
 
 pub const DEVNET_PARAMS: Params = Params {
     // kaspa-pq: PQ-only enforcement from genesis (ADR-0019).
-    pq_enforcement: PqEnforcementMode::Consensus,
+    pq_enforcement: DEFAULT_TRANSACTION_PARAMS.pq_enforcement,
     pq_activation_daa_score: 0,
     utxo_commitment_v2: None,
     // ADR-0020 activation prep (O13 sandbox stage): EVM lane GENESIS-ACTIVE on
@@ -15100,8 +15145,8 @@ pub const DEVNET_PARAMS: Params = Params {
     max_signature_script_len: 16_384,
     max_script_public_key_len: 10_000,
 
-    mass_per_tx_byte: 1,
-    mass_per_script_pub_key_byte: 10,
+    mass_per_tx_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_tx_byte,
+    mass_per_script_pub_key_byte: DEFAULT_TRANSACTION_PARAMS.mass_per_script_pub_key_byte,
     // kaspa-pq Phase 7 (ML-DSA-87 verify recalibration; supersedes the
     // Phase-6 ML-DSA-87 numbers). Measured on Apple Silicon arm64 via
     // `crypto/txscript/benches/bench.rs` (ml_dsa_87::verify):
@@ -15113,10 +15158,10 @@ pub const DEVNET_PARAMS: Params = Params {
     // value is calibrated against the slowest variant so that no-SIMD
     // low-end reference platforms remain safely budgeted:
     //   1000 (upstream) × 6.01 (slowest ratio) × 1.59 (safety) = 9548 → 10_000.
-    mass_per_sig_op: 10000,
+    mass_per_sig_op: DEFAULT_TRANSACTION_PARAMS.mass_per_sig_op,
     max_block_mass: 500_000,
 
-    storage_mass_parameter: STORAGE_MASS_PARAMETER,
+    storage_mass_parameter: DEFAULT_TRANSACTION_PARAMS.storage_mass_parameter,
 
     // kaspa-pq emission: decay table applies from genesis (see MAINNET_PARAMS).
     deflationary_phase_daa_score: 0,
@@ -15505,6 +15550,22 @@ pub const DEVNET_PARAMS: Params = Params {
     pow_palw_activation: ForkActivation::never(),
     pow_palw_ollama_activation: ForkActivation::never(),
 };
+
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn transaction_params_match_shipped_presets() {
+    let networks = [
+        NetworkId::new(NetworkType::Mainnet),
+        NetworkId::new(NetworkType::Devnet),
+        NetworkId::new(NetworkType::Simnet),
+        NetworkId::with_suffix(NetworkType::Testnet, 10),
+        NetworkId::with_suffix(NetworkType::Testnet, 11),
+        NetworkId::with_suffix(NetworkType::Testnet, 12),
+    ];
+    for network in networks {
+        assert_eq!(TransactionParams::from(network), TransactionParams::from(&Params::from(network)), "{network}");
+    }
+}
 
 #[cfg(test)]
 mod consensus_params_id_tests;
