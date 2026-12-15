@@ -1020,7 +1020,12 @@ impl RpcApi for RpcCoreService {
         }
 
         trace!("incoming SubmitBlockRequest for block {}", hash);
+        let submitted = Instant::now();
         let result = self.flow_context.submit_rpc_block(&session, block.clone()).await;
+        let elapsed = submitted.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            debug!("SubmitBlock {hash}: submit_rpc_block_ms={} ok={}", elapsed.as_millis(), result.is_ok());
+        }
         match &result {
             Ok(_) => {}
             Err(error) if error.is_local_consensus_exiting() => {

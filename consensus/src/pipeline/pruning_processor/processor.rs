@@ -502,13 +502,12 @@ impl PruningProcessor {
             return Ok(pins);
         };
         let store = self.palw_state_v2_store.read().clone();
-        let (captured, state) = store.load_pruning_snapshot_retained_v1(&bundle.state).map_err(|e| e.to_string())?
-            .ok_or("missing Court pruning snapshot")?;
-        if captured != point { return Err("Court pruning snapshot changed".into()); }
-        state.qf1_collect_source_hashes(&mut pins).map_err(|e| e.to_string())?;
-        drop(state);
-        let (_, tip) = store.load_tip_retained_v1(&bundle.state).map_err(|e| e.to_string())?.ok_or("missing selected Court tip")?;
-        tip.qf1_collect_source_hashes(&mut pins).map_err(|e| e.to_string())?;
+        for (stage, snapshot) in [("snapshot", Some(point)), ("tip", None)] {
+            let started = Instant::now();
+            let hit = store.collect_court_pins(&bundle.state, snapshot, &mut pins)
+                .map_err(|e| format!("Court pin {stage} after {} ms: {e}", started.elapsed().as_millis()))?;
+            info!("Court pin {stage} at {point}: resident={hit}, union={}, elapsed_ms={}", pins.len(), started.elapsed().as_millis());
+        }
         Ok(pins)
     }
 
@@ -569,10 +568,16 @@ impl PruningProcessor {
 
         info!("Header and Block pruning: waiting for consensus write permissions...");
 
+        let wait_started = Instant::now();
         let mut prune_guard = self.pruning_lock.blocking_write();
+        let first_acquired = Instant::now();
+        info!("Pruning {new_pruning_point}: write_wait_ms={}", first_acquired.duration_since(wait_started).as_millis());
 
         let court_evm_pins = self.court_evm_pins(new_pruning_point)?;
-        self.release_court_evm_pins(&court_evm_pins)?;
+        let release_started = Instant::now();
+        self.release_court_evm_pins(&court_evm_pins)
+            .map_err(|e| format!("Court pin release after {} ms: {e}", release_started.elapsed().as_millis()))?;
+        info!("Pruning {new_pruning_point}: pin_release_ms={}", release_started.elapsed().as_millis());
 
         info!("Starting Header and Block pruning...");
 
@@ -602,6 +607,7 @@ impl PruningProcessor {
 
         // No need to hold the prune guard while we continue populating keep_relations
         drop(prune_guard);
+        info!("Pruning {new_pruning_point}: initial_write_held_ms={}", first_acquired.elapsed().as_millis());
 
         // Add additional levels only after filtering GHOSTDAG data via level 0
         for (level, level_proof) in proof.iter().enumerate().skip(1) {
@@ -635,8 +641,13 @@ impl PruningProcessor {
             }
         }
 
+        let traversal_wait = Instant::now();
         prune_guard = self.pruning_lock.blocking_write();
         let mut lock_acquire_time = Instant::now();
+        let wait_ms = lock_acquire_time.duration_since(traversal_wait).as_millis();
+        let mut max_slice = Duration::ZERO;
+        let mut yield_elapsed = Duration::ZERO;
+        let mut yields = 0u64;
         let mut reachability_read = self.reachability_store.upgradable_read();
 
         {
@@ -722,8 +733,12 @@ impl PruningProcessor {
                     info!("Header and Block pruning interrupted: Process is exiting");
                     return Err("consensus is exiting".into());
                 }
+                max_slice = max_slice.max(lock_acquire_time.elapsed());
+                let yielded = Instant::now();
                 prune_guard.blocking_yield();
                 lock_acquire_time = Instant::now();
+                yield_elapsed += lock_acquire_time.duration_since(yielded);
+                yields += 1;
                 reachability_read = self.reachability_store.upgradable_read();
             }
 
@@ -921,6 +936,11 @@ impl PruningProcessor {
 
         drop(reachability_read);
         drop(prune_guard);
+        max_slice = max_slice.max(lock_acquire_time.elapsed());
+        info!(
+            "Pruning {new_pruning_point}: traversal_wait_ms={wait_ms} max_work_slice_us={} yield_calls={yields} yield_us={}",
+            max_slice.as_micros(), yield_elapsed.as_micros()
+        );
 
         info!("Header and Block pruning completed: traversed: {}, pruned {}", traversed, counter);
         info!(

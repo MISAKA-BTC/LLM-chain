@@ -490,6 +490,50 @@ const SUPPLIER_INPUT_OWNER: &[u8;8] = b"G14SOWN2";
 const SUPPLIER_FUNDING: &[u8;8] = b"G14SFND2";
 const SUPPLIER_DEFAULT_DUE: &[u8;8] = b"G14SDUE2";
 const SUPPLIER_DEFAULT: &[u8;8] = b"G14SDEF2";
+impl PalwStateCarriageV2 {
+    /// For a carriage already authenticated against its stored root.
+    pub fn qf1_collect_source_hashes(&self, hashes: &mut crate::BlockHashSet) -> std::io::Result<()> {
+        collect_source_hashes(self.kernel_route.as_ref(), hashes)
+    }
+}
+
+fn collect_source_hashes(
+    route: Option<&crate::palw_kernel_route_v1::PalwKernelRouteStateV1>,
+    hashes: &mut crate::BlockHashSet,
+) -> std::io::Result<()> {
+    let Some(route) = route else { return Ok(()) };
+    for ((table, key), _) in route.aux.range((TABLE, SOURCE_META.to_vec())..) {
+        let Some(suffix) = key.strip_prefix(SOURCE_META.as_slice()).filter(|_| *table == TABLE) else { break };
+        hashes.insert(Hash64::try_from_slice(suffix).map_err(|_| std::io::ErrorKind::InvalidData)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn court_pin_projection_preserves_union_and_rejects_malformed_source_keys() {
+    use crate::palw_kernel_route_v1::{PalwKernelRouteStateV1, palw_kernel_route_policy_v1};
+    let h = Hash64::from_u64_word;
+    let mut state = PalwChainStateV2::genesis();
+    let mut route = PalwKernelRouteStateV1::new(palw_kernel_route_policy_v1(h(71), h(72)), None, Default::default());
+    route.aux.insert((TABLE, public_key(SOURCE_META, h(3))), vec![]);
+    route.aux.insert((TABLE, public_key(SOURCE_PART, h(4))), vec![]);
+    state.kernel_route = Some(route);
+    let snapshot = PalwStateCarriageV2::from_state(&state);
+    let mut pins = crate::BlockHashSet::default();
+    snapshot.qf1_collect_source_hashes(&mut pins).unwrap();
+    assert_eq!(pins.len(), 1);
+    assert!(pins.contains(&h(3)));
+    let route = state.kernel_route.as_mut().unwrap();
+    route.aux.remove(&(TABLE, public_key(SOURCE_META, h(3))));
+    route.aux.insert((TABLE, public_key(SOURCE_META, h(5))), vec![]);
+    state.qf1_collect_source_hashes(&mut pins).unwrap();
+    assert_eq!(pins.len(), 2);
+    assert!(pins.contains(&h(3)) && pins.contains(&h(5)));
+    state.kernel_route.as_mut().unwrap().aux.insert((TABLE, SOURCE_META.to_vec()), vec![]);
+    assert!(state.qf1_collect_source_hashes(&mut pins).is_err());
+    assert!(PalwStateCarriageV2::from_state(&state).qf1_collect_source_hashes(&mut pins).is_err());
+}
+
 const SOURCE_META: &[u8;8] = b"G14SRCM1";
 const SOURCE_PART: &[u8;8] = b"G14SRCP1";
 // Use the already bounded parameter fragment row size for snapshot transport.
@@ -2468,12 +2512,7 @@ impl PalwChainStateV2 {
 
     /// Source bodies still owned by selected Court obligations, including unresolved duties.
     pub fn qf1_collect_source_hashes(&self, hashes: &mut crate::BlockHashSet) -> std::io::Result<()> {
-        let Some(route) = &self.kernel_route else { return Ok(()) };
-        for ((table, key), _) in route.aux.range((TABLE, SOURCE_META.to_vec())..) {
-            let Some(suffix) = key.strip_prefix(SOURCE_META.as_slice()).filter(|_| *table == TABLE) else { break };
-            hashes.insert(Hash64::try_from_slice(suffix).map_err(|_| std::io::ErrorKind::InvalidData)?);
-        }
-        Ok(())
+        collect_source_hashes(self.kernel_route.as_ref(), hashes)
     }
 
     pub fn qf1_has_source_body(&self, hash: Hash64) -> bool {
