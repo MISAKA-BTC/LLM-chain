@@ -76,33 +76,29 @@ pub(super) struct AttemptStorage {
     dir: PathBuf,
     budget: Option<StorageReservation>,
     local: Option<LocalHold>,
-    margin: u64,
 }
 
-fn check_margin(dir: &Path, bytes: u64, margin: u64) -> Result<(), String> {
+fn check_margin(dir: &Path, reservation: &StorageReservation) -> Result<(), String> {
+    let required = reservation.required_free_before_retained_write().ok_or("retention margin overflow")?;
     let (free, _) = crate::palw_retention::volume_space_v1(dir).ok_or("cannot measure retention volume")?;
-    if bytes.checked_add(margin).is_none_or(|required| required > free) {
-        return Err(format!("retention requires {bytes} bytes, margin={margin} free={free}"));
+    if free < required {
+        return Err(format!("retention volume insufficient: pending_with_margin={required} free={free}"));
     }
     Ok(())
 }
 
 impl AttemptStorage {
     pub(super) fn acquire(dir: &Path, quote: u64) -> Result<Self, String> {
-        let global = storage_budget::global();
-        let budget = global.map(|b| b.reserve(StorageCategory::PalwRetained, quote)).transpose().map_err(|e| e.to_string())?;
-        let margin = global.map_or(0, |b| b.config().physical_margin_bytes);
-        if budget.is_some() {
-            check_margin(dir, quote, margin)?;
-        }
-        let local = if budget.is_none() {
+        let budget = storage_budget::reserve_global(StorageCategory::PalwRetained, quote).map_err(|e| e.to_string())?;
+        let local = if let Some(reservation) = &budget {
+            check_margin(dir, reservation)?;
+            None
+        } else {
             let mut hold = LocalHold { volume: volume(dir)?, bytes: 0 };
             hold.resize(quote, || crate::palw_retention::volume_space_v1(dir))?;
             Some(hold)
-        } else {
-            None
         };
-        Ok(Self { dir: dir.to_owned(), budget, local, margin })
+        Ok(Self { dir: dir.to_owned(), budget, local })
     }
 
     /// The budget counts the whole attempt until handoff to its scanner.
@@ -113,7 +109,7 @@ impl AttemptStorage {
                 return Err("retention storage budget paused".into());
             }
             reservation.ensure(bytes).map_err(|e| e.to_string())?;
-            check_margin(&self.dir, reservation.bytes(), self.margin)?;
+            check_margin(&self.dir, reservation)?;
         }
         if let Some(hold) = &mut self.local {
             if volume(&self.dir)? != hold.volume {
@@ -145,19 +141,14 @@ mod tests {
         let budget = storage_budget::StorageBudget::with_probe(config, std::sync::Arc::new(|_| Some(1 << 30)));
         budget.refresh_measurement();
         let category = StorageCategory::PalwRetained;
-        let mut storage = AttemptStorage {
-            dir: dir.path().to_owned(),
-            budget: Some(budget.reserve(category, 1024).unwrap()),
-            local: None,
-            margin: 0,
-        };
+        let mut storage =
+            AttemptStorage { dir: dir.path().to_owned(), budget: Some(budget.reserve(category, 1024).unwrap()), local: None };
         assert!(storage.write::<()>(u64::MAX, || panic!("unfunded write")).is_err());
         assert!(storage.write::<()>(128, || Err("write failed".into())).is_err());
         drop(storage);
         assert_eq!(budget.snapshot().reserved[category.index()], 128);
         budget.refresh_measurement();
         assert_eq!(budget.snapshot().reserved[category.index()], 0);
-        assert!(check_margin(dir.path(), 1, u64::MAX).is_err());
     }
 
     #[test]

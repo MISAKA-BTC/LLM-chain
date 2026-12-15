@@ -1032,6 +1032,17 @@ impl StorageReservation {
         self.bytes
     }
 
+    /// Minimum *fresh* free space for the outstanding writes. Published
+    /// material already affects a new volume probe even before the scanner
+    /// sees it. Snapshot first so a concurrent publication cannot be missed
+    /// both here and by the subsequent filesystem probe.
+    pub fn required_free_before_retained_write(&self) -> Option<u64> {
+        let state = self.budget.state.lock();
+        self.budget.pending(&state)
+            .checked_sub(state.retained_pending_scan)?
+            .checked_add(self.budget.config.physical_margin_bytes)
+    }
+
     /// Keep the written part of a retained-material reservation charged until
     /// a complete measurement. Drop releases only the unused estimate.
     pub fn handoff_retained(&mut self, bytes: u64) {
@@ -1223,16 +1234,64 @@ mod tests {
         budget.refresh_measurement();
         let category = StorageCategory::PalwRetained;
         let mut hold = budget.reserve(category, 3 * MB).unwrap();
+        let path = root.join("palw-retention/attempt.partial");
+        write_file(&path, MB);
         hold.handoff_retained(2 * MB);
         drop(hold);
         assert_eq!(budget.snapshot().reserved[category.index()], 2 * MB);
         assert!(budget.reserve(category, 2 * MB).is_err());
         let other = budget.reserve(category, MB).unwrap();
+        let competitor = budget.reserve(StorageCategory::Logs, MB).unwrap();
+        assert_eq!(other.required_free_before_retained_write(), Some(2 * MB));
+        drop(competitor);
+        assert_eq!(other.required_free_before_retained_write(), Some(MB));
         budget.refresh_measurement();
+        assert_eq!(budget.snapshot().scanned[category.index()], allocated_bytes(&path.metadata().unwrap()));
         assert_eq!(budget.snapshot().reserved[category.index()], MB);
         drop(other);
         budget.refresh_measurement();
         assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retained_publication_during_a_scan_waits_for_the_following_scan() {
+        use std::sync::Barrier;
+        let root = tempdir("producer-race");
+        let gate = Arc::new(Barrier::new(2));
+        let armed = Arc::new(AtomicBool::new(false));
+        let probe = {
+            let gate = gate.clone();
+            let armed = armed.clone();
+            Arc::new(move |_: &Path| {
+                if armed.swap(false, Ordering::SeqCst) {
+                    gate.wait();
+                    gate.wait();
+                }
+                Some(100 * MB)
+            })
+        };
+        let mut config = StorageBudgetConfig::for_cap(root.clone(), 50 * MB);
+        config.safety_margin_bytes = MB;
+        config.physical_margin_bytes = 0;
+        let budget = StorageBudget::with_probe(config, probe);
+        let category = StorageCategory::PalwRetained;
+        let retained = root.join("palw-retention");
+        budget.assign_path(retained.clone(), category);
+        budget.refresh_measurement();
+        let mut hold = budget.reserve(category, MB).unwrap();
+        armed.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            scope.spawn(|| budget.refresh_measurement());
+            gate.wait();
+            write_file(&retained.join("capture"), MB);
+            hold.handoff_retained(MB);
+            gate.wait();
+        });
+        assert_eq!(budget.snapshot().reserved[category.index()], MB);
+        budget.refresh_measurement();
+        assert_eq!(budget.snapshot().reserved[category.index()], 0);
+        assert!(budget.snapshot().scanned[category.index()] > 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1344,6 +1403,9 @@ mod tests {
         let budget = budget_50mb(&root, 100 * MB);
         let normal = budget.refresh();
         assert!(normal.charge_total > 0);
+        let mut held = budget.reserve(StorageCategory::PalwRetained, MB).unwrap();
+        held.handoff_retained(MB);
+        drop(held);
         // A path component stopped being a directory. The volume itself is still measurable.
         let external = dir.join("external");
         std::fs::write(&external, b"file").unwrap();
@@ -1354,11 +1416,13 @@ mod tests {
         let failed = budget.refresh();
         assert!(!failed.usage_known && failed.paused && failed.physical_free.is_some());
         assert_eq!((failed.scanned, failed.headroom), (normal.scanned, 0));
+        assert_eq!(failed.reserved[StorageCategory::PalwRetained.index()], MB);
         std::fs::remove_file(&external).unwrap();
         std::fs::create_dir(&external).unwrap();
         let recovered = budget.refresh();
         assert!(recovered.usage_known && !recovered.paused);
         assert_eq!(recovered.scanned, normal.scanned);
+        assert_eq!(recovered.reserved[StorageCategory::PalwRetained.index()], 0);
         assert!(budget.reserve(StorageCategory::Logs, 1).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
