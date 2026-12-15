@@ -180,6 +180,30 @@ class PreparationTests(unittest.TestCase):
             origin2 = prep.attach_post_inventory(origin, directory)
             form = prep.blank(origin2)
             self.assertEqual(form["format"], "t12-offline-inventory-2")
+            report["models"][0]["moe3AlreadyExists"] = False
+            report["legacyHoldings"][0]["holdingSinceDaa"] = 2600
+            market = directory / "post-market.json"
+            market.write_text(json.dumps(report))
+            observed = prep.attach_post_inventory(origin, directory)
+            result = prep.ledger_preparation(observed, directory)
+            self.assertFalse(result["manualSubmissionRequired"])
+            self.assertFalse(result["inventoryComplete"])
+            self.assertFalse(result["component"]["activationAllowed"])
+            self.assertFalse(result["rustComponentCompared"])
+            self.assertEqual(result["positions"][0]["recipient"], digest(2))
+            self.assertEqual(result["positions"][0]["disposition"], "freeze")
+            receipt = directory / "post-frozen-positions.json"
+            receipt.write_text(json.dumps(result["component"]))
+            self.assertTrue(prep.ledger_preparation(observed, directory)["rustComponentCompared"])
+            receipt.write_text(json.dumps(dict(result["component"], blue=1)))
+            with self.assertRaisesRegex(ValueError, "component mismatch"):
+                prep.ledger_preparation(observed, directory)
+            report["legacyHoldings"][0]["holdingSinceDaa"] = 30040
+            market.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "changed market export"):
+                prep.ledger_preparation(observed, directory)
+            with self.assertRaisesRegex(ValueError, "tenure"):
+                prep.ledger_preparation(prep.attach_post_inventory(origin, directory), directory)
             right = form["assets"]["inventory"]["rights"][0]
             self.assertEqual(right["owner"], digest(2))
             self.assertEqual(right["quantity"], "200000000")

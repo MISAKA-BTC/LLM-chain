@@ -19,9 +19,10 @@ use serde_json::json;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     let vesting_only = args.first().is_some_and(|arg| arg == "--vesting");
-    let [params_file, carriage_file, expected_root] = &args[usize::from(vesting_only)..] else {
+    let frozen_only = args.first().is_some_and(|arg| arg == "--frozen-positions");
+    let [params_file, carriage_file, expected_root] = &args[usize::from(vesting_only || frozen_only)..] else {
         return Err(
-            "usage: palw-market-migration-audit [--vesting] (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT"
+            "usage: palw-market-migration-audit [--vesting | --frozen-positions] (--testnet12 | STATE_PARAMS.borsh) CARRIAGE.borsh EXPECTED_PALW_ROOT"
                 .into(),
         );
     };
@@ -63,6 +64,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .map_err(|error| format!("invalid carriage or selected root: {error}"))?;
     let point = state.last_point().ok_or("carriage has no selected block")?;
+    if frozen_only {
+        if params_file != "--testnet12" {
+            return Err("frozen positions require the T12 profile".into());
+        }
+        let component = state.t12_frozen_whole_positions_v1()?;
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &json!({
+                "version": 1, "selectedBlock": point.block, "daa": point.daa_score, "blue": point.blue_score,
+                "palwRoot": root, "frozenWholePositions": component, "rows": holders.len(),
+                "activationAllowed": false, "ledgerWrites": false,
+            }),
+        )?;
+        return Ok(());
+    }
     if vesting_only {
         // Preserve expiry order, each seat (including repeated payees), and the unowned reserve.
         // Payout payloads and queue keys are not migration authorizations.

@@ -508,6 +508,51 @@ impl PalwChainStateV2 {
         Ok(Some(amounts))
     }
 
+    /// Isolated T12 pre-cut inventory. No consent carrier is defined for whole
+    /// POSITION, so every live legacy balance retains its original owner. This
+    /// component alone cannot authorize the cut or discharge an order.
+    pub fn t12_frozen_whole_positions_v1(&self) -> Result<Hash64, &'static str> {
+        use sha3::{Digest, Sha3_512};
+
+        let at = self.last_point().ok_or("missing POSITION accounting point")?;
+        for (line, market) in &self.model_markets {
+            if market.is_open() {
+                if self.moe3_market(*line).is_some() {
+                    return Err("overlapping legacy and MOE3 market");
+                }
+                self.moe3_amounts_from_whole_market(line)
+                    .map_err(|_| "inconsistent POSITION supply or reserve")?
+                    .ok_or("missing POSITION market")?;
+            }
+        }
+        let mut digest = Sha3_512::new()
+            .chain_update(b"MISAKA/testnet-12/precut/frozen-whole-positions/v1")
+            .chain_update(at.block.as_bytes())
+            .chain_update(at.daa_score.to_le_bytes())
+            .chain_update(at.blue_score.to_le_bytes())
+            .chain_update(self.state_root().as_bytes())
+            .chain_update((self.model_positions.len() as u64).to_le_bytes());
+        // The committed map is sorted by (market line, original owner).
+        // Missing historical tenure is distinct from an explicit DAA zero.
+        for (&(line, owner), &units) in &self.model_positions {
+            if units == 0 || !self.model_market(&line).is_some_and(|m| m.is_open()) {
+                return Err("orphaned or empty POSITION");
+            }
+            digest.update(line.as_bytes());
+            digest.update(owner.as_bytes());
+            digest.update(units.to_le_bytes());
+            match self.model_position_since(&line, &owner) {
+                Some(since) if since <= at.daa_score => {
+                    digest.update([1]);
+                    digest.update(since.to_le_bytes());
+                }
+                Some(_) => return Err("future POSITION tenure"),
+                None => digest.update([0]),
+            }
+        }
+        Ok(Hash64::from_bytes(digest.finalize().into()))
+    }
+
     pub fn model_markets_iter(&self) -> impl Iterator<Item = (&Hash64, &crate::palw_model_market_v1::PalwModelMarketV1)> {
         self.model_markets.iter()
     }

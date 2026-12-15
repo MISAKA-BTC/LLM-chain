@@ -587,6 +587,50 @@ def market_summary(origin, report):
                 captureSha256=origin["captureSha256"])
 
 
+def ledger_preparation(origin, directory):
+    """Derive the frozen POSITION component directly from the selected history.
+    A missing component is never interpreted as an empty or approved ledger.
+    """
+    gate.require(directory is not None and "postInventory" in origin, "selected child evidence required")
+    view = origin["postInventory"]
+    report, digest = load(directory / "post-market.json")
+    gate.require(digest == view["marketSha256"], "changed market export")
+    cp = origin["checkpoint"]
+    rows = sorted(report["legacyHoldings"], key=lambda r: (r["line"], r["legacyOwner"]))
+    gate.require(not any(m["convertedAmounts"] is not None and m["moe3AlreadyExists"] is not False
+                         for m in report["models"]), "overlapping legacy and MOE3 market")
+    component = hashlib.sha3_512(b"MISAKA/testnet-12/precut/frozen-whole-positions/v1")
+    component.update(bytes.fromhex(cp["block"]))
+    for n in (cp["daa"], cp["blue"]):
+        component.update(n.to_bytes(8, "little"))
+    component.update(bytes.fromhex(origin["vestingRoot"]))
+    component.update(len(rows).to_bytes(8, "little"))
+    projected = []
+    for row in rows:
+        units, since = int(row["whole"]), row["holdingSinceDaa"]
+        gate.require(0 < units < 2**64 and (since is None or gate.uint(since) and since <= cp["daa"]),
+                     "invalid POSITION tenure or units")
+        component.update(bytes.fromhex(row["line"]))
+        component.update(bytes.fromhex(row["legacyOwner"]))
+        component.update(units.to_bytes(8, "little"))
+        component.update(b"\x00" if since is None else b"\x01" + since.to_bytes(8, "little"))
+        projected.append(dict(asset=row["line"], owner=row["legacyOwner"], quantity=row["atoms"],
+                              holdingSinceDaa=since, disposition="freeze", recipient=row["legacyOwner"]))
+    summary = dict(version=1, selectedBlock=cp["block"], daa=cp["daa"], blue=cp["blue"],
+                   palwRoot=origin["vestingRoot"], frozenWholePositions=component.hexdigest(),
+                   rows=len(rows), activationAllowed=False, ledgerWrites=False)
+    receipt = directory / "post-frozen-positions.json"
+    compared = False
+    if receipt.exists():
+        actual, _ = load(receipt)
+        gate.require(encoded(actual) == encoded(summary), "selected Rust POSITION component mismatch")
+        compared = True
+    return dict(scope="selected_legacy_positions_only", manualSubmissionRequired=False,
+                recoveryEnrollmentVerified=False, emergencyPlanVerified=False,
+                inventoryComplete=False, rustComponentCompared=compared,
+                component=summary, positions=projected, captureSha256=origin["captureSha256"])
+
+
 def safe_reason(error):
     # Parser and filesystem exceptions may contain submitted values or paths.
     if isinstance(error, FileNotFoundError):
@@ -611,6 +655,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--capture", nargs=4, type=int, metavar="PORT")
     mode.add_argument("--capture-post", nargs=4, type=int, metavar="PORT")
+    mode.add_argument("--from-ledger", action="store_true",
+                      help="derive legacy POSITION freeze rows from the selected export without submission forms")
     mode.add_argument("--template", action="store_true")
     mode.add_argument("--commitments", type=Path)
     mode.add_argument("--check-enrollment", type=Path, help="check only recovery roster, plan and declared capacity")
@@ -641,6 +687,14 @@ def main():
             origin = attach_post_inventory(origin, args.post_directory)
             if (args.post_directory / "post-vesting.json").exists():
                 origin = attach_vesting(origin, args.post_directory)
+        if args.from_ledger:
+            gate.require(not any((args.independent_inventory, args.recorded_market_history,
+                                 args.independent_market_history, args.independent_enrollment,
+                                 args.independent_digests, args.independent_digests_sha256)),
+                         "external records are not ledger inputs")
+            result.update(ledger_preparation(origin, args.post_directory))
+            print(json.dumps(result, sort_keys=True, allow_nan=False))
+            return 0
         if args.archive_pin:
             print(json.dumps(archive_pin(origin), indent=2, sort_keys=True))
             return 0

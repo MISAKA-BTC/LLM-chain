@@ -27589,6 +27589,15 @@ mod model_benefits {
         let restored =
             borsh::from_slice::<PalwStateCarriageV2>(&snapshot).unwrap().into_state(&params, Some(selected.state_root())).unwrap();
         assert_eq!(restored.moe3_amounts_from_whole_market(&class), Ok(Some(amounts)));
+        let frozen = selected.t12_frozen_whole_positions_v1().unwrap();
+        assert_eq!(restored.t12_frozen_whole_positions_v1(), Ok(frozen));
+        let mut changed = restored.clone();
+        changed.model_position_since.insert((class, holder), u64::MAX);
+        assert_eq!(changed.t12_frozen_whole_positions_v1(), Err("future POSITION tenure"));
+        changed.model_position_since.remove(&(class, holder));
+        let legacy = changed.t12_frozen_whole_positions_v1().unwrap();
+        changed.model_position_since.insert((class, holder), 0);
+        assert_ne!(changed.t12_frozen_whole_positions_v1().unwrap(), legacy);
         let budget = moe3::allocate_coinbase(1_000_000, 1_000_000, &[(class, 1)]).unwrap().models[&class];
         let quote = amounts
             .quote(
@@ -27609,6 +27618,7 @@ mod model_benefits {
         let mut missing = restored;
         missing.model_positions.remove(&(class, holder));
         assert_eq!(missing.moe3_amounts_from_whole_market(&class), Err(moe3::Refusal::InvalidMarket));
+        assert_eq!(missing.t12_frozen_whole_positions_v1(), Err("inconsistent POSITION supply or reserve"));
     }
 
     /// **The read a provider serves on carries the chain's tenure and tier, per holder, at one
