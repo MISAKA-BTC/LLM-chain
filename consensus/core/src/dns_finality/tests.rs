@@ -2775,6 +2775,61 @@ fn a_post_retirement_epoch_without_an_included_set_is_paid_nothing_by_the_drip_o
     assert!(total <= cap && total <= reserve, "paid from the existing reserve, within the per-block cap");
 }
 
+/// validator27 supplies the T12 crossing heights. The historical entitlement and pools
+/// are synthetic. Only the selected-parent overlay is round-tripped here.
+#[test]
+fn t12_legacy_quality_bonus_crosses_once_after_overlay_reread() {
+    let dns = crate::config::params::PALW_T12_DNS_PARAMS;
+    let len = dns.epoch_length_blocks;
+    let depth = dns.reward_uniqueness_window_blocks + dns.max_reorg_horizon_blocks;
+    assert_eq!((len, depth, dns.stake_event_quality_floor_bps), (2, 603, 6_000));
+    let old = 29_880 / len;
+    let bond = mk_bond(0xA1, 100);
+    let key = bond.bond_outpoint;
+    let row = |id, block_daa_score, rewarded_keys, quality_subpool| BlockOverlayContribution {
+        block_hash: Hash64::from_u64_word(id),
+        block_daa_score,
+        rewarded_keys,
+        quality_subpool,
+    };
+    let snapshot = OverlaySnapshot {
+        bonds: vec![bond],
+        reserve_balance: 0,
+        window: vec![
+            row(1, 29_880, vec![], 40),
+            row(2, 29_881, vec![], 60),
+            // A later reward names the old attestation epoch. After voting ends,
+            // a positive quality allocation alone creates no new entitlement.
+            row(3, 29_882, vec![(key, old)], 0),
+            row(4, 29_883, vec![], 700),
+        ],
+    };
+    let reread: OverlaySnapshot = borsh::from_slice(&snapshot.commitment_preimage()).unwrap();
+    assert_eq!(reread, snapshot);
+    for view in [&snapshot, &reread] {
+        let rows: Vec<_> = view.window.iter().map(|c| contrib(c.block_daa_score, &c.rewarded_keys, c.quality_subpool)).collect();
+        let tallies = |daa| recompute_epoch_tallies(daa, len, depth, &rows, &view.bonds);
+        let crossed = |parent, child| {
+            let Some((lo, hi)) = epochs_finalized_at(parent, child, len, depth) else { return Vec::new() };
+            let due: Vec<_> = tallies(child).into_iter().filter(|(epoch, _)| (lo..=hi).contains(epoch)).collect();
+            assert!(due.iter().all(|(_, tally)| tally.finalized));
+            deferred_quality_bonus_outputs_for_block(dns.stake_event_quality_floor_bps, Some(PALW_V2_MAX_DEFERRED_VALIDATOR_PAYOUTS), &due)
+        };
+        assert!(!tallies(30_484)[0].1.finalized);
+        assert!(crossed(30_483, 30_484).is_empty());
+        let expected = vec![TransactionOutput::new(100, p2pkh_mldsa87_spk(&[0xA1; 64]))];
+        assert_eq!(crossed(30_484, 30_485), expected);
+        assert_eq!(epochs_finalized_at(30_485, 30_485, len, depth), None);
+        assert!(crossed(30_485, 30_485).is_empty());
+        assert!(crossed(30_485, 30_486).is_empty());
+        let current = EpochTally { expected_stake: 100, included: vec![], quality_pool_accrued: 700, finalized: true };
+        assert_eq!(tallies(30_487)[1], (old + 1, current));
+        assert_eq!(epochs_finalized_at(30_486, 30_487, len, depth), Some((old + 1, old + 1)));
+        assert!(crossed(30_486, 30_487).is_empty());
+        assert_eq!(crossed(30_484, 30_487), expected);
+    }
+}
+
 /// **The reserve drip's rate limit is spent per BLOCK, not per crossing** (mainnet audit,
 /// 2026-09-06, M-1).
 ///
