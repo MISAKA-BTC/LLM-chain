@@ -111,6 +111,10 @@ def inspect_received(receiver, *, frames=None):
     lines = receiver.splitlines()
     start = next(i for i, s in enumerate(lines) if "Starting IBD with headers proof with peer " in s)
     finish = next(i for i, s in enumerate(lines) if "Received headers proof with overall " in s)
+    return _decoded(lines, start, finish, count, unique, frames)
+
+
+def _decoded(lines, start, finish, count, unique, frames):
     rows = [(i, PAGE.search(s)) for i, s in enumerate(lines) if DECODED in s]
     require(1 < len(rows) <= 1024 and (frames is None or len(frames) == len(rows)), "missing or mixed pages")
     stream = None
@@ -145,6 +149,10 @@ def inspect_received(receiver, *, frames=None):
 
 def inspect(source, receiver, *, legacy_ibd=False):
     count, unique = proof_receipt(receiver)
+    return _transfer(source, receiver, count, unique, legacy_ibd, lambda frames: inspect_received(receiver, frames=frames))
+
+
+def _transfer(source, receiver, count, unique, legacy_ibd, decoded):
     sends = defaultdict(lambda: defaultdict(list))
     releases = defaultdict(list)
     for i, line in enumerate(source.splitlines()):
@@ -208,12 +216,35 @@ def inspect(source, receiver, *, legacy_ibd=False):
     sizes = paged_sizes(frames)
     # Retain historical two-log reports. Never silently downgrade a new trace.
     if DECODED in receiver or any("stream" in proof or "offset" in proof for _, proof, _ in frames):
-        inspect_received(receiver, frames=frames)
+        decoded(frames)
         sizes["decodedPagesMatched"] = True
     return dict(scope="single-transfer-only", pages=len(pages), headerSlots=count, uniqueHeaders=unique,
                 encodedBytes=sum(size for size, _ in pages), maximumFrameBytes=max(size for size, _ in pages),
                 maximumPerPageProcessReservationBytes=max(cost for _, cost in pages), releasedLeases=len(leases),
                 **sizes)
+
+
+def inspect_loopback(log):
+    """Single Rust integration test only. No node, database or history claims."""
+    from testnet12_ibd_leases import inspect_loopback_leases
+    lines = log.splitlines()
+    test = "test t12_proof_pages_cross_loopback_with_the_normal_router_and_frame_limit ... "
+    starts = [i for i, line in enumerate(lines) if line.startswith(test)]
+    ends = [(i, re.fullmatch(r"T12 loopback pages=(\d+) response_protobuf_bytes=(\d+) grpc_body_bytes=(\d+)", line))
+            for i, line in enumerate(lines) if "T12 loopback" in line]
+    results = [i for i, line in enumerate(lines) if line.startswith("test result:")]
+    require(len(starts) == len(ends) == len(results) == 1 and starts[0] < ends[0][0] < results[0] and ends[0][1]
+            and lines[results[0]].startswith("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;")
+            and "panicked at" not in log and "IBD started with peer" not in log, "wrong loopback result")
+    pages, protobuf, grpc = map(int, ends[0][1].groups())
+    transfer = _transfer(log, log, 64_000, 997, False,
+                         lambda frames: _decoded(lines, starts[0], ends[0][0], 64_000, 997, frames))
+    require(transfer.get("decodedPagesMatched") is True and pages == transfer["pages"]
+            and protobuf == transfer["encodedBytes"] >= 502_155_152 and grpc > 320 << 20,
+            "insufficient loopback transfer")
+    leases = inspect_loopback_leases(log.encode().splitlines(keepends=True))
+    return dict(transfer, scope="synthetic-loopback-only", grpcBodyBytes=grpc, allTransport=leases,
+                fullSyncVerified=False, realHistoryVerified=False, publicJoinVerified=False)
 
 
 def initial_headers(source, receiver, port):
@@ -271,10 +302,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("receiver", type=Path)
-    parser.add_argument("--legacy-ibd", action="store_true", help="RC1 sender to a legacy ordinary IBD receiver")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--legacy-ibd", action="store_true", help="RC1 sender to a legacy ordinary IBD receiver")
+    mode.add_argument("--loopback", action="store_true", help="one synthetic test log recorded with --nocapture")
     args = parser.parse_args()
     if args.source is None and args.legacy_ibd:
         parser.error("legacy IBD requires the source log")
-    result = (inspect_received(args.receiver.read_text()) if args.source is None else
-              inspect(args.source.read_text(), args.receiver.read_text(), legacy_ibd=args.legacy_ibd))
+    if args.loopback:
+        if args.source is not None:
+            parser.error("loopback takes one integration test log")
+        result = inspect_loopback(args.receiver.read_text())
+    elif args.source is None:
+        result = inspect_received(args.receiver.read_text())
+    else:
+        result = inspect(args.source.read_text(), args.receiver.read_text(), legacy_ibd=args.legacy_ibd)
     print(json.dumps(result, indent=2))

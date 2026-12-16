@@ -1,10 +1,27 @@
 import json
 import unittest
 
-from testnet12_ibd_leases import inspect, inspect_log
+from testnet12_ibd_leases import inspect, inspect_log, inspect_loopback_leases
 
 
 class IbdLeases(unittest.TestCase):
+    def test_loopback_is_not_a_node_shutdown_or_native_budget_test(self):
+        rows = [
+            b"transport mono_us=1 event=reserve bank=1 lease=3 class=Transport bytes=24 pending=true seq=1\n",
+            b"transport mono_us=2 event=release bank=1 lease=3 class=Transport bytes=24 seq=2 pending_released=24 "
+            b"reserved_after=0 pending_after=0 external_failed=false\n",
+            b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.0s\n",
+        ]
+        receipt = inspect_loopback_leases(rows)
+        self.assertEqual(receipt["lastReleaseSeqReservedPending"], {"1": [2, 0, 0]})
+        self.assertNotIn("shutdownOffset", receipt)
+        with self.assertRaises(ValueError):
+            inspect(rows)
+        for bad in (self.lines, rows[:2], rows[::2], rows + rows[:1],
+                    [rows[0], rows[1].replace(b"pending_after=0", b"pending_after=1"), rows[2]]):
+            with self.assertRaises(ValueError):
+                inspect_loopback_leases(bad)
+
     def setUp(self):
         events = (
             "reserve bank=1 lease=2 class=Native bytes=16 pending=false owner=native.rs:12 available_before=1024 seq=1",

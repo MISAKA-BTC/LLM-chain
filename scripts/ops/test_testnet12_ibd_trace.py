@@ -1,6 +1,6 @@
 import unittest
 
-from testnet12_ibd_trace import inspect, inspect_received, mixed_checkpoint
+from testnet12_ibd_trace import inspect, inspect_loopback, inspect_received, mixed_checkpoint
 
 
 class IbdTrace(unittest.TestCase):
@@ -60,6 +60,11 @@ class IbdTrace(unittest.TestCase):
                         (self.traced, self.rx.replace("levels=[4]", "levels=[4, 0]"))):
             with self.assertRaises(ValueError):
                 inspect(src, rx)
+
+    def test_loopback_disallows_node_or_incomplete_test_records(self):
+        for bad in (self.rx, self.traced, self.rx + self.traced, "running 1 test\n" + self.decoded):
+            with self.assertRaisesRegex(ValueError, "wrong loopback result"):
+                inspect_loopback(bad)
 
     def test_single_transfer_only(self):
         result = inspect(self.paged, self.receiver)

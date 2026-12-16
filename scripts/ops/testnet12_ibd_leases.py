@@ -91,6 +91,15 @@ class Bank:
 
 
 def inspect(lines):
+    return _inspect(lines, loopback=False)
+
+
+def inspect_loopback_leases(lines):
+    """Transport-only test binary. Never returns a node shutdown receipt."""
+    return _inspect(lines, loopback=True)
+
+
+def _inspect(lines, *, loopback):
     # Cache allocations are not traced. Different leases can log out of bank
     # sequence order after dropping the usage lock. Track ownership by id.
     active, seen, latest = {}, set(), {}
@@ -103,7 +112,11 @@ def inspect(lines):
         digest.update(line)
         size += len(line)
         require(line.endswith(b"\n"), "incomplete log line")
+        if loopback and line.startswith(b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"):
+            require(shutdown is None, "multiple test results")
+            shutdown = size - len(line)
         if b"Kaspad main is returning; process exit pending" in line:
+            require(not loopback, "node trace in loopback test")
             require(shutdown is None, "multiple shutdowns")
             shutdown = size - len(line)
         if b"transport mono_us=" not in line:
@@ -181,11 +194,17 @@ def inspect(lines):
                 if bank not in latest or seq > latest[bank][0]:
                     latest[bank] = (seq, n(b"reserved_after"), n(b"pending_after"))
     require(shutdown is not None and not active and charged == returned, "missing shutdown or outstanding reservations")
-    require(charged["Native"] > 0 and charged["Transport"] > 0, "missing native or transport trace")
+    if loopback:
+        require(set(charged) == {"Transport"} and charged["Transport"] > 0, "expected transport-only reservations")
+    else:
+        require(charged["Native"] > 0 and charged["Transport"] > 0, "missing native or transport trace")
     require(all(not b.waiting and b.used == b.pending == 0 for b in banks.values()), "incomplete bank history")
     # A retry compares this receipt with the one persisted at shutdown.
     # JSON object keys are strings and the three counters form an array.
     releases = {str(bank): list(row) for bank, row in latest.items()}
+    if loopback:
+        return dict(scope="synthetic-loopback-leases", leases=len(seen), chargedBytes=charged["Transport"],
+                    returnedBytes=returned["Transport"], lastReleaseSeqReservedPending=releases, logSha256=digest.hexdigest())
     return dict(scope="observed-leases-only", observedLeasesReleased=True, leases=len(seen),
                 events=counts, chargedBytes=charged, returnedBytes=returned, logBytes=size, shutdownOffset=shutdown,
                 logSha256=digest.hexdigest(), lastReleaseSeqReservedPending=releases)
