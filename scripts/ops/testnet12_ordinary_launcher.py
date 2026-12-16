@@ -1,0 +1,151 @@
+"""Stage one ordinary T12 launcher locally. Never install a unit or start a node."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "drills"))
+import testnet12_candidate_launcher as previous
+
+
+OLD = Path("/root/palw-node-candidate-2b67d21d6")
+NEW = Path("/root/palw-node-candidate-d423c70c4")
+IBM = "misaka-t12-node0.service"
+RELAY = "kaspad-t12.service"
+TEMPLATES = {
+    IBM: "2398bda0f7432ad3f0370d9872d2524bd52a320f2e4a088d13572acd0179d132",
+    RELAY: "cb7767214b39f014948cecd6d8aca76eaa703011dbb632eff29850327384ff41",
+    "misaka-t12-seat5.service": "19bcc48b8a6c2b7d4f9ad633a7a6b01c222882912d748871225ce7c06427d486",
+    "misaka-t12-seat7.service": "37bc61d9f5f5d16cb588688d88cc197a8cecea160d6cfed8f240de90ea20a21a",
+}
+MANIFEST = "104105d85a01ec5d9568fd5b6b6176ce335458ef6446adb0c82b7dd3635607bc"
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def check_file(path, digest):
+    require(path.resolve(strict=True) == path and path.is_file(), "unexpected file path")
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    require(actual == digest, "file digest mismatch")
+
+
+def pinned_inputs():
+    profile = OLD / "profile.json"
+    check_file(profile, previous.PROFILE)
+    declarations = OLD / "declarations"
+    manifest = (declarations / "SHA256SUMS").read_bytes()
+    require(hashlib.sha256(manifest).hexdigest() == MANIFEST, "unexpected declaration manifest")
+    inputs = [os.fsencode(f"--override-params-file={profile}")]
+    for line in manifest.decode("ascii").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([0-9a-f]{128})\.declaration", line)
+        require(match, "invalid declaration")
+        digest, cid = match.groups()
+        path = declarations / (cid + ".declaration")
+        check_file(path, digest)
+        inputs.append(os.fsencode(f"--palw-class-carriage={cid}:{path}"))
+    require(len(inputs) == len(set(inputs)) == 4, "expected three class declarations")
+    return inputs
+
+
+def live_arguments(unit):
+    def show(key):
+        return subprocess.check_output(["systemctl", "show", unit, "-p", key, "--value"],
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+
+    paths = re.findall(r"\bpath=([^ ;]+)", show("ExecStart"))
+    require(paths == [str(OLD / "start-candidate")], "wrong active launcher")
+    pid = int(show("MainPID"))
+    proc = Path("/proc") / str(pid)
+    require(pid > 1 and (proc / "exe").samefile(OLD / "kaspad"), "wrong running binary")
+    argv = (proc / "cmdline").read_bytes()
+    require(argv.endswith(b"\0") and int(show("MainPID")) == pid, "unit changed")
+    return pid, argv[:-1].split(b"\0")[1:]
+
+
+def capture(script):
+    # The shared helper silences stdout. Also suppress inherited Bash stderr
+    # (including syntax errors), which could otherwise expose a local argument.
+    saved = os.dup(2)
+    try:
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), 2)
+            return previous.read_arguments(script)
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+
+
+def transform(unit, template, digest, live, inputs):
+    require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest) and digest != previous.NODE,
+            "invalid candidate identity")
+    require(template.rstrip().endswith(previous.FINAL_EXEC), "unexpected final exec")
+    new = previous.replace_once(template, f"BIN={OLD}/kaspad\n", f"BIN={NEW}/kaspad\n")
+    if unit == RELAY:
+        guard = '[[ $(sha256sum "$BIN" | cut -d" " -f1) == ' + previous.NODE + ' ]] || exit 78'
+    else:
+        guard = "EXPECT_SHA=" + previous.NODE
+    require(guard + "\n" in template and template.count(previous.NODE) == 1, "unexpected binary guard")
+    new = previous.replace_once(new, previous.NODE, digest)
+    new, n = re.subn(r"""(?<![^\s(])(?:'--yes'|"--yes"|--yes)(?=[\s)])""", "", new)
+    require(n == 1, "unexpected confirmation flag")
+    # The relay does not have the seat launchers' environment guard.
+    new = previous.replace_once(new, previous.FINAL_EXEC,
+                                '[[ -z ${KASPAD_RESET_DB+x} && -z ${KASPAD_NONINTERACTIVE+x} ]] || exit 78\n'
+                                + previous.FINAL_EXEC)
+    flags = [arg.partition(b"=")[0] for arg in live]
+    require(flags.count(b"--yes") == live.count(b"--yes") == 1 and b"--reset-db" not in flags,
+            "unsafe database flags")
+    require([a for a, f in zip(live, flags) if f in (b"--override-params-file", b"--palw-class-carriage")] == inputs,
+            "unexpected paid profile or declarations")
+    checkpoints = [a for a, f in zip(live, flags) if f == b"--trusted-checkpoint"]
+    require(checkpoints == ([previous.NEW_CHECKPOINT.encode()] if unit == IBM else []), "unexpected checkpoint")
+    require(capture(template) == live, "running arguments differ from launcher")
+    require(capture(new) == [a for a in live if a != b"--yes"], "unexpected candidate arguments")
+    return new
+
+
+def stage(unit, digest):
+    require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest), "invalid unit or digest")
+    check_file(OLD / "kaspad", previous.NODE)
+    check_file(NEW / "kaspad", digest)
+    require(os.access(NEW / "kaspad", os.X_OK), "candidate is not executable")
+    template = (OLD / "start-candidate").read_bytes()
+    require(hashlib.sha256(template).hexdigest() == TEMPLATES[unit], "unknown installed launcher")
+    inputs = pinned_inputs()
+    pid, live = live_arguments(unit)
+    candidate = transform(unit, template.decode(), digest, live, inputs)
+    require(live_arguments(unit) == (pid, live), "running service changed")
+    # Publish only a complete file. Linking fails if any destination already exists.
+    with tempfile.NamedTemporaryFile(dir=NEW) as out:
+        out.write(candidate.encode())
+        out.flush()
+        os.fchmod(out.fileno(), 0o700)
+        os.fsync(out.fileno())
+        os.link(out.name, NEW / "start-candidate")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unit", required=True, choices=sorted(TEMPLATES))
+    parser.add_argument("--sha256", required=True)
+    args = parser.parse_args()
+    try:
+        stage(args.unit, args.sha256)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+        print("launcher staging refused:", reason, file=sys.stderr)
+        return 1
+    print("Ordinary launcher staged, service unchanged.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
