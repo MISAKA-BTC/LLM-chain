@@ -347,7 +347,11 @@ def binding_preflight(args, rpc):
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
         freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
-        review = review_admission(args, manifest, 'binding', rpc, daa)
+        if getattr(args, 'override_params_file', None) is not None:
+            cli = EnrollmentCli(args, Path(temp))
+            review = cli.review_parent(args, tip, manifest, rpc, daa, stage='binding')
+        else:
+            review = review_admission(args, manifest, 'binding', rpc, daa)
     fees = [dict(point=dict(transactionId=txid, index=int(index)))]
     entry = spendable(rpc, fees).get(source)
     require(entry is not None and entry['scriptPublicKey'] == SCRIPT and entry['amount'] == ROOTS[source],
@@ -357,13 +361,21 @@ def binding_preflight(args, rpc):
             'selected tip changed during binding review')
     return dict(selectedTip=tip, selectedParent=args.parent, registrantBond=REGISTRANT_BOND, feeOutpoint=source,
                 containerCandidate=CONTAINER, feeCapSompi=LIMITS['binding'],
-                bindingReview=review['bindingReview'])
+                bindingReview=review['bindingReview'], parentDaa=daa, reviewDaa=review.get('reviewDaa'),
+                reviewClockSource='selectedTip' if getattr(args, 'override_params_file', None) is not None else 'parent',
+                serviceUntilExclusive=review.get('serviceUntilExclusive'),
+                enrollmentEligibilityError=review.get('enrollmentEligibilityError'),
+                enrollmentEligibilityProven=False)
 
 
-def check_enrollment_window(review, daa):
+def check_review_clock(review, daa):
     require(type(daa) is int and 0 <= daa < 2**64 and type(review.get('daa')) is int
             and 0 <= review['daa'] <= daa and type(review.get('reviewDaa')) is int
             and review['reviewDaa'] == daa, 'MAD2 review clock differs')
+
+
+def check_enrollment_window(review, daa):
+    check_review_clock(review, daa)
     require(review.get('enrollmentEligibilityError') is None and review.get('fundedGovernanceActive') is True
             and review.get('authorityEnrolled') is False and review.get('commonAdmissionActive') is True
             and review.get('marketMigrationActive') is True, 'MAD2 enrollment ineligible')
@@ -405,16 +417,20 @@ class EnrollmentCli:
             require(hashlib.sha256(self.profile.read_bytes()).digest() == self.digest, 'MAD2 frozen profile changed')
         return self.prefix + ['mining', action, '--pinned-block', tip, '--manifest', str(manifest), '--class', CLASS]
 
-    def review(self, tip, manifest, rpc):
+    def _observe(self, tip, manifest, rpc):
         head = block(rpc, tip)['header']
         require(head['hash'] == tip, 'MAD2 review header differs')
         command = self.command('review-mad2-enrollment', tip, manifest)
         current = json.loads(subprocess.check_output(command))
         check_live_profile(current, rpc)
-        check_enrollment_window(current, head['daaScore'])
+        return current, head['daaScore']
+
+    def review(self, tip, manifest, rpc):
+        current, daa = self._observe(tip, manifest, rpc)
+        check_enrollment_window(current, daa)
         return current
 
-    def review_parent(self, args, tip, manifest, rpc, parent_daa):
+    def review_parent(self, args, tip, manifest, rpc, parent_daa, *, stage='enrollment'):
         # The testnet fixture always uses shipped params. For an override the CLI
         # opens the committed parent itself. Also bind the supplied local bytes.
         from palw_devnet_spent import pinned_carriage
@@ -423,11 +439,17 @@ class EnrollmentCli:
             require(page['parent'] == args.parent and page['root'] == args.state_root
                     and page['sha256'] == hashlib.file_digest(stream, 'sha256').hexdigest(),
                     'MAD2 selected carriage differs')
-        review = self.review(tip, manifest, rpc)
+        if stage == 'binding':
+            # This read-only observation does not authorize enrollment or signing.
+            review, daa = self._observe(tip, manifest, rpc)
+            check_review_clock(review, daa)
+        else:
+            require(stage == 'enrollment', 'unexpected MAD2 review stage')
+            review = self.review(tip, manifest, rpc)
         require(review['daa'] == parent_daa and review['selectedParent'] == args.parent
                 and review.get('committeeConsentTransactionPresent') is False
                 and 'enrollmentEligibilityError' in review, 'MAD2 initial review differs')
-        return validate_admission(review, args, 'enrollment')
+        return validate_admission(review, args, stage)
 
 
 def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli):
@@ -852,7 +874,7 @@ def main():
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
     parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for funded public enrollment')
-    parser.add_argument('--override-params-file', type=Path, help='enrollment only: same JSON override as the running node')
+    parser.add_argument('--override-params-file', type=Path, help='review-binding or enrollment: same JSON override as the running node')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
     parser.add_argument('--db', type=Path)
@@ -867,8 +889,8 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
-    if args.override_params_file is not None and args.stage != 'enrollment':
-        parser.error('--override-params-file is only supported for enrollment')
+    if args.override_params_file is not None and args.stage not in ('review-binding', 'enrollment'):
+        parser.error('--override-params-file is only supported for review-binding and enrollment')
     if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote', 'verify-assignment'):
         if args.stage == 'verify-assignment' and not args.assignment_sompi:
             parser.error('verify-assignment requires the expected --assignment-sompi')

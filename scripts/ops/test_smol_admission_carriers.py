@@ -416,7 +416,10 @@ class FundingTests(unittest.TestCase):
                   patch('smol_admission_carriers.snapshot', return_value=(20, 'tip')) as snapshot,
                   patch('smol_admission_carriers.spendable', return_value={source:entry}),
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
-                self.assertEqual(binding_preflight(args, rpc)['feeOutpoint'], source)
+                binding = binding_preflight(args, rpc)
+                self.assertEqual(binding['feeOutpoint'], source)
+                self.assertEqual(binding['reviewClockSource'], 'parent')
+                self.assertFalse(binding['enrollmentEligibilityProven'])
                 self.assertEqual(snapshot.call_count, 2)
                 review['bindingReview']['registeredHex64MarketEligible'] = False
                 with self.assertRaisesRegex(ValueError, 'paid vote market'):
@@ -435,6 +438,73 @@ class FundingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unexpected approved file'):
                     binding_preflight(args, rpc)
                 self.assertEqual(builder.call_count, 4)
+
+    def test_deployed_binding_preflight_does_not_authorize_expired_enrollment(self):
+        source, amount = next(iter(ROOTS.items()))
+        parent, tip = 'a2'*64, 'a1'*64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(fee_outpoint=source, parent=parent, header='ab'*64, state_root='cc'*64,
+                                   carriage=root/'state', manifest=root/'manifest', cli=root/'cli', borsh_port=1,
+                                   override_params_file=root/'node.json')
+            args.carriage.write_bytes(b'selected')
+            args.manifest.write_bytes(b'original')
+            args.cli.write_bytes(b'cli')
+            args.override_params_file.write_bytes(b'profile')
+            profile = dict(genesisHash=TESTNET12_GENESIS, consensusParamsId='bc'*32, consensusScheduleId='cd'*32)
+            review = dict(profile, selectedParent=parent, daa=31025, reviewDaa=31026,
+                          migrationActivationDaa=24618, commonRolesActivationDaa=24618, initialRecoveryActivationDaa=24618,
+                          authorityEnrolled=False, committeeConsentTransactionPresent=False, serviceUntilExclusive=28714,
+                          enrollmentEligibilityError=None, marketAndAuthorityPreflightPassed=False,
+                          genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
+                                               migrationPending=False, migrationCompleted=False, moe3Exists=False)],
+                          coinbaseSpendMaturityDaa=600, bindingReview={'inventory':INVENTORY, 'class':CLASS,
+                          'registeredHex64MarketEligible':True, 'container':None,
+                          'activeRegistrant':dict(outpoint=REGISTRANT_BOND, address=ADDRESS)})
+
+            def native(command):
+                self.assertIn('review-mad2-enrollment', command)
+                self.assertNotIn('--funding', command)
+                self.assertEqual(command[command.index('--pinned-block') + 1], tip)
+                self.assertEqual(Path(command[command.index('--override-params-file') + 1]).read_bytes(), b'profile')
+                return json.dumps(review)
+
+            def call(method, params=None):
+                if method == 'getBlock':
+                    return dict(block=dict(header=dict(hash=tip, daaScore=31026)))
+                if method == 'getPalwStateCarriage':
+                    return dict(available=True, offset=0, totalBytes=8, header=dict(hash=tip),
+                                parentHeader=dict(hash=parent), stateRoot=args.state_root, bytes=b'selected'.hex())
+                if method == 'getPalwNodeStatus':
+                    return profile
+                self.fail(method)
+
+            rpc = Mock()
+            rpc.call.side_effect = call
+            entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=14267, isCoinbase=True)
+            with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(b'original').hexdigest(),)),
+                  patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'cli').hexdigest()),
+                  patch('smol_admission_carriers.snapshot', return_value=(31025, tip)),
+                  patch('smol_admission_carriers.spendable', return_value={source:entry}),
+                  patch('smol_admission_carriers.subprocess.check_output', side_effect=native),
+                  patch('smol_admission_carriers.subprocess.run', side_effect=AssertionError('unexpected funding'))):
+                result = binding_preflight(args, rpc)
+                self.assertEqual(result['feeOutpoint'], source)
+                self.assertFalse(result['enrollmentEligibilityProven'])
+                self.assertEqual(result['reviewDaa'], 31026)
+                self.assertEqual(result['parentDaa'], 31025)
+                self.assertEqual(result['reviewClockSource'], 'selectedTip')
+                self.assertEqual(result['serviceUntilExclusive'], 28714)
+                for key, bad in [('reviewDaa',31025), ('daa',31024), ('selectedParent',tip),
+                                 ('committeeConsentTransactionPresent',True), ('consensusParamsId','dd'*32)]:
+                    original = review[key]
+                    review[key] = bad
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        binding_preflight(args, rpc)
+                    review[key] = original
+                args.carriage.write_bytes(b'other')
+                with self.assertRaisesRegex(ValueError, 'carriage differs'):
+                    binding_preflight(args, rpc)
 
     def test_binding_acceptance_controls_each_admission_spend(self):
         row = {'class':CLASS, 'inventory':INVENTORY, 'container':None}
