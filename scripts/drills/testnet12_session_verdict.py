@@ -226,7 +226,18 @@ def verify_role_history(available, session, read, profile):
                         "ROLE held or released balance changed")
 
 
+def require_uninterrupted(session):
+    # A late STOP can race the controller's last safety poll. Even a
+    # dangling symlink is an intervention. Propagate other filesystem errors.
+    try:
+        (session / "STOP").lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError("STOP excludes unattended session credit")
+
+
 def assess(control):
+    require_uninterrupted(control.SESSION)
     profile, runtime = control.closure()
     available, missing = control.snapshots(profile)
     completed = control.read(runtime / "completed.json")
@@ -251,7 +262,9 @@ def assess(control):
     summary = control.SESSION / "review/role-observer/summary.json"
     files.extend([summary, runtime / "completed.json", *(path for path, _ in available.values())])
     full = not missing and len(available) == 6 and control.read(summary)["status"] == "TWO_GENERATIONS_OBSERVED"
+    inputs = {str(path): control.digest(path) for path in files}
+    require_uninterrupted(control.SESSION)
     return dict(verified=bool(full and pair["recordedAcceptancePassed"]), genesis=profile["genesis"], sourceCommit=control.COMMIT,
                 scope="ISOLATED_PAIR_AND_LIVE_ROLE_ONLY", settlement=settlement, pair=pair, observedRole=full, missing=missing,
                 restartIBD="UNVERIFIED", reorg="SEPARATE_EVIDENCE_REQUIRED", publicQualification=False,
-                inputs={str(p): control.digest(p) for p in files})
+                inputs=inputs)
