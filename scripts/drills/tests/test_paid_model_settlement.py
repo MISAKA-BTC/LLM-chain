@@ -126,7 +126,7 @@ class Settlement(unittest.TestCase):
               patch.object(reader, 'selected', side_effect=lambda peer, block: headers[block]),
               patch.object(reader, 'checked_file', return_value=source),
               patch.object(reader, 'journal_digest', return_value=h(6)),
-              patch.object(reader.subprocess, 'check_output', return_value=json.dumps(self.q)) as run):
+              patch.object(reader, 'inspect_bytes', return_value=json.dumps(self.q)) as run):
             review['peers'].reverse()
             args = (manifest, review, h(2), profile, nodes, commands)
             self.assertEqual(reader.inspect_prepared(*args)['settledClaims'], 2)
@@ -279,3 +279,31 @@ class Settlement(unittest.TestCase):
         self.reviews[self.model]['peers'][1]['node'] = 'retired-id'
         with self.assertRaises(ValueError):
             self.check()
+
+
+class NativeOutput(unittest.TestCase):
+    def child(self, code):
+        import subprocess
+        proc = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        def closed():
+            self.assertIsNotNone(proc.poll())
+            self.assertTrue(proc.stdout.closed)
+        self.addCleanup(closed)
+        return proc
+
+    def test_exact_budget_and_excess(self):
+        proc = self.child("import sys;sys.stdout.buffer.write(b'x'*65536)")
+        self.assertEqual(reader.receipt_bytes(proc, limit=65536), b'x'*65536)
+        proc = self.child("import sys;sys.stdout.buffer.write(b'x'*65537)")
+        with self.assertRaises(reader.ReceiptTooLarge):
+            reader.receipt_bytes(proc, limit=65536)
+
+    def test_partial_failure_and_stalled_child(self):
+        proc = self.child("print('{}');raise SystemExit(1)")
+        with self.assertRaises(reader.NativeReadFailed):
+            reader.receipt_bytes(proc)
+        for prefix in ('', 'import os;os.close(1);'):
+            proc = self.child(prefix + 'import time;time.sleep(15)')
+            with self.assertRaises(TimeoutError):
+                reader.receipt_bytes(proc, timeout=.2)

@@ -7,6 +7,9 @@ A matched settlement cannot attest to other jobs or to unattended operation.
 import argparse
 from contextlib import ExitStack, closing
 import json
+import os
+import selectors
+import time
 from pathlib import Path
 import subprocess
 
@@ -15,6 +18,54 @@ from paid_autonomous_four import checked_file, journal_digest, prepare, publish_
 from paid_model_admission_fleet import BASE, pin
 from palw_fleet_pin import selected
 from protected_claim_observation import hash64, require, unsigned
+
+
+# A single live receipt must fit in the existing observation budget.
+OBSERVATION_LIMIT = 16 << 20
+
+
+class ReceiptTooLarge(ValueError):
+    pass
+
+
+class NativeReadFailed(ValueError):
+    pass
+
+
+def receipt_bytes(proc, *, limit=OBSERVATION_LIMIT, timeout=120):
+    """Read a child pipe without buffering unlimited output or waiting past EOF forever."""
+    end = time.monotonic() + timeout
+    result = bytearray()
+    try:
+        with selectors.DefaultSelector() as ready:
+            ready.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = end - time.monotonic()
+                if remaining <= 0 or not ready.select(remaining):
+                    raise TimeoutError('reward observation timed out')
+                chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(result)))
+                if not chunk:
+                    break
+                if len(result) + len(chunk) > limit:
+                    raise ReceiptTooLarge('reward observation exceeds recording budget')
+                result.extend(chunk)
+        try:
+            status = proc.wait(timeout=max(0, end-time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise TimeoutError('reward observation timed out') from None
+        if status != 0:
+            raise NativeReadFailed('native reward inspection failed')
+        return result
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def inspect_bytes(argv):
+    return receipt_bytes(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL))
 
 
 def amount(raw, bits=128):
@@ -237,8 +288,9 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
                 argv[argv.index('--rpc')+1] = f"127.0.0.1:{n['ports']['borsh']}"
                 argv += ['--inspect-rewards', '--expected-reward-peer', node['peer'], '--checkpoint', checkpoint]
                 raw = (session.read_only(argv) if session is not None else
-                       subprocess.check_output(argv, timeout=120, stdin=subprocess.DEVNULL))
+                       inspect_bytes(argv))
                 quotes.append(json.loads(raw))
+                del raw
             runs.append((digest, worker['modelIds'], quotes))
         after = pin(peers, block, profile, include_parent_daa=True)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],

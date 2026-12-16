@@ -16,9 +16,13 @@ import time
 from misaka_wrpc_json import WsRpc
 from paid_autonomous_four import checked_file, confirm_decisions, journal_digest, publish_review, required_pairs, rpc
 from paid_model_admission_fleet import BASE, TipMoved
-from paid_model_settlement import inspect_prepared
+from paid_model_settlement import OBSERVATION_LIMIT, inspect_prepared, receipt_bytes
 from palw_fleet_pin import selected
 from protected_claim_observation import hash64, require, unsigned
+
+
+class WorkerBinaryChanged(ValueError):
+    pass
 
 
 def check_observer_support(manifest, profile):
@@ -120,23 +124,23 @@ class RewardWatch:
             self.child = proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                                stderr=subprocess.DEVNULL)
         try:
-            data, _ = proc.communicate(timeout=120)
-            require(proc.returncode == 0, 'native observation failed')
-            return data
+            return receipt_bytes(proc)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait()
-            proc.stdout.close()
             with self.lock:
                 self.child = None
 
     def _sample(self, future, report):
         try:
             sinks = {hash64(rpc(self.nodes[i], 'getBlockDagInfo')['sink']) for i in self.profile['observationNodes']}
-            require(len(sinks) == 1, 'observers not at common tip')
+            if len(sinks) != 1:
+                raise TipMoved('observers not at common tip')
             block, = sinks
-            require(checked_file(self.manifest['workerBinary']) == self.binary, 'worker binary changed')
+            try:
+                executable = checked_file(self.manifest['workerBinary'])
+            except (ValueError, OSError):
+                raise WorkerBinaryChanged('worker binary changed') from None
+            if executable != self.binary:
+                raise WorkerBinaryChanged('worker binary changed')
             row = inspect_prepared(self.manifest, report, block, self.profile, self.nodes, self.commands, session=self)
             require(len(row['nativeReadings']) == 1 and row['nativeReadings'][0]['series'] == self.series_digest,
                     'reward manifest differs from the series admitted at launch')
@@ -190,7 +194,7 @@ class RewardWatch:
             state = (row['scope'], row.get('awardReviewError'), q['seriesJobs'], q['claims'])
         if state != self.last:
             size = len(json.dumps(row).encode()) + 1
-            if self.total + size > 16 << 20 or self.count >= 256:
+            if self.total + size > OBSERVATION_LIMIT or self.count >= 256:
                 # Do not terminate miners or their existing duties on a
                 # diagnostic quota. A truncated record cannot qualify.
                 self.truncated = True

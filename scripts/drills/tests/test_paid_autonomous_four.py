@@ -979,6 +979,25 @@ class PaidFourFixture(unittest.TestCase):
                 finish.set()
             watch.pending.result(timeout=3)
 
+    def test_reward_watch_distinguishes_tip_binary_and_child_failure(self):
+        from concurrent.futures import Future
+        from paid_model_settlement import NativeReadFailed
+        watch, _ = self.start_watch()
+        def sample():
+            watch.pending = Future()
+            watch._sample(watch.pending, None)
+            watch._collect()
+        with patch('paid_session_rewards.rpc', side_effect=[dict(sink=c*128) for c in 'aaab']):
+            sample()
+        with patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)):
+            with patch('paid_session_rewards.checked_file', side_effect=ValueError('private-input')):
+                sample()
+            with patch('paid_session_rewards.inspect_prepared', side_effect=NativeReadFailed('private-input')):
+                sample()
+        rows = [launch.read(watch.base / f'{i:03}.json') for i in range(3)]
+        self.assertEqual(rows, [dict(error=k, qualification=False) for k in
+                                ('TipMoved', 'WorkerBinaryChanged', 'NativeReadFailed')])
+
     def test_reward_watch_records_failure_without_argv_and_never_invokes_miner(self):
         watch, _ = self.start_watch()
         with self.assertRaisesRegex(ValueError, 'unexpected observation'):
