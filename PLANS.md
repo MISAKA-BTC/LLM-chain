@@ -4,7 +4,7 @@
 
 同一の無人運転で新規有償Claimを連続2件以上追跡し、指定EXEC到達、Panel開始待ち・完全再実行、4台での同一G14 Final、自然受賞、報酬拘束、次Jobを確認する。元期限・合意・安全条件と公開後の24時間・7日間の連続観測は維持する。[受入条件](docs/rfc/0020-devnet-release-and-migration.md#連続するjobの推論開始と累積義務の公開前判定)・[長時間の検証手順](scripts/drills/testnet_rfc_qualification.md)
 
-**2026-12-16　Testnet 11:59版の追跡**　公開 `2b67d21d6` の26件を継続追跡。6d1d321ccでオフライン521件成功。Macで31b1f4c99のMiner試験は容量保護でコンパイル中に停止。75fe75833を含む再検査は未実施。DAA 30717でMAD2未登録。1 sompi診断は実額での指定席充足を保証しない。Mac隔離用ソース `a1c82e84a` で認可再判定とCLI表示を検査。DAA 2120の保護台帳の隔離コピーを2回再起動し現行17件は一致。公開Original 2件は選択枝1,257ヘッダーの全親状態で通常Claim行を持たず、Courtで受領2件・Final 1件を確認。照会範囲の相違を記録し、当初の試験終了コード3を保存。空DBからのPruned・Archivalは別途未実証。[公開前の確認表](docs/maintenance/testnet12-release-checks-1216.md)・[検証記録](docs/maintenance/testnet12-feedback-1216.md)。Fence保留。
+**2026-12-16　Testnet 12:18版の追跡**　公開 `2b67d21d6` の26件を継続追跡。6d1d321ccでオフライン521件成功。Macで31b1f4c99のMiner試験は容量保護でコンパイル中に停止。登録時の2入力再確認、モデル照会の時点分離、費用署名前の実template再確認を追加。75fe75833を含むa6b51e477でMacのCLI検査から直列に再開。同期中断試験の実機適用は未完。DAA 30717でMAD2未登録。1 sompi診断は実額での指定席充足を保証しない。Mac隔離用ソース `a1c82e84a` で認可再判定とCLI表示を検査。DAA 2120の保護台帳の隔離コピーを2回再起動し現行17件は一致。公開Original 2件は選択枝1,257ヘッダーの全親状態で通常Claim行を持たず、Courtで受領2件・Final 1件を確認。照会範囲の相違を記録し、当初の試験終了コード3を保存。空DBからのPruned・Archivalは別途未実証。[公開前の確認表](docs/maintenance/testnet12-release-checks-1216.md)・[検証記録](docs/maintenance/testnet12-feedback-1216.md)。Fence保留。
 
 2026-12-16 JST　[公開監査26件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。合意46件、DAA2120の単独Archival起動・再開を通過。空DB同期・複数実機・配布SDKは未判定。隔離会期での実推論開始間隔は617.038304秒。Finalは2件中1件、自然受賞は0件。Fence・公開は保留。 [公開前の残件26件](docs/maintenance/testnet12-release-checks-1216.md)。
 
