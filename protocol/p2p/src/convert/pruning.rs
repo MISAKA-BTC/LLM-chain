@@ -170,13 +170,14 @@ impl ProofSendShape {
 
 pub(crate) fn trace_proof_send(send: u64, format: HeaderFormat, proof: &PruningPointProofMessage, response_id: u32) {
     let shape = ProofSendShape::new(proof, response_id);
+    let (stream, offset) = proof.page.as_ref().map_or((0, 0), |p| (p.stream_id, p.offset));
     let format = match format {
         HeaderFormat::Legacy => "legacy",
         HeaderFormat::Compressed => "compressed",
     };
     kaspa_core::memory_budget::transport_trace(format_args!(
         "event=pruning_proof send={send} paged={} header_format={format} response_field_bytes={} response_varint_bytes={} \
-         with_palw={} without_palw={} palw_bytes={} with_gc2={} level_count={} sent_per_level={:?}",
+         stream={stream} offset={offset} with_palw={} without_palw={} palw_bytes={} with_gc2={} level_count={} sent_per_level={:?}",
         proof.page.is_some(),
         shape.response_field_bytes,
         shape.response_varint_bytes,
@@ -317,7 +318,8 @@ impl ProofReceiver {
             }
             return Ok(Some(Versioned(self.format, msg).try_into()?));
         }
-        self.budget.charge(msg.encoded_len())?;
+        let proof_bytes = msg.encoded_len();
+        self.budget.charge(proof_bytes)?;
         let page = msg.page.ok_or(INVALID)?;
         if !msg.headers.is_empty()
             || page.stream_id != self.stream_id
@@ -344,6 +346,20 @@ impl ProofReceiver {
             self.proof[self.level].push(intern_header(&mut self.cache, header)?);
             self.offset += 1;
         }
+        // This is the canonical inner protobuf size already charged above. A
+        // decoded page does not imply lease validity, consensus or IBD success.
+        kaspa_core::memory_budget::transport_trace(format_args!(
+            "event=proof_page_decoded stream={} offset={} end={} page={} proof_bytes={} unique={} complete={} compressed={} levels={:?}",
+            self.stream_id,
+            page.offset,
+            self.offset,
+            self.budget.pages,
+            proof_bytes,
+            self.cache.len(),
+            self.offset == total,
+            matches!(self.format, HeaderFormat::Compressed),
+            if self.offset == total { self.lengths.as_slice() } else { &[] },
+        ));
         if self.offset == total {
             self.cache = HashMap::new();
             return Ok(Some(std::mem::take(&mut self.proof)));
