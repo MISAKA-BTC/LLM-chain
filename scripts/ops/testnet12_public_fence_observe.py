@@ -159,6 +159,9 @@ def _collect_once(peers, exposures, model_ids=None):
             if model_ids:
                 view[exposure].update(point=candidates["point"], nowDaa=reply["nowDaa"],
                                       exposureSompi=candidates["exposureSompi"])
+                if int(exposure) == gate.SERVICE_BOND_SOMPI:
+                    from testnet12_mad2_funding import capture
+                    view["mad2Funding"] = capture(peer, candidates, gate.OLD_CUT)
         return parent, view
 
     with ThreadPoolExecutor(4) as pool:
@@ -174,6 +177,7 @@ def _collect_once(peers, exposures, model_ids=None):
         result["additionalExposureSompi"] = int(exposures[2])
     gate.check_committee(result, before["checkpoint"], [])
     if model_ids:
+        result["admissionCaptureVersion"] = 2
         result["modelIds"] = list(model_ids)
     reasons = []
     summary = gate.authority_summary(result, origin[1], origin[0], gate.ORIGINAL_SERVICE_END, reasons)

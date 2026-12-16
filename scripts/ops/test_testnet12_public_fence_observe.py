@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import testnet12_public_fence_observe as probe
+import testnet12_mad2_funding as funding
 from test_testnet12_public_fence_preflight import snapshot
 
 
@@ -25,6 +26,11 @@ class Peer:
             self.cohort.reads += 1
             self.cohort.tip = OLD if self.cohort.reads == 1 else NEW
             return {"sink": self.cohort.tip}
+        if method == "getPalwAcceptanceReads":
+            coins = [dict(outpoint=point, present=True, amount=AMOUNT) for point in args["outpoints"]]
+            coins[-1].update(amount=funding.CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=funding.SCRIPT[4:],
+                             blockDaaScore=19852, isCoinbase=True)
+            return dict(available=True, sink=self.cohort.tip, virtualDaa=30639, reserveBalances=[], outpoints=coins)
         assert method == "getPalwFenceSchedule"
         tip = self.cohort.tip
         if args["view"] == "tb1-committee":
@@ -83,6 +89,91 @@ class CandidateObservations(unittest.TestCase):
         self.assertIs(models[NEW]["miningAuthorized"], False)
         self.assertEqual(models[ids[2]], {"status": "unavailable"})
         self.assertIn("incomplete_model_admission_observation", result["reasons"])
+
+    def service_capture(self):
+        # The public provisional TB1 order is 7/0/5/6. MAD2 uses 0/5/7/6.
+        roster = probe.pinned_document("testnet12-tb1-successor-public/candidate-bindings.json",
+                                       "232d7121f9c9b378747583e8e104f632a63bb19a039f85c48e8bb1fa7e5ee841")
+        self.cohort.overrides["seats"] = [{k: r[k] for k in ("operator", "transactionId", "index")}
+                                          for r in roster["seats"]]
+        return self.collect(None, [NEW])
+
+    def test_funding_matches_outpoints_not_provisional_indices(self):
+        report = self.service_capture()
+        review = report["authorityObservation"]["mad2Funding"]
+        self.assertEqual(review["requiredTotalSompi"], 80_661_332_052)
+        self.assertEqual([int(r["outpoint"].split(":")[1]) for r in review["seats"]], [0, 5, 7, 6])
+        self.assertEqual([r["commonCandidateOperator"] for r in review["seats"]],
+                         [self.cohort.overrides["seats"][i]["operator"] for i in [1, 2, 0, 3]])
+        self.assertTrue(review["consentFeeAmountScriptAndPriorDaaMatch"])
+        self.assertFalse(review["enrollmentEligibilityProven"])
+        self.assertFalse(review["ownerIndependenceProven"])
+        self.assertEqual(report["reasons"], ["no_mad2_authority_before_original_expiry"])
+
+    def test_new_capture_cannot_omit_funding_or_parent_history(self):
+        report = self.service_capture()
+        at, peers, _ = probe.gate.snapshot(report["before"])
+
+        def summary():
+            return probe.gate.authority_summary(report, peers, at, probe.gate.ORIGINAL_SERVICE_END, [])
+
+        with patch.dict(report, admissionCaptureVersion=True), self.assertRaises(ValueError):
+            summary()
+        for v in report["views"]:
+            del v["mad2Funding"]
+        with self.assertRaisesRegex(ValueError, "missing_service_funding_or_history"):
+            summary()
+        del report["admissionCaptureVersion"]
+        self.assertNotIn("mad2Funding", summary())
+        report = self.service_capture()
+        for p in report["committedParent"]:
+            del p["mad2History"]
+        with self.assertRaisesRegex(ValueError, "missing_service_funding_or_history"):
+            summary()
+
+    def test_funding_rejects_ambiguous_inventory(self):
+        self.service_capture()
+        seats = self.cohort.overrides["seats"]
+        for change in (dict(index=True), dict(operator=seats[1]["operator"]), dict(operator="invalid"),
+                       dict(index=seats[1]["index"])):
+            self.cohort.reads = 0
+            with patch.dict(seats[0], change), self.assertRaises(ValueError):
+                self.collect(None, [NEW])
+
+    def test_funding_rejects_unpinned_or_malformed_reads(self):
+        report = self.service_capture()
+        at, peers, virtual = probe.gate.snapshot(report["before"])
+        cp = report["before"]["checkpoint"]
+        view = report["views"][0]
+        data = view["mad2Funding"]
+        reply = data["reads"]
+        coins = reply["outpoints"]
+        for obj, change in ((reply, dict(sink=OLD)), (reply, dict(virtualDaa=30640)),
+                            (reply, dict(available=1)), (reply, dict(outpoints=coins[::-1])),
+                            (coins[0], dict(amount=True)), (coins[0], dict(present=False)),
+                            (data["pool"], dict(seats=[]))):
+            with patch.dict(obj, change), self.assertRaises(ValueError):
+                funding.review(data, view[str(AMOUNT)], cp, virtual, probe.gate.OLD_CUT, [])
+        coins[1]["amount"] += 1
+        with self.assertRaisesRegex(ValueError, "authority_views_disagree"):
+            probe.gate.authority_summary(report, peers, at, probe.gate.ORIGINAL_SERVICE_END, [])
+
+    def test_absent_underfunded_and_changed_fee_are_not_authorization(self):
+        view = self.collect(None, [NEW])
+        self.assertIn("mad2_service_bond_not_in_common_inventory", view["reasons"])
+        for v in view["views"]:
+            coins = v["mad2Funding"]["reads"]["outpoints"]
+            coins[0].update(present=False, amount=0)
+            coins[1]["amount"] = AMOUNT - 1
+            coins[-1]["scriptHex"] = "00"
+        at, peers, _ = probe.gate.snapshot(view["before"])
+        reasons = []
+        review = probe.gate.authority_summary(view, peers, at, probe.gate.ORIGINAL_SERVICE_END, reasons)["mad2Funding"]
+        self.assertIsNone(review["seats"][0]["amountSompi"])
+        self.assertEqual(review["seats"][1]["amountSompi"], AMOUNT - 1)
+        self.assertFalse(review["consentFeeAmountScriptAndPriorDaaMatch"])
+        self.assertIn("mad2_service_utxo_absent_or_below_principal", reasons)
+        self.assertIn("mad2_consent_fee_candidate_missing_or_changed", reasons)
 
     def test_parent_history_is_distinct_from_current_readiness(self):
         gate = probe.gate

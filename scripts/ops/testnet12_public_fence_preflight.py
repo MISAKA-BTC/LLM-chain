@@ -175,6 +175,11 @@ def authority_summary(capture, identity, not_before, until, reasons):
     require(len(views) == 4 and len({json.dumps(v, sort_keys=True, allow_nan=False) for v in views}) == 1,
             "authority_views_disagree")
     view = views[0]
+    version = capture.get("admissionCaptureVersion", 1)
+    require(uint(version) and version in (1, 2), "unsupported_admission_capture")
+    if version == 2:
+        require("modelIds" in capture and "mad2Funding" in view and "committedParent" in capture,
+                "missing_service_funding_or_history")
     tb1, mad = view["tb1"], view["mad2"]
     # palw_next_block_daa_for_reads prices admission at the next possible block.
     next_daa = max(virtual, min(cp["daa"] + 1, 2**64 - 1))
@@ -226,8 +231,12 @@ def authority_summary(capture, identity, not_before, until, reasons):
                                                 "original_service_term_expired" if next_daa >= until else None),
                      serviceBondSompi=SERVICE_BOND_SOMPI,
                      candidatesAtServiceBond=probes[str(SERVICE_BOND_SOMPI)], modelAdmissions=models)
+        if "mad2Funding" in view:
+            from testnet12_mad2_funding import review
+            extra["mad2Funding"] = review(view["mad2Funding"], view[str(SERVICE_BOND_SOMPI)], cp, virtual, OLD_CUT, reasons)
     if "modelIds" in capture and "committedParent" in capture:
         history = parent_history(check_committee(capture, cp, []), cp)
+        require(version == 1 or history is not None, "missing_service_funding_or_history")
         if history is not None:
             extra["parentMad2History"] = history
             if history["markersPresent"] and not mad["authorityEnrolled"]:
