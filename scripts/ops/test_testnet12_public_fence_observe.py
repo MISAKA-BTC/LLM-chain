@@ -1,6 +1,7 @@
 """Exercise the four-peer diagnostic without opening a real socket."""
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 import testnet12_public_fence_observe as probe
 import testnet12_mad2_funding as funding
+from assemble_testnet12_paid_profile import assemble
 from test_testnet12_public_fence_preflight import snapshot
 
 
@@ -69,9 +71,19 @@ class CandidateObservations(unittest.TestCase):
         self.peers = [Peer(self.cohort, i) for i in range(4)]
 
     def collect(self, amount=AMOUNT, models=None):
-        def selected(peers, tip, **kwargs):
-            return snapshot(30639, 30639, tip)
-        with patch.object(probe, "observe", selected), patch.object(probe, "read_committed_court_rows", return_value={b"unrelated": b"record"}):
+        def observed(peers, tip, **kwargs):
+            sample = snapshot(30639, 30639, tip)
+            if kwargs.get("include_parent_daa"):
+                sample["checkpoint"]["parentDaa"] = 30638
+            if kwargs.get("include_selected_daa"):
+                for node in sample["nodes"]:
+                    node["selectedDaa"] = 30639
+            return sample
+        def parent(peer, block):
+            self.assertEqual(block, "b"*128)
+            return dict(block=block, daa=30638, blue=30738)
+        with patch.object(probe, "observe", observed), patch.object(probe, "selected", parent), \
+                patch.object(probe, "read_committed_court_rows", return_value={b"unrelated": b"record"}):
             return probe.collect(self.peers, exposure_sompi=amount, model_ids=models)
 
     def test_model_probes_retry_as_a_group_at_the_service_amount(self):
@@ -130,6 +142,71 @@ class CandidateObservations(unittest.TestCase):
             del p["mad2History"]
         with self.assertRaisesRegex(ValueError, "missing_service_funding_or_history"):
             summary()
+
+    def test_parent_scores_must_match_the_authenticated_history_and_both_captures(self):
+        report = self.service_capture()
+        self.assertEqual(report["admissionCaptureVersion"], 3)
+        history = report["authorityObservation"]["parentMad2History"]
+        self.assertEqual((history["parent"], history["daa"], history["blue"]), ("b"*128, 30638, 30738))
+        self.assertFalse(history["enrollmentEligibilityProven"])
+        at, peers, _ = probe.gate.snapshot(report["before"])
+
+        def review(doc):
+            return probe.gate.authority_summary(doc, peers, at, probe.gate.ORIGINAL_SERVICE_END, [])
+
+        for change in (dict(block=NEW), dict(daa=30639), dict(daa=30638.0), dict(blue=30739), dict(blue=True)):
+            doc = deepcopy(report)
+            for parent in doc["committedParent"]:
+                parent["selectedParent"].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "mad2_parent"):
+                review(doc)
+        doc = deepcopy(report)
+        doc["committedParent"][0]["selectedParent"]["blue"] -= 1
+        with self.assertRaisesRegex(ValueError, "parent_views_disagree"):
+            review(doc)
+        for side in ("before", "after"):
+            doc = deepcopy(report)
+            doc[side]["nodes"][1]["selectedDaa"] += 1
+            with self.assertRaisesRegex(ValueError, "mad2_parent_header_mismatch"):
+                review(doc)
+            doc = deepcopy(report)
+            doc[side]["checkpoint"]["parentDaa"] = 30638.0
+            with self.assertRaisesRegex(ValueError, "mad2_parent_header_mismatch"):
+                review(doc)
+        for parent in report["committedParent"]:
+            del parent["selectedParent"]
+        with self.assertRaisesRegex(ValueError, "missing_mad2_parent_scores"):
+            review(report)
+        report["admissionCaptureVersion"] = 2
+        self.assertNotIn("daa", review(report)["parentMad2History"])
+
+    def test_first_enrollment_expiry_uses_parent_not_the_tip_or_next_block(self):
+        report = self.service_capture()
+        manifest = probe.ROOT / "docs/evidence/palw/testnet12-mad2-service-seats-public.json"
+        profile = assemble(probe.gate.OLD_CUT, manifest.read_bytes())
+        del report["authorityObservation"]
+        for daa, expired in ((28713, False), (28714, True)):
+            for side in ("before", "after"):
+                report[side]["checkpoint"]["parentDaa"] = daa
+            for parent in report["committedParent"]:
+                parent["selectedParent"]["daa"] = daa
+            diagnostic = probe.gate.mad2_diagnostic(profile, report)
+            first = diagnostic["authorityChecks"]["firstEnrollment"]
+            self.assertTrue(diagnostic["authorityObservation"]["originalTermExpiredAtNextDaa"])
+            self.assertIs(first["originalTermExpiredAtCommittedParent"], expired)
+            self.assertFalse(first["parentHistoryMarkersPresent"])
+            self.assertFalse(first["crossingParentVerified"])
+            self.assertFalse(first["enrollmentEligibilityProven"])
+        report["admissionCaptureVersion"] = 2
+        for parent in report["committedParent"]:
+            del parent["selectedParent"]
+        diagnostic = probe.gate.mad2_diagnostic(profile, report)
+        self.assertIsNone(diagnostic["authorityChecks"]["firstEnrollment"]["originalTermExpiredAtCommittedParent"])
+        # Saved JSON does not share nested dictionaries with the source rows.
+        report["authorityObservation"] = deepcopy(diagnostic["authorityObservation"])
+        report["authorityObservation"]["parentMad2History"]["counts"]["registration"] = False
+        with self.assertRaisesRegex(ValueError, "mad2_summary_changed"):
+            probe.gate.mad2_diagnostic(profile, report)
 
     def test_funding_rejects_ambiguous_inventory(self):
         self.service_capture()
@@ -212,6 +289,7 @@ class CandidateObservations(unittest.TestCase):
 
     def test_model_read_requires_matching_clock_tip_authority_and_identity(self):
         for change in (dict(selectedBlock=OLD), dict(selectedDaa=30638), dict(nowDaa=30641),
+                       dict(selectedDaa=30639.0), dict(nowDaa=30640.0),
                        dict(authorityEnrolled=True, authority={}), dict(model={"model": OLD})):
             self.cohort.reads = 0
             self.cohort.admission_override = change

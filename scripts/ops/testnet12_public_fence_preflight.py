@@ -101,6 +101,20 @@ def parent_history(row, cp):
                 markersPresent=any(counts.values()), enrollmentEligibilityProven=False)
 
 
+def committed_parent_scores(row, capture):
+    """Compare four selected parent headers with both child carriage reads."""
+    point = row.get("selectedParent")
+    require(isinstance(point, dict) and uint(point.get("daa")) and uint(point.get("blue")),
+            "missing_mad2_parent_scores")
+    for sample in (capture["before"], capture["after"]):
+        cp = sample["checkpoint"]
+        require(point.get("block") == cp["parent"] and uint(cp.get("parentDaa"))
+                and point["daa"] == cp["parentDaa"] <= cp["daa"] and point["blue"] < cp["blue"]
+                and all(uint(n.get("selectedDaa")) and n["selectedDaa"] == cp["daa"] for n in sample["nodes"]),
+                "mad2_parent_header_mismatch")
+    return dict(daa=point["daa"], blue=point["blue"])
+
+
 def check_committee(live, cp, reasons):
     facts = live["committedParent"]
     require(isinstance(facts, list) and len(facts) == 4, "expected_four_parent_views")
@@ -109,7 +123,8 @@ def check_committee(live, cp, reasons):
     row = facts[0]
     require(uint(row["count"]) and row["count"] > 0, "missing_committed_rows")
     view = row["committee"]
-    require(view["network"] == "testnet-12" and view["commonRolesActivationDaa"] == OLD_CUT
+    require(view["network"] == "testnet-12" and all(uint(view[k]) for k in
+            ("nowDaa", "selectedTipBlueScore", "commonRolesActivationDaa")) and view["commonRolesActivationDaa"] == OLD_CUT
             and view["selectedTip"] == cp["block"] and view["selectedTipBlueScore"] == cp["blue"]
             and view["nowDaa"] == cp["daa"], "committee_checkpoint_mismatch")
     recovery = recovery_observation(view["initialRecovery"])
@@ -187,7 +202,8 @@ def model_summary(ids, readings, mad):
             result[key] = row
             continue
         check_authority_receipt(row)
-        require(all(row[k] == mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa",
+        require(uint(row["selectedDaa"]) and uint(row["nowDaa"])
+                and all(row[k] == mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa",
                                               "authorityEnrolled", "authority"))
                 and row["authorityEnrolled"] is mad["authorityEnrolled"]
                 and row["model"]["model"] == key, "model_point_or_authority_mismatch")
@@ -217,14 +233,15 @@ def authority_summary(capture, identity, not_before, until, reasons):
             "authority_views_disagree")
     view = views[0]
     version = capture.get("admissionCaptureVersion", 1)
-    require(uint(version) and version in (1, 2), "unsupported_admission_capture")
-    if version == 2:
+    require(uint(version) and version in (1, 2, 3), "unsupported_admission_capture")
+    if version >= 2:
         require("modelIds" in capture and "mad2Funding" in view and "committedParent" in capture,
                 "missing_service_funding_or_history")
     tb1, mad = view["tb1"], view["mad2"]
     # palw_next_block_daa_for_reads prices admission at the next possible block.
     next_daa = max(virtual, min(cp["daa"] + 1, 2**64 - 1))
-    require(tb1["nowDaa"] == mad["selectedDaa"] == cp["daa"] and mad["nowDaa"] == next_daa
+    require(all(uint(v) for v in (tb1["nowDaa"], tb1["commonRolesActivationDaa"], mad["selectedDaa"], mad["nowDaa"]))
+            and tb1["nowDaa"] == mad["selectedDaa"] == cp["daa"] and mad["nowDaa"] == next_daa
             and tb1["selectedTip"] == mad["selectedBlock"] == cp["block"]
             and tb1["commonRolesActivationDaa"] == OLD_CUT and tb1["timingInput"] == "verified_plan"
             and mad["kind"] == "palwMad2Admission", "authority_tip_or_plan_mismatch")
@@ -247,7 +264,7 @@ def authority_summary(capture, identity, not_before, until, reasons):
     for exposure in exposures:
         entry = view[exposure]
         if "modelIds" in capture:
-            require(entry["point"] == cp["block"] and entry["nowDaa"] == cp["daa"]
+            require(entry["point"] == cp["block"] and uint(entry["nowDaa"]) and entry["nowDaa"] == cp["daa"]
                     and uint(entry["exposureSompi"]) and entry["exposureSompi"] == int(exposure),
                     "candidate_capture_mismatch")
         require(entry["active"] is True and uint(entry["seats"]) and entry["seats"] <= 4096
@@ -275,9 +292,12 @@ def authority_summary(capture, identity, not_before, until, reasons):
             from testnet12_mad2_funding import review
             extra["mad2Funding"] = review(view["mad2Funding"], view[str(SERVICE_BOND_SOMPI)], cp, virtual, OLD_CUT, reasons)
     if "modelIds" in capture and "committedParent" in capture:
-        history = parent_history(check_committee(capture, cp, []), cp)
+        parent = check_committee(capture, cp, [])
+        history = parent_history(parent, cp)
         require(version == 1 or history is not None, "missing_service_funding_or_history")
         if history is not None:
+            if version == 3:
+                history.update(committed_parent_scores(parent, capture))
             extra["parentMad2History"] = history
             if history["markersPresent"] and not mad["authorityEnrolled"]:
                 reasons.append("parent_mad2_history_requires_review")
@@ -305,13 +325,22 @@ def mad2_diagnostic(profile, live):
     require(json.dumps(recovery, sort_keys=True, allow_nan=False) ==
             json.dumps(live["views"][0]["tb1"]["initialRecovery"], sort_keys=True, allow_nan=False),
             "committee_recovery_mismatch")
-    require(live.get("authorityObservation", summary) == summary and live.get("reasons", reasons) == reasons,
+    require(json.dumps(live.get("authorityObservation", summary), sort_keys=True, allow_nan=False) ==
+            json.dumps(summary, sort_keys=True, allow_nan=False) and live.get("reasons", reasons) == reasons,
             "mad2_summary_changed")
     # Preserve the existing capture schema. These are derived at review
     # time so a v1/v2 capture with a stored summary can still be replayed.
     receipt = live["views"][0]["mad2"]["authority"]
     models = summary["modelAdmissions"]
+    history = summary.get("parentMad2History", {})
+    # A historical parent cannot authenticate a future activation. The
+    # original term must have ended at that parent, not merely at nextDaa.
+    expired = history["daa"] >= ORIGINAL_SERVICE_END if "daa" in history else None
+    first = dict(originalTermExpiredAtCommittedParent=expired,
+                 parentHistoryMarkersPresent=history.get("markersPresent"),
+                 crossingParentVerified=False, enrollmentEligibilityProven=False)
     checks = dict(tb1InitialRecovery=recovery_observation(recovery),
+                  firstEnrollment=first,
                   matchesConfiguredPolicy=None if receipt is None else receipt["policy"] == governance["policy_id"],
                   currentServiceTermVerified=False, producerEligibilityVerified=False,
                   effectiveYes=sum(row.get("effectiveAdmissionYes") is True for row in models.values()),

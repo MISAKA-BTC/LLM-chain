@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/drills"))
 from misaka_wrpc_json import WsRpc
 from paid_devnet_resume import read_view, read_committed_court_rows
-from palw_fleet_pin import observe
+from palw_fleet_pin import observe, selected
 
 
 def pinned_document(name, expected):
@@ -122,14 +122,19 @@ def _collect_once(peers, exposures, model_ids=None):
     roster = pinned_document("testnet12-tb1-successor-public/candidate-bindings.json",
                              "232d7121f9c9b378747583e8e104f632a63bb19a039f85c48e8bb1fa7e5ee841")
     block = peers[0].call("getBlockDagInfo")["sink"]
+    scores = dict(include_selected_daa=True, include_parent_daa=True) if model_ids else {}
     with ThreadPoolExecutor(4) as pool:
-        before = observe(peers, block, map_peers=pool.map)
+        before = observe(peers, block, map_peers=pool.map, **scores)
     origin = gate.snapshot(before)
 
     def read(peer):
         rows = read_committed_court_rows(peer, before["checkpoint"])
         parent = committed_parent(rows)
         if model_ids:
+            # The child commits the parent's PALW root. Its own DAA and Blue
+            # cannot be substituted for the parent's scores.
+            header = selected(peer, before["checkpoint"]["parent"])
+            parent["selectedParent"] = {k: header[k] for k in ("block", "daa", "blue")}
             parent["mad2History"] = gate.history_counts(rows)
         tb1 = read_view(peer, "tb1-committee", plan["planBorshHex"])
         parent["committee"] = {k: tb1[k] for k in ("commonRolesActivationDaa", "network", "nowDaa",
@@ -168,7 +173,7 @@ def _collect_once(peers, exposures, model_ids=None):
         facts = list(pool.map(read, peers))
         if None in facts:
             return None
-        after = observe(peers, block, map_peers=pool.map)
+        after = observe(peers, block, map_peers=pool.map, **scores)
     gate.require(origin[1:] == gate.snapshot(after)[1:] and before["checkpoint"] == after["checkpoint"],
                  "observation_changed")
     result = dict(diagnosticOnly=True, before=before, after=after, committedParent=[r[0] for r in facts],
@@ -177,7 +182,7 @@ def _collect_once(peers, exposures, model_ids=None):
         result["additionalExposureSompi"] = int(exposures[2])
     gate.check_committee(result, before["checkpoint"], [])
     if model_ids:
-        result["admissionCaptureVersion"] = 2
+        result["admissionCaptureVersion"] = 3
         result["modelIds"] = list(model_ids)
     reasons = []
     summary = gate.authority_summary(result, origin[1], origin[0], gate.ORIGINAL_SERVICE_END, reasons)
