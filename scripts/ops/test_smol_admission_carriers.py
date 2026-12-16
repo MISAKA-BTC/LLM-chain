@@ -593,7 +593,7 @@ class FundingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'locked or reserved'):
             spendable(rpc, fees, (CONSENT_FEE_INPUT,))
 
-    def prepare_enrollment(self, db, change=None):
+    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, parent_change=None, tip_change=None):
         # No key, node or signer. Use the real funding checks, packet and journal.
         def outpoint(source):
             txid, index = source.split(':')
@@ -606,6 +606,7 @@ class FundingTests(unittest.TestCase):
                                request=db.parent/'request', manifest=db.parent/'manifest', candidate=db.parent/'candidate',
                                bond_consent_transaction=db.parent/'support', cli=db.parent/'cli', borsh_port=1)
         args.request.write_text(json.dumps(dict(point=primary)))
+        args.cli.write_bytes(b'legacy' if old_cli else b'current')
 
         def carrier(tag, point, value):
             return dict(payload=tag.hex(), subnetworkId='4b' + '00'*19,
@@ -619,12 +620,36 @@ class FundingTests(unittest.TestCase):
         args.candidate.write_text('{}')
         envelope = dict(source_parent=parent, pinned_block=tip, genesis=TESTNET12_GENESIS,
                         transactions=[enrollment, support])
-        reviewed = dict(fundedGovernanceActive=True, daa=100, coinbaseSpendMaturityDaa=2,
-                        policy=1, version=1, rosterMarker='b1'*64)
+        reviewed = dict(fundedGovernanceActive=True, daa=100, reviewDaa=100, coinbaseSpendMaturityDaa=2,
+                        policy=1, version=1, rosterMarker='b1'*64, plan='b2'*64, selectedParent=parent,
+                        migrationActivationDaa=90, commonAdmissionActive=True, marketMigrationActive=True,
+                        authorityEnrolled=False, serviceUntilExclusive=4186 if legacy else 102,
+                        committeeConsentTransactionPresent=False, marketAndAuthorityPreflightPassed=False,
+                        genesisHash=TESTNET12_GENESIS, consensusParamsId='ba'*32, consensusScheduleId='bb'*32,
+                        bindingReview={'inventory': INVENTORY, 'container': CONTAINER, 'class': CLASS,
+                                       'registeredHex64MarketEligible': True,
+                                       'activeRegistrant': dict(outpoint=REGISTRANT_BOND, address=ADDRESS)})
+        if not legacy:
+            reviewed['enrollmentEligibilityError'] = None
+        reviewed.update(parent_change or {})
+        current = dict(reviewed, reviewDaa=101, committeeConsentTransactionPresent=True,
+                       marketAndAuthorityPreflightPassed=True)
+        current['enrollmentEligibilityError'] = None
+        current.update(tip_change or {})
         issued = False
+
+        def review(command):
+            self.assertIn('review-mad2-enrollment', command)
+            self.assertNotIn('--funding', command)
+            self.assertEqual(command[command.index('--pinned-block') + 1], tip)
+            combined = Path(command[command.index('--manifest') + 1])
+            self.assertEqual(json.loads(combined.read_bytes())['bondConsentTransaction'], support)
+            return json.dumps(current)
 
         def builder(command, **options):
             nonlocal issued
+            self.assertFalse(old_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
+            self.assertIn('fund-mad2-enrollment', command)
             self.assertFalse(issued)
             issued = True
             Path(command[-1]).write_text(json.dumps(envelope))
@@ -633,6 +658,9 @@ class FundingTests(unittest.TestCase):
 
         def call(method, params):
             fault = change if issued else None
+            if method == 'getBlock':
+                self.assertEqual(params['hash'], tip)
+                return dict(block=dict(header=dict(hash=tip, daaScore=101)))
             if method == 'getUtxosByAddresses':
                 def coin(point, value):
                     return dict(outpoint=point, utxoEntry=dict(amount=value, scriptPublicKey=SCRIPT,
@@ -661,6 +689,8 @@ class FundingTests(unittest.TestCase):
               patch('smol_admission_carriers.review_admission', return_value=reviewed),
               patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
               patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
+              patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'current').hexdigest()),
+              patch('smol_admission_carriers.subprocess.check_output', side_effect=review),
               patch('smol_admission_carriers.subprocess.run', side_effect=builder)):
             result = prepare(args, rpc)
         self.assertTrue(issued)
@@ -669,8 +699,34 @@ class FundingTests(unittest.TestCase):
         self.assertEqual(lookup(db, 'enrollment'), dict(txid='c1'*64, outpoint=source, fee=43))
 
     def test_prepare_keeps_both_inputs_through_enrollment_and_recovery(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.prepare_enrollment(Path(tmp)/'journal.db')
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp:
+                self.prepare_enrollment(Path(tmp)/'journal.db', legacy=legacy)
+
+    def test_enrollment_rejects_expiry_or_ineligibility_before_fee_signing(self):
+        for changes in (
+            dict(old_cli=True, legacy=True),
+            dict(parent_change=dict(serviceUntilExclusive=100)),
+            dict(parent_change=dict(serviceUntilExclusive=101)),  # parent open, selected header closed
+            dict(parent_change=dict(reviewDaa=101)),
+            dict(parent_change=dict(enrollmentEligibilityError='boundary not committed')),
+            dict(legacy=True, parent_change=dict(serviceUntilExclusive=102)),
+            dict(tip_change=dict(reviewDaa=100)),
+            dict(tip_change=dict(serviceUntilExclusive=True)),
+            dict(tip_change=dict(enrollmentEligibilityError='already used')),
+            dict(tip_change=dict(committeeConsentTransactionPresent=False)),
+            dict(tip_change=dict(marketAndAuthorityPreflightPassed=False)),
+            dict(tip_change=dict(authorityEnrolled=True)),
+            dict(tip_change=dict(bindingReview={'inventory': INVENTORY, 'class': CLASS, 'container': CONTAINER,
+                                                'registeredHex64MarketEligible': True, 'activeRegistrant': None})),
+            dict(tip_change=dict(selectedParent='ff'*64)),
+            dict(tip_change=dict(consensusScheduleId='cc'*32)),
+        ):
+            with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'MAD2'):
+                    self.prepare_enrollment(db, **changes)
+                self.assertFalse(db.exists())
 
     def test_prepare_rechecks_consent_and_registration_before_reserving(self):
         for change, reason in [('missing', 'funding changed'), ('amount', 'funding changed'),

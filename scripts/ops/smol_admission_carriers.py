@@ -28,6 +28,9 @@ CLASS = 'f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854
 INVENTORY = 'd1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81'
 CONTAINER = '2a8a0644ee4501c379637c06b335ea558a0e092b78d267f0c1af1d2c5e338405aecc3bf5d589a0ea484c4568ac7e2ab3329f73aa1588c14e367693b0bb30e7be'
 ROLLOUT_MANIFEST = 'dc13a3c372ca5553f83ea5f891589bc0fa0b9a34eac0bcc92da92926c6b11405'
+# Linux RC1 d423c70c4 checks the candidate DAA and committee collateral
+# before fee signing. Older CLI reports cannot attest to that ordering.
+ENROLLMENT_CLI_SHA256 = '01f4bcd3e9030a18ef48048f894bbb754e91e45734f28e3bc5741312215a75a3'
 SERVICE_MANIFEST = 'd87b7d09654c1cce7e19abb7eafbd4a84a64edbc8129c83cb22c65f5c028b434'
 MANIFEST_DIGESTS = (ROLLOUT_MANIFEST, SERVICE_MANIFEST, '9c52ed50f8e91a00900770a48008693c7d85ff4b4e3b4845888ebe9d1d43ee87')
 CANDIDATE = '651696893bd17042a94bfb61902b1c0a621cf3de18749203f588b10b51bb631a'
@@ -353,6 +356,27 @@ def binding_preflight(args, rpc):
                 bindingReview=review['bindingReview'])
 
 
+def check_enrollment_window(review, daa):
+    require(type(daa) is int and 0 <= daa < 2**64 and type(review.get('daa')) is int
+            and 0 <= review['daa'] <= daa and type(review.get('reviewDaa')) is int
+            and review['reviewDaa'] == daa, 'MAD2 review clock differs')
+    require(review.get('enrollmentEligibilityError') is None and review.get('fundedGovernanceActive') is True
+            and review.get('authorityEnrolled') is False and review.get('commonAdmissionActive') is True
+            and review.get('marketMigrationActive') is True, 'MAD2 enrollment ineligible')
+    end = review.get('serviceUntilExclusive')
+    require(type(end) is int and daa < end < 2**64, 'MAD2 service window expired or unknown')
+    # The legacy builder predates eligibility diagnostics and only knows the original term.
+    if 'enrollmentEligibilityError' not in review:
+        cut = review.get('migrationActivationDaa')
+        require(type(cut) is int and cut <= daa and end == cut + 4096, 'unknown MAD2 enrollment contract')
+
+
+def check_enrollment_cli(path):
+    with path.open('rb') as stream:
+        require(hashlib.file_digest(stream, 'sha256').hexdigest() == ENROLLMENT_CLI_SHA256,
+                'MAD2 fee signing requires the reviewed Linux RC1 CLI')
+
+
 def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
     require(args.cli and args.borsh_port and args.bond_consent_transaction,
             'funded enrollment requires --cli, --borsh-port and separately signed --bond-consent-transaction')
@@ -381,9 +405,30 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
     combined = directory / 'funded-committee.json'
     combined.write_text(json.dumps({**base, 'bondConsentTransaction': support}))
     output = directory / 'enrollment-packet.json'
-    cmd = [str(args.cli.resolve()), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}',
-           'mining', 'fund-mad2-enrollment', '--pinned-block', tip, '--manifest', str(combined), '--class', CLASS,
-           '--expected-container-root', CONTAINER, '--funding', str(funding), '--output-packet', str(output)]
+    binary = args.cli.resolve(strict=True)
+    check_enrollment_cli(binary)
+    cli = [str(binary), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}', 'mining']
+    selection = ['--pinned-block', tip, '--manifest', str(combined), '--class', CLASS]
+    # The fixture reads the carriage parent without consent. Only the ordinary
+    # CLI reviews the combined manifest at the selected header's actual DAA.
+    head = block(rpc, tip)['header']
+    current = json.loads(subprocess.check_output(cli + ['review-mad2-enrollment'] + selection))
+    check_enrollment_window(current, head['daaScore'])
+    require(head['hash'] == tip and 'enrollmentEligibilityError' in current
+            and current.get('committeeConsentTransactionPresent') is True
+            and current.get('marketAndAuthorityPreflightPassed') is True
+            and current.get('selectedParent') == args.parent
+            and all(k in current and type(current[k]) is type(reviewed[k]) and current[k] == reviewed[k]
+                    for k in ('daa', 'genesisHash', 'consensusParamsId', 'consensusScheduleId',
+                              'plan', 'policy', 'version', 'rosterMarker', 'serviceUntilExclusive')),
+            'MAD2 selected enrollment review differs or is not ready')
+    check_binding(current, 'enrollment')
+    require(current['bindingReview'].get('registeredHex64MarketEligible') is True
+            and current['bindingReview'].get('activeRegistrant') == dict(outpoint=REGISTRANT_BOND, address=ADDRESS),
+            'MAD2 enrollment requires the approved active SmolLM2 registrant')
+    cmd = cli + ['fund-mad2-enrollment'] + selection + [
+        '--expected-container-root', CONTAINER, '--funding', str(funding), '--output-packet', str(output)]
+    check_enrollment_cli(binary)
     receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     envelope = json.loads(output.read_bytes())
     signed = envelope['transactions']
@@ -452,7 +497,7 @@ def prepare(args, rpc):
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         if args.stage == 'enrollment':
-            require(reviewed.get('fundedGovernanceActive') is True, 'funded MAD2 governance is required at the public cut')
+            check_enrollment_window(reviewed, daa)
             result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory)
         else:
             cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
@@ -758,7 +803,7 @@ def main():
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
-    parser.add_argument('--cli', type=Path, help='regular misaka CLI for funded public enrollment')
+    parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for funded public enrollment')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
     parser.add_argument('--db', type=Path)
