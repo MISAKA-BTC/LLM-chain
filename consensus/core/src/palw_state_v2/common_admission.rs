@@ -150,6 +150,34 @@ impl PalwChainStateV2 {
         self.bmr1_retirement(model).is_none() && self.model_authorized_at_cut(model, daa, cut) && !self.retirement_review(model).is_some_and(|r| r.active(daa))
     }
 
+    /// A worker may wait for another selected point under the same signed registration.
+    /// This neither authorizes work nor extends the intake window. Recheck all admission
+    /// conditions (including the producer bond) against the new candidate before mining.
+    pub fn model_mining_temporarily_paused_at_cut(
+        &self, model: Hash64, artifact: Hash64, accepted: Hash64, descriptor: Hash64, daa: u64, cut: Option<u64>,
+    ) -> bool {
+        if !cut.is_some_and(|at| daa >= at)
+            || !self.class(&model).is_some_and(|row| row.artifact_root == artifact && matches!(row.status, PalwClassStatusV2::Active))
+            || self.bmr1_retirement(model).is_some()
+            || self.retired_artifact(artifact)
+            || self.model_line(&model).is_some_and(|line| line.retired_daa.is_some())
+            || self.model_mining_authorized_at_cut(model, daa, cut)
+        {
+            return false;
+        }
+        let Some((block, vote)) = self.effective_admission_receipt_at_cut(model, daa, cut) else { return false };
+        if block != accepted || !vote.yes || vote.proposal.model != model || vote.proposal.artifact_root != artifact
+            || vote.proposal.descriptor != descriptor || self.common_admission_conflict(vote.anchor).is_some()
+        {
+            return false;
+        }
+        let safety: Option<(Hash64, u64, u64)> =
+            self.kernel_route.as_ref().and_then(|r| r.aux_row(TABLE, &key(b's', &model.as_bytes())));
+        safety.is_some_and(|(_, _, count)| count > 0)
+            || self.model_burn_receipt(model).is_some_and(|r| r.class() == model && r.paused())
+            || self.retirement_review(model).is_some_and(|r| r.terms.model == model && r.terms.artifact == artifact && r.active(daa))
+    }
+
     /// Resolve the immutable registration and active execution contract on this branch.
     /// The profile binds the full ruleset, including its activation schedule.
     pub fn model_safety_scope(&self, model: Hash64, params: &crate::config::params::Params, daa: u64) -> Option<(Hash64, Hash64)> {

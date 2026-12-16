@@ -1,19 +1,16 @@
 use super::*;
 use crate::palw_tb1::mad2_admission::{AdmissionDecision, AdmissionProposal};
 
-#[test]
-fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
-    let p = params();
-    let mut parent = PalwChainStateV2::genesis();
+fn install_admission_route(parent: &mut PalwChainStateV2) {
     parent.kernel_route = Some(crate::palw_kernel_route_v1::PalwKernelRouteStateV1::new(
         crate::palw_kernel_route_v1::palw_kernel_route_policy_v1(h64(1), h64(2)),
         None,
         misaka_palw_kernel::rows::LedgerScalarsV1 { daa: 1, burned: 0 },
     ));
-    let opening = ctx(10, 10, 10);
-    let first = ctx(11, 11, 11);
-    let second = ctx(12, 12, 12);
-    let proposal = AdmissionProposal {
+}
+
+fn admission_proposal() -> AdmissionProposal {
+    AdmissionProposal {
         proposal_id: h64(20),
         model: h64(21),
         artifact_root: h64(22),
@@ -26,7 +23,18 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
         policy_version: 1,
         generation: 1,
         deadline_exclusive: 20,
-    };
+    }
+}
+
+#[test]
+fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
+    let p = params();
+    let mut parent = PalwChainStateV2::genesis();
+    install_admission_route(&mut parent);
+    let opening = ctx(10, 10, 10);
+    let first = ctx(11, 11, 11);
+    let second = ctx(12, 12, 12);
+    let proposal = admission_proposal();
     for yes in [true, false] {
         let decision = AdmissionDecision { anchor: opening.block, proposal, yes, marker: [31; 64] };
         let opposite = AdmissionDecision { yes: !yes, marker: [32; 64], ..decision };
@@ -81,6 +89,98 @@ fn opposing_decisions_hold_only_the_signed_generation_inside_its_deadline() {
         common_admission::record_conflict(&mut b, &point, &opposite).unwrap();
         assert_eq!(b.state.effective_admission_at_cut(proposal.model, 15, Some(10)), remaining);
     }
+}
+
+#[test]
+fn temporary_mining_pause_requires_the_same_live_approval_and_a_reversible_hold() {
+    use crate::palw_model_pause_v1::ModelPauseModeV1;
+    use crate::palw_tb1::mad2_admission::{control::{Action, Control}, review};
+    use super::super::qf1_terminal_court::{TABLE, key};
+
+    let (mut parent, p, classes) = chain_with_classes(2, 1_000_000);
+    install_admission_route(&mut parent);
+    let model = classes[1];
+    let artifact = parent.class(&model).unwrap().artifact_root;
+    let proposal = AdmissionProposal { model, artifact_root: artifact, ..admission_proposal() };
+    let opening = ctx(10, 10, 10);
+    let first = ctx(11, 11, 11);
+    let decision = AdmissionDecision { anchor: opening.block, proposal, yes: true, marker: [31; 64] };
+    let cut = Some(11);
+    let extras = PalwTransitionExtrasV1 { current_protocol_cut: cut, ..Default::default() };
+    let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+    let paused = |state: &PalwChainStateV2, daa| {
+        state.model_mining_temporarily_paused_at_cut(model, artifact, first.block, proposal.descriptor, daa, cut)
+    };
+    common_admission::record_opening(&mut b, &opening, &proposal).unwrap();
+    common_admission::record_decision(&mut b, &first, &decision).unwrap();
+    common_admission::link_live_approval(&mut b, model, first.block).unwrap();
+    assert!(b.state.model_mining_authorized_at_cut(model, 11, cut));
+    assert!(!paused(&b.state, 11));
+
+    let stop = Control {
+        model, artifact, policy: proposal.policy, version: 1, parent: first.block, predecessor: None,
+        sequence: 1, deadline: 20, action: Action::Stop { cause: h64(40) },
+    };
+    let stopped = ctx(12, 12, 12);
+    common_admission::apply_safety(&mut b, &stopped, &stop).unwrap();
+    assert!(!b.state.model_mining_authorized_at_cut(model, 12, cut));
+    assert!(paused(&b.state, 12));
+    for (root, block, descriptor, fence) in [
+        (artifact, first.block, proposal.descriptor, None),
+        (artifact, first.block, proposal.descriptor, Some(13)),
+        (h64(41), first.block, proposal.descriptor, cut),
+        (artifact, h64(42), proposal.descriptor, cut),
+        (artifact, first.block, h64(43), cut),
+    ] {
+        assert!(!b.state.model_mining_temporarily_paused_at_cut(model, root, block, descriptor, 12, fence));
+    }
+    let release = Control {
+        action: Action::Release { stop: stopped.block }, sequence: 2, parent: stopped.block,
+        predecessor: Some(stopped.block), ..stop
+    };
+    common_admission::apply_safety(&mut b, &ctx(13, 13, 13), &release).unwrap();
+    assert!(b.state.model_mining_authorized_at_cut(model, 13, cut));
+    assert!(!paused(&b.state, 13));
+
+    // Read the selected rows at the exclusive review boundary and across a
+    // funded pause/resume. This tests the reader, not carrier authorization.
+    let review = review::Record {
+        block: h64(14),
+        terms: review::Terms {
+            action: review::Action::Open, case_id: h64(44), model, artifact, parent: h64(13),
+            predecessor: None, sequence: 1, deadline: 15,
+        },
+    };
+    b.write_kernel_row_encoded_v1(TABLE, &key(b'Y', &model.as_bytes()), Some(&review)).unwrap();
+    assert!(paused(&b.state, 14));
+    assert!(!paused(&b.state, 15));
+    assert!(b.state.model_mining_authorized_at_cut(model, 15, cut));
+    for (generation, mode, expected) in [(1u64, ModelPauseModeV1::Paused, true), (2, ModelPauseModeV1::Active, false)] {
+        let row = (model, artifact, generation, mode, h64(50 + generation));
+        b.write_kernel_row_encoded_v1(TABLE, &key(b'u', &model.as_bytes()), Some(&row)).unwrap();
+        assert_eq!(paused(&b.state, 15), expected);
+    }
+
+    let next = Control { parent: h64(15), predecessor: Some(h64(13)), sequence: 3, ..stop };
+    common_admission::apply_safety(&mut b, &ctx(16, 16, 16), &next).unwrap();
+    assert!(paused(&b.state, 16));
+    let active = b.state.class(&model).unwrap().clone();
+    b.write_class(model, Some(PalwClassStateV2 { status: PalwClassStatusV2::Frozen { since_daa: 16 }, ..active.clone() })).unwrap();
+    assert!(!paused(&b.state, 16));
+    b.write_class(model, Some(PalwClassStateV2 { artifact_root: h64(45), ..active.clone() })).unwrap();
+    assert!(!paused(&b.state, 16));
+    b.write_class(model, Some(active)).unwrap();
+    let retired_key = [b"BMR1/retired-root/".as_slice(), artifact.as_byte_slice()].concat();
+    b.write_kernel_row_encoded_v1(TABLE, &retired_key, Some(&model)).unwrap();
+    assert!(!paused(&b.state, 16));
+    b.write_kernel_row_encoded_v1(TABLE, &retired_key, None::<&Hash64>).unwrap();
+    assert!(paused(&b.state, 16));
+    let opposite = AdmissionDecision { yes: false, marker: [32; 64], ..decision };
+    common_admission::record_conflict(&mut b, &ctx(17, 17, 17), &opposite).unwrap();
+    assert!(!paused(&b.state, 17));
+    // A stale pointer must not conceal the opposing quorum on the same anchor.
+    common_admission::link_live_approval(&mut b, model, first.block).unwrap();
+    assert!(!paused(&b.state, 17));
 }
 
 #[test]
