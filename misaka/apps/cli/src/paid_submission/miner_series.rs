@@ -123,6 +123,17 @@ struct ArchiveDelivery {
     binding: ArchiveBinding,
 }
 
+fn mining_expiry(genesis: Hash64, manifest: Hash64, assignment: Assignment) -> serde_json::Value {
+    serde_json::json!({"version":1, "genesis":genesis, "manifest":manifest, "assignment":assignment,
+        "outcome":"window_expired", "countsAsMissingCycle":true})
+}
+
+fn recorded_expiry(path: &Path, expected: &serde_json::Value) -> Result<bool, crate::CliError> {
+    let Some(saved) = signing_journal::read::<serde_json::Value>(path, 4096)? else { return Ok(false) };
+    if &saved != expected { return Err(error("expired miner authority changed")); }
+    Ok(true)
+}
+
 impl ArchiveDelivery {
     fn intent_path(directory: &Path) -> PathBuf {
         directory.join("archive-pending.json")
@@ -165,6 +176,22 @@ impl ArchiveDelivery {
             return Err(error("recorded archive duty differs from the authorized miner job"));
         }
         Ok(Some(Self { miner, directory, binding }))
+    }
+
+    // Expiry prevents another mining attempt. A later reorg can still select the
+    // signed group and make its separate, original archive duty observable.
+    async fn recover(
+        directory: &Path, miner: &Path, genesis: Hash64, manifest: Hash64, assignment: Assignment,
+        provider: std::net::SocketAddr, pending: bool,
+        selected: impl std::future::Future<Output = Result<Option<String>, crate::CliError>>,
+    ) -> Result<Option<Self>, crate::CliError> {
+        recorded_expiry(&directory.join("expired.json"), &mining_expiry(genesis, manifest, assignment))?;
+        if pending {
+            return Self::restore(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider)?
+                .ok_or_else(|| error("recorded archive duty disappeared")).map(Some);
+        }
+        let Some(digest) = selected.await? else { return Ok(None) };
+        Self::record(directory.to_owned(), miner.to_owned(), genesis, manifest, assignment, provider, digest).map(Some)
     }
 
     async fn deliver(self, ctx: &Ctx, checkpoint: Option<PaidCheckpointPin>) -> CliResult {
@@ -577,23 +604,14 @@ pub(crate) async fn run(
         let mut recorded_prior = Vec::with_capacity(pending.len());
         for (index, (selector, miner, inputs, provider, _)) in pending.iter().enumerate() {
             let dir = root.join(selector.directory_name());
-            if ArchiveDelivery::intent_path(&dir).try_exists().map_err(error)? {
-                let assignment = selector.resolve(index, &recorded_prior)?;
+            let recorded = ArchiveDelivery::intent_path(&dir).try_exists().map_err(error)?;
+            if recorded || (provider.is_some() && dir.join("original.json").try_exists().map_err(error)?) {
                 let provider = provider.ok_or_else(|| error("recorded archive duty has no authorized provider"))?;
-                let delivery = ArchiveDelivery::restore(dir.clone(), miner.clone(), series.genesis,
-                    manifest_digest, assignment, provider)?
-                    .ok_or_else(|| error("recorded archive duty disappeared"))?;
-                archives.try_send(delivery).map_err(error)?;
-                recovered.insert(index);
-            } else if let Some(provider) = provider
-                && dir.join("original.json").try_exists().map_err(error)?
-                && !dir.join("expired.json").try_exists().map_err(error)?
-            {
                 let assignment = selector.resolve(index, &recorded_prior)?;
-                if let Some(digest) = selected_archive_original(ctx, &dir, miner, series.genesis, assignment, inputs, checkpoint).await? {
-                    let delivery = ArchiveDelivery::record(
-                        dir.clone(), miner.clone(), series.genesis, manifest_digest, assignment, *provider, digest,
-                    )?;
+                let selected = selected_archive_original(ctx, &dir, miner, series.genesis, assignment, inputs, checkpoint);
+                if let Some(delivery) = ArchiveDelivery::recover(
+                    &dir, miner, series.genesis, manifest_digest, assignment, provider, recorded, selected,
+                ).await? {
                     archives.try_send(delivery).map_err(error)?;
                     recovered.insert(index);
                 }
@@ -618,12 +636,9 @@ pub(crate) async fn run(
                 Err(e)=>return Err(e),
             };
             let failure_path = dir.join("expired.json");
-            let expected_failure = serde_json::json!({"version":1, "genesis":series.genesis,
-                "manifest":manifest_digest, "assignment":assignment, "outcome":"window_expired",
-                "countsAsMissingCycle":true});
-            if let Some(saved) = signing_journal::read::<serde_json::Value>(&failure_path, 4096)? {
-                if saved != expected_failure { return Err(error("expired miner authority changed")); }
-                println!("{}", saved);
+            let expected_failure = mining_expiry(series.genesis, manifest_digest, assignment);
+            if recorded_expiry(&failure_path, &expected_failure)? {
+                println!("{}", expected_failure);
                 prior.push(JobGuard::recorded_assignment(&dir, series.genesis)?);
                 continue;
             }
@@ -749,6 +764,55 @@ mod tests {
             },
         )).await.expect("both worker paths must progress");
         assert_eq!(result.unwrap_err().msg, "first archive failed");
+    }
+
+    #[tokio::test]
+    async fn expired_mining_preserves_a_reselected_original_archive_duty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let original = path.join("original.json");
+        fs::write(&original, b"signed").unwrap();
+        let genesis = Hash64::from_u64_word(1);
+        let manifest = Hash64::from_u64_word(2);
+        let assignment = Assignment::Exact(Hash64::from_u64_word(3));
+        let provider = "127.0.0.1:1234".parse().unwrap();
+        let expiry = path.join("expired.json");
+        let expected = mining_expiry(genesis, manifest, assignment);
+        signing_journal::retain(&expiry, &expected, 4096).unwrap();
+        let saved = fs::read(&expiry).unwrap();
+        let miner = Path::new("miner");
+        let attempt = |result| ArchiveDelivery::recover(
+            path, miner, genesis, manifest, assignment, provider, false, std::future::ready(result),
+        );
+        assert!(attempt(Ok(None)).await.unwrap().is_none());
+        assert!(attempt(Err(error("mismatched receipt"))).await.is_err());
+        assert!(!ArchiveDelivery::intent_path(path).exists());
+        let digest = follow_on::sha(b"signed");
+        let duty = attempt(Ok(Some(digest.clone()))).await.unwrap().unwrap();
+        assert_eq!(duty.binding.original_sha256, digest);
+        let restored = ArchiveDelivery::recover(path, miner, genesis, manifest, assignment, provider, true,
+            async { panic!("a pending archive already has a binding") }).await.unwrap().unwrap();
+        assert_eq!(restored.binding, duty.binding);
+        assert_eq!(fs::read(&original).unwrap(), b"signed");
+        assert_eq!(fs::read(&expiry).unwrap(), saved);
+        assert!(recorded_expiry(&expiry, &expected).unwrap());
+    }
+
+    #[tokio::test]
+    async fn expired_archive_requires_the_same_authority_before_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let genesis = Hash64::from_u64_word(1);
+        let assignment = Assignment::Exact(Hash64::from_u64_word(2));
+        let path = dir.path();
+        signing_journal::retain(&path.join("expired.json"),
+            &mining_expiry(genesis, Hash64::from_u64_word(3), assignment), 4096).unwrap();
+        for pending in [false, true] {
+            let result = ArchiveDelivery::recover(path, Path::new("miner"), genesis, Hash64::from_u64_word(4),
+                assignment, "127.0.0.1:1234".parse().unwrap(), pending,
+                async { panic!("invalid expiry must prevent selected-state lookup") }).await;
+            assert_eq!(result.err().unwrap().msg, "expired miner authority changed");
+        }
+        assert!(!ArchiveDelivery::intent_path(path).exists());
     }
 
     #[tokio::test]
