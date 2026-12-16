@@ -1,0 +1,274 @@
+{
+  "scope": "MOE3 deferred awards and stopped diagnostics, plus independent builds and capacity. No public rollout or actual paid pair.",
+  "publicQualification": false,
+  "commits": {
+    "ledger": "9aefe54ace75494eb809d17e373d695917fe7ca1",
+    "offline": "1a8012c134cf88fec380cff6669dc57225bdbd48"
+  },
+  "rules": [
+    "RFC-0016 \u00a74",
+    "LockedAward::check",
+    "AwardReceipt::check_conservation",
+    "purchased_position_split",
+    "CertificationSubject::certificate_id"
+  ],
+  "reproduction": "All observers and summaries repeat a wrong nominal allocation, a wrong LP share despite a balanced sum, an oversized debit or a reused certificate. Synthetic inputs only.",
+  "independentReview": "Deferred service amounts and original output remainder distinguished from the immediate minimal contract. Miner inputs retained on paired-clock replay.",
+  "macTargeted": [
+    {
+      "name": "red",
+      "sha256": "a62c6cf2d16351c6740132760b72bc7f06df92a4e50489e3fd1aef89639dcfdb",
+      "exit": 1,
+      "summary": "FAILED (failures=9)",
+      "count": 39
+    },
+    {
+      "name": "green",
+      "sha256": "5d12194ad8c425f6136fa06e04a9d8dffe7baec3b0c493cd9de6112aa7bed32e",
+      "exit": 0,
+      "summary": "OK",
+      "count": 39
+    },
+    {
+      "name": "red2",
+      "sha256": "a1aa234bc36a02ad9001cd9ff71e3462c80abca7c193fe8ade0601e22f0c3634",
+      "exit": 1,
+      "summary": "FAILED (failures=7)",
+      "count": 40
+    },
+    {
+      "name": "green2",
+      "sha256": "59e4fe5135d5536a3a93d3a89aadcfbc1892981a2da0ddfb1f289e4c85b5f4dd",
+      "exit": 0,
+      "summary": "OK",
+      "count": 40
+    },
+    {
+      "name": "recheck",
+      "sha256": "c3915f8d1cc228b45aef4e27a308dbf382518f693234261faca83eeedbeb1337",
+      "exit": 0,
+      "summary": "OK",
+      "count": 41
+    },
+    {
+      "name": "recheck2",
+      "sha256": "c7fb787da430d7ba413ca7a4a897e64335c380ca674e4d24db39839684fb1d96",
+      "exit": 0,
+      "summary": "OK",
+      "count": 42
+    }
+  ],
+  "macOffline": [
+    {
+      "commit": "9aefe54ace75494eb809d17e373d695917fe7ca1",
+      "runs": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 428,
+        "ops": 409
+      },
+      "exit": 0,
+      "summarySha256": "d72bac5e0be9ab5cc9eeb028b0f112e11229221526cacad0737c0eca9db267f5",
+      "logSha256": "c476c7bce0da11c828e9b5c50c6f04c8b3f7646084216e15460b4fe79e353f03"
+    },
+    {
+      "commit": "1a8012c134cf88fec380cff6669dc57225bdbd48",
+      "runs": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 430,
+        "ops": 409
+      },
+      "exit": 0,
+      "summarySha256": "451beec16bd886d619511c8e6b8f6dacbac7e8003d3e2dc93fd6fd0cd155b6c8",
+      "logSha256": "f5a26e5d062dcfed246e2529d3d7ee08abca37b0fc3d6785e81219211b50c0f3"
+    }
+  ],
+  "linuxDiagnostic": {
+    "modules": [
+      "test_paid_model_settlement",
+      "test_testnet12_session_verdict"
+    ],
+    "verifiedFileSha256": {
+      "scripts/drills/testnet12_session_verdict.py": "c246b2618cab62878432e284f33f2c362c9cd790d0a09bf7d5161ba59edcdb69",
+      "scripts/drills/testnet12_stopped_rewards.py": "d4c4ffb5fd4892322aaf2fe6d4981f1414e4d76d097c1d2a40e9a54145c3c5f3",
+      "scripts/drills/paid_model_settlement.py": "9bf6c96034f391e5e95ad71d40d27157886bc266c6da050b6c1610dc5c842a60",
+      "scripts/drills/tests/test_testnet12_session_verdict.py": "7235a4835e98697bf991389d27b9de4a7dd38ef7f073507588e7ef3f681e6d61",
+      "scripts/drills/tests/test_paid_model_settlement.py": "0012a89fe517528feb5236ec490cd9b23dc2ad3c27e8e29d425ce16f3d60d6f2"
+    },
+    "initial": {
+      "exit": 0,
+      "tests": 40,
+      "seconds": 1.281,
+      "peakRssKiB": 34560,
+      "sourceArchiveSha256": "4d4ed768bd24581824e6ff8aaf57264e0cac4d710e4208464ed7b3660d22e87c",
+      "logSha256": "29304b7833d5f5e69ce94d7ba61c9b670f72e240bcf529b7d78da6699618e995"
+    },
+    "final": {
+      "exit": 0,
+      "tests": 42,
+      "seconds": 1.365,
+      "peakRssKiB": 34480,
+      "deltaArchiveSha256": "5f96806a7e8c6ed7de91bdf5bd5e13d89e23d33f43c441b18bb023e53a920330",
+      "logSha256": "1c7c00fa2589f6441f84fb678d33064dddaac6f864b8ed456350f4549c4e55b0"
+    }
+  },
+  "negativeControl": {
+    "name": "role-ready-eight-6976d89b",
+    "originalVerdictSha256": "8a1da31d047713bf1351eea738fa3280557974af59030e8dc7fffd81f6409dfa",
+    "exit": 1,
+    "outcome": "ValueError: no verified isolated settlement"
+  },
+  "macPrivate": {
+    "sha256Prefix": "f2e3594de1adf511a5a5623dc5245ea711d0fac1c5c7ec07b9b10b527223eb4c",
+    "prefixBytes": 1422452,
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "total": 1314,
+    "partialPassed": 768,
+    "partialIgnored": 2,
+    "sessionReserved": false,
+    "unattendedClaims": 0,
+    "capacity": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38814789632,
+      "diskMarginBytes": 6637153722,
+      "belowMinimum": true
+    },
+    "observedUtc": "2026-12-16T19:39:54.354608+00:00",
+    "done": false
+  },
+  "linuxTypes": {
+    "old": {
+      "directory": "gate123-35fef09fc",
+      "unit": "t12-recheck123-35fef09fc",
+      "service": [
+        "MainPID=0",
+        "Result=oom-kill",
+        "ExecMainStatus=143",
+        "MemoryHigh=7449083904",
+        "MemoryMax=7516192768",
+        "MemorySwapMax=3221225472",
+        "ActiveState=failed"
+      ],
+      "startUtc": "2026-12-16T19:03:19Z",
+      "lastSampleUtc": "2026-12-16T19:29:34Z",
+      "sampleCount": 359,
+      "metricsBytes": 194682,
+      "metricsPrefixSha256": "d6b050d869c31c3ea37cf402036ac60b905c933d1ed6a77041d1df448b819403",
+      "minimum": {
+        "available": 9787936768,
+        "swapFree": 9428824064,
+        "disk": 189505990656
+      },
+      "peakSampledBytes": {
+        "memory.current": 7511666688,
+        "memory.swap.current": 3221225472
+      },
+      "lastEventSample": [
+        "low 0",
+        "high 217633",
+        "max 0",
+        "oom 0",
+        "oom_kill 0",
+        "oom_group_kill 0"
+      ],
+      "pin": "35fef09fc111c069d02cbef7bfe9892c65af059c",
+      "exit": 143,
+      "regressionStarted": false,
+      "logs": {
+        "types.log": "52bf7651ef8709d0b602589f4b7fc4cdf174b57e3289e25f6719f9d60577de67",
+        "run.log": "04a73921ec8f1db03775355e6b0c28cf3f33ad2bc5629abfc044c8278f0ba4a7",
+        "verify.probe.log": "23283a4e0a6056e1317980c5f15e35fcba0e0c7893cb1a3470e47f03f0ed755f",
+        "files.sha256": "be77ef4fb293af15a35b00a44185e5e1fa53ce71910ffa78691ae50a0db4d7c7"
+      },
+      "memcgKillConfirmed": true,
+      "compiler": "rustc --crate-name kaspa_consensus_core --edition=2024 consensus/core/src/lib.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --emit=dep-info,metadata -C opt-level=2 -C embed-bitcode=no --allow=clippy::uninlined_format_args --allow=clippy::type_complexity --allow=clippy::large_enum_variant --allow=clippy::empty_docs --allow=clippy::doc_overindented_list_items --allow=clippy::doc_lazy_continuation --allow=clippy::assertions_on_constants -C debug-assertions=on --test --cfg feature=\"default\" --cfg feature=\"evm\" --cfg feature=\"pq-only\" --cfg feature=\"private-integration-conf",
+      "terminalEvidence": "kernel and service result supersede the last pre-kill sample"
+    },
+    "candidate": {
+      "directory": "gate126-03e8bfcfe",
+      "unit": "t12-check126-03e8bfcfe",
+      "service": [
+        "MainPID=2237139",
+        "MemoryHigh=7851737088",
+        "MemoryMax=8053063680",
+        "MemorySwapMax=3623878656",
+        "ActiveState=active"
+      ],
+      "startUtc": "2026-12-16T19:30:03Z",
+      "lastSampleUtc": "2026-12-16T19:40:06Z",
+      "sampleCount": 198,
+      "metricsBytes": 105746,
+      "metricsPrefixSha256": "5f2b69698b36d6ce1f4dd429ce08967ee77c657dacbbdb2bb5f3d6524cc9a744",
+      "minimum": {
+        "available": 9527222272,
+        "swapFree": 11509723136,
+        "disk": 189472935936
+      },
+      "peakSampledBytes": {
+        "memory.current": 7851700224,
+        "memory.swap.current": 1141936128
+      },
+      "lastEventSample": [
+        "low 0",
+        "high 1494",
+        "max 0",
+        "oom 0",
+        "oom_kill 0",
+        "oom_group_kill 0"
+      ],
+      "pin": "03e8bfcfe5eebb34cb34dd606b4b7a34edba1d09",
+      "exit": null,
+      "regressionStarted": false,
+      "logs": {
+        "verify.probe.log": "f175599c0ec1b40b051a2531cb51d6f9e7926d9220d940cf908a4afdff0d7e95",
+        "files.sha256": "9a98e3cb46ab47c2d166890eb8cf1a1fa49e7baaf329b3cd63312b667eca43c9"
+      },
+      "status": "running, no terminal status or qualification"
+    },
+    "measureSha256": {
+      "before": "10e23e1931847934ae5370f81082b3e09d0bde6f952b08437a9bc09ecb5b0242",
+      "adjusted": "00210eb5bafaefc6918a83fa432544744cc73133590aadcb51d328890d3601a3",
+      "after": "8ea53e03a9097cc0ba1d81698c3868a517c4f28391e6687276692f75cf1e2e13",
+      "start126": "2542f72c7fcd5a9fde97534953407c445c84b7cf15f45be20df6df1deeec391e",
+      "alloc126": "1a831ba016d2f70a3a868306257ff56ab89ea1ad7ee9f036e15278b3f73bc019",
+      "review.log": "29304b7833d5f5e69ce94d7ba61c9b670f72e240bcf529b7d78da6699618e995"
+    },
+    "publicPid": 749718,
+    "resourcePolicy": {
+      "hostReserveBytes": {
+        "memory": 8589934592,
+        "swap": 8589934592,
+        "disk": 68719476736
+      },
+      "oldRuntimeHighMiB": [
+        6144,
+        6656,
+        7104
+      ],
+      "oldMaxMiB": 7168,
+      "oldSwapMiB": 3072,
+      "candidateBeforeMiB": {
+        "high": 6144,
+        "max": 7168,
+        "swap": 3072
+      },
+      "candidateAt043027JstMiB": {
+        "high": 7488,
+        "max": 7680,
+        "swap": 3456
+      },
+      "scope": "Runtime allocation for the individual build units only. No host or node configuration change. No speedup established."
+    }
+  },
+  "upstream": {
+    "fixesSha256": "da59aa6073f11da12eb05b51280061a7019c86ea7c3f6afbd2fd16bc2b63226d",
+    "nextSha256": "86ed425e82badc2f25ac500f869819f608691820249fd729eecb8de07c2b40f0",
+    "observedJst": "2026-12-17T04:35:55+09:00"
+  }
+}

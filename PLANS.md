@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　04:40 JST　Testnet12**　9aefe54acと1a8012c13で繰延決済2件の配分検査と停止後の再照合を修正。Mac軽量891件、両OSで対象42件成功。Linux先行35fef09fcはOOMで停止、03e8bfcfe型検査中。Mac統合回帰768件成功、未終了。無人Claim 0/2。[判定と根拠](docs/maintenance/testnet12-sessions-1216.md)。
+
 **2026-12-17　04:25 JST　Testnet12**　b0ce022a3でMAD2とTB1の証跡の検査を修正。Mac軽量885件、Linux対象60件成功。公開旧版4台DAA 31,087一致、委員登録なし、採掘認可0/7。先行Linux型検査は当該ジョブのメモリ抑制開始を変更し継続中。[実測と未達項目](docs/maintenance/testnet12-sessions-1216.md)。
 
 **2026-12-17　04:10 JST　Testnet12**　公開旧版4台DAA 31,083一致、MAD2未登録。Mac軽量880件成功。Linuxの有償受領追試はメモリ下限でコンパイル中断、先行型検査は再実行中。03e8bfcfeの試験と隔離同期診断を順番に登録。本文同期・参加再開・無人Claimは未達。[停止原因と追試条件](docs/maintenance/testnet12-sessions-1216.md)。
