@@ -64,6 +64,30 @@ class Retain64(unittest.TestCase):
                 raise ValueError(name)
             cls.files[Path(name).stem] = json.loads(raw)
 
+    def test_binding_and_receipt_lags_for_the_same_pending_claims(self):
+        raw = (Path(os.environ["T12_EPOCH_ROOT"]) / "copies68/result.json").read_bytes()
+        self.assertEqual(sha256(raw).hexdigest(), "4ed7015420326a3988e1defb26332f15509b3984b8ad025e5088c3080e468945")
+        copies = json.loads(raw)
+        previous = {r["cid"]: r for r in self.files["verified"]["pending"]}
+        self.assertCountEqual([row["cid"] for row in copies["rows"]], previous.keys())
+        for row in copies["rows"]:
+            old = previous[row["cid"]]
+            for field in ("reserve", "hosts", "escrow", "allocated"):
+                self.assertEqual(row[field], old[field])
+            self.assertEqual(row["bound"] - row["accepted"], row["bindLag"])
+            self.assertEqual(row["credit"] - row["bound"], row["receiptLag"])
+            self.assertEqual(row["reserve"] - row["accepted"], 10000)
+            self.assertLess(row["credit"], row["reserve"])
+        slow = max(copies["rows"], key=lambda r: r["bindLag"])
+        self.assertEqual((slow["cid"][:8], slow["bindLag"], slow["receiptLag"], slow["reserve"]),
+                         ("24a9f2da", 599, 1, 32451))
+        late = max(copies["rows"], key=lambda r: r["receiptLag"])
+        self.assertEqual((late["cid"][:8], late["bindLag"], late["receiptLag"]), ("54c20c02", 67, 2))
+        single = [r for r in copies["rows"] if r["hosts"] == ["b"]]
+        self.assertEqual(len(single), 6)
+        first = min(single, key=lambda r: r["reserve"])
+        self.assertEqual((first["cid"][:8], first["reserve"]), ("6d066804", 32380))
+
     def test_pending_ids_deadlines_and_observed_copies(self):
         report = self.files["verified"]
         rows = report["pending"]
