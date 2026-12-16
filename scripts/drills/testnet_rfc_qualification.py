@@ -296,6 +296,7 @@ def check_win_positions(reducer, inputs):
         require((event["in_window"] is True and start <= low <= high < end)
                 or (event["in_window"] is False and (high < start or low >= end)),
                 "natural win position differs from the measured window")
+    return events
 
 
 def check_worker_coverage(deployment, timing_hash, window):
@@ -331,6 +332,50 @@ def check_cycle_window(reducer, window, rows):
         require(start <= low <= high < end, "cycle start outside the worker window")
         starts += 1
     require(starts >= 2, "insufficient cycle starts inside the worker window")
+
+
+def inference_intervals(reducer, window, events):
+    """Measure actual worker entries separately from the Job schedule, never across a restart."""
+    jobs = {e["job_id"]: e for e in events if e["kind"] == "job_started"}
+    scope = ("run_id", "stream_id", "cycle", "lease_id", "generation", "profile_id", "node_id", "boot_id")
+    first = {}
+    observed_jobs = set()
+    for event in events:
+        if event["kind"] != "inference_started":
+            continue
+        job = jobs.get(event["job_id"])
+        require(job is not None and all(job.get(k) == event.get(k) for k in scope),
+                "inference start does not match its original Job")
+        start, entry = reducer.bounds(job), reducer.bounds(event)
+        require(start and entry and event["timestamp_basis"] == "occurrence"
+                and start[0] == entry[0] and start[2] <= entry[1],
+                "inference start lacks a comparable worker clock or predates its Job")
+        # The native event adapter carries the boot in the clock domain.
+        native = re.fullmatch(r"std::Instant/boot/([^/]+)/process/([^/]+)", entry[0])
+        boot = event.get("boot_id", native[1] if native else None)
+        require(isinstance(boot, str) and boot and boot != "unavailable"
+                and (not native or native[1] == boot), "inference worker boot unavailable or inconsistent")
+        # The worker's domain binds its boot and process. UTC can locate a
+        # different local clock in the window, never supply an interval.
+        if entry[0] == window["monotonic_domain"]:
+            inside = window["start_monotonic_ns"] <= entry[1] < window["end_monotonic_ns"]
+        else:
+            inside = utc(window["start_utc"]) <= utc(event["utc"]) < utc(window["end_utc"])
+        require(inside, "inference start outside the worker window")
+        key = (event["node_id"], event["stream_id"], boot, entry[0])
+        observed_jobs.add(event["job_id"])
+        by_cycle = first.setdefault(key, {})
+        cycle = event["cycle"]
+        by_cycle[cycle] = min(entry[1], by_cycle.get(cycle, entry[1]))
+    gaps = []
+    for cycles in first.values():
+        for cycle, stamp in cycles.items():
+            if cycle - 1 in cycles:
+                elapsed = stamp - cycles[cycle - 1]
+                require(elapsed > 0, "unordered inference starts")
+                gaps.append(elapsed / 10**9)
+    require(gaps, "missing consecutive inference starts on the same worker clock")
+    return dict(reducer.summary(gaps), jobsWithStart=len(observed_jobs), jobsWithoutStart=len(jobs) - len(observed_jobs))
 
 
 def native_approval_parties(state):
@@ -506,8 +551,9 @@ def assess(args, cfg):
         require(timed["generation_handovers"] and all(h["status"] == "OBSERVED" for h in timed["generation_handovers"]),
                 "generation transition unobserved")
         require(timed["natural_wins"]["status"] == "MEASURED_WINDOW_RATE", "natural win rate unobserved")
-        check_win_positions(reducer, inputs)
-        return dict(reviewer=reviewer, coverage=observed, opportunities=len(timed["cadence"]["cycle_rows"]),
+        selected = check_win_positions(reducer, inputs)
+        measured = inference_intervals(reducer, window, selected)
+        return dict(inferenceIntervalsSeconds=measured, reviewer=reviewer, coverage=observed, opportunities=len(timed["cadence"]["cycle_rows"]),
                     cycleIntervalsSeconds=timed["cadence"]["exact_interval_summary_seconds"],
                     naturalWins=timed["natural_wins"]["complete_count"],
                     secondsPerWin=timed["natural_wins"]["estimated_mean_seconds_per_win"])

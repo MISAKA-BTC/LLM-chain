@@ -206,8 +206,52 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.check_win_positions(reducer, inputs)
 
+    def test_inference_intervals_never_bridge_a_restart_a_missing_cycle_or_another_miner(self):
+        reducer = q.module("qualification_timing", q.CONTROLLER / "timing/timing_analysis_v3.py")
+        scale = 10**9
+        window = dict(start_monotonic_ns=0, end_monotonic_ns=3600*scale, monotonic_domain="worker")
+        def pair(i, when, **fields):
+            scope = dict(node_id="n", stream_id="stream", job_id=str(i), cycle=i, boot_id="one",
+                         run_id="fixture", lease_id="lease", generation="g", timestamp_basis="occurrence",
+                         monotonic_domain="worker")
+            scope.update(fields)
+            return [dict(scope, kind=kind, monotonic_ns=(when+offset)*scale)
+                    for offset, kind in enumerate(("job_started", "inference_started"))]
+        first = pair(1, 10)
+        other = pair(2, 1400)
+        unavailable = [dict(e, monotonic_domain="std::Instant/boot/unavailable/process/a") for e in first + other]
+        with self.assertRaisesRegex(ValueError, "boot unavailable"):
+            q.inference_intervals(reducer, window, unavailable)
+        native = [dict(e, monotonic_domain="std::Instant/boot/one/process/a") for e in first + other]
+        for event in native:
+            del event["boot_id"]
+        local = dict(window, monotonic_domain=native[0]["monotonic_domain"],
+                     start_utc="2026-01-01T00:00:00Z", end_utc="2026-01-01T01:00:00Z")
+        self.assertEqual(q.inference_intervals(reducer, local, native)["max"], 1390)
+        for event in native[2:]:
+            event.update(monotonic_domain="std::Instant/boot/one/process/b", utc="2026-01-01T00:23:21Z")
+        with self.assertRaisesRegex(ValueError, "missing consecutive"):
+            q.inference_intervals(reducer, local, native)
+        retry = dict(first[1], monotonic_ns=200*scale)
+        actual = q.inference_intervals(reducer, window, [retry] + first + other)
+        self.assertEqual((actual["count"], actual["max"]), (1, 1390))
+        partial = q.inference_intervals(reducer, window, first + other + [pair(3, 2500)[0]])
+        self.assertEqual((partial["count"], partial["jobsWithoutStart"]), (1, 1))
+        for later in (pair(2, 20, boot_id="two"), pair(2, 20, node_id="m"), pair(3, 20),
+                      pair(2, 5), pair(2, 3599), [other[0], dict(other[1], generation="g2")],
+                      [other[0], dict(other[1], timestamp_basis="first_seen")]):
+            with self.subTest(later=later), self.assertRaisesRegex(ValueError, "inference"):
+                q.inference_intervals(reducer, window, first + later)
+
     def test_day_horizon_reduces_full_interval_and_rejects_manual_intervention(self):
-        # Exercise the production timing reducer and the collector's scheduling without waiting a day.
+        self.check_observed_horizon(24, 120)
+
+    def test_week_horizon_needs_complete_coverage_without_a_converted_start_quota(self):
+        self.check_observed_horizon(168, 840)
+
+    def check_observed_horizon(self, hours, opportunities):
+        horizon = f"unattended{hours}"
+        # Exercise the production timing reducer and the collector's scheduling on a synthetic clock.
         from datetime import timedelta
         from unittest.mock import patch
         sys.path.insert(0, str(q.CONTROLLER / "timing"))
@@ -223,14 +267,17 @@ class QualificationTests(unittest.TestCase):
                 e["claim_id"] = q.digest(e["claim_id"].encode()) * 2
             if e.get("native_block"):
                 e["native_block"] = q.digest(e["native_block"].encode()) * 2
-        # The full day is observed. Its actual starts are more than ten minutes apart.
-        for i in range(4, 120):
+        # The full window is observed. Its actual starts are more than ten minutes apart.
+        for i in range(4, opportunities):
             timing["schedule"].append(dict(stream_id="miner", cycle=i, lease_id="lease-g1", generation="g1"))
             for kind, delta in (("job_started", 0), ("inference_started", 1), ("inference_finished", 2)):
                 timing["events"].append(fixture.make_event(kind, f"job{i}/{kind}", i*720+delta, i, f"job{i}"))
-        timing["window"].update(end_utc=(fixture.UTC0+timedelta(days=1)).isoformat(), end_monotonic_ns=86400*10**9)
-        group = self.group("unattended24")
-        self.doc["unattended24"] = group
+        timing["window"].update(end_utc=(fixture.UTC0+timedelta(hours=hours)).isoformat(), end_monotonic_ns=hours*3600*10**9,
+                                native_end_ms=fixture.ORIGIN+hours*3600*1000)
+        for e in timing["events"]:
+            e["boot_id"] = "boot-A"
+        group = self.group(horizon)
+        self.doc[horizon] = group
         for k in group["evidence"]:
             receipt = dict(run=self.cfg["runId"], profile=self.profile, complete=True, manualActions=[],
                            startUtc=timing["window"]["start_utc"], endUtc=timing["window"]["end_utc"],
@@ -249,7 +296,7 @@ class QualificationTests(unittest.TestCase):
                 return fixture.UTC0 + timedelta(seconds=self.t/10**9)
         clock = Clock()
         capture = self.root / "samples"
-        args = Namespace(hours=24, output=capture, profile_sha256=self.profile)
+        args = Namespace(hours=hours, output=capture, profile_sha256=self.profile)
         with patch.object(q, "time", clock), patch.object(q, "datetime", clock), patch.object(q, "connection", return_value=(None,None)), patch.object(q, "sample", side_effect=lambda *a: self.progress(rows, clock.t // 10**9)):
             q.collect(args, self.cfg)
         group["samples"] = dict(path=capture.name, sha256=q.file_digest(capture))
@@ -259,30 +306,44 @@ class QualificationTests(unittest.TestCase):
         receipt.update(timingInputSha256=group["timingInput"]["sha256"], workerCoverage=[coverage])
         key = "deploymentAndCollectorCoverage"
         group["evidence"][key] = self.store(key, receipt)
-        output=self.evaluate()["results"]["unattended24"]
+        output=self.evaluate()["results"][horizon]
         self.assertEqual(output["status"], "PASS", output)
-        self.assertEqual(output["observation"]["opportunities"],120)
+        self.assertEqual(output["observation"]["opportunities"], opportunities)
         self.assertGreater(output["observation"]["cycleIntervalsSeconds"]["max"], 600)
+        actual = output["observation"]["inferenceIntervalsSeconds"]
+        self.assertEqual(actual["count"], opportunities - 1)
+        self.assertEqual(actual["max"], 1079)
+        self.assertEqual((actual["jobsWithStart"], actual["jobsWithoutStart"]), (opportunities+1, 0))
+        # Worker coverage and job starts alone cannot supply actual inference timestamps.
+        stripped = dict(timing, events=[e for e in timing["events"] if not e["kind"].startswith("inference_")])
+        original_input = group["timingInput"]
+        group["timingInput"] = self.store("jobs-only", stripped)
+        group["evidence"][key] = self.store(key, dict(receipt, timingInputSha256=group["timingInput"]["sha256"]))
+        incomplete_run = self.evaluate()["results"][horizon]
+        self.assertEqual(incomplete_run["status"], "NOT_ESTABLISHED")
+        self.assertIn("inference", incomplete_run["reason"])
+        group["timingInput"] = original_input
+        group["evidence"][key] = self.store(key, receipt)
         for incomplete in ([], [dict(coverage, endUtc=(fixture.UTC0+timedelta(minutes=30)).isoformat())],
                            [dict(coverage, running=False)], [dict(coverage, scheduleComplete=False)],
                            [dict(coverage, endUtc=(fixture.UTC0+timedelta(hours=1)).isoformat()),
                             dict(coverage, startUtc=(fixture.UTC0+timedelta(hours=2)).isoformat())]):
             group["evidence"][key] = self.store(key, dict(receipt, workerCoverage=incomplete))
-            partial = self.evaluate()["results"]["unattended24"]
+            partial = self.evaluate()["results"][horizon]
             self.assertEqual(partial["status"], "NOT_ESTABLISHED")
             self.assertIn("worker", partial["reason"])
         group["evidence"][key] = self.store(key, receipt)
         # Workers ran one second before the native collector. The remaining
-        # overlap is a full day, but the reported rate includes that first second.
+        # overlap spans the requested duration, but the reported rate includes that first second.
         for endpoint, missed in (("start_utc", fixture.UTC0 - timedelta(seconds=1)),
-                                 ("end_utc", fixture.UTC0 + timedelta(days=1, seconds=601))):
+                                 ("end_utc", fixture.UTC0 + timedelta(hours=hours, seconds=601))):
             original = timing["window"][endpoint]
             timing["window"][endpoint] = missed.isoformat()
             for key in group["evidence"]:
                 record = dict(receipt, startUtc=timing["window"]["start_utc"], endUtc=timing["window"]["end_utc"])
                 group["evidence"][key] = self.store(key, record)
             group["timingInput"] = self.store("partly-observed", timing)
-            partial = self.evaluate()["results"]["unattended24"]
+            partial = self.evaluate()["results"][horizon]
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(partial["status"], "NOT_ESTABLISHED")
                 self.assertIn("native observations", partial["reason"])
@@ -293,14 +354,17 @@ class QualificationTests(unittest.TestCase):
                 event["in_window"] = False
         group["timingInput"] = self.store("out-of-window", timing)
         key = "deploymentAndCollectorCoverage"
-        self.assertIn("another observation", self.evaluate()["results"]["unattended24"]["reason"])
+        self.assertIn("another observation", self.evaluate()["results"][horizon]["reason"])
         group["evidence"][key] = self.store(key, dict(receipt, timingInputSha256=group["timingInput"]["sha256"]))
-        self.assertEqual(self.evaluate()["results"]["unattended24"]["status"], "NOT_ESTABLISHED")
+        self.assertEqual(self.evaluate()["results"][horizon]["status"], "NOT_ESTABLISHED")
         group["evidence"][key] = self.store(key, receipt)
         group["timingInput"] = dict(path="events", sha256=q.file_digest(self.root / "events"))
+        self.assertEqual(self.evaluate()["results"][horizon]["status"], "PASS")
         receipt["manualActions"] = ["topup"]
         group["evidence"]["fundingJournal"] = self.store("fundingJournal", receipt)
-        self.assertEqual(self.evaluate()["results"]["unattended24"]["status"], "NOT_ESTABLISHED")
+        manual = self.evaluate()["results"][horizon]
+        self.assertEqual(manual["status"], "NOT_ESTABLISHED")
+        self.assertIn("manual intervention", manual["reason"])
 
     def progress(self, rows, point):
         return [dict(row, block=f"{point+1:0128x}", blue=point, daa=point, nativeMs=point*1000) for row in rows]
