@@ -43,6 +43,11 @@ class Transfer(unittest.TestCase):
                            dict(forced=True), dict(waitCompletedMonotonicNs=1)):
                 with self.assertRaises(ValueError):
                     read(**change)
+            for message in (b"transport capacity unavailable", b"local transport byte capacity unavailable: refused"):
+                failure = b"flow error: " + message + b"\n"
+                for boundary in (len(prefix), len(prefix) + len(failure)):
+                    with self.subTest(message=message, boundary=boundary), self.assertRaisesRegex(ValueError, "node failure"):
+                        read(failure, preStopLogBytes=boundary)
             for late in (b"Committed staging consensus\n", b"IBD started with peer localhost\n", b"panicked at node\n"):
                 with self.assertRaises(ValueError):
                     read(late)

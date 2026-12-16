@@ -16,7 +16,7 @@ import time
 
 from testnet12_ibd_leases import inspect_log
 from testnet12_ibd_resume import END, LOCAL_EXIT, PEER_CLOSE
-from testnet12_ibd_trace import initial_headers, inspect, require
+from testnet12_ibd_trace import TRANSPORT_FAILURE_BYTES, initial_headers, inspect, require
 
 RC1 = "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2"
 
@@ -37,8 +37,9 @@ def stopped_prefix(path):
             and all(type(x) is int and x > 0 for x in stop["dbBefore"]), "unbound DB or process")
     times = [stop[k] for k in ("requestMonotonicNs", "waitStartedMonotonicNs", "waitCompletedMonotonicNs")]
     require(all(type(x) is int and x > 0 for x in times) and times == sorted(times), "invalid stop interval")
-    require(not re.search(rb"panicked at|transport capacity unavailable|Committed staging consensus|"
-                          rb"IBD with peer .* completed successfully", trace), "node failure or past initial download")
+    require(not TRANSPORT_FAILURE_BYTES.search(trace)
+            and not re.search(rb"panicked at|Committed staging consensus|IBD with peer .* completed successfully", trace),
+            "node failure or past initial download")
     require(not re.search(rb"IBD started with peer|Starting IBD with headers proof|Received headers proof|"
                           rb"event=pruning_proof|Registering p2p flows|P2P Connected to", trace[boundary:]),
             "new transfer during shutdown")

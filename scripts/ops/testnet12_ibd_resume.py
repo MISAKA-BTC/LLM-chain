@@ -7,7 +7,7 @@ import hashlib
 import re
 from datetime import datetime
 
-from testnet12_ibd_trace import require
+from testnet12_ibd_trace import TRANSPORT_FAILURE_BYTES, require
 
 
 RANGE = re.compile(
@@ -71,7 +71,7 @@ def source_refusal(lines, pre_stop_bytes, send):
                 require(not after_stop and connected and failure is None and len(row) == len(pairs)
                         and len(events) < 6 and row[b"mono_us"].isdigit(), "unexpected admission trace")
                 events.append((timestamp(raw), int(row[b"mono_us"]), row))
-        if b"flow error:" in raw or b"transport byte capacity unavailable" in raw:
+        if b"flow error:" in raw or TRANSPORT_FAILURE_BYTES.search(raw):
             match = FLOW_ERROR.search(raw)
             require(match and match[4] == connected and failure is None and not after_stop and len(events) == 6,
                     "unexpected source failure")
@@ -153,7 +153,7 @@ def body_attempt(lines, *, peer, pin, pre_stop_bytes, previous=None,
         after_stop = offset >= pre_stop_bytes
         digest.update(raw)
         offset += len(raw)
-        require(b"panicked at" not in raw and not re.search(rb"transport (?:byte )?capacity unavailable", raw), "node failure")
+        require(b"panicked at" not in raw and not TRANSPORT_FAILURE_BYTES.search(raw), "node failure")
         if STOP in raw:
             require(after_stop and not stopped, "unexpected termination")
             if failure:

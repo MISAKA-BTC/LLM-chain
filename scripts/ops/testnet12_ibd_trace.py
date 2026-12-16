@@ -6,6 +6,12 @@ from pathlib import Path
 import re
 
 
+# Old and current ProtocolError displays are terminal. A budget refusal trace
+# alone can be followed by a successful bounded retry.
+TRANSPORT_FAILURE = r"transport (?:byte )?capacity unavailable"
+TRANSPORT_FAILURE_BYTES = re.compile(TRANSPORT_FAILURE.encode("ascii"))
+
+
 def require(ok, why):
     if not ok:
         raise ValueError(why)
@@ -168,7 +174,7 @@ def initial_headers(source, receiver, port):
         connection = "outgoing peer " + endpoint + " (outbound: 1)" if outgoing else (
             "incoming peer " + match[1] + " (inbound: 1)")
         require("P2P Connected to " + connection in log, "unexpected connection")
-        require(not re.search(r"panicked at|transport capacity unavailable|IBD with peer .* completed", log),
+        require(not re.search(rf"panicked at|{TRANSPORT_FAILURE}|IBD with peer .* completed", log),
                 "peer error or IBD ended before stop")
     steps = ["Registering p2p flows for peer ", "P2P Connected to outgoing peer ", "IBD started with peer ",
              "Starting IBD with headers proof with peer ", "Received headers proof with overall "]

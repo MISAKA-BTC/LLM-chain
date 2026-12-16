@@ -110,6 +110,8 @@ class ResumeTest(unittest.TestCase):
                         self.read(lines, retry=True)
 
     def test_shared_refusal_requires_same_send_terminal_error_and_ordered_pre_stop_disconnect(self):
+        with self.assertRaisesRegex(ValueError, "unexpected source failure"):
+            self.capacity_failure(source_change=("event=start", "event=start note=transport capacity unavailable"))
         for change in (("external=true", "external=false"), ("scope=process phase=codec", "scope=connection phase=codec"),
                        ("kind=external", "kind=local"), ("lease=3095", "lease=3094"), ("encoded=122", "encoded=123"),
                        ("requested=196974", "requested=196975"), ("event=estimate send=3093", "event=estimate send=3092"),

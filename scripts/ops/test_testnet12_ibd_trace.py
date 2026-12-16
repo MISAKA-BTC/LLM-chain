@@ -142,6 +142,13 @@ class IbdTrace(unittest.TestCase):
         self.assertEqual(measured["transfer"]["releasedLeases"], 4)
         with self.assertRaises(ValueError):
             mixed_checkpoint(source, receiver, rc1_sender=True)
+        for message in ("transport capacity unavailable", "local transport byte capacity unavailable: refused"):
+            failure = f"flow error: {message}\n"
+            for sender, target in ((source + failure, receiver), (source, receiver + failure)):
+                with self.subTest(message=message, sender=sender != source), self.assertRaisesRegex(ValueError, "peer error"):
+                    mixed_checkpoint(sender, target, rc1_sender=False)
+        retry = "transport mono_us=20 event=refused send=5 scope=process phase=codec requested=123 available=0 external=true\n"
+        self.assertEqual(mixed_checkpoint(source + retry, receiver, rc1_sender=False), observed)
         for src in (source + frame, source*2, source.replace("108", "109"), source.replace("127.", "128.")):
             with self.assertRaises(ValueError):
                 mixed_checkpoint(src, receiver, rc1_sender=False)
