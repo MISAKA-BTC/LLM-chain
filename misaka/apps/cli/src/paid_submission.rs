@@ -2214,6 +2214,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
     miss_name.push(".miss.json");
     let miss_path = Path::new(&miss_name);
     let mut last_tip = None;
+    let mut waiting_attempt = None;
     'selected: loop {
         let tip = worker_sink(&node).await?;
         if last_tip == Some(tip) {
@@ -2242,6 +2243,11 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
         let window_closed = header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score;
         let local_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, signed_hash, slot)?;
         let slot_attempt = registration_resume::CertifiedAttempt::recorded(registration, stage.genesis, slot_id, slot)?;
+        if let Some(attempt) = waiting_attempt.as_ref()
+            && (local_attempt.as_ref() != Some(attempt) || slot_attempt.is_none())
+        {
+            return Err(error("paused mining attempt lost its certified binding"));
+        }
         let recorded = slot_attempt.as_ref().or(local_attempt.as_ref());
         let mut indexed = None;
         let mut short_freeze_required = false;
@@ -2333,11 +2339,26 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             if shared_exec {
                 authorization.check_proposed_slot(&node.params, &view.state, &close).map_err(error)?;
             }
-            slot_binding.reserve(registration)?;
-            binding.reserve(registration)?;
+            if waiting_attempt.is_some() {
+                // Both reservations were durably synced by this worker. Never
+                // re-create a missing journal or overwrite a changed binding.
+                slot_binding.require_recorded(registration)?;
+                binding.require_recorded(registration)?;
+            } else {
+                slot_binding.reserve(registration)?;
+                binding.reserve(registration)?;
+            }
             let packet = match mine_selected_registration(&node.client, &node.params, &view.state, authorization.clone(), &header, body).await {
                 Ok(packet) => packet,
                 Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue 'selected,
+                Err(e) if e.is::<misaka_cli::paid_hex64::MiningTemporarilyPaused>() => {
+                    waiting_attempt = Some(binding);
+                    // Keep the certified binding. The template clock can move
+                    // even while the selected sink remains unchanged.
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    last_tip = None;
+                    continue 'selected;
+                }
                 Err(e) if e.is::<misaka_cli::paid_hex64::ModelFetchPending>() => {
                     eprintln!("{e}");
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -2433,6 +2454,41 @@ async fn claim_service_ready(node: &wallet::NodeView, header: &kaspa_rpc_core::R
     row["free"].as_bool().ok_or_else(|| error("missing conditional claim capacity"))
 }
 
+fn paused_original_producer(
+    native: &[Transaction], state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    beneficiary: Hash64, consent: &[u8; 64],
+) -> Result<kaspa_consensus_core::palw_state_v2::PalwBondKeyV2, &'static str> {
+    kaspa_consensus_core::palw_tb1::exec_registration::original_producer(native, state, beneficiary, consent)?
+        .ok_or("missing winner producer consent")
+}
+
+// Only run this review for a possible pause, after checking the receipt and
+// current tip body. A negative result still needs the full submission review.
+fn paused_original(
+    params: &kaspa_consensus_core::config::params::Params, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>,
+    job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
+    close_daa: u64, chain: &[u8; 64], native: &[Transaction], original: &Transaction, clock: (u64, u64),
+) -> Result<bool, &'static str> {
+    use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot;
+    use kaspa_consensus_core::palw_tb1::{
+        exec_registration::producer_consent_message,
+        qf1_original_carrier::{Qf1OriginalAdmission, Qf1OriginalCarrier, check_winner_funding, signing_id},
+    };
+    let (blue, daa) = clock;
+    Qf1OriginalAdmission::check_certified_slot_open(state, job.close, job.slot, blue)?;
+    misaka_cli::paid_hex64::paused_winner(params, state, registration, job.close, daa, || {
+        let carrier = Qf1OriginalCarrier::decode(&original.payload).map_err(|_| "invalid saved Original")?;
+        let claim = signing_id(chain, &registration.key, job.slot, &job.attempt, carrier.body);
+        let slot = Moe2ExecSlot { registration: registration.key, slot: job.slot, close: job.close,
+            close_daa, quote: registration.quote.ok_or("missing Original funding quote")? };
+        job.check_execution_slot(claim, job.attempt, &slot)?;
+        check_winner_funding(job, state, daa, registration, close_daa)?;
+        let consent = producer_consent_message(chain, &registration.key, job.slot);
+        paused_original_producer(native, state, registration.beneficiary, &consent)
+    })
+}
+
 async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certificate: Option<Hash64>, checkpoint: Option<PaidCheckpoint>) -> CliResult {
     use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference;
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier::{Qf1OriginalAdmission, TAG};
@@ -2521,7 +2577,19 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
             }
             Qf1OriginalAdmission::check_certified_slot_open(&live.state, job.close, job.slot, header.blue_score.saturating_add(1))
                 .map_err(error)?;
-            if gc2 && !claim_service_ready(&node, &header, "original", registered_slot).await? {
+            // A closed GC2 service reservation remains terminal even during a pause.
+            let service_ready = !gc2 || claim_service_ready(&node, &header, "original", registered_slot).await?;
+            let paused = if needs_panel_intake && (live.state.common_model_stopped(registration.class_id)
+                || live.state.retirement_review(registration.class_id).is_some_and(|review| review.active(header.daa_score))) {
+                let original = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing Original"))?;
+                let clock = lifecycle_inclusion_clock(&node, &header, original).await;
+                if worker_sink(&node).await? != tip { continue; }
+                paused_original(&node.params, &live.state, &registration, job, close.header.daa_score,
+                    &chain.as_bytes(), &native, original, clock?).map_err(error)?
+            } else { false };
+            if paused || !service_ready {
+                // Keep the original packet, certificate and acceptance pin.
+                // Reopen the receipt before every wait or send, even at this tip.
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 last_tip = None;
                 continue;
@@ -3414,6 +3482,17 @@ async fn submit_connected(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn paused_original_requires_one_valid_producer_consent() {
+        use kaspa_consensus_core::{palw_state_v2::PalwChainStateV2, subnets::SUBNETWORK_ID_PALW_LIFECYCLE};
+        let state = PalwChainStateV2::genesis();
+        let review = |group: &[Transaction]| paused_original_producer(group, &state, Hash64::default(), &[0; 64]);
+        let carrier = Transaction::new(0, vec![], vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, b"FOW1PR01".to_vec());
+        assert_eq!(review(&[]), Err("missing winner producer consent"));
+        assert!(review(std::slice::from_ref(&carrier)).is_err());
+        assert!(review(&[carrier.clone(), carrier]).is_err());
+    }
 
     #[test]
     fn original_send_keeps_reviewed_tip_and_both_candidate_clocks() {

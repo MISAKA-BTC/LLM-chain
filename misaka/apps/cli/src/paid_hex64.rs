@@ -658,6 +658,53 @@ impl std::fmt::Display for CandidateTipChanged {
 }
 impl std::error::Error for CandidateTipChanged {}
 
+/// A new winner can be reconsidered on the same certified EXEC. Never used
+/// for a replay, an existing duty, an expired registration or a different vote.
+#[derive(Debug)]
+pub struct MiningTemporarilyPaused;
+impl std::fmt::Display for MiningTemporarilyPaused {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("mining temporarily paused for this certified EXEC")
+    }
+}
+impl std::error::Error for MiningTemporarilyPaused {}
+
+fn paused_window(winner: bool, window: std::ops::Range<u64>, daa: u64, paused: impl FnOnce() -> bool) -> bool {
+    winner && window.contains(&daa) && paused()
+}
+
+/// Check whether a stopped winner may wait, never whether it may submit.
+/// The caller authenticates the slot and funding on the same selected state.
+pub fn paused_winner(
+    params: &Params, state: &PalwChainStateV2, registration: &ExecRegistration<'_>, close: Hash64, daa: u64,
+    producer: impl FnOnce() -> Result<PalwBondKeyV2, &'static str>,
+) -> Result<bool, &'static str> {
+    let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
+        return Ok(false);
+    };
+    if !paused_window(registration.ticket_qualified_panel, registration.open_daa..registration.deadline_exclusive_daa, daa, || {
+        state.tb1_hex64_descriptor(close, accepted) == Some(descriptor)
+            && state.model_mining_temporarily_paused_at_cut(registration.class_id, registration.model_root,
+                accepted, descriptor, daa, params.palw_current_protocol_cut())
+    }) {
+        return Ok(false);
+    }
+    if let Some(policy) = registration.court_policy {
+        let quote = registration.quote.ok_or("missing winner funding quote")?;
+        policy.deadlines(daa, registration.deadline_exclusive_daa, quote.deadline)
+            .ok_or("Original too late for signed Court horizons")?;
+    }
+    let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+        return Err("winner mining requires native state rules");
+    };
+    let key = producer()?;
+    if !state.bond(&key).is_some_and(|bond| bonded_beneficiary(&key, bond.payout_payload) == registration.beneficiary
+        && kaspa_consensus_core::palw_state_v2::palw_bond_may_take_work_v2(bond, bundle.state.min_collateral_sompi())) {
+        return Err("paused winner producer cannot take this work");
+    }
+    Ok(true)
+}
+
 fn check_candidate_sink(expected: Hash64, observed: Hash64) -> Result<(), Box<dyn std::error::Error>> {
     if observed != expected { return Err(CandidateTipChanged.into()); }
     Ok(())
@@ -1099,7 +1146,11 @@ async fn prepare_online_request(
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
         let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
             .map_err(|_| "invalid selected EXEC registration")?;
-        if registration.gc2_terms.is_some() {
+        // A stopped model has no new work to propose. The certified
+        // intake below still distinguishes a reversible hold from a refusal.
+        if registration.gc2_terms.is_some()
+            && state.model_mining_authorized_at_cut(registration.class_id, clock.daa, params.palw_current_protocol_cut())
+        {
             use kaspa_rpc_core::api::rpc::RpcApi;
             let point = state.last_point().ok_or("missing pinned GC2 state point")?;
             let slot = Moe2ExecSlot { registration: registration.key, slot: request.slot, close: close.hash(),
@@ -1206,6 +1257,31 @@ async fn prepare_with_tip(
             _ => unreachable!("preparing Original was excluded"),
         })
     } else { None };
+    if preparing_original {
+        if let Some(tip) = tip_body
+            && (Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
+                || (gc2_profile.is_some() && gc2_tip_mentions_slot(tip, close.hash(), request.slot)))
+        {
+            return Err("selected tip already carries an Original for this EXEC slot; recheck its receipt on the next selected block".into());
+        }
+        if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&intake_daa)
+            || !state.model_mining_authorized_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
+            || !state.effective_admission_receipt_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
+                .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
+        {
+            if let Operation::Mine { producer_bond, .. } = &request.operation
+                && online.is_some()
+                && paused_winner(params, state, &registration, close.hash(), intake_daa, || Ok(PalwBondKeyV2(*producer_bond)))?
+            {
+                // No claim or attempt exists yet. The reservation is bound
+                // by the certified slot alone. Never publish this lookup.
+                let reserved = Moe2AwardReference::for_slot(Hash64::default(), [0; 32], &slot);
+                check_winner_funding(reserved, state, intake_daa, &registration, close.header.daa_score)?;
+                return Err(MiningTemporarilyPaused.into());
+            }
+            return Err("Original intake closed".into());
+        }
+    }
     let attempt = if gc2_profile.is_some() {
         if preparing_original {
             let proposal = gc2_proposal.ok_or("new GC2 work requires an online native proposal pinned to the selected context")?;
@@ -1224,25 +1300,12 @@ async fn prepare_with_tip(
         attempt(context, &cert.beacon_seed())?
     };
     if preparing_original {
-        if let Some(tip) = tip_body
-            && (Qf1OriginalAdmission::tip_carries_slot(&chain, state, &close, request.slot, tip)
-                || (gc2_profile.is_some() && gc2_tip_mentions_slot(tip, close.hash(), request.slot)))
-        {
-            return Err("selected tip already carries an Original for this EXEC slot; recheck its receipt on the next selected block".into());
-        }
         let funding = Moe2AwardReference::for_slot(Hash64::default(), attempt, &slot);
         if registration.ticket_qualified_panel {
             check_winner_funding(funding, state, intake_daa, &registration, close.header.daa_score)?;
             if gc2_profile.is_none() { winner_material_decoder(&close, descriptor, &registration, state, funding)?; }
         } else {
             funding.check_parent_reservation(state, intake_daa)?;
-        }
-        if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&intake_daa)
-            || !state.model_mining_authorized_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
-            || !state.effective_admission_receipt_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
-                .is_some_and(|(block, decision)| block == accepted && decision.yes && decision.proposal.descriptor == descriptor)
-        {
-            return Err("Original intake closed".into());
         }
     }
     let config = Config::new(params.clone());
@@ -2369,6 +2432,22 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mining_pause_is_rechecked_only_inside_the_original_winner_window() {
+        for (winner, daa) in [(false, 30), (true, 29), (true, 32), (true, 33)] {
+            assert!(!paused_window(winner, 30..32, daa, || panic!("ineligible registration")));
+        }
+        assert!(paused_window(true, 30..32, 30, || true));
+        assert!(paused_window(true, 30..32, 31, || true));
+        // A release or a different decision must fall through to ordinary checks.
+        assert!(!paused_window(true, 30..32, 31, || false));
+        let pause: Box<dyn std::error::Error> = MiningTemporarilyPaused.into();
+        assert!(pause.is::<MiningTemporarilyPaused>());
+        assert!(!pause.is::<CandidateTipChanged>());
+        let closed: Box<dyn std::error::Error> = "Original intake closed".into();
+        assert!(!closed.is::<MiningTemporarilyPaused>());
+    }
 
     #[test]
     fn paid_inference_requires_the_reviewed_sink_blue_and_daa() {

@@ -564,7 +564,10 @@ pub fn producer_consent_payload(bond: &crate::palw_state_v2::PalwBondKeyV2, sign
     payload
 }
 
-pub(crate) fn original_producer(
+/// Verify the unique Original producer consent against the selected bond and
+/// registered beneficiary. Absence is explicit. A winner must require Some and
+/// still check the bond's eligibility for new work at the candidate point.
+pub fn original_producer(
     txs: &[crate::tx::Transaction],
     parent: &crate::palw_state_v2::PalwChainStateV2,
     beneficiary: Hash64,
