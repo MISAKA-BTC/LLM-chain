@@ -18,7 +18,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from smol_fee_budget import LIMITS, TOTAL, TXID, lookup, lookup_packet, reserve
+from smol_fee_budget import LIMITS, TOTAL, TXID, check_unreserved, fee_writer, lookup, lookup_packet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'drills'))
 from misaka_wrpc_json import WsRpc
@@ -582,6 +582,15 @@ def prepare(args, rpc):
                 'expected an explicit decision and three committee signatures')
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
+    with fee_writer(args.db, preparing=True) as write:
+        sources = {point(fund['point']) for fund in fees}
+        if args.stage == 'enrollment':
+            sources.add(CONSENT_FEE_INPUT)
+        check_unreserved(args.db, stages, sources)
+        return prepare_unreserved(args, rpc, request, history, stages, fees, write)
+
+
+def prepare_unreserved(args, rpc, request, history, stages, fees, write):
     daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
     opening = proposal_authority = None
     if args.stage == 'vote':
@@ -655,7 +664,7 @@ def prepare(args, rpc):
     _, latest = snapshot(rpc, args.parent, args.header, include_sink=True)
     require(latest == template_parent, 'reviewed carriage child changed during signing')
     result['templateParent'] = template_parent
-    reserve(args.db, reservations, signed_transactions=dict(zip(ids, txs)), packet=result)
+    write(reservations, signed_transactions=dict(zip(ids, txs)), packet=result)
     return result
 
 

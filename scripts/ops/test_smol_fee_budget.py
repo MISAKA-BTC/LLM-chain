@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
-from smol_fee_budget import LIMITS, TOTAL, heartbeat_packet, lookup, lookup_packet, reserve
+from smol_fee_budget import LIMITS, TOTAL, check_unreserved, fee_writer, heartbeat_packet, lookup, lookup_packet, reserve
 
 
 class FeeBudgetTests(unittest.TestCase):
@@ -30,6 +30,29 @@ class FeeBudgetTests(unittest.TestCase):
             reserve(self.db, [self.rows[s] for s in stages])
         with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*), SUM(fee) FROM reservations').fetchone(), (5, TOTAL))
+
+    def test_preparation_lock_and_conflict_checks_precede_new_signatures(self):
+        source = self.rows["binding"][2]
+        with fee_writer(self.db, preparing=True) as write:
+            check_unreserved(self.db, ["binding"], {source})
+            self.assertFalse(self.db.exists())
+            with self.assertRaises(BlockingIOError):
+                with fee_writer(self.db.parent / "." / self.db.name, preparing=True):
+                    self.fail("second fee writer acquired the same journal")
+            write([self.rows["binding"]])
+        with fee_writer(self.db, preparing=True):
+            for stages, inputs in ((["binding"], {self.rows["vote"][2]}), (["vote"], {source})):
+                with self.assertRaisesRegex(ValueError, "already reserved"):
+                    check_unreserved(self.db, stages, inputs)
+            check_unreserved(self.db, ["vote"], {self.rows["vote"][2]})
+        self.assertEqual(lookup(self.db, "binding")["outpoint"], source)
+
+    def test_preparation_never_replaces_an_unrecognized_journal(self):
+        self.db.touch()
+        with fee_writer(self.db, preparing=True):
+            with self.assertRaisesRegex(ValueError, "not a fee journal"):
+                check_unreserved(self.db, ["vote"], {self.rows["vote"][2]})
+        self.assertEqual(self.db.read_bytes(), b"")
 
     def test_resume_uses_existing_journal_only(self):
         with self.assertRaises(sqlite3.OperationalError):

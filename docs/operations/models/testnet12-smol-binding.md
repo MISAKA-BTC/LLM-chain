@@ -148,7 +148,9 @@ jq -en --arg anchor "${PROPOSAL_ANCHOR:?}" --arg commitment "${PROPOSAL_COMMITME
 
 `PROPOSAL_ID` は64 Bの提案識別子（16進128桁）。`THREE_VOTES_JSON` は各委員の正規出力から `slot` と `signatureHex` の2項目を取り出した3要素の配列。anchor・commitmentと釣銭txidには選択枝で受理された値を使用する。
 
-後続の委員会登録・提案・開示・投票では、smol_admission_carriers.py が署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
+後続の委員会登録・提案・開示・投票では、最初の予約と同じ永続DBを使い続ける。署名準備から予約保存まで、同じDBの隣の `.prepare.lock` で排他し、予約済みの段階と入力を署名前に拒否する。動作中にロックファイルを移動・削除しない。別のDBを指定した場合や、署名後に保存が完了する前に中断した場合は、予約照会だけでは再署名を防げない。再試行前に原票・署名記録・選択枝とmempoolを照合する。
+
+smol_admission_carriers.py は署名済み取引と手数料予約を同じ SQLite トランザクションで保存する。出力を受け取る前に中断した場合は、同じ DB から各段階の送信用取引を復元できる。
 
 ```bash
 python3 scripts/ops/smol_fee_budget.py --db "${BUDGET_DB:?}" lookup enrollment --include-transaction

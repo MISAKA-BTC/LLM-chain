@@ -6,10 +6,14 @@ transaction's actual fee before reserving. Reservations survive reorgs.
 """
 import argparse
 import json
+import fcntl
+import os
+import stat
+from functools import partial
 from pathlib import Path
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 LIMITS = {"binding": 469687, "enrollment": 489762, "proposal": 263950,
           "disclosure": 250000, "vote": 531837}
@@ -18,7 +22,42 @@ TXID = re.compile(r"[0-9a-f]{128}")
 OUTPOINT = re.compile(r"([0-9a-f]{128}):(0|[1-9][0-9]{0,9})")
 
 
+@contextmanager
+def fee_writer(db, *, preparing=False):
+    """Serialize preparation and reservation even before the first DB transaction."""
+    db = Path(db).resolve()
+    lock = db.with_name(db.name + ".prepare.lock")
+    with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), "r+b") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("invalid fee journal lock")
+        fcntl.flock(stream, fcntl.LOCK_EX | (fcntl.LOCK_NB if preparing else 0))
+        yield partial(_reserve, db)
+
+
+def check_unreserved(db, stages, sources):
+    """Check under fee_writer before invoking any fee signer. Never replace a saved packet."""
+    db = Path(db).resolve()
+    if not db.exists():
+        return
+    with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "reservations" not in tables:
+            raise ValueError("existing file is not a fee journal")
+        for stage, source in connection.execute("SELECT stage, outpoint FROM reservations"):
+            if stage in stages or source in sources:
+                raise ValueError(f"{stage} already reserved; check inclusion and recover the original packet")
+        if "committee_companion" in tables:
+            for txid, source in connection.execute("SELECT txid, outpoint FROM committee_companion"):
+                if source in sources or any(key.startswith(txid + ':') for key in sources):
+                    raise ValueError("fee input overlaps reserved committee companion")
+
+
 def reserve(db, entries, *, signed_transactions=None, packet=None):
+    with fee_writer(db) as write:
+        write(entries, signed_transactions=signed_transactions, packet=packet)
+
+
+def _reserve(db, entries, *, signed_transactions=None, packet=None):
     """Atomically bind each stage to one native txid, input and actual fee."""
     entries = list(entries)
     stages = {row[0] for row in entries}

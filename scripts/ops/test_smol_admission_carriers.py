@@ -990,6 +990,12 @@ class FundingTests(unittest.TestCase):
                             descriptor=descriptor, generation=1, deadlineExclusive=120,
                             commitment=opening['commitment'], transactionIds=ids, transactions=txs)
         self.assertEqual(heartbeat_packet(db, stage), expected)
+        # Losing stdout must lead to recovery, never a second signature.
+        with patch('smol_admission_carriers.subprocess.run') as signer:
+            with self.assertRaisesRegex(ValueError, 'already reserved'):
+                prepare(args, Mock())
+            signer.assert_not_called()
+        self.assertEqual(heartbeat_packet(db, stage), expected)
 
     def test_override_reserves_proposal_pair_and_rotated_roster_vote_for_heartbeat(self):
         for stage in ('proposal', 'vote'):
