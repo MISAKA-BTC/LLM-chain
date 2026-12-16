@@ -6,7 +6,7 @@ from testnet12_ibd_rpc import METHODS, summarize
 def row(n):
     values = [dict(networkId='testnet-12', isSynced=False), dict(network='testnet-12', pruningPointHash='p'),
               dict(genesisHash='g', consensusParamsId='i', consensusScheduleId='s', importSessionAvailable=True,
-                   pruningImportStable=True, importSessionPhase='idle', importSessionEpoch=1),
+                   pruningImportStable=True, importSessionPhase='idle', importSessionEpoch=1, importSessionPoint=''),
               dict(isSynced=False), dict(storageMetrics=dict(storageSizeBytes=0), consensusMetrics=dict(
                   nodeBodiesProcessedCount=n+10, nodeChainBlocksProcessedCount=n, networkVirtualDaaScore=100))]
     t = 1000 * n + 1
@@ -39,6 +39,20 @@ class IbdRpc(unittest.TestCase):
         self.assertEqual(result['incompleteFields'], {'getMetrics': 1})
         self.assertEqual((result['zeroStorage'], result['unmeasuredStorage']), (1, 1))
         self.assertEqual(result['allFiveCallsOverlapped'], 1)
+
+    def test_body_replay_requires_committed_import(self):
+        for patch in (dict(importSessionEpoch=0), dict(importSessionPoint='pending'), dict(importSessionPoint=None)):
+            a = row(0)
+            a['probes']['getPalwNodeStatus']['values'].update(patch)
+            with self.subTest(change=patch), self.assertRaises(ValueError):
+                report(a, expected=1)
+        a = row(0)
+        status = a['probes']['getPalwNodeStatus']
+        del status['values']['importSessionPoint']
+        status['missing'] = ['importSessionPoint']
+        result = report(a, expected=1)
+        self.assertFalse(result['completeMeasurements'])
+        self.assertEqual(result['importEpochs'], [])
 
     def test_mismatched_sync_is_retained(self):
         a = row(0)

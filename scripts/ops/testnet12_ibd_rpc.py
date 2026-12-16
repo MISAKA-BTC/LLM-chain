@@ -8,6 +8,7 @@ import json
 
 from palw_holder_metrics import describe
 from testnet12_ibd_trace import require
+from testnet12_ibd_resume import stable_epoch
 
 METHODS = ('getServerInfo', 'getBlockDagInfo', 'getPalwNodeStatus', 'getSyncStatus', 'getMetrics')
 
@@ -61,12 +62,8 @@ def summarize(rows, *, expected, pid, start_ticks, pin):
             points.add(dag['pruningPointHash'])
         if 'getPalwNodeStatus' in answers:
             status = answers['getPalwNodeStatus']
-            require((status['genesisHash'], status['consensusParamsId'], status['consensusScheduleId']) ==
-                    (pin['genesis'], pin['params'], pin['schedule']), 'wrong profile')
-            require(status['importSessionAvailable'] is True and status['pruningImportStable'] is True
-                    and status['importSessionPhase'] == 'idle', 'expected stable imported database')
-            epochs.add(number(status['importSessionEpoch']))
-            require(len(epochs) == 1, 'import generation changed')
+            require("importSessionPoint" in status, "missing import point observation")
+            epochs.add(stable_epoch(status, pin, next(iter(epochs), None)))
         flags = [answers[m]['isSynced'] for m in ('getServerInfo', 'getSyncStatus') if m in answers]
         require(all(type(v) is bool for v in flags), 'bad sync flag')
         missing_pair += len(flags) < 2
