@@ -305,6 +305,30 @@ mod tests {
     }
 
     #[test]
+    fn window50_single_and_paired_reservations_hold_the_limit() {
+        // Logical bytes only. Neither the phase nor the owner can be
+        // reconstructed from the old process-wide available byte counts.
+        let limit = 3_u64 << 30;
+        let held = 1_091_326_322;
+        let shared = MemoryBudget::new(limit, [limit; 4]);
+        let reserve = |n| shared.try_reserve(MemoryClass::Transport, n);
+        let first = reserve(held).unwrap();
+        let second = reserve(held).unwrap();
+        for (owners, lease) in [(2, second), (1, first)] {
+            for (encoded, request) in [(1_046_319_755, 3_139_155_873), (1_046_319_750, 3_139_155_858)] {
+                assert_eq!(codec_peak(encoded), request);
+                let Err(refusal) = reserve(request) else { panic!("oversubscribed transport") };
+                assert_eq!(refusal.available_bytes, limit - owners * held);
+                assert_eq!(shared.snapshot().reserved_bytes, owners * held);
+            }
+            drop(lease);
+        }
+        assert_eq!(shared.snapshot().reserved_bytes, 0);
+        assert!(reserve(codec_peak(1_046_319_755)).is_ok());
+        assert_eq!(shared.snapshot().reserved_bytes, 0);
+    }
+
+    #[test]
     fn counts_unused_capacity_and_nested_empty_values() {
         let mut values: Vec<Vec<u8>> = Vec::with_capacity(10);
         values.push(Vec::with_capacity(4096));

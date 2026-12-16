@@ -220,6 +220,50 @@ async fn reply_conversion_keeps_both_owners_then_transfers_to_http_frame() {
     assert_eq!(local.snapshot().reserved_bytes, 0);
 }
 
+// window50 does not identify the owners behind a refusal. Recreate overlapping
+// owners deterministically and exercise the real codec on a small common body.
+#[tokio::test]
+async fn window50_two_connections_preserve_the_other_frame_across_reconnect() {
+    let shared = bank(3 << 30);
+    let first = bank(4 << 20);
+    let second = bank(4 << 20);
+    let payload = vec![0x5a; 128 << 10];
+    let queue = |connection| {
+        let lease = shared.try_reserve(MemoryClass::Transport, 256 << 10).unwrap();
+        let item = Outbound::with_preallocated(Blob { value: payload.clone() }, connection, lease, Vec::new()).unwrap();
+        let mut codec = BudgetedProstCodec::<Blob, Blob>::default();
+        EncodeBody::new_client(codec.encoder(), futures::stream::iter([Ok(item)]), None, None)
+    };
+    let mut left = queue(&first);
+    let one = shared.snapshot().reserved_bytes;
+    let combined = first.snapshot().reserved_bytes;
+    assert!(one >= payload.len() as u64 && combined > one);
+    let mut right = queue(&second);
+    assert_eq!(shared.snapshot().reserved_bytes, 2 * one);
+    assert_eq!(second.snapshot().reserved_bytes, combined);
+    let frame = right.frame().await.unwrap().unwrap().into_data().unwrap();
+    let view = frame.slice(5..);
+    drop((frame, right));
+    let left_frame = left.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&left_frame[5..], &view[..]);
+    drop((left_frame, left));
+    assert_eq!(first.snapshot().reserved_bytes, 0);
+    assert_eq!(shared.snapshot().reserved_bytes, one);
+    assert_eq!(second.snapshot().reserved_bytes, combined);
+
+    let reconnected = bank(4 << 20);
+    let mut again = queue(&reconnected);
+    assert_eq!(shared.snapshot().reserved_bytes, 2 * one);
+    let retry = again.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert_eq!(&retry[5..], &view[..]);
+    assert_eq!(Blob::decode(view).unwrap().value, payload);
+    assert_eq!(second.snapshot().reserved_bytes, 0);
+    assert_eq!(shared.snapshot().reserved_bytes, one);
+    drop((retry, again));
+    assert_eq!(reconnected.snapshot().reserved_bytes, 0);
+    assert_eq!(shared.snapshot().reserved_bytes, 0);
+}
+
 // Restrict collection to this test's current-thread executor. Other parallel
 // tests may allocate leases but must not contribute to these event counts.
 thread_local! {
