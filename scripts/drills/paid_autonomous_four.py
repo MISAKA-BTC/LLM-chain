@@ -851,12 +851,18 @@ def confirm_decisions(peers, baseline, pin):
     return dict(point=point, models=expected, nodes=before['nodes'])
 
 
-def observe_worker_exits(pin, roles, failures):
+def failure_path(report, index):
+    return report.with_name(f'{report.name}.worker-{index}.failure.json')
+
+
+def observe_worker_exits(pin, roles, failures, report=None, *, aborting=False):
     """Only an isolated, model-specific exit may leave other workers running.
 
     Keep the failure in the final verdict even if other actors finish that
     model's duties. Never retry a signer or terminate its other obligations.
     """
+    fatal = None
+    new_events = []
     for index, role in enumerate(roles):
         status = role.poll()
         if status in (None, 0) or index in failures:
@@ -865,19 +871,29 @@ def observe_worker_exits(pin, roles, failures):
         # unsigned refusal from a generic or model exit code. Only observe
         # termination of a dedicated miner. Its responders keep their duties.
         models = pin['workerModels'][index] if 'fleetRoots' in pin else []
-        require(len(models) == 1 and status == -signal.SIGTERM and index in pin['minerIndices']
-                and models[0] in pin['modelDecisions'],
-                f'paid worker {role.pid} exited with {status}')
-        record = dict(worker=index, model=models[0], pid=role.pid, exitCode=status, reason='stopped',
+        isolated = (len(models) == 1 and status == -signal.SIGTERM and index in pin['minerIndices']
+                    and models[0] in pin['modelDecisions'])
+        record = dict(worker=index, model=models[0] if len(models) == 1 else None, models=models,
+                      pid=role.pid, exitCode=status, reason='stopped' if isolated else 'fatal_exit',
                       observedMonotonicNs=time.clock_gettime_ns(time.CLOCK_MONOTONIC))
         failures[index] = record
-        print(json.dumps(dict(outcome='paid_worker_failed', **record)), flush=True)
+        new_events.append(dict(outcome='paid_worker_failed', qualification=False, **record))
+        if not isolated and fatal is None:
+            fatal = f'paid worker {role.pid} exited with {status}'
+    for event in new_events:
+        if report is not None:
+            publish_review(failure_path(report, event['worker']), event)
+        print(json.dumps(event), flush=True)
+    # Poll the whole batch before refusing it. No further workers are
+    # launched or retried after a fatal exit has been observed.
+    if fatal is not None and not aborting:
+        raise ValueError(fatal)
 
 
-def incomplete_pairs(report, required, reviewed, failures):
+def incomplete_pairs(report, required, reviewed, failures, **details):
     publish_review(report, dict(outcome='incomplete_model_award_pairs', qualification=False,
                                 reviews=reviewed, missingModels=sorted(required - reviewed.keys()),
-                                workerFailures=list(failures.values())))
+                                workerFailures=list(failures.values()), **details))
 
 
 def pending_receipts(receipts, reviewed):
@@ -934,6 +950,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
         if multiple:
             require(all(not os.path.lexists(report.with_name(report.name + '.' + m + '.json')) for m in required),
                     'per-model award reports need new output paths')
+            require(all(not os.path.lexists(failure_path(report, i)) for i in range(len(workers))),
+                    'worker failure reports need new output paths')
 
     def healthy():
         for child in children:
@@ -1018,6 +1036,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
         if delay is not None:
             resources.enter_context(delay)
         for index, command in enumerate(workers):
+            if multiple:
+                observe_worker_exits(pin, roles, failures, report)
             if delay is not None and index == delay.index:
                 command = command.copy()
                 command[command.index('--rpc') + 1] = delay.endpoint
@@ -1035,7 +1055,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 reorg.sample()
             if restart is not None:
                 restart.inject_if_ready(workers, roles, timing)
-            observe_worker_exits(pin, roles, failures)
+            observe_worker_exits(pin, roles, failures, report if multiple else None)
             for index in failures:
                 observed.pop(index, None)
             if failures and report is None and all(role.poll() is not None for role in roles):
@@ -1060,8 +1080,6 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         require(unsigned(outcome['slot']) == job['slot'], 'award worker reported another slot')
                         receipts.append(dict(outcome, expectedModel=job['model']))
             if report is not None and not observed and len({r['claim'] for r in receipts}) < 2:
-                if multiple:
-                    incomplete_pairs(report, required, reviewed, failures)
                 raise ValueError('authorized jobs ended with fewer than two distinct awards')
             if verifier is not None and verifier.poll() is not None:
                 if verifier.returncode == 0:
@@ -1111,7 +1129,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                             last_review_tip = None
                             continue
                         result = current_reviews(observers, reviewed)
-                    observe_worker_exits(pin, roles, failures)
+                    observe_worker_exits(pin, roles, failures, report if multiple else None)
                     if failures:
                         result.update(outcome='paid_fleet_worker_failure', qualification=False,
                                       workerFailures=list(failures.values()))
@@ -1140,8 +1158,6 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         if not observed and {rpc(node, 'getBlockDagInfo')['sink'] for node in observers} == tips:
                             if reorg is not None:
                                 raise ValueError('no verified award pair spans an observed selected branch replacement')
-                            if multiple:
-                                incomplete_pairs(report, required, reviewed, failures)
                             raise ValueError('authorized builders ended without a same-model selected pair within the first liability window')
                         time.sleep(.5)
                         continue
@@ -1157,6 +1173,21 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         command += ['--observed-award', delay.packet]
                     verifier = subprocess.Popen(command, stdout=review_output)
             time.sleep(.05 if restart is not None and restart.record is None else 1)
+    except BaseException as exc:
+        # Snapshot before sending termination signals. A cleanup SIGTERM
+        # must never be counted as an observed model outage. Keep already
+        # published reviews intact and omit exception text (may include argv).
+        if multiple and not os.path.lexists(report):
+            try:
+                try:
+                    observe_worker_exits(pin, roles, failures, report, aborting=True)
+                finally:
+                    incomplete_pairs(report, required, reviewed, failures,
+                                     failureType=type(exc).__name__, startedWorkers=len(roles),
+                                     verifierExitCode=verifier.poll() if verifier is not None else None)
+            except Exception as save_error:
+                raise exc from save_error
+        raise
     finally:
         processes = ([verifier] if verifier is not None else []) + roles + children
         for child in processes:

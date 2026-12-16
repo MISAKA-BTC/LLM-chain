@@ -660,6 +660,60 @@ class PaidFourFixture(unittest.TestCase):
             role.terminate.assert_not_called()
             role.kill.assert_not_called()
 
+    def test_stop_records_survive_a_fatal_exit_in_the_same_poll(self):
+        models = ['a'*128, 'b'*128, 'c'*128]
+        pin = dict(fleetRoots={}, minerIndices=[0, 1, 2], modelDecisions=dict.fromkeys(models),
+                   workerModels=[[m] for m in models])
+        report = self.root / 'fleet.json'
+        roles = [Mock(pid=10+i) for i in range(3)]
+        for worker, status in zip(roles, (38, -launch.signal.SIGTERM, 1)):
+            worker.poll.return_value = status
+        failures = {}
+        with patch('builtins.print'), self.assertRaisesRegex(ValueError, 'exited with 38'):
+            launch.observe_worker_exits(pin, roles, failures, report)
+        self.assertFalse(report.exists())
+        for i, model in enumerate(models):
+            event = launch.read(launch.failure_path(report, i))
+            self.assertEqual(event['model'], model)
+            self.assertEqual(event['exitCode'], roles[i].poll.return_value)
+            self.assertEqual(event['reason'], 'stopped' if i == 1 else 'fatal_exit')
+            self.assertFalse(event['qualification'])
+            self.assertEqual(event['observedMonotonicNs'], failures[i]['observedMonotonicNs'])
+
+    def test_fatal_exit_during_startup_saves_missing_models_without_counting_cleanup(self):
+        models = [f'{i:0128x}' for i in range(1, 7)]
+        pin = dict(self.pin, fleetRoots={}, minerIndices=list(range(6)), modelDecisions=dict.fromkeys(models),
+                   modelJobCounts=dict.fromkeys(models, 2), workerModels=[[m] for m in models])
+        nodes = [dict(ports=dict(json=i, p2p=i)) for i in range(4)]
+        specs = [([], {}, self.root) for _ in nodes]
+        report = self.root / 'fleet.json'
+        processes = [Mock(pid=10+i) for i in range(7)]
+        for proc in processes:
+            proc.poll.return_value = None
+        processes[5].poll.return_value = -launch.signal.SIGTERM
+        processes[6].poll.return_value = 38
+
+        def rpc(node, method, *args):
+            return {'getPalwNodeStatus': dict(pin, genesisHash=pin['genesis']),
+                    'getInfo': dict(p2pId=str(node['ports']['json'])), 'addPeer': {},
+                    'getServerInfo': dict(isSynced=True), 'getBlockDagInfo': dict(sink='b'*128)}[method]
+
+        with patch.object(launch.signal, 'signal'), patch.object(launch, 'rpc', side_effect=rpc), \
+                patch.object(launch, 'WsRpc'), patch.object(launch, 'confirm_decisions'), \
+                patch.object(launch.shutil, 'disk_usage', return_value=Mock(free=20 << 30)), \
+                patch.object(launch.subprocess, 'Popen', side_effect=processes) as popen, patch('builtins.print'):
+            with self.assertRaisesRegex(ValueError, 'exited with 38'):
+                launch.supervise(pin, nodes, specs, [[] for _ in models], set(), [], report)
+            self.assertEqual(popen.call_count, 7)
+        result = launch.read(report)
+        self.assertFalse(result['qualification'])
+        self.assertEqual(result['missingModels'], models)
+        self.assertEqual(result['startedWorkers'], 3)
+        self.assertEqual([r['exitCode'] for r in result['workerFailures']], [-launch.signal.SIGTERM, 38])
+        self.assertFalse(launch.failure_path(report, 0).exists())
+        processes[4].terminate.assert_called_once()
+        self.assertEqual(launch.read(launch.failure_path(report, 1))['reason'], 'stopped')
+
     def test_unclassified_shared_or_single_mode_failure_stays_fatal(self):
         model = 'a'*128
         pin = dict(fleetRoots={}, minerIndices=[0], modelDecisions={model: 'b'*128}, workerModels=[[model]])
