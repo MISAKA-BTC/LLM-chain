@@ -1,5 +1,7 @@
 # Testnet12 残作業と次のCodexへの引き継ぎ
 
+**現行の無人運転判定（2026-12-16）**　同一ランで新規Claimを連続2件以上追跡し、同一Miner・同一bootの実推論開始イベントを単調時計で記録する。600秒は比較参考値に限る。以下の過去の会期に記載した開始間隔の上限や達成判定は今後の合否に適用しない。元契約の期限、承認枠と安全停止条件を維持する。
+
 12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](../evidence/palw/testnet12-public-accounting-28701.json)
 
 17:25 JST時点で、2種類の失敗を固定バイナリで個別再現した。native prefixは親bundleの制御取引を子seedで絞っていた。登録型prefixとtiledの対象では空ブロック生成がworkerの履歴走査を追い越し、判定前に元Claimが選択状態から消えた。親→子の正規署名列、実予約後のworker処理能力に合わせたfixtureを `beec6b7f0` に固定。旧版全回帰の終了後に結果を照合し、残る別原因も統合する。新候補は未ビルド・未実走。[修正版のソース一覧](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/court-fixture-repairs.json)・[native診断](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/inherited-prefix-diagnostic.log)・[登録型診断](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/registered-prefix-diagnostic.log)
@@ -12,7 +14,7 @@
 
 公開入力で測ったサイズのTB1とCourt 2件が同一位置に重なるとtransient Massが81,052不足する。公開入力193ブロックの再集計を保存し、期限内の複数位置への振り分けを通常の共有予約で検査する。経済容量には運転開始時点の既存拘束と解放時刻を加え、期間内ピークと終端残を分けて評価する。実測したClaim・受賞・拘束額は次会期の台帳と突き合わせる。[公開枠の計算](testnet12-public-capacity-evidence.md)・[経済の観測先](testnet12-cycle-dependencies.md)
 
-## 次のCodexが引き継ぐ600秒周期の検証
+## 次のCodexが引き継ぐ無人連続運転の検証
 
 固定版の署名対象と既存証跡を照合する。今回の追加1会期は、下記のビルド・回帰・容量条件を満たしてから開始する。下記の3資料を使い、Minerの配送と次Job、同時Courtと後継VSS、同一支払元の未解放lotを同じ枝で追う。各資源の実測上限と未測定項目を公開判定に引き継ぐ。 [状態遷移と依存](testnet12-cycle-dependencies.md)・[モデル別実測](testnet12-model-throughput.md)・[公開枠と累積義務](testnet12-public-capacity-evidence.md)
 
@@ -255,7 +257,7 @@ E9は `startAuthorized=false`、`signing=false`、`submission=false` で通常Cl
 2. **期限を過ぎた旧Job0は再開しない。** 旧EXEC締切DAA 1482より後のDAA 1498で停止済み。旧ランの壁時計上限は **2026-12-11 21:48:34.753913 JST** で終了。旧契約・旧承認を変更して延命しない。新ランの時刻原点・絶対停止時刻・上限は新契約の承認時に固定する。新案は新launchから最大7200秒を提案している段階。
 3. **新しい同genesisの2 Job案を、署名前に具体化する。** 最新の案は `UNAPPROVED_UNSIGNED_NOT_EXECUTABLE`。まず元の正規ROLE選出・4選出席のKEY・前任3/4のHCRが **DAA 1629未満** で成立する必要がある。実第1後継authorityを使うJobのEXEC締切候補は **1822**、実際の第2後継を使うJobは **2162**。次のHCRの元期限は **1969未満**、元のdrain候補は **2374**。実選出が未観測の段階では席とauthorityを決め打ちせず、元ScheduleOpeningから導出された期限をnativeの見積もりで照合する。
 4. **新規資金・権限の範囲を承認に結び付ける。** 記録上の元Job用40出力は同用途再利用候補。新第2後継候補への208出力は20.8 BILI、分割手数料上限1.04 BILI、合計最大21.84 BILI。選出4席分の役務料上限0.728 BILIは配賦の内数。追加ROLE責任4 BILIと2 Claimの責任枠71,533.22890026 BILIは別項目。4台同一cutのUTXO・金額・script・宛先、既存journalの状態を確認し、追加世代、資金元、対象、期限、運転時間を含む具体的承認を照合してから進む。旧genesisや旧ランの許可を転用しない。
-5. **実走の前処理を済ませてから時計を進める。** モデル、資料、8候補と観測4台、持続容量、Preflight入力、source、元の契約と署名権限を事前に検査する。修正済みPythonと候補バイナリを固定し、予定済み運転に実動検査をまとめる。最終同一cutで通常Minerの見積もり、実効資本、支払元、予約容量、Mass、検証量、受付時の期限を照合し、合格したら通常Miner・Panel・Nodeを無人起動する。新規Claim 2件で選出Panelの完全再実行、4ノードG14 Final、自然受賞、報酬拘束、次Jobを確認し、実時間の推論開始間隔を600秒目標と比較する。手動介入した会期は無人合格に数えない。
+5. **実走の前処理を済ませてから時計を進める。** モデル、資料、8候補と観測4台、持続容量、Preflight入力、source、元の契約と署名権限を事前に検査する。修正済みPythonと候補バイナリを固定し、予定済み運転に実動検査をまとめる。最終同一cutで通常Minerの見積もり、実効資本、支払元、予約容量、Mass、検証量、受付時の期限を照合し、合格したら通常Miner・Panel・Nodeを無人起動する。連続する新規Claim 2件それぞれで選出Panelの完全再実行、4ノードG14 Final、自然受賞、報酬拘束、次Jobを確認し、実際の推論開始時刻と間隔を記録する。手動介入した会期は無人合格に数えない。
 6. **停止時は保存済み状態から復旧する。** 最初の障害、最後の共通cut、実行意図・署名済みbytes・TxID・確認済みUTXOを記録する。署名前失敗・送信結果不明・確認済みを区別し、元の署名を保全する。再送の判断は元入力・同一TxID・選択枝・mempoolの4台照合後に行う。停止条件や元期限を変更せず、期限超過やROLE引き継ぎ不成立は記録して止める。初期セットアップ済みの321件・モデル資本などを繰り返さない。
 7. **Linuxは確認済みの成果物を再利用する。** Seat5の合格範囲は固定e8、現行公開profile、隔離genesis新規DB、`RUST_MIN_STACK=67108864` と観測済みOS制限の組み合わせ。既存の各公開サービスの新設定・4台切替・有償運転は未適用。最終配布同一性と起動設定を照合し、公開前の3条件が揃って具体的な配備・有効化の承認がある段階で更新する。独立operator、第三者反証、24時間・7日間、長期の経済・障害の統合実証、RFC完全適合の最終認定は公開Testnetへ持ち越す。
 

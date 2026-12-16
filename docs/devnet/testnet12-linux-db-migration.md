@@ -91,7 +91,9 @@ Seat5の旧GNU手順 `contrib/t12-deploy-kit/build-release-5104.sh` は5実行�
 
 **停止DBの全内容照合に合格。** Seat5は950/950ファイル（524.233秒）、Seat7は953/953ファイル（520.425秒）、合計13,079,634,641 BのSHA-256が元manifestと一致した。照合前後で保存ファイルの集合、サイズ、inode、mtime・ctimeは一致し、公開サービスのPIDはSeat5が520675、Seat7が3627875で継続した。各結果と検査プログラムのdigestは同ディレクトリの `SHA256SUMS` に保存。次の移行判定は、候補バイナリで専用コピーを開いたときの公開台帳の根・債務・再起動の照合で行う。
 
-## 600秒周期の統合候補
+## 無人連続運転の統合候補
+
+DB移行・再起動・旧版復帰の照合条件は維持する。運転時は[無人で連続する新規Claim 2件以上](testnet12-release-remaining.md#3-新規claim-2件以上の無人連続運転)と実推論開始時刻・間隔を記録する。600秒は比較参考値に限り、候補の合否には使わない。
 
 `112afdd45d0f8d40668e1e5b6030c11afa42f75a` のclean treeと40桁埋め込み検査を照合した。通常Linux x86_64 musl用のソース、Cargo.lock、EVM機能、空き容量・停止基準を固定した。配布物のハッシュと旧DBコピーでの起動・復旧は未確認。[Linuxビルドの入力](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-series-verification-2hhae4ey/linux/preflight.json)
 

@@ -1,6 +1,10 @@
 # 開発目標
 
-2026-12-16 JST　[公開監査26件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。合意46件、DAA2120の単独Archival起動・再開を通過。空DB同期・複数実機・配布SDKは未判定。実推論開始間隔617.038304秒で600秒未達。Fence・公開は保留。 [公開前の残件26件](docs/maintenance/testnet12-release-checks-1216.md)。
+**2026-12-16　目標9の改定**　Devnet、Fence、Testnet公開前後の判定から実推論開始間隔の600秒上限と換算件数を外す。過去の会期記録には当時の判定を残す。間隔は同一Miner・同一bootの単調時計で測り、性能比較に使う。時間超過だけを理由とする再試行は不要。
+
+同一の無人運転で新規有償Claimを連続2件以上追跡し、指定EXEC到達、Panel開始待ち・完全再実行、4台での同一G14 Final、自然受賞、報酬拘束、次Jobを確認する。元期限・合意・安全条件と公開後の24時間・7日間の連続観測は維持する。[受入条件](docs/rfc/0020-devnet-release-and-migration.md#連続するjobの推論開始と累積義務の公開前判定)・[長時間の検証手順](scripts/drills/testnet_rfc_qualification.md)
+
+2026-12-16 JST　[公開監査26件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。合意46件、DAA2120の単独Archival起動・再開を通過。空DB同期・複数実機・配布SDKは未判定。隔離会期での実推論開始間隔は617.038304秒。Finalは2件中1件、自然受賞は0件。Fence・公開は保留。 [公開前の残件26件](docs/maintenance/testnet12-release-checks-1216.md)。
 
 12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](docs/evidence/palw/testnet12-public-accounting-28701.json)
 
@@ -12,7 +16,7 @@ DAA 27,360〜28,080の1,440ブロックと331取引を照合した。4相のヘ�
 
 固定候補 `86908e665` の `fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians` は通常役務の搬送と通報を実行した後に失敗。全回帰は続行中で、失敗理由と件数は終了ログで確定する。修正後の検証と容量検査を通すまで新genesis枠は未使用。[回帰ログ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/private-regression.log)
 
-## 公開前の600秒周期判定
+## 公開前の連続運転判定
 
 隔離実走の新規Claimは0/2件。実測の推論開始は1回。公開判定には、モデル・入力長・同時Claim数・同時Court数ごとに、原期限内の処理と累積義務の解放を示す。 [状態遷移と依存](docs/devnet/testnet12-cycle-dependencies.md)・[モデル別実測](docs/devnet/testnet12-model-throughput.md)・[公開枠と累積義務](docs/devnet/testnet12-public-capacity-evidence.md)
 

@@ -27,7 +27,7 @@
 | Original → 選出Panel・完全再実行 → Final・Court | 受付版の選出担当、元資料と四Root、責任lot、署名、元時計と期限。独立Gate C・事後Courtは実際に発効した元契約に従う。 | Providerは許可した割当ごとに進行を保持し、再実行workerは対象Claimのroleと受付契約を照合。Final、反証、資料case、裁定は当該Claimに結合する。 | [RFC-0008](../rfc/0008-g14-panel-and-verification.md)・[RFC-0011](../rfc/0011-gate-c-and-consensus-credit.md)・[Panel provider](../../misaka/apps/cli/src/paid_submission/panel_archive/follow.rs#L310)・[選択枝の再実行](../../misaka/apps/cli/src/paid_submission/selected_replay.rs#L124) |
 | Final → 受賞・資金拘束 → 経済成熟 | 元Final・Ticket・原資・予算・元責任、受賞後の有効確認Work、safe/settled frontier、事後Court終端。成熟と決済の予算に未成熟原資を算入し、実支出の時点を分ける。 | 受賞receipt、拘束UTXO、元Ticketの消費、native maturity/settlement receipt、POSITION・支払先。reorg後は選択枝の同じ組で検査する。先行報酬を資金源に設定した後続Jobには実支出可能UTXOの検査が適用される。 | [RFC-0015 §11](../rfc/0015-dag-blocks-and-settlement.md#11-事後court付き有償g14の受賞と経済成熟2026-12-05-採択公開未有効化)・[RFC-0016](../rfc/0016-position-market-and-rewards.md)・[Node native決済](../../consensus/src/pipeline/virtual_processor/native_settlement.rs) |
 | 選択ROLE → 後継Job | 元世代の認証済み後継認可・封筒・release/certificate・発効、候補位置のDAA/blue、既存Court保護予約、独立した手数料と担保残量。前任の元責任が存在する状態で共有暦の残りに配置する。 | 先行の責任・予約、後継認可/実発効、選択親、同一元承認者、登録quoteを記録。容量競合は元予約を保全して再照合し、元期限の範囲で待機または終端する。 | [RFC-0006](../rfc/0006-tb1-randomness-and-release.md)・[RFC-0014](../rfc/0014-exec-schedule-and-capacity.md)・[RFC-0020の並行受付](../rfc/0020-devnet-release-and-migration.md#L319)・[後継解決](../../misaka/apps/cli/src/paid_submission/assignment.rs#L88)・[TB1 holder](../../kaspad/src/palw_tb1_holder/successor_exchange.rs#L526) |
-| 先行Original配送と次Job | 通常seriesでは先行Original受理または落選・元窓失効までをそのJobのMiner経路として処理し、資料配送を別の継続処理に渡す。後続Jobは自身の選択枝・登録枠・資源で審査される。 | 先行Original受理の確認後、元Original SHA-256・genesis・manifest・割当・providerを永続記録してからキューに入れる。再起動時は先行の登録待ちに先立ち配送予定を復元する。配送側の失敗を記録して後続配送とMinerを進め、series終了時に失敗を返す。 | [通常series](../../misaka/apps/cli/src/paid_submission/miner_series.rs)・[600秒周期と容量](../rfc/0014-exec-schedule-and-capacity.md#最小検証gc2の600秒周期と容量) |
+| 先行Original配送と次Job | 通常seriesでは先行Original受理または落選・元窓失効までをそのJobのMiner経路として処理し、資料配送を別の継続処理に渡す。後続Jobは自身の選択枝・登録枠・資源で審査される。 | 先行Original受理の確認後、元Original SHA-256・genesis・manifest・割当・providerを永続記録してからキューに入れる。再起動時は先行の登録待ちに先立ち配送予定を復元する。配送側の失敗を記録して後続配送とMinerを進め、series終了時に失敗を返す。 | [通常series](../../misaka/apps/cli/src/paid_submission/miner_series.rs)・[最小検証GC2の実行日程と容量](../rfc/0014-exec-schedule-and-capacity.md) |
 | 明示的な `follow_on` | 固定したGC2対象Original・Final・Award・当該証明書を確認してから、有限の確認Work用承認を開く。市場終端・成熟・DAA上限で新規確認Work承認を終了し、最後に対象決済を観測する。 | 対象受賞・原資・Work keyを固定するjournalと別枠のquote。先行Claimが任意の通常Jobの前提となる設定を追加しない。 | [対象受賞に限定した照合](../../misaka/apps/cli/src/paid_submission/follow_on.rs#L217)・[新規署名前の有限goal gate](../../misaka/apps/cli/src/paid_submission/follow_on.rs#L367) |
 
 通常seriesには、選択Originalの受理後に先行Jobのarchive配送完了を待つ直列処理があった。配送は再送と元PANEL窓の終端まで続く場合がある。変更後は配送専用スレッドとTokio I/O driverで同期推論中もネットワーク配送を進める。配送は引き続き直列とし、キューの上限を検証済みmanifestの件数に固定する。復元と新規配送を合わせて、各行から最大1件を送る。ローカル結果の永続化前に停止した場合は、受付窓内の再送でprovider側の認証済み完了またはoffsetを照合する。受付窓を過ぎた再開は元契約に従って期限切れを記録する。Nodeの通常carrier、Bond、既存Court予約、署名、元期限は既存の入口で照合する。FastFinal600のresident Nodeは別途、既存の署名グループを優先しつつEXEC・Final・Original・資料供給・証拠処理を巡回する。署名済みcarrierが実際に枠を占有する場合は共有搬送の制約として観測する。[residentの選定処理](../../kaspad/src/palw_tb1_holder/successor_exchange/resident_mining.rs#L173)
@@ -36,7 +36,7 @@
 
 固定BlueのPANEL providerは、選択済みOriginalの完成archiveをclose前に検証する。署名時は、選択intake、元policyと資料保持期限、manifestのダイジェスト、退役記録、開いたディレクトリとpayloadのファイル同一性・サイズ・変更時刻を再照合する。検証結果はプロセス内で当該intakeの行数まで保持し、再起動後や照合不一致時は資料を再検証する。合意上のOriginalはPANEL close Blueの直前まで受理され得る。通常CLIの配送開始には選択tipの親状態にOriginal receiptが必要なので、連続するBlueでcloseの1つ前に受理されたOriginalは配送可能になる前に受付窓が閉じる。2つ前の受理でも最終の1区間に配送・必要な検証・署名・提出が収まる必要がある。この制約は固定Blueの契約に適用される。[Provider](../../misaka/apps/cli/src/paid_submission/panel_archive/follow.rs)・[配送受付](../../misaka/apps/cli/src/paid_submission/panel_archive.rs#L43)・[Original受付境界](../../consensus/core/src/palw_tb1/qf1_original_carrier.rs#L218)
 
-隔離統合では先行Original、実配送開始から終了までの記録、後続の正規EXEC registration・実推論開始、先行元期限と予約、双方の自然当選結果を同じrunへひも付ける。配送の遅延と中断・復旧、先行元責任が残る状態での次Job、配賦容量不足による正規拒否、4台の枝一致を記録する。今回の静的確認から600秒周期の達成は判定できない。
+隔離統合では先行Original、実配送開始から終了までの記録、後続の正規EXEC registration・実推論開始、先行元期限と予約、双方の自然当選結果を同じrunへひも付ける。配送の遅延と中断・復旧、先行元責任が残る状態での次Job、配賦容量不足による正規拒否、4台の枝一致を記録する。実推論開始時刻は静的確認では取得できない。
 
 ## 常駐運転の停止境界
 
@@ -66,9 +66,11 @@ archiveの新規可否は、受理前に確保する原子的なClaim予約で�
 
 既存の周期容量入力では未成熟受賞の金額・解放時刻が未観測のまま残る。今回の作業は実装経路と入力モデルの確認であり、固定候補の実走から経済成熟、実fill、解放を追加確認していない。 [既存の容量入力](../evidence/palw/testnet12-cycle-capacity-input.json)
 
-## 公開calendarの180 DAAと同一Minerの600秒周期
+## 公開calendarの180 DAAと同一Minerの推論開始間隔
 
-公開GC2 calendar V2の区画幅は180 DAA、相は4つ、起点はDAA 0。区画は半開区間で、同じ相の区画の**先頭同士**が720 DAA離れる。これは共有予約・Court搬送を計算する時計である。各Jobの推論開始時刻に180または720 DAAを加算する規則はない。隔離実走の初回・後継EXEC close（Blue 2962、3642）の差680は、その会期の選択枝と指定した後継割当の値である。公開受付には採択済みprofileの正規発効と公開descriptorも要る。 [RFC-0014の600秒周期と公開calendar](../rfc/0014-exec-schedule-and-capacity.md)・[公開calendarの固定値と発効照合](../../consensus/core/src/palw_gc2/public_activation.rs)
+同一の無人運転で新規Claimを連続2件以上追跡し、同じMinerの実推論開始時刻と間隔を記録する。600秒は容量の比較用に限り、開始間隔に合否の上限を設けない。元契約の期限、予約と実容量の検査は維持する。
+
+公開GC2 calendar V2の区画幅は180 DAA、相は4つ、起点はDAA 0。区画は半開区間で、同じ相の区画の**先頭同士**が720 DAA離れる。これは共有予約・Court搬送を計算する時計である。各Jobの推論開始時刻に180または720 DAAを加算する規則はない。隔離実走の初回・後継EXEC close（Blue 2962、3642）の差680は、その会期の選択枝と指定した後継割当の値である。公開受付には採択済みprofileの正規発効と公開descriptorも要る。 [RFC-0014の実行日程と公開calendar](../rfc/0014-exec-schedule-and-capacity.md)・[公開calendarの固定値と発効照合](../../consensus/core/src/palw_gc2/public_activation.rs)
 
 | 通常の実行単位 | 開始を制限する条件と並行できる範囲 |
 | --- | --- |
@@ -79,6 +81,6 @@ archiveの新規可否は、受理前に確保する原子的なClaim予約で�
 
 公開選択枝の実測では180 DAAに約28,359秒を要した。保存ヘッダーの一例はDAA 28363→28543、Blue 117897→118261、選択親を360回辿った両端の時刻差28,357.609秒。同区間の平均速度で600秒は約3.81 DAA・約7.62選択枝ブロック、720 DAAは約31時間30分になる。これはヘッダー時刻の標本であり、壁時計上の確定した待ち時間や保証容量に換算できない。 [公開選択枝のヘッダー記録](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/public-cycle-history/anchor-path.ndjson)
 
-仮に対象Minerが180 DAAにつき一度しか正規のEXEC・Original機会を得ないなら、この標本速度での平均開始間隔は約7時間53分。720 DAAにつき一度なら約31時間30分となる。同じ速度が続く仮定で平均600秒に必要な開始機会は、180 DAAにつき48件以上、720 DAAにつき190件以上。これらは運用密度の必要条件であり、平均を満たしても個々の開始間隔は600秒を超え得る。他Minerの開始を足して同一Minerの目標達成にはできない。適格な仕事、自然選出、通信や選択枝の進行が途切れた場合の待機時間に、600秒という絶対上限はない。
+仮に対象Minerが180 DAAにつき一度しか正規のEXEC・Original機会を得ないなら、この標本速度での平均開始間隔は約7時間53分。720 DAAにつき一度なら約31時間30分となる。比較用に同じ速度で平均600秒を仮定すると、180 DAAにつき48件以上、720 DAAにつき190件以上の開始機会に相当する。これらの件数も合格条件には含めない。開始間隔の集計はMinerごとに分ける。適格な仕事、自然選出、通信や選択枝の進行が途切れた場合の待機時間に、600秒という絶対上限はない。
 
 判定時には同一Minerの新規2件それぞれの準備完了、実Ready、EXEC closeと証明書、Original役務の初回適格候補、実推論開始の単調時計、各Original・自然受賞を結ぶ。長い待機があれば、実Jobの原期限・区画、選出の有無、予約の競合、ローカル計算時間を個別に照合する。今回の公開ヘッダー標本には公開GC2での同一Minerの実推論開始2件の証跡は含まれていない。

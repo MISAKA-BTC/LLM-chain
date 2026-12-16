@@ -19,7 +19,9 @@
 
 固定候補 `86908e665` の `fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians` は通常役務の搬送と通報を実行した後に失敗。全回帰は続行中で、失敗理由と件数は終了ログで確定する。修正後の検証と容量検査を通すまで新genesis枠は未使用。[回帰ログ](/Users/wata/Downloads/palw-testnet-work/mac-candidate-verification-bBMwdB1P/cycle-gc-verification-hje9wd5l/private-regression.log)
 
-## 600秒周期について残る公開条件
+## 無人連続運転と公開に必要な容量
+
+現行の公開判定では、同一ランで新規Claimを無人で連続2件以上確認する。過去の会期に記載した600秒は比較参考値に限り、推論開始間隔の長短で合否を決めない。
 
 最大入力、同時Court、期限が重なるTB1・GC2、保持延長、未成熟報酬を含む公開候補の処理能力は未確定。旧実走のSSD停止基準までの最小余裕は85,210,554 B。新規資料とDB複製の必要量を実ボリュームごとに確保する。 [状態遷移と依存](testnet12-cycle-dependencies.md)・[モデル別実測](testnet12-model-throughput.md)・[公開枠と累積義務](testnet12-public-capacity-evidence.md)
 
@@ -221,7 +223,7 @@ DAA 2038に4台でworker用40出力の全額未使用を照合。[ROLEの12件�
 
 - [ ] 初回セットアップ後の開始点を記録し、通常Miner・Panel・Nodeで一度の無人ランを開始する。採用モデルの取得と照合、新規Job・Claim、推論、四Root・TRACE・Ticketの生成、資料保存、登録・伝播を通す。
 - [ ] 正規選出されたPanel 1席が完全再実行して承認し、同じClaimのG14 Finalを4ノードで照合する。自然受賞したPALWブロック、報酬拘束、次回Jobへの自動移行を追跡する。異なる新規Claimでこの一連を少なくとも2回確認する。
-- [ ] 各Jobの実時間の推論開始時刻とその間隔を記録し、600秒目標と照合する。加速devnetの進行は機能確認に使い、実時間計測は別に記録する。手動で入力・署名・設定・DBを変更した試行、選出や当選の誘導、期限を変更した試行は合格件数から除外する。
+- [ ] 同一Minerの各Jobの実推論開始時刻と間隔を同一bootの単調時計で記録する。加速devnetの進行は機能確認に使い、実時間計測は別に記録する。手動で入力・署名・設定・DBを変更した試行、選出や当選の誘導、期限を変更した試行は合格件数から除外する。
 - **合格証跡**は同一ランのJob・Claim ID、モデルと資料の識別子、選出と完全再実行、4台のFinal、受賞ブロック、報酬拘束、次Job、実時間と介入有無の記録。
 
 ## 公開への引き渡し

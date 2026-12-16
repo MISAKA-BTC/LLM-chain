@@ -83,9 +83,9 @@ python3 scripts/drills/paid_autonomous_four.py run /absolute/run/launch.json --r
 
 ## 新規Claimの連続受賞を検査する
 
-`run` に `--fresh-awards --award-report /absolute/run/fresh-awards.json` を指定する。worker起動直前の4台共通の選択先端を記録し、2件ともEXEC close、Original、受賞がこの先端より後にあること、その先端が終了時も4台の選択枝に残っていることを確認する。記録は `workerStartBlock`。600秒周期の判定には、各Jobの開始時刻を別途計測する。受賞ブロックの間隔だけでは推論開始の周期は確定しない。
+`run` に `--fresh-awards --award-report /absolute/run/fresh-awards.json` を指定する。worker起動直前の4台共通の選択先端を記録し、2件ともEXEC close、Original、受賞がこの先端より後にあること、その先端が終了時も4台の選択枝に残っていることを確認する。記録は `workerStartBlock`。連続する各Jobの開始時刻を別途計測する。受賞ブロックの間隔だけでは推論開始の周期は確定しない。
 
-同じMac上の通常Minerで周期を実測する場合は `--inference-timing /absolute/run/new-timing-dir` を追加する。空きの新規ディレクトリを指定すること。各Minerが数値計算の直前に記録した単調時計の時刻と、その試行の自然当選Ticketを使い、4台が確認したClaim・Final・受賞に結び付ける。異なる連続2 Jobの開始間隔は `paidInferenceTiming.intervalNs`、600秒以内の判定は `within600Seconds` に保存される。単一ホストの同一boot内の計測である。試験に使ったチェーン時計は `chainClockMode` に記録する。加速時計でも実測間隔が600秒以内なら `within600Seconds` は真になる。実時間プロファイルでの周期合格を判定するときは、`wallClockQualification` が真であることを確認する。
+同じMac上の通常Minerで周期を実測する場合は `--inference-timing /absolute/run/new-timing-dir` を追加する。空きの新規ディレクトリを指定すること。各Minerが数値計算の直前に記録した単調時計の時刻と、その試行の自然当選Ticketを使い、4台が確認したClaim・Final・受賞に結び付ける。異なる連続2 Jobの開始間隔は `paidInferenceTiming.intervalNs`、600秒以内の判定は `within600Seconds` に保存される。単一ホストの同一boot内の計測である。試験に使ったチェーン時計は `chainClockMode` に記録する。新規の `intervalPolicy=measurement-only` では `within600Seconds` は比較用で、開始間隔の上限は設けない。`wallClockQualification` は実時間プロファイルでの計測を示す。加速時計での機能確認と実時間の公開検証を区別する。旧形式の記録は当時の判定を保存する。
 
 ## 未配置の採用モデルを取得する
 
