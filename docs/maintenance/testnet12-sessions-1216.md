@@ -80,3 +80,9 @@
 ### 第4回先行　T12-IBD-001
 
 [初回記録](../evidence/palw/testnet12-fence-30835-rc1/join-1216.json)と[修正台帳](testnet12-feedback-1216.md)を参照。LinuxのRC1同士で空DBから証明の再構成に成功。ヘッダー同期途中で制御側の1,100秒を使い切り終了1。送受信とも通常停止、同DBで再接続を開始。固定点到達、再起動後の照合、公開環境の実データでの再現解消は未達。
+
+### 20:07 JST　回帰の内訳と再取得の確認
+
+- [第2回の追加記録](../evidence/palw/devnet-seven-1216/session2-retry2-progress-1216.json)。5e314ccf9で既存の106253615の試験実行物、生成元、ログ、モデルと必要な試験名を再照合。RPC 39、misaka 471、misaka_cli 30。実モデル保存343,216,384 Bは30件に含む。旧失敗13件中3件成功、4件目のT-N1は試験中。ノード本体の全件と同じ候補でのPQは未判定。後者は逐次回帰の終了後に資源とビルドロックを再確認して実行する。offline-44は322＋388＋52＝762件成功、終了0。
+- 20:03 JSTの旧公開4台は選択DAA 30,901、親30,900、Blue 126,555で一致。修正指示26件、ハッシュ不変。20:04のMacではメモリ1,000,564,009 B不足。ROLE V2発効境界とCourt控除の退行拒否は独立静的レビューで確認。
+- [第4回の途中記録](../evidence/palw/testnet12-fence-30835-rc1/join-restart-progress-1216.json)。同一DBで37頁を再取得、再構成。最初の3標本で処理数、DAA進捗、ブロック時刻が中断前の冒頭と一致。未採用のstagingは起動時に整理されるため既処理数は加算しない。独立確認箇所はprotocol/flows/src/ibd/flow.rsのpull_pruning_proofとstaging確定、consensus/src/consensus/factory.rsの起動時処理。54,422ヘッダー、DAA進捗24%時点の記録。確定、本文同期、選択点と再起動後の照合は残る。

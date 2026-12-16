@@ -1,0 +1,115 @@
+{
+  "audit": "5e314ccf90c35cde501cccfe38d16e793f051918",
+  "macReplay": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "evidenceSha256": "d88fa116a386dffdef7ebbf98be138bb91ea9c77ee05e7f27012829b676e6b8e",
+    "checkedSuites": {
+      "kaspa_rpc_service": 39,
+      "misaka": 471,
+      "misaka_cli": 30
+    },
+    "archiveBytes": 343216384,
+    "checkedNames": [
+      "paid_hex64::miner_funding_tests::supplier_lot_keeps_fixed_authority_and_resolves_only_explicit_unsigned_requests",
+      "paid_hex64::retained_replay_test::shortest_registered_job_retains_authenticated_tiles",
+      "paid_submission::miner_series::tests::a_pending_archive_does_not_block_the_next_miner_job",
+      "paid_submission::miner_series::tests::pending_archive_is_restored_from_its_immutable_job_binding",
+      "paid_submission::tests::carrier_recovery_checks_signatures_and_mass_even_when_id_matches",
+      "paid_submission::tests::carrier_recovery_requires_a_unique_selected_acceptance_after_review",
+      "service::panel_rpc_retry_checks_literal_carrier_and_coinbase_marker"
+    ],
+    "notCovered": [
+      "kaspad_lib",
+      "pq_fence"
+    ],
+    "launchAuthorized": false
+  },
+  "previousFailureCount": 13,
+  "previousFailureChecks": [
+    {
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "exeSha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+      "logSha256": "c2509cb15fc80c8b42151b488c718471627fdee5574303dba792e0a74340761d",
+      "case": "palw_panel::p2_6_da_accusation_policy::the_tick_runs_every_carrier_site_through_the_one_scheduler_in_tick_order",
+      "passed": true,
+      "seconds": 0.17852633306756616,
+      "exit": 0,
+      "free": 38669836288
+    },
+    {
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "exeSha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+      "logSha256": "8c12d84c18de03f9084a3b3a9ace9feb74f9eaa3e5a224b6d3ceddc40a139363",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 486.8966270830715,
+      "exit": 0,
+      "free": 38670036992,
+      "case": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians"
+    },
+    {
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "exeSha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+      "logSha256": "3e2d846de62b4bf954e301e456b562dc459ad98b721a0b85cb4324ad2bc05d48",
+      "case": "palw_panel::q7_sampled_and_collector_tests::the_collector_follows_the_licences_and_sampled_precedes_the_memory_check",
+      "passed": true,
+      "seconds": 0.7945095000322908,
+      "exit": 0,
+      "free": 38669463552
+    }
+  ],
+  "unfilteredNodeSuiteVerified": false,
+  "pqCoverageVerified": false,
+  "capacity": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 26800595927,
+    "memoryMarginBytes": -1000564009,
+    "requiredDiskBytes": 32177635910,
+    "freeDiskBytes": 38591193088,
+    "diskMarginBytes": 6413557178,
+    "belowMinimum": true
+  },
+  "offline": {
+    "passed": 762,
+    "exit": 0,
+    "sha256": "2c0840dd1a649f5782126342239a215c0415a7f7d83dccd023add8573ce4ae45",
+    "logSha256": "7ce9ddf95a83a34006246ba222c29bb5a90ed7f2bdfa5245ea4a8dbe8da40cb7"
+  },
+  "publicObservation": {
+    "checkpoint": {
+      "block": "79ed7e2687f30fc0c849ab472159ff4be2ae0833cf2252ec35476766ce3726af085cbd39930ae039da3330fc3cf5ec5eb0fb42d1fa2647650e5674c9dc600195",
+      "parent": "9c8d67cde96f6e65594181696bfb2fe16293b1807ac596c4a0b5b9c481f9c99877523dced98b6a4e7e0630928c6ca7cad3ea01f27675302eb1fec84dbb3789bc",
+      "daa": 30901,
+      "blue": 126555,
+      "palwCommitment": "1efe490803c69001c011f06f8e023ac1670912a289a4ae99ed0c2ae647dd1bf9bfe581a37d3684b399c4d2e0461c171da12a1a9ec5e4ffec3005811171769d9b",
+      "utxoCommitment": "59dadc5cb9630e1918971eac1d440af260db189256427c7af829ea3415198d42a29dd1cf65ff731ec6540fd673555af3c28243cd95cebe0111aa71cc81de9793",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "parentStateRoot": "1efe490803c69001c011f06f8e023ac1670912a289a4ae99ed0c2ae647dd1bf9bfe581a37d3684b399c4d2e0461c171da12a1a9ec5e4ffec3005811171769d9b",
+      "parentDaa": 30900
+    },
+    "parent": {
+      "block": "9c8d67cde96f6e65594181696bfb2fe16293b1807ac596c4a0b5b9c481f9c99877523dced98b6a4e7e0630928c6ca7cad3ea01f27675302eb1fec84dbb3789bc",
+      "parent": "e49fc32de2abf654cc2e126ca3b2e2684ca03e2883c0c4c65f1f803d5f38e229e290af0b4fb6a904efebdfeba93d0ce60bcc2795f09fda8e0546362f48ffafd9",
+      "daa": 30900,
+      "blue": 126552,
+      "palwCommitment": "b1f46ee7ead523af2c86c4a79df427f4b9b6bcdbe3dfd20f6353c8976c714f892258d617595e2286f4bcc107e8d6ffb19a7f151eb66cd1018adb0a078a4aadd6",
+      "utxoCommitment": "59dadc5cb9630e1918971eac1d440af260db189256427c7af829ea3415198d42a29dd1cf65ff731ec6540fd673555af3c28243cd95cebe0111aa71cc81de9793"
+    },
+    "observers": 4,
+    "beforeUtc": "2026-12-16T11:03:00.144086+00:00",
+    "afterUtc": "2026-12-16T11:03:02.962643+00:00",
+    "sameEpochs": true,
+    "settlementVerified": false
+  },
+  "publicObservationSha256": "0ba816dde01d6ee951a1f9296b9ec337114915338ebf0ae971b5ef10e071b68b",
+  "newSessionReserved": false,
+  "signed": false,
+  "newPaidClaims": 0,
+  "publicDeployment": false
+}
