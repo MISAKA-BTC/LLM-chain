@@ -61,3 +61,16 @@ class ControlProfile(unittest.TestCase):
             with patch('subprocess.check_output',side_effect=[b'commit',b'commit',diff]):
                 with self.assertRaisesRegex(ValueError,reason):
                     profile.check_source_pair(ROOT,first,second,{})
+
+    def test_preparation_checks_run_before_any_reservation(self):
+        source='''def main():
+    approval, packet, tree = prerequisites(args.packet, args.sha256)
+    records = [record(CONTROL / "prepare_run.py"), record(CONTROL / "connect_role.py"),]
+    address = create_genesis(packet, tree)
+'''
+        staged=profile.stage_control('bootstrap.py',source)
+        for call in ('check_openssl(WORKTREE)', 'two_job_budget(read(PREVIOUS / PLAN)) == EXPOSURE',
+                     'testnet12_session_capacity.py', 'check=True'):
+            self.assertLess(staged.index(call),staged.index('create_genesis('))
+        for name in profile.GENERATORS:
+            self.assertIn('record(CONTROL / "' + name + '.py")',staged)

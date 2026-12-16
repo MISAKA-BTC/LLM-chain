@@ -10,9 +10,9 @@ REVIEW = ('paid_autonomous_four', 'testnet12_lifecycle_preflight', 'paid_inferen
 
 GENERATORS = ('testnet12_role_observer', 'testnet12_runtime_imports', 'testnet12_supplier_authority',
               'testnet12_control_profile')
-DRILLS = tuple(m + '.py' for m in REVIEW + GENERATORS) + tuple(
+DRILLS = tuple(m + '.py' for m in REVIEW + GENERATORS) + ('testnet12_session_capacity.py',) + tuple(
     'tests/test_' + m + '.py' for m in (*REVIEW, 'testnet12_funding', 'testnet12_control_profile',
-                                       'testnet12_runtime_imports') if m != 'paid_session_rewards')
+                                       'testnet12_runtime_imports', 'testnet12_session_capacity') if m != 'paid_session_rewards')
 
 
 def bind_review(policy, workspace):
@@ -95,6 +95,9 @@ def stage_control(name, source, *, repository=None):
                "tests/test_paid_autonomous_four.py", "tests/test_testnet12_lifecycle_preflight.py",
                "paid_inference_timing.py", "tests/test_paid_inference_timing.py")'''
         change(anchor, 'DRILL_FILES = ' + repr(DRILLS))
+        change('twoClaims=7_153_322_890_026, external=0)',
+               'twoClaims=7_153_322_890_026, external=0, dedicatedGenesisFees=5_554_025)')
+        change('plan["money"] == old["money"]', 'plan["liability"] == old["liability"] and plan["money"] == old["money"]')
         change('    return ledger', f'''    for module in {GENERATORS!r}:
         path = CONTROL / (module + '.py')
         need(path.resolve(strict=True) == path and digest(path) == ledger["files"]["scripts/drills/" + path.name],
@@ -129,8 +132,17 @@ def stage_control(name, source, *, repository=None):
         change(pin, pin + '\n                         ' +
                ', '.join(f'record(CONTROL / "{m}.py")' for m in GENERATORS) + ',')
         anchor = '    approval, packet, tree = prerequisites(args.packet, args.sha256)'
-        change(anchor, anchor + '\n    from testnet12_control_profile import check_openssl\n'
-               '    os.environ["OPENSSL"] = check_openssl(WORKTREE)')
+        change(anchor, anchor + """
+    import prepare_run as _profile
+    from testnet12_control_profile import bind_review, check_openssl
+    bind_review(_profile, WORKTREE)
+    from testnet12_lifecycle_preflight import two_job_budget
+    need(two_job_budget(read(PREVIOUS / PLAN)) == EXPOSURE, "isolated budget differs")
+    os.environ["OPENSSL"] = check_openssl(WORKTREE)
+    # Additional floor only. Retain the existing candidate and live volume gates.
+    subprocess.run([sys.executable, "-B", FIXED_DRILLS / "testnet12_session_capacity.py",
+                    BASE, VERIFICATION / "smol-capacity-01.log"],
+                   check=True, stdout=sys.stderr, stdin=subprocess.DEVNULL, timeout=45)""")
     else:
         raise ValueError('unrecognized control template')
     ast.parse(source, filename=name)
