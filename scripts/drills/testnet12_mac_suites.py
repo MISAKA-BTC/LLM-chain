@@ -53,9 +53,9 @@ def suite(text, count, names):
             need(re.search(r"\barchive_bytes=343216384\b", result[0]), "wrong model replay archive")
 
 
-def audit(build, logs):
-    verify(RECEIPT, DIGEST)
-    data = json.loads(RECEIPT.read_bytes())
+def audit(build, logs, receipt=RECEIPT):
+    verify(receipt, DIGEST)
+    data = json.loads(receipt.read_bytes())
     run, origin = data["macSuites"], data["rust"]["retainedTest"]
     pin = run["pin"]
     need(run["harnessExit"] == 0 and origin["commit"] == pin, "different replay build")
