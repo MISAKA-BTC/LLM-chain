@@ -1,0 +1,24 @@
+{
+  "archive": "misaka-ibm:/root/misaka-mac-cold/20261216-builds",
+  "auditSha256": "80bca3aa8d7c5c126b98f61af7478e6424b2542325e72db428bcde67293add84",
+  "encryptedIndexVerified": true,
+  "files": 62,
+  "freeAfterBytes": 38757490688,
+  "freeBeforeBytes": 31121498112,
+  "mode": "private SSH archive, GPG AES256",
+  "netFreeChangeBytes": 7635992576,
+  "observedAtUtc": "2026-12-16T09:25:13Z",
+  "planSha256": "c48b45d896f7938a8817328fb60a7db6760ddccc97676453d07de5ce52467b6f",
+  "qualified": false,
+  "remainingOriginalPaths": 0,
+  "remoteFreeBytes": 179519963136,
+  "remotePublicNode": "active at 09:24:45 UTC",
+  "remoteUsedBytes": 6441375165,
+  "remoteVerifiedFiles": 62,
+  "restoreSamples": [
+    "118",
+    "137"
+  ],
+  "scope": "Retired compressed Mac test builds only",
+  "sourceBytes": 6441362851
+}
