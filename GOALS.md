@@ -1,5 +1,7 @@
 # 開発目標
 
+**2026-12-16 16:48 JST**　[単一系列の計時と受賞前後の観測](docs/devnet/seven-model-autonomy.md#単一系列の計時と受賞前後の観測)。81366208bで1モデル2 Jobの計時を早期終了から分離。4台の途中観測を追加。Python 217件成功、新規実動は0件。[公開条件と復旧容量](docs/maintenance/testnet12-release-checks-1216.md)。
+
 **2026-12-16 16:43 JST　[Mac空きと単一モデル試験の位置付け](docs/devnet/seven-model-autonomy.md#単一モデルと同時負荷の判定)**　整理後の実空き31,569,899,520 B。旧1モデル2 Jobの見積もりを600,659,770 B上回る。新会期の署名・原資・起動審査は未実施。通常経路で1モデルの決済・無人後継を先に検証する。TX-09の複数モデル負荷と全6件同時試験の判定は個別管理。d0d1e63d6のMac回帰540件、Linux通常版の隔離DB移行成功を実動に加算しない。
 
 **2026-12-16 16:12 JST　[オフライン実行と残件](docs/devnet/seven-model-autonomy.md)**　Rust 106253615は対象32＋5件、保存済み1.7B再実行1件、Python b59c82f98は212件を確認。DAA 30,804の選択hashを固定入力にしてBASEとSmolLM2 2件をSDKで実行。Qwen 8K・2Mは原本照合と短い整数比較、2Kは再生成診断、LlamaはGGUFまで。新会期の有償決済0/12、BASE実復旧未達。[検証記録](docs/evidence/palw/devnet-seven-1216/verification.json)。
