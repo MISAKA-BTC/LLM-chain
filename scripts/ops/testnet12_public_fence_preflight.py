@@ -112,11 +112,11 @@ def check_committee(live, cp, reasons):
     require(view["network"] == "testnet-12" and view["commonRolesActivationDaa"] == OLD_CUT
             and view["selectedTip"] == cp["block"] and view["selectedTipBlueScore"] == cp["blue"]
             and view["nowDaa"] == cp["daa"], "committee_checkpoint_mismatch")
-    recovery = view["initialRecovery"]
-    if recovery["state"] != "authorized":
-        reasons.append("initial_recovery_not_authorized")
-    elif recovery.get("profile") != "commonBondDuties" or not digest64(recovery.get("authorizationBlock")):
+    recovery = recovery_observation(view["initialRecovery"])
+    if recovery == "legacy_receipt_observed":
         reasons.append("common_recovery_receipt_missing")
+    elif recovery != "common_receipt_observed":
+        reasons.append("initial_recovery_not_authorized")
     if row["round"] is None:
         reasons.append("current_handover_missing")
     else:
@@ -135,6 +135,46 @@ def validate_model_ids(ids):
             and len(set(ids)) == len(ids), "invalid_or_duplicate_model_id")
 
 
+def check_authority_receipt(mad):
+    # The RPC serializes AdmissionAuthorityReceipt, not the service ledger.
+    enrolled, receipt = mad["authorityEnrolled"], mad["authority"]
+    require(type(enrolled) is bool and enrolled == (receipt is not None), "authority_enrollment_unavailable")
+    if enrolled:
+        require(isinstance(receipt, dict) and uint(receipt.get("version"))
+                and all(digest64(receipt.get(k)) for k in ("block", "rosterMarker", "policy")),
+                "invalid_mad2_authority_receipt")
+
+
+def recovery_observation(receipt):
+    # getPalwFenceSchedule distinguishes a missing receipt from a failed read.
+    # Neither an earlier profile nor a TB1 receipt confers MAD2 authority.
+    require(isinstance(receipt, dict), "invalid_tb1_recovery")
+    state = receipt.get("state")
+    if state in ("absent", "unavailable", "inactive"):
+        require(set(receipt) == {"state"}, "invalid_tb1_recovery")
+        return state
+    require(state == "authorized" and all(digest64(receipt.get(k)) for k in
+            ("authorizationBlock", "stableAnchor", "suite", "roster")), "invalid_tb1_recovery")
+    # Check only the RPC shape and schedule bounds. The selected chain validates
+    # policy, commitments and eligibility. This reader never authorizes recovery.
+    if "profile" not in receipt:
+        rounds = receipt.get("rounds")
+        require(digest64(receipt.get("successorPlanId")) and digest64(receipt.get("roundsCommitment"))
+                and isinstance(rounds, list) and len(rounds) == 3, "invalid_tb1_recovery")
+        for row, purpose in zip(rounds, ("EXEC", "PANEL", "ROLE")):
+            require(isinstance(row, dict) and row.get("purpose") == purpose, "invalid_tb1_recovery")
+            blue = row.get("vssAndFreezeBlue")
+            start, end = row.get("releaseFromDaa"), row.get("deadlineExclusiveDaa")
+            require(digest64(row.get("roundRef")) and digest64(row.get("freezePolicy"))
+                    and uint(start) and uint(end) and start < end
+                    and isinstance(blue, list) and len(blue) == 6 and all(uint(n) for n in blue)
+                    and all(a < b for a, b in zip(blue, blue[1:])), "invalid_tb1_recovery")
+        return "legacy_receipt_observed"
+    require(receipt["profile"] == "commonBondDuties" and uint(receipt.get("generation"))
+            and receipt["generation"] == 1 and digest64(receipt.get("assignment")), "invalid_tb1_recovery")
+    return "common_receipt_observed"
+
+
 def model_summary(ids, readings, mad):
     """Keep a missing field distinct from no effective vote (null) and a NO vote."""
     validate_model_ids(ids)
@@ -146,6 +186,7 @@ def model_summary(ids, readings, mad):
         if row in ({"status": "unavailable"}, {"status": "not_found"}):
             result[key] = row
             continue
+        check_authority_receipt(row)
         require(all(row[k] == mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa",
                                               "authorityEnrolled", "authority"))
                 and row["authorityEnrolled"] is mad["authorityEnrolled"]
@@ -187,8 +228,7 @@ def authority_summary(capture, identity, not_before, until, reasons):
             and tb1["selectedTip"] == mad["selectedBlock"] == cp["block"]
             and tb1["commonRolesActivationDaa"] == OLD_CUT and tb1["timingInput"] == "verified_plan"
             and mad["kind"] == "palwMad2Admission", "authority_tip_or_plan_mismatch")
-    require(type(mad["authorityEnrolled"]) is bool and mad["authorityEnrolled"] == (mad["authority"] is not None),
-            "authority_enrollment_unavailable")
+    check_authority_receipt(mad)
     # This describes only the pinned original service term. The absence of a
     # current authority cannot establish eligibility for a first-enrollment fence.
     if mad["authorityEnrolled"]:
@@ -260,11 +300,24 @@ def mad2_diagnostic(profile, live):
     require("committedParent" in live, "missing_committee_observation")
     parent = check_committee(live, live["before"]["checkpoint"], [])
     summary = authority_summary(live, peers, start, governance["service_until_exclusive"], reasons)
-    require(parent["committee"]["initialRecovery"] == live["views"][0]["tb1"]["initialRecovery"],
+    # Compare the two independent reads as JSON: True is not generation 1.
+    recovery = parent["committee"]["initialRecovery"]
+    require(json.dumps(recovery, sort_keys=True, allow_nan=False) ==
+            json.dumps(live["views"][0]["tb1"]["initialRecovery"], sort_keys=True, allow_nan=False),
             "committee_recovery_mismatch")
     require(live.get("authorityObservation", summary) == summary and live.get("reasons", reasons) == reasons,
             "mad2_summary_changed")
-    return dict(authorityObservation=summary, reasons=reasons)
+    # Preserve the existing capture schema. These are derived at review
+    # time so a v1/v2 capture with a stored summary can still be replayed.
+    receipt = live["views"][0]["mad2"]["authority"]
+    models = summary["modelAdmissions"]
+    checks = dict(tb1InitialRecovery=recovery_observation(recovery),
+                  matchesConfiguredPolicy=None if receipt is None else receipt["policy"] == governance["policy_id"],
+                  currentServiceTermVerified=False, producerEligibilityVerified=False,
+                  effectiveYes=sum(row.get("effectiveAdmissionYes") is True for row in models.values()),
+                  miningAuthorized=sum(row.get("miningAuthorized") is True for row in models.values()),
+                  incompleteModels=sum(row["status"] != "observed" for row in models.values()))
+    return dict(authorityObservation=summary, authorityChecks=checks, reasons=reasons)
 
 
 def diagnose(profile, before, live, authority=None):

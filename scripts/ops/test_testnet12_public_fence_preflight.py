@@ -99,7 +99,10 @@ class PublicFenceTests(unittest.TestCase):
                 tb1 = dict(nowDaa=daa, selectedTip=block, commonRolesActivationDaa=24618,
                            timingInput="verified_plan", initialRecovery={"state": "absent"})
                 mad = dict(nowDaa=max(daa + 1, virtual), selectedDaa=daa, selectedBlock=block,
-                           kind="palwMad2Admission", authority={} if enrolled else None, authorityEnrolled=enrolled)
+                           kind="palwMad2Admission", authorityEnrolled=enrolled,
+                           authority=(dict(block="c"*128, rosterMarker="d"*128, version=1,
+                                           policy=self.profile["palw_common_duty"]["model_governance"]["policy_id"])
+                                      if enrolled else None))
                 row = dict(tb1=tb1, mad2=mad)
                 for key in ("1", "100000000"):
                     row[key] = dict(seats=24, active=True, digest="9" * 64)
@@ -127,7 +130,7 @@ class PublicFenceTests(unittest.TestCase):
                 capture["committedParent"] = [dict(count=9, round=None, committee=committee) for _ in range(4)]
                 with patch.dict(committee, selectedTip="8" * 128), self.assertRaisesRegex(ValueError, "committee_checkpoint_mismatch"):
                     gate.mad2_diagnostic(self.profile, capture)
-                with patch.dict(committee, initialRecovery={"state": "authorized"}), self.assertRaisesRegex(ValueError, "committee_recovery_mismatch"):
+                with patch.dict(committee, initialRecovery={"state": "inactive"}), self.assertRaisesRegex(ValueError, "committee_recovery_mismatch"):
                     gate.mad2_diagnostic(self.profile, capture)
                 report = gate.mad2_diagnostic(self.profile, capture)["authorityObservation"]
                 self.assertEqual(report["nextDaa"], max(daa + 1, virtual))
@@ -166,6 +169,102 @@ class PublicFenceTests(unittest.TestCase):
                 gate.model_summary([key], rows, mad)
         with self.assertRaisesRegex(ValueError, "model_set_changed"):
             gate.model_summary([key, "b" * 128], rows, mad)
+
+    def enrollment_capture(self):
+        doc = deepcopy(self.live)
+        profile = self.profile["palw_common_duty"]["model_governance"]
+        key = "f" * 128
+        doc.update(modelIds=[key], additionalExposureSompi=gate.SERVICE_BOND_SOMPI)
+        receipt = dict(block="1"*128, rosterMarker="2"*128, policy=profile["policy_id"], version=1)
+        mad = dict(kind="palwMad2Admission", authorityEnrolled=True, authority=receipt,
+                   selectedBlock="e"*128, selectedDaa=29214, nowDaa=29215)
+        view = dict(mad2=mad, tb1=dict(doc["committedParent"][0]["committee"], timingInput="verified_plan"),
+                    modelAdmissions={key:dict(mad, model=dict(model=key, effectiveAdmissionYes=True,
+                                                             miningAuthorized=False))})
+        for amount in (1, 100000000, gate.SERVICE_BOND_SOMPI):
+            view[str(amount)] = dict(point=mad["selectedBlock"], nowDaa=29214, exposureSompi=amount,
+                                     active=True, seats=4, digest="9"*64)
+        doc["views"] = [deepcopy(view) for _ in range(4)]
+        return doc
+
+    def test_enrollment_receipt_must_exist_and_match_each_model_with_strict_types(self):
+        for bad in ({}, dict(version=True), dict(version=-1), dict(version=2**64),
+                    dict(block=None), dict(rosterMarker="0"*128), dict(policy="f"*64)):
+            doc = self.enrollment_capture()
+            for v in doc["views"]:
+                r = v["mad2"]["authority"]
+                if bad:
+                    r.update(bad)
+                else:
+                    r.clear()
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid_mad2_authority_receipt"):
+                gate.mad2_diagnostic(self.profile, doc)
+        doc = self.enrollment_capture()
+        for v in doc["views"]:
+            row = v["modelAdmissions"][doc["modelIds"][0]]
+            row["authority"] = dict(row["authority"], version=True)
+        with self.assertRaisesRegex(ValueError, "invalid_mad2_authority_receipt"):
+            gate.mad2_diagnostic(self.profile, doc)
+
+    def test_expired_original_term_cannot_date_a_receipt_or_prove_mining(self):
+        for state in ("absent", "inactive", "unavailable"):
+            doc = self.enrollment_capture()
+            for v, parent in zip(doc["views"], doc["committedParent"]):
+                v["tb1"]["initialRecovery"] = parent["committee"]["initialRecovery"] = dict(state=state)
+            result = gate.mad2_diagnostic(self.profile, doc)
+            self.assertTrue(result["authorityObservation"]["originalTermExpiredAtNextDaa"])
+            comparison = result["authorityChecks"]
+            self.assertEqual(comparison["tb1InitialRecovery"], state)
+            self.assertIs(comparison["matchesConfiguredPolicy"], True)
+            self.assertIs(comparison["currentServiceTermVerified"], False)
+            self.assertEqual(comparison["miningAuthorized"], 0)
+            self.assertEqual(comparison["effectiveYes"], 1)
+        for v in doc["views"]:
+            v["mad2"]["authority"]["policy"] = "a"*128
+        self.assertIs(gate.mad2_diagnostic(self.profile, doc)["authorityChecks"]["matchesConfiguredPolicy"], False)
+
+    def test_general_preflight_detects_incomplete_common_recovery(self):
+        for parent in self.live["committedParent"]:
+            parent["committee"]["initialRecovery"] = dict(state="authorized", profile="commonBondDuties",
+                                                           authorizationBlock="d"*128)
+        with self.assertRaisesRegex(ValueError, "invalid_tb1_recovery"):
+            self.diagnose()
+
+    def test_malformed_tb1_receipt_cannot_be_counted_as_common_recovery(self):
+        doc = self.enrollment_capture()
+        record = dict(state="authorized", authorizationBlock="1"*128, profile="commonBondDuties",
+                      generation=1, stableAnchor="2"*128, assignment="3"*128, suite="4"*128, roster="5"*128)
+        for v, parent in zip(doc["views"], doc["committedParent"]):
+            v["tb1"]["initialRecovery"] = parent["committee"]["initialRecovery"] = record
+        result = gate.mad2_diagnostic(self.profile, doc)
+        self.assertEqual(result["authorityChecks"]["tb1InitialRecovery"], "common_receipt_observed")
+        for v in doc["views"]:
+            v["tb1"]["initialRecovery"] = dict(record, generation=True)
+        with self.assertRaisesRegex(ValueError, "committee_recovery_mismatch"):
+            gate.mad2_diagnostic(self.profile, doc)
+        for v in doc["views"]:
+            v["tb1"]["initialRecovery"] = record
+        for field, value in (("generation", True), ("generation", 0), ("generation", 2),
+                             ("authorizationBlock", ""), ("stableAnchor", None),
+                             ("assignment", 1), ("state", "future_unknown")):
+            with patch.dict(record, {field: value}), self.assertRaisesRegex(ValueError, "invalid_tb1_recovery"):
+                gate.mad2_diagnostic(self.profile, doc)
+
+    def test_legacy_recovery_does_not_supply_a_common_duty_receipt(self):
+        rounds = [dict(purpose=name, roundRef=str(i)*128, vssAndFreezeBlue=[1, 2, 3, 4, 5, 6+i],
+                       releaseFromDaa=90+i, deadlineExclusiveDaa=120+i, freezePolicy="a"*128)
+                  for i, name in enumerate(("EXEC", "PANEL", "ROLE"), 1)]
+        receipt = dict(state="authorized", authorizationBlock="b"*128, successorPlanId="c"*128,
+                       stableAnchor="d"*128, suite="e"*128, roster="f"*128,
+                       roundsCommitment="3"*128, rounds=rounds)
+        self.assertEqual(gate.recovery_observation(receipt), "legacy_receipt_observed")
+        for field in ("stableAnchor", "suite", "roster", "roundsCommitment", "rounds"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid_tb1_recovery"):
+                gate.recovery_observation({k:v for k, v in receipt.items() if k != field})
+        for bad in (rounds[::-1], rounds[:2], [dict(rounds[0], releaseFromDaa=True), *rounds[1:]],
+                    [dict(rounds[0], vssAndFreezeBlue=[1]*6), *rounds[1:]]):
+            with self.assertRaisesRegex(ValueError, "invalid_tb1_recovery"):
+                gate.recovery_observation(dict(receipt, rounds=bad))
 
     def test_distinct_authority_snapshot_never_silently_fills_the_activation_parent(self):
         current = snapshot(29220, 29220, "7" * 128)
