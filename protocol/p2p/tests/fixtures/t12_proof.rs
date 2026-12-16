@@ -12,7 +12,7 @@ pub fn proof() -> Arc<PruningPointProof> {
     let pool: Vec<_> = (0..POOL)
         .map(|nonce| {
             let mut h = header.clone();
-            h.nonce = nonce;
+            h.nonce = u64::try_from(nonce).unwrap();
             Arc::new(h.with_palw_commitment(vec![0x5a; 7900]))
         })
         .collect();
