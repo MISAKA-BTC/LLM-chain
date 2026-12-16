@@ -854,6 +854,33 @@ class PaidFourFixture(unittest.TestCase):
             self.assertEqual(watch.count, 2)
             self.assertFalse(launch.read(watch.base / '001.json')['qualification'])
 
+    def test_external_reward_window_pins_native_boot_blue_and_controller_deadline(self):
+        import time
+        from paid_session_rewards import RewardWatch
+        args = self.watch_args()
+        args[-1]['point']['blue'] = 45
+        deadline = time.monotonic() + 120
+        watch = RewardWatch(*args, external_review=True, deadline=deadline)
+        self.addCleanup(watch.close)
+        window = launch.read(watch.base / 'start.json')['workerWindow']
+        self.assertEqual(window['deadlineNs'], int(deadline * 10**9))
+        self.assertEqual(window['blue'], 45)
+        self.assertLessEqual(window['nativeStartNs'], time.clock_gettime_ns(time.CLOCK_MONOTONIC))
+        self.assertLessEqual(window['controllerStartNs'], time.monotonic_ns())
+        with patch('paid_session_rewards.selected', return_value=dict(blue=44)):
+            with self.assertRaisesRegex(ValueError, 'Blue'):
+                watch.check_start(range(4), args[-1], None)
+        timing = dict(bootId='another-boot', clock='CLOCK_MONOTONIC')
+        report = dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                      evidence={}, peers=[], paidInferenceTiming=timing)
+        with self.assertRaisesRegex(ValueError, 'clock'):
+            watch.supply_pair(report, deadline)
+        timing['bootId'] = window['bootId']
+        with self.assertRaisesRegex(ValueError, 'deadline'):
+            watch.supply_pair(report, deadline+10)
+        watch.supply_pair(report, deadline)
+        self.assertEqual(watch.deadline_ns, window['deadlineNs'])
+
     def test_external_observer_stops_at_original_frontier_without_another_review(self):
         watch, _ = self.start_watch()
         watch.external_review = True

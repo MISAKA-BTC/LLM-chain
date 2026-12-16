@@ -207,6 +207,35 @@ class Settlement(unittest.TestCase):
                             sourceCommit='c'*40, settlementPolicy='two-job-v1')
             completed = seal()
             self.assertEqual(stopped_settlements(control, root, completed, report)[0], 'PAIR_RECEIPTS_MATCHED')
+            # Python monotonic_ns and native CLOCK_MONOTONIC need not share
+            # an origin. The controller deadline belongs to the former.
+            original_start = start.read_bytes()
+            report['timingProfile']['workerWindow'] = 'paired-clocks-v1'
+            report['paidInferenceTiming'] = dict(bootId='macos:test', clock='CLOCK_MONOTONIC',
+                                                jobs=[dict(firstInferenceStartNs=n, qualifiedAttempts=[str(i)],
+                                                           claim=h(10+i), job=h(30+i)) for i, n in enumerate((1001, 1100))])
+            attempts = [dict(attemptId=str(i), claim=h(10+i), reservation=h(30+i), stage='qualified',
+                             startNs=n, ticketNs=n+20, bootId='macos:test') for i, n in enumerate((1001, 1100))]
+            for i, name in enumerate(('first', 'second')):
+                report['evidence'][name]['registrationBlue'] = 42+i
+            window = dict(bootId='macos:test', blue=41, controllerStartNs=20, nativeStartNs=1000, deadlineNs=51)
+            start.write_text(json.dumps(dict(json.loads(original_start), workerWindow=window)))
+            result.update(startSha256=control.digest(start), nativeReadCompletedNs=1200)
+            self.assertEqual(stopped_settlements(control, root, seal(), report, attempts=attempts)[0], 'PAIR_RECEIPTS_MATCHED')
+            for obj, key, bad in ((result, 'nativeReadCompletedNs', 1099),
+                                  (result, 'nativeReadCompletedNs', 1120), (attempts[1], 'ticketNs', 1210), (result, 'deadlineNs', 52),
+                                  (result, 'readCompletedNs', 19), (report['paidInferenceTiming'], 'bootId', 'other'),
+                                  (report['evidence']['first'], 'registrationBlue', 41),
+                                  (report['paidInferenceTiming']['jobs'][0], 'firstInferenceStartNs', 999)):
+                saved, obj[key] = obj[key], bad
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    stopped_settlements(control, root, seal(), report, attempts=attempts)
+                obj[key] = saved
+            start.write_bytes(original_start)
+            result['startSha256'] = control.digest(start)
+            with self.assertRaises(ValueError):
+                stopped_settlements(control, root, seal(), report, attempts=attempts)
+            del report['timingProfile']['workerWindow'], report['paidInferenceTiming'], result['nativeReadCompletedNs']
             from paid_autonomous_four import journal_digest
             # A shared slot can be wrapped in a different selected carrier.
             # Only the actual pinned assignment can establish that exception.

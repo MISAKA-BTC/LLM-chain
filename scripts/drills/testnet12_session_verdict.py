@@ -78,7 +78,7 @@ def paired_evidence(genesis, commit, completed, report, stages, cadence):
                 within600Seconds=within, recordedAcceptancePassed=passed)
 
 
-def stopped_settlements(control, workers, completed, report):
+def stopped_settlements(control, workers, completed, report, *, attempts=()):
     """Verify the archived pair and the observation sealed at shutdown, without replaying a peer."""
     import hashlib
     import json
@@ -126,6 +126,35 @@ def stopped_settlements(control, workers, completed, report):
     cp = row["checkpoint"]
     require(0 < unsigned(row["readCompletedNs"]) < unsigned(row["deadlineNs"]) and unsigned(cp["daa"]) <= 2034,
             "settlement outside original window")
+    profile = report["timingProfile"]
+    if (getattr(control, "REQUIRED_WORKER_WINDOW", None) is not None or "workerWindow" in profile
+            or "workerWindow" in start or "nativeReadCompletedNs" in row):
+        require(profile.get("workerWindow") == getattr(control, "REQUIRED_WORKER_WINDOW", "paired-clocks-v1")
+                == "paired-clocks-v1" and isinstance(start.get("workerWindow"), dict), "missing worker window")
+        window = start["workerWindow"]
+        timing = report["paidInferenceTiming"]
+        # Compare only values from the same clock domain. Both timestamps at
+        # settlement are sampled after the peer reads have returned.
+        first, second = (unsigned(job["firstInferenceStartNs"]) for job in timing["jobs"])
+        require(window["bootId"] and window["bootId"] == timing["bootId"] and timing["clock"] == "CLOCK_MONOTONIC"
+                and 0 < unsigned(window["controllerStartNs"]) < row["readCompletedNs"]
+                and unsigned(window["deadlineNs"]) == row["deadlineNs"]
+                and 0 < unsigned(window["nativeStartNs"]) <= first < second < unsigned(row["nativeReadCompletedNs"])
+                and unsigned(window["blue"]) < unsigned(report["evidence"]["first"]["registrationBlue"])
+                < unsigned(report["evidence"]["second"]["registrationBlue"]),
+                "reward or registrations outside worker window")
+        by_id = {a["attemptId"]: a for a in attempts}
+        require(len(by_id) == len(attempts), "duplicate miner attempt")
+        for job in timing["jobs"]:
+            require(job["qualifiedAttempts"], "missing qualified attempts")
+            for identifier in job["qualifiedAttempts"]:
+                a = by_id.get(identifier)
+                require(a and a["stage"] == "qualified" and a["bootId"] == window["bootId"]
+                        and a["claim"] == job["claim"] and a["reservation"] == job["job"]
+                        and job["firstInferenceStartNs"] <= unsigned(a["startNs"])
+                        <= unsigned(a["ticketNs"]) < row["nativeReadCompletedNs"],
+                        "missing or late winning Ticket")
+
     require(summary["bothSettled"] is True and row["settledClaims"] == 2 and not row["additionalClaims"]
             and row["workerStartBlock"] == summary["workerStartBlock"] == report["workerStartBlock"]
             and row["awardReview"] == {k: report[k] for k in ("outcome", "peers", "evidence")}
@@ -269,7 +298,7 @@ def assess(control):
     require("replayedPair" in replay and replay["inputs"]["award-report.json"] == completed["awardReport"]["sha256"],
             "missing or changed award replay")
     pair = paired_evidence(profile["genesis"], control.COMMIT, completed, *(control.read(p) for p in files))
-    settlement, receipts = stopped_settlements(control, workers, completed, control.read(files[0]))
+    settlement, receipts = stopped_settlements(control, workers, completed, control.read(files[0]), attempts=replay["attempts"])
     files.extend(receipts)
     for name, expected in replay["inputs"].items():
         path = workers / name

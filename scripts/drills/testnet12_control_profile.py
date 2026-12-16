@@ -110,7 +110,7 @@ def stage_control(name, source, *, repository=None):
                'import prepare_run as _profile\nfrom testnet12_control_profile import bind_review\nbind_review(_profile, WORKTREE)')
         if name == 'postrun_role.py':
             anchor = '    launch = read(CONTROL / "launch.json")'
-            change('def closure():', 'REQUIRED_SETTLEMENT_POLICY = "two-job-v1"\n\ndef closure():')
+            change('def closure():', 'REQUIRED_SETTLEMENT_POLICY = "two-job-v1"\nREQUIRED_WORKER_WINDOW = "paired-clocks-v1"\n\ndef closure():')
             change(anchor, anchor + '\n    need(launch.get("settlementPolicy") == REQUIRED_SETTLEMENT_POLICY, "launch policy changed")')
             anchor = '    return available, missing'
             change(anchor, '''    if not missing:

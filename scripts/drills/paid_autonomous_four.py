@@ -854,7 +854,7 @@ def confirm_decisions(peers, baseline, pin):
     after = check_pin(peers, baseline, pin)
     require(before['checkpoint'] == after['checkpoint'] and before['nodes'] == after['nodes'],
             'checkpoint or peer changed before worker start')
-    return dict(point=point, models=expected, nodes=before['nodes'])
+    return dict(point=dict(point, blue=unsigned(before['checkpoint']['blue'])), models=expected, nodes=before['nodes'])
 
 
 def failure_path(report, index):

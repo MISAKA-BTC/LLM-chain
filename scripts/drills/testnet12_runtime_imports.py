@@ -223,7 +223,7 @@ def _stage_reward_observation(source, name):
         anchor = "            if base and all((rpc(n, 'getServerInfo')['isSynced'] for n in nodes)) and (common_tip() == base):"
         change(anchor + "\n                break", anchor + """
                 reward_watch = attach_observer(state_dir, manifest, pin, nodes, argv, review, base, observer_facts,
-                                               common_tip=common_tip)
+                                               common_tip=common_tip, deadline=deadline)
                 guard()
                 need(time.monotonic() < deadline, 'reward preflight exceeded launch deadline')
                 if reward_watch is not None:
@@ -337,7 +337,8 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
         dependencies[module] = (str(path), digest)
     if name == 'miner-worker-preparation/prepare.py':
         return _stage_reward_observation(source, name)
-    provenance = dict(settlementPolicy='two-job-v1', nativeSource=native_commit, drillSource=profile['drillSource'],
+    provenance = dict(settlementPolicy='two-job-v1', workerWindow='paired-clocks-v1',
+                      nativeSource=native_commit, drillSource=profile['drillSource'],
                       ledgerSha256=expected_hash, timingSha256=dependencies['paid_inference_timing'][1])
     if name == 'run_eight_release.py':
         source = replace(source, r'^    catalog=fixed_gate\(cfg,candidate\)$', f'''    catalog=fixed_gate(cfg,candidate)

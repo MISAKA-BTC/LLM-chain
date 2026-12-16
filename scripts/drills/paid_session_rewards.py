@@ -10,6 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 from threading import Lock, Thread
 import time
 
@@ -39,7 +40,26 @@ def check_observer_support(manifest, profile):
     return cli
 
 
-def attach_observer(directory, manifest, profile, nodes, commands, review, block, facts, *, common_tip=None):
+def worker_window(blue, deadline):
+    # Match the Rust event producer's boot identity and CLOCK_MONOTONIC.
+    # On macOS Python's monotonic_ns uses a different clock.
+    if sys.platform == 'darwin':
+        boot = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'],
+                                       text=True, stdin=subprocess.DEVNULL, timeout=3).strip()
+        prefix = 'macos:'
+    elif sys.platform.startswith('linux'):
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        prefix = 'linux:'
+    else:
+        raise ValueError('unsupported miner clock')
+    now = time.monotonic_ns()
+    limit = int(deadline * 10**9)
+    require(boot and 0 < now < limit, 'missing boot identity or expired worker window')
+    return dict(blue=unsigned(blue), bootId=prefix+boot, controllerStartNs=now,
+                nativeStartNs=time.clock_gettime_ns(time.CLOCK_MONOTONIC), deadlineNs=limit)
+
+
+def attach_observer(directory, manifest, profile, nodes, commands, review, block, facts, *, common_tip=None, deadline=None):
     """Bind the eight-node operator to its own four selected observers."""
     profile['requireSelectedEconomics'] = True
     with ExitStack() as stack:
@@ -55,11 +75,11 @@ def attach_observer(directory, manifest, profile, nodes, commands, review, block
             'worker admission used different live peers')
     if common_tip is not None and common_tip() != block:
         return None
-    return RewardWatch(directory, manifest, profile, nodes, commands, review, admission, external_review=True)
+    return RewardWatch(directory, manifest, profile, nodes, commands, review, admission, external_review=True, deadline=deadline)
 
 
 class RewardWatch:
-    def __init__(self, directory, manifest, profile, nodes, commands, review, admission, *, external_review=False):
+    def __init__(self, directory, manifest, profile, nodes, commands, review, admission, *, external_review=False, deadline=None):
         models = required_pairs(profile)
         require(len(models) == 1 and BASE not in models and admission is not None
                 and set(admission['models']) == models, 'expected one admitted paid model')
@@ -90,11 +110,15 @@ class RewardWatch:
         self.base = directory / 'reward-observations'
         self.base.mkdir(mode=0o700)
         digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-        publish_review(self.base / 'start.json', dict(qualification=False, sourceCommit=manifest['sourceCommit'],
+        self.window = None if deadline is None else worker_window(admission['point']['blue'], deadline)
+        record = dict(qualification=False, sourceCommit=manifest['sourceCommit'],
                        genesis=profile['genesis'], model=self.model, workerStartBlock=self.start,
                        observers=self.identities, launchManifestCanonicalSha256=digest,
                        workerSha256=manifest['workerBinary']['sha256'], seriesSha256=worker['manifest']['sha256'],
-                       seriesJournalDigest=self.series_digest))
+                       seriesJournalDigest=self.series_digest)
+        if self.window is not None:
+            record['workerWindow'] = self.window
+        publish_review(self.base / 'start.json', record)
         self.start_sha256 = hashlib.sha256((self.base / 'start.json').read_bytes()).hexdigest()
         self.lock = Lock()
         self.closed = self.truncated = False
@@ -107,6 +131,8 @@ class RewardWatch:
                 'observer or import generation changed')
         headers = [selected(peer, self.start) for peer in peers]
         require(all(h == headers[0] for h in headers), 'different worker-start header')
+        if self.window is not None:
+            require(self.window['blue'] == unsigned(headers[0]['blue']), 'different worker-start Blue score')
         if report is not None:
             e = report['evidence']
             require(all(unsigned(headers[0]['blue']) < unsigned(e[k]['registrationBlue'])
@@ -150,6 +176,8 @@ class RewardWatch:
                 row['observers'] = self.identities
                 row['startSha256'] = self.start_sha256
                 if self.external_review:
+                    if self.window is not None:
+                        row['nativeReadCompletedNs'] = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
                     row['readCompletedNs'] = time.monotonic_ns()
                     row['deadlineNs'] = self.deadline_ns
                     require(row['readCompletedNs'] < self.deadline_ns and unsigned(row['checkpoint']['daa']) <= 2034,
@@ -226,8 +254,12 @@ class RewardWatch:
         """Start the reviewed readings while the original followers finish."""
         require(self.external_review and self.supplied is None and result['workerStartBlock'] == self.start,
                 'different or duplicate live review')
-        self.before_review = self.pending
         self.deadline_ns = int(deadline * 10**9)
+        if self.window is not None:
+            timing = result['paidInferenceTiming']
+            require(self.deadline_ns == self.window['deadlineNs'] and timing['bootId'] == self.window['bootId']
+                    and timing['clock'] == 'CLOCK_MONOTONIC', 'worker clock or deadline changed')
+        self.before_review = self.pending
         self.supplied = {k: result[k] for k in ('outcome', 'evidence', 'peers')}
         self.next_read = 0
         self.frontier_reached = False
