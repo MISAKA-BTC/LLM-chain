@@ -123,7 +123,7 @@ def synced_dag_info(rpc):
     return rpc.call('getBlockDagInfo')
 
 
-def snapshot(rpc, parent, header, *, include_sink=False):
+def snapshot(rpc, parent, header, *, include_sink=False, include_fee_clock=False):
     info = synced_dag_info(rpc)
     require(info['network'] == 'testnet-12', 'expected testnet-12')
     sink = info['sink']
@@ -133,10 +133,18 @@ def snapshot(rpc, parent, header, *, include_sink=False):
     require(child['header']['palwStateRoot'] == header and header != '00' * 64, 'header commitment differs')
     parent_header = block(rpc, parent)['header']
     require(parent_header['hash'] == parent, 'fee maturity parent differs')
+    if include_fee_clock:
+        # The class-specific lock view uses virtual DAA, not either block header's DAA.
+        virtual = info.get('virtualDaaScore')
+        require(type(virtual) is int and 0 <= virtual < 2**64, 'missing or invalid virtual DAA')
+        return parent_header['daaScore'], sink, virtual
     return (parent_header['daaScore'], sink) if include_sink else parent_header['daaScore']
 
 
-def spendable(rpc, fees, additional_outpoints=()):
+def spendable(rpc, fees, additional_outpoints=(), *, expected_sink, expected_virtual_daa):
+    require(isinstance(expected_sink, str) and TXID.fullmatch(expected_sink) and int(expected_sink, 16)
+            and type(expected_virtual_daa) is int and 0 <= expected_virtual_daa < 2**64,
+            'invalid expected PALW lock observation')
     coins = rpc.call('getUtxosByAddresses', {'addresses':[ADDRESS]})['entries']
     expected = {point(f['point']) for f in fees}
     require(len(expected) == len(fees) and expected.isdisjoint(additional_outpoints), 'duplicate carrier fee input')
@@ -153,6 +161,8 @@ def spendable(rpc, fees, additional_outpoints=()):
     locks = facts.get('lockedBondOutpoints')
     require(facts.get('available') is True and facts.get('bondKnown') is True and facts.get('classId') == CLASS
             and isinstance(locks, list) and REGISTRANT_BOND in locks, 'registrant PALW lock view unavailable')
+    require(facts.get('chainPoint') == expected_sink and type(facts.get('daaScore')) is int
+            and facts['daaScore'] == expected_virtual_daa, 'PALW lock observation differs from selected sink or virtual DAA')
     require(expected.isdisjoint(locks), 'approved fee input locked or reserved by PALW')
     for outpoint in sorted(expected):
         stake = rpc.call('getStakeBond', {'bondOutpoint': outpoint})
@@ -343,7 +353,7 @@ def binding_preflight(args, rpc):
     source = args.fee_outpoint
     require(source in ROOTS, 'binding requires an approved registrant coin')
     txid, index = source.split(':')
-    daa, tip = snapshot(rpc, args.parent, args.header, include_sink=True)
+    daa, tip, virtual = snapshot(rpc, args.parent, args.header, include_fee_clock=True)
     with TemporaryDirectory() as temp:
         manifest = Path(temp) / 'manifest.json'
         freeze_file(args.manifest, MANIFEST_DIGESTS, manifest)
@@ -353,11 +363,11 @@ def binding_preflight(args, rpc):
         else:
             review = review_admission(args, manifest, 'binding', rpc, daa)
     fees = [dict(point=dict(transactionId=txid, index=int(index)))]
-    entry = spendable(rpc, fees).get(source)
+    entry = spendable(rpc, fees, expected_sink=tip, expected_virtual_daa=virtual).get(source)
     require(entry is not None and entry['scriptPublicKey'] == SCRIPT and entry['amount'] == ROOTS[source],
             'binding funding differs from approved registrant coin')
     check_coin_maturity(entry, review['daa'], review['coinbaseSpendMaturityDaa'])
-    require(snapshot(rpc, args.parent, args.header, include_sink=True) == (daa, tip),
+    require(snapshot(rpc, args.parent, args.header, include_fee_clock=True) == (daa, tip, virtual),
             'selected tip changed during binding review')
     return dict(selectedTip=tip, selectedParent=args.parent, registrantBond=REGISTRANT_BOND, feeOutpoint=source,
                 containerCandidate=CONTAINER, feeCapSompi=LIMITS['binding'],
@@ -591,7 +601,7 @@ def prepare(args, rpc):
 
 
 def prepare_unreserved(args, rpc, request, history, stages, fees, write):
-    daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
+    daa, template_parent, virtual = snapshot(rpc, args.parent, args.header, include_fee_clock=True)
     opening = proposal_authority = None
     if args.stage == 'vote':
         opening = verify_proposal(args, rpc)
@@ -600,7 +610,8 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
                 'vote request differs from the selected funded proposal')
         proposal_authority = opening['authority']
     companions = (CONSENT_FEE_INPUT,) if args.stage == 'enrollment' else ()
-    coins = spendable(rpc, fees, companions)
+    lock_clock = dict(expected_sink=template_parent, expected_virtual_daa=virtual)
+    coins = spendable(rpc, fees, companions, **lock_clock)
     if companions:
         consent = coins.get(CONSENT_FEE_INPUT)
         require(consent is not None and consent['scriptPublicKey'] == SCRIPT
@@ -660,9 +671,10 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
         actual = coins[source]['amount'] - change
         require(0 < actual <= fund['fee_cap'], 'signed carrier exceeds approved fee')
         reservations.append((stage,txid,source,actual))
-    require(spendable(rpc, fees, companions) == coins, 'funding changed during signing')
-    _, latest = snapshot(rpc, args.parent, args.header, include_sink=True)
-    require(latest == template_parent, 'reviewed carriage child changed during signing')
+    require(spendable(rpc, fees, companions, **lock_clock) == coins, 'funding changed during signing')
+    latest_daa, latest, latest_virtual = snapshot(rpc, args.parent, args.header, include_fee_clock=True)
+    require((latest_daa, latest) == (daa, template_parent), 'reviewed carriage child changed during signing')
+    require(latest_virtual == virtual, 'virtual DAA changed during signing')
     result['templateParent'] = template_parent
     write(reservations, signed_transactions=dict(zip(ids, txs)), packet=result)
     return result

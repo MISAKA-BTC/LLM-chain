@@ -12,6 +12,8 @@ from smol_fee_budget import heartbeat_packet, lookup, lookup_packet, reserve
 
 
 class FundingTests(unittest.TestCase):
+    LOCK_CLOCK = dict(expected_sink='a1'*64, expected_virtual_daa=102)
+
     def test_assignment_and_model_room_are_observed_independently_at_one_tip(self):
         tip = 'ab'*64
         args = SimpleNamespace(assignment_sompi=123)
@@ -318,6 +320,15 @@ class FundingTests(unittest.TestCase):
         self.assertEqual(snapshot(rpc, parent, root), 100)
         rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child), dict(block=ancestry)]
         self.assertEqual(snapshot(rpc, parent, root, include_sink=True), (100, sink))
+        rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child), dict(block=ancestry)]
+        self.assertEqual(snapshot(rpc, parent, root, include_fee_clock=True), (100, sink, 102))
+        for clock in (None, True, -1, 2**64, 102.0):
+            invalid = dict(network='testnet-12', sink=sink)
+            if clock is not None:
+                invalid['virtualDaaScore'] = clock
+            rpc.call.side_effect = [dict(isSynced=True), invalid, dict(block=child), dict(block=ancestry)]
+            with self.subTest(clock=clock), self.assertRaisesRegex(ValueError, 'invalid virtual DAA'):
+                snapshot(rpc, parent, root, include_fee_clock=True)
         rpc.call.side_effect = [dict(isSynced=True), info, dict(block=child)]
         with self.assertRaisesRegex(ValueError, 'commitment differs'):
             snapshot(rpc, parent, older)
@@ -413,10 +424,11 @@ class FundingTests(unittest.TestCase):
                 return json.dumps(review)
             entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=10, isCoinbase=True)
             with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(manifest.read_bytes()).hexdigest(),)),
-                  patch('smol_admission_carriers.snapshot', return_value=(20, 'tip')) as snapshot,
-                  patch('smol_admission_carriers.spendable', return_value={source:entry}),
+                  patch('smol_admission_carriers.snapshot', return_value=(20, 'tip', 22)) as snapshot,
+                  patch('smol_admission_carriers.spendable', return_value={source:entry}) as funding,
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native) as builder):
                 binding = binding_preflight(args, rpc)
+                self.assertEqual(funding.call_args.kwargs, dict(expected_sink='tip', expected_virtual_daa=22))
                 self.assertEqual(binding['feeOutpoint'], source)
                 self.assertEqual(binding['reviewClockSource'], 'parent')
                 self.assertFalse(binding['enrollmentEligibilityProven'])
@@ -426,11 +438,11 @@ class FundingTests(unittest.TestCase):
                     binding_preflight(args, rpc)
                 review['bindingReview']['registeredHex64MarketEligible'] = True
                 self.assertEqual(snapshot.call_count, 3)
-                snapshot.return_value = (19, 'tip')
+                snapshot.return_value = (19, 'tip', 22)
                 with self.assertRaisesRegex(ValueError, 'reviewed DAA'):
                     binding_preflight(args, rpc)
-                snapshot.return_value = (20, 'tip')
-                snapshot.side_effect = [(20, 'tip'), (20, 'sibling')]
+                snapshot.return_value = (20, 'tip', 22)
+                snapshot.side_effect = [(20, 'tip', 22), (20, 'sibling', 22)]
                 with self.assertRaisesRegex(ValueError, 'selected tip changed'):
                     binding_preflight(args, rpc)
                 snapshot.side_effect = None
@@ -484,7 +496,7 @@ class FundingTests(unittest.TestCase):
             entry = dict(amount=amount, scriptPublicKey=SCRIPT, blockDaaScore=14267, isCoinbase=True)
             with (patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(b'original').hexdigest(),)),
                   patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'cli').hexdigest()),
-                  patch('smol_admission_carriers.snapshot', return_value=(31025, tip)),
+                  patch('smol_admission_carriers.snapshot', return_value=(31025, tip, 31027)),
                   patch('smol_admission_carriers.spendable', return_value={source:entry}),
                   patch('smol_admission_carriers.subprocess.check_output', side_effect=native),
                   patch('smol_admission_carriers.subprocess.run', side_effect=AssertionError('unexpected funding'))):
@@ -622,9 +634,10 @@ class FundingTests(unittest.TestCase):
         def check(locks, stake=False):
             rpc = Mock()
             rpc.call.side_effect = [dict(entries=[dict(outpoint=outpoint, utxoEntry=entry)]), dict(entries=[]),
-                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks),
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks,
+                                         chainPoint='a1'*64, daaScore=102),
                                     dict(available=stake)]
-            return spendable(rpc, fees)
+            return spendable(rpc, fees, **self.LOCK_CLOCK)
         self.assertEqual(check([REGISTRANT_BOND]), {source: entry})
         for status in (True, None):
             with self.subTest(stake=status), self.assertRaisesRegex(ValueError, 'stake bond'):
@@ -642,10 +655,11 @@ class FundingTests(unittest.TestCase):
             rpc = Mock()
             rows = [dict(outpoint=outpoint, utxoEntry=dict(amount=n)) for n in (initial, ROOTS[source])]
             rpc.call.side_effect = [dict(entries=rows), dict(entries=[]),
-                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND]),
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND],
+                                         chainPoint='a1'*64, daaScore=102),
                                     dict(available=False)]
             with self.subTest(initial=initial), self.assertRaisesRegex(ValueError, 'duplicate fee UTXO'):
-                spendable(rpc, [dict(point=outpoint)])
+                spendable(rpc, [dict(point=outpoint)], **self.LOCK_CLOCK)
 
     def test_enrollment_checks_the_separate_consent_fee_input_for_conflicts(self):
         txid, index = next(iter(ROOTS)).split(':')
@@ -656,14 +670,16 @@ class FundingTests(unittest.TestCase):
         rpc = Mock()
         rpc.call.side_effect = [dict(entries=[]), dict(entries=[pending])]
         with self.assertRaisesRegex(ValueError, 'already pending'):
-            spendable(rpc, fees, (CONSENT_FEE_INPUT,))
+            spendable(rpc, fees, (CONSENT_FEE_INPUT,), **self.LOCK_CLOCK)
         rpc.call.side_effect = [dict(entries=[]), dict(entries=[]),
                                 dict(available=True, bondKnown=True, classId=CLASS,
-                                     lockedBondOutpoints=[REGISTRANT_BOND, CONSENT_FEE_INPUT])]
+                                     lockedBondOutpoints=[REGISTRANT_BOND, CONSENT_FEE_INPUT], chainPoint='a1'*64,
+                                     daaScore=102)]
         with self.assertRaisesRegex(ValueError, 'locked or reserved'):
-            spendable(rpc, fees, (CONSENT_FEE_INPUT,))
+            spendable(rpc, fees, (CONSENT_FEE_INPUT,), **self.LOCK_CLOCK)
 
-    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, profile=None, parent_change=None, tip_change=None):
+    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, profile=None,
+                           parent_change=None, tip_change=None, lock_before=None):
         # No key, node or signer. Use the real funding checks, packet and journal.
         def outpoint(source):
             txid, index = source.split(':')
@@ -751,6 +767,7 @@ class FundingTests(unittest.TestCase):
 
         def builder(command, **options):
             nonlocal issued
+            self.assertIsNone(lock_before, 'signer reached with mismatched lock observation')
             self.assertFalse(old_cli or replace_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
             check_prefix(command)
             if profile:
@@ -765,6 +782,11 @@ class FundingTests(unittest.TestCase):
 
         def call(method, params=None):
             fault = change if issued else None
+            if method == 'getServerInfo':
+                return dict(isSynced=True)
+            if method == 'getBlockDagInfo':
+                return dict(network='testnet-12', sink='a4'*64 if fault == 'branch' else tip,
+                            virtualDaaScore=103 if fault == 'clock' else 102)
             if method == 'getPalwNodeStatus':
                 return {k:reviewed[k] for k in ('genesisHash', 'consensusParamsId', 'consensusScheduleId')}
             if method == 'getPalwStateCarriage':
@@ -774,8 +796,12 @@ class FundingTests(unittest.TestCase):
                             parentHeader=dict(hash=parent), stateRoot='fa'*64 if profile == 'bad-root' else args.state_root,
                             bytes=data.hex())
             if method == 'getBlock':
-                self.assertEqual(params['hash'], tip)
-                return dict(block=dict(header=dict(hash=tip, daaScore=101)))
+                digest = params['hash']
+                if digest == parent:
+                    return dict(block=dict(header=dict(hash=parent, daaScore=100)))
+                self.assertEqual(digest, 'a4'*64 if fault == 'branch' else tip)
+                return dict(block=dict(header=dict(hash=digest, daaScore=101, palwStateRoot=args.header),
+                                       verboseData=dict(selectedParentHash=parent)))
             if method == 'getUtxosByAddresses':
                 def coin(point, value):
                     return dict(outpoint=point, utxoEntry=dict(amount=value, scriptPublicKey=SCRIPT,
@@ -789,7 +815,11 @@ class FundingTests(unittest.TestCase):
                 return dict(entries=[pending] if fault == 'pending' else [])
             if method == 'getPalwProducerFacts':
                 locks = [REGISTRANT_BOND] + ([CONSENT_FEE_INPUT] if fault == 'lock' else [])
-                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks)
+                clock = dict(chainPoint='a4'*64 if fault == 'lock-tip' else tip,
+                             daaScore=103 if fault == 'lock-clock' else 102)
+                if not issued and lock_before is not None:
+                    clock = lock_before
+                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks, **clock)
             if method == 'getStakeBond':
                 return dict(available=fault == 'stake' and params['bondOutpoint'] == CONSENT_FEE_INPUT)
             if method == 'getPalwAcceptanceReads':
@@ -799,9 +829,7 @@ class FundingTests(unittest.TestCase):
 
         rpc = Mock()
         rpc.call.side_effect = call
-        latest = 'a4'*64 if change == 'branch' else tip
-        with (patch('smol_admission_carriers.snapshot', side_effect=[(100, tip), (100, latest)]),
-              patch('smol_admission_carriers.read_admission', return_value=reviewed),
+        with (patch('smol_admission_carriers.read_admission', return_value=reviewed),
               patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
               patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
               patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'current').hexdigest()),
@@ -949,7 +977,8 @@ class FundingTests(unittest.TestCase):
             if method == 'getMempoolEntriesByAddresses':
                 return dict(entries=[])
             if method == 'getPalwProducerFacts':
-                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND])
+                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND],
+                            chainPoint=tip, daaScore=102)
             if method == 'getStakeBond':
                 return dict(available=False)
             self.fail(method)
@@ -957,7 +986,7 @@ class FundingTests(unittest.TestCase):
         rpc = Mock()
         rpc.call.side_effect = call
         def current(*args, **kwargs):
-            return 100, other if issued and fault == 'tip' else tip
+            return 100, other if issued and fault == 'tip' else tip, 102
 
         with (patch('smol_admission_carriers.snapshot', side_effect=current),
               patch('smol_admission_carriers.verify_proposal', return_value=opening) as audited,
@@ -1054,11 +1083,23 @@ class FundingTests(unittest.TestCase):
                     self.prepare_enrollment(db, **changes)
                 self.assertFalse(db.exists())
 
+    def test_enrollment_requires_lock_sink_and_virtual_daa_before_signing(self):
+        for clock in ({}, dict(chainPoint='a1'*64), dict(daaScore=102),
+                      dict(chainPoint='a4'*64, daaScore=102),
+                      dict(chainPoint='a1'*64, daaScore=100), dict(chainPoint='a1'*64, daaScore=101),
+                      dict(chainPoint='a1'*64, daaScore=102.0)):
+            with self.subTest(clock=clock), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'lock observation'):
+                    self.prepare_enrollment(db, lock_before=clock)
+                self.assertFalse(db.exists())
+
     def test_prepare_rechecks_consent_and_registration_before_reserving(self):
         for change, reason in [('missing', 'funding changed'), ('amount', 'funding changed'),
                                ('primary', 'funding changed'), ('pending', 'already pending'),
                                ('lock', 'locked or reserved'), ('stake', 'stake bond'),
-                               ('branch', 'carriage child changed')]:
+                               ('branch', 'carriage child changed'), ('clock', 'virtual DAA changed'),
+                               ('lock-tip', 'lock observation'), ('lock-clock', 'lock observation')]:
             with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
                 db = Path(tmp)/'journal.db'
                 with self.assertRaisesRegex(ValueError, reason):
@@ -1078,7 +1119,7 @@ class FundingTests(unittest.TestCase):
         rpc.call.side_effect = [{'entries':[]}, {'entries':[{'sending':[], 'receiving':[
             {'transaction':{'inputs':[{'previousOutpoint':point}]}}]}]}]
         with self.assertRaisesRegex(ValueError,'already pending'):
-            spendable(rpc,[{'point':point}])
+            spendable(rpc, [{'point':point}], **self.LOCK_CLOCK)
 
 
 if __name__ == '__main__':

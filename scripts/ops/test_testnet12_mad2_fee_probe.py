@@ -17,7 +17,8 @@ class FeeObservation(unittest.TestCase):
         self.index = {c["outpoint"]: dict(amount=c["amount"], blockDaaScore=30357, isCoinbase=True,
                                            scriptPublicKey=probe.SCRIPT) for c in self.coins}
         self.reply = dict(outpoints=self.coins, reserveBalances=[], available=True, sink="a"*128, virtualDaa=30959)
-        self.row = dict(coins=self.reply, spendableRead=self.index, status="observed")
+        self.row = dict(coins=self.reply, spendableRead=self.index, status="observed",
+                        producerFactsPoint=dict(chainPoint="a"*128, daaScore=30959))
 
     def review(self):
         return probe.review(self.pin, [self.row]*4, deepcopy(self.pin))
@@ -27,6 +28,15 @@ class FeeObservation(unittest.TestCase):
         self.assertEqual([r["ageAtParent"] for r in result["observedCandidates"]], [600]*3)
         self.assertFalse(any(result[k] for k in ("registrationInputSelected", "spendabilityProven",
                                                 "reservationMadeByProbe", "enrollmentEligibilityProven")))
+
+    def test_lock_read_must_agree_even_if_all_four_repeat_the_same_wrong_point(self):
+        for fact in [None, {}, dict(chainPoint="b"*128, daaScore=30959), dict(chainPoint="a"*128, daaScore=30958),
+                     dict(chainPoint="a"*128, daaScore=30959.0), dict(chainPoint="a"*128, daaScore=True)]:
+            with self.subTest(fact=fact), patch.dict(self.row, producerFactsPoint=fact), self.assertRaises(ValueError):
+                self.review()
+        del self.row["producerFactsPoint"]
+        with self.assertRaises(ValueError):
+            self.review()
 
     def test_only_selected_parent_controls_maturity(self):
         for coin in self.coins:
@@ -81,6 +91,7 @@ class FeeObservation(unittest.TestCase):
             for call in check.call_args_list:
                 self.assertEqual(call.args[2], (probe.CONSENT_FEE_INPUT,))
                 self.assertEqual(len(call.args[1]), 2)
+                self.assertEqual(call.kwargs, dict(expected_sink="a"*128, expected_virtual_daa=30959))
             check.side_effect = ValueError("pending")
             with self.assertRaisesRegex(ValueError, "pending"):
                 probe.collect(clients)

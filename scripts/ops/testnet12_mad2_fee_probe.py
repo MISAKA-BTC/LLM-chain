@@ -25,8 +25,13 @@ def read_peer(peer):
     for key in ROOTS:
         tx, index = key.split(":")
         fees.append(dict(point=dict(transactionId=tx, index=int(index))))
-    indexed = spendable(peer, fees, (CONSENT_FEE_INPUT,))
-    return dict(coins=coins, spendableRead=indexed, status="observed")
+    # These are the two values spendable verifies on the named producer facts response.
+    # An old server cannot prove atomicity of its internal class and lock reads.
+    sink, virtual = coins.get("sink"), coins.get("virtualDaa")
+    require(coins.get("available") is True and uint(virtual), "missing acceptance read")
+    indexed = spendable(peer, fees, (CONSENT_FEE_INPUT,), expected_sink=sink, expected_virtual_daa=virtual)
+    return dict(coins=coins, spendableRead=indexed, status="observed",
+                producerFactsPoint=dict(chainPoint=sink, daaScore=virtual))
 
 
 def review(before, readings, after):
@@ -43,6 +48,9 @@ def review(before, readings, after):
     reply, indexed = row["coins"], row["spendableRead"]
     coins = reply["outpoints"]
     virtual = next(iter(scores.values()))
+    point = row.get("producerFactsPoint")
+    require(isinstance(point, dict) and point.get("chainPoint") == cp["block"]
+            and uint(point.get("daaScore")) and point["daaScore"] == virtual, "producer facts checkpoint mismatch")
     require(row["status"] == "observed" and reply["available"] is True and reply["sink"] == cp["block"]
             and uint(reply["virtualDaa"]) and reply["virtualDaa"] == virtual and reply["reserveBalances"] == []
             and isinstance(coins, list) and [c["outpoint"] for c in coins] == list(POINTS)
@@ -62,7 +70,7 @@ def review(before, readings, after):
                          amountSompi=coin["amount"], coinbase=coin["isCoinbase"], blockDaa=coin["blockDaaScore"],
                          ageAtParent=parent-coin["blockDaaScore"]))
     return dict(diagnosticOnly=True, observedFrom=before["observedAt"], observedUntil=after["observedAt"],
-                checkpoint=cp, virtualDaa=virtual, peers=len(peers), coinbaseSpendMaturityDaa=MATURITY_DAA,
+                checkpoint=cp, virtualDaa=virtual, producerFactsPoint=point, peers=len(peers), coinbaseSpendMaturityDaa=MATURITY_DAA,
                 observedCandidates=rows, registrationInputSelected=False, spendabilityProven=False,
                 reservationMadeByProbe=False, enrollmentEligibilityProven=False)
 
