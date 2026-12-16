@@ -390,6 +390,90 @@ class Settlement(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no longer settled'):
                 stopped_settlements(control, root, seal(), report)
 
+    def test_stopped_recheck_preserves_miner_inputs_and_rejects_changes(self):
+        from testnet12_stopped_rewards import recheck_miner_inputs
+        workers = Path('/session/run/ordinary-workers')
+        replay = dict(replayedPair={}, attempts=[dict(attemptId='first')], inputs={'miner.stdout': 'a'*64})
+        pins = {str(workers / 'miner.stdout'): 'a'*64}
+        with patch('testnet12_dag_miner.stopped_miners', return_value=replay):
+            self.assertEqual(recheck_miner_inputs(workers, pins), (replay['attempts'], pins))
+            replay['inputs']['miner.stdout'] = 'b'*64
+            with self.assertRaisesRegex(ValueError, 'changed miner inputs'):
+                recheck_miner_inputs(workers, pins)
+
+    def test_recheck_pinned_controller_output_without_replacing_it(self):
+        import hashlib
+        import tempfile
+        from paid_autonomous_four import journal_digest
+        from testnet12_stopped_rewards import recheck
+
+        def put(path, value):
+            path.write_text(json.dumps(value, sort_keys=True))
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            session = Path(tmp).resolve() / 'isolated'
+            runtime = session / 'run'
+            workers = runtime / 'ordinary-workers'
+            directory = workers / 'reward-observations'
+            directory.mkdir(parents=True)
+            series = session / 'miner-worker-preparation/paid-series.json'
+            series.parent.mkdir()
+            sha = put(series, dict(genesis=h(1), assignments=[{}, {}]))
+            series_id = journal_digest(series.read_bytes())
+            self.q['seriesManifest'] = series_id
+            run = (series_id, [self.model] * 2, [self.q] * 4)
+            result = reconcile(self.view, [run], self.reviews)
+            verdict = Path(tmp).resolve() / 'isolated-verdict.json'
+            pins = {}
+
+            def pin(path, value):
+                pins[str(path)] = put(path, value)
+                return pins[str(path)]
+
+            manifest = dict(sourceCommit='c'*40, genesis=h(1), workerBinary=dict(sha256='d'*64),
+                            workers=[dict(command='mine-paid-series', modelIds=[self.model]*2,
+                                          manifest=dict(sha256=sha, path=str(series)))])
+            manifest_sha = pin(workers / 'manifest.json', manifest)
+            observers = [[str(i), 1] for i in range(4)]
+            start_sha = pin(directory / 'start.json', dict(
+                genesis=h(1), model=self.model, sourceCommit='c'*40, workerSha256='d'*64, seriesSha256=sha,
+                seriesJournalDigest=series_id, workerStartBlock=h(900), observers=observers,
+                launchManifestCanonicalSha256=manifest_sha))
+            result.update(readCompletedNs=50, deadlineNs=51, workerStartBlock=h(900), awardReview=self.reviews[self.model],
+                          nativeReadings=[dict(series=series_id, quote=self.q)], observers=observers, startSha256=start_sha)
+            row = directory / '001.json'
+            row_sha = pin(row, result)
+            pin(workers / 'settlement-observation.json', dict(bothSettled=True, workerStartBlock=h(900),
+                record=dict(file=row.name, sha256=row_sha)))
+            award = workers / 'award-report.json'
+            award_sha = pin(award, dict(self.reviews[self.model], workerStartBlock=h(900),
+                                        timingProfile=dict(settlementPolicy='two-job-v1')))
+            pin(runtime / 'completed.json', dict(settlementReport=dict(path=str(row), sha256=row_sha), genesis=h(1),
+                sourceCommit='c'*40, settlementPolicy='two-job-v1', awardReport=dict(path=str(award), sha256=award_sha)))
+            original = dict(inputs=pins, genesis=h(1), sourceCommit='c'*40, verified=True, processCode=0,
+                publicQualification=False, settlement='PAIR_RECEIPTS_MATCHED', scope='ISOLATED_PAIR_AND_LIVE_ROLE_ONLY',
+                pair=dict(claims=[h(10), h(11)]))
+            expected = put(verdict, original)
+            report = recheck(session, verdict, expected)
+            self.assertFalse(report['publicQualification'])
+            self.assertEqual(report['inputs'][str(series)], sha)
+            self.assertEqual(report['settlement'], 'PAIR_RECEIPTS_MATCHED')
+            with self.assertRaisesRegex(ValueError, 'digest'):
+                recheck(session, verdict, '0'*64)
+            for change in (dict(verified=False), dict(processCode=False), dict(pair=dict(claims=[h(11), h(10)])),
+                           dict(inputs={k: v for k, v in pins.items() if k != str(row)})):
+                with self.subTest(change=list(change)), self.assertRaises(ValueError):
+                    recheck(session, verdict, put(verdict, dict(original, **change)))
+            self.assertEqual(put(verdict, original), expected)
+            with self.assertRaisesRegex(ValueError, 'digest'):
+                put(row, dict(result, settledClaims=0))
+                recheck(session, verdict, expected)
+            self.assertEqual(put(row, result), row_sha)
+            (session / 'STOP').touch()
+            with self.assertRaisesRegex(ValueError, 'STOP'):
+                recheck(session, verdict, expected)
+
     def test_pending_or_failed_claims_remain_visible(self):
         for state in ('certifiedImmature', 'courtRefuted', 'workerForfeited', 'marketExpired', 'matured'):
             self.q['claims'][0]['gc2Reward']['status'] = state
