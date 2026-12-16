@@ -829,6 +829,14 @@ fn register_two_budget_models() -> Vec<PalwConsensusObjectV2> {
     objects
 }
 
+#[test]
+fn t12_clock45_rejects_a_discounted_second_model_before_allocation() {
+    let mut objects = register_class_and_bond();
+    objects.push(registration(h64(2), 0, None));
+    let result = apply_palw_transition_v2(&PalwChainStateV2::genesis(), &params(), &ctx(1, 27_760, 1), &objects, None);
+    assert!(matches!(result, Err(PalwStateV2Error::SlashValueNotTheNetworks { class, got: 1, want: 5 }) if class == h64(2)));
+}
+
 /// clock45: an empty allocation leaves room for BASE without authorizing it.
 /// Season capital before the common-admission cut, then hold that allocation
 /// fixed while checking the genesis enrollment writer. No BFT vote is simulated.
@@ -842,8 +850,7 @@ fn t12_clock45_base_block_room_and_mining_authorization_are_independent() {
     budget.allocation = Some((budget.from_daa, palw_model_bond_allocation_estimate_v1()));
     let p = params().with_worker_carve_permille(PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1).unwrap().with_bond_budget(Some(budget));
     let (base, artifact, other) = (h64(1), h64(11), h64(2));
-    let mut objects = register_class_and_bond();
-    objects.push(registration(other, 0, None));
+    let objects = register_two_budget_models();
     let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 27_760, 1), &objects, None);
     let candidate = ctx(5, 29_201, 5);
     let daa = candidate.daa_score;
