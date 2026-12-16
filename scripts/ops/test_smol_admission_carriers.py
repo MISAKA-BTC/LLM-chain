@@ -593,7 +593,7 @@ class FundingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'locked or reserved'):
             spendable(rpc, fees, (CONSENT_FEE_INPUT,))
 
-    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, parent_change=None, tip_change=None):
+    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, parent_change=None, tip_change=None):
         # No key, node or signer. Use the real funding checks, packet and journal.
         def outpoint(source):
             txid, index = source.split(':')
@@ -644,11 +644,13 @@ class FundingTests(unittest.TestCase):
             self.assertEqual(command[command.index('--pinned-block') + 1], tip)
             combined = Path(command[command.index('--manifest') + 1])
             self.assertEqual(json.loads(combined.read_bytes())['bondConsentTransaction'], support)
+            if replace_cli:
+                args.cli.write_bytes(b'replaced')
             return json.dumps(current)
 
         def builder(command, **options):
             nonlocal issued
-            self.assertFalse(old_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
+            self.assertFalse(old_cli or replace_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
             self.assertIn('fund-mad2-enrollment', command)
             self.assertFalse(issued)
             issued = True
@@ -706,6 +708,7 @@ class FundingTests(unittest.TestCase):
     def test_enrollment_rejects_expiry_or_ineligibility_before_fee_signing(self):
         for changes in (
             dict(old_cli=True, legacy=True),
+            dict(replace_cli=True),
             dict(parent_change=dict(serviceUntilExclusive=100)),
             dict(parent_change=dict(serviceUntilExclusive=101)),  # parent open, selected header closed
             dict(parent_change=dict(reviewDaa=101)),
