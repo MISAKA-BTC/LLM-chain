@@ -124,7 +124,34 @@ def read_admission(peer, model, point):
         "model", "registeredTirInventoryRoot", "containerBinding", "latestProposal", "effectiveAdmissionYes",
         "effectiveAdmissionAnchor", "effectiveAdmissionBlock", "effectiveAdmissionMarker",
         "effectiveAdmissionOpening", "effectiveAdmissionAuthority", "authorized", "miningAuthorized", "stopped")}
+    # Retain exactly the selected-parent economic fields. Older sources
+    # can lack them. Absence is not an observed allocation or an empty one.
+    for field in ("marketExists", "selectedEpochAllocation", "selectedAllocationEpoch"):
+        if field in row:
+            result["model"][field] = row[field]
     return result
+
+
+def selected_economics(row, point):
+    """Check the model side only. Effective bond assignment is a separate view."""
+    allocation = row.get("selectedEpochAllocation")
+    if row.get("marketExists") is not True:
+        return "market_unconfirmed"
+    if not isinstance(allocation, dict):
+        return "allocation_unconfirmed"
+    try:
+        if (score(allocation["epoch"]) != score(row["selectedAllocationEpoch"])
+                or score(allocation["epochStartDaa"]) > point["daa"]):
+            return "wrong_allocation_epoch"
+        score(allocation["availableSompi"])
+        # The native view can omit the block-unit limit during bootstrap.
+        if allocation["availableBlockUnits"] is not None:
+            score(allocation["availableBlockUnits"])
+        weight = allocation["weight"]
+        require(isinstance(weight, str) and weight.isascii() and weight.isdecimal(), "invalid weight")
+    except (KeyError, ValueError, TypeError):
+        return "invalid_allocation"
+    return "observed"
 
 
 def read_classes(peer, point):
@@ -227,7 +254,8 @@ def summarize(readings, committees):
     base_observed = results[BASE]["status"] == "recovery_only"
     return dict(models=results, registeredCount=registered, allSevenRegistered=registered == 7,
                 recoveryBaseRegistered=results[BASE]["registered"], routes=routes,
-                recoveryBaseObserved=base_observed, hex64Compatibility="not_checked",
+                recoveryBaseObserved=base_observed, recoveryExecution="not_checked",
+                scope="registration_and_admission_only", hex64Compatibility="not_checked",
                 authorizedNonBaseCount=authorized, allSixAuthorized=authorized == 6,
                 boundTirCount=len(routes["tir_bound"]), unsupportedOrUnbound=unsupported, paidAdmissionCount=paid,
                 allSixPaidAdmissions=paid == 6, complete=registered == 7 and base_observed and paid == 6)

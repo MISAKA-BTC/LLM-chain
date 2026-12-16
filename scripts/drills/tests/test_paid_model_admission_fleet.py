@@ -33,6 +33,9 @@ class Peer:
             if model:
                 root = self.classes[i]["artifactRoot"]
                 row = dict(model=model, authorized=True, miningAuthorized=True, stopped=False,
+                           marketExists=True, selectedAllocationEpoch=2,
+                           selectedEpochAllocation=dict(epoch=2, epochStartDaa=20, availableSompi=100,
+                                                        weight="25", availableBlockUnits=None),
                            containerBinding=dict(containerRoot=h(120+i), boundDaa=20),
                            registeredTirInventoryRoot=root, effectiveAdmissionYes=True,
                            effectiveAdmissionAnchor=h(50+i), effectiveAdmissionBlock=h(60+i),
@@ -99,6 +102,33 @@ class FleetTests(unittest.TestCase):
             row[field] = old
         pin['fleetRoots'][IDS[1]] = h(1001)
         with self.assertRaises(ValueError):
+            confirm_decisions(self.peers, h(2), pin)
+
+    def test_all_peers_must_observe_selected_model_allocation_and_market_before_fleet_start(self):
+        from paid_autonomous_four import confirm_decisions
+        pin = dict(MANIFEST, modelDecisions={m: h(60+i) for i, m in enumerate(IDS[:-1])},
+                   fleetRoots={m: h(30+i) for i, m in enumerate(IDS)})
+        rows = [p.responses[IDS[1]]['model'] for p in self.peers]
+        original = rows[0]['selectedEpochAllocation']
+        for key, value in [('marketExists', False), ('marketExists', 1), ('selectedAllocationEpoch', 3),
+                           ('selectedEpochAllocation', None), ('selectedEpochAllocation', dict(original, epochStartDaa=29)),
+                           ('selectedEpochAllocation', dict(original, availableSompi=False))]:
+            old = rows[0][key]
+            for row in rows:
+                row[key] = value
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, 'fleet model'):
+                confirm_decisions(self.peers, h(2), pin)
+            for row in rows:
+                row[key] = old
+        rows[-1]['selectedEpochAllocation'] = dict(original, availableSompi=90)
+        with self.assertRaisesRegex(ValueError, 'different model views'):
+            confirm_decisions(self.peers, h(2), pin)
+        for row in rows:
+            del row['selectedEpochAllocation']
+        # Archived admission-only checks retain their original scope.
+        self.assertTrue(self.inspect()['complete'])
+        self.assertEqual(self.inspect()['recoveryExecution'], 'not_checked')
+        with self.assertRaisesRegex(ValueError, 'allocation_unconfirmed'):
             confirm_decisions(self.peers, h(2), pin)
 
     def test_fleet_award_check_rechecks_all_historical_tips(self):

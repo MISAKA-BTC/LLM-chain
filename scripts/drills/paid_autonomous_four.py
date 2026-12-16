@@ -825,7 +825,7 @@ def required_pairs(pin):
 
 def confirm_decisions(peers, baseline, pin):
     """Check each accepted *decision block* at the common selected parent."""
-    from paid_model_admission_fleet import pin as check_pin, read_admission, read_classes, registration, verdict
+    from paid_model_admission_fleet import pin as check_pin, read_admission, read_classes, registration, selected_economics, verdict
     before = check_pin(peers, baseline, pin)
     daa = before['checkpoint']['daa']
     virtual = before['nodes'][0]['virtualDaa']
@@ -844,6 +844,9 @@ def confirm_decisions(peers, baseline, pin):
             require(row['effectiveAdmissionBlock'] == accepted and row['containerBinding'] is not None
                     and row['registeredTirInventoryRoot'] == reg['artifactRoot']
                     and (not roots or roots[model] == reg['artifactRoot']), 'wrong model decision, binding or root')
+            if roots:
+                economic_status = selected_economics(row, point)
+                require(economic_status == 'observed', f'fleet model {model} at worker start: {economic_status}')
             require(expected.setdefault(model, (reg, result)) == (reg, result), 'different model views at worker start')
     after = check_pin(peers, baseline, pin)
     require(before['checkpoint'] == after['checkpoint'] and before['nodes'] == after['nodes'],
