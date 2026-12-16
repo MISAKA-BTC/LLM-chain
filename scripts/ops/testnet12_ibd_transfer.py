@@ -20,17 +20,20 @@ from testnet12_ibd_trace import TRANSPORT_FAILURE_BYTES, initial_headers, inspec
 
 RC1 = "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2"
 TRACED = "e34d09e6a0f0e8a52d9b7971279a76778a68ac7c"
+INTEGRATED = "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5"
+PAGE_EVIDENCE_COMMITS = (TRACED, INTEGRATED)
 
 
 def verify_candidate(cfg, profile):
     node = cfg["candidateNode"]
     require(cfg["copyMode"] == "overlay" and node["sourceCommit"] == cfg["helperCommit"]
-            and node["sourceCommit"] in (RC1, TRACED)
+            and node["sourceCommit"] in (RC1, *PAGE_EVIDENCE_COMMITS)
             and node["profileSha256"] == profile, "expected pinned overlay inputs")
 
 
 def verify_page_evidence(commit, report):
-    if commit == TRACED:
+    if commit != RC1:
+        require(commit in PAGE_EVIDENCE_COMMITS, "unknown transfer candidate")
         require(report["transfer"].get("decodedPagesMatched") is True, "missing receiver page evidence")
 
 

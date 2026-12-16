@@ -41,6 +41,14 @@ def bind_review(policy, workspace):
         raise ValueError('missing settlement receipt reader')
 
 
+def require_mac_stack():
+    """The eight-node runner needs this soft limit inherited before Python starts."""
+    import resource
+    import sys
+    if sys.platform == 'darwin' and resource.getrlimit(resource.RLIMIT_STACK)[0] < 65520 * 1024:
+        raise ValueError('set ulimit -S -s 65520 in the launching shell before starting the controller')
+
+
 def check_openssl(workspace):
     """Run the exact checkout helper with the non-secret fixture, before reservation."""
     import hashlib
@@ -55,6 +63,71 @@ def check_openssl(workspace):
             or result['operation'] != 'ML-DSA-87 seed-only DER public key'):
         raise ValueError('unexpected ML-DSA-87 provider')
     return str(openssl)
+
+
+# Round 31 stopped while deriving the first public key. It has no ledger IDs.
+# Keep its entire path retired, including when checking the preparation inputs.
+ABORTED_SESSION = 'fresh-eight-cycle-gc-role-round31-55e29f0c2'
+ABORTED_RECEIPTS = {
+    'control/one-genesis-reservation.json': '7c04b40b2ac6ff8d8449221d8c77357d545036462f892bec5d5fcfe5f8fd778f',
+    'control/bootstrap-evidence.json': '29e167a90bfd926e4b61b4a67aa0c2474fc3d24eb3e0b55a893cf4c7e97827d6',
+    'execution.log': '83acedf168ba5f377192ebe3069e4269736d8915fe4004eff2f8100daebf034d',
+}
+
+
+def _check_aborted_session(base):
+    import hashlib
+    import os
+
+    root = base / ABORTED_SESSION
+    plan = base / 'plan31'
+    for rel, expected in ABORTED_RECEIPTS.items():
+        path = plan / rel
+        if (path.resolve(strict=True) != path or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest() != expected):
+            raise ValueError('missing or changed pre-genesis failure evidence')
+    end = plan / 'execution.exit'
+    if end.resolve(strict=True) != end or end.read_bytes() != b'1\n':
+        raise ValueError('unconfirmed pre-genesis failure')
+    if any(os.path.lexists(plan / 'control' / name) for name in
+           ('launch.json', 'launch-evidence.json', 'exit.json', 'staged-code')):
+        raise ValueError('unexpected launch evidence for failed preparation')
+    nodes = {f'node-{i}' for i in range(1, 9)}
+    expected = nodes | {'functional-clock-settings.json', 'genesis-salt', 'genesis-tool',
+                        'prepare.py', 'private-entropy', 'review', 'role-schedule.borsh', 'role-terms.borsh'}
+    for directory, allowed in [(root, expected), (root / 'review', {'address-tools.json', 'bootstrap-clock-policy.json'}),
+                               *((root / node, {'keys'}) for node in nodes)]:
+        if (directory.resolve(strict=True) != directory or not directory.is_dir()
+                or {p.name for p in directory.iterdir()} - {'.DS_Store'} != allowed
+                or any(p.is_symlink() for p in directory.iterdir())):
+            raise ValueError('unexpected state in retired pre-genesis session')
+
+
+def retired_identities(base, retired):
+    """Fail closed before reservation and again when comparing the new ledger."""
+    import json
+    import re
+
+    if not retired or len(set(retired)) != len(retired):
+        raise ValueError('missing or duplicate retired session')
+    fields = {'genesis': 128, 'premineTxid': 128, 'manifestSha256': 64}
+    identities = {field: set() for field in fields}
+    for name in retired:
+        if not name.startswith('fresh-eight-') or Path(name).name != name:
+            raise ValueError('unexpected retired session name')
+        if name == ABORTED_SESSION:
+            _check_aborted_session(base)
+            continue
+        path = base / name / 'manifest-summary.json'
+        if path.resolve(strict=True) != path or not path.is_file() or path.stat().st_size > 1 << 20:
+            raise ValueError('invalid retired session metadata')
+        row = json.loads(path.read_bytes())
+        for field, width in fields.items():
+            value = row.get(field)
+            if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{%d}' % width, value) or int(value, 16) == 0:
+                raise ValueError('invalid retired ' + field)
+            identities[field].add(value)
+    return identities
 
 
 def check_source_pair(repository, native, drill, files):
@@ -118,6 +191,9 @@ def stage_control(name, source, *, repository=None):
         verify_role_history(available, SESSION, read, profile)
 ''' + anchor)
     elif name == 'execute_approved.py':
+        change('        execute("complete_capacity_bounds.py")',
+               '        from testnet12_control_profile import require_mac_stack\n'
+               '        require_mac_stack()\n        execute("complete_capacity_bounds.py")')
         change('roleObserverSha256=observer_sha, reviewPins=review_pins)',
                'roleObserverSha256=observer_sha, reviewPins=review_pins, settlementPolicy="two-job-v1")')
         anchor = '("testnet12_session_verdict.py", "postrun_role.py", "observe_role.py", "prepare_run.py")'
@@ -155,6 +231,15 @@ def stage_control(name, source, *, repository=None):
     policy.need(historical["candidate"] == policy.COMMIT and historical["bounds"]["belowMinimum"] is False,
                 "additional session capacity floor failed or candidate differs")
     result["historicalCapacity"] = historical''')
+    elif name == 'prepare_unsigned.py':
+        change('    return {read(V / old / "manifest-summary.json")[field] for old in RETIRED}',
+               """    import sys
+    sys.path.insert(0, str(VERIFICATION / 'control'))
+    try:
+        from testnet12_control_profile import retired_identities
+        return retired_identities(V, RETIRED)[field]
+    finally:
+        sys.path.pop(0)""")
     elif name == 'bootstrap.py':
         pin = 'record(CONTROL / "prepare_run.py"), record(CONTROL / "connect_role.py"),'
         change(pin, pin + '\n                         ' +
@@ -166,6 +251,12 @@ def stage_control(name, source, *, repository=None):
     bind_review(_profile, WORKTREE)
     from testnet12_lifecycle_preflight import two_job_budget
     need(two_job_budget(read(PREVIOUS / PLAN)) == EXPOSURE, "isolated budget differs")
+    import runpy
+    from testnet12_control_profile import retired_identities
+    unsigned = runpy.run_path(str(PROFILE_CONTROL / "prepare_unsigned.py"))
+    identities = retired_identities(BASE, unsigned["RETIRED"])
+    for field, values in identities.items():
+        need(unsigned["retired_values"](field) == values, "retired identity check differs")
     os.environ["OPENSSL"] = check_openssl(WORKTREE)
     # Additional floor only. Retain the existing candidate and live volume gates.
     subprocess.run([sys.executable, "-B", FIXED_DRILLS / "testnet12_session_capacity.py",

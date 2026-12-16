@@ -26,6 +26,20 @@ class Transfer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_page_evidence(TRACED, dict(transfer=receipt))
 
+    def test_integrated_candidate_requires_receiver_pages(self):
+        from testnet12_ibd_transfer import verify_candidate, verify_page_evidence
+
+        commit = "72c77186e8f480af0c6e9c7693d5e3830a9fc9e5"
+        node = dict(sourceCommit=commit, profileSha256="pinned")
+        cfg = dict(copyMode="overlay", candidateNode=node, helperCommit=commit)
+        verify_candidate(cfg, "pinned")
+        verify_page_evidence(commit, dict(transfer=dict(decodedPagesMatched=True)))
+        for receipt in ({}, dict(decodedPagesMatched=1), dict(decodedPagesMatched=False)):
+            with self.assertRaises(ValueError):
+                verify_page_evidence(commit, dict(transfer=receipt))
+        with self.assertRaises(ValueError):
+            verify_page_evidence("0" * 40, dict(transfer=dict(decodedPagesMatched=True)))
+
     def test_local_shutdown_only_after_stop(self):
         peer = b"IBD with peer 127.0.0.1:42911 completed with error: peer connection is closed\n"
         warning = b"IBD with headers proof from 127.0.0.1:42911 was unsuccessful (peer connection is closed)\n"
@@ -116,7 +130,7 @@ class Transfer(unittest.TestCase):
             (root / "source.log").touch()
             cfg = dict(backup="/sealed", backupManifestSha256="abc", genesis="g", startupTimeoutSeconds=30,
                        shutdownTimeoutSeconds=60, checkpoint=dict(block="b", parentStateRoot="r"),
-                       candidateNode=dict(path="/node", profile="/profile", sourceCommit="c", sha256="n",
+                       candidateNode=dict(path="/node", profile="/profile", sourceCommit=transfer.INTEGRATED, sha256="n",
                                           profileSha256="p", params="params", schedule="s"))
             pin = dict(block="b", parentState="r", params="params", schedule="s", genesis="g")
             for name, result in dict(prepare_process_limits=None, isolated={}, overlay_copy=(root/"app", dict(bytes=42)),
@@ -144,7 +158,8 @@ class Transfer(unittest.TestCase):
 
             def audit(*args):
                 self.assertEqual(closed, ["receiver", "source"])
-                return dict(sender=dict(pid=9), receiver=dict(pid=10), headers=100, daaPercent=1)
+                return dict(sender=dict(pid=9), receiver=dict(pid=10), headers=100, daaPercent=1,
+                            transfer=dict(decodedPagesMatched=True))
 
             mocks.enter_context(patch.object(transfer, "audit_transfer", side_effect=audit))
             spawn = mocks.enter_context(patch.object(peer, "start", side_effect=start))

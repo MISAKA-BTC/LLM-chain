@@ -33,6 +33,76 @@ class ControlProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'changed review'):
                 profile.bind_review(policy,ROOT.parents[1])
 
+    def test_retired_preflight_requires_existing_ids_and_retains_path_exclusion(self):
+        source = '''RETIRED = ("fresh-eight-old",)
+def retired_values(field):
+    return {read(V / old / "manifest-summary.json")[field] for old in RETIRED}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d).resolve()
+            old = base / 'fresh-eight-old'
+            old.mkdir()
+            summary = old / 'manifest-summary.json'
+            namespace = dict(V=base, VERIFICATION=base/'current')
+            exec(profile.stage_control('prepare_unsigned.py', source), namespace)
+            with self.assertRaises(FileNotFoundError):
+                namespace['retired_values']('genesis')
+            ids = dict(genesis='a'*128, premineTxid='b'*128, manifestSha256='c'*64)
+            summary.write_text(json.dumps(ids))
+            for field, value in ids.items():
+                self.assertEqual(namespace['retired_values'](field), {value})
+            summary.write_text(json.dumps(dict(ids, premineTxid='0'*128)))
+            with self.assertRaises(ValueError):
+                namespace['retired_values']('genesis')
+            summary.unlink()
+            summary.symlink_to(old/'other')
+            (old/'other').write_text(json.dumps(ids))
+            with self.assertRaises(ValueError):
+                namespace['retired_values']('genesis')
+            self.assertEqual(namespace['RETIRED'], (old.name,))
+
+    def test_aborted_session_needs_pinned_failure_and_absent_ledger(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d).resolve()
+            root = base / profile.ABORTED_SESSION
+            plan = base / 'plan31'
+            (plan/'control').mkdir(parents=True)
+            (root/'review').mkdir(parents=True)
+            for i in range(1, 9):
+                (root/f'node-{i}'/'keys').mkdir(parents=True)
+            for name in ('functional-clock-settings.json', 'genesis-salt', 'prepare.py', 'private-entropy',
+                         'role-schedule.borsh', 'role-terms.borsh', 'review/address-tools.json',
+                         'review/bootstrap-clock-policy.json'):
+                (root/name).touch()
+            (root/'genesis-tool').mkdir()
+            (plan/'execution.exit').write_text('1\n')
+            for name in profile.ABORTED_RECEIPTS:
+                (plan/name).write_text(name)
+            def check():
+                return profile.retired_identities(base, (root.name,))
+            with self.assertRaisesRegex(ValueError, 'evidence'):
+                check()
+            pins = {name: digest(plan/name) for name in profile.ABORTED_RECEIPTS}
+            with patch.object(profile, 'ABORTED_RECEIPTS', pins):
+                self.assertEqual(check()['genesis'], set())
+                for path in (root/'manifest-summary.json', root/'node-2/db', plan/'control/launch.json'):
+                    path.touch()
+                    with self.assertRaises(ValueError):
+                        check()
+                    path.unlink()
+                (plan/'execution.exit').write_text('0\n')
+                with self.assertRaises(ValueError):
+                    check()
+
+    def test_mac_stack_must_be_inherited_before_preparation(self):
+        minimum = 65520 * 1024
+        with patch('sys.platform', 'darwin'), patch('resource.getrlimit') as limit:
+            limit.return_value = (minimum - 1, minimum)
+            with self.assertRaisesRegex(ValueError, 'ulimit'):
+                profile.require_mac_stack()
+            limit.return_value = (minimum, minimum)
+            profile.require_mac_stack()
+
     def test_openssl_hash_and_operation_are_required(self):
         with tempfile.TemporaryDirectory() as d:
             provider=Path(d).resolve()/'provider'
@@ -79,7 +149,7 @@ class ControlProfile(unittest.TestCase):
     address = create_genesis(packet, tree)
 '''
         staged=profile.stage_control('bootstrap.py',source)
-        for call in ('check_openssl(WORKTREE)', 'two_job_budget(read(PREVIOUS / PLAN)) == EXPOSURE',
+        for call in ('retired_identities(BASE,', 'check_openssl(WORKTREE)', 'two_job_budget(read(PREVIOUS / PLAN)) == EXPOSURE',
                      'testnet12_session_capacity.py', 'check=True'):
             self.assertLess(staged.index(call),staged.index('create_genesis('))
         for name in profile.GENERATORS:
@@ -142,6 +212,7 @@ def capacity_report(bounds, phase, profile=None):
 '''
         staged = profile.stage_control('execute_approved.py', source)
         launch_check = 'execute("launch_check.py", launch, seal)'
+        self.assertLess(staged.index('require_mac_stack()'), staged.index('execute("complete_capacity_bounds.py")'))
         self.assertEqual(staged.count(launch_check), 2)
         self.assertLess(staged.index('dry_run()'), staged.rindex(launch_check))
         self.assertLess(staged.rindex(launch_check), staged.index('output = SESSION'))
