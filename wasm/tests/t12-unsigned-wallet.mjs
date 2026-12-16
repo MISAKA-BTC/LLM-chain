@@ -119,6 +119,27 @@ for (const { machine } of (reproduce ? [rows[Number(slot)]] : rows)) {
         console.log(JSON.stringify({ target, slot, mode, sompi: String(amount), eligible: entries.length, version: api.version() }));
         continue;
     }
+    if (tested === 0) {
+        // Keep the historical mass reproduction independent of this input contract.
+        for (const [field, max] of [['sigOpCount', 255], ['minimumSignatures', 65535]]) {
+            const refused = err => err === `${field} must be an integer between 0 and ${max}`;
+            for (const value of ['1', null, true, 1n, NaN, Infinity, -Infinity, -1, 1.5, max + 1]) {
+                const invalid = { ...params, [field]: value };
+                assert.throws(() => new api.Generator(invalid), refused);
+                await assert.rejects(api.estimateTransactions(invalid), refused);
+                await assert.rejects(api.createTransactions(invalid), refused);
+            }
+            // Parsing the maximum is legal. Generating with it may exceed the mass limit.
+            new api.Generator({ ...params, [field]: max }).free();
+            for (const value of [undefined, 0, 2]) {
+                const pending = await new api.Generator({ ...params, [field]: value }).next();
+                assert(pending);
+                assert.equal(pending.minimumSignatures, field === 'minimumSignatures' ? value ?? 1 : 1);
+                assert(pending.transaction.inputs.every(input =>
+                    input.sigOpCount === (field === 'sigOpCount' ? value ?? 1 : 1)));
+            }
+        }
+    }
     const original = { ...params, outputs: [{ address, amount: 1_000_000n }] };
     const massRejection = err => !(err instanceof WebAssembly.RuntimeError) && /Storage mass exceeds maximum/.test(String(err));
     await assert.rejects(async () => api.estimateTransactions(original), massRejection);

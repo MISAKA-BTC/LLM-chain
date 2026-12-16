@@ -82,11 +82,11 @@ interface IGeneratorSettingsObject {
      */
     priorityEntries?: IUtxoEntry[] | UtxoEntryReference[],
     /**
-     * Optional number of signature operations in the transaction.
+     * Optional number of signature operations in the transaction. Integer from 0 to 255, default 1.
      */
     sigOpCount?: number;
     /**
-     * Optional minimum number of signatures required for the transaction.
+     * Optional minimum number of signatures required for the transaction. Integer from 0 to 65535, default 1.
      */
     minimumSignatures?: number;
     /**
@@ -278,6 +278,20 @@ struct GeneratorSettings {
     pub payload: Option<Vec<u8>>,
 }
 
+// Integer casts truncate fractions and saturate out-of-range values. Reject those
+// inputs before computing fees or generating a transaction.
+fn signature_count(args: &IGeneratorSettingsObject, field: &str, maximum: u16) -> Result<u16> {
+    let value = args.get_value(field)?;
+    if value.is_undefined() {
+        return Ok(1);
+    }
+    value
+        .as_f64()
+        .filter(|n| n.is_finite() && n.fract() == 0.0 && (0.0..=f64::from(maximum)).contains(n))
+        .map(|n| n as u16)
+        .ok_or_else(|| Error::custom(format!("{field} must be an integer between 0 and {maximum}")))
+}
+
 impl TryFrom<IGeneratorSettingsObject> for GeneratorSettings {
     type Error = Error;
     fn try_from(args: IGeneratorSettingsObject) -> std::result::Result<Self, Self::Error> {
@@ -304,16 +318,8 @@ impl TryFrom<IGeneratorSettingsObject> for GeneratorSettings {
 
         let priority_utxo_entries = args.try_get_value("priorityEntries")?.map(|v| v.try_into_utxo_entry_references()).transpose()?;
 
-        let sig_op_count = args.get_value("sigOpCount")?;
-        let sig_op_count =
-            if !sig_op_count.is_undefined() { sig_op_count.as_f64().expect("sigOpCount should be a number") as u8 } else { 1 };
-
-        let minimum_signatures = args.get_value("minimumSignatures")?;
-        let minimum_signatures = if !minimum_signatures.is_undefined() {
-            minimum_signatures.as_f64().expect("minimumSignatures should be a number") as u16
-        } else {
-            1
-        };
+        let sig_op_count = signature_count(&args, "sigOpCount", u16::from(u8::MAX))? as u8;
+        let minimum_signatures = signature_count(&args, "minimumSignatures", u16::MAX)?;
 
         let payload = args.get_vec_u8("payload").ok();
 
