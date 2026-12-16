@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-16　23:02 JST　第2回追試2**　[Macの再試験と起動前制御](docs/evidence/palw/devnet-seven-1216/mac-relay-1216.json)の独立レビュー後、既知の単独失敗と追加失敗を区別する監視を開始。初回回帰中、承認未消費、0/2。LinuxのDAA進捗63%。
+
 **2026-12-16　22:53 JST　第4回先行**　[DAA 24,338の隔離送信側と移行前後の照合](docs/evidence/palw/testnet12-fence-30835-rc1/pruned-control-24338.json)。Kernel 125行、旧BASE Claim 6件、担保2件、供給量、会計・決済位置が一致。df2301cf9でPython回帰816件成功。本文のDAA進捗58%。受信DBの再起動照合は同期・予約回収・後続候補の回帰終了待ち。
 
 **2026-12-16　22:45 JST　第2回追試2・第4回先行**　[公開4台のDAA 30,961](docs/evidence/palw/testnet12-fence-30835-rc1/fee-candidates-30961.json)で手数料3候補の金額・スクリプト・選択親での成熟が一致。初回のsink不一致を棄却。重複出力の拒否を6e538b0d5で修正、1811a7172でPython回帰810件成功。実入力選定・MAD2発効・新規会期は未実施。Linux本文のDAA進捗53%。
