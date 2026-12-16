@@ -1,0 +1,104 @@
+{
+  "scope": "Isolated Mac CLI and offline tests only",
+  "liveClaims": 0,
+  "publicRollout": false,
+  "cli": {
+    "sourceCommit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+    "binarySha256": "cdd6380423e4cd16bb4cefbd380eefb9770aeeddb2b9b4e186ac5926134c23be",
+    "cargoArguments": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "build",
+      "--locked",
+      "--offline",
+      "-j1",
+      "-p",
+      "kaspa-database",
+      "-p",
+      "kaspa-consensusmanager",
+      "-p",
+      "kaspa-p2p-lib",
+      "-p",
+      "kaspa-rpc-service",
+      "-p",
+      "kaspa-p2p-flows",
+      "-p",
+      "kaspa-wallet-core",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-cli",
+      "-p",
+      "misaka-palw-sdk",
+      "--bin",
+      "misaka",
+      "--features",
+      "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm",
+      "--timings"
+    ],
+    "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+    "exit": 0,
+    "seconds": 57.96,
+    "availableBytesBefore": 31960420352,
+    "availableBytesAfter": 31620960256,
+    "logs": {
+      "106253615-observe-1797409709970757000-build-stats.jsonl": "58c97b3aba9c6aff156db5d0cb45a3a947337bdbfe683eb8d78a82acf3d1ec4d",
+      "106253615-observe-1797409709970757000-build.json": "175b599311a2fd2c71ee5b2a72d782694a1197380319cf7f13ad6df98581c340",
+      "106253615-observe-1797409709970757000-build.log": "aecf4e7af1b7380b0e5754e8a6c235c3a0657c140b6e3d651c749deadb013abb",
+      "106253615-observe-1797409709970757000-mine-paid-series.txt": "582daa52347709f032f286b40826e3bfa0ff5aca928524681a4dd9a0b728a589",
+      "106253615-observe-1797409709970757000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-observe-1797409709970757000-review-continuous-awards.txt": "4116084e1e3e5b2a6b34dd89439c4433e1df5d47f55c82cccd2ea042478993b6"
+    }
+  },
+  "python": [
+    {
+      "run": 26,
+      "commit": "258c3cde3b0e15575b2058c513a16a3277d499ad",
+      "tests": [
+        319,
+        231,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "52c88b224d88e4195f7d9fe1db614ade16f396a8e6b74e9d15d8c2e1b7001f74",
+      "logSha256": "dc9c3c16b175d0b737683882c36d45e99f075530f7980f5e2f4880cf857bbcaf"
+    },
+    {
+      "run": 27,
+      "commit": "426409d87cc6baf43ac43e1abd94281e11a0774b",
+      "tests": [
+        319,
+        233,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "398637c2bf9d7710bca420116b1845ea03c01354ad943465d45201defa0c77bf",
+      "logSha256": "ee44bee2dfb52d92a37fdb2dc676c10200e7fd1350d0fe6179637939ee8b23c8"
+    },
+    {
+      "run": 28,
+      "commit": "f23a1d64a4ebf758c0ab3e2e277f4430b5d5c43e",
+      "tests": [
+        319,
+        233,
+        52
+      ],
+      "exit": 0,
+      "receiptSha256": "0936b36114528d181985ce095f7a2b71a94bcc4d86a65db468fc6aeef1bde234",
+      "logSha256": "3d1aaefafdaaaf9451499b1f607c11de7fc33f578e31f1a88d229c28ada6f95f"
+    }
+  ],
+  "drillTests": {
+    "run": 35,
+    "tests": 253,
+    "exit": 0,
+    "logSha256": "cf8796f2019547da5ba3fa5c89a0ae4c7012c0740faa0d24c4f2359306e64f67"
+  }
+}

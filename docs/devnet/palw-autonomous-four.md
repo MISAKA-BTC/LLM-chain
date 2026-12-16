@@ -111,3 +111,13 @@ palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
 同じ起動時の検査済み引数を使い、Miner の系列記録ができてから4台の同一選択点を読み取る。自然受賞2件の時だけ受賞を照合し、次の観測で選択枝と受賞原資、成熟・決済を再確認する。15秒以上間隔を空け、前回処理中の重複実行はしない。追加の鍵検査・署名・提出を行わない。別の import 世代や起動時ブロックの離脱、先行する登録、受賞の重複は不適格。
 
 `DIR/reward-observations/` に起動情報と状態が変化した観測を保存する。観測本文の上限は256件または16 MiB。到達時は truncated.json を書き、追加の照会だけを停止する。失敗・欠測・打切り、受賞確認前の観測、settledClaims だけで無人合格を出さない。手動操作の有無、連続2件と後継の実開始、UTXO と資産保存は別の証拠も照合する。停止後に観測期限を延ばさない。
+
+### 新しい8台の隔離会期での観測
+
+起動前に、既存のROLE・供給権限の変換後に `testnet12_runtime_imports.pin_timing_profile` で次の3ファイルを固定する。消費済みの会期・署名・証跡を書き換えない。
+
+1. `miner-worker-preparation/prepare.py` で、同じ有償モデルを2件に明記する。
+2. `worker-attach/attach.py` で、候補の検査、同じ4台の採択・資本と開始点の再照合、受賞前後の読取を行う。正規の受賞確認結果を渡し、元の実行期限と保管者の終了境界 DAA 2,034 の範囲で決済を追跡する。
+3. `run_eight_release.py` で、保管者の終了点でも各ノードで決済時のブロックが選択枝に残り、state root・UTXO commitment と peer・import 世代が一致することを確認する。受賞のみの中間記録は未合格。保持中の義務も別途記録する。
+
+台帳には `paid_inference_timing`、`paid_autonomous_four`、`testnet12_lifecycle_preflight`、`paid_session_rewards`、`paid_model_settlement`、`paid_model_admission_fleet` の6モジュールのパスと SHA256 を固定する。起動前に `--check-observers` と実際の CLI の対応を確認する。停止時は `testnet12_session_verdict.stopped_settlements` で起動情報、元の系列、受賞、使用原資、決済を再照合する。旧会期に決済記録がなければ UNOBSERVED とする。

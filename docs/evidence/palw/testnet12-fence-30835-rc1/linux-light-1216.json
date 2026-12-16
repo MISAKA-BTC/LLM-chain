@@ -1,0 +1,61 @@
+{
+  "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "tree": "31dbdb5807c15ef5def828b2b416b87b069710f8",
+  "scope": "Linux RC1 offline regression",
+  "publicRollout": false,
+  "python": {
+    "suites": [
+      "test_gc2_conditional_four",
+      "test_gc2_rolling_genesis",
+      "test_tb1_anchor_history",
+      "test_paid_cycle_capacity",
+      "test_paid_autonomous_four",
+      "test_paid_inference_timing",
+      "test_testnet12_lifecycle_preflight",
+      "test_testnet12_tx_latency",
+      "test_testnet12_tx_observations",
+      "test_testnet12_offline_db_migration",
+      "test_testnet12_public_fence_preflight",
+      "test_testnet12_public_fence_observe",
+      "test_smol_fee_budget"
+    ],
+    "attempts": [
+      {
+        "run": "py01",
+        "tests": 143,
+        "seconds": 5.699,
+        "exit": 1,
+        "logSha256": "aa503e612450532d46913ab0a6769594fda9079e8caa0420680d5d7a49251a17",
+        "result": "test_accelerated_start_prepares_private_nonce_directory_before_node stopped at the 12 GiB volume reserve on tmpfs"
+      },
+      {
+        "run": "py02",
+        "tests": 143,
+        "seconds": 8.016,
+        "exit": 0,
+        "logSha256": "dc939257606c94043c3aac1fc1cdf73e5396f43b4300d89c8bb6ab4a6c3fb566",
+        "result": "OK on disk-backed TMPDIR with the same reserve"
+      }
+    ]
+  },
+  "rust": {
+    "status": "in progress",
+    "filters": [
+      "double_spend",
+      "quote_matches_reference_grid_and_conserves_assets",
+      "the_root_settles_once",
+      "ordinary_verifier_fee_deadline_refund",
+      "past_both_fences_a_release",
+      "common_role_release_v2",
+      "actual_court_timeout_capacity_refuses_before_copies_or_verdict_and_retry_keeps_original_outcome",
+      "mixed_court_group_charges_every_axis_and_rejects_invalid_inputs",
+      "gc2_conditional_closed_intervals_and_every_resource_limit",
+      "gc2_selected_publication_reorg_keeps_observed_head_and_reverts_economic_receipt",
+      "gc2_vss_deadline_crossings_preserve_repeated_daa_and_semantic_parent",
+      "both_capacity_readers_charge_signed_supply_and_preserve_old_overlaps",
+      "public_minimal_funded_original_survives_checkpoint_rollback_and_redo",
+      "pq_fence"
+    ]
+  },
+  "initialArchiveSha256": "4a941dcd478002f97f54f98688c613deb0f8f695db45c0e13cf66499f3dd506a"
+}
