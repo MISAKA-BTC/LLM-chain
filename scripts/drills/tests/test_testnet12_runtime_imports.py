@@ -161,6 +161,7 @@ def main():
                         break
                     guard(setup=False)
                     time.sleep(0.25)
+                save('claim-stage-evidence.json', stages)
                 need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')
                 return
     finally:
@@ -197,6 +198,7 @@ def main():
                 clock.sleep.assert_called_once_with(0.25)
         with self.assertRaises(ValueError):
             stage(worker.replace(' or all((children', ' or any((children'), 'worker-attach/attach.py')
+        self.assertLess(result.index('seal_stage_packets(ROOT,'), result.index("save('claim-stage-evidence.json'"))
         self.assertIn('reward_watch.observe_pair(watch_guard, at_frontier)', result)
         self.assertIn('if reward_watch is not None:\n                    break', result)
         self.assertIn('for node in observer_nodes:', result)

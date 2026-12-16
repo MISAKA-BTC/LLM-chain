@@ -190,6 +190,153 @@ class SessionVerdict(unittest.TestCase):
                 t[key] = old
 
 
+class FollowerOrigins(unittest.TestCase):
+    """Use the native field names. No signing, network or ledger access."""
+
+    def setUp(self):
+        from paid_session_rewards import seal_stage_packets
+        self.run = SessionVerdict()
+        self.run.setUp()
+        self.addCleanup(self.run.doCleanups)
+        self.root = self.run.worker.root.resolve()
+        self.workers = self.root / "ordinary-workers"
+        self.run.worker.root = self.root
+        self.run.workers = self.workers
+        self.manifest = self.workers / "manifest.json"
+        roster = json.loads(self.manifest.read_bytes())
+        self.stages = self.run.stages
+        self.run.report["timingProfile"] = dict(workerWindow="paired-clocks-v1")
+        self.packets = {}
+        for slot, claim in enumerate(self.stages["claims"]):
+            directory = self.root / "panel-worker-preparation" / f"job-{slot + 1}"
+            directory.mkdir(parents=True)
+            for stage, receipt in claim["receipts"].items():
+                i = len(roster["workers"])
+                actor = receipt.get("actor")
+                award = self.run.report["evidence"][("first", "second")[slot]]
+                key = bytes([slot+1])*2592
+                if actor:
+                    actor = hashlib.sha3_512(b"MISAKA/private/TB1/PANEL/actor/v1" + key).hexdigest()
+                    award["actor"] = receipt["actor"] = actor
+                stem = "replay-" + actor if actor else stage
+                op = dict(stage=stage)
+                if actor:
+                    op["replay_directory"] = str(directory / stem)
+                request = directory / (stem + "-request.json")
+                request.write_text(json.dumps(dict(slot=slot, operation=op)))
+                output = directory / (stem + "-paid.json")
+                roster["workers"].append(dict(command="follow-paid-claim", outputPacket=str(output),
+                    request=dict(path=str(request), sha256=self.sha(request))))
+                start = dict(index=i, pid=10+i, executable="cli", binarySha256="1"*64,
+                             sourceCommit="e"*40, timingConfig=None)
+                (self.workers / f"worker-{i}-started.json").write_text(json.dumps(start))
+                receipt.update(sink=h(201), stateRoot=h(202))
+                native = {k: v for k, v in receipt.items() if k not in ("workerActor", "packetPresent")}
+                if stage != "award":
+                    native.pop("slot")
+                stdout = self.workers / f"worker-{i}.stdout"
+                stdout.write_text("starting\n" + json.dumps(native) + "\n")
+                # Final and award can observe a chain result without sending a packet.
+                if actor or slot == 1:
+                    ref = (bytes.fromhex(award["claim"] + award["attempt"] + award["execClose"])
+                           + slot.to_bytes(8, "big") + bytes.fromhex(award["reservation"]))
+                    payloads = dict(replay=[b"TB1RPL01" + key + bytes([1])*4627, b"MOE2REF1" + ref],
+                                    final=[b"FOW1FN01", b"MOE2REF1" + ref, b"TB1QFW01abc"],
+                                    award=[b"MOE3PAY1", b"MOE2REF2" + ref + b"context", b"TB1QFW01abc"])
+                    data = dict(genesis=h(1), transactions=[dict(subnetworkId="4b" + "00"*19, payload=b.hex(),
+                        inputs=[dict(signatureScript="01")]) for b in payloads[stage]])
+                    if stage != "award":
+                        data["g14_approval" if actor else "public_final"] = dict(
+                            claim=claim["claim"], marker=receipt.get("finalMarker", h(300)), deadlineExclusive=600)
+                    output.write_text(json.dumps(data))
+                    self.packets[i] = output
+                receipt.update(workerIndex=i, workerActor=actor, stage=stage, packetPresent=output.exists(),
+                               stdoutSha256=self.sha(stdout))
+        self.manifest.write_text(json.dumps(roster))
+        self.roster = roster["workers"]
+        seal_stage_packets(self.root, self.roster, self.stages)
+
+    @staticmethod
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def inspect(self):
+        from testnet12_session_verdict import stopped_followers
+        return stopped_followers(self.root, self.workers, self.stages, self.sha(self.manifest), self.run.report["evidence"])
+
+    def test_selected_inputs_rechecked_and_included(self):
+        from unittest.mock import patch
+        # Exercise assess routing separately from the economic ledger fixture.
+        with patch("testnet12_session_verdict.stopped_settlements", return_value=("fixture", [])):
+            inputs = self.run.run_assessment()["inputs"]
+            expected = self.inspect()
+            self.assertEqual(len(expected), 1 + 6*3 + 4)
+            self.assertTrue(expected.items() <= inputs.items())
+            (self.workers / "worker-6.stdout").unlink()
+            with self.assertRaisesRegex(ValueError, "missing or indirect"):
+                self.run.run_assessment()
+
+    def test_changed_receipts_and_reused_worker(self):
+        receipt = self.stages["claims"][1]["receipts"]["final"]
+        for key, value in [("workerIndex", 2), ("workerIndex", True), ("stage", "award"),
+                           ("slot", True), ("stateRoot", h(17)), ("stdoutSha256", "b"*64)]:
+            with self.subTest(key=key):
+                old = receipt[key]
+                receipt[key] = value
+                with self.assertRaises(ValueError):
+                    self.inspect()
+                receipt[key] = old
+
+    def test_wrong_request_or_start_and_indirect_stdout(self):
+        for path in [Path(self.roster[1]["request"]["path"]), self.workers / "worker-2-started.json"]:
+            raw = path.read_bytes()
+            path.write_text(json.dumps(dict(json.loads(raw), sourceCommit="a"*40)))
+            with self.assertRaises(ValueError):
+                self.inspect()
+            path.write_bytes(raw)
+        out = self.workers / "worker-2.stdout"
+        out.rename(out.with_suffix(".other"))
+        out.symlink_to(out.with_suffix(".other"))
+        with self.assertRaisesRegex(ValueError, "indirect"):
+            self.inspect()
+
+    def test_replaced_or_missing_signed_file(self):
+        out = self.packets[1]
+        raw = out.read_bytes()
+        out.write_bytes(raw + b" ")
+        with self.assertRaisesRegex(ValueError, "original follower"):
+            self.inspect()
+        out.write_bytes(self.packets[4].read_bytes())
+        with self.assertRaisesRegex(ValueError, "G14 signer"):
+            self.inspect()
+        out.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or indirect"):
+            self.inspect()
+
+    def test_wrong_job_or_unsigned_before_capture(self):
+        out = self.packets[6]
+        original = out.read_bytes()
+        receipt = self.stages["claims"][1]["receipts"]["award"]
+        for key, value in [("inputs", []), ("inputs", [dict(signatureScript="")]),
+                           ("payload", (b"MOE2REF2" + bytes(233)).hex())]:
+            data = json.loads(original)
+            data["transactions"][1][key] = value
+            out.write_text(json.dumps(data))
+            receipt["packetSha256"] = self.sha(out)
+            with self.assertRaises(ValueError):
+                self.inspect()
+
+    def test_native_award_slot_and_duplicate_fields(self):
+        out = self.workers / "worker-3.stdout"
+        raw = out.read_bytes().splitlines()[-1]
+        receipt = self.stages["claims"][0]["receipts"]["award"]
+        for encoded in [json.dumps(dict(json.loads(raw), slot=False)).encode(), b'{"slot":0,' + raw[1:]]:
+            out.write_bytes(encoded)
+            receipt["stdoutSha256"] = self.sha(out)
+            with self.assertRaises(ValueError):
+                self.inspect()
+
+
 class SlowSession(SessionVerdict):
     interval = 617_038_304_000
 

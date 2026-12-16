@@ -26,6 +26,25 @@ class WorkerBinaryChanged(ValueError):
     pass
 
 
+def seal_stage_packets(session, workers, stages):
+    """Bind retained packets to the six selected outcomes before the holder drains."""
+    for slot, claim in enumerate(stages['claims']):
+        for stage, receipt in claim['receipts'].items():
+            worker = workers[unsigned(receipt['workerIndex'])]
+            packet = Path(worker['outputPacket'])
+            directory = session / 'panel-worker-preparation' / f'job-{slot + 1}'
+            require(packet.parent == directory and packet.name.endswith('-paid.json'),
+                    'signed output outside the selected job')
+            if receipt['packetPresent']:
+                require(packet.is_file() and packet.resolve(strict=True) == packet
+                        and 0 < packet.stat().st_size <= 16 << 20, 'invalid retained follower packet')
+                with packet.open('rb') as stream:
+                    receipt['packetSha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+            else:
+                require(stage != 'replay' and not packet.exists() and not packet.is_symlink(),
+                        'missing replay or inconsistent follower packet')
+
+
 def check_observer_support(manifest, profile):
     """Refuse an old worker or a missing model binding in the unsigned inspection."""
     models = required_pairs(profile)

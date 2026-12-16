@@ -249,6 +249,11 @@ def _stage_reward_observation(source, name):
                "                    reward_watch.poll_pair(at_frontier)\n"
                "                    followers_done = " + done + "\n" + collect + "\n"
                + condition + "followers_done:")
+        anchor = "                save('claim-stage-evidence.json', stages)"
+        change(anchor, """                if stages['verified']:
+                    from paid_session_rewards import seal_stage_packets
+                    seal_stage_packets(ROOT, workers, stages)
+""" + anchor)
         anchor = "                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')"
         change(anchor, anchor + """
                 def watch_guard(*, setup):

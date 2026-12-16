@@ -271,6 +271,123 @@ def verify_role_history(available, session, read, profile):
                         "ROLE held or released balance changed")
 
 
+def check_follower_group(stage, signed, award):
+    """Match native carrier identity and signature presence. Consensus verifies the signatures."""
+    import hashlib
+    from testnet12_dag_parallel import check_final_group, execution_reference, rows
+
+    txs = rows(signed["transactions"], 3)
+    require(len(txs) in ((2, 3) if stage == "replay" else (3,)), "wrong signed group size")
+    for tx in txs:
+        require(tx["subnetworkId"] == "4b" + "00"*19 and tx["inputs"], "missing signed carrier")
+        for value in [tx["payload"], *(i["signatureScript"] for i in tx["inputs"])]:
+            require(isinstance(value, str) and value and bytes.fromhex(value).hex() == value, "missing carrier bytes")
+    attempt = award["containerAttempt"] if "canonicalAttempt" in award else award["attempt"]
+    claim = dict(claim=award["claim"], containerAttempt=attempt, executionAnchor=award["execClose"])
+    origin = dict(execSlot=str(award["slot"]), reservation=award["reservation"])
+    if stage == "final":
+        check_final_group(txs, claim, origin)
+        return
+    reference = execution_reference(claim, origin)
+    first, second = (tx["payload"] for tx in txs[:2])
+    if stage == "replay":
+        reply = bytes.fromhex(first)
+        require(second == reference and reply.startswith(b"TB1RPL01") and len(reply) == 8 + 2592 + 4627
+                and hashlib.sha3_512(b"MISAKA/private/TB1/PANEL/actor/v1" + reply[8:8+2592]).hexdigest() == award["actor"],
+                "G14 signer or execution reference differs")
+    else:
+        # The award carries the signed registration context after the common V1 fields.
+        prefix = b"MOE2REF2".hex() + reference[16:]
+        disclosure = txs[2]["payload"]
+        require(first == b"MOE3PAY1".hex() and second.startswith(prefix) and len(second) > len(prefix)
+                and disclosure.startswith(b"TB1QFW01".hex()) and len(disclosure) > 16,
+                "award packet differs from execution reference")
+
+
+def stopped_followers(session, workers, stages, manifest_digest, evidence):
+    """Reconstruct the selected six receipts from stopped workers, without accepting substitutes."""
+    import hashlib
+    import json
+    from pathlib import Path
+    from testnet12_dag_parallel import digest, distinct, number, rows
+
+    inputs = {}
+
+    def read(path, limit=4 << 20, *, stdout=False):
+        require(path.is_file() and path.resolve(strict=True) == path, "missing or indirect follower evidence")
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+        require(0 < len(raw) <= limit, "empty or oversized follower evidence")
+        inputs[str(path)] = hashlib.sha256(raw).hexdigest()
+        if stdout:
+            # The live collector considers only the final line of the last 16 KiB.
+            raw = raw[-16384:].splitlines()[-1]
+        result = json.loads(raw, object_pairs_hook=distinct)
+        require(isinstance(result, dict), "invalid follower record")
+        return result
+
+    path = workers / "manifest.json"
+    manifest = read(path)
+    require(inputs[str(path)] == manifest_digest, "worker manifest changed after miner review")
+    roster = rows(manifest["workers"], 256)
+    binary = manifest["workerBinary"]
+    seen, pids = set(), set()
+    fields = ("outcome", "claim", "originalBlock", "approvalBlock", "actor", "finalMarker", "finalDaa",
+              "awardBlock", "sourceBlock", "reservation", "work", "execClose", "stateRoot", "sink")
+    for slot, row in enumerate(stages["claims"]):
+        directory = session / "panel-worker-preparation" / f"job-{slot + 1}"
+        for stage in ("replay", "final", "award"):
+            receipt = row["receipts"][stage]
+            i = number(receipt["workerIndex"], 1)
+            require(i < len(roster) and i not in seen and roster[i]["command"] == "follow-paid-claim",
+                    "wrong or reused follower")
+            seen.add(i)
+            worker = roster[i]
+            start = read(workers / f"worker-{i}-started.json")
+            pid = number(start["pid"], 1)
+            require(pid not in pids and number(start["index"]) == i and start["timingConfig"] is None
+                    and start["sourceCommit"] == manifest["sourceCommit"]
+                    and start["binarySha256"] == binary["sha256"] and start["executable"] == binary["path"],
+                    "follower start differs from launch")
+            pids.add(pid)
+            actor = digest(receipt["actor"]) if stage == "replay" else None
+            stem = f"replay-{actor}" if actor else stage
+            request = directory / (stem + "-request.json")
+            packet = directory / (stem + "-paid.json")
+            require(worker["request"]["path"] == str(request) and worker["outputPacket"] == str(packet),
+                    "follower files belong to another job or actor")
+            grant = read(request)
+            op = grant["operation"]
+            require(inputs[str(request)] == worker["request"]["sha256"] and number(grant["slot"]) == slot
+                    and op["stage"] == stage and (not actor or op["replay_directory"] == str(directory / stem)),
+                    "follower authorization differs from selected stage")
+            stdout = workers / f"worker-{i}.stdout"
+            terminal = read(stdout, 16 << 20, stdout=True)
+            require((stage != "award" or "slot" in terminal) and number(terminal.get("slot", slot)) == slot,
+                    "wrong native follower slot")
+            digest(terminal["sink"])
+            digest(terminal["stateRoot"])
+            reconstructed = {key: terminal[key] for key in fields if key in terminal}
+            reconstructed.update(workerIndex=i, stage=stage, slot=slot, workerActor=actor,
+                                 stdoutSha256=inputs[str(stdout)], packetPresent=packet.exists())
+            if reconstructed["packetPresent"]:
+                signed = read(packet, 16 << 20)
+                reconstructed["packetSha256"] = inputs[str(packet)]
+                require(signed["genesis"] == manifest["genesis"], "wrong signed follower genesis")
+                check_follower_group(stage, signed, evidence[("first", "second")[slot]])
+                if stage in ("replay", "final"):
+                    terms = signed["g14_approval" if actor else "public_final"]
+                    require(terms["claim"] == row["claim"] and number(terms["deadlineExclusive"], 1)
+                            and digest(terms["marker"]) and (actor or terms["marker"] == receipt["finalMarker"]),
+                            "wrong signed claim or Final marker")
+            else:
+                require(not actor and not packet.is_symlink(), "missing or indirect follower packet")
+            require(json.dumps(reconstructed, sort_keys=True) == json.dumps(receipt, sort_keys=True),
+                    "selected receipt differs from original follower output")
+    require(len(seen) == 6, "incomplete selected follower set")
+    return inputs
+
+
 def require_uninterrupted(session):
     # A late STOP can race the controller's last safety poll. Even a
     # dangling symlink is an intervention. Propagate other filesystem errors.
@@ -297,17 +414,24 @@ def assess(control):
     replay = stopped_miners(workers)
     require("replayedPair" in replay and replay["inputs"]["award-report.json"] == completed["awardReport"]["sha256"],
             "missing or changed award replay")
-    pair = paired_evidence(profile["genesis"], control.COMMIT, completed, *(control.read(p) for p in files))
-    settlement, receipts = stopped_settlements(control, workers, completed, control.read(files[0]), attempts=replay["attempts"])
+    pinned = {str(workers / name): sha for name, sha in replay["inputs"].items()}
+    pinned[str(files[1])] = control.digest(files[1])
+    report, stages, cadence = (control.read(path) for path in files)
+    pair = paired_evidence(profile["genesis"], control.COMMIT, completed, report, stages, cadence)
+    settlement, receipts = stopped_settlements(control, workers, completed, report, attempts=replay["attempts"])
     files.extend(receipts)
-    for name, expected in replay["inputs"].items():
-        path = workers / name
-        require(control.digest(path) == expected, "stopped miner evidence changed")
-        files.append(path)
+    files.extend(workers / name for name in replay["inputs"])
+    if getattr(control, "REQUIRED_WORKER_WINDOW", None) is not None or "workerWindow" in report.get("timingProfile", {}):
+        from pathlib import Path
+        followers = stopped_followers(control.SESSION, workers, stages, replay["inputs"]["manifest.json"],
+                                      report["evidence"])
+        files.extend(map(Path, followers))
+        pinned.update(followers)
     summary = control.SESSION / "review/role-observer/summary.json"
     files.extend([summary, runtime / "completed.json", *(path for path, _ in available.values())])
     full = not missing and len(available) == 6 and control.read(summary)["status"] == "TWO_GENERATIONS_OBSERVED"
-    inputs = {str(path): control.digest(path) for path in files}
+    inputs = {str(path): control.digest(path) for path in dict.fromkeys(files)}
+    require(all(inputs[path] == expected for path, expected in pinned.items()), "stopped worker evidence changed")
     require_uninterrupted(control.SESSION)
     return dict(verified=bool(full and pair["recordedAcceptancePassed"]), genesis=profile["genesis"], sourceCommit=control.COMMIT,
                 scope="ISOLATED_PAIR_AND_LIVE_ROLE_ONLY", settlement=settlement, pair=pair, observedRole=full, missing=missing,
