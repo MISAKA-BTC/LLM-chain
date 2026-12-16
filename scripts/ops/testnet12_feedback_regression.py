@@ -74,7 +74,7 @@ def main():
                           pinnedEvidence=["balances33", "age34", "fees-03.txt", "exec24", "epoch25",
                                           "epoch35", "epoch36", "epoch37", "epoch38", "deferred39", "gaps28", "window40", "fork41", "sync42", "accrual43", "natural44", "clock45", "parent46", "market47", "dag12/evm2-check.json",
                                           "duties48", "replay49", "window50", "branch51", "census52", "join53", "join53-extra",
-                                          "receipt54", "ledger54", "pq54more", "resume31", "restore56", "restore-mac-03.sha256", "window58"]), sort_keys=True))
+                                          "receipt54", "ledger54", "pq54more", "resume31", "restore56", "restore-mac-03.sha256", "restore-mac-04.sha256", "window58"]), sort_keys=True))
     return 0 if ok else 1
 
 
