@@ -124,6 +124,10 @@ def main():
     pin, nodes, _unused, argv, builders, review = prepare(manifest)
     handles = []
     try:
+        while True:
+            base = common_tip()
+            if base and all((rpc(n, 'getServerInfo')['isSynced'] for n in nodes)) and (common_tip() == base):
+                break
         need(all((p.poll() is None for p in children.values())), 'a follower ended before the Miner started')
         guard()
         launch(0)
@@ -132,6 +136,10 @@ def main():
             if observed < 2 and time.monotonic() >= next_sample:
                 sample()
             if pair:
+                save('cadence-verdict.json', cadence_verdict(result['paidInferenceTiming']))
+                while True:
+                    stages = stage_evidence(e, terminal_receipts(workers, children, files))
+                    break
                 need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')
                 return
     finally:
@@ -143,7 +151,11 @@ def main():
         self.assertIn('guard()\n        launch(0)', result)
         self.assertIn('guard(setup=False)\n            reward_watch.tick()', result)
         self.assertLess(result.index('reward_watch.close()'), result.index('cleanup()'))
-        self.assertIn('reward_watch.observe_pair(result, watch_guard, deadline, at_frontier)', result)
+        self.assertLess(result.index('reward_watch.supply_pair('), result.index('reward_watch.poll_pair('))
+        self.assertLess(result.index('reward_watch.poll_pair('), result.index('stages = stage_evidence'))
+        self.assertIn('reward_watch.observe_pair(watch_guard, at_frontier)', result)
+        self.assertIn('if reward_watch is not None:\n                    break', result)
+        self.assertIn('for node in observer_nodes:', result)
         self.assertIn('watch_guard(setup=False)', result)
         with self.assertRaises(ValueError):
             stage(worker.replace('prepare(manifest)', 'pass'), 'worker-attach/attach.py')

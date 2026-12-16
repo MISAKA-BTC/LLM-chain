@@ -31,6 +31,10 @@ def score(value):
     return value
 
 
+class TipMoved(ValueError):
+    """A read-only admission may restart on a new common point before launch."""
+
+
 def pin(peers, block, manifest):
     report = observe(peers, block, include_selected_daa=True)
     cp = report["checkpoint"]
@@ -40,8 +44,9 @@ def pin(peers, block, manifest):
     score(cp["daa"])
     for peer, node in zip(peers, report["nodes"]):
         dag = peer.call("getBlockDagInfo")
-        require(dag["network"] == manifest["network"] and dag["sink"] == node["sink"] == block
-                and score(dag["virtualDaaScore"]) == score(node["virtualDaa"]), "Devnet tip moved")
+        require(dag["network"] == manifest["network"], "different Devnet network")
+        if hash64(dag["sink"]) != block or node["sink"] != block or score(dag["virtualDaaScore"]) != score(node["virtualDaa"]):
+            raise TipMoved("Devnet tip moved")
     require(len({node["virtualDaa"] for node in report["nodes"]}) == 1, "different virtual DAA")
     return report
 

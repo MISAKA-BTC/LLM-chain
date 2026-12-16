@@ -91,7 +91,7 @@ def stopped_settlements(control, workers, completed, report):
             and not directory.exists() and not marker.exists()):
         return "UNOBSERVED", []
     from paid_model_settlement import amount, compare_award, record_award
-    from protected_claim_observation import hash64
+    from protected_claim_observation import hash64, unsigned
 
     require(policy == completed.get("settlementPolicy") == "two-job-v1"
             and "settlementReport" in completed and directory.is_dir() and not directory.is_symlink()
@@ -120,6 +120,8 @@ def stopped_settlements(control, workers, completed, report):
             and sorted(n[0] for n in row["observers"]) == row["peerIds"],
             "changed launch manifest or reward observers")
     cp = row["checkpoint"]
+    require(0 < unsigned(row["readCompletedNs"]) < unsigned(row["deadlineNs"]) and unsigned(cp["daa"]) <= 2034,
+            "settlement outside original window")
     require(summary["bothSettled"] is True and row["settledClaims"] == 2 and not row["additionalClaims"]
             and row["workerStartBlock"] == summary["workerStartBlock"] == report["workerStartBlock"]
             and row["awardReview"] == {k: report[k] for k in ("outcome", "peers", "evidence")}

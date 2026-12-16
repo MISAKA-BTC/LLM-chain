@@ -825,7 +825,7 @@ def required_pairs(pin):
 
 def confirm_decisions(peers, baseline, pin):
     """Check each accepted *decision block* at the common selected parent."""
-    from paid_model_admission_fleet import pin as check_pin, read_admission, read_classes, registration, selected_economics, verdict
+    from paid_model_admission_fleet import TipMoved, pin as check_pin, read_admission, read_classes, registration, selected_economics, verdict
     before = check_pin(peers, baseline, pin)
     daa = before['checkpoint']['daa']
     virtual = before['nodes'][0]['virtualDaa']
@@ -838,6 +838,9 @@ def confirm_decisions(peers, baseline, pin):
         for model, accepted in pin['modelDecisions'].items():
             reg = registration(table, model, point)
             result = read_admission(peer, model, point)
+            if (table['status'] == 'clock_mismatch' or committee['status'] == 'point_mismatch'
+                    or result['status'] == 'point_mismatch'):
+                raise TipMoved('admission point moved')
             require(verdict(reg, result, committee) == 'authorized' and reg['classStatus'] == 'Active',
                     'model not active and authorized at worker start')
             row = result['model']

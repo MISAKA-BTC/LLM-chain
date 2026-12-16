@@ -87,6 +87,20 @@ class FleetTests(unittest.TestCase):
     def inspect(self):
         return inspect_fleet(self.peers, h(2), IDS, MANIFEST)
 
+    def test_only_moved_cut_is_classified_for_worker_retry(self):
+        from paid_autonomous_four import confirm_decisions
+        from paid_model_admission_fleet import TipMoved
+        pin = dict(MANIFEST, modelDecisions={IDS[0]: h(60)}, requireSelectedEconomics=True)
+        row = self.peers[2].responses[IDS[0]]
+        row['selectedBlock'] = h(3)
+        with self.assertRaises(TipMoved):
+            confirm_decisions(self.peers, h(2), pin)
+        row['selectedBlock'] = h(2)
+        row['model']['miningAuthorized'] = False
+        with self.assertRaises(ValueError) as error:
+            confirm_decisions(self.peers, h(2), pin)
+        self.assertNotIsInstance(error.exception, TipMoved)
+
     def test_worker_start_checks_accepted_block_and_every_peer(self):
         from paid_autonomous_four import confirm_decisions
         pin = dict(MANIFEST, modelDecisions={m: h(60+i) for i, m in enumerate(IDS[:-1])},

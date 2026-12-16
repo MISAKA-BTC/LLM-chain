@@ -15,7 +15,7 @@ import time
 
 from misaka_wrpc_json import WsRpc
 from paid_autonomous_four import checked_file, confirm_decisions, journal_digest, publish_review, required_pairs, rpc
-from paid_model_admission_fleet import BASE
+from paid_model_admission_fleet import BASE, TipMoved
 from paid_model_settlement import inspect_prepared
 from palw_fleet_pin import selected
 from protected_claim_observation import hash64, require, unsigned
@@ -35,15 +35,22 @@ def check_observer_support(manifest, profile):
     return cli
 
 
-def attach_observer(directory, manifest, profile, nodes, commands, review, block, facts):
+def attach_observer(directory, manifest, profile, nodes, commands, review, block, facts, *, common_tip=None):
     """Bind the eight-node operator to its own four selected observers."""
     profile['requireSelectedEconomics'] = True
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=nodes[i]['ports']['json'], timeout=3)))
                  for i in profile['observationNodes']]
-        admission = confirm_decisions(peers, block, profile)
+        try:
+            admission = confirm_decisions(peers, block, profile)
+        except TipMoved:
+            if common_tip is not None and common_tip() != block:
+                return None
+            raise
     require([n['peer'] for n in admission['nodes']] == [f['peerId'] for f in facts],
             'worker admission used different live peers')
+    if common_tip is not None and common_tip() != block:
+        return None
     return RewardWatch(directory, manifest, profile, nodes, commands, review, admission, external_review=True)
 
 
@@ -124,13 +131,12 @@ class RewardWatch:
             with self.lock:
                 self.child = None
 
-    def _sample(self, future):
+    def _sample(self, future, report):
         try:
             sinks = {hash64(rpc(self.nodes[i], 'getBlockDagInfo')['sink']) for i in self.profile['observationNodes']}
             require(len(sinks) == 1, 'observers not at common tip')
             block, = sinks
             require(checked_file(self.manifest['workerBinary']) == self.binary, 'worker binary changed')
-            report = self.supplied if self.external_review else self.report
             row = inspect_prepared(self.manifest, report, block, self.profile, self.nodes, self.commands, session=self)
             require(len(row['nativeReadings']) == 1 and row['nativeReadings'][0]['series'] == self.series_digest,
                     'reward manifest differs from the series admitted at launch')
@@ -139,6 +145,11 @@ class RewardWatch:
                 row['workerStartBlock'] = self.start
                 row['observers'] = self.identities
                 row['startSha256'] = self.start_sha256
+                if self.external_review:
+                    row['readCompletedNs'] = time.monotonic_ns()
+                    row['deadlineNs'] = self.deadline_ns
+                    require(row['readCompletedNs'] < self.deadline_ns and unsigned(row['checkpoint']['daa']) <= 2034,
+                            'reward reading outside original window')
             else:
                 jobs = row['nativeReadings'][0]['quote']['seriesJobs']
                 if not self.external_review and len(jobs) == 2 and all(j['status'] == 'awarded' for j in jobs):
@@ -204,20 +215,41 @@ class RewardWatch:
             return
         self.next_read = now + 15
         self.pending = Future()
-        Thread(target=self._sample, args=(self.pending,), daemon=True).start()
+        report = self.supplied if self.external_review else self.report
+        Thread(target=self._sample, args=(self.pending, report), daemon=True).start()
 
-    def observe_pair(self, result, guard, deadline, at_frontier):
-        """Reuse the native review without extending the existing holder window."""
+    def supply_pair(self, result, deadline):
+        """Start the reviewed readings while the original followers finish."""
         require(self.external_review and self.supplied is None and result['workerStartBlock'] == self.start,
                 'different or duplicate live review')
+        self.before_review = self.pending
+        self.deadline_ns = int(deadline * 10**9)
         self.supplied = {k: result[k] for k in ('outcome', 'evidence', 'peers')}
         self.next_read = 0
-        while time.monotonic() < deadline:
+        self.frontier_reached = False
+
+    def poll_pair(self, at_frontier):
+        self._collect()
+        if self.settled or self.truncated or time.monotonic_ns() >= self.deadline_ns:
+            return False
+        if self.pending is not None and self.pending is not self.before_review:
+            return True
+        # Only a reviewed reading can still count at the frontier. Never
+        # spend the remaining holder drain on diagnostics or the 15 s timer.
+        if self.frontier_reached or at_frontier():
+            self.frontier_reached = True
+            return False
+        if time.monotonic_ns() >= self.deadline_ns:
+            return False
+        self.tick()
+        return True
+
+    def observe_pair(self, guard, at_frontier):
+        """Finish an in-flight reading within its deadline. Do not start one at the frontier."""
+        while time.monotonic_ns() < self.deadline_ns:
             guard(setup=False)
-            self._collect()
-            if self.settled or self.truncated or at_frontier():
+            if not self.poll_pair(at_frontier):
                 break
-            self.tick()
             time.sleep(.5)
         self._collect()
         return self.settled

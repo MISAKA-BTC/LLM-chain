@@ -167,7 +167,8 @@ class Settlement(unittest.TestCase):
 
         review = self.reviews[self.model]
         result = self.check()
-        result.update(workerStartBlock=h(900), awardReview=review, nativeReadings=[dict(series=h(6), quote=self.q)])
+        result['checkpoint']['daa'] = 2034
+        result.update(readCompletedNs=50, deadlineNs=51, workerStartBlock=h(900), awardReview=review, nativeReadings=[dict(series=h(6), quote=self.q)])
         report = dict(review, workerStartBlock=h(900), timingProfile=dict(settlementPolicy='two-job-v1'))
         control = SimpleNamespace(read=lambda p: json.loads(p.read_bytes()),
                                   digest=lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
@@ -199,6 +200,14 @@ class Settlement(unittest.TestCase):
             self.assertEqual(stopped_settlements(control, root, completed, report)[0], 'PAIR_RECEIPTS_MATCHED')
             with self.assertRaisesRegex(ValueError, 'missing or truncated'):
                 stopped_settlements(control, root, {}, report)
+            result['checkpoint']['daa'] = 2035
+            with self.assertRaisesRegex(ValueError, 'outside original window'):
+                stopped_settlements(control, root, seal(), report)
+            result['checkpoint']['daa'] = 2034
+            result['readCompletedNs'] = 51
+            with self.assertRaisesRegex(ValueError, 'outside original window'):
+                stopped_settlements(control, root, seal(), report)
+            result['readCompletedNs'] = 50
             path.write_text('{}')
             with self.assertRaisesRegex(ValueError, 'changed settlement'):
                 stopped_settlements(control, root, completed, report)

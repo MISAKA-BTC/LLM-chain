@@ -220,24 +220,36 @@ def _stage_reward_observation(source, name):
         change("    handles = []", """    from paid_session_rewards import attach_observer
     reward_watch = None
     handles = []""")
-        anchor = "        need(all((p.poll() is None for p in children.values())), 'a follower ended before the Miner started')"
-        change(anchor, """        reward_watch = attach_observer(state_dir, manifest, pin, nodes, argv, review, base, observer_facts)
-        need(common_tip() == base, 'worker-start selection moved during reward preflight')
-""" + anchor)
+        anchor = "            if base and all((rpc(n, 'getServerInfo')['isSynced'] for n in nodes)) and (common_tip() == base):"
+        change(anchor + "\n                break", anchor + """
+                reward_watch = attach_observer(state_dir, manifest, pin, nodes, argv, review, base, observer_facts,
+                                               common_tip=common_tip)
+                guard()
+                need(time.monotonic() < deadline, 'reward preflight exceeded launch deadline')
+                if reward_watch is not None:
+                    break""")
         change("            if observed < 2 and time.monotonic() >= next_sample:",
                "            reward_watch.tick()\n            if observed < 2 and time.monotonic() >= next_sample:")
-        change("                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')",
-               """                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')
+        anchor = "                save('cadence-verdict.json', cadence_verdict(result['paidInferenceTiming']))"
+        change(anchor, anchor + """
                 def at_frontier():
-                    tip = rpc(observer_nodes[0], 'getBlockDagInfo')['sink']
-                    header = rpc(observer_nodes[0], 'getBlock', dict(hash=tip, includeTransactions=False))
-                    return int(header['block']['header']['daaScore']) >= 2034
+                    for node in observer_nodes:
+                        tip = rpc(node, 'getBlockDagInfo')['sink']
+                        header = rpc(node, 'getBlock', dict(hash=tip, includeTransactions=False))
+                        if int(header['block']['header']['daaScore']) < 2034:
+                            return False
+                    return True
+                reward_watch.supply_pair(result, deadline)""")
+        anchor = "                    stages = stage_evidence(e, terminal_receipts(workers, children, files))"
+        change(anchor, "                    reward_watch.poll_pair(at_frontier)\n" + anchor)
+        anchor = "                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')"
+        change(anchor, anchor + """
                 def watch_guard(*, setup):
                     guard(setup=setup)
                     for fact in facts:
                         os.kill(fact['pid'], 0)
                     need(all(p.poll() in (None, 0) for p in children.values()), 'worker failed during settlement')
-                both = reward_watch.observe_pair(result, watch_guard, deadline, at_frontier)
+                both = reward_watch.observe_pair(watch_guard, at_frontier)
                 watch_guard(setup=False)
                 save('settlement-observation.json', dict(qualification=False, bothSettled=both,
                      workerStartBlock=base, record=reward_watch.record))""")
@@ -267,7 +279,8 @@ def _stage_reward_observation(source, name):
         receipt=award.parent/"reward-observations"/record["file"]
         require(not receipt.is_symlink() and sha(receipt)==record["sha256"], "changed reward observation")
         pair=read(receipt)
-        require(pair["settledClaims"]==2 and pair["workerStartBlock"]==settlement["workerStartBlock"]
+        require(0 < pair["readCompletedNs"] < pair["deadlineNs"] and pair["checkpoint"]["daa"] <= 2034
+                and pair["settledClaims"]==2 and pair["workerStartBlock"]==settlement["workerStartBlock"]
                 and pair["awardReview"]["evidence"]==read(award)["evidence"]
                 and pair["observers"]==[[n["peer"],n["importEpoch"]] for n in point["nodes"]],
                 "different obligations or generation at holder frontier")

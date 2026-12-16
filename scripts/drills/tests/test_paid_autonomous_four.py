@@ -821,12 +821,80 @@ class PaidFourFixture(unittest.TestCase):
                       evidence={}, peers=[], private='unrelated')
         guard = Mock()
         with patch.object(watch, 'tick') as tick:
-            self.assertFalse(watch.observe_pair(report, guard, float('inf'), lambda: True))
+            watch.supply_pair(report, 10**10)
+            self.assertFalse(watch.observe_pair(guard, lambda: True))
             tick.assert_not_called()
         guard.assert_called_once_with(setup=False)
         self.assertNotIn('private', watch.supplied)
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            watch.observe_pair(report, guard, 0, lambda: False)
+            watch.supply_pair(report, 0)
+
+    def test_frontier_does_not_wait_for_prior_diagnostic_or_poll_timer(self):
+        from concurrent.futures import Future
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        watch.pending = Future()
+        report = dict(workerStartBlock=watch.start, outcome='four_node_award_overlap', evidence={}, peers=[])
+        watch.supply_pair(report, 10**10)
+        with patch.object(watch, 'tick') as tick:
+            self.assertFalse(watch.poll_pair(lambda: True))
+            watch.pending = None
+            watch.next_read = 10**10
+            self.assertFalse(watch.poll_pair(lambda: False))
+            tick.assert_not_called()
+
+    def test_observer_waits_for_pending_review_and_rejects_late_result(self):
+        from concurrent.futures import Future
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        report = dict(workerStartBlock=watch.start, outcome='four_node_award_overlap', evidence={}, peers=[])
+        watch.supply_pair(report, 10**10)
+        watch.pending = Future()
+        frontier = Mock(return_value=True)
+        self.assertTrue(watch.poll_pair(frontier))
+        frontier.assert_not_called()
+        snapshot = dict(scope='pair', checkpoint=dict(daa=2034), settledClaims=2, additionalClaims=[],
+                        nativeReadings=[dict(series=watch.series_digest, quote=dict(seriesJobs=[], claims=[]))])
+        with (patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)),
+              patch('paid_session_rewards.inspect_prepared', return_value=snapshot)):
+            watch.deadline_ns = 1
+            watch._sample(watch.pending, watch.supplied)
+            self.assertFalse(watch.poll_pair(frontier))
+            self.assertFalse(watch.settled)
+            self.assertEqual(watch.last, 'ValueError')
+            watch.deadline_ns = 10**19
+            watch.pending = Future()
+            snapshot['checkpoint']['daa'] = 2035
+            watch._sample(watch.pending, watch.supplied)
+            self.assertFalse(watch.poll_pair(frontier))
+            self.assertFalse(watch.settled)
+            watch.pending = Future()
+            snapshot['checkpoint']['daa'] = 2034
+            watch._sample(watch.pending, watch.supplied)
+            self.assertFalse(watch.poll_pair(frontier))
+            self.assertTrue(watch.settled)
+
+    def test_attach_retries_only_a_changed_common_cut_before_start(self):
+        from paid_session_rewards import attach_observer, TipMoved
+        root, manifest, profile, nodes, commands, review, start = self.watch_args()
+        facts = [dict(peerId=n['peer']) for n in start['nodes']]
+        block = start['point']['block']
+        args = (root, manifest, profile, nodes, commands, review, block, facts)
+        with (patch('paid_session_rewards.WsRpc'),
+              patch('paid_session_rewards.confirm_decisions', side_effect=TipMoved('moved')) as check):
+            self.assertIsNone(attach_observer(*args, common_tip=lambda: 'a'*128))
+            with self.assertRaises(TipMoved):
+                attach_observer(*args, common_tip=lambda: block)
+            check.side_effect = ValueError('authorization mismatch')
+            with self.assertRaisesRegex(ValueError, 'authorization mismatch'):
+                attach_observer(*args, common_tip=lambda: 'a'*128)
+            check.side_effect = None
+            check.return_value = start
+            self.assertIsNone(attach_observer(*args, common_tip=lambda: None))
+            self.assertFalse((root / 'reward-observations').exists())
+            watch = attach_observer(*args, common_tip=lambda: block)
+            self.addCleanup(watch.close)
+            self.assertEqual(watch.start, block)
 
     def test_attached_observer_rejects_replaced_node_before_any_worker(self):
         from paid_session_rewards import attach_observer
