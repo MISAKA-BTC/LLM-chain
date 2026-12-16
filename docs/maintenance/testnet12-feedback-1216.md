@@ -518,3 +518,8 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - 0b3e81ca2 のPQ親検査をメモリプールとテンプレートで共有。consensus/core/src/config/params/pq_fence.rs 冒頭の通り検査だけで発効しない。既存公開profileの境界は24,618。30,835は通常ノード切替の時点。PQ移行を行わず、QF1解除なし。
 - 0e4948da3 のPANEL 1席の最小値選択（panel_reply_carrier.rs:136）、6ecc50c16 の検証済みCourtデータの再利用（palw_state_v2.rs:847）、573fed011 のTRACE用タイル検証の共通部分再利用（provider_archive.rs）。RC1全体で性能改善が確認できたという判断はしていない。Mac上の旧台帳オフライン再生の短縮は別計測。
 - aa083abe1 の隔離復旧用記録読み出しの共通化（recovery_votes.rs:126、isolated_recovery_v1/signed.rs:564）は対象経路限定。2c14b5082 の有償実行前・提出前の状態再確認（kaspad/src/palw_producer.rs:1049）を含む。c2f608d5c・386c927ed の実推論間隔は計測のみ。617.038304秒は旧573fed011の加速会期で、RC1の実測・無人2件の達成を表さない。
+
+## 14:29　通常更新と有償採掘の利用範囲
+
+- E/fence-1235/ledger02/consistent.json SHA256 1ecbe68caa4a78677cf71e5db7ec30ed8d1a5fe77901b222ebecbf54cf82f738。旧公開4台のisSynced=true、選択DAA 30,778、52665ff802b7…を取得前後で照合。親状態671,889 B、Court 91行、BMR1 37ロット、会計情報・UTXO等の同一性を確認。全履歴の独立再計算や新規採掘の成立は示さない。
+- admission03.json SHA256 dd37176d9f74eb03c384f76102031ab230ae1d2f83209e6e64b63a7af4e594e2。mad2review05は入力番号誤りで終了2、続く集計も失敗。同じ観測を正しく指定した06はSHA256 ca6eee33b9d66c0ca8c76f0d979f252675084b922525a438f1e7403736d8c58a、終了1。評価30,779、原期限経過、初回未登録、24候補、モデル7件すべて有効YESなし、採掘認可false。診断回帰は33件成功。旧契約の処理可否は元の受付契約ごとに別判定。新規有償Jobから次Jobまでの実証は未達。
