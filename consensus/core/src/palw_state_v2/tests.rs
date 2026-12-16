@@ -8711,11 +8711,16 @@ fn active_base_direct_attempt_refuses_missing_common_mining_authority() {
 
     let env = attempt(40, 1);
     let extras = PalwTransitionExtrasV1 { private_common_admission: true, current_protocol_cut: Some(101), ..Default::default() };
+    let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(ctx(2, 101, 2).block);
     let result = apply_palw_transition_v7(
         &state, &p, None, &ctx(2, 101, 2), &[], PalwBlockWorkV3::Attempt(&env), &[],
         Hash64::default(), false, false, false, false, &extras,
     );
     assert!(matches!(result, Err(PalwStateV2Error::FrozenClass(class)) if class == id));
+    let rows = observation.take_work_refusals();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].source, rows[0].class, rows[0].status), (ctx(2, 101, 2).block, id, "active"));
+    assert!(observation.finish().unwrap().is_empty());
     assert!(state.claim(&attempt_id_v2(&env.attempt)).is_none());
 }
 
@@ -8764,10 +8769,18 @@ fn active_real_attempt_without_common_mining_authority_is_skipped_when_merged() 
             Hash64::default(), false, false, false, false, &extras,
         ).unwrap()
     };
+    let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(point.block);
     let (after, _, skips) = fold(&merged);
     assert_eq!(skips, vec![(carrying_block, PalwStateV2Error::FrozenClass(id).to_string())]);
+    let rows = observation.take_work_refusals();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].source, rows[0].class, rows[0].status), (carrying_block, id, "active"));
+    assert!(rows[0].common_admission);
+    assert_eq!(rows[0].protocol_cut, Some(101));
+    assert!(observation.finish().unwrap().is_empty());
     assert_eq!(after.state_root(), fold(&[]).0.state_root());
     assert!(after.claim(&attempt_id_v2(&env.attempt)).is_none());
+    assert_eq!(after.state_root(), fold(&merged).0.state_root());
 }
 
 // ---- P0-11: the lifecycle objects reach a chain through transactions ----
@@ -12076,8 +12089,13 @@ fn a_class_freezes_only_on_a_contradiction_about_itself() {
     let (frozen, _) = apply(&base, &p, &ctx(2, 101, 2), &[freeze(h64(2))], None);
     assert!(matches!(frozen.class(&h64(2)).unwrap().status, PalwClassStatusV2::Frozen { since_daa: 101 }));
     let entrant_attempt = attempt_for_class(40, 1, h64(2), bond_key(1), vec![7; 4], op_id(21), h64(12));
+    let observation = crate::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(ctx(3, 102, 3).block);
     let refused = apply_palw_transition_v2(&frozen, &p, &ctx(3, 102, 3), &[], Some(&entrant_attempt));
     assert!(matches!(refused, Err(PalwStateV2Error::FrozenClass(id)) if id == h64(2)), "got {refused:?}");
+    let rows = observation.take_work_refusals();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "frozen");
+    drop(observation);
 
     // (e) One-way. There is no edge back to Active anywhere in this machine — a chain-level
     //     unfreeze would turn an objective, permanent consequence into a temporary one, which

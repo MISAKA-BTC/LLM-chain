@@ -5,6 +5,7 @@
 //! still execute the same checks and in the same order as the original walk.
 
 use super::*;
+use kaspa_consensus_core::palw_court_observation_v1::WorkClassRefusalV1;
 use kaspa_consensus_core::{subnets::SUBNETWORK_ID_PALW_LIFECYCLE, tx::PopulatedTransaction};
 
 // Read the same semantic partition as the fold, including rounds rejected by policy.
@@ -31,7 +32,13 @@ struct WorkRefusalLog<'a> {
 }
 
 impl WorkRefusalLog<'_> {
-    fn visit(&self, prepare: &[(BlockHash, String)], fold: &[(BlockHash, String)], mut emit: impl FnMut(std::fmt::Arguments<'_>)) {
+    fn visit(
+        &self,
+        prepare: &[(BlockHash, String)],
+        fold: &[(BlockHash, String)],
+        refusals: &[WorkClassRefusalV1],
+        mut emit: impl FnMut(std::fmt::Arguments<'_>),
+    ) {
         let scope = match (self.producer, self.projecting) {
             (true, true) => "template-projection",
             (true, false) => "template",
@@ -39,6 +46,8 @@ impl WorkRefusalLog<'_> {
             (false, false) => "candidate",
         };
         let (target, parent, daa) = (self.point.block, self.parent, self.point.daa_score);
+        // Captured in fold order. Consume each observation at most once.
+        let mut classes = refusals.iter().peekable();
         for (stage, skips) in [("prepare", prepare), ("fold", fold)] {
             for (source, why) in skips {
                 // The fold also reports nonfatal own attempts and riders under ctx.block.
@@ -47,9 +56,32 @@ impl WorkRefusalLog<'_> {
                 } else {
                     ("merged", "merge", merged_work_color(self.view, source))
                 };
+                // Only the actual class gate can disambiguate FrozenClass.
+                // A preparation failure has no corresponding fold observation.
+                let legacy_class = why.strip_prefix("class ").and_then(|s| s.strip_suffix(" is frozen"));
+                if stage == "fold"
+                    && let Some(class) = legacy_class
+                    && let Some(row) = classes.next_if(|r| r.source == *source && r.class.to_string() == class)
+                {
+                    let (authorization, basis) = if row.status == "frozen" {
+                        ("not-evaluated", "explicit-freeze")
+                    } else {
+                        ("denied", "model_mining_authorized_at_cut")
+                    };
+                    emit(format_args!(
+                        "PALW: {kind} work refused scope={scope} origin={origin} stage={stage} source={source} color={color} \
+                         target={target} parent={parent} daa={daa} reason={basis} class={} class_status={} common_admission={} protocol_cut={:?} \
+                         mining_authorization={authorization} consensus_error=FrozenClass",
+                        row.class, row.status, row.common_admission, row.protocol_cut
+                    ));
+                    continue;
+                }
+                // An uncaptured FrozenClass is ambiguous. Never infer explicit
+                // freezing when the bounded observation buffer has filled.
+                let reason = if legacy_class.is_some() { "unknown consensus_error=FrozenClass" } else { why.as_str() };
                 emit(format_args!(
                     "PALW: {kind} work refused scope={scope} origin={origin} stage={stage} source={source} color={color} \
-                     target={target} parent={parent} daa={daa} reason={why}"
+                     target={target} parent={parent} daa={daa} reason={reason} class=unknown mining_authorization=unknown"
                 ));
             }
         }
@@ -64,6 +96,37 @@ fn merge_diagnostics_never_default_to_blue() {
     assert_eq!(merged_work_color(&view, &h(2)), "genuine-red");
     assert_eq!(merged_work_color(&view, &h(3)), "round");
     assert_eq!(merged_work_color(&view, &h(4)), "unknown");
+}
+
+#[test]
+fn work_class_diagnostics_bind_only_the_actual_fold_at_this_parent() {
+    use kaspa_consensus_core::{palw_mergeset_v1::classify_palw_mergeset_v1, palw_state_v2::PalwBlockContextV2};
+
+    let h = BlockHash::from_u64_word;
+    let source = h(1);
+    let class = h(2);
+    let view = classify_palw_mergeset_v1([source], [], |_| false);
+    for (status, id, expected, basis) in [
+        ("active", 4, "mining_authorization=denied", "model_mining_authorized_at_cut"),
+        ("frozen", 6, "mining_authorization=not-evaluated", "explicit-freeze"),
+    ] {
+        let point = PalwBlockContextV2 { block: h(id), daa_score: 30_757, blue_score: 1, subsidy: 0 };
+        let row = WorkClassRefusalV1 { source, class, status, common_admission: true, protocol_cut: Some(24_618) };
+        let mut lines = Vec::new();
+        let skips = [(source, "other refusal".to_string()), (source, format!("class {} is frozen", h(3))),
+                     (source, format!("class {class} is frozen"))];
+        WorkRefusalLog { producer: false, projecting: false, parent: h(id - 1), point: &point, view: &view }
+            .visit(&skips[2..], &skips, &[row], |line| lines.push(line.to_string()));
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].contains("reason=unknown consensus_error=FrozenClass class=unknown mining_authorization=unknown"));
+        assert!(lines[1].contains("reason=other refusal class=unknown mining_authorization=unknown"));
+        assert!(lines[2].contains("reason=unknown consensus_error=FrozenClass class=unknown mining_authorization=unknown"));
+        assert!(lines[3].contains(&format!("daa=30757 reason={basis}")));
+        assert!(lines[3].contains(&format!("source={source} color=blue target={} parent={} daa=30757", h(id), h(id - 1))));
+        assert!(lines[3].contains(&format!("class={class} class_status={status} common_admission=true protocol_cut=Some(24618)")));
+        assert!(lines[3].contains(expected));
+        assert!(lines[3].ends_with("consensus_error=FrozenClass"));
+    }
 }
 
 #[test]
@@ -85,14 +148,14 @@ fn work_refusals_distinguish_template_projection_and_candidate_at_their_own_pare
         };
         let fold = [(source, "is frozen".to_string()), (point.block, "exposure".to_string())];
         WorkRefusalLog { producer, projecting, parent: h(id - 1), point: &point, view: &view }
-            .visit(&prepare, &fold, |line| rows.push(line.to_string()));
+            .visit(&prepare, &fold, &[], |line| rows.push(line.to_string()));
     }
     // Template projection can stop after preparation, before any fold.
     let point = PalwBlockContextV2 { block: h(40), daa_score: 30_547, blue_score: 1, subsidy: 0 };
     let view = classify_palw_mergeset_v1([], [source], |_| false);
     let mut projection = Vec::new();
     WorkRefusalLog { producer: true, projecting: true, parent: h(39), point: &point, view: &view }
-        .visit(&prepare, &[], |line| projection.push(line.to_string()));
+        .visit(&prepare, &[], &[], |line| projection.push(line.to_string()));
     assert_eq!(projection.len(), 1);
     assert!(projection[0].contains("scope=template-projection origin=merge stage=prepare"));
     assert_eq!(rows.len(), 9);
@@ -104,19 +167,19 @@ fn work_refusals_distinguish_template_projection_and_candidate_at_their_own_pare
         assert_eq!(
             chunk[0],
             format!(
-                "PALW: merged work refused scope={scope} origin=merge stage=prepare source={unknown} color=unknown {at} reason=missing"
+                "PALW: merged work refused scope={scope} origin=merge stage=prepare source={unknown} color=unknown {at} reason=missing class=unknown mining_authorization=unknown"
             )
         );
         assert_eq!(
             chunk[1],
             format!(
-                "PALW: merged work refused scope={scope} origin=merge stage=fold source={source} color={color} {at} reason=is frozen"
+                "PALW: merged work refused scope={scope} origin=merge stage=fold source={source} color={color} {at} reason=is frozen class=unknown mining_authorization=unknown"
             )
         );
         assert_eq!(
             chunk[2],
             format!(
-                "PALW: own work refused scope={scope} origin=own-block stage=fold source={target} color=self {at} reason=exposure"
+                "PALW: own work refused scope={scope} origin=own-block stage=fold source={target} color=self {at} reason=exposure class=unknown mining_authorization=unknown"
             )
         );
     }
@@ -1482,7 +1545,7 @@ impl VirtualStateProcessor {
                 // Fee projection returns before the authoritative fold. Only
                 // report actual preparation refusals, never a synthetic verdict.
                 WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
-                    .visit(&merged_preskips, &[], |line| {
+                    .visit(&merged_preskips, &[], &[], |line| {
                         info!("{line}");
                     });
                 return Ok(PalwCandidateResultV3::Projected {
@@ -1665,7 +1728,7 @@ impl VirtualStateProcessor {
         };
         // Publish observations only from the authoritative fold,
         // after every provisional admission replay has been dropped.
-        let court_observation_guard = kaspa_consensus_core::palw_court_observation_v1::CourtObservationGuardV1::enter(current);
+        let court_observation_guard = kaspa_consensus_core::palw_court_observation_v1::CourtObservationGuardV1::enter_candidate(current);
         let mut run_fold = |extras: &kaspa_consensus_core::palw_state_v2::PalwTransitionExtrasV1| {
             tokenizer_registration_v1::with_prefix_scope_v1(tokenizer_prefix, || {
                 kaspa_consensus_core::palw_state_v2::apply_palw_transition_retained_v8(
@@ -1696,7 +1759,9 @@ impl VirtualStateProcessor {
                 )
             })
         };
-        let outcome = run_fold(&transition_extras).and_then(|(next, delta, skips, materials)| {
+        let folded = run_fold(&transition_extras);
+        let class_refusals = court_observation_guard.take_work_refusals();
+        let outcome = folded.and_then(|(next, delta, skips, materials)| {
             self.apply_candidate_maturity_v1(
                 next, delta, state, &point, &transition_extras, ctx, selected_parent_utxo_view,
             ).map(|(next, delta)| (next, delta, skips, materials))
@@ -1705,7 +1770,7 @@ impl VirtualStateProcessor {
             Ok((next, delta, merged_skips, assignment_materials)) => {
                 let log_refusals = || {
                     WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
-                        .visit(&merged_preskips, &merged_skips, |line| {
+                        .visit(&merged_preskips, &merged_skips, &class_refusals, |line| {
                             info!("{line}");
                         });
                 };
@@ -1823,7 +1888,19 @@ impl VirtualStateProcessor {
             Err(kaspa_consensus_core::palw_state_v2::PalwStateV2Error::NativeContextUnavailable(why)) => {
                 return Err(PalwLocalTransitionFaultV1::Context(why));
             }
-            Err(palw_error) => Ok(PalwCandidateResultV3::Refused { stage: "state", why: palw_error.to_string() }),
+            Err(palw_error) => {
+                // An own class refusal ends the fold instead of producing a skip.
+                let why = palw_error.to_string();
+                if let kaspa_consensus_core::palw_state_v2::PalwStateV2Error::FrozenClass(class) = &palw_error
+                    && class_refusals.iter().any(|row| row.source == current && row.class == *class)
+                {
+                    WorkRefusalLog { producer, projecting, parent: selected_parent, point: &point, view: &merged_view }
+                        .visit(&[], &[(current, why.clone())], &class_refusals, |line| {
+                            info!("{line}");
+                        });
+                }
+                Ok(PalwCandidateResultV3::Refused { stage: "state", why })
+            }
         }
     }
 }

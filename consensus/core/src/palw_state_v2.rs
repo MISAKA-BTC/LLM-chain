@@ -24140,6 +24140,23 @@ fn apply_attempt(
     let class = builder.state.classes.get(&attempt.class_id).ok_or(PalwStateV2Error::MissingClass(attempt.class_id))?;
     if matches!(class.status, PalwClassStatusV2::Frozen { .. })
         || (builder.extras.private_common_admission && !builder.state.model_mining_authorized_at_cut(attempt.class_id, ctx.daa_score, builder.extras.current_protocol_cut)) {
+        // The same legacy error covers both branches. Preserve the gate's
+        // actual state before a merge rollback, without repeating any reads.
+        if !origin.rider {
+            use crate::palw_court_observation_v1::{WorkClassRefusalV1, record_work_refusal_v1};
+            record_work_refusal_v1(ctx.block, WorkClassRefusalV1 {
+                source: origin.carrying_block,
+                class: attempt.class_id,
+                status: match class.status {
+                    PalwClassStatusV2::Active => "active",
+                    PalwClassStatusV2::Frozen { .. } => "frozen",
+                    PalwClassStatusV2::Registered { .. } => "registered",
+                    PalwClassStatusV2::Dormant { .. } => "dormant",
+                },
+                common_admission: builder.extras.private_common_admission,
+                protocol_cut: builder.extras.current_protocol_cut,
+            });
+        }
         return Err(PalwStateV2Error::FrozenClass(attempt.class_id));
     }
     // This legacy claim path has no wide reader/court adapter. It must refuse
