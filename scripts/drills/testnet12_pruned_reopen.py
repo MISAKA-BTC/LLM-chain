@@ -67,12 +67,23 @@ def references(legacy, receipt, donor):
     return src, trial
 
 
+def imported_receiver(cut, epoch):
+    # The donor can be legacy-stable. This receiver already committed a
+    # pruning import before the body phase, so its recorded epoch is positive.
+    imp = cut["importState"]
+    need(type(epoch) is int and 0 < epoch < 2**64 and type(imp["importSessionEpoch"]) is int
+         and imp["importSessionEpoch"] == epoch and imp["importSessionAvailable"] is True
+         and imp["pruningImportStable"] is True and imp["importSessionPhase"] == "idle"
+         and imp["importSessionPoint"] == "", "receiver import")
+    return imp
+
+
 def capture(rpc, cfg, source, epoch):
     """Read a standalone receiver. Save the result before comparing to retain differences."""
     node, cp = cfg["candidateNode"], cfg["checkpoint"]
     start = boundary(rpc)
-    need(type(epoch) is int and epoch >= 0 and start["importState"]["importSessionEpoch"] == epoch
-         and start["sink"] == source["start"]["sink"] == cp["block"], "wrong receiver")
+    imported_receiver(start, epoch)
+    need(start["sink"] == source["start"]["sink"] == cp["block"], "wrong receiver")
     need(rpc.call("getConnectedPeerInfo")["peerInfo"] == [], "connected receiver")
     state = observe(rpc, cfg, node, selected)
     state["start"] = start
@@ -98,11 +109,8 @@ def capture(rpc, cfg, source, epoch):
 
 def compare(state, source, trial, epoch):
     identical(state["start"], state["end"], "receiver boundary")
-    imp = state["start"]["importState"]
-    need(type(epoch) is int and 0 <= epoch < 2**64 and type(state["importEpoch"]) is int
-         and type(imp["importSessionEpoch"]) is int and imp["importSessionEpoch"] == state["importEpoch"] == epoch
-         and imp["pruningImportStable"] is True and imp["importSessionAvailable"] is True
-         and imp["importSessionPhase"] == ("legacy-stable" if epoch == 0 else "idle"), "receiver import")
+    imp = imported_receiver(state["start"], epoch)
+    need(type(state["importEpoch"]) is int and state["importEpoch"] == epoch, "receiver import")
     for k in ("sink", "virtualDaa", "parents"):
         identical(state["start"][k], source["start"][k], k)
     for k in ("checkpoint", "genesis", "params", "schedule", "peers"):

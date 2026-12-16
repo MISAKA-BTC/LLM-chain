@@ -48,6 +48,25 @@ class ReceiverTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.compare(self.state, self.source, self.trial, 4)
 
+    def test_matching_boundaries_do_not_prove_a_completed_import(self):
+        for epoch, phase, point in ((0, "legacy-stable", ""), (0, "idle", ""), (True, "idle", ""),
+                                    (3, "idle", "a"*128), (3, "idle", None), (3, "awaiting-completion", "")):
+            with self.subTest(epoch=epoch, phase=phase, point=point):
+                bad = deepcopy(self.state)
+                bad["importEpoch"] = epoch
+                for cut in ("start", "end"):
+                    bad[cut]["importState"].update(importSessionEpoch=epoch, importSessionPhase=phase,
+                                                  importSessionPoint=point)
+                with self.assertRaisesRegex(ValueError, "receiver import"):
+                    check.compare(bad, self.source, self.trial, epoch)
+
+    def test_donor_cannot_be_captured_as_the_imported_receiver(self):
+        cfg = dict(candidateNode=self.trial["binary"], checkpoint=self.trial["checkpoint"])
+        with patch.object(check, "boundary", return_value=self.source["start"]), patch.object(check, "observe") as read:
+            with self.assertRaisesRegex(ValueError, "receiver import"):
+                check.capture(Mock(), cfg, self.source, 0)
+            read.assert_not_called()
+
     def test_peer_sync_flag_is_diagnostic_but_index_and_clock_are_required(self):
         with patch.dict(self.state["info"], isSynced=True):
             self.assertTrue(self.compare()["reportedSynced"])
