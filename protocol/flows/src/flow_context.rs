@@ -1742,7 +1742,7 @@ impl FlowContext {
                 let _ = self.challenger_tx.send(id);
             }
             None => record_stage(
-                RecoveryStage::Rejected,
+                RecoveryStage::Observation,
                 None,
                 None,
                 None,

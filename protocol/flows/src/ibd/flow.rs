@@ -304,7 +304,7 @@ impl IbdFlow {
                             // from "it was never delivered". Those need different fixes and the
                             // first E2E-B run could not distinguish them.
                             record_stage(
-                                RecoveryStage::Rejected,
+                                RecoveryStage::Observation,
                                 None,
                                 Some(id),
                                 Some(self.router.to_string()),
@@ -1249,7 +1249,7 @@ impl IbdFlow {
         // recorded refusal. The previous E2E-B run showed exactly that shape (ProofReceived=1,
         // ProofValidated=0, zero rejections), so the attempt is announced before it starts.
         record_stage(
-            RecoveryStage::Rejected,
+            RecoveryStage::Observation,
             Some(attempt),
             Some(id),
             Some(self.router.to_string()),
@@ -1704,7 +1704,7 @@ impl IbdFlow {
             )
             .await?;
         record_stage(
-            RecoveryStage::Rejected,
+            RecoveryStage::Observation,
             None,
             None,
             Some(self.router.to_string()),
