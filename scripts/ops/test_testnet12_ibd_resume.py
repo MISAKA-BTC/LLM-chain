@@ -33,6 +33,107 @@ class ResumeTest(unittest.TestCase):
         self.assertFalse(self.old["ibdSuccess"])
         self.assertTrue(self.read(self.complete, retry=True)["ibdSuccess"])
 
+    def capacity_failure(self, *, progress=0, source_change=None, receiver_change=None, send=3093,
+                         source_stopped=False, receiver_stopped=False):
+        # RC1 send 3093 on the isolated host. The processes have different
+        # monotonic clock origins and their endpoints have different ports.
+        source = [
+            "P2P Connected to incoming peer 127.0.0.1:44030 (inbound: 1)",
+            "transport mono_us=553539725 event=start send=3093 connection=11 "
+            "message=kaspa_p2p_lib::pb::KaspadMessage preallocated=false",
+            "transport mono_us=553539837 event=estimate send=3093 encoded=122 retained=812 codec=196974",
+            "transport mono_us=553540939 event=assign send=3093 scope=process phase=retained lease=3094 bytes=812",
+            "transport mono_us=553540953 event=assign send=3093 scope=connection phase=retained lease=3095 bytes=812",
+            "transport mono_us=553541394 event=budget_refused bank=1 kind=external bytes=196974 request_pending=true "
+            "pending_bytes=0 local_available=1316429824 class=Transport seq=3102",
+            "transport mono_us=553541413 event=refused send=3093 scope=process phase=codec requested=196974 "
+            "available=0 external=true",
+            "HandleBlockBodyRequests flow error: local transport byte capacity unavailable: "
+            "code: 'Some resource has been exhausted', message: \"Transport byte budget refused 196974 bytes "
+            "(0 available): host unmaterialized bytes refused 196974: 1383635884 pending in other processes\", "
+            "disconnecting from peer 127.0.0.1:44030.",
+        ]
+        receiver = [f"P2P Connected to outgoing peer {self.peer} (outbound: 1)"] + self.resumed + [self.request(19, "b")]
+        if progress:
+            receiver.append(f"IBD: Processed {progress} block bodies (20%)")
+        receiver.extend([f"IBD waiting for compact body {'d'*128} from {self.peer}: peer connection is closed", self.close])
+
+        def log(rows, times, change, stopped):
+            lines = [f"2026-12-16 19:47:03.{ms:03}+01:00 [INFO ] {row}\n" for ms, row in zip(times, rows)]
+            if change:
+                lines = [line.replace(*change) for line in lines]
+            raw = [line.encode() for line in lines]
+            boundary = sum(map(len, raw[:-1] if stopped else raw))
+            return raw + [f"2026-12-16 19:47:07.515+01:00 [INFO ] {self.stop}\n".encode()], boundary
+
+        src, src_stop = log(source, [0, 0, 0, 0, 0, 1, 1, 7], source_change, source_stopped)
+        recv, recv_stop = log(receiver, [0]*(len(receiver)-2) + [66, 66], receiver_change, receiver_stopped)
+        return body_attempt(iter(recv), peer=self.peer, pin=self.pin, pre_stop_bytes=recv_stop,
+                            previous=self.old, source_lines=iter(src), source_pre_stop_bytes=src_stop, refused_send=send)
+
+    def test_shared_refusal_is_not_success_or_timeout_and_preserves_both_logs(self):
+        initial = self.old
+        self.old = self.capacity_failure()
+        self.assertEqual(self.old["scope"], "capacity-interrupted")
+        self.assertFalse(self.old["ibdSuccess"])
+        self.assertFalse(self.old["disconnectAfterStop"])
+        self.assertEqual(self.old["previousLogSha256"], initial["logSha256"])
+        self.assertEqual(self.old["requests"][0]["finalCount"], 0)
+        refusal = self.old["sourceRefusal"]
+        self.assertEqual((refusal["encodedBytes"], refusal["codecRequested"], refusal["externalOtherPending"]),
+                         (122, 196974, 1383635884))
+        self.assertEqual(refusal["waitingHash"], "d"*128)
+        retry = self.read(self.complete, retry=True)
+        self.assertTrue(retry["ibdSuccess"])
+        self.assertTrue(retry["sameRangeAsPrevious"])
+        self.assertFalse(retry["fewerMissingThanPrevious"])
+        self.assertEqual(retry["previousLogSha256"], self.old["logSha256"])
+        self.assertEqual(retry["previousSourceLogSha256"], refusal["logSha256"])
+        self.assertEqual(retry["initialLogSha256"], initial["logSha256"])
+        self.assertEqual(initial["scope"], "interrupted")
+        self.assertTrue(initial["disconnectAfterStop"])
+
+    def test_second_resume_uses_immediate_predecessor_even_without_progress_output(self):
+        initial = self.old
+        for progress, count, low, allowed in ((0, 20, "d", False), (0, 19, "d", False), (0, 18, "d", True),
+                                               (3, 19, "b", False), (3, 17, "d", False), (3, 16, "d", True)):
+            with self.subTest(progress=progress, count=count, low=low):
+                self.old = initial
+                self.old = self.capacity_failure(progress=progress)
+                lines = self.resumed + [self.request(count, low), f"IBD: Processed {count} block bodies (100%)", self.done]
+                if allowed:
+                    result = self.read(lines, retry=True)
+                    self.assertTrue(result["fewerMissingThanPrevious"])
+                    self.assertFalse(result["sameRangeAsPrevious"])
+                else:
+                    with self.assertRaises(ValueError):
+                        self.read(lines, retry=True)
+
+    def test_shared_refusal_requires_same_send_terminal_error_and_ordered_pre_stop_disconnect(self):
+        for change in (("external=true", "external=false"), ("scope=process phase=codec", "scope=connection phase=codec"),
+                       ("kind=external", "kind=local"), ("lease=3095", "lease=3094"), ("encoded=122", "encoded=123"),
+                       ("requested=196974", "requested=196975"), ("event=estimate send=3093", "event=estimate send=3092"),
+                       ("553541413", "553541390"), ("HandleBlockBodyRequests", "OtherFlow"),
+                       ("disconnecting from peer 127.0.0.1:44030", "disconnecting from peer 127.0.0.1:44031"),
+                       ("03.007", "03.000"), ("1383635884 pending", "0 pending")):
+            with self.subTest(source=change), self.assertRaises(ValueError):
+                self.capacity_failure(source_change=change)
+        for change in (("03.066", "03.000"), ("outbound: 1", "outbound: 2"),
+                       (self.close, self.done), (self.close, "no result"),
+                       ("IBD waiting for compact body", "other close"), ("from "+self.peer+":", "from other:"),
+                       ("syncing ahead from current pruning point", "Committed staging consensus")):
+            with self.subTest(receiver=change), self.assertRaises(ValueError):
+                self.capacity_failure(receiver_change=change)
+        for options in (dict(send=3094), dict(source_stopped=True), dict(receiver_stopped=True)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.capacity_failure(**options)
+
+    def test_success_rejects_terminal_transport_error_but_not_recovered_admission_trace(self):
+        with self.assertRaises(ValueError):
+            self.read(self.complete[:-1] + ["local transport byte capacity unavailable: error", self.done], retry=True)
+        trace = "transport mono_us=20 event=refused send=5 scope=process phase=codec requested=123 available=0 external=true"
+        self.assertTrue(self.read(self.complete[:-1] + [trace, self.done], retry=True)["ibdSuccess"])
+
     def test_local_virtual_resolution_exit_is_an_interruption_only_after_stop(self):
         end = ("IBD with peer " + self.peer + " completed with error: "
                "local consensus is exiting; virtual resolution was not completed")
