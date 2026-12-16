@@ -563,6 +563,22 @@ enum MiningCmd {
         #[arg(long)]
         out: std::path::PathBuf,
     },
+    /// Prepare tag 175 for a registrant-free paid Devnet genesis model. No fee signature or submission.
+    #[cfg(all(unix, feature = "paid-devnet"))]
+    PrepareDevnetGenesisBinding {
+        #[command(flatten)]
+        reviewed: paid_submission::ReviewedBlock,
+        #[arg(long)]
+        class: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        expected_inventory_root: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        expected_container_root: kaspa_consensus_core::Hash64,
+        #[arg(long)]
+        opening: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Quote a proposed common CCU meter against an authenticated existing MAD2 model. No keys, funding or admission.
     #[cfg(unix)]
     QuoteCanonicalModelWork {
@@ -4311,7 +4327,8 @@ async fn run_cli() -> std::process::ExitCode {
         if network != "devnet-1" || !cli.rpc.as_deref().is_some_and(node::paid_devnet_rpc_is_loopback)
             || !matches!(&cli.command, Command::Mining(MiningCmd::ReviewMad2ServiceBonds { .. } | MiningCmd::SignMad2ServiceBond { .. }
                 | MiningCmd::FundMad2ServiceBonds { .. } | MiningCmd::ReviewMad2Enrollment { .. } | MiningCmd::FundMad2Enrollment { .. }
-                | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
+                | MiningCmd::SignModelContainerBinding { .. } | MiningCmd::PrepareDevnetGenesisBinding { .. }
+                | MiningCmd::QuoteCanonicalModelWork { .. } | MiningCmd::PrepareMad2ModelProposal { .. } | MiningCmd::SignMad2ModelVote { .. }
                 | MiningCmd::ReviewMad2ModelStop(_) | MiningCmd::SignMad2ModelStop { .. } | MiningCmd::PrepareMad2ModelStop { .. }
                 | MiningCmd::PrepareMad2ModelQuorum { .. } | MiningCmd::SubmitPaidHex64 { .. }
                 | MiningCmd::AuthorizeTb1Recovery { .. } | MiningCmd::ReviewTb1Recovery { .. } | MiningCmd::FundTb1Recovery { .. }
@@ -4428,6 +4445,14 @@ async fn run_cli() -> std::process::ExitCode {
         #[cfg(unix)]
         Command::Mining(MiningCmd::SignModelContainerBinding { key, reviewed, class, expected_container_root, opening, out }) => Box::pin(async move {
             paid_submission::binding::sign(ctx, &key.source(), reviewed, class, expected_container_root, &opening, &out).await
+        }),
+        #[cfg(all(unix, feature = "paid-devnet"))]
+        Command::Mining(MiningCmd::PrepareDevnetGenesisBinding {
+            reviewed, class, expected_inventory_root, expected_container_root, opening, out,
+        }) => Box::pin(async move {
+            paid_submission::binding::prepare_devnet_genesis(
+                ctx, reviewed, class, expected_inventory_root, expected_container_root, &opening, &out,
+            ).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::QuoteCanonicalModelWork {
@@ -6023,6 +6048,8 @@ mod cli_surface_tests {
             let app = Cli::command();
             for (group, command) in [
                 ("mining","sign-model-container-binding"),("mining","quote-canonical-model-work"),
+                #[cfg(feature = "paid-devnet")]
+                ("mining","prepare-devnet-genesis-binding"),
                 ("mining","prepare-mad2-model-proposal"),("mining","prepare-mad2-model-quorum"),("mining","sign-mad2-model-vote"),
                 ("mining","review-mad2-model-stop"),("mining","sign-mad2-model-stop"),("mining","prepare-mad2-model-stop"),
                 ("mining","review-mad2-service-bonds"),("mining","sign-mad2-service-bond"),("mining","fund-mad2-service-bonds"),
