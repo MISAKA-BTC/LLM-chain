@@ -1041,8 +1041,9 @@ build_wrpc_wasm_bindgen_interface!(
         /// specific addresses.
         /// Returned information: List of UTXOs.
         GetUtxosByAddresses,
-        /// Retrieves the virtual chain corresponding to a specified block hash.
-        /// Returned information: Virtual chain information.
+        /// Returns a virtual chain update from `startHash` with optional accepted transaction IDs.
+        /// Positive `minConfirmationCount` requires a strictly greater blue score gap from the sink.
+        /// Zero or omission disables the filter. Undo removals first, then resume from the last applied hash.
         GetVirtualChainFromBlock,
         /// Resolves a finality conflict in the Kaspa BlockDAG.
         /// Returned information: None.
@@ -1062,15 +1063,13 @@ build_wrpc_wasm_bindgen_interface!(
         Unban,
         /// Get UTXO Return Addresses.
         GetUtxoReturnAddress,
-        /// Retrieves the virtual chain corresponding to a specified block hash.
-        /// Returned information: Virtual chain information. (Version 2)
-        /// May be used to get fully populated transactions
+        /// Returns a virtual chain update from `startHash` with configurable transaction detail.
+        /// Positive `minConfirmationCount` requires a strictly greater blue score gap from the sink.
+        /// Zero or omission disables the filter. Undo removals first, then resume from the last applied hash.
         GetVirtualChainFromBlockV2,
-        /// **Economic settlement depth of a DAA score** — how many PALW anchors have settled past
-        /// it. This is the number a merchant, wallet or explorer must read for payment finality:
-        /// `virtualDaaScore`, `blueScore` and `minConfirmationCount` all advance on heartbeat
-        /// blocks, which carry no bond and no PALW compute, and so measure TIME, never security.
-        /// Returned information: settled flag, anchor depth, pending anchors, safe frontier.
+        /// Returns the settled flag, anchor depth, pending anchors and safe frontier for a DAA score.
+        /// Use these with the applicable contract to assess payment settlement. Heartbeats can advance
+        /// DAA and blue scores and satisfy a sync filter without settling a payment.
         GetPalwSettlement,
         /// DNS-overlay confirmation of a block: work depth, stake depth and DNS finality, each
         /// against its required threshold. The other half of economic depth beside

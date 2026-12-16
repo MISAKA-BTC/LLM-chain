@@ -1258,8 +1258,11 @@ declare! {
         startHash : HexString;
         includeAcceptedTransactionIds: boolean;
         /**
-         * If passed, this request will only return blocks that have at least minConfirmationCount number of confirmations. Confirmation is counted through the distance from virtual chain tip.
-         * If not passed, it will be interpreted as 0.
+         * For positive N, an added block must satisfy `sink.blueScore - block.blueScore > N`.
+         * A difference of 11 qualifies at N = 10 and is excluded at N = 11.
+         * Zero or omission disables this filter. Batch limits and removals still apply.
+         * Blue score can advance by several units per block, independently of DAA score.
+         * For payment settlement, check `getPalwSettlement` and the applicable contract.
          */
         minConfirmationCount?: number;
     }
@@ -1279,7 +1282,12 @@ declare! {
      * @category Node RPC
      */
     export interface IGetVirtualChainFromBlockResponse {
+        /** Undo these blocks in order, starting at the old tip, before applying any additions. */
         removedChainBlockHashes : HexString[];
+        /**
+         * Apply in order with their acceptance data. Save the last applied hash as the next
+         * startHash. With no additions, resume from the local tip after any removals.
+         */
         addedChainBlockHashes : HexString[];
         acceptedTransactionIds : IAcceptedTransactionIds[];
     }
@@ -1302,8 +1310,11 @@ declare! {
         startHash : HexString;
         dataVerbosityLevel?: DataVerbosityLevel;
         /**
-         * If passed, this request will only return blocks that have at least minConfirmationCount number of confirmations. Confirmation is counted through the distance from virtual chain tip.
-         * If not passed, it will be interpreted as 0.
+         * For positive N, an added block must satisfy `sink.blueScore - block.blueScore > N`.
+         * A difference of 11 qualifies at N = 10 and is excluded at N = 11.
+         * Zero or omission disables this filter. Batch limits and removals still apply.
+         * Blue score can advance by several units per block, independently of DAA score.
+         * For payment settlement, check `getPalwSettlement` and the applicable contract.
          */
         minConfirmationCount?: number;
     }
@@ -1323,7 +1334,12 @@ declare! {
      * @category Node RPC
      */
     export interface IGetVirtualChainFromBlockV2Response {
+        /** Undo these blocks in order, starting at the old tip, before applying any additions. */
         removedChainBlockHashes : HexString[];
+        /**
+         * Apply in order with their acceptance data. Save the last applied hash as the next
+         * startHash. With no additions, resume from the local tip after any removals.
+         */
         addedChainBlockHashes : HexString[];
         chainBlockAcceptedTransactions : IChainBlockAddedTransactions[];
     }

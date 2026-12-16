@@ -24,7 +24,7 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
   const info = await rpc.getBlockDagInfo();
   console.info("BlockDagInfo:", info);
 
-  // Start from node sink / pruning point
+  // Start this log-only example at the current sink. An indexer resumes from its saved hash.
   let lowHash = info.sink;
   console.info("Starting lowHash (sink):", lowHash);
 
@@ -34,6 +34,10 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
   while (true) {
     try {
       const date = new Date();
+      // Positive N requires sink.blueScore - block.blueScore > N for additions.
+      // With N = 10, a gap of 10 is excluded and 11 qualifies. Zero or omission
+      // disables this filter. Batch limits still apply. Blue score measures neither
+      // block count nor DAA. Check getPalwSettlement and the applicable contract for payments.
       const vspc = await rpc.getVirtualChainFromBlockV2({
         startHash: lowHash,
         minConfirmationCount: 10,
@@ -41,6 +45,10 @@ const delay = (ms) => new Promise((res) => setTimeout(res, ms));
       });
       console.info("VSPC Info:", vspc);
 
+      // A persistent indexer first undoes removals in order, starting at the old tip.
+      // Then apply additions with their acceptance data and commit the resulting tip
+      // as the next startHash. Use the last applied addition, or the local tip after
+      // rollback if there are no additions. This logger keeps no rollback journal.
       for (const hash of vspc.removedChainBlockHashes) {
         console.info("Removed block hash:", hash);
       }
