@@ -4,7 +4,7 @@
 
 同一の無人運転で新規有償Claimを連続2件以上追跡し、指定EXEC到達、Panel開始待ち・完全再実行、4台での同一G14 Final、自然受賞、報酬拘束、次Jobを確認する。元期限・合意・安全条件と公開後の24時間・7日間の連続観測は維持する。[受入条件](docs/rfc/0020-devnet-release-and-migration.md#連続するjobの推論開始と累積義務の公開前判定)・[長時間の検証手順](scripts/drills/testnet_rfc_qualification.md)
 
-**2026-12-16　Testnet 10:58版の追跡**　公開 `2b67d21d6` の26件を継続追跡。Mac隔離用ソース `a1c82e84a` で認可再判定とCLI表示を検査。保存台帳再起動・Pruned・Archivalを別判定とする。[公開前の確認表](docs/maintenance/testnet12-release-checks-1216.md)・[検証記録](docs/maintenance/testnet12-feedback-1216.md)。Fence保留。
+**2026-12-16　Testnet 11:34版の追跡**　公開 `2b67d21d6` の26件を継続追跡。Mac隔離用ソース `a1c82e84a` で認可再判定とCLI表示を検査。DAA 2120の保護台帳の隔離コピーを2回再起動し現行17件は一致。履歴2件の現在照会は初回から欠け、試験終了コード3。空DBからのPruned・Archivalは別途未実証。[公開前の確認表](docs/maintenance/testnet12-release-checks-1216.md)・[検証記録](docs/maintenance/testnet12-feedback-1216.md)。Fence保留。
 
 2026-12-16 JST　[公開監査26件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。合意46件、DAA2120の単独Archival起動・再開を通過。空DB同期・複数実機・配布SDKは未判定。隔離会期での実推論開始間隔は617.038304秒。Finalは2件中1件、自然受賞は0件。Fence・公開は保留。 [公開前の残件26件](docs/maintenance/testnet12-release-checks-1216.md)。
 
