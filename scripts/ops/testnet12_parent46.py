@@ -120,11 +120,8 @@ def check_parent(response, parent, report, roots, models, on_chain):
     return [parent, head["daaScore"], head["palwStateRoot"], fingerprint(response), on_chain]
 
 
-def class_rows(data, result, models):
-    inventory, earlier = (data[name] for name in result["refs"])
-    proof = inventory["proof"]
+def class_inventory(proof, roots):
     head, state = proof["header"], bytes(proof["statePreimage"])
-    roots = result["roots"]
     require(proof["available"] is True and proof["blockHash"] == head["hash"] and proof["collection"] == "classes"
             and keyed(b"misaka-palw/state-v2/state-root/v1", state).hex() == head["palwStateRoot"]
             and all(state[i:i+64].hex() == roots[k] for k, i in ROOT_OFFSETS.items()), "wrong inventory opening")
@@ -133,10 +130,18 @@ def class_rows(data, result, models):
             all(len(k) == 64 for k, _ in rows), "invalid class inventory")
     raw = sized(b"classes") + len(rows).to_bytes(8, "little") + b"".join(sized(k)+sized(v) for k, v in rows)
     require(keyed(b"misaka-palw/state-v2/collection/v1", raw).hex() == roots["alg"], "wrong class root")
+    return {key.hex(): value for key, value in rows}
+
+
+def class_rows(data, result, models):
+    inventory, earlier = (data[name] for name in result["refs"])
+    proof = inventory["proof"]
+    roots = result["roots"]
+    classes = class_inventory(proof, roots)
     reference = dict(daa=earlier["header"]["daaScore"], root=earlier["header"]["palwStateRoot"],
                      aux=roots["aux"], work=[355649611200]*2, onChain=None)
     check_parent(earlier, earlier["blockHash"], reference, roots, models, None)
-    return {key.hex(): value for key, value in rows}
+    return classes
 
 
 def verify(clock, data):
