@@ -1,5 +1,7 @@
 # 開発目標
 
+**2026-12-16 12:42 JST　Testnet通常版の配備**　利用者の指示で選択DAA 30,735＋100＝30,835を切替目標に固定。ローカルタグ `testnet12-fence-30835-rc1`、ソース `d423c70c4`。[固定記録](docs/evidence/palw/testnet12-fence-30835-rc1/manifest.json)・[切替記録](docs/maintenance/testnet12-feedback-1216.md#daa-30835-の通常版切替)。公開有効化と4台配備は承認済み。今回に限りLinux同一候補回帰・4台起動条件・無人有償Claim連続2件の未達を明記して進める。検証合格への読み替えなし。旧profileと合意規則を維持。公開切替はまだ行っていない。以下は各時点の記録。
+
 **2026-12-16　目標9の改定**　Devnet、Fence、Testnet公開前後の判定から実推論開始間隔の600秒上限と換算件数を外す。過去の会期記録には当時の判定を残す。間隔は同一Miner・同一bootの単調時計で測り、性能比較に使う。時間超過だけを理由とする再試行は不要。
 
 同一の無人運転で新規有償Claimを連続2件以上追跡し、指定EXEC到達、Panel開始待ち・完全再実行、4台での同一G14 Final、自然受賞、報酬拘束、次Jobを確認する。元期限・合意・安全条件と公開後の24時間・7日間の連続観測は維持する。[受入条件](docs/rfc/0020-devnet-release-and-migration.md#連続するjobの推論開始と累積義務の公開前判定)・[長時間の検証手順](scripts/drills/testnet_rfc_qualification.md)

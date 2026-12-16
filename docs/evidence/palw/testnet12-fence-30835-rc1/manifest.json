@@ -1,0 +1,58 @@
+{
+  "authorization": {
+    "exceptionIsTestPass": false,
+    "exceptionScope": [
+      "same_candidate_linux_regression",
+      "four_peer_startup",
+      "two_unattended_paid_claims"
+    ],
+    "ordinaryPublicNodeUpdate": true,
+    "sourceFence": true,
+    "vpsRollout": true
+  },
+  "build": {
+    "binariesAtSourceFence": [],
+    "command": "cargo build --offline --locked --release --timings -j 3 -p kaspad -p misaka-cli --bin kaspad --bin misaka --features kaspad/evm",
+    "releaseScriptSha256": "1d5d7ca4118c5592c8a86c3a65a8841e6c19ea9f027d073c95caa92d3634c7c0",
+    "rust": "1.93.0",
+    "statusAtSourceFence": "in_progress",
+    "target": "x86_64-unknown-linux-gnu"
+  },
+  "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+  "changeLists": {
+    "devnet": "232884bc85c31e19779cb246c93e35b4f9c43e4795393c28ffdfe610304d972e",
+    "public": "7c1f816e97c9f700c050709aa7fc2707f5494c0c6271cbd654f2ff9f13cb9307"
+  },
+  "evidence": {
+    "diagnostic.json": "e95d94259d51bd54346b0f80d429b2bd2d926368a65a80a661a2f016ac52447c",
+    "offline.json": "8125d2a5d3b7d94eb661c087fd102550304a94515f02e1fa53869e9a92d07971",
+    "selected.json": "2859df1414b089b83f0fc86e8d6fd00acee9a746d44bcd59c70347b6c3f0b2db"
+  },
+  "kind": "ordinary-node-source-fence",
+  "leadDaa": 100,
+  "network": "testnet-12",
+  "newConsensusActivation": false,
+  "observedAt": "2026-12-16T03:35:42.358917+00:00",
+  "performanceImprovementAdopted": false,
+  "profileChange": false,
+  "protectedCommit": "573fed01174f9b3a802defc94e383bcf26645829",
+  "publicRolloutCompletedAtSourceFence": false,
+  "rollback": {
+    "commit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+    "files": {
+      "class-declarations.tar.gz": "1eba32c028ec2c07637b9867b8dad5dee208ca6853ef6830c3dceddc370159f3",
+      "kaspad": "145099f419dcf57e74d34d84bc2fb0c23a0a0e4899b79007f63b1def8572d05a",
+      "profile.json": "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9"
+    },
+    "neverRewindSigningJournal": true,
+    "release": "testnet12-palw-24618",
+    "requiresStoppedPreUpgradeDb": true
+  },
+  "rolloutTargetDaa": 30835,
+  "selectedBlock": "fbea4e5aebcfa2d05a44c66b1bb9be78993acaf75e24e8cecddf1cf371f90050dab6195ab47514d2f9958f1f791c27600945d42e4c4b7bc5c8c56024827e67d3",
+  "selectedDaa": 30735,
+  "sourceArchiveSha256": "6216f70280eee69399ead1d3782ddeec885d318413bf47769c3dcfb69f481dae",
+  "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "sourceTag": "testnet12-fence-30835-rc1",
+  "tree": "31dbdb5807c15ef5def828b2b416b87b069710f8"
+}
