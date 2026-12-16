@@ -133,6 +133,30 @@ class SessionVerdict(unittest.TestCase):
                                       REQUIRED_SETTLEMENT_POLICY=required_policy, closure=lambda: (dict(genesis=h(1)), root),
                                       snapshots=lambda _: ({i: (summary, None) for i in range(6)}, [])))
 
+    def test_stop_survives_complete_evidence(self):
+        (self.worker.root / "STOP").touch()
+        with self.assertRaisesRegex(ValueError, "STOP"):
+            self.run_assessment()
+
+    def test_dangling_stop_is_not_missing(self):
+        (self.worker.root / "STOP").symlink_to("missing")
+        with self.assertRaisesRegex(ValueError, "STOP"):
+            self.run_assessment()
+
+    def test_stop_during_final_artifact_check(self):
+        from unittest.mock import patch
+
+        from testnet12_dag_miner import stopped_miners
+
+        def late_stop(workers):
+            result = stopped_miners(workers)
+            (self.worker.root / "STOP").touch()
+            return result
+
+        with patch("testnet12_dag_miner.stopped_miners", side_effect=late_stop):
+            with self.assertRaisesRegex(ValueError, "STOP"):
+                self.run_assessment()
+
     def test_new_profile_cannot_drop_all_settlement_files(self):
         with self.assertRaisesRegex(ValueError, 'missing or changed settlement policy'):
             self.run_assessment(required_policy="two-job-v1")
