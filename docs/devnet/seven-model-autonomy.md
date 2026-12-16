@@ -4,6 +4,8 @@
 
 2026-12-16 JST。基準ソース faba3e2df、公開版の読取元 2b67d21d6。既存の公開切替候補 d423c70c4、固定版573fed011、終了した隔離会期を変更しない。
 
+[5回計画の第2回](../maintenance/testnet12-sessions-1216.md)。19:04 JST、現行候補の新規Claim 0/2。容量検査はメモリ不足で終了2。公開DAA 30,877の認可は0/7。BASEは復旧専用。
+
 ## 登録別台帳
 
 [公開4台で確認した全IDとroot](../evidence/palw/devnet-seven-1216/registry.json)。選択DAA 30,783、評価30,784。照会の前後で同一の選択hash・import世代・profileを確認。名称は旧配布記録を使用し、IDとrootで照合する。7件すべて採掘認可false、有効なYESなし。現行epoch配賦行は未観測。旧registryのtier値は履歴用で、現行係数の実測には流用しない。
