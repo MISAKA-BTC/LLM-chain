@@ -131,6 +131,14 @@ class FleetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'allocation_unconfirmed'):
             confirm_decisions(self.peers, h(2), pin)
 
+    def test_single_timed_run_checks_market_before_start(self):
+        from paid_autonomous_four import confirm_decisions
+        pin = dict(MANIFEST, modelDecisions={IDS[0]: h(60)}, requireSelectedEconomics=True)
+        self.assertEqual(len(confirm_decisions(self.peers, h(2), pin)['models']), 1)
+        self.peers[-1].responses[IDS[0]]['model']['marketExists'] = False
+        with self.assertRaisesRegex(ValueError, 'market_unconfirmed'):
+            confirm_decisions(self.peers, h(2), pin)
+
     def test_fleet_award_check_rechecks_all_historical_tips(self):
         from paid_autonomous_four import current_reviews
         from unittest.mock import patch

@@ -844,7 +844,7 @@ def confirm_decisions(peers, baseline, pin):
             require(row['effectiveAdmissionBlock'] == accepted and row['containerBinding'] is not None
                     and row['registeredTirInventoryRoot'] == reg['artifactRoot']
                     and (not roots or roots[model] == reg['artifactRoot']), 'wrong model decision, binding or root')
-            if roots:
+            if roots or pin.get('requireSelectedEconomics'):
                 economic_status = selected_economics(row, point)
                 require(economic_status == 'observed', f'fleet model {model} at worker start: {economic_status}')
             require(expected.setdefault(model, (reg, result)) == (reg, result), 'different model views at worker start')
@@ -1054,7 +1054,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 roles.append(subprocess.Popen(command, stdout=capture))
         while True:
             healthy()
-            if timing and 'fleetRoots' in pin:
+            if timing and (report is None or 'fleetRoots' in pin):
                 timing.check_capture()
             if reorg is not None:
                 reorg.sample()
@@ -1218,13 +1218,27 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
         resources.close()
 
 
+def start_timing(directory, manifest, pin, workers, report):
+    """Keep the normal workers alive after an award when no early-stop report was requested."""
+    capture = 'fleetRoots' in pin or report is None
+    if report is None and 'fleetRoots' not in pin:
+        require(len(required_pairs(pin)) == 1,
+                'full-run timing needs exactly one named paid model or a complete fleetRegistry')
+        require(list(pin['modelJobCounts'].values()) == [2]
+                and sum(w['command'] == 'mine-paid-series' for w in manifest['workers']) == 1,
+                'single-model timing requires exactly two jobs in one miner series')
+    if report is None:
+        pin['requireSelectedEconomics'] = True
+    return PaidInferenceTiming(directory, workers, fleet=manifest if capture else None, report=report)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('inspect', 'run'))
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--award-report', type=Path, help='save four-node evidence after one verified pair per named model (one pair for legacy manifests)')
     parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
-                        help='measure fresh jobs on the local monotonic clock. With fleetRegistry use DIR/timing, optionally with --award-report DIR/award-report.json')
+                        help='measure fresh jobs on the local monotonic clock. For full-run capture use DIR/timing without --award-report and specify one model via modelIds or a complete fleetRegistry')
     parser.add_argument('--fresh-awards', action='store_true',
                         help='require both EXEC registrations and Originals after the common worker-start block')
     parser.add_argument('--restart-miner', type=int, metavar='WORKER_INDEX',
@@ -1248,8 +1262,6 @@ if __name__ == '__main__':
         parser.error('--delay-builder requires --award-report')
     manifest = read(args.manifest)
     if args.inference_timing:
-        if not args.award_report and 'fleetRegistry' not in manifest:
-            parser.error('--inference-timing requires --award-report outside fleet mode')
         args.fresh_awards = bool(args.award_report)
     pin, nodes, specs, workers, award_workers, review = prepare(manifest)
     if args.mode == 'inspect':
@@ -1262,10 +1274,9 @@ if __name__ == '__main__':
         reorg = BranchChanges(args.require_reorg, nodes) if args.require_reorg is not None else None
         timing = None
         if args.inference_timing:
-            timing = PaidInferenceTiming(args.inference_timing, workers,
-                                         fleet=manifest if 'fleetRoots' in pin else None, report=args.award_report)
+            timing = start_timing(args.inference_timing, manifest, pin, workers, args.award_report)
         try:
             supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing)
         finally:
-            if timing and 'fleetRoots' in pin:
+            if timing:
                 timing.check_capture(stopped=True)

@@ -736,6 +736,31 @@ class PaidFourFixture(unittest.TestCase):
         self.assertEqual(result['missingModels'], ['a'*128, 'b'*128])
         self.assertEqual(result['workerFailures'], [failure])
 
+    def test_single_model_full_run_keeps_timing_without_early_award_exit(self):
+        self.relative_series()
+        pin, _, _, workers, _, _ = self.prepare()
+        root = self.root / 'capture'
+        root.mkdir()
+        timing = launch.start_timing(root / 'timing', self.manifest, pin, workers, None)
+        self.assertEqual(set(timing.configs), {0})
+        self.assertNotIn('fleetRoots', pin)
+        self.assertTrue(pin['requireSelectedEconomics'])
+        self.assertTrue((root / 'manifest.json').is_file())
+        self.assertNotIn('outbox', (root / 'manifest.json').read_text())
+        self.assertFalse((root / 'award-report.json').exists())
+
+    def test_full_run_requires_named_single_model_or_complete_fleet(self):
+        pin, _, _, workers, _, _ = self.prepare()
+        for models in ([], ['1'*128, '2'*128]):
+            pin.update(modelDecisions=dict.fromkeys(models, '3'*128), modelJobCounts=dict.fromkeys(models, 2))
+            with self.assertRaisesRegex(ValueError, 'exactly one named'):
+                launch.start_timing(self.root / 'timing', self.manifest, pin, workers, None)
+        pin.update(modelDecisions={'1'*128: '3'*128}, modelJobCounts={'1'*128: 3})
+        with self.assertRaisesRegex(ValueError, 'exactly two jobs'):
+            launch.start_timing(self.root / 'timing', self.manifest, pin, workers, None)
+        self.assertFalse((self.root / 'timing').exists())
+        self.assertFalse((self.root / 'manifest.json').exists())
+
     def test_restart_requires_existing_binding_and_an_award_for_the_same_signed_close(self):
         _, _, _, commands, _, _ = self.prepare()
         drill = launch.MinerRestart(0, commands, self.pin['genesis'])

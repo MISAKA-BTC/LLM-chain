@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_model_settlement import reconcile
+from paid_model_settlement import observe_series, reconcile
 
 
 def h(i):
@@ -46,6 +46,31 @@ class Settlement(unittest.TestCase):
     def check(self, other=None):
         run = (h(6), [self.model]*2, [self.q]*3+[self.q if other is None else other])
         return reconcile(self.view, [run], self.reviews)
+
+    def test_one_miss_never_substitutes_for_a_verified_award(self):
+        self.q['claims'].pop()
+        self.q['seriesJobs'][1] = dict(index=1, status='missRecorded')
+        run = (h(6), [self.model]*2, [self.q]*4)
+        result = observe_series(self.view, [run])
+        self.assertEqual(result['observedClaims'], [h(10)])
+        self.assertEqual(result['settlement'], 'NOT_CHECKED')
+        self.assertFalse(result['qualification'])
+        self.assertNotIn('settledClaims', result)
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_single_record_rejects_cross_model_or_inconsistent_claims(self):
+        run = (h(6), [self.model]*2, [self.q]*4)
+        with self.assertRaisesRegex(ValueError, 'one paid model'):
+            observe_series(self.view, [(h(6), [self.model, h(9)], [dict(self.q, claims=[], seriesJobs=[
+                dict(index=0, status='missRecorded'), dict(index=1, status='expiryRecorded')])]*4)])
+        self.q['claims'][0]['gc2Execution']['modelClass'] = h(9)
+        with self.assertRaisesRegex(ValueError, 'another model'):
+            observe_series(self.view, [run])
+        self.q['claims'][0]['gc2Execution']['modelClass'] = self.model
+        self.q['claims'][1]['status'] = 'awaitingOriginal'
+        with self.assertRaisesRegex(ValueError, 'status differs'):
+            observe_series(self.view, [run])
 
     def test_two_accounted_claims_do_not_qualify_the_run(self):
         result = self.check()

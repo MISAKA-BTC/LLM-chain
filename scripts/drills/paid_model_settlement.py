@@ -81,12 +81,12 @@ def compare_award(job, claim, award, parent_daa):
                 payout=claim['payout'], positionAtoms=atoms)
 
 
-def reconcile(snapshot, runs, reviews):
+def checked_series(snapshot, runs):
     """runs contains (journal digest, authorized model sequence, four native quotes)."""
     cp = snapshot['checkpoint']
     peers = {n['peer'] for n in snapshot['nodes']}
-    require(len(peers) == len(snapshot['nodes']) == 4 and reviews and BASE not in reviews,
-            'expected four observers and named paid models')
+    require(len(peers) == len(snapshot['nodes']) == 4 and runs,
+            'expected four observers and miner series')
     retained, manifests = {}, set()
     for digest, models, quotes in runs:
         require(hash64(digest) not in manifests and len(quotes) == 4
@@ -109,8 +109,30 @@ def reconcile(snapshot, runs, reviews):
                 continue
             key = hash64(job['claim'])
             require(key in by_id and key not in retained, 'repeated or missing authorized Claim')
-            retained[key] = models[index], job, by_id.pop(key), amount(q['stateParentDaa'], 64)
+            claim = by_id.pop(key)
+            require(job['status'] == claim['status'], 'selected Claim status differs from series job')
+            execution = claim.get('gc2Execution')
+            if execution is not None:
+                require(hash64(execution['modelClass']) == models[index], 'claim belongs to another model')
+            retained[key] = models[index], job, claim, amount(q['stateParentDaa'], 64)
         require(not by_id, 'unassigned Claim in reward view')
+    return cp, peers, retained
+
+
+def observe_series(snapshot, runs):
+    # One loss makes an award pair impossible. Preserve the live native
+    # receipts for every authorized job without attesting to a settlement.
+    cp, peers, retained = checked_series(snapshot, runs)
+    models = {hash64(model) for _, series, _ in runs for model in series}
+    require(len(models) == 1 and BASE not in models, 'expected one paid model')
+    return dict(scope='SINGLE_MODEL_SERIES_OBSERVATION_ONLY', qualification=False, checkpoint=cp,
+                peerIds=sorted(peers), authorizedModel=models.pop(), observedClaims=sorted(retained),
+                awardReview='NOT_CHECKED', settlement='NOT_CHECKED', unattended='NOT_CHECKED')
+
+
+def reconcile(snapshot, runs, reviews):
+    require(reviews and BASE not in reviews, 'expected named paid models')
+    cp, peers, retained = checked_series(snapshot, runs)
     result, review_peers = {}, {}
     seen = set()
     for model, review in reviews.items():
@@ -143,8 +165,12 @@ def inspect(manifest, report, block):
     profile, nodes, _, commands, _, _ = prepare(manifest)
     models = required_pairs(profile)
     require(models, 'settlement requires explicit modelIds')
-    reviews = report['reviews'] if 'reviews' in report else {report['evidence']['first']['model']: report}
-    require(models == set(reviews), 'missing or foreign model award pair')
+    reviews = {}
+    if report is None:
+        require(len(models) == 1, 'series-only recording requires one paid model')
+    else:
+        reviews = report['reviews'] if 'reviews' in report else {report['evidence']['first']['model']: report}
+        require(models == set(reviews), 'missing or foreign model award pair')
     observers = [nodes[i] for i in profile['observationNodes']]
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(PaidPeerRpc('127.0.0.1', n['ports']['json'], timeout=10))) for n in observers]
@@ -176,7 +202,7 @@ def inspect(manifest, report, block):
         after = pin(peers, block, profile)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
                 'selected point changed during settlement review')
-        result = reconcile(before, runs, reviews)
+        result = observe_series(before, runs) if report is None else reconcile(before, runs, reviews)
         result['nativeReadings'] = [dict(series=digest, quote=quotes[0]) for digest, _, quotes in runs]
         return result
 
@@ -184,11 +210,20 @@ def inspect(manifest, report, block):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
-    parser.add_argument('awards', type=Path)
+    parser.add_argument('awards', type=Path, nargs='?')
+    parser.add_argument('--series-only', action='store_true', help='save diagnostic four-peer job readings without an award pair')
     parser.add_argument('--block', required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    result = inspect(read(args.manifest), read(args.awards), hash64(args.block))
+    if args.series_only != (args.awards is None):
+        parser.error('provide either the awards file or --series-only')
+    report = None if args.series_only else read(args.awards)
+    if not args.series_only and not isinstance(report, dict):
+        parser.error('expected an award report object')
+    result = inspect(read(args.manifest), report, hash64(args.block))
     publish_review(args.output, result)
+    if args.series_only:
+        print(json.dumps({k: result[k] for k in ('scope', 'observedClaims', 'qualification')}))
+        raise SystemExit(2)  # a diagnostic never returns the success status for a verified pair
     print(json.dumps({k: result[k] for k in ('scope', 'settledClaims', 'qualification')}))
     raise SystemExit(0 if result['settledClaims'] == 2 * len(result['models']) else 2)
