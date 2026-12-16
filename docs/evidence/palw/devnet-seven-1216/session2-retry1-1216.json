@@ -1,0 +1,210 @@
+{
+  "scope": "Stage 2 retry 1. No genesis, no authorization, no signed job, no deployment.",
+  "source": "5aca62ab1738ed5d25cd8f85472bf41dfc7d7aa4",
+  "native": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "freshClaims": 0,
+  "realSettlement": false,
+  "historicalClockFixture": {
+    "count": 6,
+    "mutationsEach": [
+      "stateParentDaa",
+      "capacity.stateParentDaa",
+      "capacity.evaluatedAtDaa",
+      "capacity.jobs[1].evaluatedAtDaa"
+    ],
+    "parentDaaFromRetainedQuote": true,
+    "independentParentDaaAvailable": false,
+    "conditionalOnly": true,
+    "beforeAccepted": 24,
+    "afterRejected": 24
+  },
+  "trials": {
+    "quote-daa-before01": {
+      "logSha256": "bfb8d86c05e619ea0eee2ccf7df594a9e3849054ed01ea55a9b0f2d05defd167",
+      "exit": 0
+    },
+    "quote-daa-after02": {
+      "logSha256": "b51c0fecc566cca4ba883f22224ac2178d43b74aee99b029dd3e8f2326697f8d",
+      "exit": 0
+    },
+    "tests53": {
+      "logSha256": "a119fe8f645fb30405d06811304d53ecd0c8d49d5d0327759d047f0459713c1b",
+      "exit": 0
+    },
+    "tests54": {
+      "logSha256": "c55af6a70166b1efc07c710bcea0dbd4aed71bed2e7b26c857c4a7e5856bc8aa",
+      "exit": 0
+    },
+    "tests55": {
+      "logSha256": "41179422bd52b8b4c836bd028e4e2b9d7555e5b0c6e66b7a7b83643305856210",
+      "exit": 0
+    },
+    "tests56": {
+      "logSha256": "b1c98f8d00857a72f8ec54143e12ced078ba80aa62fbe60ac7d3c0a8a92e2e87",
+      "exit": 0
+    },
+    "importcheck-06": {
+      "logSha256": "d087c128737b6b264ed534fb73c7cb936b4f2e8165f03341a6fc7a1af9f12218",
+      "exit": 0
+    },
+    "importcheck-07": {
+      "logSha256": "a1a2b37f7dd8fdb96c83097bd4135dd89939e50f6c5106af767607b9a81c40fa",
+      "exit": 0
+    },
+    "ordinary-native-01": {
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+      "exeSha256": "35ab1380ef411e7d1fd91428ead5d4eee8ede435a9715acd637d4e5dde749116",
+      "logSha256": "53fdb42f60e32296a50bea652ad0ebbac5d7dab90d99e481af00c05cfda3f213",
+      "exit": 0,
+      "cases": [
+        "paid_submission::ordinary_capacity::tests::concurrent_minimum_adds_stock_and_verification_but_only_overlapping_mass_peaks",
+        "paid_submission::ordinary_capacity::tests::ordinary_two_job_emitter_is_read_by_the_lifecycle_preflight",
+        "paid_submission::ordinary_capacity::tests::unresolved_or_sequential_candidates_never_prove_series_admission"
+      ],
+      "results": [
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 468 filtered out; finished in 0.09s",
+        "            36028416  maximum resident set size"
+      ]
+    },
+    "reward-native-01": {
+      "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+      "exeSha256": "35ab1380ef411e7d1fd91428ead5d4eee8ede435a9715acd637d4e5dde749116",
+      "logSha256": "79b06c3a8a04400e0fdc48258825dd34ef635c7fbb34b217bb0d4cd1e18230cc",
+      "exit": 0,
+      "cases": [
+        "paid_submission::continuous_awards::tests::award_attempt_identity_preserves_the_full_gc2_width_and_legacy_domain",
+        "paid_submission::continuous_awards::tests::last_signed_liability_daa_is_inside_the_lot_hold",
+        "paid_submission::continuous_awards::tests::slot_identity_preserves_carrier_bond_and_attempt_fields",
+        "paid_submission::miner_series::award_receipts::tests::missing_original_is_not_a_claim_or_a_confirmed_miss",
+        "paid_submission::miner_series::award_receipts::tests::reward_authority_rejects_a_different_manifest_genesis_or_job_count",
+        "paid_submission::miner_series::award_receipts::tests::reward_inspection_never_restores_or_accepts_a_replaced_registration",
+        "paid_submission::miner_series::award_receipts::tests::reward_series_distinguishes_shared_close_from_repeated_work",
+        "paid_submission::miner_series::tests::a_pending_archive_does_not_block_the_next_miner_job",
+        "paid_submission::miner_series::tests::checkpoint_enforces_the_configured_daa_and_retains_hash_only_cli_input",
+        "paid_submission::miner_series::tests::future_jobs_require_a_recorded_prior_assignment_and_cannot_cycle",
+        "paid_submission::miner_series::tests::inspection_lists_only_each_jobs_inputs_and_rejects_cross_job_reuse",
+        "paid_submission::miner_series::tests::job_budget_is_finite_without_redefining_confirmation_work",
+        "paid_submission::miner_series::tests::miner_creates_private_job_directories_and_never_repairs_existing_permissions",
+        "paid_submission::miner_series::tests::missing_original_cannot_lend_another_jobs_selected_authority",
+        "paid_submission::miner_series::tests::pending_archive_is_restored_from_its_immutable_job_binding",
+        "paid_submission::miner_series::tests::resumed_archive_outcome_binds_the_original_and_provider",
+        "paid_submission::miner_series::tests::separate_producer_is_an_explicit_shared_exec_transport",
+        "paid_submission::miner_series::tests::series_rejects_repeated_assignment_even_with_another_request"
+      ],
+      "results": [
+        "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 453 filtered out; finished in 0.07s",
+        "            32980992  maximum resident set size"
+      ]
+    },
+    "linux-drill05": {
+      "source": "7d3339ddf7a64f9458d1366f8c2885ee4a4eb0ec",
+      "packageSha256": "4b1a1bff011d09501cf84951ab65471cf64e9399bc333bff964a5aa1188c704c",
+      "bytes": 2555857,
+      "modules": [
+        "test_palw_fleet_pin",
+        "test_paid_model_admission_fleet",
+        "test_paid_autonomous_four",
+        "test_testnet12_runtime_imports",
+        "test_paid_model_settlement",
+        "test_testnet12_lifecycle_preflight",
+        "test_testnet12_session_verdict",
+        "test_testnet12_offline_db_migration",
+        "test_paid_inference_timing",
+        "test_paid_fleet_slots",
+        "test_paid_cycle_capacity",
+        "test_testnet12_control_profile",
+        "test_testnet12_funding",
+        "test_testnet12_session_capacity",
+        "test_testnet12_dag_miner",
+        "test_testnet12_dag_parallel"
+      ],
+      "logSha256": "3ef6f27aa4126d011fe618376df58a9f693fc2b992eb9fe4428922ac15b3f309",
+      "exit": 0,
+      "result": [
+        "Ran 215 tests in 3.986s",
+        "OK"
+      ]
+    },
+    "linux-drill06": {
+      "source": "5aca62ab1738ed5d25cd8f85472bf41dfc7d7aa4",
+      "packageSha256": "6159680f6e62fd962b42cc028a4247591d8a0047c02d348aac6943d29f7274d2",
+      "bytes": 2557179,
+      "modules": [
+        "test_palw_fleet_pin",
+        "test_paid_model_admission_fleet",
+        "test_paid_autonomous_four",
+        "test_testnet12_runtime_imports",
+        "test_paid_model_settlement",
+        "test_testnet12_lifecycle_preflight",
+        "test_testnet12_session_verdict",
+        "test_testnet12_offline_db_migration",
+        "test_paid_inference_timing",
+        "test_paid_fleet_slots",
+        "test_paid_cycle_capacity",
+        "test_testnet12_control_profile",
+        "test_testnet12_funding",
+        "test_testnet12_session_capacity",
+        "test_testnet12_dag_miner",
+        "test_testnet12_dag_parallel"
+      ],
+      "logSha256": "a8f8229d3928397f508f4f9f826503262512b48d6e2bbd62f9d8a3bb93e1fd0e",
+      "exit": 0,
+      "result": [
+        "Ran 217 tests in 4.310s",
+        "OK"
+      ]
+    },
+    "offline-37": {
+      "sha256": "68603832008709b8bd73629f79dbaab2061cc52016680837e493a1e7cf5e2ad7",
+      "source": "7d3339ddf7a64f9458d1366f8c2885ee4a4eb0ec",
+      "exit": 0,
+      "tests": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 378,
+        "ops": 319
+      }
+    },
+    "offline-38": {
+      "sha256": "ce98403ae0406b1190a9417c999a307434a8856bd6ee42c78140f32ceb55c626",
+      "source": "5aca62ab1738ed5d25cd8f85472bf41dfc7d7aa4",
+      "exit": 0,
+      "tests": {
+        "drills/isolated-resident-controller/timing": 52,
+        "drills/tests": 380,
+        "ops": 319
+      }
+    }
+  },
+  "publicSelectedParent": {
+    "checkpoint": {
+      "block": "3c4a350c6a78198cf06746d393ef103bd7f6c7acf85f05fa5bceb2178f476f0371d3f691ddf66b990b887acd11a3f71fad5980e90758a4a695a16c3e591dd718",
+      "parent": "35af64d6dd53ceaa7972da6ffe80512e14e0d16b2c5857dfe226fdc385d3317405239c397171c744d44c4560e2495266a53d3278fc05bec628833e9740f7580a",
+      "daa": 30882,
+      "blue": 126476,
+      "palwCommitment": "eec143312ea94463cdeb41c43f93cf922644b48c034b9377f03f59f39538b32a6a45deff8d3878babb16b50bdeaf7604d8463ee67cf0c8f470a0976c2ff1b54e",
+      "utxoCommitment": "b05bd69ae68dd1250d75a3b914a4b23414cb79b63bdb59b38e60e27245c52c6ac40edc97faf4971ff45e10fc48b2686f7a8bf328d4d43c3911931b956be3f6fd",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "parentStateRoot": "eec143312ea94463cdeb41c43f93cf922644b48c034b9377f03f59f39538b32a6a45deff8d3878babb16b50bdeaf7604d8463ee67cf0c8f470a0976c2ff1b54e",
+      "parentDaa": 30881
+    },
+    "parent": {
+      "block": "35af64d6dd53ceaa7972da6ffe80512e14e0d16b2c5857dfe226fdc385d3317405239c397171c744d44c4560e2495266a53d3278fc05bec628833e9740f7580a",
+      "parent": "87ab31d9a5ef8f46bdadf15b652e8469cb62f49445ccd3ef485c45c8418fd7f4363fabc153a4365a2944b6eabf0f2fe1ffe001289e4d4b3e198fb192ecdb155e",
+      "daa": 30881,
+      "blue": 126475,
+      "palwCommitment": "c1ac579a1db9d7dad3e0cfdf2b5f19389a51e5867d1587f50b5a56fe779144a0f7cdf9feae6ebf0cee2604321a363ef5a63d99172d2cec53736dfc4b2a1ff200",
+      "utxoCommitment": "b05bd69ae68dd1250d75a3b914a4b23414cb79b63bdb59b38e60e27245c52c6ac40edc97faf4971ff45e10fc48b2686f7a8bf328d4d43c3911931b956be3f6fd"
+    },
+    "observers": 4,
+    "beforeUtc": "2026-12-16T10:10:05.391207+00:00",
+    "afterUtc": "2026-12-16T10:10:07.904626+00:00",
+    "sameEpochs": true,
+    "settlementVerified": false,
+    "sha256": "0ea51139423ee9f6277f1b9940eb54816ad66fb68993a3937b4f00aaca22c304",
+    "exit": 0
+  }
+}
