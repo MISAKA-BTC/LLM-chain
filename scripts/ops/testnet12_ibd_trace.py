@@ -1,4 +1,4 @@
-"""Audit one isolated T12 header transfer. This does not certify a synced node."""
+"""Audit one isolated multi-page T12 header transfer or a single legacy frame. This does not certify a synced node."""
 import argparse
 from collections import defaultdict
 import json
@@ -23,6 +23,70 @@ def proof_receipt(receiver):
     return count, unique
 
 
+def varint_len(n):
+    return max(1, (n.bit_length() + 6) // 7)
+
+
+def inner_bytes(total, tag_bytes):
+    # Invert a single canonical protobuf length-delimited field.
+    for width in range(1, 6):
+        size = total - tag_bytes - width
+        if size > 0 and varint_len(size) == width:
+            return size
+    raise ValueError("invalid proof framing")
+
+
+def paged_sizes(frames):
+    """Recover inner proof sizes and bound the legacy response without materializing it."""
+    levels = route_width = None
+    previous = 0
+    proof_sizes, payloads = [], []
+    for encoded, proof, span in frames:
+        field, width = int(proof["response_field_bytes"]), int(proof["response_varint_bytes"])
+        require(proof["header_format"] == "compressed" and 1 <= width <= 5 and field == width + 2,
+                "wrong paged response route")
+        require(span and len(span) == int(proof["level_count"]) <= 256
+                and all(type(n) is int and n >= 0 for n in span), "invalid proof levels")
+        if levels is None:
+            levels = [0] * len(span)
+            route_width = width
+        require(width == route_width, 'response route width changed')
+        slots = sum(span)
+        require(len(span) == len(levels) and slots > 0 and not any(span[:previous])
+                and slots == int(proof["with_palw"]) + int(proof["without_palw"]), "inconsistent proof slots")
+        previous = max(i for i, n in enumerate(span) if n)
+        levels = [a + b for a, b in zip(levels, span)]
+        # KaspadMessage.response_id = 101, pruningPointProof = 49. No request_id.
+        size = inner_bytes(encoded - field, 2)
+        require(size <= 8 << 20, "page exceeds proof budget")
+        proof_sizes.append(size)
+        payloads.append((inner_bytes(size, 1), slots))  # PruningPointProofMessage.page = 2
+    require(sum(proof_sizes) <= 2 << 30 and levels[0] > 0, "invalid total proof budget or first level")
+
+    # Every page repeats the packed level lengths. fixed64 stream_id is nonzero,
+    # and the offset is omitted only on the first pull. Field 4 and legacy
+    # field 1 both have single-byte header tags and the same serialized headers.
+    packed = sum(map(varint_len, levels))
+    metadata = 9 + 1 + varint_len(packed) + packed
+    offset = header_bytes = 0
+    for payload, slots in payloads:
+        size = payload - metadata - (1 + varint_len(offset) if offset else 0)
+        require(size >= slots * 2, "missing embedded headers")
+        header_bytes += size
+        offset += slots
+
+    # The trace does not separate bytes per level. Bound each length prefix
+    # conservatively and include empty level arrays. Ordinary legacy IBD has id 0.
+    def envelope(body):
+        return 2 + varint_len(body) + body
+
+    low = envelope(header_bytes + sum(1 + varint_len(n * 2) for n in levels))
+    high = envelope(header_bytes + sum(1 + varint_len(header_bytes if n else 0) for n in levels))
+    verdict = "over-limit" if low > 320 << 20 else "within-limit" if high <= 320 << 20 else "indeterminate"
+    return dict(maximumProofBytes=max(proof_sizes), totalProofBytes=sum(proof_sizes),
+                legacyOrdinaryMinBytes=low, legacyOrdinaryMaxBytes=high, legacyOrdinarySize=verdict)
+
+
 def inspect(source, receiver, *, legacy_ibd=False):
     count, unique = proof_receipt(receiver)
     sends = defaultdict(lambda: defaultdict(list))
@@ -34,10 +98,15 @@ def inspect(source, receiver, *, legacy_ibd=False):
         if e.get("event") == "release" and e.get("class") == "Transport":
             releases[e["lease"]].append((i, int(e["bytes"]), e["bank"]))
         elif "send" in e:
+            if e["event"] == "pruning_proof" and not legacy_ibd:
+                match = re.search(r"sent_per_level=(\[[0-9, ]+\])\s*$", line)
+                require(match is not None, "missing page level spans")
+                e["span"] = json.loads(match[1])
             sends[e["send"]][e["event"]].append((i, e))
 
     pages, connections, leases = [], set(), set()
     headers = 0
+    frames = []
     for group in sends.values():
         if not group["pruning_proof"]:
             continue
@@ -52,7 +121,9 @@ def inspect(source, receiver, *, legacy_ibd=False):
             require(proof["header_format"] == "compressed" and proof["response_field_bytes"] == "0"
                     and proof["response_varint_bytes"] == "0", "wrong legacy response route")
         connections.add(start["connection"])
-        headers += int(proof["with_palw"]) + int(proof["without_palw"])
+        with_palw, without = int(proof["with_palw"]), int(proof["without_palw"])
+        require(min(with_palw, without) >= 0 and with_palw + without > 0, "invalid header counts")
+        headers += with_palw + without
         encoded, retained, codec = (int(price[k]) for k in ("encoded", "retained", "codec"))
         # encoded includes the KaspadMessage envelope. The inner proof's
         # 8 MiB bound is enforced by ProofSender and ProofReceiver.
@@ -69,6 +140,8 @@ def inspect(source, receiver, *, legacy_ibd=False):
             require(end > z and released == amount and (bank == start["connection"]) == (key[0] == "connection"),
                     "unmatched release")
         require(not expected, "missing reservation")
+        if not legacy_ibd:
+            frames.append((encoded, proof, proof["span"]))
         pages.append((encoded, retained+codec))
     require(headers == count and len(connections) == 1 and
             (len(pages) == 1 if legacy_ibd else 1 < len(pages) <= 1024), "mixed or incomplete pages")
@@ -77,7 +150,8 @@ def inspect(source, receiver, *, legacy_ibd=False):
                     encodedBytes=pages[0][0], processReservationBytes=pages[0][1], releasedLeases=len(leases))
     return dict(scope="single-transfer-only", pages=len(pages), headerSlots=count, uniqueHeaders=unique,
                 encodedBytes=sum(size for size, _ in pages), maximumFrameBytes=max(size for size, _ in pages),
-                maximumPerPageProcessReservationBytes=max(cost for _, cost in pages), releasedLeases=len(leases))
+                maximumPerPageProcessReservationBytes=max(cost for _, cost in pages), releasedLeases=len(leases),
+                **paged_sizes(frames))
 
 
 def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):

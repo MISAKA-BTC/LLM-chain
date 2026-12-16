@@ -21,25 +21,79 @@ class IbdTrace(unittest.TestCase):
             rows.append(f"event=encode_result send={send} success=true")
             rows.extend(releases)
         self.source = "\n".join(f"transport mono_us={i} {row}" for i, row in enumerate(rows))
+        self.shape = ("header_format=compressed response_field_bytes=3 response_varint_bytes=1 "
+                      "level_count=1 sent_per_level=[2]")
+        self.paged = self.source.replace("without_palw=1", "without_palw=1 " + self.shape)
 
     def test_single_transfer_only(self):
-        result = inspect(self.source, self.receiver)
+        result = inspect(self.paged, self.receiver)
         self.assertEqual(result, dict(scope="single-transfer-only", pages=2, headerSlots=4, uniqueHeaders=3,
                                       encodedBytes=64, maximumFrameBytes=32, maximumPerPageProcessReservationBytes=95,
-                                      releasedLeases=8))
+                                      releasedLeases=8, maximumProofBytes=26, totalProofBytes=52,
+                                      legacyOrdinaryMinBytes=27, legacyOrdinaryMaxBytes=27,
+                                      legacyOrdinarySize="within-limit"))
+
+    def test_paged_inner_budget_and_level_spans(self):
+        # Field 49 costs two tag bytes, four length bytes here. Response id costs three.
+        limit = 8 << 20
+        at_limit = self.paged.replace("encoded=32", f"encoded={limit + 9}", 1)
+        self.assertEqual(inspect(at_limit, self.receiver)["maximumProofBytes"], limit)
+        split = "level_count=2 sent_per_level=[1, 1]"
+        for bad in (self.source, self.paged.replace("encoded=32", f"encoded={limit + 10}", 1),
+                    self.paged.replace("encoded=32", "encoded=18", 1),
+                    self.paged.replace("varint_bytes=1", "varint_bytes=2", 1),
+                    self.paged.replace("field_bytes=3 response_varint_bytes=1", "field_bytes=4 response_varint_bytes=2", 1),
+                    self.paged.replace("header_format=compressed", "header_format=legacy", 1),
+                    self.paged.replace("level_count=1 sent_per_level=[2]", split),
+                    self.paged.replace("sent_per_level=[2]", "sent_per_level=[3]", 1),
+                    self.paged.replace("level_count=1", "level_count=2", 1),
+                    self.paged.replace("with_palw=1 without_palw=1", "with_palw=-1 without_palw=3", 1)):
+            with self.subTest(bad=bad[:300]), self.assertRaises(ValueError):
+                inspect(bad, self.receiver)
+
+    def test_ordinary_frame_is_not_the_sum_of_page_frames(self):
+        def frames(n, last_size=None):
+            rows = []
+            for i in range(n):
+                for line in self.paged.splitlines()[:12]:
+                    line = line.replace("send=1 ", f"send={i+1} ").replace("encoded=32", "encoded=8388617")
+                    for old in (3,4,5,6):
+                        line = line.replace(f"lease={old} ", f"lease={old+10*i} ")
+                    if i == n - 1 and last_size is not None:
+                        line = line.replace("encoded=8388617", f"encoded={last_size}")
+                    rows.append(line)
+            rx = self.receiver.replace("4 headers (3 unique)", f"{2*n} headers (2 unique)")
+            return inspect("\n".join(rows), rx)
+
+        self.assertEqual(frames(40)["legacyOrdinarySize"], "within-limit")
+        self.assertEqual(frames(41)["legacyOrdinarySize"], "over-limit")
+        # At the boundary the missing byte lengths per level prevent a precise verdict.
+        uncertain = frames(41, 771)
+        self.assertEqual(uncertain["legacyOrdinarySize"], "indeterminate")
+        self.assertLessEqual(uncertain["legacyOrdinaryMinBytes"], 320 << 20)
+        self.assertGreater(uncertain["legacyOrdinaryMaxBytes"], 320 << 20)
+        self.assertEqual(frames(256)["totalProofBytes"], 2 << 30)
+        with self.assertRaisesRegex(ValueError, "budget"):
+            frames(257)
+
+    def test_level_spans_may_include_empty_levels(self):
+        shape = "level_count=1 sent_per_level=[2]"
+        pages = self.paged.replace(shape, "level_count=3 sent_per_level=[2, 0, 0]", 1)
+        pages = pages.replace(shape, "level_count=3 sent_per_level=[0, 0, 2]")
+        self.assertEqual(inspect(pages, self.receiver)["legacyOrdinaryMaxBytes"], 27)
 
     def test_reject_partial_duplicate_and_changed_frames(self):
-        for src in (self.source + "\n" + self.source, self.source.rsplit("\n", 1)[0],
-                    self.source.replace("connection=11", "connection=2", 1),
-                    self.source.replace("encoded=32", "encoded=335544321", 1),
-                    self.source.replace("retained=45", "retained=46", 1),
-                    self.source.replace("paged=true", "paged=false", 1),
-                    self.source.replace("success=true", "success=false", 1)):
+        for src in (self.paged + "\n" + self.paged, self.paged.rsplit("\n", 1)[0],
+                    self.paged.replace("connection=11", "connection=2", 1),
+                    self.paged.replace("encoded=32", "encoded=335544321", 1),
+                    self.paged.replace("retained=45", "retained=46", 1),
+                    self.paged.replace("paged=true", "paged=false", 1),
+                    self.paged.replace("success=true", "success=false", 1)):
             with self.assertRaises(ValueError):
                 inspect(src, self.receiver)
 
     def test_release_before_encoding_finishes_is_not_success(self):
-        lines = self.source.splitlines()
+        lines = self.paged.splitlines()
         lines[7], lines[8] = lines[8], lines[7]
         with self.assertRaises(ValueError):
             inspect("\n".join(lines), self.receiver)
@@ -48,7 +102,7 @@ class IbdTrace(unittest.TestCase):
         for text in ("", self.receiver*2, self.receiver.replace("4 headers", "5 headers"),
                      self.receiver.replace("3 unique", "5 unique")):
             with self.assertRaises(ValueError):
-                inspect(self.source, text)
+                inspect(self.paged, text)
 
     def test_legacy_ordinary_ibd_cannot_satisfy_paged_or_challenger_checks(self):
         src = "\n".join(self.source.splitlines()[:12]).replace(
