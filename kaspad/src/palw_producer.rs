@@ -943,10 +943,11 @@ impl ProducerWorkAuthority {
             if facts.class_id != self.scope.class || facts.artifact_root != self.artifact {
                 return Err("class or artifact changed".into());
             }
-            if let Some(hold) = palw_producer_class_hold_for_work_v1(&facts, self.funded_parent) {
-                return Err(hold.detail(facts.class_id));
-            }
+            let hold = palw_producer_class_hold_for_work_v1(&facts, self.funded_parent);
             let epoch = if let Some(root) = start_root {
+                if let Some(hold) = hold {
+                    return Err(hold.detail(facts.class_id));
+                }
                 if selected != (self.parent, self.daa) {
                     return Err("template parent or clock changed before inference".into());
                 }
@@ -955,6 +956,26 @@ impl ProducerWorkAuthority {
                 let (import, stable) = api.pruning_import_status().map_err(|why| why.to_string())?;
                 if !stable || import.active.is_some() {
                     return Err("producer import is incomplete".into());
+                }
+                // A later selected descendant does not invalidate an ordinary
+                // in-flight attempt. An authorization on a replacement branch
+                // cannot refresh the signed template from the removed branch.
+                // This potentially blocking history read stays on the worker.
+                let changed = self.parent != selected.0;
+                let ancestry = changed.then(|| api.is_chain_ancestor_of(self.parent, selected.0));
+                if let Some(hold) = hold {
+                    let relation = match ancestry {
+                        None => "same",
+                        Some(Ok(true)) => "ancestor",
+                        Some(Ok(false)) => "removed",
+                        Some(Err(_)) => "unavailable",
+                    };
+                    return Err(format!("ancestry={relation} {}", hold.detail(facts.class_id)));
+                }
+                match ancestry {
+                    None | Some(Ok(true)) => {}
+                    Some(Ok(false)) => return Err("template parent left the selected chain".into()),
+                    Some(Err(_)) => return Err("template parent ancestry unavailable".into()),
                 }
                 import.epoch
             };
@@ -2607,6 +2628,7 @@ impl PalwProducerService {
         session: &kaspa_consensusmanager::ConsensusProxy,
         authority: ProducerWorkAuthority,
         candidate: Hash64,
+        claim: Hash64,
         public_path: Option<&std::path::Path>,
         source: Option<source_request::Source>,
         local_direct: Option<&[Hash64]>,
@@ -2640,12 +2662,12 @@ impl PalwProducerService {
         });
         let selected = checked.map_err(|why| {
             let detail = format!(
-                "stage=before_submit decision=held class={} template_parent={} candidate={candidate} {why}", authority.scope.class, authority.parent
+                "stage=before_submit decision=held class={} template_parent={} candidate={candidate} claim={claim} {why}", authority.scope.class, authority.parent
             );
             self.flow_context.update_palw_runtime(|r| r.set_producer("holding", &detail));
             detail
         })?;
-        info!("[{PALW_PRODUCER}] stage=before_submit decision=allowed class={} template_parent={} evaluation_parent={} candidate_daa={} candidate={candidate}",
+        info!("[{PALW_PRODUCER}] stage=before_submit decision=allowed class={} template_parent={} evaluation_parent={} candidate_daa={} candidate={candidate} claim={claim}",
               authority.scope.class, authority.parent, selected.0, selected.1);
         Ok(())
     }
@@ -3603,7 +3625,7 @@ impl PalwProducerService {
             #[cfg(feature = "private-integration-config")]
             if let Some(path) = &award_export {
                 self.checked_producer_class_before_submit_v1(
-                    session, authority, hash, public_path.as_deref(), source, None, final_gate,
+                    session, authority, hash, message, public_path.as_deref(), source, None, final_gate,
                 ).await?;
                 private_source::export(path, &block)?;
                 let selected = tokio::time::timeout(std::time::Duration::from_secs(90), async {
@@ -3624,7 +3646,7 @@ impl PalwProducerService {
             #[cfg(not(feature = "private-integration-config"))]
             let local_direct = None;
             self.checked_producer_class_before_submit_v1(
-                session, authority, hash, public_path.as_deref(), source, local_direct, final_gate,
+                session, authority, hash, message, public_path.as_deref(), source, local_direct, final_gate,
             ).await?;
             if !facts.is_base_class {
                 info!(
@@ -5319,6 +5341,7 @@ mod p6_tests {
             tip: Hash64,
             epoch: u64,
             stable: bool,
+            ancestry: Option<bool>,
         }
         impl super::ConsensusApi for Live {
             fn palw_producer_facts_v2(&self, class: Hash64, bond: Option<TransactionOutpoint>) -> Option<PalwProducerFactsV2> {
@@ -5327,6 +5350,14 @@ mod p6_tests {
             }
             fn palw_producer_view_current_v1(&self, parent: Hash64, daa: u64, epoch: u64) -> bool {
                 self.stable && (self.tip, self.facts.daa_score, self.epoch) == (parent, daa, epoch)
+            }
+            fn is_chain_ancestor_of(
+                &self,
+                low: Hash64,
+                high: Hash64,
+            ) -> kaspa_consensus_core::errors::consensus::ConsensusResult<bool> {
+                assert_eq!((low, high), (h64(1), h64(3)));
+                self.ancestry.ok_or(kaspa_consensus_core::errors::consensus::ConsensusError::HeaderNotFound(low))
             }
             fn get_virtual_parents(&self) -> kaspa_consensus_core::BlockHashSet {
                 [self.tip, h64(4)].into_iter().collect()
@@ -5353,7 +5384,7 @@ mod p6_tests {
             daa: f.daa_score,
             funded_parent: None,
         };
-        let mut live = Live { tip: f.chain_point, facts: f, epoch: 7, stable: true };
+        let mut live = Live { tip: f.chain_point, facts: f, epoch: 7, stable: true, ancestry: None };
         let starts = Cell::new(0);
         let submits = Cell::new(0);
         let advance = |live: &Live, root: Option<Hash64>, same_instance: bool, participating: bool| {
@@ -5405,14 +5436,23 @@ mod p6_tests {
         assert!(authority.publication_parent_matches(&live, live.tip, true, None));
         assert!(authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(4), h64(1)])));
         assert!(!authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(1)])));
-        // Same DAA, different selected parent during execution. A fresh grant
-        // permits publication but cannot start another job on the old template.
+        // Same DAA, different selected parent during execution. A fresh
+        // grant alone does not tell us whether this is still the same branch.
         live.tip = h64(3);
         live.facts.chain_point = live.tip;
         live.facts.class_hold = Some(PalwProducerClassHoldV1::MiningNotAuthorized);
-        assert!(advance(&live, None, true, true).is_err());
+        live.ancestry = Some(false);
+        let both = advance(&live, None, true, true).unwrap_err();
+        assert!(both.contains("ancestry=removed"));
+        assert!(both.contains(&PalwProducerClassHoldV1::MiningNotAuthorized.detail(live.facts.class_id)));
         live.facts.class_hold = None;
+        live.ancestry = None;
         assert!(advance(&live, start, true, true).is_err());
+        assert!(advance(&live, None, true, true).unwrap_err().contains("ancestry unavailable"));
+        live.ancestry = Some(false);
+        assert!(advance(&live, None, true, true).unwrap_err().contains("left the selected chain"));
+        assert_eq!((starts.get(), submits.get()), (1, 0));
+        live.ancestry = Some(true);
         assert_eq!(advance(&live, None, true, true).unwrap(), (h64(3), CANDIDATE));
         assert!(authority.publication_parent_matches(&live, live.tip, false, None));
         assert!(!authority.publication_parent_matches(&live, live.tip, true, None));
