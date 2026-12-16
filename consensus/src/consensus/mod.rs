@@ -1717,6 +1717,10 @@ impl ConsensusApi for Consensus {
         kaspa_consensus_core::palw_batch_court_v1::plain_output_local_work::plain_output_local_charge_v2(transaction)
     }
 
+    fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+        Some(self.lkg_virtual_state.load_versioned().0)
+    }
+
     fn palw_producer_facts_v2(
         &self,
         class_id: kaspa_hashes::Hash64,

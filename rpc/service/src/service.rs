@@ -999,6 +999,18 @@ fn palw_confirmed_fee_successors(
     view.outpoints.into_iter().filter_map(|(point, entry)| entry.map(|_| point)).collect()
 }
 
+// The lock list and producer facts both identify their ledger and virtual
+// clock. The class profile has neither, so also bracket all three reads with
+// the publication generation. It changes even when a reorg returns to the same tip.
+fn palw_producer_reads_match(
+    before: Option<u64>,
+    after: Option<u64>,
+    locks: (kaspa_hashes::Hash64, u64),
+    facts: Option<(kaspa_hashes::Hash64, u64)>,
+) -> bool {
+    before.is_some() && before == after && facts.is_none_or(|key| locks == key)
+}
+
 fn palw_classless_producer_facts(
     point: kaspa_hashes::Hash64,
     daa_score: u64,
@@ -5728,18 +5740,32 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
         let session = self.consensus_manager.consensus().unguarded_session();
         let flow_context = Arc::clone(&self.flow_context);
         let ((lock_point, lock_daa, locked_outpoints), facts, class_profile, local_outpoints) = session
-            .spawn_blocking(move |c| -> Result<_, kaspa_consensus_core::palw_state_v2::PalwStateV2Error> {
+            .spawn_blocking(move |c| -> RpcResult<_> {
                 let probes = if class_id.is_none() {
                     flow_context.palw_reserved_successor_probes(PALW_ACCEPTANCE_READ_MAX_OUTPOINTS)
                 } else {
                     Vec::new()
                 };
                 let parents = (!probes.is_empty()).then(|| c.get_virtual_parents());
-                let locked = c.palw_locked_bond_outpoints_with_point_v1()?;
+                let generation = class_id.and_then(|_| c.palw_producer_read_generation_v1());
+                let locked = c
+                    .palw_locked_bond_outpoints_with_point_v1()
+                    .map_err(|e| RpcError::General(format!("native collateral state unavailable: {e}")))?;
                 let facts = class_id.and_then(|class_id| c.palw_producer_facts_v2(class_id, bond));
                 // ADR-0118 Decision 3: the class's registered profile says which form its jobs
                 // commit their prompt ids in (a held class: Merkle on every network).
                 let class_profile = class_id.and_then(|class_id| c.palw_registered_class_carriage_v1(class_id)).map(|(p, _)| p);
+                // A moving publication may also make a known class look absent.
+                if class_id.is_some()
+                    && !palw_producer_reads_match(
+                        generation,
+                        c.palw_producer_read_generation_v1(),
+                        (locked.0, locked.1),
+                        facts.as_ref().map(|f| (f.chain_point, f.daa_score)),
+                    )
+                {
+                    return Err(RpcError::General("inconsistent PALW producer snapshot, retry the request".into()));
+                }
                 let local_outpoints = if let Some(parents) = parents {
                     // Equal DAA and sink alone do not identify a DAG's virtual UTXO set.
                     let confirmed = c
@@ -5754,8 +5780,7 @@ NOTE: This error usually indicates an RPC conversion error between the node and 
                 };
                 Ok((locked, facts, class_profile, local_outpoints))
             })
-            .await
-            .map_err(|e| RpcError::General(format!("native collateral state unavailable: {e}")))?;
+            .await?;
         // Consensus-locked collateral AND this node's own reserved funding outpoints, in one list
         // (audit3 H3 + H12). A wallet that reads only the first spends the panel's fee outpoint.
         let mut locked_bond_outpoints: Vec<String> = locked_outpoints
@@ -9050,6 +9075,38 @@ fn palw_fee_successors_require_matching_ledger_and_exact_response() {
     view.outpoints.reverse();
     view.outpoints.pop();
     assert!(confirmed(view).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn palw_producer_locks_require_the_same_tip_and_virtual_clock() {
+    let point = kaspa_hashes::Hash64::from_u64_word(42);
+    let sibling = kaspa_hashes::Hash64::from_u64_word(43);
+    let matches = |facts| palw_producer_reads_match(Some(0), Some(0), (point, 99), Some(facts));
+    assert!(matches((point, 99)));
+    assert!(!matches((sibling, 99)));
+    assert!(!matches((point, 98)));
+}
+
+#[cfg(test)]
+#[test]
+fn palw_producer_profile_cannot_cross_a_republication_of_the_same_tip() {
+    let key = (kaspa_hashes::Hash64::from_u64_word(42), 99);
+    let matches = |a, b| palw_producer_reads_match(a, b, key, Some(key));
+    assert!(matches(Some(21), Some(21)));
+    assert!(!matches(Some(21), Some(23)));
+    assert!(!matches(None, None));
+    assert!(!matches(Some(21), None));
+    assert!(!matches(None, Some(21)));
+}
+
+#[cfg(test)]
+#[test]
+fn palw_producer_missing_class_requires_a_stable_read() {
+    let key = (kaspa_hashes::Hash64::from_u64_word(42), 99);
+    assert!(palw_producer_reads_match(Some(21), Some(21), key, None));
+    assert!(!palw_producer_reads_match(Some(21), Some(22), key, None));
+    assert!(!palw_producer_reads_match(None, None, key, None));
 }
 
 #[cfg(test)]

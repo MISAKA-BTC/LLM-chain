@@ -509,6 +509,13 @@ pub trait ConsensusApi: Send + Sync {
         None
     }
 
+    /// Process-local version of the published virtual state, for bracketing
+    /// related producer reads on the same consensus instance. No chain meaning.
+    /// Implementations without a publication counter cannot attest a combined view.
+    fn palw_producer_read_generation_v1(&self) -> Option<u64> {
+        None
+    }
+
     /// **What a `ConsensusV2` block producer must read from chain state** — see
     /// [`crate::palw_producer_v2`] for why it is one derived answer rather than the ingredients.
     ///
