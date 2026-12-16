@@ -814,6 +814,21 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     }
 }
 
+fn register_two_budget_models() -> Vec<PalwConsensusObjectV2> {
+    let mut objects = register_class_and_bond();
+    objects.push(PalwConsensusObjectV2::ClassRegistered {
+        class_id: h64(2),
+        artifact_root: h64(12),
+        slash_value_per_pwu: 5,
+        pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
+        initial_target: u128::MAX / 2,
+        share_permille: 0,
+        activation_daa: 0,
+        admission: None,
+    });
+    objects
+}
+
 /// clock45: an empty allocation leaves room for BASE without authorizing it.
 /// Season capital before the common-admission cut, then hold that allocation
 /// fixed while checking the genesis enrollment writer. No BFT vote is simulated.
@@ -1209,17 +1224,7 @@ fn the_model_allocation_clips_reward_only_and_unassigned_budget_is_never_minted(
     let run = |allocation: Option<u64>, assign: Option<Vec<(Hash64, u64)>>| -> (u64, u128, bool) {
         let p = armed_with(test_policy(1), allocation);
         let genesis = PalwChainStateV2::genesis();
-        let mut objects = register_class_and_bond();
-        objects.push(PalwConsensusObjectV2::ClassRegistered {
-            class_id: h64(2),
-            artifact_root: h64(12),
-            slash_value_per_pwu: 5,
-            pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
-            initial_target: u128::MAX / 2,
-            share_permille: 0,
-            activation_daa: 0,
-            admission: None,
-        });
+        let objects = register_two_budget_models();
         let (mut s, _) = apply(&genesis, &p, &ctx(1, 100, 1), &objects, None);
         if let Some(assignments) = assign {
             let (next, _) = apply(&s, &p, &ctx(2, 101, 2), &[assignment(bond_key(1), assignments, 1)], None);
@@ -1298,17 +1303,7 @@ fn alpha_two_divides_the_realized_carve_four_to_one_and_every_block_replays() {
         policy: test_policy(1),
         allocation: Some((100, allocation)),
     }));
-    let mut objects = register_class_and_bond();
-    objects.push(PalwConsensusObjectV2::ClassRegistered {
-        class_id: h64(2),
-        artifact_root: h64(12),
-        slash_value_per_pwu: 5,
-        pwu_rule: PalwPwuRuleV2::MaxPerAttempt(160),
-        initial_target: u128::MAX / 2,
-        share_permille: 0,
-        activation_daa: 0,
-        admission: None,
-    });
+    let objects = register_two_budget_models();
     let genesis = PalwChainStateV2::genesis();
     let mut chain = vec![apply(&genesis, &p, &ctx(1, 100, 1), &objects, None)];
     let mut halves = vec![(h64(1), 400), (h64(2), 200)];
