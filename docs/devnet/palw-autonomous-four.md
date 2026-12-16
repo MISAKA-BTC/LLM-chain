@@ -120,4 +120,6 @@ palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
 2. `worker-attach/attach.py` で、候補の検査、同じ4台の採択・資本と開始点の再照合、受賞前後の読取を行う。先端移動を確認した場合だけ起動期限内に再照合する。正規の受賞確認結果を直ちに渡して役務の終了待ち中も観測する。読取の完了は元の実行期限より前、対象は DAA 2,034 以下とする。終了境界で診断や次の観測周期を待たない。
 3. `run_eight_release.py` で、保管者の終了点でも各ノードで決済時のブロックが選択枝に残り、state root・UTXO commitment と peer・import 世代が一致することを確認する。受賞のみの中間記録は未合格。保持中の義務も別途記録する。
 
-台帳には `paid_inference_timing`、`paid_autonomous_four`、`testnet12_lifecycle_preflight`、`paid_session_rewards`、`paid_model_settlement`、`paid_model_admission_fleet` の6モジュールのパスと SHA256 を固定する。起動前に `--check-observers` と実際の CLI の対応を確認する。停止時は `testnet12_session_verdict.stopped_settlements` で起動情報、元の系列、受賞、使用原資、決済を再照合する。旧会期に決済記録がなければ UNOBSERVED とする。
+台帳には `paid_inference_timing`、`paid_autonomous_four`、`testnet12_lifecycle_preflight`、`paid_session_rewards`、`paid_model_settlement`、`paid_model_admission_fleet`、`palw_fleet_pin` の7モジュールのパスと SHA256 を固定する。起動前に `--check-observers` と実際の CLI の対応を確認する。停止時は `testnet12_session_verdict.stopped_settlements` で起動情報、元の系列、受賞、使用原資、決済を再照合する。旧会期に決済記録がなければ UNOBSERVED とする。
+
+起動前の4台照合では、検査中の選択点の移動と、同じヘッダーに対する明示的な選択解除を区別する。いずれも先端の変化か未収束を再確認したときだけ元の起動期限内で全照合をやり直す。認可拒否、ヘッダーの不正、peer・import世代の不一致は拒否する。通常の4台起動では300秒の検査期限に達した結果を採用しない。起動後の署名や決済観測にこの再試行は適用しない。

@@ -197,7 +197,7 @@ def _stage_interval_measurement(source, name):
     return source
 
 
-REWARD_MODULES = ('paid_session_rewards', 'paid_model_settlement', 'paid_model_admission_fleet')
+REWARD_MODULES = ('paid_session_rewards', 'paid_model_settlement', 'paid_model_admission_fleet', 'palw_fleet_pin')
 
 
 def _stage_reward_observation(source, name):

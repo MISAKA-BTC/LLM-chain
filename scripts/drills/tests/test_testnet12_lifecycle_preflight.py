@@ -154,6 +154,21 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(result[2], ['miner'])
         self.assertEqual(result[4], [None, report])
 
+    def test_bad_selected_reply_does_not_become_a_tip_retry(self):
+        from unittest.mock import Mock, patch
+        from palw_fleet_pin import SelectionLost
+        old, new = 'a'*128, 'b'*128
+        for error, tip, retry in [(ValueError('bad hash'), new, False), (SelectionLost(), new, True),
+                                  (SelectionLost(), None, False), (SelectionLost(), old, False)]:
+            peers = [Mock() for _ in range(4)]
+            for peer in peers:
+                peer.call.side_effect = [dict(sink=old), dict(sink=tip)]
+            with (self.subTest(error=error, tip=tip), patch.object(preflight, 'identity'),
+                  patch.object(preflight, 'selected_header', side_effect=error)):
+                with self.assertRaises(ValueError) as ctx:
+                    preflight.selected(peers, {})
+                self.assertEqual(isinstance(ctx.exception, preflight.CutMoved), retry)
+
     def test_four_peer_cut_retries_only_whole_observations_on_branch_race(self):
         import threading
         from unittest.mock import patch

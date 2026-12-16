@@ -46,7 +46,7 @@ def run_suite(path):
     if path.name == "tests":
         # The operator and its safety checks predate the test_testnet12_ prefix.
         # Include them in every recorded intake so a green run covers shutdown too.
-        modules.extend(("test_palw_peer_history", "test_paid_inference_timing", "test_testnet_rfc_qualification",
+        modules.extend(("test_palw_peer_history", "test_palw_fleet_pin", "test_paid_inference_timing", "test_testnet_rfc_qualification",
                         "test_paid_autonomous_four", "test_paid_model_admission_fleet", "test_paid_model_settlement",
                         "test_paid_cycle_capacity", "test_tb1_anchor_history", "test_gc2_conditional_four",
                         "test_gc2_rolling_genesis", "test_paid_fleet_cadence", "test_paid_fleet_slots"))

@@ -680,6 +680,46 @@ class PaidFourFixture(unittest.TestCase):
             self.assertFalse(event['qualification'])
             self.assertEqual(event['observedMonotonicNs'], failures[i]['observedMonotonicNs'])
 
+    def test_admission_retries_only_moved_selection_within_original_deadline(self):
+        from paid_model_admission_fleet import TipMoved
+        pin = dict(self.pin, modelDecisions={'a'*128: 'b'*128})
+        nodes = [dict(ports=dict(json=i, p2p=i)) for i in range(4)]
+        specs = [([], {}, self.root) for _ in nodes]
+        for failure, moved, expected, count in [(ValueError('denied'), True, 'denied', 1),
+                                                (TipMoved('cut'), False, 'cut', 1),
+                                                (TipMoved('cut'), True, 'rechecked', 2),
+                                                (None, True, 'no common worker-start checkpoint', 1)]:
+            clock = [0]
+            tip = ['b'*128]
+
+            def check(*args):
+                if tip[0] != 'b'*128:
+                    raise ValueError('rechecked')
+                if moved:
+                    tip[0] = 'c'*128
+                if failure is None:
+                    clock[0] = 300
+                    return {}
+                raise failure
+
+            def rpc(node, method, *args):
+                return {'getPalwNodeStatus': dict(pin, genesisHash=pin['genesis']),
+                        'getInfo': dict(p2pId=str(node['ports']['json'])), 'addPeer': {},
+                        'getServerInfo': dict(isSynced=True), 'getBlockDagInfo': dict(sink=tip[0])}[method]
+
+            with (self.subTest(expected=expected), patch.object(launch.signal, 'signal'),
+                  patch.object(launch, 'rpc', side_effect=rpc), patch.object(launch, 'WsRpc'),
+                  patch.object(launch, 'confirm_decisions', side_effect=check) as confirm,
+                  patch.object(launch.time, 'monotonic', side_effect=lambda: clock[0]),
+                  patch.object(launch.shutil, 'disk_usage', return_value=Mock(free=20 << 30)),
+                  patch.object(launch.subprocess, 'Popen') as popen):
+                popen.return_value.poll.return_value = None
+                popen.side_effect = [popen.return_value]*4 + [AssertionError('worker started')]
+                with self.assertRaisesRegex(ValueError, expected):
+                    launch.supervise(pin, nodes, specs, [[]], set(), [], None)
+                self.assertEqual(confirm.call_count, count)
+                self.assertEqual(popen.call_count, 4)
+
     def test_fatal_exit_during_startup_saves_missing_models_without_counting_cleanup(self):
         models = [f'{i:0128x}' for i in range(1, 7)]
         pin = dict(self.pin, fleetRoots={}, minerIndices=list(range(6)), modelDecisions=dict.fromkeys(models),

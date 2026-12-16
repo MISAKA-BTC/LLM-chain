@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 from misaka_wrpc_json import PaidPeerRpc
-from palw_fleet_pin import observe
+from palw_fleet_pin import SelectionLost, observe
 from protected_claim_observation import hash64, require
 
 BASE = ("f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897"
@@ -36,7 +36,10 @@ class TipMoved(ValueError):
 
 
 def pin(peers, block, manifest):
-    report = observe(peers, block, include_selected_daa=True)
+    try:
+        report = observe(peers, block, include_selected_daa=True)
+    except SelectionLost as exc:
+        raise TipMoved("Devnet checkpoint left the selected chain") from exc
     cp = report["checkpoint"]
     require(manifest["network"] == "devnet-1" and cp["genesis"] == manifest["genesis"]
             and cp["params"] == manifest["consensusParamsId"] and cp["schedule"] == manifest["consensusScheduleId"],

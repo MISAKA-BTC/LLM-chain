@@ -87,6 +87,30 @@ class FleetTests(unittest.TestCase):
     def inspect(self):
         return inspect_fleet(self.peers, h(2), IDS, MANIFEST)
 
+    def test_only_valid_nonselected_header_is_a_retryable_cut(self):
+        from paid_model_admission_fleet import pin, TipMoved
+        read = self.peers[0].call
+
+        def changed(method, params=None):
+            reply = read(method, params)
+            if method == 'getBlock':
+                block = reply['block']
+                block['verboseData'].update(dict(isChainBlock=False) | verbose)
+                block['header'].update(header)
+            return reply
+
+        self.peers[0].call = changed
+        header, verbose = {}, {}
+        with self.assertRaises(TipMoved):
+            pin(self.peers, h(2), MANIFEST)
+        for header, verbose in [({}, dict(isChainBlock=0)), ({}, dict(isChainBlock=None)),
+                                (dict(hash=h(3)), {}), ({}, dict(hash=h(4))),
+                                (dict(daaScore=True), {}), (dict(blueScore=-1), {}),
+                                (dict(utxoCommitment=''), {}), ({}, dict(selectedParentHash=None))]:
+            with self.subTest(header=header, verbose=verbose), self.assertRaises(ValueError) as err:
+                pin(self.peers, h(2), MANIFEST)
+            self.assertNotIsInstance(err.exception, TipMoved)
+
     def test_only_moved_cut_is_classified_for_worker_retry(self):
         from paid_autonomous_four import confirm_decisions
         from paid_model_admission_fleet import TipMoved

@@ -6,7 +6,7 @@ import json
 import re
 
 from misaka_wrpc_json import WsRpc
-from protected_claim_observation import hash64, require
+from protected_claim_observation import hash64, require, unsigned
 
 
 def identity(rpc):
@@ -22,13 +22,21 @@ def identity(rpc):
                 schedule=schedule, importEpoch=status["importSessionEpoch"])
 
 
+class SelectionLost(ValueError):
+    """A well-formed reply explicitly placed the requested block off chain."""
+
+
 def selected(rpc, block):
     body = rpc.call("getBlock", dict(hash=block, includeTransactions=False))["block"]
     header, verbose = body["header"], body["verboseData"]
-    require(header["hash"] == verbose["hash"] == block and verbose["isChainBlock"] is True,
-            "pinned block is not selected on this node")
-    return dict(block=block, parent=hash64(verbose["selectedParentHash"]), daa=header["daaScore"], blue=header["blueScore"],
-                palwCommitment=hash64(header["palwStateRoot"]), utxoCommitment=hash64(header["utxoCommitment"]))
+    require(header["hash"] == verbose["hash"] == hash64(block) and type(verbose["isChainBlock"]) is bool,
+            "invalid selected block response")
+    row = dict(block=block, parent=hash64(verbose["selectedParentHash"]), daa=unsigned(header["daaScore"]),
+               blue=unsigned(header["blueScore"]), palwCommitment=hash64(header["palwStateRoot"]),
+               utxoCommitment=hash64(header["utxoCommitment"]))
+    if not verbose["isChainBlock"]:
+        raise SelectionLost("pinned block is not selected on this node")
+    return row
 
 
 def observe(peers, block, *, map_peers=map, include_selected_daa=False):

@@ -21,7 +21,7 @@ from paid_autonomous_four import (
 )
 from paid_cycle_capacity import analyze as analyze_cycle_capacity
 from palw_devnet_live import native_view
-from palw_fleet_pin import identity, selected as selected_header
+from palw_fleet_pin import SelectionLost, identity, selected as selected_header
 from protected_claim_observation import hash64
 from rfc12_acceptance_observe import sha256_file
 
@@ -457,8 +457,8 @@ def selected(peers, candidate, deadline=None, expected_tip=None):
         same_cut(expected_tip is None or tip == expected_tip, 'selected tip changed')
         try:
             header = selected_header(peer, tip)
-        except ValueError:
-            same_cut(peer.call('getBlockDagInfo')['sink'] == tip, 'block moved off the selected branch')
+        except SelectionLost:
+            same_cut(hash64(peer.call('getBlockDagInfo')['sink']) == tip, 'block moved off the selected branch')
             raise
         page = peer.call('getPalwStateCarriage', dict(blockHash=tip, offset=0, limitBytes=1024))
         require(page['available'] and page['offset'] == 0 and page['totalBytes'] > 0, 'selected state carriage unavailable')

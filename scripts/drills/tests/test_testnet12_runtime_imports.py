@@ -74,10 +74,10 @@ def main():
             self.assertIn('two-job-v1', result)
             for module in REWARD_MODULES:
                 self.assertIn(str(path/(module+'.py')), result)
+            self.assertIn(str(path/'palw_fleet_pin.py'), result)
             contents = ledger.read_bytes()
             old = json.loads(contents)
-            for module in REWARD_MODULES:
-                del old['files']['scripts/drills/'+module+'.py']
+            del old['files']['scripts/drills/palw_fleet_pin.py']
             ledger.write_text(json.dumps(old))
             with self.assertRaisesRegex(ValueError, 'incomplete reward observer profile'):
                 pin_timing_profile(src, 'run_eight_release.py', path, ledger,

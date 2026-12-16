@@ -1019,9 +1019,15 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             time.sleep(.5)
         baseline = None
         if fresh or pin.get('modelDecisions'):
+            from paid_model_admission_fleet import TipMoved
             deadline = time.monotonic() + 300
+
+            def check_window():
+                require(time.monotonic() < deadline, 'no common worker-start checkpoint')
+
             while True:
                 healthy()
+                check_window()
                 tips = {hash64(rpc(node, 'getBlockDagInfo')['sink']) for node in observers}
                 if len(tips) == 1:
                     tip = tips.pop()
@@ -1031,14 +1037,17 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                                      for n in observers]
                             try:
                                 admission = confirm_decisions(peers, tip, pin)
-                            except ValueError:
-                                if time.monotonic() < deadline and any(rpc(n, 'getBlockDagInfo')['sink'] != tip for n in observers):
+                            except TipMoved:
+                                check_window()
+                                current = {hash64(rpc(n, 'getBlockDagInfo')['sink']) for n in observers}
+                                if current != {tip}:
                                     continue
                                 raise
+                    check_window()
                     if fresh:
                         baseline = tip
                     break
-                require(time.monotonic() < deadline, 'no common worker-start checkpoint')
+                check_window()
                 time.sleep(.5)
         if timing and report is None and 'fleetRoots' not in pin:
             from paid_session_rewards import RewardWatch
