@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　00:30 JST　第4回先行**　[Linuxの本文同期と同一DB再開の事前検査](docs/evidence/palw/testnet12-fence-30835-rc1/ibd-body-preflight-1217.json)。e781270f2でPython 834件、Linuxの対象9件成功。取り込み世代1、DAA 18,652。本文の同期・再起動未完、時間切れ時の再開は待機中。Mac新規無人Claim 0/2。
+
 **2026-12-17　00:21 JST　第2回追試・第4回先行**　[公開旧版のDAA 30,997で4台一致](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30997.json)。初回登録期限超過、認可0/7。Linux隔離同期は仮想DAA 18,637、Macは回帰中で推定メモリ約657 MB不足。新規無人Claim 0/2。未配備。
 
 **2026-12-17　00:18 JST　第1回追加・第4回先行**　[RC1の決済・再編等の11件成功と2件の残件](docs/evidence/palw/testnet12-fence-30835-rc1/award-replay-1217.json)。初回G14は試験メモリ不足、OPVは2回時間切れ。G14は再試験成功、OPVと有償受領履歴は別実行待ち。Linux本文はDAA進捗66%。無人Claim 0/2、未配備。
