@@ -291,6 +291,30 @@ def archival_samples(port, pin, auxiliary=None, *, expected=None):
     return samples
 
 
+def check_source_declarations(profile_digest, entries):
+    """Validate the fixed public bundle before staging a large donor DB."""
+    declarations = {}
+    for cid, digest, _ in entries:
+        require(re.fullmatch(r"[0-9a-f]{128}", cid) and cid not in declarations, "invalid or duplicate class ID")
+        require(re.fullmatch(r"[0-9a-f]{64}", digest), "invalid source declaration digest")
+        declarations[cid] = digest
+    # The 24618 profile names this package. Other isolated profiles have
+    # different registries and must not inherit its classes.
+    if profile_digest == "39f25c9bc93e95f19d72d73a8f60f15d62b25a7493fac40ae09bed70bf6522f9":
+        manifest = "".join(f"{digest}  {cid}.declaration\n" for cid, digest in sorted(declarations.items()))
+        require(hashlib.sha256(manifest.encode("ascii")).hexdigest() ==
+                "104105d85a01ec5d9568fd5b6b6176ce335458ef6446adb0c82b7dd3635607bc",
+                "testnet12-palw-24618 donor requires all three pinned --source-declaration entries")
+    return declarations
+
+
+def check_source_adoption(root, declarations, startup_log):
+    for cid in declarations:
+        expected = f"[palw-class-carriage] adopted the declaration for class {cid} from {root / (cid + '.declaration')}"
+        require(sum(line.endswith(expected) for line in startup_log.splitlines()) == 1,
+                f"donor did not authenticate declaration for {cid}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary", type=Path, required=True)
@@ -323,6 +347,7 @@ def main():
     require(bool(args.old_db) == bool(args.old_tip), "old DB and exact old tip must be supplied together")
     require(re.fullmatch(r"[0-9a-f]{40}", args.commit) and re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid commit/digest")
     require(args.archival or args.archival_reference is None, "archival reference requires archival receiver")
+    declarations = check_source_declarations(args.params_sha256, args.source_declaration)
     binary = args.binary.resolve(strict=True)
     with binary.open("rb") as f:
         require(hashlib.file_digest(f, "sha256").hexdigest() == args.sha256, "candidate digest differs")
@@ -357,15 +382,12 @@ def main():
         profile = root / "profile.json"
         profile.write_bytes(raw)
     donor_args = ["--outpeers=0"]
-    declarations = {}
     for class_id, expected_digest, filename in args.source_declaration:
-        require(re.fullmatch(r"[0-9a-f]{128}", class_id) and class_id not in declarations, "invalid or duplicate class ID")
         raw = Path(filename).read_bytes()
         require(hashlib.sha256(raw).hexdigest() == expected_digest, "source declaration digest differs")
         dest = root / f"{class_id}.declaration"
         dest.write_bytes(raw)
         donor_args.append(f"--palw-class-carriage={class_id}:{dest}")
-        declarations[class_id] = expected_digest
     copy_database(source, root / "source", table_cache)
     copy_database(old, root / "receiver")
     receiver_db = db_identity(root / "receiver")
@@ -388,16 +410,15 @@ def main():
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
         server = start(stack, binary, root/"source", 42911, 42912, donor_args, args.source_archival, profile,
                        stop_timeout=args.stop_timeout)
+        # The receiver may already be connected. Observe the short header
+        # window immediately, then check the donor before opening a retry.
         interruption = None
         if args.interrupt_headers:
             interruption = interrupt_headers(root, [recv, server], first_owner, deadline)
         source_watch = [server] if interruption else [recv, server]
         require(await_sink(source_watch, 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
         if declarations:
-            startup_log = (root / "source.log").read_text()
-            for class_id in declarations:
-                require(f"[palw-class-carriage] adopted the declaration for class {class_id} from" in startup_log,
-                        f"donor did not authenticate declaration for {class_id}")
+            check_source_adoption(root, declarations, (root / "source.log").read_text())
         if interruption:
             recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile,
                          label="resumed", stop_timeout=args.stop_timeout, expected_db=receiver_db)

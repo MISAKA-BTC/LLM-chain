@@ -15,6 +15,30 @@ from palw_isolated_peer_history import KILL_WAIT, RESERVE, archival_samples, db_
 
 
 class PeerHistoryTest(unittest.TestCase):
+    def test_published_profile_requires_all_three_pinned_donor_declarations(self):
+        from testnet12_candidate_launcher import PROFILE
+        manifest = (Path(__file__).resolve().parents[3] / "docs/evidence/palw/testnet12-candidate-2b67d21"
+                    / "source-declarations.sha256")
+        entries = [(name.split(".")[0], digest, name)
+                   for digest, name in (line.split() for line in manifest.read_text().splitlines())]
+        self.assertEqual(len(history.check_source_declarations(PROFILE, entries[::-1])), 3)
+        self.assertEqual(history.check_source_declarations(None, []), {})
+        cid, _, name = entries[0]
+        for bad in ([], entries[1:], entries + entries[:1], [(cid, "0"*64, name), *entries[1:]]):
+            with self.subTest(size=len(bad)), self.assertRaises(ValueError):
+                history.check_source_declarations(PROFILE, bad)
+
+    def test_donor_adoption_requires_exact_isolated_file_for_every_class(self):
+        root = Path("/scratch")
+        ids = ["a"*128, "b"*128]
+        lines = [f"[INFO ] [palw-class-carriage] adopted the declaration for class {cid} from {root}/{cid}.declaration"
+                 for cid in ids]
+        good = "\n".join(lines)
+        history.check_source_adoption(root, ids, good)
+        for bad in (lines[0], good + ".old", good.replace("adopted", "refused"), good + "\n" + lines[0]):
+            with self.assertRaisesRegex(ValueError, "authenticate"):
+                history.check_source_adoption(root, ids, bad)
+
     def test_header_interruption_retains_partial_progress_and_clean_exit(self):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp)
