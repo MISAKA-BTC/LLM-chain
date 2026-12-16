@@ -1,0 +1,246 @@
+{
+  "native": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "readers": [
+    "5d92c6ad6bd844e993eba5ef68273022e9c5b94f",
+    "ca4a41877cb4d0215e0380c3f77bd7750c932786"
+  ],
+  "nodeBinarySha256": "ff48531034bc58ed31977bda7417f777b767a8e82dbb7acef43a24d455af0c95",
+  "inventorySha256": "38d80371c06cc78a0c62fae101034f247809e6b2b7be381b309a8010c74a4233",
+  "total": 1353,
+  "inherentIgnores": [
+    "palw_panel::court_outbox::provider_da::tests::court_da_flight_benchmark",
+    "palw_panel::palw_service_public_e2e::tir_frame::recover_tn1_receipt_from_cold_native_db",
+    "palw_tb1_holder::successor_exchange::ready_pairs::tests::compare_ready_pair_latency"
+  ],
+  "holder": {
+    "receiptSha256": "d8257db96e7a1136829506d4e4a6e1073d112196caae1c8fd14e0f0cb726a1cd",
+    "logSha256": "a7fba9a451616e4b63fd3f4dadaaaa49035dbf9f67166d48e9270529699b90ca",
+    "selected": 26,
+    "passed": 26
+  },
+  "previousFailureChecks": {
+    "palw_panel::p2_6_da_accusation_policy::the_tick_runs_every_carrier_site_through_the_one_scheduler_in_tick_order": {
+      "receiptSha256": "7246db37afcf1f581cba980cbed5575a49d785768cdd32f4e42703a705e89f5b",
+      "logSha256": "c2509cb15fc80c8b42151b488c718471627fdee5574303dba792e0a74340761d",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 0.17852633306756616
+    },
+    "palw_panel::palw_service_public_e2e::fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians": {
+      "receiptSha256": "f609944ea6fa9e5bc13ab88a180bdccd9639982f0b23d0681136c0f1de012bee",
+      "logSha256": "8c12d84c18de03f9084a3b3a9ace9feb74f9eaa3e5a224b6d3ceddc40a139363",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 486.8966270830715
+    },
+    "palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_an_honest_framed_claim_is_final_with_its_payment_right": {
+      "receiptSha256": "09406dcef8ab2200497b361020ce243f6289bd6682b17dafceb28245eb6844de",
+      "logSha256": "4045dc102cca084d0ddbfb85fe209795a0479e38364afe85b24e240d24e69710",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 3657.6295705831144
+    },
+    "palw_panel::q7_sampled_and_collector_tests::the_collector_follows_the_licences_and_sampled_precedes_the_memory_check": {
+      "receiptSha256": "ed59f723e5ef581d8655f0d2da88bda0a589b1e94cade51087309d4f869758cb",
+      "logSha256": "3e2d846de62b4bf954e301e456b562dc459ad98b721a0b85cb4324ad2bc05d48",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 0.7945095000322908
+    }
+  },
+  "oldFailureTotal": 13,
+  "remainder": {
+    "selected": 1314,
+    "status": "WAITING",
+    "passed": null
+  },
+  "allNodeTestsPassed": false,
+  "pqVerified": false,
+  "offline": {
+    "46": {
+      "commit": "5d92c6ad6bd844e993eba5ef68273022e9c5b94f",
+      "passed": 768,
+      "groups": [
+        322,
+        394,
+        52
+      ],
+      "sha256": "8e0759db61fec5b0f50767a59462e2f986099d42b16f7218162eeb0cf36b359a",
+      "logSha256": "64faa190dd332905995586f0e61a971bf2a95f0ffb06547dbd4f9375f24b588d",
+      "exit": 0
+    },
+    "47": {
+      "commit": "ca4a41877cb4d0215e0380c3f77bd7750c932786",
+      "passed": 770,
+      "groups": [
+        322,
+        396,
+        52
+      ],
+      "sha256": "3eb12d1f7fd33db26ab8de04d49624b29fa1cfc4b2464d96c0dd9650682e97ec",
+      "logSha256": "025d2eb9ead79efefed6704c5b8b0056fef675eda96ce7ed4bcdb15db93e2962",
+      "exit": 0
+    }
+  },
+  "observerReplay": {
+    "inputsSha256": "f68dbc9ddfcb19f725c37a1053cd66e0604fc81c2b825579e941c1d3a408a301",
+    "native": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "drill": "678f0a1be04e19271efba53b47c13bd6cfe287c7",
+    "readerSources": {
+      "observe_role": "616781a329ebbea7ee599a4599aa0eb7168630cd8f48695f16f9b4ea8758404e",
+      "paid_devnet_resume": "e51b479a8b793042fc4e5923466e69ddf0a037e9b0eb739a46f679053f92f564",
+      "misaka_wrpc_json": "abc03536262f13fe812f01b111f8ea7b27fd8fa1d1f2d9c364c31517d94811ad"
+    },
+    "snapshots": 14,
+    "sequentialReads": 56,
+    "maxFrameBytes": 320861,
+    "maxCourtRows": 91,
+    "maxRoleBindings": 0,
+    "elapsed": 0.2738881250843406,
+    "maxRssBytes": 45744128,
+    "liveProcessGroupVerified": false,
+    "timeMaxRssBytes": 45760512,
+    "peakFootprintBytes": 34095560,
+    "runnerSha256": "40f6b0a7ff531c77f45d465333557eb5ace3680aaf3650e6ea5144d75db59680"
+  },
+  "capacity": {
+    "peakNodesBytes": 9328541696,
+    "largestDrawdownBytes": 3441618944,
+    "laneBytes": 2483027968,
+    "lanes": 4,
+    "requiredMemoryBytes": 27801159936,
+    "estimatedMemoryBytes": 27144193310,
+    "memoryMarginBytes": -656966626,
+    "requiredDiskBytes": 32177635910,
+    "freeDiskBytes": 38561308672,
+    "diskMarginBytes": 6383672762,
+    "belowMinimum": true
+  },
+  "tn1Declared": {
+    "frameIds": 9,
+    "mismatchIds": 7,
+    "overlap": 0,
+    "zeroQuantaWarnings": 21,
+    "noOpinion": 3
+  },
+  "seal": {
+    "sha256": "d6d716661385448ef31dafb5bc03e8c6bebb8fa1326e602e341accf74258344f",
+    "inputs": 131,
+    "legacyTemplates": 44,
+    "testSha256": "087c25ba952676313a14f5fa4cbf3aea36ea09de9fae63ab9c26cfffafeef0ff",
+    "testExit": 0,
+    "deniedMutations": 5,
+    "sessionReserved": false,
+    "launchAuthorized": false
+  },
+  "publicObservation": {
+    "checkpoint": {
+      "block": "05722b31db06c7eb77e12ffb50e9662086d29b60bb781fd7fad8e2cd93f65ad337ba70ba88cdd544c43d4345a2fe29c39d893fe043c55d56ca24f45f8ab6fc37",
+      "parent": "ff9b58b7d210238c58786027283b36c5eb46e94d21582ddb2a2a2844ae09b53ad7ab6784139e71bebb2ea161260126cf30654b4f5666575809d799ad4a78e2b6",
+      "daa": 30923,
+      "blue": 126643,
+      "palwCommitment": "92b4e3084a5c93449fba6dc483d0dcbcbb0212202a445753d798887c1beaf81f8f82ac2d7beaa223b607de45821ce16d844e5c3db3ad87418fa6a3f6fcf367f8",
+      "utxoCommitment": "8ae8d8b43c804e80131649647ac2b3390255a88950a72b73984e72697ebea39f432557c9a122bfb38a60c892100bb71f5d28caf40a87f55bc791ad20c482f5df",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "parentStateRoot": "92b4e3084a5c93449fba6dc483d0dcbcbb0212202a445753d798887c1beaf81f8f82ac2d7beaa223b607de45821ce16d844e5c3db3ad87418fa6a3f6fcf367f8",
+      "parentDaa": 30922
+    },
+    "parent": {
+      "block": "ff9b58b7d210238c58786027283b36c5eb46e94d21582ddb2a2a2844ae09b53ad7ab6784139e71bebb2ea161260126cf30654b4f5666575809d799ad4a78e2b6",
+      "parent": "3626af280e7ae04940b3b44826db00ef18bb5553d15a717f005885a9209f1341c3254c92fef3f61ba37acaba8f80d1017928636419c6ec441f5658603e6d1d29",
+      "daa": 30922,
+      "blue": 126640,
+      "palwCommitment": "d8c37789b5b800809cdfa94ac6bbe393df3828934ca3e96eac9c917ff96afb849462d1877c503c8b87cc434b3b8e5f3b325628de5439c7ccf5c0db43dc6d4662",
+      "utxoCommitment": "297baf5ccc1747289187d2c607ae74654caaedcd46a93e7430c4f4617706062e50d6c618741e077fd7bd810c180b4f1fafad83d8eeff55551cc8584a27209ae3"
+    },
+    "observers": 4,
+    "beforeUtc": "2026-12-16T11:59:46.505421+00:00",
+    "afterUtc": "2026-12-16T11:59:48.815596+00:00",
+    "sameEpochs": true,
+    "settlementVerified": false
+  },
+  "publicDeployment": false,
+  "paidUnattendedNewClaims": 0,
+  "ibd": {
+    "capturedUtc": "2026-12-16T11:59:43.499361+00:00",
+    "receiverDatabase": [
+      2049,
+      6861247
+    ],
+    "controllerSha256": "3f3c2c5075ab733ba0ad7dfa75a9d7c5502ad489acea8faaccce8b2be056f978",
+    "proofReconstructed": true,
+    "transfer": {
+      "scope": "single-transfer-only",
+      "pages": 37,
+      "headerSlots": 49375,
+      "uniqueHeaders": 49150,
+      "encodedBytes": 302519649,
+      "maximumFrameBytes": 8378976,
+      "maximumPerPageProcessReservationBytes": 35017967,
+      "releasedLeases": 148
+    },
+    "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+    "daa": 24338,
+    "logs": {
+      "decl-source.log": {
+        "prefixBytes": 22384570,
+        "prefixSha256": "16a7887099faeb803a6a31a11502715fc45c831eaae4e63bc498563229b09a1d"
+      },
+      "decl-receiver.log": {
+        "prefixBytes": 5702103,
+        "prefixSha256": "cbe63800d25aa05e1458a319fa880831fc64a8e54577a4ea7be725cc3e77433f"
+      },
+      "fresh.log": {
+        "prefixBytes": 1289575,
+        "prefixSha256": "9fc147e3d4b55fe92105314a55fe9fb269f157134d2ae3063da632f08b3a7fb7"
+      }
+    },
+    "matchingFirstThreeSamples": [
+      [
+        "1015",
+        "1",
+        "2026-10-09 20:06:37.000:+0200"
+      ],
+      [
+        "3063",
+        "2",
+        "2026-10-10 04:54:38.000:+0200"
+      ],
+      [
+        "5018",
+        "3",
+        "2026-10-10 12:29:35.000:+0200"
+      ]
+    ],
+    "processed": 220274,
+    "reportedDaaProgress": 100,
+    "controllerExit": null,
+    "ibdSuccessLog": false,
+    "stagingCommitted": true,
+    "fixedPointRecord": false,
+    "restartRecord": false,
+    "publicJoinVerified": false,
+    "declarations": {
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": "4ebc8f249632ef5a64893399c7c25cde260cb4b46418a51672f8b5c40f53394b",
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": "806d26f2a7e1c5d31e1d649689814c7d3af0e72705bb3d7ce0cb8d540ada72f5",
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": "516db5a3dad27337dc04a524d7fc17f2bdeaf0c423908603ef8393887eda388e"
+    },
+    "adopted": [
+      "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01"
+    ],
+    "bodyProgress": [
+      5148,
+      3
+    ],
+    "utxoReceived": 86999,
+    "initialMissingBodies": 220253,
+    "firstDaa": 7392,
+    "lastDaa": 24338,
+    "nodeBinary": "4b1d182a9fdfd3afab1b4c0dc67e5eac45a559ea8226d47e9bd638b7c26d1170",
+    "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2"
+  }
+}
