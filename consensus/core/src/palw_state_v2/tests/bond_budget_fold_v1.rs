@@ -814,6 +814,55 @@ fn a_capital_assignment_is_refused_below_its_fence_and_by_d3_and_counts_once_sea
     }
 }
 
+/// clock45: an empty allocation leaves room for BASE without authorizing it.
+/// Season capital before the common-admission cut, then hold that allocation
+/// fixed while checking the genesis enrollment writer. No BFT vote is simulated.
+#[test]
+fn t12_clock45_base_block_room_and_mining_authorization_are_independent() {
+    use crate::config::params::{PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1, PALW_T12_G14_18400_DAA_V1};
+    use crate::palw_kernel_route_v1::PalwKernelRouteExtrasV1;
+    use crate::palw_producer_v2::{PalwProducerClassHoldV1, palw_lead_model_opportunity_v1, palw_producer_class_hold_v1};
+
+    let mut budget = mirror(PALW_T12_G14_18400_DAA_V1, None);
+    budget.allocation = Some((budget.from_daa, palw_model_bond_allocation_estimate_v1()));
+    let p = params().with_worker_carve_permille(PALW_OVERLAY_WORKER_CARVE_PERMILLE_V1).unwrap().with_bond_budget(Some(budget));
+    let (base, artifact, other) = (h64(1), h64(11), h64(2));
+    let mut objects = register_class_and_bond();
+    objects.push(registration(other, 0, None));
+    let (registered, _) = apply(&PalwChainStateV2::genesis(), &p, &ctx(1, 27_760, 1), &objects, None);
+    let candidate = ctx(5, 29_201, 5);
+    let daa = candidate.daa_score;
+    let extras = PalwTransitionExtrasV1 {
+        kernel_route: Some(PalwKernelRouteExtrasV1 { network_domain: h64(71), ruleset_digest: h64(72), ..Default::default() }),
+        private_common_admission: true,
+        current_protocol_cut: Some(daa),
+        ..Default::default()
+    };
+    for (funded, room) in [(None, true), (Some(other), false), (Some(base), true)] {
+        let assignments = funded.map(|model| assignment(bond_key(1), vec![(model, 700)], 1));
+        let (assigned, _) = apply(&registered, &p, &ctx(2, 27_761, 2), assignments.as_slice(), None);
+        let (seasoning, _) = apply(&assigned, &p, &ctx(3, 28_480, 3), &[], None);
+        let (parent, _) = apply(&seasoning, &p, &ctx(4, 29_200, 4), &[], None);
+        let allocation = parent.bond_budget().unwrap();
+        assert_eq!(allocation.header.allocation.unwrap().index, 15);
+        assert_eq!(allocation.allocation_bootstrapping_v1(), funded.is_none());
+        let expected_units = if funded == Some(base) { 2 * PALW_BUDGET_BLOCK_UNIT_V1 } else { 0 };
+        assert_eq!(allocation.model_blocks_available_v1(&base, daa), expected_units);
+
+        let mut b = TransitionBuilder::new(&parent, &p, false, false, false, false, &extras);
+        palw_kernel_route_fold_v1::ensure_route_header(&mut b, &candidate).unwrap();
+        let check = |state: &PalwChainStateV2, authorized: bool| {
+            let hold = palw_producer_class_hold_v1(state, base, daa, true, extras.current_protocol_cut);
+            let lead = palw_lead_model_opportunity_v1(state, &p, &base, &artifact, false, daa);
+            assert_eq!(hold, (!authorized).then_some(PalwProducerClassHoldV1::MiningAuthorityNotEnrolled));
+            assert_eq!(lead, if room { Ok(()) } else { Err(PalwBudgetRefusalV1::ModelBlockOpportunity) });
+        };
+        check(&b.state, false);
+        common_admission::install_genesis_market(&mut b, base, artifact).unwrap();
+        check(&b.state, true);
+    }
+}
+
 /// epoch25/past.json supplies the four amounts and prior count. The block IDs and
 /// capital are synthetic. The candidate's scheduled subsidy is a fold input even
 /// when a heartbeat's own coinbase subsidy is zero (epoch25/compare.json).
