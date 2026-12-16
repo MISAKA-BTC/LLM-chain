@@ -1,6 +1,6 @@
 # Testnet-12 公開前の確認表
 
-12月17日 01:13 JSTに指示書のハッシュ不変を確認。対象26件、更新後の公開版で解消確認済み0件。**RC1のソースFence、Linuxビルド、初回回帰と旧DBの隔離移行は確認。追加回帰で1件失敗。後続候補の型検査・回帰は未完。未配備。** [5セッションの判定と次の作業](testnet12-sessions-1216.md)
+12月17日 01:34 JSTに指示書のハッシュ不変を確認。対象26件、更新後の公開版で解消確認済み0件。**RC1のソースFence、Linuxビルド、初回回帰と旧DBの隔離移行は確認。追加回帰で1件失敗。後続候補の型検査・回帰は未完。未配備。** [5セッションの判定と次の作業](testnet12-sessions-1216.md)
 
 ## 最小構成での公開前判定
 
@@ -8,9 +8,9 @@
 
 | 必須項目 | 最小構成と合格条件 | 判定 |
 |---|---|---|
-| Linux 型検査・回帰 | d423c70c4 の通常 node・CLI、EVM、関連テスト対象を同一ソースで確認。対象試験名、件数、失敗・除外と終了コードを記録 | 通常 release 成功。[Linux Pythonの初回1エラーと再試験143件成功](../evidence/palw/testnet12-fence-30835-rc1/linux-light-1216.json)。12 GiB未満の一時領域からディスクへ試験用ディレクトリを変更。Rust対象49件とNode・CLIの型検査が終了0。追加の検証スクリプトは別commitで171件成功。全テストの実行は未実施 |
+| Linux 型検査・回帰 | d423c70c4 の通常 node・CLI、EVM、関連テスト対象を同一ソースで確認。対象試験名、件数、失敗・除外と終了コードを記録 | 通常 release 成功。[Linux Pythonの初回1エラーと再試験143件成功](../evidence/palw/testnet12-fence-30835-rc1/linux-light-1216.json)。12 GiB未満の一時領域からディスクへ試験用ディレクトリを変更。Rust対象49件とNode・CLIの型検査が終了0。追加の検証スクリプトは[7eac788b8でLinux対象204件成功](../evidence/palw/testnet12-fence-30835-rc1/review-0136-1217.json)。後続Rust版は待機。全テストの実行は未実施 |
 | 既存 DB の移行・復旧 | 保存済み DB に隔離差分を重ね旧版→候補→再起動→旧版。選択点、親状態、会計、義務、元期限を照合 | [DAA 24,338 の4試行成功](../evidence/palw/testnet12-fence-30835-rc1/linux-offline-1216.json)。現行 DB の復旧準備は別判定 |
-| Fence と4台 | 起動前の同一 profile・選択枝、実行環境と SHA、同期、認可・配賦、既存契約と予約、現行 DB の復元余力。切替後も4台の同じ選択点で state root・UTXO・会計・役務と進行を再取得 | [17:46 JSTの旧版4台](../evidence/palw/testnet12-fence-30835-rc1/preflight-30851.json)でDAA 30,851と停止時保存の概算余力を確認。[21:59のDAA 30,944](../evidence/palw/testnet12-fence-30835-rc1/preflight-30944.json)もMAD2未登録、選択親の履歴8分類0件、認可0/7。[01:14のDAA 31,018](../evidence/palw/testnet12-fence-30835-rc1/preflight-31018.json)でも4台一致、認可0/7。現行DBの停止時保存、復元照合、RC1切替後の検証は未実施 |
+| Fence と4台 | 起動前の同一 profile・選択枝、実行環境と SHA、同期、認可・配賦、既存契約と予約、現行 DB の復元余力。切替後も4台の同じ選択点で state root・UTXO・会計・役務と進行を再取得 | [17:46 JSTの旧版4台](../evidence/palw/testnet12-fence-30835-rc1/preflight-30851.json)でDAA 30,851と停止時保存の概算余力を確認。[21:59のDAA 30,944](../evidence/palw/testnet12-fence-30835-rc1/preflight-30944.json)もMAD2未登録、選択親の履歴8分類0件、認可0/7。[01:36のDAA 31,026](../evidence/palw/testnet12-fence-30835-rc1/preflight-31026.json)でも4台一致、認可0/7。通常CLIで初回登録期限超過を確認。現行DBの停止時保存、復元照合、RC1切替後の検証は未実施 |
 | 1有償モデルの無人運転 | SmolLM2-1.7B の通常 Node・Miner・Panel で同一会期の初回と後継を追う。異なる新規 Claim 連続2件、各 EXEC、独立完全再実行、4台同一 G14 Final、自然受賞・拘束・成熟・決済、POSITION、後継の実開始を照合。未受賞・人手介入を含め全試行を記録 | [検証台帳](../devnet/seven-model-autonomy.md)。新会期は0/2件。2 Job の許可や推論2回だけで合格にしない。BASE は復旧専用。600秒は計測値 |
 | 二重支払い防止・資産保存 | 同一原資の競合・再送・再編で有効支出は最大1件。旧枝支出0。発行、残高、拘束、返金、burn、決済、POSITION を同じ親・同一原資で照合 | [同一DAAの親子2点](../evidence/palw/testnet12-fence-30835-rc1/ledger-30867.json)で4台のvesting保存則と残高が一致。[二重支払い・再編など追加11件](../evidence/palw/testnet12-fence-30835-rc1/award-replay-1217.json)成功。初回メモリ不足、OPV手数料試験の時間切れと未実行の有償受領履歴試験の2件は別途追試。新規有償取引での実動は未達 |
 | Court・GC2・TB1 | 有効な受付契約で共有枠と上限、元期限、VSS、反証・裁定、再編時の巻戻しと再適用、既存予約の保護を最小件数で確認 | LinuxでCourtの期限・予約と再起動、GC2の再編、TB1の共有枠とVSS境界の対象回帰成功。新会期の実動は未達 |
