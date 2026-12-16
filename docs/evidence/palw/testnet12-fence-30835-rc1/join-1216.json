@@ -1,0 +1,155 @@
+{
+  "incident": {
+    "connectedPublicPeers": 2,
+    "phase": "headers-proof-requested",
+    "responseBytes": 502155152,
+    "receiverLimitBytes": 335544320,
+    "synced": false,
+    "virtualDaa": 0
+  },
+  "sourceFix": "b6d5747da0c96de4f902cad396ce1f665a98d7c6",
+  "legacy": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+  "rc": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "macNative": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "macTransportOnly": [
+    {
+      "testCommit": "0e4505962f7f0cc802b9d229145be90736de64ca",
+      "slots": 64000,
+      "distinctHeaders": 1,
+      "exit": 0,
+      "logSha256": "2ddb17c58db4a836b70b6e99f39fe8ce8e391a3891924db9e75b66556d3ede67",
+      "testExecutable": "6d9272e2832bef0d20f68497ce18bf69fd7a78acdecb6f9dd78bcbc775676923",
+      "pages": 65,
+      "totalEncoded": 542082580,
+      "maxFrame": 8376870,
+      "hashes": [
+        "86a3f7ddf48f8dc711bf7e1d66db29ced61c7df2b3e30373b2d3d3af1b6b7768",
+        "329cb5cfb9acaa6b148d87233de6d0f888a1c700859ef21d80aa3c0f83e94d9e",
+        "7b3cd0f7f717cc19cf8a3bc5fa8a72fbfc08dace60fbc8bf4af66a081683babe",
+        "aca04193c41b42e2dc4f0464e730b652d6204bf03886ee8f52b8382874b9a4d3",
+        "6d9272e2832bef0d20f68497ce18bf69fd7a78acdecb6f9dd78bcbc775676923"
+      ],
+      "seconds": 2.27,
+      "peakRss": 35274752
+    },
+    {
+      "testCommit": "d75edda51514ec27e5933f776e77b96846900cb6",
+      "slots": 64000,
+      "distinctHeaders": 997,
+      "exit": 0,
+      "logSha256": "9aaa2334546b26eac37c4d19906fdf8df3c95b99905366e81ec0ae94b57b3951",
+      "testExecutable": "5892a119f9d87d12eec4d8e7c48c3f0e6fbd3dd90ee180ea6032f968d8740842",
+      "pages": 65,
+      "totalEncoded": 542266130,
+      "maxFrame": 8379707,
+      "hashes": [
+        "7a4acf2e2641b8c4a2a27b6666c1bcf4eba81f73cf34b448266060071b40c33b",
+        "329cb5cfb9acaa6b148d87233de6d0f888a1c700859ef21d80aa3c0f83e94d9e",
+        "7b3cd0f7f717cc19cf8a3bc5fa8a72fbfc08dace60fbc8bf4af66a081683babe",
+        "aca04193c41b42e2dc4f0464e730b652d6204bf03886ee8f52b8382874b9a4d3",
+        "5892a119f9d87d12eec4d8e7c48c3f0e6fbd3dd90ee180ea6032f968d8740842"
+      ],
+      "seconds": 2.26,
+      "peakRss": 54099968
+    }
+  ],
+  "macOtherChecks": [
+    {
+      "test": "kaspa_p2p_flows-7415b9cb9c6e5456",
+      "sha256": "4f0dcbed0a9fb95531509059f6ec0cf5007042a18aa21c6b19508c9c6556e6d0",
+      "count": 3
+    },
+    {
+      "test": "kaspa_p2p_lib-0aafc6e60719216a",
+      "sha256": "f42b485624689b39bc1044160c51e143499b1aa0dac852140b711a415e5b4dd3",
+      "count": 7
+    }
+  ],
+  "linuxRustAttempt": {
+    "exit": 241,
+    "detail": "intentionally terminated own test compile after detecting different consensus-core EVM features"
+  },
+  "publicRollout": false,
+  "liveOversizeVerified": false,
+  "publicJoinVerified": false,
+  "linuxIsolated": {
+    "controllerExit": 1,
+    "logs": {
+      "source-exit.json": "7978b7be930f85595a2c1618a80c50de570aa2bf592f1d0a658f9790f8b867cb",
+      "namespace.json": "d7f8a1dbbac84e77df067a031a1534052f5d4caa47dfc7b87c74d0c9d4f30d3e",
+      "probe.log": "94625c8011bd564ecd53f41bc78190c06be8291b61559e68a2efd7e615fdb2b8",
+      "overlay.json": "0d2b9734b7010d3bdfdce4c84d980e9b0d266e1762419e84b0863e35f934b763",
+      "fresh.log": "9fc147e3d4b55fe92105314a55fe9fb269f157134d2ae3063da632f08b3a7fb7",
+      "probe.py": "ee488c878af8ea1d03ff419d53d401a12a517b4d581da8e95a748b903c90de7a",
+      "fresh-exit.json": "83926682b8fe2aa632be4f5aa903c4da0c02acb5caa843841f7ec5c263a2d4d0",
+      "probe.exit": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865",
+      "source-pin.json": "2a5b4199e6d78924a03fa6b02099cd6dfca8dfbf2b700893dfb3304e752ac750",
+      "source.log": "5404094bc37739855ac685e43d4686e44dd8b41d24a7cb6c66f615140ce0b867"
+    },
+    "reason": "TimeoutError: sink",
+    "proofReconstructed": true,
+    "transport": {
+      "scope": "single-transfer-only",
+      "pages": 37,
+      "headerSlots": 49375,
+      "uniqueHeaders": 49150,
+      "encodedBytes": 302519649,
+      "maximumFrameBytes": 8378976,
+      "maximumPerPageProcessReservationBytes": 35017967,
+      "releasedLeases": 148
+    },
+    "processedHeaders": 138563,
+    "daaProgress": 56,
+    "pin": {
+      "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+      "blue": 108907,
+      "daa": 24338,
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "palwCommitment": "c5be645dfea3ccfff326406cccf03b955b1d11cd41355558b180931773d0e95bb41c7699c0747a66307e245951988501652a3dc88e56f7c4881942156dcf1d59",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "parent": "b257675da8d3fcbbe7ad8495497ed87834743b4fa92339d1346037ff5e910325765eeaaa352fd225074f209924caf2c2f3e132fda279e4955932f510c4d0d0a4",
+      "parentState": "c5be645dfea3ccfff326406cccf03b955b1d11cd41355558b180931773d0e95bb41c7699c0747a66307e245951988501652a3dc88e56f7c4881942156dcf1d59",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "utxoCommitment": "28cbb7ba3950fbb026782f1308fe15cc171d8c099dff67696b6bd4aa0b0a0f4a986ec55e3820846929e733958a51dbfb58dc9fa92fd9c7ba89324429ea229947"
+    },
+    "receiverRestarted": false,
+    "reachedPin": false,
+    "verified": false,
+    "nodeBinary": "4b1d182a9fdfd3afab1b4c0dc67e5eac45a559ea8226d47e9bd638b7c26d1170",
+    "stop": {
+      "fresh": {
+        "requested": true,
+        "timedOut": false,
+        "forced": false,
+        "groupRemaining": false,
+        "returncode": 0,
+        "dbBefore": [
+          2049,
+          6861247
+        ],
+        "dbAfter": [
+          2049,
+          6861247
+        ],
+        "elapsedNs": 13850528965
+      },
+      "source": {
+        "requested": true,
+        "timedOut": false,
+        "forced": false,
+        "groupRemaining": false,
+        "returncode": 0,
+        "dbBefore": [
+          55,
+          6862098
+        ],
+        "dbAfter": [
+          55,
+          6862098
+        ],
+        "elapsedNs": 3670901650
+      }
+    }
+  },
+  "readerCommit": "b640505687518f1a3d3c42a7e00570e00490b4e7"
+}
