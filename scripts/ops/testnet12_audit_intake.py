@@ -14,11 +14,16 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 NAMES = ("TESTNET12_DEVNET_FIXES.md", "TESTNET12_DEVNET_HANDOFF.md", "TESTNET12_PUBLIC_BUGS.md")
 ISSUE = re.compile(r"(?<![A-Z0-9-])T12-[A-Z0-9]+-\d{3,}(?![A-Z0-9-])")
 AUDIT = Path(__file__).resolve().parents[2] / "docs/maintenance/testnet12-independent-audit.md"
+
+
+class CaptureChanged(ValueError):
+    """The three files did not form one consistent remote snapshot."""
 
 
 def capture(host, identity):
@@ -32,12 +37,31 @@ def capture(host, identity):
         return subprocess.check_output([*ssh, "--", host, "cd /root/t12-public-audit && " + cmd], timeout=30)
 
     check = "sha256sum " + " ".join(NAMES)
-    before = get(check)
+    def digests():
+        raw = get(check)
+        pattern = "".join(r"[0-9a-f]{64}  " + re.escape(name) + "\n" for name in NAMES)
+        if not re.fullmatch(pattern.encode(), raw):
+            raise ValueError("invalid remote audit checksum list")
+        return raw
+
+    before = digests()
     current = {name: get("cat " + name) for name in NAMES}
     expected = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in current.items())
-    if before != expected.encode() or before != get(check):
-        raise ValueError("public audit changed during capture, retry")
+    if before != expected.encode() or before != digests():
+        raise CaptureChanged("public audit changed during capture, retry")
     return current
+
+
+def acquire(root, host, identity):
+    # Repeat only the remote read, never local history checks or acknowledgement.
+    try:
+        current = capture(host, identity)
+        attempts = 1
+    except CaptureChanged:
+        print("Remote audit changed during transfer. Discarding all three files and retrying once.", file=sys.stderr)
+        current = capture(host, identity)
+        attempts = 2
+    return dict(record(root, current), captureAttempts=attempts)
 
 
 def inventory(files):
@@ -164,7 +188,7 @@ def main():
     with (root / "intake.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = (acknowledge(root, args.acknowledge) if args.acknowledge is not None
-                  else record(root, capture(args.host, args.identity)))
+                  else acquire(root, args.host, args.identity))
         print(json.dumps(result, indent=2))
 
 

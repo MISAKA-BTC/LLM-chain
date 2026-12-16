@@ -42,10 +42,55 @@ class Intake(unittest.TestCase):
                 intake.record(root, files)
             self.assertEqual((root / "latest.json").read_bytes(), old)
 
+    def test_changed_remote_restarts_all_reads_and_records_only_the_stable_set(self):
+        def transfer(data, after=None):
+            sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name in intake.NAMES).encode()
+            return [sums, data, data, data, after or sums]
+
+        mixed = transfer(b"T12-IBD-001", transfer(b"changed")[0])
+        stable = transfer(b"T12-RPC-026")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(intake.subprocess, "check_output", side_effect=mixed + stable) as get:
+                result = intake.acquire(root, "audit", None)
+            self.assertEqual(get.call_count, 10)
+            self.assertEqual(result["captureAttempts"], 2)
+            self.assertEqual(result["added"], ["T12-RPC-026"])
+            self.assertEqual(len(result["pendingReview"]), 1)
+            prior = (root / "latest.json").read_bytes()
+            with patch.object(intake.subprocess, "check_output", side_effect=mixed * 2) as get:
+                with self.assertRaises(intake.CaptureChanged):
+                    intake.acquire(root, "audit", None)
+            self.assertEqual(get.call_count, 10)
+            self.assertEqual((root / "latest.json").read_bytes(), prior)
+
+    def test_other_acquisition_errors_are_not_hidden_by_retry(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(intake, "capture", side_effect=OSError("read")) as get:
+            with self.assertRaises(OSError):
+                intake.acquire(Path(tmp), "audit", None)
+            self.assertEqual(get.call_count, 1)
+            self.assertFalse((Path(tmp) / "latest.json").exists())
+
     def test_inconsistent_remote_digest_fails(self):
-        with patch.object(intake.subprocess, "check_output", return_value=b"wrong"):
-            with self.assertRaisesRegex(ValueError, "changed during capture"):
-                intake.capture("audit", None)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            intake.subprocess, "check_output", return_value=b"wrong"
+        ) as get:
+            with self.assertRaisesRegex(ValueError, "invalid remote"):
+                intake.acquire(Path(tmp), "audit", None)
+            self.assertEqual(get.call_count, 1)
+            self.assertFalse((Path(tmp) / "latest.json").exists())
+
+    def test_busy_store_prevents_both_capture_and_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as tmp, (Path(tmp) / "intake.lock").open("a") as lock:
+            intake.fcntl.flock(lock, intake.fcntl.LOCK_EX | intake.fcntl.LOCK_NB)
+            for mode in (["--host", "audit"], ["--acknowledge", "0" * 64]):
+                with patch("sys.argv", ["intake", "--store", tmp, *mode]), patch.object(
+                    intake, "acquire"
+                ) as get, patch.object(intake, "acknowledge") as ack, patch.object(intake.os, "umask"):
+                    with self.assertRaises(BlockingIOError):
+                        intake.main()
+                    get.assert_not_called()
+                    ack.assert_not_called()
 
     def test_repeated_capture_preserves_unread_revisions_and_missing_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -115,6 +160,6 @@ class Intake(unittest.TestCase):
     def test_remote_changed_after_last_download(self):
         data = b"T12-IBD-001\n"
         before = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name in intake.NAMES)
-        with patch.object(intake.subprocess, "check_output", side_effect=[before.encode(), data, data, data, b"changed"]):
+        with patch.object(intake.subprocess, "check_output", side_effect=[before.encode(), data, data, data, before.replace(hashlib.sha256(data).hexdigest(), "0" * 64).encode()]):
             with self.assertRaisesRegex(ValueError, "changed during capture"):
                 intake.capture("audit", None)
