@@ -78,10 +78,23 @@ def audit_transfer(source_log, receiver_log):
                 sender=sent, receiver=received, fullSyncVerified=False, publicJoinVerified=False)
 
 
+def check_budget(root, cfg, *, starting=False):
+    import testnet12_offline_db_migration as m
+
+    available = int(next(row.split()[1] for row in Path("/proc/meminfo").read_text().splitlines()
+                         if row.startswith("MemAvailable:"))) * 1024
+    free = m.check_space(root, cfg)
+    require(free >= 64 << 30 and available >= (16 if starting else 6) << 30, "isolated peer resource reserve")
+
+
 def exercise(root, cfg, declarations, parent):
     import palw_isolated_peer_history as peer
     import testnet12_offline_db_migration as m
 
+    def guard():
+        check_budget(root, cfg)
+
+    check_budget(root, cfg, starting=True)
     m.prepare_process_limits()
     backup = Path(cfg["backup"])
     m.save(root / "namespace.json", m.isolated(parent, backup))
@@ -105,7 +118,7 @@ def exercise(root, cfg, declarations, parent):
         donor.append(f"--palw-class-carriage={cid}:{path}")
 
     def start(owner, directory, p2p, label, peers):
-        m.check_space(root, cfg)
+        guard()
         args = flags + peers + [f"--evm-rpc-listen=127.0.0.1:{p2p+4}", f"--rpclisten-borsh=127.0.0.1:{p2p+3}"]
         return peer.start(owner, binary, directory, p2p, p2p+1, args, label == "source", profile, label=label,
                           expected_db=peer.db_identity(directory), stop_timeout=cfg["shutdownTimeoutSeconds"])
@@ -115,16 +128,16 @@ def exercise(root, cfg, declarations, parent):
     with ExitStack() as servers:
         server = start(servers, app, 42911, "source", donor)
         deadline = time.monotonic() + cfg["startupTimeoutSeconds"]
-        peer.await_sink([server], 42912, root, deadline, cp["block"])
+        peer.await_sink([server], 42912, root, deadline, cp["block"], guard=guard)
         m.active_db_used(server.pid, app / m.DATA_DIRECTORY)
         require(peer.pinned(42912, cp["block"]) == pin, "donor differs from checkpoint")
         peer.check_source_adoption(root, [cid for cid, _, _ in declarations], (root / "source.log").read_text())
         m.save(root / "source-pin.json", pin)
         with ExitStack() as clients:
             child = start(clients, receiver, 42921, "receiver", ["--connect=127.0.0.1:42911"])
-            observed = peer.interrupt_headers(root, [child, server], clients, time.monotonic()+1800)
+            observed = peer.interrupt_headers(root, [child, server], clients, time.monotonic()+1800, guard=guard)
         require(server.poll() is None and peer.pinned(42912, cp["block"]) == pin, "donor changed during transfer")
-    m.check_space(root, cfg)
+    guard()
     require(m.sha(backup / "files.json") == cfg["backupManifestSha256"]
             and m.verify_tree(backup / "datadir", m.read(backup / "files.json")) == overlay["bytes"], "donor changed")
     result = audit_transfer(root / "source.log", root / "receiver.log")

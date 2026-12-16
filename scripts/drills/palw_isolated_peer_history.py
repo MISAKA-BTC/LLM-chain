@@ -30,8 +30,10 @@ def rpc(port, method, params=None):
         return client.call(method, params)
 
 
-def await_sink(processes, port, scratch, deadline, expected=None):
+def await_sink(processes, port, scratch, deadline, expected=None, *, guard=None):
     while time.monotonic() < deadline:
+        if guard is not None:
+            guard()
         for proc in processes:
             require(proc.poll() is None, f"node {proc.pid} exited {proc.returncode}")
         require(shutil.disk_usage(scratch).free > RESERVE, "reached 12 GiB free-space floor")
@@ -74,12 +76,14 @@ def check_interrupted_log(log, pre_stop_bytes):
     require(offset >= pre_stop_bytes and partial, "missing pre-stop header evidence")
 
 
-def interrupt_headers(root, processes, owner, deadline):
+def interrupt_headers(root, processes, owner, deadline, *, guard=None):
     """Stop only the owned fresh receiver and reject a completed header phase."""
     log = root / "receiver.log"
     with log.open("rb") as stream:
         pending = b""
         while time.monotonic() < deadline:
+            if guard is not None:
+                guard()
             require(all(p.poll() is None for p in processes), "a peer exited before header interruption")
             require(shutil.disk_usage(root).free > RESERVE, "reached 12 GiB free-space floor")
             chunk = stream.read(65536)

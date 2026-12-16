@@ -102,6 +102,7 @@ class Transfer(unittest.TestCase):
                 mocks.enter_context(patch.object(peer, name))
             copy = mocks.enter_context(patch.object(peer, "copy_database"))
             mocks.enter_context(patch.object(peer, "pinned", return_value=pin))
+            budget = mocks.enter_context(patch.object(transfer, "check_budget"))
             mocks.enter_context(patch.object(transfer.os, "statvfs", return_value=Mock(f_flag=1)))
             mocks.enter_context(patch.object(Path, "is_mount", return_value=True))
             closed = []
@@ -110,7 +111,8 @@ class Transfer(unittest.TestCase):
                 owner.callback(closed.append, label)
                 return Mock(pid=dict(source=9, receiver=10)[label], poll=Mock(return_value=None))
 
-            def interrupt(root, procs, owner, deadline):
+            def interrupt(root, procs, owner, deadline, *, guard):
+                guard()
                 self.assertEqual([p.pid for p in procs], [10, 9])
                 owner.close()
                 self.assertEqual(closed, ["receiver"])
@@ -126,7 +128,41 @@ class Transfer(unittest.TestCase):
             report = transfer.exercise(root, cfg, [], 7)
             self.assertEqual(report["pin"], pin)
             self.assertEqual(spawn.call_count, 2)
+            self.assertEqual(budget.call_count, 5)
+            self.assertEqual(budget.call_args_list[0].kwargs, dict(starting=True))
             copy.assert_called_once_with(None, root / "receiver")
             self.assertEqual([(x.args[6], "--yes" in x.args[5]) for x in spawn.call_args_list],
                              [(True, True), (False, False)])
             self.assertFalse((root / "verified.json").exists())
+
+    def test_preserve_host_reserve_at_start_and_during_transfer(self):
+        import testnet12_offline_db_migration as migration
+        from testnet12_ibd_transfer import check_budget
+
+        with patch.object(migration, "check_space", return_value=64 << 30) as space, patch.object(Path, "read_text") as mem:
+            for start, gib in ((True, 16), (False, 6)):
+                mem.return_value = f"MemAvailable: {gib << 20} kB"
+                check_budget(Path("."), {}, starting=start)
+                mem.return_value = f"MemAvailable: {(gib << 20)-1} kB"
+                with self.assertRaisesRegex(ValueError, "reserve"):
+                    check_budget(Path("."), {}, starting=start)
+            mem.return_value = "MemAvailable: 33554432 kB"
+            space.return_value -= 1
+            with self.assertRaisesRegex(ValueError, "reserve"):
+                check_budget(Path("."), {})
+
+    def test_waits_stop_at_resource_threshold(self):
+        from time import monotonic
+        import palw_isolated_peer_history as peers
+
+        def stop():
+            raise ValueError("insufficient reserve")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(peers, "rpc") as rpc:
+            root = Path(tmp)
+            (root / "receiver.log").touch()
+            with self.assertRaisesRegex(ValueError, "insufficient reserve"):
+                peers.await_sink([], 42912, root, monotonic()+3, guard=stop)
+            with self.assertRaisesRegex(ValueError, "insufficient reserve"):
+                peers.interrupt_headers(root, [], None, monotonic()+3, guard=stop)
+            rpc.assert_not_called()
