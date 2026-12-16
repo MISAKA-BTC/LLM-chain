@@ -131,6 +131,193 @@ def inventory(run, candidate):
     return sources
 
 
+# Native fee_description purposes, in the same order as the finite worker grants.
+QUOTE_FEES = {
+    'registrationAndProgram': ('registration-0', 'registration-1'),
+    'original': ('miner-0', 'miner-1', 'miner-2'),
+    'supplierPublication': ('supplier-publication',),
+    'panelPayeeDirections': ('panel-direction-0', 'panel-direction-1', 'panel-direction-2'),
+}
+FOLLOWER_FEES = {'replay': 'selectedReplayAndResponsibility', 'final': 'final', 'award': 'award'}
+
+
+def two_job_budget(plan):
+    """Check the 321-output isolated budget, including caps that overlap allocations."""
+    money, fees, liability = plan['money'], plan['feeLimits'], plan['liability']
+    def amount(row, key):
+        return integer(row[key], key)
+    groups = {k: amount(money, k) for k in ('job40', 'genesisModelFundingAndClose8', 'initial65', 'candidateFeeRoots208')}
+    allocated = sum(groups.values())
+    count = amount(money, 'feeOutputs')
+    split = count * amount(money, 'splitFeesSompiEach')
+    require(count == 321 and allocated == amount(money, 'maximumTotalReallocationSompi')
+            and split == amount(money, 'allSplitFeesMaximum'), 'allocation or split budget differs')
+    require(len(plan['jobs']) == 2 and [integer(j['slot'], 'job slot') for j in plan['jobs']] == [0, 1]
+            and len({integer(j['producer'], 'producer') for j in plan['jobs']}) == 2
+            and all(integer(j['selectedPanelSeats'], 'panel seats') == 1 for j in plan['jobs']),
+            'two distinct funded jobs required')
+    cases = 2 * sum(amount(liability, k) for k in ('minerPerJob', 'selectedPanelPerJob', 'supplierPerJob'))
+    require(cases == amount(liability, 'combinedTwoJobMaximum') == amount(money, 'contingentTwoClaimLiability'),
+            'two-claim exposure differs')
+    require(36 * amount(fees, 'job36NonResponseCarrierFeePerInput') == amount(fees, 'jobOrdinaryFeeMaximumFor36')
+            and 2 * amount(liability, 'supplierResponseFeesMaxEach') == amount(fees, 'supplierTwoFeeUpperBound')
+            and 65 * amount(fees, 'initialRolePerFeeRoot') == amount(fees, 'dutyFeeUpperBoundFor65')
+                == amount(money, 'initial65ServiceFeeCapWithinNominal')
+            and 208 * amount(fees, 'successorPerFeeRoot') == amount(fees, 'successorTotalAllEightFunded')
+                == amount(money, 'candidateRoleFeeMaximumWithinNominal')
+            and 104 * fees['successorPerFeeRoot'] == amount(fees, 'successorTotalOnlyFourEligible')
+                == amount(money, 'selectedFourRoleFeeMaximumWithinNominal'), 'aggregate fee caps differ')
+    bootstrap = fees['maxBootstrapCarrierFees']
+    require(len(bootstrap) == 6 and sum(amount(bootstrap, k) for k in bootstrap)
+            + 2 * amount(fees, 'maxProviderCloseFeeEach') == amount(fees, 'maximumBootstrapAndTwoCloseFeesTotal'),
+            'bootstrap carrier fee caps differ')
+    dedicated = money['additionalTwoDedicatedGenesisInputFees']
+    require(set(dedicated) == {'modelBinding', 'initialCertificate'} and
+            amount(money, 'sourceSpendSompi') == amount(fees, 'sourceProducerSpends') == amount(money, 'externalDepositSompi') == 0,
+            'unexpected external or producer spend')
+    return dict(allocationsIncludingSplit=allocated + split, committee=amount(money, 'committeeBond4'),
+                capital=amount(money, 'modelCapital'), roles=8 * amount(money, 'roleExposureSompiPerSeat'),
+                twoClaims=cases, external=0, dedicatedGenesisFees=sum(amount(dedicated, k) for k in dedicated))
+
+
+def pinned_plan(run, candidate):
+    raw = (run/'unsigned-next-stage-authorization-plan.json').read_bytes()
+    plan = json.loads(raw)
+    require(hashlib.sha256(raw).hexdigest() == candidate['approvedPlanSha256']
+            and plan['genesis'] == candidate['genesis'] and plan['manifestSha256'] == candidate['profile'][2]
+            and plan['consensusParams'] == candidate['params'] and plan['consensusSchedule'] == candidate['schedule'],
+            'different fee plan or consensus profile')
+    return plan
+
+
+def bind_two_job_fees(run, candidate, sources):
+    """Join the sealed plan, per-purpose allocations and four-observer input inventory."""
+    plan = pinned_plan(run, candidate)
+    funding = read(run/'initial-setup/complete-321-funding-plan.json')
+    worker = read(run/'miner-worker-preparation/requirements-v2.json')
+    require(integer(funding['totalOutputCount'], 'funding count') == 321 and candidate['approvedPlanSha256'] == funding['approvedPlanSha256']
+            and plan['genesis'] == candidate['genesis'] == funding['genesis'] == worker['genesis'],
+            'unbound fee plan or genesis')
+    exposure = two_job_budget(plan)
+    grants = {r['label']: r for r in funding['requirements']}
+    require(len(grants) == len(funding['requirements']) == 321, 'duplicate or missing planned funding label')
+    receipts = {r['sourceLabel']: (key, r) for key, r in sources.items()}
+    require(len(receipts) == len(sources) == 313, 'duplicate or missing worker/holder source label')
+    limits = plan['feeLimits']
+    for group, field, count in (('job40', 'job40', 40), ('initial65', 'initial65', 65),
+                                ('successor208', 'candidateFeeRoots208', 208), ('model8', 'genesisModelFundingAndClose8', 8)):
+        rows = [r for r in grants.values() if r['group'] == group]
+        require(len(rows) == count and sum(integer(r['allocationTargetSompi'], 'allocation', 1) for r in rows)
+                == plan['money'][field], 'allocation count or total differs for ' + group)
+        if group == 'model8':
+            require({r['stage'] for r in rows} == set(limits['maxBootstrapCarrierFees']) |
+                    {'providerCloseBlue', 'providerCloseGreen'}, 'missing or duplicated bootstrap or close')
+        for row in rows:
+            label = row['label']
+            if group == 'model8':
+                cap = (limits['maxProviderCloseFeeEach'] if row['stage'] in ('providerCloseBlue', 'providerCloseGreen')
+                       else limits['maxBootstrapCarrierFees'][row['stage']])
+            else:
+                _, coin = receipts[label]
+                expected = label if group != 'successor208' else f"holder2.node{integer(row['bondIndex'], 'bond')+1}.{row['packet']}"
+                require(coin['label'] == expected and coin['amountSompi'] == row['allocationTargetSompi']
+                        and coin['address'] == row['address'], 'funding source changed owner, value or purpose')
+                if group == 'job40':
+                    continue
+                cap = limits['initialRolePerFeeRoot' if group == 'initial65' else 'successorPerFeeRoot']
+            require(0 < integer(row['feeCapSompi'], 'purpose cap') == cap < row['allocationTargetSompi'],
+                    'role or bootstrap cap differs')
+    require(len(worker['roles']) == 2 and len(worker['requirements']) == 40, 'missing worker funding requirements')
+    terms = {r['label']: r for r in worker['requirements']}
+    result = {}
+    for job, role in zip(plan['jobs'], worker['roles']):
+        require(integer(role['owner'], 'owner') == job['producer'] and integer(role['slot'], 'slot') == job['slot']
+                and integer(role['supplierBond'], 'supplier') == integer(job['supplier'], 'supplier'),
+                'different worker or supplier')
+        for stage, count in ([(stage, len(names)) for stage, names in QUOTE_FEES.items()]
+                             + [(stage, 3) for stage in FOLLOWER_FEES.values()] + [('supplierResponse', 2)]):
+            for index in range(count):
+                label = f"owner{role['owner']}.{stage}.{index}"
+                term, grant = terms[label], grants[label]
+                cap = (limits[('serviceResponseFeePerTurn', 'serviceReferenceFeePerTurn')[index]]
+                       if stage == 'supplierResponse' else limits['job36NonResponseCarrierFeePerInput'])
+                require(grant['group'] == 'job40' and integer(grant['slot'], 'grant slot') == role['slot']
+                        and integer(term['owner'], 'owner') == role['owner'] and term['stage'] == stage
+                        and 0 < integer(term['feeCapSompi'], 'worker cap') == cap < term['allocationTargetSompi']
+                        and all(type(term[k]) is type(grant[k]) and term[k] == grant[k] for k in
+                                ('owner','stage','address','payerKeyFile','feeCapSompi','allocationTargetSompi')),
+                        'worker fee differs from its planned signer, purpose or limit')
+                key, coin = receipts[label]
+                require(coin['purpose'] == stage, 'worker purpose differs')
+                result[key] = (role['slot'], stage, index, cap, coin['amountSompi'], term['payerKeyFile'])
+    return result, exposure
+
+
+def check_successor_caps(payer, original, per_action):
+    require(len(original) == 26 and integer(payer['maximum_actions'], 'successor actions', 1) <= len(original)
+            and integer(payer['maximum_fee_per_action_sompi'], 'successor action', 1) <= per_action
+            and integer(payer['maximum_total_fees_sompi'], 'successor fees', 1) <= len(original) * per_action
+            and integer(payer['maximum_reserved_input_sompi'], 'reserved inputs', 1) <= sum(v for _, v in original),
+            'successor authorization exceeds funded actions or limits')
+
+
+def check_supplier_fees(worker, plan, bindings):
+    path = checked_file(worker['manifest'])
+    series = read(path)
+    require(series['genesis'] == plan['genesis'] and len(series['assignments']) == 2, 'wrong supplier series')
+    required = set()
+    for slot, entry in enumerate(series['assignments']):
+        request = read(path.parent / entry['mine_request'])
+        op = request['operation']
+        supplier = op['supplier']
+        inputs, fees = supplier['response_inputs'], supplier['response_fees']
+        require(integer(request['slot'], 'miner slot') == slot and op['stage'] == 'mine'
+                and len(inputs) == len(fees) == 2 and supplier['reuse_response_change'] is True
+                and integer(supplier['max_until_exclusive'], 'supplier deadline', 1)
+                    == integer(plan['jobs'][slot]['supplierMaxUntilExclusive'], 'approved supplier deadline', 1)
+                and integer(supplier['principal'], 'supplier principal', 1) == plan['liability']['supplierPerJob']
+                and integer(supplier['maximum_total_fee'], 'supplier total', 1) <= plan['liability']['supplierResponseFeesMaxEach'],
+                'supplier terms differ from two-job funding')
+        for index, (source, fee) in enumerate(zip(inputs, fees)):
+            key = point(source)
+            binding = bindings.get(key)
+            require(binding and binding[:4] == (slot, 'supplierResponse', index, integer(fee, 'response fee', 1))
+                    and binding[5] == supplier['signer_seed'], 'wrong supplier response input, fee or signer')
+            required.add(key)
+    require(len(required) == 4, 'supplier response inputs repeat')
+    return required
+
+
+def check_quote_fees(jobs, bindings):
+    expected = {(slot, QUOTE_FEES[stage][i]): (point_id, cap, value)
+                for point_id, (slot, stage, i, cap, value, _) in bindings.items() if stage in QUOTE_FEES}
+    for n, job in enumerate(jobs):
+        slot = integer(job['slot'], 'quote slot')
+        require(slot == n, 'unexpected quoted slot')
+        for f in job['funding']:
+            actual = point(f['outpoint']), integer(f['maximumFeeSompi'], 'quoted cap'), integer(f['inputSompi'], 'input')
+            require(expected.pop((slot, f['purpose']), None) == actual, 'unapproved fee purpose, payer or maximum')
+    require(not expected, 'missing quoted fee purpose')
+
+
+def check_follower_fees(worker, details, bindings):
+    slot = integer(details['slot'], 'follower slot')
+    stage = FOLLOWER_FEES[details['stage']]
+    request = read(checked_file(worker['request']))
+    operation = request['operation']
+    require(operation['stage'] == details['stage'] and integer(request['slot'], 'request slot') == slot,
+            'follower fee request changed')
+    fees = list(operation['fees'])
+    if details['stage'] == 'replay':
+        fees.append(operation['responsibility']['fee'])
+    require(len(fees) == len(details['fundingInputs']) == 3
+            and {point(f['point']) for f in fees} == {point(p) for p in details['fundingInputs']},
+            'different inspected follower inputs')
+    for index, fee in enumerate(fees):
+        require(bindings.get(point(fee['point'])) == (slot, stage, index, integer(fee['fee_cap'], 'follower cap'),
+                integer(fee['output']['value'], 'follower value'), fee['payer_seed']), 'unapproved follower fee or signer')
+
+
 def quoted_series(report, checkpoint, expected_jobs):
     require(report['outcome'] == 'finite_series_unsigned_preflight' and report['signatures'] == 0
             and report['privateKeyReads'] == 0 and report['submitted'] is False, 'not a native unsigned quote')
@@ -552,20 +739,27 @@ def fresh_ledgers(peers, pin, sources, requested):
     return dict(selectedQuoteInputs=len(requested),block=pin['checkpoint']['block'])
 
 
-def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
+def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data, fee_bindings=None, candidate=None):
     launch,nodes,_,_,all_details=launch_data
+    responses = set()
+    if fee_bindings is not None:
+        series, = [w for w in launch['workers'] if w['command'] == 'mine-paid-series']
+        responses = check_supplier_fees(series, pinned_plan(run, candidate), fee_bindings)
     required=set()
     for item,details in zip(launch['workers'],all_details):
         if item['command']!='follow-paid-claim':
             continue
         require(details['stage'] in ('replay','final','award') and details['fundingInputs'],'missing inspected role funding')
+        if fee_bindings is not None:
+            check_follower_fees(item, details, fee_bindings)
         required.update(point(p) for p in details['fundingInputs'])
         output=Path(item['outputPacket'])
         require(not output.exists() and output.parent.is_dir(),'fresh role outbox is absent or already contains a signed packet')
         require(integer(item['watchUntilDaa'],'watch deadline')>checkpoint['daa'],'follower deadline passed')
     holder_roots={k for k,row in candidates.items() if row['label'].startswith('holder2.')}
     require(required and holder_roots and required.isdisjoint(holder_roots),'follower and deferred holder sources alias')
-    required.update(holder_roots)
+    require(responses.isdisjoint(required | holder_roots), 'supplier response overlaps a role')
+    required.update(responses | holder_roots)
     require(required<=candidates.keys(),'inspected roles require unallocated sources')
     addresses=sorted({candidates[k]['address'] for k in required})
     def check_fees(peer):
@@ -594,7 +788,8 @@ def role_funding_at_cut(peers, checkpoint, run, candidates, launch_data):
         return entries[0]
     before=peer_map(peers,source_entry)
     require(all(row==before[0] for row in before),'source producer UTXO differs between peers')
-    return dict(followerInputs=len(required)-len(holder_roots),successorRootInputs=len(holder_roots),
+    return dict(followerInputs=len(required)-len(holder_roots)-len(responses),supplierResponseInputs=len(responses),
+                successorRootInputs=len(holder_roots),
                 confirmedOnPeers=len(peers),policy='independent confirmed funding for both jobs; runtime rechecks each use')
 
 
@@ -673,6 +868,7 @@ def holder_scopes(run, candidate, sources, nodes):
     channels=set()
     scopes=[]
     routes=[]
+    successor_cap = pinned_plan(run, candidate)['feeLimits']['successorPerFeeRoot'] if len(nodes) == 8 else None
     for n,node in enumerate(nodes,1):
         base=node_path(node,'palw-tb1-custody-dir')
         scope_file=base/'pending-successor-scope-v1.json'
@@ -682,6 +878,8 @@ def holder_scopes(run, candidate, sources, nodes):
         scope=read(scope_file)
         d,payer=scope['duty'],scope['payer']
         original={(k,v['amountSompi']) for k,v in sources.items() if v['label'].startswith(f'holder2.node{n}.')}
+        if successor_cap is not None:
+            check_successor_caps(payer, original, integer(successor_cap, 'successor cap', 1))
         allowed={point(v) for v in payer['authorized_sources']}
         require(allowed and len(allowed)==len(payer['authorized_sources']) and checked.isdisjoint(allowed)
                 and {(key,scope['input_sompi']) for key in allowed}==original, 'holder generation source mismatch')
@@ -886,9 +1084,15 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
     checked=checks.check('candidate-and-product-entrypoints','static',lambda:inspect_candidate(candidate))
     openings=checks.check('two-original-inputs-and-windows','static',lambda:jobs(run,candidate))
     inventory_rows={}
+    fee_bindings = {} if len(allnodes) == 8 else None
     def funds():
         inventory_rows.update(inventory(run,candidate))
-        return dict(namedDistinctInputs=len(inventory_rows))
+        result = dict(namedDistinctInputs=len(inventory_rows))
+        if fee_bindings is not None:
+            bindings, exposure = bind_two_job_fees(run, candidate, inventory_rows)
+            fee_bindings.update(bindings)
+            result['twoJobExposureSompi'] = exposure
+        return result
     funds_ok=checks.check('retained-worker-and-holder-allocations','static',funds)
     grants=None
     if funds_ok:
@@ -905,6 +1109,10 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
         launch_data.extend(inspect_launch(launch_path,candidate))
         require(allnodes==launch_data[1] and observers==observation_indices(launch_data[0],len(allnodes)),
                 'running candidate topology differs from the pinned launch manifest')
+        if fee_bindings is not None:
+            require(funds_ok, 'unverified funding plan')
+            series, = [w for w in launch_data[0]['workers'] if w['command'] == 'mine-paid-series']
+            check_supplier_fees(series, pinned_plan(run, candidate), fee_bindings)
         return dict(nativeAuthorityInspection=True,workers=len(launch_data[0]['workers']),
                     candidates=len(allnodes),observationNodes=observers)
     checks.check('normal-miner-panel-final-award-authority','static',sealed)
@@ -988,7 +1196,7 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
                 checks.check('selected-admission-capital-and-market','ledger',economics)
                 if launch_data and funds_ok:
                     checks.check('all-role-live-fee-and-resume-budget','ledger',lambda:
-                                 role_funding_at_cut(peers,checkpoint,run,inventory_rows,launch_data))
+                                 role_funding_at_cut(peers,checkpoint,run,inventory_rows,launch_data,fee_bindings,candidate))
                 else:
                     checks.block('all-role-live-fee-and-resume-budget','ledger','normal follower grants and funded outputs required')
                 if launch_data:
@@ -1002,6 +1210,9 @@ def audit(run,candidate_path,launch_path=None,offline=False,*,cycle_capacity_inp
                     checks.check('aggregate-service-mass-verification-and-stock','ledger',
                                  lambda:check_capacity(quote['capacity'],checkpoint,len(quote['jobs'])))
                     def funding():
+                        if fee_bindings is not None:
+                            require(funds_ok and len(fee_bindings) == 40, 'unverified two-job fee plan')
+                            check_quote_fees(quote['jobs'], fee_bindings)
                         requested={point(f['outpoint']):f for j in quote['jobs'] for f in j['funding']}
                         require(requested.keys()<=inventory_rows.keys(),'native quote uses an untracked allocated source')
                         return fresh_ledgers(peers,pin,inventory_rows,requested)

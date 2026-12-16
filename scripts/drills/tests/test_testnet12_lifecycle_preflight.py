@@ -481,20 +481,27 @@ class CandidateFleet(unittest.TestCase):
         import hashlib
         nodes=self.nodes(root,count)
         candidate=dict(genesis='01'*64,params='params',schedule='schedule')
+        if count==8:
+            plan=dict(genesis=candidate['genesis'],manifestSha256='manifest',consensusParams='params',
+                      consensusSchedule='schedule',feeLimits=dict(successorPerFeeRoot=1))
+            path=root/'unsigned-next-stage-authorization-plan.json'
+            path.write_text(json.dumps(plan))
+            candidate.update(profile=['devnet','file','manifest'],approvedPlanSha256=hashlib.sha256(path.read_bytes()).hexdigest())
         pins={};sources={};scopes=[]
         for index,node in enumerate(nodes):
             custody=preflight.node_path(node,'palw-tb1-custody-dir')
-            point=dict(transactionId=f'{8000+index:0128x}',index=0)
+            points=[dict(transactionId=f'{8000+index:0128x}',index=i) for i in range(26 if count==8 else 1)]
             duty=dict(genesis=candidate['genesis'],profile=candidate['genesis'],consensus_params='params',consensus_schedule='schedule',
                 owner=f'{100+index*2:0128x}',worker=f'{101+index*2:0128x}',channels=[f'{1000+index*3+j:0128x}' for j in range(3)],
                 maximum_bindings=1,maximum_successor_generations=1,not_before_daa=1,expires_daa=2,drain_until_daa=3)
-            payer=dict(genesis=candidate['genesis'],authorized_sources=[point],not_before_daa=1,expires_daa=2,drain_until_daa=3,
+            payer=dict(genesis=candidate['genesis'],authorized_sources=points,maximum_actions=len(points),not_before_daa=1,expires_daa=2,drain_until_daa=3,
                 maximum_fee_per_action_sompi=1,maximum_total_fees_sompi=2,maximum_reserved_input_sompi=10,
                 service_income=None,confirmed_change=None)
             scope=dict(bond=dict(transactionId=f'{9000+index:0128x}',index=0),input_sompi=10,duty=duty,payer=payer)
             path=custody/'pending-successor-scope-v1.json';path.write_text(json.dumps(scope))
             pins[str(index+1)]={'MISAKA_HOLDER_SUCCESSOR_SCOPE_BLAKE2B':hashlib.blake2b(path.read_bytes()).hexdigest()}
-            sources[(point['transactionId'],0)]=dict(label=f'holder2.node{index+1}.action',amountSompi=10)
+            for i,point in enumerate(points):
+                sources[(point['transactionId'],i)]=dict(label=f'holder2.node{index+1}.action{i}',amountSompi=10)
             for name in ['resident-duty-owner-87.seed','ready-fee.seed','common-87-keys/common-signing-87.seed',
                          *('common-87-keys/common-channel-'+p+'-87.seed' for p in ('EXEC','PANEL','ROLE'))]:
                 file=custody/name;file.parent.mkdir(exist_ok=True);file.write_bytes(b'0'*32)
@@ -544,7 +551,7 @@ class CandidateFleet(unittest.TestCase):
                 root=Path(t);nodes,candidate,sources,pinfile=self.holder_fixture(root,count)
                 result=preflight.holder_scopes(root,candidate,sources,nodes)
                 self.assertEqual(result['candidates'],count)
-                self.assertEqual(result['holderInputs'],count)
+                self.assertEqual(result['holderInputs'],208 if count==8 else count)
                 last=preflight.node_path(nodes[-1],'palw-tb1-custody-dir')
                 missing=last/'common-87-keys/common-channel-ROLE-87.seed';missing.unlink()
                 with self.assertRaisesRegex(ValueError,'key material is incomplete'):
