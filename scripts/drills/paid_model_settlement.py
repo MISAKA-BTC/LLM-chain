@@ -86,8 +86,9 @@ def individual_assignments(series, jobs):
     return result
 
 
-def compare_award(job, claim, award, parent_daa, *, individual=True):
+def compare_award(job, claim, award, parent_daa, *, seen, individual=True):
     """Check continuity through economic maturity, preserving pending statuses."""
+    record_award(seen, award)
     key = hash64(award['claim'])
     require(job['claim'] == claim['claim'] == key and job['status'] == claim['status'],
             'selected Claim or worker status differs')
@@ -125,19 +126,39 @@ def compare_award(job, claim, award, parent_daa, *, individual=True):
             and unsigned(award['awardDaa']) <= amount(settlement['maturityDaa'], 64) <= parent_daa
             and amount(claim['awardSompi'], 64) == unsigned(award['economics']['coinbase']) > 0,
             'missing consumption or inconsistent maturity, source or award')
-    hash64(reward['certificateId'])
+    # CertificationSubject binds the Original, canonical attempt and work.
+    # Different awards cannot share a selected certificate, even across series.
+    certificate = hash64(reward['certificateId'])
+    certificates = seen.setdefault('certificate', set())
+    require(certificate not in certificates, 'duplicate GC2 reward certificate')
+    certificates.add(certificate)
+    require(reward.get('workerBurnedSompi') is None, 'filled reward also records a forfeiture')
     hash64(settlement['maturityBlock'])
     economics = award['economics']
-    market = unsigned(economics['purchase']) + unsigned(economics['lpCash'])
-    require(amount(settlement['marketReserveDebitSompi'], 64) == market > 0,
+    # Mirror AwardReceipt::check_conservation for this single-model source.
+    # The miner leg receives the integer residue of the nominal budget.
+    coinbase, purchase, lp_cash, panel, bft = (
+        unsigned(economics.get(k)) for k in ('coinbase', 'purchase', 'lpCash', 'panelSompi', 'bftSompi'))
+    market = purchase + lp_cash
+    require(0 < lp_cash == coinbase // 5 and purchase >= lp_cash and panel == bft == coinbase // 20
+            and market + panel + bft == coinbase, 'unbalanced nominal award source')
+    require(amount(settlement['marketReserveDebitSompi'], 64) == market,
             'reserve debit differs from selected market legs')
-    if settlement['serviceDebitSompi'] is not None:
-        require(amount(settlement['serviceDebitSompi'], 64) > 0, 'empty service debit')
+    # marketFilled here is deferred custody. The original LockedAward
+    # reserves the output remainder and always pays the Panel share. The
+    # overlap-time bftPaid flag cannot predict the later service plan.
+    custody = economics.get('custody')
+    require(isinstance(custody, dict) and unsigned(custody.get('fundedRewardSompi')) == coinbase
+            and coinbase + unsigned(custody.get('outputRemainderSompi')) == unsigned(award.get('sourceValue')),
+            'issued source differs from original custody')
+    debit = settlement['serviceDebitSompi']
+    service = 0 if debit is None else amount(debit, 64)
+    require((debit is None or service > 0) and service in (panel, panel + bft),
+            'service debit differs from original source allocation')
     position = settlement['position']
-    atoms = amount(settlement['minerAtoms'])
-    require(atoms == amount(claim['positionAtoms']) > 0
-            and atoms + amount(settlement['lpAtoms']) == amount(settlement['grossAtoms']),
-            'POSITION allocation differs from selected credit')
+    atoms, lp, gross = (amount(settlement[k]) for k in ('minerAtoms', 'lpAtoms', 'grossAtoms'))
+    require(atoms == amount(claim['positionAtoms']) > 0 and atoms + lp == gross
+            and lp == gross * lp_cash // purchase > 0, 'POSITION allocation differs from selected credit')
     # The native custody reader verifies the original service plan and
     # debits. An observed balance may include earlier credits and later trades.
     if position is not None:
@@ -145,7 +166,7 @@ def compare_award(job, claim, award, parent_daa, *, individual=True):
                 and amount(position['issuedAtoms']) == sum(amount(position[k]) for k in
                                                            ('inventoryAtoms', 'holderAtoms', 'retiredAtoms')),
                 'current POSITION supply differs')
-    return dict(report, settled=True, certificate=reward['certificateId'], settlement=settlement,
+    return dict(report, settled=True, certificate=certificate, settlement=settlement,
                 currentHoldings='OBSERVED' if position is not None else 'UNOBSERVED',
                 payout=claim['payout'], positionAtoms=atoms)
 
@@ -246,9 +267,8 @@ def reconcile(snapshot, runs, reviews, *, same_session=False, individual_jobs=()
             key = hash64(a['claim'])
             require(key in retained and retained[key][0] == a['model'] == hash64(model),
                     'award not bound to a distinct authorized job of this model')
-            record_award(seen, a)
             _, job, claim, parent_daa = retained[key]
-            pair.append(compare_award(job, claim, a, parent_daa, individual=key in individual_jobs))
+            pair.append(compare_award(job, claim, a, parent_daa, seen=seen, individual=key in individual_jobs))
         require(e['first']['execClose'] != e['second']['execClose']
                 and unsigned(e['first']['awardBlue']) < unsigned(e['second']['awardBlue']),
                 'expected successive award blocks and distinct EXECs')

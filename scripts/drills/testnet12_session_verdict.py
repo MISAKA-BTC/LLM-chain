@@ -93,7 +93,7 @@ def stopped_settlements(control, workers, completed, report, *, attempts=()):
     if (policy is None and "settlementPolicy" not in completed and "settlementReport" not in completed
             and not directory.exists() and not marker.exists()):
         return "UNOBSERVED", []
-    from paid_model_settlement import checked_parent_daa, compare_award, individual_assignments, record_award
+    from paid_model_settlement import checked_parent_daa, compare_award, individual_assignments
     from paid_autonomous_four import journal_digest
     from protected_claim_observation import hash64, unsigned
 
@@ -187,10 +187,10 @@ def stopped_settlements(control, workers, completed, report, *, attempts=()):
         individual = individual_assignments(series, q["seriesJobs"])
     for i, key in enumerate(("first", "second")):
         award, job = report["evidence"][key], q["seriesJobs"][i]
-        record_award(seen, award)
         require(type(job["index"]) is int and job["index"] == i and award["model"] == model and job["claim"] == award["claim"] in claims,
                 "different paid job order")
-        checked = compare_award(job, claims[job["claim"]], award, parent_daa, individual=job["claim"] in individual)
+        checked = compare_award(job, claims[job["claim"]], award, parent_daa,
+                                seen=seen, individual=job["claim"] in individual)
         require(checked["settled"] and checked == row["models"][model][i], "reward no longer settled")
     files = [marker, path, start_path, manifest_path]
     if required is not None:

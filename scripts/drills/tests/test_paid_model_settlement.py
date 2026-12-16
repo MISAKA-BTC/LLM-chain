@@ -32,14 +32,16 @@ class Settlement(unittest.TestCase):
                      execCertificate=h(40+i), registrationTx=h(210+i), canonicalAttempt=h(50+i), approval=h(60+i), finalMarker=h(70+i),
                      inventory=h(80), descriptor=h(81), finalDaa=60+i, award=h(90+i), awardDaa=78+i,
                      original=h(100+i), source=h(110+i), work=h(150+i), outpoint=dict(transactionId=h(200+i), index=0),
-                     awardBlue=160+i, economics=dict(coinbase=99, purchase=8, lpCash=2))
+                     awardBlue=160+i, sourceValue=99,
+                     economics=dict(coinbase=99, purchase=72, lpCash=19, panelSompi=4, bftSompi=4,
+                                    custody=dict(fundedRewardSompi=99, outputRemainderSompi=0)))
             proof[name] = a
             self.q['seriesJobs'].append(dict(index=i, claim=a['claim'], slot=i, reservation=a['reservation'],
                 close=a['execClose'], registrationTxHash=a['registrationTx'], certificate=a['execCertificate'], status='awarded'))
             position = dict(issuedAtoms='60', inventoryAtoms='30', holderAtoms='28', retiredAtoms='2', ownerAtoms='22')
             settlement = dict(ticketConsumed=True, sourceBlock=a['source'], marketTerminalBlock=h(120+i),
                               maturityDaa='200', maturityBlock=h(130+i), minerAtoms='11', lpAtoms='3', grossAtoms='14',
-                              position=position, serviceDebitSompi='8', marketReserveDebitSompi='10')
+                              position=position, serviceDebitSompi='8', marketReserveDebitSompi='91')
             execution = dict(modelClass=h(8), modelRoot=h(80), decoder=h(81), g14Block=a['approval'],
                              finalMarker=a['finalMarker'], finalDaa=str(a['finalDaa']), canonicalAttempt=a['canonicalAttempt'],
                              executionContext=h(140+i), workKey=a['work'])
@@ -103,6 +105,70 @@ class Settlement(unittest.TestCase):
         self.assertEqual(self.check()['settledClaims'], 2)
         c['gc2Execution']['workKey'] = h(500)
         with self.assertRaisesRegex(ValueError, 'award differs'):
+            self.check()
+
+    def test_matching_observers_cannot_reuse_a_gc2_certificate(self):
+        self.q['claims'][1]['gc2Reward']['certificateId'] = self.q['claims'][0]['gc2Reward']['certificateId']
+        with self.assertRaisesRegex(ValueError, 'duplicate.*certificate'):
+            self.check()
+
+    def test_filled_source_and_position_legs_are_checked_even_when_totals_match(self):
+        award = self.reviews[self.model]['evidence']['second']
+        claim = self.q['claims'][1]
+        settlement = claim['gc2Settlement']
+        cash = award['economics']
+        for row, changes in ((cash, dict(purchase=71, lpCash=20)),
+                             (cash, dict(bftSompi=3, panelSompi=5)),
+                             (cash, dict(panelSompi=True)),
+                             (award, dict(sourceValue=98)),
+                             (settlement, dict(serviceDebitSompi='9')),
+                             (claim['gc2Reward'], dict(workerBurnedSompi='1'))):
+            before = row.copy()
+            row.update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.check()
+            row.clear()
+            row.update(before)
+        settlement.update(minerAtoms='10', lpAtoms='4')
+        claim['positionAtoms'] = '10'
+        with self.assertRaisesRegex(ValueError, 'POSITION'):
+            self.check()
+
+    def test_service_cannot_spend_the_source_remainder_or_change_the_panel_amount(self):
+        award = self.reviews[self.model]['evidence']['second']
+        custody = award['economics']['custody']
+        debit = self.q['claims'][1]['gc2Settlement']
+        award['sourceValue'] = 110
+        custody['outputRemainderSompi'] = 11
+        for service in ('4', '8'):
+            debit['serviceDebitSompi'] = service
+            self.assertEqual(self.check()['settledClaims'], 2)
+        for service in (None, '1', '5', '9'):
+            debit['serviceDebitSompi'] = service
+            with self.subTest(service=service), self.assertRaises(ValueError):
+                self.check()
+        debit['serviceDebitSompi'] = '4'
+        for field, wrong in (('outputRemainderSompi', 10), ('fundedRewardSompi', 100)):
+            old, custody[field] = custody[field], wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check()
+            custody[field] = old
+        award['sourceValue'] = 95
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_service_rounds_to_zero_without_a_debit(self):
+        award = self.reviews[self.model]['evidence']['second']
+        claim = self.q['claims'][1]
+        award['sourceValue'] = 19
+        award['economics'].update(coinbase=19, purchase=16, lpCash=3, panelSompi=0, bftSompi=0)
+        award['economics']['custody']['fundedRewardSompi'] = 19
+        claim.update(awardSompi='19', positionAtoms='12')
+        debit = claim['gc2Settlement']
+        debit.update(serviceDebitSompi=None, marketReserveDebitSompi='19', lpAtoms='2', minerAtoms='12')
+        self.assertEqual(self.check()['settledClaims'], 2)
+        debit['serviceDebitSompi'] = '0'
+        with self.assertRaises(ValueError):
             self.check()
 
     def test_prepared_session_reuses_launch_and_requires_the_same_observers(self):
@@ -207,6 +273,18 @@ class Settlement(unittest.TestCase):
                             sourceCommit='c'*40, settlementPolicy='two-job-v1')
             completed = seal()
             self.assertEqual(stopped_settlements(control, root, completed, report)[0], 'PAIR_RECEIPTS_MATCHED')
+            # Re-sealing a summary and its native quote must not hide a repeated certificate.
+            reward = self.q['claims'][1]['gc2Reward']
+            pair = result['models'][self.model]
+            reward['certificateId'] = pair[1]['certificate'] = pair[0]['certificate']
+            with self.assertRaisesRegex(ValueError, 'duplicate.*certificate'):
+                stopped_settlements(control, root, seal(), report)
+            reward['certificateId'] = pair[1]['certificate'] = h(161)
+            settlement = self.q['claims'][1]['gc2Settlement']
+            settlement['serviceDebitSompi'] = pair[1]['settlement']['serviceDebitSompi'] = '9'
+            with self.assertRaisesRegex(ValueError, 'source'):
+                stopped_settlements(control, root, seal(), report)
+            settlement['serviceDebitSompi'] = pair[1]['settlement']['serviceDebitSompi'] = '8'
             # Python monotonic_ns and native CLOCK_MONOTONIC need not share
             # an origin. The controller deadline belongs to the former.
             original_start = start.read_bytes()
