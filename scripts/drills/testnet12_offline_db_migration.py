@@ -259,6 +259,13 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
         need(type(native["nextDaa"]) is int and native["nextDaa"] == expected_next_daa,
              "vesting evaluation point differs")
     exact_hex(vesting["stateRoot"], 128, "reward accounting state root")
+
+    def amount(source, key):
+        value = source.get(key)
+        need(isinstance(value, str) and len(value) <= 39 and re.fullmatch(r"0|[1-9][0-9]*", value)
+             and int(value) < 1 << 128, f"invalid smallest-unit amount for {key}")
+        return value
+
     totals = {}
     for source, fields in (
         (vesting, ("outstandingSompi", "execSliceSompi", "execKernelFeeSompi",
@@ -266,16 +273,24 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
         (native, ("createdSompi", "movedSompi", "burnedSompi", "liveSompi", "latchedSompi")),
     ):
         for key in fields:
-            value = source[key]
-            need(isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]*", value),
-                 f"invalid smallest-unit amount for {key}")
-            totals[key] = value
-    # The latched rows are a subset of live vesting, not another debit.
-    accounted = ("movedSompi", "burnedSompi", "liveSompi")
-    need(all(len(totals[k]) <= 39 and int(totals[k]) < 1 << 128 for k in (*accounted, "createdSompi"))
-         and int(totals["createdSompi"]) == sum(int(totals[k]) for k in accounted),
+            totals[key] = amount(source, key)
+    # palw_reward_vesting_read_v2 computes sums before pagination. The
+    # unfiltered query accounts for every leg, even on a one-row page.
+    live, latched = int(totals["liveSompi"]), int(totals["latchedSompi"])
+    need(int(totals["createdSompi"]) == int(totals["movedSompi"]) + int(totals["burnedSompi"]) + live,
          "native vesting counters do not conserve assets")
+    auxiliary = int(totals["execSliceSompi"]) + int(totals["execKernelFeeSompi"])
+    pending = amount(vesting, "queryExecPendingSompi")
+    ready = amount(vesting, "queryExecReadySompi")
+    need(int(amount(vesting, "queryOutstandingSompi")) == int(totals["outstandingSompi"]) == live + auxiliary
+         and int(pending) + int(ready) == auxiliary, "chain-wide vesting or EXEC amounts differ")
     counts = {}
+    # Zero auxiliary value forces both amounts to zero. Preserve the
+    # existing zero-EXEC migration receipts byte-for-byte in that case.
+    if auxiliary:
+        need(type(native.get("nextDaa")) is int and 0 <= native["nextDaa"] < 1 << 64, "invalid EXEC evaluation point")
+        counts["nextDaa"] = native["nextDaa"]
+        totals.update(queryExecPendingSompi=pending, queryExecReadySompi=ready)
     for source, fields in (
         (vesting, ("lockedSources", "execRowsTotal")),
         (native, ("tipDaa", "liveRows", "latchedRows", "reporterPendingRows", "reporterAwardedRows")),
@@ -284,6 +299,13 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
             value = source[key]
             need(type(value) is int and 0 <= value < 1 << 64, f"invalid accounting count for {key}")
             counts[key] = value
+    need(counts["latchedRows"] <= counts["liveRows"] and latched <= live
+         and (not live or counts["liveRows"]) and (not latched or counts["latchedRows"])
+         and (not auxiliary or counts["execRowsTotal"])
+         and counts["lockedSources"] <= counts["liveRows"] + counts["execRowsTotal"]
+         and (not int(totals["reporterPendingSompiOfQuery"]) or counts["reporterPendingRows"])
+         and (not int(totals["reporterAwardedSompiOfQuery"]) or counts["reporterAwardedRows"]),
+         "vesting amounts differ from row inventory")
     # Query the complete prefix to include pending anchors older than the tip.
     settlement = rpc.call("getPalwSettlement", dict(daaScore=0))
     need(settlement["available"] is True and type(settlement["sinkDaa"]) is int
