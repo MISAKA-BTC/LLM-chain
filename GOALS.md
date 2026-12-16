@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-16　22:36 JST　第2回追試2・第4回先行**　[02ef84b07のMac再試験準備](docs/evidence/palw/devnet-seven-1216/mac-remainder-preflight-1216.json)。通知ソケットの55バイト事前検査、Python804件成功。初回1,314件は失敗あり、終了後に同一全件の再試験を待機。新会期の予約なし。Linuxは本文126,423件、DAA進捗49%。
+
 **2026-12-16　22:30 JST　第2回追試2**　[MacのPQ回帰13件成功](docs/evidence/palw/devnet-seven-1216/pq-mac-106253615-1216.json)。別の一括回帰で[通知ソケットのパス長超過](docs/evidence/palw/devnet-seven-1216/mac-notify-1216.json)を再現。119バイトで失敗、50バイトで成功。個別診断のため一括回帰は未達。承認未消費。
 
 **2026-12-16　22:13 JST　第4回先行、T12-MAD-020**　[5e22000b8の4台照合と再検算入力](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30948.json)。旧版DAA 30,948でMAD2名簿順の4出力・手数料候補を確認。初回登録期限超過と認可0/7は未解決。Python802件成功。Linux隔離同期は本文93,357件・DAA進捗表示36%。

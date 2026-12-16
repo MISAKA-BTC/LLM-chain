@@ -1,0 +1,44 @@
+{
+  "nativeSource": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "reviewSource": "02ef84b07bd558023e0b3b4cbb7123aaf4b27301",
+  "observedUnixNs": 1797428196429752000,
+  "scope": "failure and preparation only",
+  "firstBatchFinal": false,
+  "repeatCompleted": false,
+  "expected": {
+    "repeatCases": 1314,
+    "originalIgnored": 3,
+    "holderCases": 26,
+    "separateCases": 13,
+    "total": 1353,
+    "expectedPassed": 1350
+  },
+  "offline": {
+    "sha256": "475ff7e40f54905004adfdba44e0684f354c5aa0179374c519e892bb4420885a",
+    "counts": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 404,
+      "ops": 348
+    }
+  },
+  "inputs": {
+    "remaining01.py": "8e7ed5ba0f0509d8d461eea625c654e97d28f84a7246302f236601e74a8aca00",
+    "remaining02b.py": "12431c0bb157b4d3dcf71c442547a23b71b2c8d544c2d4615516d6963344f5d5",
+    "node_catalog02.py": "9d5e7795f218bfa152a1d0a8b1234fd8f89d4530f248800652f86b60436c6878",
+    "draft09.py": "3468c30c37e0c698984d6ef99a35098d1f12519751cf26562e7e56978139041e",
+    "install09.py": "daa4d05584100e1d2a87b994928a1d25452d1985f1d633284724d01126db7f0e",
+    "stage09-review/proposed/source-pins.json": "4089a836158562f8a6308ec4c371a99278714abfe0c7ae9454a874543ac90e1d",
+    "stage09-review/proposed/stage-inputs-09.json": "1ca0f1d2019f23e26506d24a9c1c091e2a4d7c0dab5ef82d7399ee4a56b868b7",
+    "mac-check09.py": "a1dd9df4e0ca936175cca61750609203e427d37cac4e484299ea9325c422d743",
+    "after09.py": "2aa50f1dddc234476e32323a9d8e7d995772913a9c5f449d28bb7addb893f619",
+    "post09check.py": "d0050b29148c6d8e28350eafa892080d808a74327b020552598392dc19fd7372",
+    "post09check.log": "c382d33fcc6241fca27540d87689d461fcf52d629645c87c960b2de0532c1112",
+    "telemetry32.py": "1837a6cd9e59e92a9b5be94f10159bf61762a5ef63ce4de49463604ebe33dd3c"
+  },
+  "socketBindBytes": 55,
+  "previousInputs": "149762af2024b96cdcb22faad2844106c5f903619f7321eae0cb4c60d0cc7683",
+  "proposedInputs": 139,
+  "reviewReaderInstalled": false,
+  "approvalConsumed": false,
+  "sessionLaunched": false
+}
