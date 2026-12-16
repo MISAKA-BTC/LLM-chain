@@ -1,6 +1,7 @@
 //! Regression for the 502,155,152-byte T12 join failure on 2026-12-13.
 //! Only the transport is under test. Repeated slots keep the fixture small.
-use kaspa_consensus_core::{config::genesis::GENESIS, header::Header, pow_layer0::POW_ALGO_ID_PALW_COMMITTED_V2};
+#[path = "fixtures/t12_proof.rs"]
+mod fixture;
 use kaspa_p2p_lib::{
     common::ProtocolError,
     convert::{
@@ -36,20 +37,7 @@ fn large_t12_proof_restarts_at_zero_and_round_trips_above_the_old_frame_cap() {
     log::set_logger(&TRACE).unwrap();
     log::set_max_level(log::LevelFilter::Debug);
     let format = HeaderFormat::Compressed;
-    let mut header = Header::from(&GENESIS);
-    header.pow_algo_id = POW_ALGO_ID_PALW_COMMITTED_V2;
-    // Vary adjacent slots across every page and the empty level while
-    // bounding the resident header pool independently of the wire volume.
-    let pool: Vec<_> = (0..997)
-        .map(|nonce| {
-            let mut h = header.clone();
-            h.nonce = nonce;
-            Arc::new(h.with_palw_commitment(vec![0x5a; 7900]))
-        })
-        .collect();
-    assert_ne!(pool[0].hash, pool[1].hash);
-    let level = |start: usize| (start..start + 32_000).map(|i| pool[i % pool.len()].clone()).collect();
-    let proof = Arc::new(vec![level(0), vec![], level(32_000)]);
+    let proof = fixture::proof();
     assert!(matches!(legacy_proof_response(format, &proof, u32::MAX),
         Err(ProtocolError::LocalNativeResourceUnavailable(message)) if message.contains("legacy P2P frame limit")));
 
@@ -109,6 +97,6 @@ fn large_t12_proof_restarts_at_zero_and_round_trips_above_the_old_frame_cap() {
     assert!(total >= INCIDENT_BYTES && total <= 2 << 30);
     assert!((2..=1024).contains(&pages));
     assert_eq!(received, *proof);
-    assert!(Arc::ptr_eq(&received[0][0], &received[2][33 * pool.len() - 32_000]));
+    assert!(Arc::ptr_eq(&received[0][0], &received[2][33 * fixture::POOL - 32_000]));
     eprintln!("T12 proof pages={pages} encoded_bytes={total} largest_frame={largest}");
 }
