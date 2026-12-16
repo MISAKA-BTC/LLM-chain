@@ -1,0 +1,67 @@
+{
+  "asOf": "2026-12-16T23:18:10+09:00",
+  "issue": "T12-IBD-001",
+  "rc": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "reader": "6ab504043e4f3b338e3de5ed01a796b430a3250b",
+  "offlineTests": {
+    "drills/isolated-resident-controller/timing": 52,
+    "drills/tests": 410,
+    "ops": 357
+  },
+  "offlineSha256": "26654eb951a079d6fcc2627a149602592e4d00867597d6b7277055427e95afef",
+  "targetedIncluded": 11,
+  "macTransport": {
+    "binaryManifest": "a1c82e84a0a3e7ecd61b6c36ae0fb09fa9a1e232",
+    "binarySha256": {
+      "kaspa_p2p_flows-7415b9cb9c6e5456": "75cd63074b3d6668c9c98145bdc691589d487f26d82462d03b4112502d60717a",
+      "kaspa_p2p_lib-0aafc6e60719216a": "b6c1415f9b98cd87921459a3730d49478d44a4eca50c46d9ff27948c62cf1c41"
+    },
+    "cases": [
+      "ibd::flow::switch_budget_tests::cancelled_proof_pull_drains_only_the_matching_late_reply",
+      "ibd::flow::switch_budget_tests::stale_proof_outcomes_cannot_consume_or_overwrite_a_replacement_lease",
+      "ibd::flow::switch_budget_tests::unavailable_local_import_header_preserves_the_point_and_defers_sync",
+      "ibd::progress::tests::new_guards_against_zero_or_inverted_window",
+      "ibd::progress::tests::percent_is_daa_score_based_and_resets_per_phase",
+      "core::router::candidate_summary_route_tests::late_candidate_summaries_do_not_poison_block_or_locator_responses",
+      "core::router::candidate_summary_route_tests::late_challenger_proof_stays_off_the_ibd_route"
+    ],
+    "firstAttemptExit": 1,
+    "firstAttempt": "Rejected before execution. Log digests were mistaken for binary digests.",
+    "retryExit": 0,
+    "manifestSha256": "e5fea27e4d6732bb0e92b9a8f8f41eb267573fdc9cbc070afa92fc210df6281a",
+    "scope": "Flows, P2P and tower transport sources match. Core memory_budget.rs differs. Diagnostic only.",
+    "evidence": {
+      "proof-mixed96-01.log": "289bba344096f4b1985d48ebcafcd76491ef0abe9c552688cdd5764b1dcb5f89",
+      "proof-mixed96-02.log": "9db786ed249f94b19e57ee2647a92b23f9a027bbe686f552bc110ff1b3710e75",
+      "trace96-03.log": "6a5161b3cf086718f005a0ea6d682568d0515d223388a0eecf7c27866f37699d"
+    }
+  },
+  "linuxRC1": {
+    "lastBodyReport": 162162,
+    "lastBodyDaaPercent": 65,
+    "observedReplayDaa": 18472,
+    "targetDaa": 24338,
+    "fullSyncVerified": false,
+    "realOver320MiBVerified": false,
+    "publicJoinVerified": false
+  },
+  "mixed": {
+    "unit": "t12-rc1-mixed96b",
+    "pid": 2172749,
+    "planSha256": "99633002c1ab8a8490909446b0c64fa8d8d162a76ed4e4f562cf29785fb1a608",
+    "pinnedInputsExit": 0,
+    "queued": true,
+    "started": false,
+    "completedDirections": 0,
+    "protocol": 108,
+    "purpose": "Ordinary IBD from both directions until first partial header progress only.",
+    "predecessors": [
+      "peer04",
+      "leasecheck04",
+      "gate92 (idle only, result recorded separately)",
+      "reopen95"
+    ],
+    "guards": "Private network, read-only lower layer, 64 GiB disk, 16 GiB available at admission, 12 GiB running, 11 GiB cgroup, no swap, public PID check, shared lock.",
+    "requirement": "A proof exceeding the legacy receiver limit requires upgraded peers on both ends."
+  }
+}

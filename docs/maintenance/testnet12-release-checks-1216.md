@@ -1,6 +1,6 @@
 # Testnet-12 公開前の確認表
 
-12月16日 22:53 JSTに指示書のハッシュ不変を確認。対象26件、更新後の公開版で解消確認済み0件。**RC1のソースFence、Linuxビルド、初回回帰と旧DBの隔離移行は確認。追加回帰で1件失敗。後続候補の型検査・回帰は未完。未配備。** [5セッションの判定と次の作業](testnet12-sessions-1216.md)
+12月16日 23:13 JSTに指示書のハッシュ不変を確認。対象26件、更新後の公開版で解消確認済み0件。**RC1のソースFence、Linuxビルド、初回回帰と旧DBの隔離移行は確認。追加回帰で1件失敗。後続候補の型検査・回帰は未完。未配備。** [5セッションの判定と次の作業](testnet12-sessions-1216.md)
 
 ## 最小構成での公開前判定
 
@@ -87,7 +87,7 @@ DAA 30,851、Blue 126,352 の観測前後で peer・import 世代が変わらず
 | ID | 確認済みの範囲 | 解消確認に必要な証跡 |
 |---|---|---|
 | T12-MAD-020 | 原役務終端28,714、未登録で経過。[旧版4台のDAA 30,948](../evidence/palw/testnet12-fence-30835-rc1/preflight-30948.json)で1席20,165,333,013 sompiの候補24件中、4席の異なるoperator IDと未使用出力、別の手数料候補を確認。独立運営・署名・実拘束は未確認。[DAA 30,961の別観測](../evidence/palw/testnet12-fence-30835-rc1/fee-candidates-30961.json)で登録用元出力2候補と同意用1候補の金額・スクリプト・選択親での成熟が4台一致。実際の2入力の選定・署名・支出可否は未確定 | 採択手続きに従う回復・発効、正規の登録と投票、モデル認可と停止の選択履歴。旧期限は延長しない |
-| T12-IBD-001 | DAA 2120の単独Archivalで2回再起動。現行17件は一致。履歴2件は別経路で確認。[RC1実機](../evidence/palw/testnet12-fence-30835-rc1/join-1216.json)で空DBから37頁再構成。中断後の再試験は全ヘッダー取得後に隔離送信側の宣言不足で失敗。[3宣言指定後](../evidence/palw/testnet12-fence-30835-rc1/join-declarations-progress-1216.json)にstaging確定、本文処理中。[同じ選択点の送信側](../evidence/palw/testnet12-fence-30835-rc1/pruned-control-24338.json)は旧記録と一致。Pruned受信側の再照合は待機中 | 混在peerと同一履歴でPruned・Archivalの初回・差分同期、中断・再開、再起動後の選択親、state root、履歴、未決資料の一致 |
+| T12-IBD-001 | DAA 2120の単独Archivalで2回再起動。現行17件は一致。履歴2件は別経路で確認。[RC1実機](../evidence/palw/testnet12-fence-30835-rc1/join-1216.json)で空DBから37頁再構成。中断後の再試験は全ヘッダー取得後に隔離送信側の宣言不足で失敗。[3宣言指定後](../evidence/palw/testnet12-fence-30835-rc1/join-declarations-progress-1216.json)にstaging確定、本文処理中。[同じ選択点の送信側](../evidence/palw/testnet12-fence-30835-rc1/pruned-control-24338.json)は旧記録と一致。Pruned受信側の再照合は待機中。[混在試験の入力照合](../evidence/palw/testnet12-fence-30835-rc1/mixed-preflight-1216.json)成功、実接続0/2方向 | 混在peerと同一履歴でPruned・Archivalの初回・差分同期、中断・再開、再起動後の選択親、state root、履歴、未決資料の一致 |
 | T12-MINER-002 | [公開4台の記録](../evidence/palw/devnet-seven-1216/gate91-1216.json)で署名41件と取り込み32ブロックの親を検算。対象はActiveでも採掘認可なし。推論開始時は未確定。追加したLinux回帰2件中1件が試験入力で失敗。ff754436fの検査は資源競合で中断。[176b03e0dのREAL担保再確認と有償Originalの一時停止・再開](../evidence/palw/devnet-seven-1216/real92-1216.json)はLinux検査待ち | 未認可時の新規推論・提出各0、途中失効後の送信停止、署名済み同一取引の再照合、既存役務継続、親変更時の再評価と復帰後の自然当選を実動で確認 |
 | T12-PRUNE-005 | 4組の拒否を検出。予約の帰属は未確定 | コールド起動で整理地点前進。公開相当資料の単独・2接続・片方切断と再接続で両同期完了、保持量・符号化・予約回収を確認。上限維持 |
 
