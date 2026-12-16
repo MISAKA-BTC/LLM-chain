@@ -515,11 +515,11 @@ pub(crate) fn render(report: &Report) -> String {
     }
     let telemetry: Vec<&RpcPalwClassEconomics> = report.rows.iter().filter(|r| r.telemetry.available).collect();
     if !telemetry.is_empty() {
-        out.push_str("This node's own work (since the process started):\n");
+        out.push_str("Local work since startup. Winning draws are counted before retention and submission.\n");
         for row in telemetry {
             let t = &row.telemetry;
             out.push_str(&format!(
-                "  {:<28} draws {} · class wins {} · blocks {} · {} s/draw · {} MiB/draw · replays {} · {} s/replay · receipts V {} U {} I {} · openings {}\n",
+                "  {:<28} draws {} · class wins {} · winning draws {} · {} s/draw · {} MiB/draw · replays {} · {} s/replay · receipts V {} U {} I {} · openings {}\n",
                 name_of(row),
                 t.draws,
                 t.class_wins,
@@ -1014,11 +1014,14 @@ mod tests {
         assert!(text.contains("Escrow cap under the rate"));
         assert!(text.contains("End to end — this node's ledger: 1419 claims, accepted DAA 3542–5774"));
         assert!(text.contains("actual gap, producer BILI / attempted CCU: ∞ (Qwen3.6-35B-A3B/graph-v3 paid nothing)"));
-        assert!(text.contains("draws 979 · class wins 977 · blocks 202 · 120 s/draw · 9700 MiB/draw"));
+        assert!(text.contains("Winning draws are counted before retention and submission."));
+        assert!(text.contains("draws 979 · class wins 977 · winning draws 202 · 120 s/draw · 9700 MiB/draw"));
+        assert!(!text.contains("class wins 977 · blocks 202"));
         assert!(text.contains("EconomicRate (C)"));
         let doc = json_report(&report);
         assert_eq!(doc["ledger"]["claims"], 1_419);
         assert_eq!(doc["census"][2]["ledger"]["finals"], 48);
+        assert_eq!(doc["census"][1]["telemetry"]["produced"], 202);
         assert_eq!(doc["census"][1]["telemetry"]["artifact_bytes_fetched_mib"], 979 * 9_700);
         assert_eq!(doc["end_to_end"][1]["under"][0]["basis"], "leaves");
         assert_eq!(doc["end_to_end"][0]["cap_utilization_permille"], 187);

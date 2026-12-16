@@ -1592,16 +1592,18 @@ impl Deserializer for RpcPalwClassLedgerTotals {
     }
 }
 
-/// ADR-0132: what THIS node did for the class — its producer's draws (class wins, blocks, the
-/// milliseconds a forward took, the MiB read from storage during the draws, ADR-0112) and its
-/// seat's replays and receipts. Counters since the process started; `available` is false where the
-/// node neither produces nor seats the class.
+/// ADR-0132: local producer and panel counters per class since process start.
+/// `available` is false where the node neither produces nor seats the class.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RpcPalwClassNodeTelemetry {
     pub available: bool,
+    /// Lottery attempts, including network-check errors and repeated draws on revised templates.
     pub draws: u64,
+    /// Draws that passed the class target.
     pub class_wins: u64,
+    /// Draws that passed all applicable lottery checks, counted before retention and submission.
+    /// The historical field name does not imply acceptance, a claim or payment.
     pub produced: u64,
     pub draw_millis: u64,
     pub storage_read_mib: u64,
