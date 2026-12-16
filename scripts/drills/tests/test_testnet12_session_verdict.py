@@ -14,6 +14,54 @@ from testnet12_session_verdict import assess, paired_evidence
 h = fixtures.h
 
 
+class RoleHistory(unittest.TestCase):
+    def test_reconstruct_two_generations_and_reject_reused_or_changed_records(self):
+        from copy import deepcopy
+        import struct
+        from testnet12_session_verdict import verify_role_history
+
+        profile = dict(commonRoleReleaseV2=dict(descriptor=dict(activation_daa=41)))
+        proposal = dict(validFromDaa=40, serviceUntilExclusive=64, evidenceUntilExclusive=70,
+                        exposureSompi=80, rounds=dict(ROLE=dict(releaseFromDaa=60)))
+        terms = dict(service_until_exclusive=90, evidence_until_exclusive=95, exposure_sompi=80)
+        samples = {}
+        for gen, accepted, service, deadline in (("initial", 41, 64, 70), ("successor", 60, 90, 95)):
+            seats = [dict(seat=i, operator=h(i+1), bondTx=h(i+5), output=i, lot=accepted,
+                          courtDebitSompi=0, openCases=[]) for i in range(4)]
+            duty = b"".join(bytes.fromhex(s["operator"] + s["bondTx"]) + struct.pack("<I", s["output"])
+                            for s in seats) + struct.pack("<3Q", service, deadline, 80)
+            binding = hashlib.sha3_512(b"MISAKA/TB1/common-service-release/v2" + bytes.fromhex(h(accepted))
+                                       + struct.pack("<5Q", *([accepted]*5)) + duty).hexdigest()
+            for event, parent, daa in (("accepted", accepted, accepted), ("before", deadline-1, deadline),
+                                       ("released", deadline, deadline)):
+                held = event != "released"
+                role = dict(assignment=h(accepted), acceptedBlock=h(accepted+1), binding=binding,
+                            acceptedDaa=accepted, parentDaa=parent, exposureEachSompi=80,
+                            serviceUntilExclusive=service, evidenceUntilExclusive=deadline,
+                            liveLegacyAssignments=[], seats=[dict(s, held=held, heldSompi=80 if held else 0,
+                                                                  releasedSompi=0 if held else 80) for s in seats])
+                cp = dict(blue=parent*2, daa=daa, parent=h(parent+1))
+                samples[gen+"-"+event] = (None, dict(role=role, fleet=dict(checkpoint=cp)))
+
+        def verify(rows):
+            verify_role_history(rows, Path("."), lambda p: proposal if p.name.startswith("proposal") else terms, profile)
+
+        verify(samples)
+        with self.assertRaises(ValueError):
+            verify({k: samples[k.replace("successor", "initial")] for k in samples})
+        profile["commonRoleReleaseV2"]["descriptor"]["activation_daa"] = 42
+        with self.assertRaises(ValueError):
+            verify(samples)
+        profile["commonRoleReleaseV2"]["descriptor"]["activation_daa"] = 41
+        for event, change in (("before", dict(heldSompi=76, courtDebitSompi=4)),
+                              ("released", dict(held=0)), ("released", dict(openCases=[h(1)])),
+                              ("released", dict(releasedSompi=79)), ("accepted", dict(lot=3))):
+            rows = deepcopy(samples)
+            rows["initial-"+event][1]["role"]["seats"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify(rows)
+
+
 class SessionVerdict(unittest.TestCase):
     interval = 600_000_000_000
 
@@ -68,7 +116,7 @@ class SessionVerdict(unittest.TestCase):
                               realWallClockNetworkQualification=False, inferenceTiming=timing, acceptancePassed=True,
                               unassistedSuccessfulRuns=1, status='TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED')
 
-    def run_assessment(self):
+    def run_assessment(self, required_policy=None):
         root = self.worker.root
         summary = root/'review/role-observer/summary.json'
         summary.parent.mkdir(parents=True, exist_ok=True)
@@ -82,10 +130,12 @@ class SessionVerdict(unittest.TestCase):
             self.completed[key] = dict(path=str(path), sha256=digest(path))
         self.worker.write('completed.json', self.completed)
         return assess(SimpleNamespace(COMMIT='e'*40, SESSION=root, read=lambda p: json.loads(p.read_bytes()), digest=digest,
-                                      closure=lambda: (dict(genesis=h(1)), root),
+                                      REQUIRED_SETTLEMENT_POLICY=required_policy, closure=lambda: (dict(genesis=h(1)), root),
                                       snapshots=lambda _: ({i: (summary, None) for i in range(6)}, [])))
 
     def test_new_profile_cannot_drop_all_settlement_files(self):
+        with self.assertRaisesRegex(ValueError, 'missing or changed settlement policy'):
+            self.run_assessment(required_policy="two-job-v1")
         self.report['timingProfile'] = dict(settlementPolicy='two-job-v1')
         with self.assertRaisesRegex(ValueError, 'missing or truncated settlement'):
             self.run_assessment()

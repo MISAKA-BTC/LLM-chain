@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -47,7 +48,16 @@ class ControlProfile(unittest.TestCase):
     def test_control_anchors_are_single_use(self):
         anchor='sys.path.insert(0, str(WORKTREE / "scripts/drills"))\n'
         for name in ('observe_role.py','postrun_role.py'):
-            output=profile.stage_control(name,anchor)
+            template = anchor
+            if name == "postrun_role.py":
+                template += """def closure():
+    launch = read(CONTROL / "launch.json")
+    return available, missing
+"""
+            output=profile.stage_control(name,template)
+            if name == "postrun_role.py":
+                self.assertIn('launch.get("settlementPolicy") == REQUIRED_SETTLEMENT_POLICY', output)
+                self.assertIn('verify_role_history(available, SESSION, read, profile)', output)
             self.assertIn('bind_review(_profile, WORKTREE)',output)
             for invalid in (anchor*2,output):
                 with self.assertRaises(ValueError):
@@ -74,3 +84,66 @@ class ControlProfile(unittest.TestCase):
             self.assertLess(staged.index(call),staged.index('create_genesis('))
         for name in profile.GENERATORS:
             self.assertIn('record(CONTROL / "' + name + '.py")',staged)
+
+    def test_both_capacity_phases_remeasure_and_keep_original_gate(self):
+        source = '''def check_candidate():
+    for rel, sha in ledger["files"].items():
+        policy.need(policy.digest(WORKTREE / rel) == sha, "candidate drill differs: " + rel)
+    for name in ("testnet12_supplier_authority.py", "testnet12_session_verdict.py"):
+        policy.digest(WORKTREE / "scripts/drills" / name)
+    testnet12_role_observer.stage_observer(original.read_text())
+
+def capacity_report(bounds, phase, profile=None):
+    result = capacity_check.report(bounds)
+    policy.need(result["status"] == "PASS", "original gate failed")
+    return result
+'''
+        staged = profile.stage_control('collect_evidence.py', source, repository=ROOT)
+        def need(ok, reason):
+            if not ok:
+                raise ValueError(reason)
+        policy = SimpleNamespace(COMMIT='c'*40, FIXED_DRILLS=ROOT, BASE=ROOT.parent,
+                                 VERIFICATION=ROOT/'verification', check_drills=lambda: None, need=need)
+        namespace = dict(policy=policy, json=json, subprocess=subprocess, sys=sys,
+                         capacity_check=SimpleNamespace(report=lambda status: dict(status=status)))
+        exec(staged, namespace)
+        check = namespace['capacity_report']
+        row = dict(candidate=policy.COMMIT, bounds=dict(belowMinimum=False))
+        with patch('subprocess.run') as run:
+            run.return_value.stdout = json.dumps(row).encode()
+            for phase in ('pre-genesis', 'post-genesis'):
+                self.assertEqual(check('PASS', phase)['historicalCapacity'], row)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args.args[0], [sys.executable, '-B', ROOT/'testnet12_session_capacity.py',
+                                                      policy.BASE, policy.VERIFICATION/'smol-capacity-01.log'])
+            self.assertTrue(run.call_args.kwargs['check'])
+            with self.assertRaisesRegex(ValueError, 'original gate'):
+                check('BLOCKED', 'post-genesis')
+            for invalid in (dict(row, candidate='d'*40), dict(row, bounds=dict(belowMinimum=True))):
+                run.return_value.stdout = json.dumps(invalid).encode()
+                with self.assertRaisesRegex(ValueError, 'additional session'):
+                    check('PASS', 'post-genesis')
+            run.side_effect = subprocess.CalledProcessError(2, 'capacity')
+            with self.assertRaises(subprocess.CalledProcessError):
+                check('PASS', 'pre-genesis')
+
+    def test_recheck_after_dry_run_precedes_one_shot_output(self):
+        source = '''def main():
+    with lock:
+        pins = ("testnet12_session_verdict.py", "postrun_role.py", "observe_role.py", "prepare_run.py")
+        execute("complete_capacity_bounds.py")
+        execute("launch_check.py", launch, seal)
+        dry_run()
+        output = SESSION / "review" / "one-shot-output.log"
+        with output.open("xb") as stream:
+            save(roleObserverSha256=observer_sha, reviewPins=review_pins)
+            if successful:
+                import testnet12_session_verdict
+'''
+        staged = profile.stage_control('execute_approved.py', source)
+        launch_check = 'execute("launch_check.py", launch, seal)'
+        self.assertEqual(staged.count(launch_check), 2)
+        self.assertLess(staged.index('dry_run()'), staged.rindex(launch_check))
+        self.assertLess(staged.rindex(launch_check), staged.index('output = SESSION'))
+        with self.assertRaises(ValueError):
+            profile.stage_control('execute_approved.py', source.replace('one-shot-output', 'other'))

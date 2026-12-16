@@ -108,13 +108,28 @@ def stage_control(name, source, *, repository=None):
     elif name in ('postrun_role.py', 'observe_role.py'):
         change('sys.path.insert(0, str(WORKTREE / "scripts/drills"))',
                'import prepare_run as _profile\nfrom testnet12_control_profile import bind_review\nbind_review(_profile, WORKTREE)')
+        if name == 'postrun_role.py':
+            anchor = '    launch = read(CONTROL / "launch.json")'
+            change('def closure():', 'REQUIRED_SETTLEMENT_POLICY = "two-job-v1"\n\ndef closure():')
+            change(anchor, anchor + '\n    need(launch.get("settlementPolicy") == REQUIRED_SETTLEMENT_POLICY, "launch policy changed")')
+            anchor = '    return available, missing'
+            change(anchor, '''    if not missing:
+        from testnet12_session_verdict import verify_role_history
+        verify_role_history(available, SESSION, read, profile)
+''' + anchor)
     elif name == 'execute_approved.py':
+        change('roleObserverSha256=observer_sha, reviewPins=review_pins)',
+               'roleObserverSha256=observer_sha, reviewPins=review_pins, settlementPolicy="two-job-v1")')
         anchor = '("testnet12_session_verdict.py", "postrun_role.py", "observe_role.py", "prepare_run.py")'
         change(anchor, '(' + anchor + ' + ' + repr(tuple(m + '.py' for m in GENERATORS)) + ')')
         for text in ('        execute("complete_capacity_bounds.py")', '                import testnet12_session_verdict'):
             indent = text[:len(text)-len(text.lstrip())]
             change(text, indent + 'import prepare_run as _profile\n' + indent +
                    'from testnet12_control_profile import bind_review\n' + indent + 'bind_review(_profile, WORKTREE)\n' + text)
+        # The dry run can take time. Recheck the sealed packet and both capacity
+        # floors before creating the one-shot marker or starting the controller.
+        anchor = '        output = SESSION / "review" / "one-shot-output.log"'
+        change(anchor, '        execute("launch_check.py", launch, seal)\n' + anchor)
     elif name == 'collect_evidence.py':
         if repository is None or Path(repository).resolve(strict=True) != Path(repository):
             raise ValueError('expected canonical repository for fixed drill objects')
@@ -127,6 +142,19 @@ def stage_control(name, source, *, repository=None):
         change('policy.digest(WORKTREE / "scripts/drills" / name)', 'ledger["files"]["scripts/drills/" + name]')
         change('testnet12_role_observer.stage_observer(original.read_text())',
                'stage_control("observe_role.py", testnet12_role_observer.stage_observer(original.read_text()))')
+        # Both evidence phases and launch_check.inspect call capacity_report.
+        # Always sample again. A previous successful report cannot authorize a start.
+        anchor = '    result = capacity_check.report(bounds)'
+        change(anchor, anchor + '''
+    policy.check_drills()
+    current = subprocess.run(
+        [sys.executable, "-B", policy.FIXED_DRILLS / "testnet12_session_capacity.py",
+         policy.BASE, policy.VERIFICATION / "smol-capacity-01.log"],
+        check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=45)
+    historical = json.loads(current.stdout)
+    policy.need(historical["candidate"] == policy.COMMIT and historical["bounds"]["belowMinimum"] is False,
+                "additional session capacity floor failed or candidate differs")
+    result["historicalCapacity"] = historical''')
     elif name == 'bootstrap.py':
         pin = 'record(CONTROL / "prepare_run.py"), record(CONTROL / "connect_role.py"),'
         change(pin, pin + '\n                         ' +

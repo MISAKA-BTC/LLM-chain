@@ -87,6 +87,9 @@ def stopped_settlements(control, workers, completed, report):
     directory = workers / "reward-observations"
     marker = workers / "settlement-observation.json"
     policy = report.get("timingProfile", {}).get("settlementPolicy")
+    required = getattr(control, "REQUIRED_SETTLEMENT_POLICY", None)
+    if required is not None:
+        require(required == policy == "two-job-v1", "missing or changed settlement policy")
     if (policy is None and "settlementPolicy" not in completed and "settlementReport" not in completed
             and not directory.exists() and not marker.exists()):
         return "UNOBSERVED", []
@@ -148,6 +151,79 @@ def stopped_settlements(control, workers, completed, report):
         checked = compare_award(job, claims[job["claim"]], award, parent_daa)
         require(checked["settled"] and checked == row["models"][model][i], "reward no longer settled")
     return "PAIR_RECEIPTS_MATCHED", [marker, path, start_path, manifest_path]
+
+
+def verify_role_history(available, session, read, profile):
+    """Rebuild each ROLE V2 binding from the archived seat data and original terms."""
+    import hashlib
+    import struct
+    from protected_claim_observation import hash64, unsigned
+
+    setup = session / "initial-setup"
+    first = read(setup / "proposal-draft.json")
+    second = read(setup / "role-terms-draft.json")
+    schedules = {
+        "initial": (first["validFromDaa"], first["serviceUntilExclusive"],
+                    first["evidenceUntilExclusive"], first["exposureSompi"]),
+        "successor": (first["rounds"]["ROLE"]["releaseFromDaa"], second["service_until_exclusive"],
+                      second["evidence_until_exclusive"], second["exposure_sompi"]),
+    }
+    assignments, lots = set(), set()
+    activation = unsigned(profile["commonRoleReleaseV2"]["descriptor"]["activation_daa"])
+    previous_start = 0
+    for generation, schedule in schedules.items():
+        start, service, deadline, amount = map(unsigned, schedule)
+        identity = None
+        last_blue, last_daa = -1, 0
+        debits = [0] * 4
+        for event in ("accepted", "before", "released"):
+            sample = available[generation + "-" + event][1]
+            state, cp = sample["role"], sample["fleet"]["checkpoint"]
+            assignment = hash64(state["assignment"])
+            accepted, parent = unsigned(state["acceptedDaa"]), unsigned(state["parentDaa"])
+            terms = tuple(unsigned(state[k]) for k in
+                          ("serviceUntilExclusive", "evidenceUntilExclusive", "exposureEachSompi"))
+            require(terms == (service, deadline, amount) and amount > 0 and 0 < activation <= accepted
+                    and start <= accepted < service <= deadline
+                    and accepted <= parent <= unsigned(cp["daa"]) and last_daa <= parent
+                    and unsigned(cp["blue"]) > last_blue and state["liveLegacyAssignments"] == [],
+                    "ROLE dates, terms or checkpoint order changed")
+            last_blue, last_daa = cp["blue"], cp["daa"]
+            seats = state["seats"]
+            require([unsigned(s["seat"]) for s in seats] == list(range(4)), "invalid ROLE seats")
+            indices = [unsigned(s["lot"]) for s in seats]
+            bonds = [(hash64(s["bondTx"]), unsigned(s["output"], 32)) for s in seats]
+            owners = [hash64(s["operator"]) for s in seats]
+            require(all(indices) and len(set(owners)) == len(set(bonds)) == 4, "invalid ROLE lots or owners")
+            version = struct.pack("<5Q", accepted, *indices)
+            duty = b"".join(bytes.fromhex(owner + tx) + struct.pack("<I", output)
+                            for owner, (tx, output) in zip(owners, bonds)) + struct.pack("<3Q", *terms)
+            binding = hashlib.sha3_512(b"MISAKA/TB1/common-service-release/v2" + bytes.fromhex(assignment)
+                                       + version + duty).hexdigest()
+            current = (assignment, hash64(state["acceptedBlock"]), binding)
+            require(binding == state["binding"] and identity in (None, current), "ROLE binding changed")
+            identity = current
+            if event == "accepted":
+                keys = set(zip(bonds, indices))
+                require(assignment not in assignments and lots.isdisjoint(keys) and accepted > previous_start
+                        and parent == accepted and cp["parent"] == current[1], "reused or misplaced ROLE generation")
+                assignments.add(assignment)
+                lots.update(keys)
+                previous_start = accepted
+            elif event == "before":
+                require(parent < deadline <= cp["daa"], "missing ROLE boundary")
+            else:
+                require(parent >= deadline, "early ROLE release")
+            held = event != "released"
+            for seat in seats:
+                debit = unsigned(seat["courtDebitSompi"])
+                require(debits[seat["seat"]] <= debit <= amount, "ROLE Court debit reverted or exceeded exposure")
+                debits[seat["seat"]] = debit
+                residual = amount - debit
+                require(seat["held"] is held and (held or seat["openCases"] == [])
+                        and unsigned(seat["heldSompi"]) == (residual if held else 0)
+                        and unsigned(seat["releasedSompi"]) == (0 if held else residual),
+                        "ROLE held or released balance changed")
 
 
 def assess(control):
