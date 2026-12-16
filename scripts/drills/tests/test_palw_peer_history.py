@@ -15,7 +15,104 @@ from palw_isolated_peer_history import KILL_WAIT, RESERVE, archival_samples, db_
 
 
 class PeerHistoryTest(unittest.TestCase):
+    def test_header_interruption_retains_partial_progress_and_clean_exit(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp)
+            (root / "receiver.log").write_bytes(
+                b"IBD started with peer donor\n[INFO] IBD: Processed 512 block headers (24%) last block timestamp: 2026-12-16\n")
+            child = Mock(pid=83, returncode=None, poll=Mock(return_value=None), wait=Mock(return_value=0))
+            donor = Mock(pid=84, poll=Mock(return_value=None))
+            stack.callback(stop_owned, child, root / "receiver-exit.json", timeout=5, progress_log=root / "receiver.log")
+            with (patch.object(history.shutil, "disk_usage", return_value=Mock(free=2*RESERVE)),
+                  patch.object(history.os, "killpg", side_effect=ProcessLookupError)):
+                record = history.interrupt_headers(root, [child, donor], stack, time.monotonic()+5)
+            self.assertEqual((record["headers"], record["daaPercent"], record["pid"]), (512, 24, 83))
+            self.assertIs(record["headerReuseVerified"], False)
+            self.assertEqual(json.loads((root / "interrupt-observed.json").read_text())["pid"], record["pid"])
+            child.terminate.assert_called_once()
+            donor.terminate.assert_not_called()
+            self.assertEqual(json.loads((root / "receiver-exit.json").read_text())["returncode"], 0)
+
+    def test_no_credit_for_body_progress_or_completed_headers_during_shutdown(self):
+        prefix = b"IBD started with peer donor\nIBD: Processed 512 block headers (24%) last block timestamp: x\n"
+        complete = b"IBD: Processed 900 block headers (100%)\n"
+        body = b"IBD: Processed 10 block bodies (1%)\n"
+        for before, late, reason in ((body, b"", "reached bodies"), (complete, b"", "no partial"),
+                                     (prefix, complete, "completed header"), (prefix, body, "completed header")):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                log = root / "receiver.log"
+                log.write_bytes(before)
+                def close():
+                    with log.open("ab") as f:
+                        f.write(late)
+                    (root / "receiver-exit.json").write_text(json.dumps(dict(pid=83, requestMonotonicNs=time.monotonic_ns(), preStopLogBytes=len(before))))
+                child = Mock(pid=83, poll=Mock(return_value=None))
+                with (patch.object(history.shutil, "disk_usage", return_value=Mock(free=2*RESERVE)),
+                      self.assertRaisesRegex(ValueError, reason)):
+                    history.interrupt_headers(root, [child], Mock(close=close), time.monotonic()+5)
+
+    def test_rejects_an_ended_or_replaced_session_before_the_stop_request(self):
+        start = b"IBD started with peer donor\n"
+        progress = b"IBD: Processed 90 block headers (2%) last block timestamp: x\n"
+        failed = b"IBD with peer donor completed with error: connection closed\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp)/"receiver.log"
+            for body in (progress, start + progress + failed, start + progress + start,
+                         start + progress + b"IBD with peer donor completed successfully\n"):
+                log.write_bytes(body)
+                with self.assertRaises(ValueError):
+                    history.check_interrupted_log(log, len(body))
+            log.write_bytes(start + progress + failed)
+            history.check_interrupted_log(log, len(start + progress))
+
+    def test_missing_log_does_not_orphan_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            child = Mock(pid=81, returncode=None, poll=Mock(return_value=None), wait=Mock(return_value=0))
+            with (patch.object(history.os, "killpg", side_effect=ProcessLookupError),
+                  self.assertRaisesRegex(ValueError, "bind receiver log")):
+                stop_owned(child, root / "exit.json", progress_log=root / "missing.log")
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once()
+            self.assertIn("preStopLogError", json.loads((root / "exit.json").read_text()))
+
+    def test_owned_process_exits_on_partial_headers(self):
+        # Real pipe-free log and SIGTERM handling. The child is a fixture,
+        # not a network peer and not evidence of node synchronization.
+        program = (
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "print('IBD started with peer fixture', flush=True)\n"
+            "print('IBD: Processed 100 block headers (2%) last block timestamp: x', flush=True)\n"
+            "time.sleep(20)\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as owner:
+            root = Path(tmp)
+            log = root / "receiver.log"
+            output = owner.enter_context(log.open("xb"))
+            child = subprocess.Popen([sys.executable, "-I", "-c", program], stdout=output, start_new_session=True)
+            owner.callback(stop_owned, child, root / "receiver-exit.json", timeout=5, progress_log=log)
+            with patch.object(history.shutil, "disk_usage", return_value=Mock(free=2*RESERVE)):
+                observed = history.interrupt_headers(root, [child], owner, time.monotonic()+5)
+            self.assertEqual((observed["pid"], observed["headers"], child.returncode), (child.pid, 100, 0))
+
+    def test_no_partial_progress_cannot_be_reported_as_a_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "receiver.log").touch()
+            owner = Mock()
+            with self.assertRaisesRegex(RuntimeError, "no partial header"):
+                history.interrupt_headers(root, [], owner, 0)
+            owner.close.assert_not_called()
+
     def test_archival_source_and_receiver_modes_are_independent(self):
+        self.check_peer_modes(False)
+
+    def test_interrupted_receiver_reuses_its_db_then_reopens_without_a_peer(self):
+        self.check_peer_modes(True)
+
+    def check_peer_modes(self, interrupt):
         commit, genesis, pin = "a" * 40, "1" * 128, "2" * 128
         interval = dict(addedChainBlockHashes=[pin], removedChainBlockHashes=[],
                         acceptedTransactionIds=[dict(acceptingBlockHash=pin)])
@@ -27,6 +124,12 @@ class PeerHistoryTest(unittest.TestCase):
                 argv = ["history", "--binary", str(binary), "--commit", commit,
                         "--sha256", hashlib.sha256(commit.encode()).hexdigest(),
                         "--source-db", str(source), "--scratch", tmp, "--pin", pin]
+                if interrupt:
+                    argv.append("--interrupt-headers")
+                    def partial(root, processes, owner, deadline):
+                        owner.close()
+                        return dict(headers=512, daaPercent=24, pid=processes[0].pid)
+                    mocks.enter_context(patch.object(history, "interrupt_headers", side_effect=partial))
                 if donor:
                     argv.append("--source-archival")
                 if receiver:
@@ -36,9 +139,9 @@ class PeerHistoryTest(unittest.TestCase):
                 mocks.enter_context(patch.object(history.socket, "if_nameindex", return_value=[(1, "lo")]))
                 mocks.enter_context(patch.object(history.shutil, "disk_usage", return_value=Mock(free=100 * RESERVE)))
                 mocks.enter_context(patch.object(subprocess, "check_output", return_value=b"1"))
-                mocks.enter_context(patch.object(history, "copy_database"))
+                copies = mocks.enter_context(patch.object(history, "copy_database"))
                 mocks.enter_context(patch.object(history, "db_identity", return_value=[1, 2]))
-                mocks.enter_context(patch.object(history, "await_sink", side_effect=[dict(sink=genesis)] + [dict(sink=pin)] * 3))
+                mocks.enter_context(patch.object(history, "await_sink", side_effect=[dict(sink=genesis)] + [dict(sink=pin)] * (4 if interrupt else 3)))
                 mocks.enter_context(patch.object(history, "pinned", return_value=dict(parent=genesis)))
                 mocks.enter_context(patch.object(history, "receiver_epoch", return_value=0))
                 mocks.enter_context(patch.object(history, "rpc", side_effect=[dict(genesisHash=genesis)] + [interval] * 3))
@@ -48,10 +151,19 @@ class PeerHistoryTest(unittest.TestCase):
                 spawn.return_value = Mock(pid=73, returncode=None, poll=Mock(return_value=None), wait=Mock(return_value=0))
                 history.main()
                 commands = [call.args[0] for call in spawn.call_args_list]
-                self.assertEqual([cmd.count("--archival") for cmd in commands], [receiver, donor, receiver])
+                self.assertEqual([cmd.count("--archival") for cmd in commands],
+                                 [receiver, donor, receiver] + ([receiver] if interrupt else []))
+                self.assertEqual(copies.call_count, 2)
+                if interrupt:
+                    self.assertEqual(commands[0], commands[2])
+                    self.assertIn("--connect=127.0.0.1:42911", commands[2])
+                    self.assertIn("--outpeers=0", commands[-1])
+                    self.assertNotIn("--connect=127.0.0.1:42911", commands[-1])
                 self.assertFalse(any("--yes" in cmd for cmd in commands))
                 self.assertEqual(bodies.call_count, 2 if receiver else 0)
                 report = json.loads(next(Path(tmp).glob("palw-peer-history.*/verified.json")).read_text())
+                self.assertEqual("resumed" in report["exits"], interrupt)
+                self.assertEqual("interruptedHeaders" in report, interrupt)
                 self.assertEqual((report["sourceArchival"], report["archival"]), (donor, receiver))
 
     def test_reopen_rechecks_historical_bodies_even_with_unchanged_tip(self):

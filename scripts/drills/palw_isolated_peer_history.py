@@ -47,6 +47,73 @@ def await_sink(processes, port, scratch, deadline, expected=None):
     raise RuntimeError(f"timed out waiting for RPC {port} sink {expected}")
 
 
+# protocol/flows/src/ibd/progress.rs uses a distinct reporter for each
+# phase. A body percentage or a timeout is not a header interruption.
+HEADER_MARKER = re.compile(rb"IBD: Processed ([0-9]+) block headers \(([0-9]+)%\)")
+BODY_MARKER = re.compile(rb"IBD: Processed [0-9]+ block bodies \(")
+
+
+def check_interrupted_log(log, pre_stop_bytes):
+    """Separate a session that already failed from cancellation after SIGTERM."""
+    starts, partial, offset = 0, False, 0
+    with log.open("rb") as final:
+        for entry in final:
+            require(not BODY_MARKER.search(entry) and
+                    all(int(m[2]) < 100 for m in HEADER_MARKER.finditer(entry)),
+                    "receiver completed header download during interruption")
+            if offset < pre_stop_bytes:
+                prefix = entry[:pre_stop_bytes - offset]
+                starts += prefix.count(b"IBD started with peer ")
+                require(starts <= 1, "multiple IBD sessions before interruption")
+                require(not re.search(rb"IBD with peer .* completed (?:successfully|with error)", prefix),
+                        "IBD session ended before interruption")
+                if HEADER_MARKER.search(prefix):
+                    require(starts == 1, "header progress outside a recorded IBD session")
+                    partial = True
+            offset += len(entry)
+    require(offset >= pre_stop_bytes and partial, "missing pre-stop header evidence")
+
+
+def interrupt_headers(root, processes, owner, deadline):
+    """Stop only the owned fresh receiver and reject a completed header phase."""
+    log = root / "receiver.log"
+    with log.open("rb") as stream:
+        pending = b""
+        while time.monotonic() < deadline:
+            require(all(p.poll() is None for p in processes), "a peer exited before header interruption")
+            require(shutil.disk_usage(root).free > RESERVE, "reached 12 GiB free-space floor")
+            chunk = stream.read(65536)
+            if not chunk:
+                time.sleep(0.05)
+                continue
+            lines = (pending + chunk).split(b"\n")
+            pending = lines.pop()
+            require(len(pending) < 1 << 20, "oversized partial receiver log line")
+            for line in lines:
+                require(not BODY_MARKER.search(line), "receiver reached bodies before interruption")
+                match = HEADER_MARKER.search(line)
+                if not match:
+                    continue
+                count, percent = map(int, match.groups())
+                require(count > 0 and 0 < percent < 100, "no partial header progress before completion")
+                observed = dict(headers=count, daaPercent=percent, observedMonotonicNs=time.monotonic_ns(),
+                                pid=processes[0].pid)
+                (root / "interrupt-observed.json").write_text(json.dumps(observed))
+                owner.close()  # stop_owned waits for exit, process group and DB identity.
+                stopped = json.loads((root / "receiver-exit.json").read_text())
+                require(stopped["pid"] == observed["pid"] and
+                        observed["observedMonotonicNs"] <= stopped["requestMonotonicNs"],
+                        "header marker and stop request differ")
+                # The receiver might have finished while we read its output.
+                # Recheck through EOF after the child's log has closed.
+                check_interrupted_log(log, stopped["preStopLogBytes"])
+                # A discarded staging generation can be fetched again. The
+                # test only establishes interruption and recovery on this DB.
+                observed["headerReuseVerified"] = False
+                return observed
+    raise RuntimeError("no partial header progress within the interruption window")
+
+
 def observe_removal(client, old_tip, processes, root, deadline):
     while time.monotonic() < deadline:
         require(all(proc.poll() is None for proc in processes), "a peer exited before the selected-chain change")
@@ -106,7 +173,7 @@ def db_identity(app):
     return [info.st_dev, info.st_ino]
 
 
-def stop_owned(proc, record, *, timeout=STOP_TIMEOUT, app=None, expected_db=None):
+def stop_owned(proc, record, *, timeout=STOP_TIMEOUT, app=None, expected_db=None, progress_log=None):
     # Only a parent wait can establish the child's exit. The shutdown banner and
     # thread samples can precede both a clean exit and a late crash.
     evidence = dict(pid=proc.pid, requested=False, returncode=None, exitSignal=None, groupRemaining=None,
@@ -115,6 +182,12 @@ def stop_owned(proc, record, *, timeout=STOP_TIMEOUT, app=None, expected_db=None
                     killRequestedMonotonicNs=None, killWaitTimedOut=False, dbBefore=expected_db, dbAfter=None)
     try:
         if proc.poll() is None:
+            if progress_log is not None:
+                try:
+                    evidence["preStopLogBytes"] = progress_log.stat().st_size
+                except OSError as err:
+                    # Never lose ownership of the live child over a log error.
+                    evidence["preStopLogError"] = err.errno
             evidence["requestMonotonicNs"] = time.monotonic_ns()
             proc.terminate()
             # Popen can discover an already-exited child in terminate's own poll.
@@ -147,6 +220,7 @@ def stop_owned(proc, record, *, timeout=STOP_TIMEOUT, app=None, expected_db=None
     require(evidence["requested"] and not evidence["timedOut"] and not evidence["forced"]
             and code == 0 and evidence["groupRemaining"] is False,
             f"node shutdown failed: {record.name}, exit={code}, groupRemaining={evidence['groupRemaining']}")
+    require("preStopLogError" not in evidence, "could not bind receiver log to stop request")
     require(evidence["dbAfter"] == expected_db, "database identity changed during node lifetime")
 
 
@@ -155,7 +229,8 @@ def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, l
     identity = db_identity(app)
     require(expected_db is None or identity == expected_db, "database identity changed before start")
     label = label or app.name
-    log = stack.enter_context((app.parent / (label + ".log")).open("xb"))
+    log_path = app.parent / (label + ".log")
+    log = stack.enter_context(log_path.open("xb"))
     proc = subprocess.Popen([
         str(binary), "--testnet", "--netsuffix=12", f"--appdir={app}", "--utxoindex", "--nogrpc",
         "--nodnsseed", "--disable-upnp", f"--listen=127.0.0.1:{p2p}", f"--rpclisten-json=127.0.0.1:{port}",
@@ -164,7 +239,7 @@ def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, l
         *peers, *(["--archival"] if archival else []),
     ], cwd=app.parent, start_new_session=True, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
     stack.callback(stop_owned, proc, app.parent / (label + "-exit.json"),
-                   timeout=stop_timeout, app=app, expected_db=identity)
+                   timeout=stop_timeout, app=app, expected_db=identity, progress_log=log_path)
     return proc
 
 
@@ -229,6 +304,8 @@ def main():
     ap.add_argument("--source-archival", action="store_true",
                     help="preserve archival mode on the donor copy, independently of the receiver's --archival")
     ap.add_argument("--donor-table-cache", type=Path, help="reuse immutable SSTs from a stopped disposable donor in this scratch directory")
+    ap.add_argument("--interrupt-headers", action="store_true",
+                    help="stop a fresh receiver during header download, then continue with its exact DB")
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
     ap.add_argument("--pin", type=hash64, required=True, help="expected source tip")
@@ -242,6 +319,7 @@ def main():
     args = ap.parse_args()
     require(args.stop_timeout > 0, "positive shutdown timeout required")
     require({n for _, n in socket.if_nameindex()} == {"lo"}, "loopback-only network namespace required")
+    require(not (args.interrupt_headers and args.old_db), "header interruption requires an empty receiver")
     require(bool(args.old_db) == bool(args.old_tip), "old DB and exact old tip must be supplied together")
     require(re.fullmatch(r"[0-9a-f]{40}", args.commit) and re.fullmatch(r"[0-9a-f]{64}", args.sha256), "invalid commit/digest")
     require(args.archival or args.archival_reference is None, "archival reference requires archival receiver")
@@ -297,7 +375,8 @@ def main():
         if args.receiver_checkpoint:
             require(re.fullmatch(r"[0-9]+:[0-9a-f]{128}:[0-9a-f]{64}", args.receiver_checkpoint), "invalid receiver checkpoint")
             connections.append("--trusted-checkpoint=" + args.receiver_checkpoint)
-        recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile,
+        first_owner = stack.enter_context(ExitStack()) if args.interrupt_headers else stack
+        recv = start(first_owner, binary, root/"receiver", 42921, 42922, connections, args.archival, profile,
                      stop_timeout=args.stop_timeout, expected_db=receiver_db)
         before = await_sink([recv], 42922, root, deadline)
         (root / "before.json").write_text(json.dumps(before))
@@ -309,12 +388,21 @@ def main():
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
         server = start(stack, binary, root/"source", 42911, 42912, donor_args, args.source_archival, profile,
                        stop_timeout=args.stop_timeout)
-        require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
+        interruption = None
+        if args.interrupt_headers:
+            interruption = interrupt_headers(root, [recv, server], first_owner, deadline)
+        source_watch = [server] if interruption else [recv, server]
+        require(await_sink(source_watch, 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
         if declarations:
             startup_log = (root / "source.log").read_text()
             for class_id in declarations:
                 require(f"[palw-class-carriage] adopted the declaration for class {class_id} from" in startup_log,
                         f"donor did not authenticate declaration for {class_id}")
+        if interruption:
+            recv = start(stack, binary, root/"receiver", 42921, 42922, connections, args.archival, profile,
+                         label="resumed", stop_timeout=args.stop_timeout, expected_db=receiver_db)
+            resumed = await_sink([recv, server], 42922, root, deadline)
+            (root / "resumed-first.json").write_text(json.dumps(resumed))
         if args.old_tip:
             observe_removal(observer, args.old_tip, [recv, server], root, deadline)
             observer.close()
@@ -370,6 +458,9 @@ def main():
     report["receiverReopened"] = True
     report["exits"] = {name: json.loads((root / (name + "-exit.json")).read_text())
                        for name in ("source", "receiver", "reopened")}
+    if interruption:
+        report["interruptedHeaders"] = interruption
+        report["exits"]["resumed"] = json.loads((root / "resumed-exit.json").read_text())
     (root / "verified.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report), flush=True)
 
