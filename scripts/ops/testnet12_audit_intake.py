@@ -17,13 +17,14 @@ import subprocess
 import sys
 import tempfile
 
-NAMES = ("TESTNET12_DEVNET_FIXES.md", "TESTNET12_DEVNET_HANDOFF.md", "TESTNET12_PUBLIC_BUGS.md")
+LEGACY_NAMES = ("TESTNET12_DEVNET_FIXES.md", "TESTNET12_DEVNET_HANDOFF.md", "TESTNET12_PUBLIC_BUGS.md")
+NAMES = LEGACY_NAMES + ("TESTNET12_DEVNET_NEXT.md",)
 ISSUE = re.compile(r"(?<![A-Z0-9-])T12-[A-Z0-9]+-\d{3,}(?![A-Z0-9-])")
 AUDIT = Path(__file__).resolve().parents[2] / "docs/maintenance/testnet12-independent-audit.md"
 
 
 class CaptureChanged(ValueError):
-    """The three files did not form one consistent remote snapshot."""
+    """The files did not form one consistent remote snapshot."""
 
 
 def capture(host, identity):
@@ -58,17 +59,18 @@ def acquire(root, host, identity):
         current = capture(host, identity)
         attempts = 1
     except CaptureChanged:
-        print("Remote audit changed during transfer. Discarding all three files and retrying once.", file=sys.stderr)
+        print("Remote audit changed during transfer. Discarding all captured files and retrying once.", file=sys.stderr)
         current = capture(host, identity)
         attempts = 2
     return dict(record(root, current), captureAttempts=attempts)
 
 
-def inventory(files):
-    if set(files) != set(NAMES):
+def inventory(files, *, legacy=False):
+    names = LEGACY_NAMES if legacy else NAMES
+    if set(files) != set(names):
         raise ValueError("incomplete audit")
     result = {}
-    for name in NAMES:
+    for name in names:
         data = files[name]
         ids = sorted(set(ISSUE.findall(data.decode())))
         if not ids:
@@ -82,7 +84,7 @@ def ids(index):
 
 
 def changes(baseline, files):
-    return "".join(line for name in NAMES for line in difflib.unified_diff(
+    return "".join(line for name in NAMES if name in files for line in difflib.unified_diff(
         baseline.get(name, b"").decode().splitlines(True), files[name].decode().splitlines(True),
         "previous/"+name, "current/"+name)).encode()
 
@@ -111,8 +113,14 @@ def history(root):
     baseline, known, reviews = {}, set(), []
     for index, digest in reversed(chain):
         directory = root / index["snapshot"]
-        files = {name: (directory / name).read_bytes() for name in NAMES}
-        if inventory(files) != index["files"]:
+        # Earlier captures predate the assignment summary. Keep their exact
+        # signed-off bytes and diff order. Never allow a later downgrade.
+        legacy = set(index["files"]) == set(LEGACY_NAMES)
+        names = LEGACY_NAMES if legacy else NAMES
+        if not set(baseline).issubset(names) or set(index["files"]) != set(names):
+            raise ValueError("incomplete audit history")
+        files = {name: (directory / name).read_bytes() for name in names}
+        if inventory(files, legacy=legacy) != index["files"]:
             raise ValueError("previous snapshot changed")
         if (directory / "changes.diff").read_bytes() != changes(baseline, files):
             raise ValueError("previous diff changed")

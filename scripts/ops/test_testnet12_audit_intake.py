@@ -45,7 +45,7 @@ class Intake(unittest.TestCase):
     def test_changed_remote_restarts_all_reads_and_records_only_the_stable_set(self):
         def transfer(data, after=None):
             sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name in intake.NAMES).encode()
-            return [sums, data, data, data, after or sums]
+            return [sums, *([data] * len(intake.NAMES)), after or sums]
 
         mixed = transfer(b"T12-IBD-001", transfer(b"changed")[0])
         stable = transfer(b"T12-RPC-026")
@@ -53,7 +53,7 @@ class Intake(unittest.TestCase):
             root = Path(tmp)
             with patch.object(intake.subprocess, "check_output", side_effect=mixed + stable) as get:
                 result = intake.acquire(root, "audit", None)
-            self.assertEqual(get.call_count, 10)
+            self.assertEqual(get.call_count, 2 * (2 + len(intake.NAMES)))
             self.assertEqual(result["captureAttempts"], 2)
             self.assertEqual(result["added"], ["T12-RPC-026"])
             self.assertEqual(len(result["pendingReview"]), 1)
@@ -61,7 +61,7 @@ class Intake(unittest.TestCase):
             with patch.object(intake.subprocess, "check_output", side_effect=mixed * 2) as get:
                 with self.assertRaises(intake.CaptureChanged):
                     intake.acquire(root, "audit", None)
-            self.assertEqual(get.call_count, 10)
+            self.assertEqual(get.call_count, 2 * (2 + len(intake.NAMES)))
             self.assertEqual((root / "latest.json").read_bytes(), prior)
 
     def test_other_acquisition_errors_are_not_hidden_by_retry(self):
@@ -157,9 +157,36 @@ class Intake(unittest.TestCase):
                 intake.acknowledge(root, result["pendingReview"][0]["indexSha256"])
             self.assertFalse((root / "reviewed.json").exists())
 
+    def test_legacy_snapshots_stay_readable_but_next_is_required_for_new_captures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prior = dict.fromkeys(intake.LEGACY_NAMES, b"T12-IBD-001\n")
+            with patch.object(intake, "NAMES", intake.LEGACY_NAMES):
+                first = intake.record(root, prior)
+                intake.acknowledge(root, first["pendingReview"][0]["indexSha256"])
+            original = (root / first["snapshot"] / "index.json").read_bytes()
+            with self.assertRaisesRegex(ValueError, "incomplete audit"):
+                intake.record(root, prior)
+            name = "TESTNET12_DEVNET_NEXT.md"
+            current = {**prior, name: b"T12-IBD-001 priority 2\n"}
+            second = intake.record(root, current)
+            self.assertEqual(second["changed"], [name])
+            self.assertEqual(second["added"], [])
+            self.assertEqual(len(second["pendingReview"]), 1)
+            current[name] += b"resume from empty DB\n"
+            third = intake.record(root, current)
+            self.assertEqual(third["changed"], [name])
+            self.assertIn("+resume from empty DB", (root / third["snapshot"] / "changes.diff").read_text())
+            self.assertEqual((root / first["snapshot"] / "index.json").read_bytes(), original)
+            with self.assertRaisesRegex(ValueError, "incomplete audit"):
+                intake.record(root, prior)
+            (root / second["snapshot"] / name).write_bytes(b"T12-IBD-001 changed\n")
+            with self.assertRaisesRegex(ValueError, "previous snapshot changed"):
+                intake.history(root)
+
     def test_remote_changed_after_last_download(self):
         data = b"T12-IBD-001\n"
         before = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name in intake.NAMES)
-        with patch.object(intake.subprocess, "check_output", side_effect=[before.encode(), data, data, data, before.replace(hashlib.sha256(data).hexdigest(), "0" * 64).encode()]):
+        with patch.object(intake.subprocess, "check_output", side_effect=[before.encode(), *([data] * len(intake.NAMES)), before.replace(hashlib.sha256(data).hexdigest(), "0" * 64).encode()]):
             with self.assertRaisesRegex(ValueError, "changed during capture"):
                 intake.capture("audit", None)
