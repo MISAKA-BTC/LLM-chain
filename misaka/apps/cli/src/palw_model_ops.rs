@@ -635,6 +635,15 @@ pub(crate) async fn registration(ctx: &Ctx, profile: Profile, id: String) -> Cli
     Ok(())
 }
 
+fn registry_read_time(source: &str, daa: Option<u64>) -> String {
+    let value = match daa {
+        Some(0) => "0 (genesis or missing header)".to_string(),
+        Some(n) => n.to_string(),
+        None => "unknown".to_string(),
+    };
+    format!("{source} DAA {value} · selected hash unreported")
+}
+
 pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> CliResult {
     let nv = connect(ctx).await?;
     let resp = nv
@@ -656,6 +665,7 @@ pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> Cli
         ));
     }
     println!("class_id              {}", resp.class_id);
+    println!("Model request virtual DAA {} · selected hash unreported", resp.tip_daa);
     println!("model                 {}  ctx {}", resp.model_name, resp.n_ctx);
     println!("class status          {}", resp.class_status);
     println!("registry              {}", resp.registry_state);
@@ -679,6 +689,7 @@ pub(crate) async fn status(ctx: &Ctx, profile: Profile, class_id: String) -> Cli
             &registry.blocking
         };
         println!("Legacy registry diagnostics (current Claim eligibility is reported by getPalwProducerFacts)");
+        println!("{}", registry_read_time("Separate registry tip", registry.available.then_some(registry.tip_daa)));
         match blocking.iter().find(|b| b.class_id.eq_ignore_ascii_case(&resp.class_id)) {
             Some(b) => {
                 println!("stage                 {}", b.stage);
@@ -708,6 +719,10 @@ pub(crate) async fn readiness(ctx: &Ctx, _profile: Profile, class_id: String) ->
         return Ok(());
     }
     println!("class_id         {}", resp.class_id);
+    // A node without a registry snapshot can return available=true and
+    // default fields. An actual lookup echoes the class even when absent.
+    let tip = (resp.available && !resp.class_id.is_empty()).then_some(resp.tip_daa);
+    println!("{}", registry_read_time("Readiness registry tip", tip));
     println!("registry         {}", resp.registry_state);
     println!("legacy registry ready seats   {} / {}", resp.ready_seats, resp.required_ready_seats);
     if resp.ready_seats < resp.required_ready_seats {
@@ -832,6 +847,17 @@ pub(crate) async fn track_after_submit(
         reg.mempool_accepted = false;
     }
     reg
+}
+
+#[cfg(test)]
+mod model_read_tests {
+    use super::registry_read_time;
+
+    #[test]
+    fn registry_clock_distinguishes_zero_from_no_observation() {
+        assert_eq!(registry_read_time("Registry tip", Some(0)), "Registry tip DAA 0 (genesis or missing header) · selected hash unreported");
+        assert_eq!(registry_read_time("Registry tip", None), "Registry tip DAA unknown · selected hash unreported");
+    }
 }
 
 #[cfg(test)]
