@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　05:39 JST　Testnet12**　8dcf31d76で手数料の選択点と仮想DAAを照合。Mac・Linux各38件成功。RPC読取世代の修正を含む候補はLinuxの型検査と48件の回帰待ち。公開4台DAA 31,116、認可0/7件。新規有償Claim 0/2件。[試験と公開判定](docs/maintenance/testnet12-sessions-1216.md)。
+
 **2026-12-17　05:23 JST　Testnet12**　d09c1c98d・d7ac84b9dで同期中断時の予約拒否と再起動時の隔離維持の判定を修正。Mac・Linux各53件成功。Linuxの実機再開待ち。Macは推定メモリ約657 MB不足で新規有償Claim 0/2件。[5回計画と証跡](docs/maintenance/testnet12-sessions-1216.md)。
 
 **2026-12-17　05:12 JST　Testnet12**　[Linux 03e8bfcfeの型検査](docs/evidence/palw/testnet12-fence-30835-rc1/linux-types-0512-1217.json)は終了0、対象回帰40件のコンパイル開始。Macの会期はメモリ待ち、無人Claim 0/2。公開保留。
