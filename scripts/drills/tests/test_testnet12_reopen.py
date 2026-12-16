@@ -114,3 +114,47 @@ class Stop(unittest.TestCase):
                         log.replace("mono_ns=9", "mono_ns=6"), log.replace("worker=2", "worker=1")):
             with self.assertRaises(ValueError):
                 check.shutdown_trace(changed)
+
+
+class ReopenEvidence(unittest.TestCase):
+    def test_three_opens_cannot_be_replaced_with_two_or_a_different_db(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as out:
+            directory = Path(out)
+            labels = ("cold", "restart", "repeat")
+            tip = {"block": "a"*128}
+            for i, label in enumerate(labels):
+                pid = 101 + i
+                record = dict(shutdown_observation(), pid=pid, exitCode=0, shutdownFailed=False, waitCompleted=True,
+                              exitedBeforeStop=False, logSha256=hashlib.sha256(b"log").hexdigest())
+                for step, key in enumerate(("request", "signalReturned", "waitStarted", "waitCompleted", "pidGoneObserved"), 1):
+                    record[key + "MonotonicNs"] = 10*i + step
+                parent = dict(child=pid, exit=0, importEpoch=0, contextExitStartNs=10*i, contextExitCompleteNs=10*i+6,
+                              datadirIdentity=[1, 2])
+                state = dict(tip=tip, cut=dict(sink=tip["block"], importState=dict(importSessionEpoch=0)),
+                             kernel=dict(totalRows=1, rowsSha256="c"*64, ledgerRoot="d"*128, auxRoot="e"*128),
+                             supply=dict(circulatingSompi=123), claims=dict(complete=False),
+                             accounting=dict(settlement=dict(safeFrontierDaa=42)))
+                for key, value in {"-start": dict(pid=pid), "-ready": dict(pid=pid, sink=tip["block"]), "-exit": record,
+                                   "-parent": parent, "-state": state, "-samples": {"sample": 2}, "-exec": [3],
+                                   ".claims": dict(tip=tip, claims=dict(originals=[{"claim": "c"}], finals=[]))}.items():
+                    (directory / (label + key + ".json")).write_text(json.dumps(value))
+                (directory / (label + ".log")).write_bytes(b"log")
+            with patch.object(check, "shutdown_trace", return_value={}):
+                observed = check.summarize(directory, labels, tip, ["c"])
+                self.assertEqual(observed["reopens"], 2)
+                self.assertFalse(observed["liveClaimReadsComplete"])
+                self.assertFalse(observed["initialSyncVerified"])
+                with self.assertRaisesRegex(ValueError, "two reopens"):
+                    check.summarize(directory, labels[:2], tip, ["c"])
+                target = directory / "repeat-state.json"
+                state["supply"]["circulatingSompi"] += 1
+                target.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, "state mismatch"):
+                    check.summarize(directory, labels, tip, ["c"])
+                parent["datadirIdentity"][1] += 1
+                (directory / "repeat-parent.json").write_text(json.dumps(parent))
+                with self.assertRaisesRegex(ValueError, "different DB"):
+                    check.summarize(directory, labels, tip, ["c"])

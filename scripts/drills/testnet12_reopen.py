@@ -201,3 +201,80 @@ def summarize(directory, labels, expected, original_claims):
                 safeFrontierDaa=state["accounting"]["settlement"]["safeFrontierDaa"],
                 supply=state["supply"], importState=state["cut"]["importState"],
                 allProcessWorkerTimingVerified=False, initialSyncVerified=False, liveQualification=False)
+
+
+def exercise_copy(recovery, app, pin, cycle):
+    """Start one prepared archival copy three times under the caller's existing capacity guard.
+
+    The caller supplies a Recovery with a verified binary, private clock,
+    source inventories and a destination outside the protected session.
+    Only offline observation is performed. Never reopen a failed trial.
+    """
+    import os
+    import time
+    import palw_isolated_peer_history as history
+    import testnet12_prune_timing as timing
+    from testnet12_role_recovery import adjacency, save
+
+    control, dest = recovery.c, recovery.out
+    need(recovery.shutdown_trace and recovery.final_observations, "missing trace or historical observations")
+    need(not recovery.seen and app == dest / "db" and app.resolve(strict=True) == app
+         and not app.is_relative_to(control.SESSION), "expected an independent unused recovery copy")
+    need(pin == dict(recovery.expected, genesis=recovery.profile["genesis"])
+         and cycle["sourceCommit"] == control.COMMIT and cycle["genesis"] == pin["genesis"], "wrong source ledger")
+    datadir = app / "misaka-devnet-1/datadir"
+
+    def identity():
+        need(datadir.resolve(strict=True) == datadir and datadir.is_dir(), "invalid DB directory")
+        st = datadir.stat()
+        return st.st_dev, st.st_ino
+
+    initial = identity()
+    labels = ("cold", "restart", "repeat")
+    claims = [x["claim"] for x in recovery.originals]
+    need(claims and len(set(claims)) == len(claims), "ambiguous Original set")
+    samples = epoch = None
+    complete = True
+    for i, label in enumerate(labels):
+        need(identity() == initial, "different DB before open")
+        control.no_open(datadir)
+        with recovery.launch(label, app, i, True) as node:
+            adjacency(node)
+            recovery.compare(node, "archival-ibd", True)
+            port = node.ports["json"]
+            need(identity() == initial, "different open DB")
+            epoch = history.receiver_epoch(port, expected=epoch)
+            state = snapshot(node, control, recovery.expected, claims)
+            save(dest / (label + "-state.json"), state)
+            need(epoch == history.receiver_epoch(port, expected=epoch)
+                 and state == control.read(dest / "cold-state.json"), "reopened checkpoint changed")
+            observation = timing.observe(port)
+            save(dest / (label + "-timings.json"), observation)
+            complete &= observation["observationsComplete"]
+            samples = history.archival_samples(port, pin, expected=samples)
+            save(dest / (label + "-samples.json"), samples)
+            anchors = [control.selected(node.rpc, attempt["executionAnchor"]) for attempt in cycle["attempts"]]
+            save(dest / (label + "-exec.json"), anchors)
+            need(anchors and anchors == control.read(dest / "cold-exec.json") and node.tip(control) == recovery.expected,
+                 "historical EXEC observations changed")
+            adjacency(node)
+            closing = time.monotonic_ns()
+        closed = time.monotonic_ns()
+        need(identity() == initial, "different DB after close")
+        record = control.read(dest / (label + "-exit.json"))
+        parent_exit(record)
+        need(record["pid"] == node.child.pid and record["stopToCheckNs"] >= 0, "wrong child exit record")
+        save(dest / (label + "-parent.json"), dict(contextExitStartNs=closing, contextExitCompleteNs=closed,
+             child=node.child.pid, exit=record["exitCode"], datadirIdentity=initial, importEpoch=epoch))
+        try:
+            os.killpg(node.child.pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise RuntimeError("surviving child process group")
+        control.no_open(datadir)
+        recovery.check_inputs()
+    comparison = summarize(dest, labels, recovery.expected, claims)
+    need(len(recovery.seen) == 3, "expected three distinct node instances")
+    return dict(comparison=comparison, instanceCount=len(recovery.seen), simultaneousNodes=1,
+                counts=[len(x["transactionIds"]) for x in samples.values()], timingsComplete=complete)
