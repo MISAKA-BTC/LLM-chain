@@ -247,12 +247,16 @@ def ports_free():
             probe.bind(("127.0.0.1", port))
 
 
-def economic_snapshot(rpc, checkpoint):
+def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
     vesting = rpc.call("getPalwRewardVesting", dict(
         bond="", payoutAddress="", claimId="", limit=1, after="", execAfter=""))
     native = vesting["native"]
     need(vesting["available"] is True and native["available"] is True,
          "chain-wide reward accounting unavailable")
+    if expected_next_daa is not None:
+        need(type(native["tipDaa"]) is int and native["tipDaa"] == checkpoint["daa"]
+             and type(native["nextDaa"]) is int and native["nextDaa"] == expected_next_daa,
+             "vesting evaluation point differs")
     exact_hex(vesting["stateRoot"], 128, "reward accounting state root")
     totals = {}
     for source, fields in (
