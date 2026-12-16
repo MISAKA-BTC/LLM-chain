@@ -241,7 +241,8 @@ def start(stack, binary, app, p2p, port, peers, archival, params_file=None, *, l
         "--palw-host-memory-share=3221225472", "--ram-scale=0.1", "--async-threads=2",
         *([f"--override-params-file={params_file}"] if params_file else []),
         *peers, *(["--archival"] if archival else []),
-    ], cwd=app.parent, start_new_session=True, env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
+    ], cwd=app.parent, start_new_session=True, stdin=subprocess.DEVNULL,
+        env={"PATH": os.environ["PATH"], "HOME": str(app.parent), "TMPDIR": str(app.parent)}, stdout=log, stderr=subprocess.STDOUT)
     stack.callback(stop_owned, proc, app.parent / (label + "-exit.json"),
                    timeout=stop_timeout, app=app, expected_db=identity, progress_log=log_path)
     return proc

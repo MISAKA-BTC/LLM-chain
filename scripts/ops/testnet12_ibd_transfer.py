@@ -105,11 +105,11 @@ def exercise(root, cfg, declarations, parent):
     node, cp = cfg["candidateNode"], cfg["checkpoint"]
     binary, profile = Path(node["path"]), Path(node["profile"])
     flags = ["--nologfiles", "--loglevel=info,kaspa_core::memory_budget::transport=debug"]
-    # RC1 requests upgrade confirmation on a legacy DB. Only the private
-    # writable donor overlay may accept it, never the original or receiver.
+    # A compatible v8/v9 metadata upgrade needs no blanket deletion consent.
+    # Refuse a reset even on the writable donor overlay.
     require((app / m.DATA_DIRECTORY).is_mount() and os.statvfs(backup / "datadir").f_flag & os.ST_RDONLY,
             "missing isolated donor overlay")
-    donor = ["--outpeers=0", "--yes"]
+    donor = ["--outpeers=0"]
     for cid, digest, filename in declarations:
         path = root / (cid + ".declaration")
         with path.open("xb") as out:

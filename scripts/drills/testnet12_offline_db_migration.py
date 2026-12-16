@@ -232,7 +232,9 @@ def overlay_copy(area, cfg):
 
 
 def argv_for(binary, appdir, profile):
-    return [str(binary), "--testnet", "--netsuffix=12", f"--override-params-file={profile}", f"--appdir={appdir}", "--yes",
+    # --yes also approves deleting a mismatched DB. Keep every boot non-approving:
+    # trial supplies EOF and a clean environment, including on restart and recovery.
+    return [str(binary), "--testnet", "--netsuffix=12", f"--override-params-file={profile}", f"--appdir={appdir}",
             "--nodnsseed", "--disable-upnp", "--outpeers=0", "--maxinpeers=0",
             "--nogrpc", "--utxoindex", "--unsaferpc", "--nologfiles",
             f"--listen=127.0.0.1:{PORTS['p2p']}", f"--rpclisten-json=127.0.0.1:{PORTS['wrpc']}",

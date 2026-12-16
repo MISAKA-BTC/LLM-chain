@@ -328,6 +328,9 @@ class PeerHistoryTest(unittest.TestCase):
                 for label in ("receiver", "reopened"):
                     with ExitStack() as stack:
                         start(stack, "node", app, 1, 2, [], False, label=label, expected_db=identity)
+                    self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                    self.assertNotIn("--yes", spawn.call_args.args[0])
+                    self.assertNotIn("--reset-db", spawn.call_args.args[0])
                     evidence = json.loads((app.parent / (label + "-exit.json")).read_text())
                     self.assertEqual(evidence["dbBefore"], identity)
                     self.assertEqual(evidence["dbAfter"], identity)

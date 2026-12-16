@@ -132,7 +132,7 @@ class Transfer(unittest.TestCase):
             self.assertEqual(budget.call_args_list[0].kwargs, dict(starting=True))
             copy.assert_called_once_with(None, root / "receiver")
             self.assertEqual([(x.args[6], "--yes" in x.args[5]) for x in spawn.call_args_list],
-                             [(True, True), (False, False)])
+                             [(True, False), (False, False)])
             self.assertFalse((root / "verified.json").exists())
 
     def test_preserve_host_reserve_at_start_and_during_transfer(self):

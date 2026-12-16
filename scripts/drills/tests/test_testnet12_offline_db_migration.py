@@ -197,6 +197,30 @@ class OfflineMigration(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "profile SHA-256 differs"):
                 migration.check_binary(node)
 
+    def test_db_boot_never_approves_reset_and_rejects_exit_before_rpc(self):
+        from unittest.mock import Mock, patch
+        cfg = dict(startupTimeoutSeconds=10, shutdownTimeoutSeconds=5)
+        with tempfile.TemporaryDirectory() as folder, patch.object(migration, "ports_free"), \
+                patch.object(migration, "check_binary", return_value="node"), \
+                patch.dict(migration.os.environ, KASPAD_NONINTERACTIVE="true", KASPAD_RESET_DB="true"):
+            root = Path(folder)
+            for tag in ("legacy-open", "candidate-open", "candidate-restart", "legacy-recovery"):
+                with self.subTest(tag=tag), patch.object(migration.subprocess, "Popen") as launch:
+                    process = launch.return_value
+                    process.pid = 42
+                    process.poll.return_value = process.returncode = 1
+                    rpc = Mock()
+                    with self.assertRaisesRegex(ValueError, "exited before RPC became ready"):
+                        migration.trial(root, cfg, tag, {"profile": "p.json"}, root / "copy", rpc, None)
+                    launch.assert_called_once()
+                    args, options = launch.call_args
+                    flags = {arg.partition("=")[0] for arg in args[0]}
+                    self.assertFalse(flags & {"--yes", "--reset-db"})
+                    self.assertEqual(options["stdin"], migration.subprocess.DEVNULL)
+                    self.assertFalse({"KASPAD_NONINTERACTIVE", "KASPAD_RESET_DB"} & options["env"].keys())
+                    rpc.assert_not_called()
+                    self.assertEqual(migration.read(root / (tag + "-exit.json"))["shutdown"], "exited-before-sigint")
+
     def test_open_path_matches_daemon_and_copies_are_independent(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp).resolve()
