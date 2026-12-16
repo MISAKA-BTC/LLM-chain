@@ -469,7 +469,7 @@ def prepare(args, rpc):
         actual = coins[source]['amount'] - change
         require(0 < actual <= fund['fee_cap'], 'signed carrier exceeds approved fee')
         reservations.append((stage,txid,source,actual))
-    require(spendable(rpc, fees) == coins, 'funding changed during signing')
+    require(spendable(rpc, fees, companions) == coins, 'funding changed during signing')
     _, latest = snapshot(rpc, args.parent, args.header, include_sink=True)
     require(latest == template_parent, 'reviewed carriage child changed during signing')
     result['templateParent'] = template_parent

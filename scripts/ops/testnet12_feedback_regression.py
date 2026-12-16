@@ -41,6 +41,8 @@ def inputs(root):
 
 def run_suite(path):
     modules = sorted(p.stem for p in path.glob("test_testnet12_*.py"))
+    if path.name == "ops":
+        modules.extend(("test_smol_admission_carriers", "test_smol_fee_budget"))
     if path.name == "tests":
         modules.extend(("test_palw_peer_history", "test_paid_inference_timing", "test_testnet_rfc_qualification"))
     elif path.name == "timing":

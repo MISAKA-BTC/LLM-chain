@@ -7,7 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from smol_admission_carriers import CONSENT_FEE_INPUT, TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
-from smol_fee_budget import reserve
+from smol_admission_carriers import CONSENT_INPUT_SOMPI, prepare
+from smol_fee_budget import heartbeat_packet, lookup, reserve
 
 
 class FundingTests(unittest.TestCase):
@@ -578,6 +579,102 @@ class FundingTests(unittest.TestCase):
                                      lockedBondOutpoints=[REGISTRANT_BOND, CONSENT_FEE_INPUT])]
         with self.assertRaisesRegex(ValueError, 'locked or reserved'):
             spendable(rpc, fees, (CONSENT_FEE_INPUT,))
+
+    def prepare_enrollment(self, db, change=None):
+        # No key, node or signer. Use the real funding checks, packet and journal.
+        def outpoint(source):
+            txid, index = source.split(':')
+            return dict(transactionId=txid, index=int(index))
+
+        source = next(iter(ROOTS))
+        primary, consent = outpoint(source), outpoint(CONSENT_FEE_INPUT)
+        tip, parent = 'a1'*64, 'a2'*64
+        args = SimpleNamespace(stage='enrollment', db=db, parent=parent, header='a3'*64, history=None,
+                               request=db.parent/'request', manifest=db.parent/'manifest', candidate=db.parent/'candidate',
+                               bond_consent_transaction=db.parent/'support', cli=db.parent/'cli', borsh_port=1)
+        args.request.write_text(json.dumps(dict(point=primary)))
+
+        def carrier(tag, point, value):
+            return dict(payload=tag.hex(), subnetworkId='4b' + '00'*19,
+                        inputs=[dict(previousOutpoint=point, signatureScript='01')],
+                        outputs=[dict(value=value, scriptPublicKey=SCRIPT)])
+
+        enrollment = carrier(b'MAD2AU01', primary, ROOTS[source] - 43)
+        support = carrier(b'MAD2BD01', consent, CONSENT_INPUT_SOMPI - 13)
+        args.bond_consent_transaction.write_text(json.dumps(support))
+        args.manifest.write_text(json.dumps(dict(mad2EnrollmentPayloadHex=enrollment['payload'])))
+        args.candidate.write_text('{}')
+        envelope = dict(source_parent=parent, pinned_block=tip, genesis=TESTNET12_GENESIS,
+                        transactions=[enrollment, support])
+        reviewed = dict(fundedGovernanceActive=True, daa=100, coinbaseSpendMaturityDaa=2,
+                        policy=1, version=1, rosterMarker='b1'*64)
+        issued = False
+
+        def builder(command, **options):
+            nonlocal issued
+            self.assertFalse(issued)
+            issued = True
+            Path(command[-1]).write_text(json.dumps(envelope))
+            receipt = dict(pinnedBlock=tip, transactionId='c1'*64, committeeConsentTransactionId='c2'*64)
+            return SimpleNamespace(stdout=json.dumps(receipt))
+
+        def call(method, params):
+            fault = change if issued else None
+            if method == 'getUtxosByAddresses':
+                def coin(point, value):
+                    return dict(outpoint=point, utxoEntry=dict(amount=value, scriptPublicKey=SCRIPT,
+                                                             blockDaaScore=11, isCoinbase=False))
+                entries = [coin(primary, ROOTS[source] - int(fault == 'primary'))]
+                if fault != 'missing':
+                    entries.append(coin(consent, CONSENT_INPUT_SOMPI - int(fault == 'amount')))
+                return dict(entries=entries)
+            if method == 'getMempoolEntriesByAddresses':
+                pending = dict(sending=[dict(transaction=support)], receiving=[])
+                return dict(entries=[pending] if fault == 'pending' else [])
+            if method == 'getPalwProducerFacts':
+                locks = [REGISTRANT_BOND] + ([CONSENT_FEE_INPUT] if fault == 'lock' else [])
+                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=locks)
+            if method == 'getStakeBond':
+                return dict(available=fault == 'stake' and params['bondOutpoint'] == CONSENT_FEE_INPUT)
+            if method == 'getPalwAcceptanceReads':
+                return dict(available=True, sink=tip, outpoints=[dict(outpoint=CONSENT_FEE_INPUT, present=True,
+                            amount=CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=SCRIPT[4:])])
+            self.fail(method)
+
+        rpc = Mock()
+        rpc.call.side_effect = call
+        latest = 'a4'*64 if change == 'branch' else tip
+        with (patch('smol_admission_carriers.snapshot', side_effect=[(100, tip), (100, latest)]),
+              patch('smol_admission_carriers.review_admission', return_value=reviewed),
+              patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
+              patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
+              patch('smol_admission_carriers.subprocess.run', side_effect=builder)):
+            result = prepare(args, rpc)
+        self.assertTrue(issued)
+        self.assertEqual(result['signedStage'], envelope)
+        self.assertEqual(heartbeat_packet(db, 'enrollment'), envelope)
+        self.assertEqual(lookup(db, 'enrollment'), dict(txid='c1'*64, outpoint=source, fee=43))
+
+    def test_prepare_keeps_both_inputs_through_enrollment_and_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.prepare_enrollment(Path(tmp)/'journal.db')
+
+    def test_prepare_rechecks_consent_and_registration_before_reserving(self):
+        for change, reason in [('missing', 'funding changed'), ('amount', 'funding changed'),
+                               ('primary', 'funding changed'), ('pending', 'already pending'),
+                               ('lock', 'locked or reserved'), ('stake', 'stake bond'),
+                               ('branch', 'carriage child changed')]:
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare_enrollment(db, change)
+                self.assertFalse(db.exists())
+                # Existing reservations must remain exactly as they were.
+                reserve(db, [('binding', 'd1'*64, list(ROOTS)[1], 51)])
+                original = db.read_bytes()
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare_enrollment(db, change)
+                self.assertEqual(db.read_bytes(), original)
 
     def test_pending_conflicts_with_authorized_root(self):
         txid, index = next(iter(ROOTS)).split(':')
