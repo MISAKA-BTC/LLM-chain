@@ -1,0 +1,107 @@
+{
+  "scope": "Isolated RC1 donor versus historical legacy control and candidate-restart. Receiver is not verified.",
+  "observation": "2026-12-16T13:48:24.433590+00:00",
+  "controllerCommit": "df2301cf98dbee61c253c99b09387d53aeab08cc",
+  "donorBuild": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "donorSha256": "01d5387c397936355a01272e0bf87a280f21490e4fa3af68895cd9584a32cfae",
+  "probeSha256": "a41af5912ff8b2bfef37115fbbf2b0159afe7cda268745696814b7d16a5472ae",
+  "legacySha256": "1ca918787e68e06453c9085790e9ddaaed2f7b4abb0f730f0310cea47e7334ea",
+  "migrationSha256": "f1ac374c8e2c0a8a2a110b4d241ce386b1aa44d946b44c04d12698b93051cad6",
+  "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+  "virtualDaa": 24338,
+  "selectedDaa": 24338,
+  "kernel": {
+    "rowsSha256": "c89a060e58c78340763c3957d7ff491d5b7b7e5ba13420746a5d825d5cb2aa8c",
+    "ledgerRoot": "c8863309a83731eace88a513ce247c80eaad05e1feb074bb3e8939b83401418031a0d9e08058d2aa9f77a60c8dd72e95961c51e310e067e326c7660b032141ab",
+    "auxRoot": "12980d62e0478d39e79869aa4beb9993581576ae22c1614a938b6371719bce0d1ef6644d72f6d4a161b55bfa0e28132cba4b3f4a550fbfd42a2780279324deef",
+    "totalRows": 125
+  },
+  "legacyClaimLifecycleCount": 6,
+  "paidClaimsQualified": 0,
+  "baseOnly": true,
+  "additionalRC1Fields": [
+    "capacityAudit",
+    "newAttemptOfClassNowScope",
+    "miningAuthorization"
+  ],
+  "indexedBonds": 2,
+  "supply": {
+    "circulatingSompi": 1007522006002433912,
+    "maxSompi": 2500000000000000000
+  },
+  "parentCarriage": {
+    "bytes": 1072419,
+    "parent": "b257675da8d3fcbbe7ad8495497ed87834743b4fa92339d1346037ff5e910325765eeaaa352fd225074f209924caf2c2f3e132fda279e4955932f510c4d0d0a4",
+    "root": "c5be645dfea3ccfff326406cccf03b955b1d11cd41355558b180931773d0e95bb41c7699c0747a66307e245951988501652a3dc88e56f7c4881942156dcf1d59",
+    "sha256": "a45f5cdda30ec510522f797ee5201c8bee45802a63c21d022fbbea46f1f6d324"
+  },
+  "obligations": {
+    "courtRows": 91,
+    "courtRowsSha256": "d2bd17ddc1053cd4d0cf63c46ea08fa43cfb293253ab8ced4e47b62f91f9895d",
+    "roleAssignments": {}
+  },
+  "economicSnapshot": {
+    "amounts": {
+      "burnedSompi": "0",
+      "createdSompi": "8075111556450744",
+      "execKernelFeeSompi": "0",
+      "execSliceSompi": "0",
+      "latchedSompi": "0",
+      "liveSompi": "18852985889712",
+      "movedSompi": "8056258570561032",
+      "outstandingSompi": "18852985889712",
+      "reporterAwardedSompiOfQuery": "0",
+      "reporterPendingSompiOfQuery": "0"
+    },
+    "counts": {
+      "execRowsTotal": 0,
+      "latchedRows": 0,
+      "liveRows": 68,
+      "lockedSources": 68,
+      "reporterAwardedRows": 0,
+      "reporterPendingRows": 0,
+      "tipDaa": 24338
+    },
+    "settlement": {
+      "depth": 0,
+      "depthIsLowerBound": true,
+      "pendingAnchors": 15,
+      "safeFrontierBlueScore": 60588,
+      "safeFrontierDaa": 18348,
+      "settled": true,
+      "uncertifiedFinalAnchors": 6
+    },
+    "vestingStateRoot": "c310589c59e0a83ad6a4e19757bf0ffd78f689dd65152efe75cd9cb00b3cc52754d431ef33a87d7e72f4493297ca6daf00d233458ff72f4e9c8fce92d9abad5c"
+  },
+  "offline": {
+    "exit": 0,
+    "sha256": "ed27b0d1bbe87e4356bedf97fb4f2c6770a2503d23418dc3ad4039956b6f12d4",
+    "suites": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 410,
+      "ops": 354
+    },
+    "includesReceiverFixtures": true
+  },
+  "receiverQueue": {
+    "unit": "t12-rc1-reopen95",
+    "inputSha256": "e698ce5f3a52a2d344ddf2717a6c0d12a39dcb98be4571dab76cb396b0412eff",
+    "inputsChecked": true,
+    "files": {
+      "run.py": "f2c9f815b6a419b51bc68d33c0c535fb046a9baed62fb00eca16f0ee75aa847b",
+      "testnet12_offline_db_migration.py": "fb4c3e8ae1a26032af51eb41d872f3888c7ed41351300907f3a9bf4c7f79783c",
+      "testnet12_pruned_reopen.py": "c2b9df6a7e639d9ff7bef22e607acb305a9fdae9b2bc4e226e3c7cc56a9b2203",
+      "donor01.json": "01d5387c397936355a01272e0bf87a280f21490e4fa3af68895cd9584a32cfae",
+      "queue.sh": "1d9babc045eeceef6dc3d1d30ee9e117487ab539944dc0aca127d9ee8a184342"
+    },
+    "waitingFor": [
+      "peer04 normal close and pin",
+      "leasecheck04",
+      "gate92 terminal and shared build lock",
+      "resource reserve"
+    ],
+    "realReceiverComparison": false,
+    "publicJoinVerified": false,
+    "realProofOver320MiB": false
+  }
+}
