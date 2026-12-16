@@ -85,6 +85,11 @@ class SessionVerdict(unittest.TestCase):
                                       closure=lambda: (dict(genesis=h(1)), root),
                                       snapshots=lambda _: ({i: (summary, None) for i in range(6)}, [])))
 
+    def test_new_profile_cannot_drop_all_settlement_files(self):
+        self.report['timingProfile'] = dict(settlementPolicy='two-job-v1')
+        with self.assertRaisesRegex(ValueError, 'missing or truncated settlement'):
+            self.run_assessment()
+
     def test_legacy_report_needs_original_telemetry(self):
         self.assertTrue(self.run_assessment()['verified'])
         timing = self.report['paidInferenceTiming']

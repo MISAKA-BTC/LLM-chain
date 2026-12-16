@@ -78,6 +78,75 @@ def paired_evidence(genesis, commit, completed, report, stages, cadence):
                 within600Seconds=within, recordedAcceptancePassed=passed)
 
 
+def stopped_settlements(control, workers, completed, report):
+    """Verify the archived pair and the observation sealed at shutdown, without replaying a peer."""
+    import hashlib
+    import json
+    import re
+
+    directory = workers / "reward-observations"
+    marker = workers / "settlement-observation.json"
+    policy = report.get("timingProfile", {}).get("settlementPolicy")
+    if (policy is None and "settlementPolicy" not in completed and "settlementReport" not in completed
+            and not directory.exists() and not marker.exists()):
+        return "UNOBSERVED", []
+    from paid_model_settlement import amount, compare_award, record_award
+    from protected_claim_observation import hash64
+
+    require(policy == completed.get("settlementPolicy") == "two-job-v1"
+            and "settlementReport" in completed and directory.is_dir() and not directory.is_symlink()
+            and not (directory / "truncated.json").exists(), "missing or truncated settlement report")
+    summary = control.read(marker)
+    name = summary["record"]["file"]
+    require(re.fullmatch(r"[0-9]{3}\.json", name), "invalid observation name")
+    path = directory / name
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 16 << 20
+            and completed["settlementReport"] == dict(path=str(path), sha256=control.digest(path))
+            and summary["record"]["sha256"] == completed["settlementReport"]["sha256"],
+            "changed settlement observation")
+    row = control.read(path)
+    start_path, manifest_path = directory / "start.json", workers / "manifest.json"
+    start, manifest = control.read(start_path), control.read(manifest_path)
+    canonical = json.dumps(manifest, sort_keys=True).encode()
+    miners = [w for w in manifest["workers"] if w["command"] == "mine-paid-series"]
+    require(len(miners) == 1 and miners[0]["modelIds"] == [start["model"]]*2
+            and miners[0]["manifest"]["sha256"] == start["seriesSha256"]
+            and start["launchManifestCanonicalSha256"] == hashlib.sha256(canonical).hexdigest()
+            and start["workerSha256"] == manifest["workerBinary"]["sha256"]
+            and start["sourceCommit"] == manifest["sourceCommit"] == completed["sourceCommit"]
+            and start["genesis"] == manifest["genesis"] == completed["genesis"]
+            and start["workerStartBlock"] == row["workerStartBlock"]
+            and row["startSha256"] == control.digest(start_path) and start["observers"] == row["observers"]
+            and sorted(n[0] for n in row["observers"]) == row["peerIds"],
+            "changed launch manifest or reward observers")
+    cp = row["checkpoint"]
+    require(summary["bothSettled"] is True and row["settledClaims"] == 2 and not row["additionalClaims"]
+            and row["workerStartBlock"] == summary["workerStartBlock"] == report["workerStartBlock"]
+            and row["awardReview"] == {k: report[k] for k in ("outcome", "peers", "evidence")}
+            and row["peerIds"] == sorted(p["node"] for p in report["peers"])
+            and len(row["nativeReadings"]) == 1, "different reward series or award review")
+    native = row["nativeReadings"][0]
+    q = native["quote"]
+    require(q["seriesAuthorityPresent"] is True and q["profileChecked"] is True
+            and hash64(q["seriesManifest"]) == native["series"]
+            and q["genesis"] == cp["genesis"] == completed["genesis"] and q["sink"] == cp["block"]
+            and q["stateRoot"] == cp["palwCommitment"] and q["stateParent"] == cp["parent"]
+            and q["innerStateRoot"] == cp["parentStateRoot"], "changed reward checkpoint")
+    claims = {c["claim"]: c for c in q["claims"]}
+    model = report["evidence"]["first"]["model"]
+    require(model == start["model"], "different settlement model")
+    seen = {}
+    require(len(q["seriesJobs"]) == len(claims) == len(q["claims"]) == 2, "incomplete reward receipts")
+    for i, key in enumerate(("first", "second")):
+        award, job = report["evidence"][key], q["seriesJobs"][i]
+        record_award(seen, award)
+        require(type(job["index"]) is int and job["index"] == i and award["model"] == model and job["claim"] == award["claim"] in claims,
+                "different paid job order")
+        checked = compare_award(job, claims[job["claim"]], award, amount(q["stateParentDaa"], 64))
+        require(checked["settled"] and checked == row["models"][model][i], "reward no longer settled")
+    return "PAIR_RECEIPTS_MATCHED", [marker, path, start_path, manifest_path]
+
+
 def assess(control):
     profile, runtime = control.closure()
     available, missing = control.snapshots(profile)
@@ -94,6 +163,8 @@ def assess(control):
     require("replayedPair" in replay and replay["inputs"]["award-report.json"] == completed["awardReport"]["sha256"],
             "missing or changed award replay")
     pair = paired_evidence(profile["genesis"], control.COMMIT, completed, *(control.read(p) for p in files))
+    settlement, receipts = stopped_settlements(control, workers, completed, control.read(files[0]))
+    files.extend(receipts)
     for name, expected in replay["inputs"].items():
         path = workers / name
         require(control.digest(path) == expected, "stopped miner evidence changed")
@@ -102,6 +173,6 @@ def assess(control):
     files.extend([summary, runtime / "completed.json", *(path for path, _ in available.values())])
     full = not missing and len(available) == 6 and control.read(summary)["status"] == "TWO_GENERATIONS_OBSERVED"
     return dict(verified=bool(full and pair["recordedAcceptancePassed"]), genesis=profile["genesis"], sourceCommit=control.COMMIT,
-                scope="ISOLATED_PAIR_AND_LIVE_ROLE_ONLY", pair=pair, observedRole=full, missing=missing,
+                scope="ISOLATED_PAIR_AND_LIVE_ROLE_ONLY", settlement=settlement, pair=pair, observedRole=full, missing=missing,
                 restartIBD="UNVERIFIED", reorg="SEPARATE_EVIDENCE_REQUIRED", publicQualification=False,
                 inputs={str(p): control.digest(p) for p in files})

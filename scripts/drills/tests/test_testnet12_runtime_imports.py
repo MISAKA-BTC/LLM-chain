@@ -34,10 +34,10 @@ def observe():
     def test_distinct_timing_profile_and_catalog(self):
         import hashlib
         import json
-        from testnet12_runtime_imports import pin_timing_profile
+        from testnet12_runtime_imports import REWARD_MODULES, pin_timing_profile
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory).resolve()
-            modules = ('paid_inference_timing', 'paid_autonomous_four', 'testnet12_lifecycle_preflight')
+            modules = ('paid_inference_timing', 'paid_autonomous_four', 'testnet12_lifecycle_preflight', *REWARD_MODULES)
             files = {}
             for module in modules:
                 file = path / (module + '.py')
@@ -59,8 +59,11 @@ def main():
         award,timing=paired_launch(fleet,candidate,manifest,catalog)
         cadence=timing["within600Seconds"]
         events(within600=cadence)
-        save(dict(unassistedSuccessfulRuns=int(cadence),acceptancePassed=cadence))
-        return dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED" if cadence else "TWO_AWARDS_CADENCE_FAILED",
+        save(dict(awardReport=dict(path=str(award),sha256=sha(award)),unassistedSuccessfulRuns=int(cadence),
+                  inferenceTiming=timing,acceptancePassed=cadence,observedUnixNs=time.time_ns()))
+        if point["checkpoint"]["daa"]>=2034:
+            pass
+        success=dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED" if cadence else "TWO_AWARDS_CADENCE_FAILED",
                     unassistedSuccessfulRuns=int(cadence),acceptancePassed=cadence)
 """
             def build():
@@ -68,6 +71,18 @@ def main():
             result = build()
             self.assertIn(str(path/'paid_inference_timing.py'), result)
             self.assertIn('--check-observers', result)
+            self.assertIn('two-job-v1', result)
+            for module in REWARD_MODULES:
+                self.assertIn(str(path/(module+'.py')), result)
+            contents = ledger.read_bytes()
+            old = json.loads(contents)
+            for module in REWARD_MODULES:
+                del old['files']['scripts/drills/'+module+'.py']
+            ledger.write_text(json.dumps(old))
+            with self.assertRaisesRegex(ValueError, 'incomplete reward observer profile'):
+                pin_timing_profile(src, 'run_eight_release.py', path, ledger,
+                                   hashlib.sha256(ledger.read_bytes()).hexdigest(), 'a'*40)
+            ledger.write_bytes(contents)
             self.assertIn('b'*40, result)
             self.assertNotIn('cfg["workspace"]', result)
             self.assertIn('acceptancePassed=measured', result)

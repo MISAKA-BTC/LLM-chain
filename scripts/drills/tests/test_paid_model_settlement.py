@@ -152,6 +152,64 @@ class Settlement(unittest.TestCase):
             prepare.assert_called_once_with(manifest)
             self.assertFalse(historical['awardObservers'][self.model]['samePeerSet'])
 
+    def test_live_pair_cannot_reverse_the_two_authorized_jobs(self):
+        self.q["seriesJobs"].reverse()
+        for index, job in enumerate(self.q["seriesJobs"]):
+            job["index"] = index
+        with self.assertRaisesRegex(ValueError, "award order"):
+            reconcile(self.view, [(h(6), [self.model]*2, [self.q]*4)], self.reviews, same_session=True)
+
+    def test_stopped_pair_rechecks_receipts_and_rejects_changed_or_missing_artifact(self):
+        import hashlib
+        import tempfile
+        from types import SimpleNamespace
+        from testnet12_session_verdict import stopped_settlements
+
+        review = self.reviews[self.model]
+        result = self.check()
+        result.update(workerStartBlock=h(900), awardReview=review, nativeReadings=[dict(series=h(6), quote=self.q)])
+        report = dict(review, workerStartBlock=h(900), timingProfile=dict(settlementPolicy='two-job-v1'))
+        control = SimpleNamespace(read=lambda p: json.loads(p.read_bytes()),
+                                  digest=lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "reward-observations"
+            directory.mkdir()
+            marker = root / "settlement-observation.json"
+            path = directory / "001.json"
+            manifest = dict(sourceCommit='c'*40, genesis=h(1), workerBinary=dict(sha256='d'*64),
+                            workers=[dict(command='mine-paid-series', modelIds=[self.model]*2,
+                                          manifest=dict(sha256='e'*64))])
+            launch = json.dumps(manifest, sort_keys=True)
+            (root/'manifest.json').write_text(launch)
+            start = directory/'start.json'
+            start.write_text(json.dumps(dict(genesis=h(1), model=self.model, sourceCommit='c'*40,
+                            workerSha256='d'*64, seriesSha256='e'*64, workerStartBlock=h(900),
+                            launchManifestCanonicalSha256=hashlib.sha256(launch.encode()).hexdigest(),
+                            observers=[[str(i), 1] for i in range(4)])))
+            result.update(observers=[[str(i), 1] for i in range(4)], startSha256=control.digest(start))
+            def seal():
+                path.write_text(json.dumps(result))
+                digest = control.digest(path)
+                marker.write_text(json.dumps(dict(bothSettled=True, workerStartBlock=h(900),
+                                                 record=dict(file=path.name, sha256=digest))))
+                return dict(settlementReport=dict(path=str(path), sha256=digest), genesis=h(1),
+                            sourceCommit='c'*40, settlementPolicy='two-job-v1')
+            completed = seal()
+            self.assertEqual(stopped_settlements(control, root, completed, report)[0], 'PAIR_RECEIPTS_MATCHED')
+            with self.assertRaisesRegex(ValueError, 'missing or truncated'):
+                stopped_settlements(control, root, {}, report)
+            path.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'changed settlement'):
+                stopped_settlements(control, root, completed, report)
+            result['observers'][0][1] = 2
+            with self.assertRaisesRegex(ValueError, 'changed launch'):
+                stopped_settlements(control, root, seal(), report)
+            result['observers'][0][1] = 1
+            self.q['claims'][1]['gc2Reward']['status'] = 'certifiedImmature'
+            with self.assertRaisesRegex(ValueError, 'no longer settled'):
+                stopped_settlements(control, root, seal(), report)
+
     def test_pending_or_failed_claims_remain_visible(self):
         for state in ('certifiedImmature', 'courtRefuted', 'workerForfeited', 'marketExpired', 'matured'):
             self.q['claims'][0]['gc2Reward']['status'] = state

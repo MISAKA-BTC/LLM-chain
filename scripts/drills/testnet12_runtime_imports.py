@@ -281,7 +281,7 @@ def _stage_reward_observation(source, name):
                     "settlement left the selected chain")
         fleet.safety()
         success=dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED",
-            settlementReport=dict(path=str(receipt),sha256=record["sha256"]),""")
+            settlementPolicy="two-job-v1",settlementReport=dict(path=str(receipt),sha256=record["sha256"]),""")
     else:
         raise ValueError('unexpected reward observation entrypoint')
     compile(source, name, 'exec')
@@ -313,21 +313,18 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
         return text[:match.start()] + new + text[match.end():]
 
     dependencies = {}
-    rewards = any(f'scripts/drills/{module}.py' in profile['files'] for module in REWARD_MODULES)
-    modules = ('paid_inference_timing', 'paid_autonomous_four', 'testnet12_lifecycle_preflight')
-    if rewards:
-        if not all(f'scripts/drills/{module}.py' in profile['files'] for module in REWARD_MODULES):
-            raise ValueError('incomplete reward observer profile')
-        modules += REWARD_MODULES
+    modules = ('paid_inference_timing', 'paid_autonomous_four', 'testnet12_lifecycle_preflight', *REWARD_MODULES)
+    if not all(f'scripts/drills/{module}.py' in profile['files'] for module in modules):
+        raise ValueError('incomplete reward observer profile')
     for module in modules:
         path = root / (module + '.py')
         digest = profile['files']['scripts/drills/' + path.name]
         if path.resolve(strict=True) != path or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"unexpected observer bytes for {module}")
         dependencies[module] = (str(path), digest)
-    if rewards and name == 'miner-worker-preparation/prepare.py':
+    if name == 'miner-worker-preparation/prepare.py':
         return _stage_reward_observation(source, name)
-    provenance = dict(nativeSource=native_commit, drillSource=profile['drillSource'],
+    provenance = dict(settlementPolicy='two-job-v1', nativeSource=native_commit, drillSource=profile['drillSource'],
                       ledgerSha256=expected_hash, timingSha256=dependencies['paid_inference_timing'][1])
     if name == 'run_eight_release.py':
         source = replace(source, r'^    catalog=fixed_gate\(cfg,candidate\)$', f'''    catalog=fixed_gate(cfg,candidate)
@@ -336,9 +333,8 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
     require(json.loads(_observer) == {provenance!r}, "wrong timing profile before session start")''')
         source = replace(source, r"""Path\(cfg\[["']workspace["']\]\)\s*/\s*["']scripts/drills/paid_inference_timing\.py["']""",
                          f"Path({dependencies['paid_inference_timing'][0]!r}), Path({str(ledger)!r})")
-        if rewards:
-            extra = ', '.join(f'Path({dependencies[m][0]!r})' for m in REWARD_MODULES)
-            source = replace(source, re.escape(f'Path({str(ledger)!r})'), f'Path({str(ledger)!r}), {extra}')
+        extra = ', '.join(f'Path({dependencies[m][0]!r})' for m in REWARD_MODULES)
+        source = replace(source, re.escape(f'Path({str(ledger)!r})'), f'Path({str(ledger)!r}), {extra}')
         for path, _ in dependencies.values():
             if path not in source:
                 raise ValueError("incomplete immutable catalog")
@@ -365,7 +361,6 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
     else:
         raise ValueError("unexpected timing entrypoint")
     source = _stage_interval_measurement(source, name)
-    if rewards:
-        source = _stage_reward_observation(source, name)
+    source = _stage_reward_observation(source, name)
     compile(source, name, "exec")
     return source

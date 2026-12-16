@@ -130,13 +130,30 @@ def observe_series(snapshot, runs):
                 awardReview='NOT_CHECKED', settlement='NOT_CHECKED', unattended='NOT_CHECKED')
 
 
+def record_award(seen, award):
+    """Reject repeated funding or work across all pairs in one review."""
+    for field in ('claim', 'canonicalAttempt', 'reservation', 'work', 'source', 'award', 'outpoint'):
+        value = award[field]
+        identity = ((hash64(value['transactionId']), unsigned(value['index'], 32))
+                    if field == 'outpoint' else hash64(value))
+        values = seen.setdefault(field, set())
+        require(identity not in values, f'duplicate award {field}')
+        values.add(identity)
+
+
 def reconcile(snapshot, runs, reviews, *, same_session=False):
     require(reviews and BASE not in reviews, 'expected named paid models')
     cp, peers, retained = checked_series(snapshot, runs)
+    if same_session and len(runs) == len(reviews) == 1:
+        jobs = runs[0][2][0]['seriesJobs']
+        if len(jobs) == 2:
+            pair = next(iter(reviews.values()))['evidence']
+            require([j.get('claim') for j in jobs] == [pair[k]['claim'] for k in ('first', 'second')],
+                    'award order differs from authorized job sequence')
     result, review_peers = {}, {}
     # Mirror continuous_awards::capture. Ticket consumption belongs to the
     # reservation, attempt and work. The numeric draw alone is not its ID.
-    seen = {field: set() for field in ('claim', 'canonicalAttempt', 'reservation', 'work', 'source', 'award', 'outpoint')}
+    seen = {}
     for model, review in reviews.items():
         e = review['evidence']
         prior = {p['node'] for p in review['peers']}
@@ -151,12 +168,7 @@ def reconcile(snapshot, runs, reviews, *, same_session=False):
             key = hash64(a['claim'])
             require(key in retained and retained[key][0] == a['model'] == hash64(model),
                     'award not bound to a distinct authorized job of this model')
-            for field, values in seen.items():
-                value = a[field]
-                identity = ((hash64(value['transactionId']), unsigned(value['index'], 32))
-                            if field == 'outpoint' else hash64(value))
-                require(identity not in values, f'duplicate award {field}')
-                values.add(identity)
+            record_award(seen, a)
             _, job, claim, parent_daa = retained[key]
             pair.append(compare_award(job, claim, a, parent_daa))
         require(e['first']['execClose'] != e['second']['execClose']

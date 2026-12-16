@@ -81,6 +81,7 @@ class RewardWatch:
                        genesis=profile['genesis'], model=self.model, workerStartBlock=self.start,
                        observers=self.identities, launchManifestCanonicalSha256=digest,
                        workerSha256=manifest['workerBinary']['sha256'], seriesSha256=worker['manifest']['sha256']))
+        self.start_sha256 = hashlib.sha256((self.base / 'start.json').read_bytes()).hexdigest()
         self.lock = Lock()
         self.closed = self.truncated = False
         self.partial = None
@@ -132,6 +133,7 @@ class RewardWatch:
                 row['awardReview'] = report
                 row['workerStartBlock'] = self.start
                 row['observers'] = self.identities
+                row['startSha256'] = self.start_sha256
             else:
                 jobs = row['nativeReadings'][0]['quote']['seriesJobs']
                 if not self.external_review and len(jobs) == 2 and all(j['status'] == 'awarded' for j in jobs):
