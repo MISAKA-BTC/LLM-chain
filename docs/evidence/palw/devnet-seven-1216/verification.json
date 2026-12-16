@@ -1,0 +1,817 @@
+{
+  "scope": "Devnet diagnostics, offline replay and public readback only",
+  "asOfJst": "2026-12-16",
+  "paidCycles": 0,
+  "requiredPaidCycles": 12,
+  "baseRecoveryVerified": false,
+  "publicDeploymentVerified": false,
+  "registrySha256": "af863be5c3b474731b330ff70fb3d648f99b2af65fb122c4262e268c16bc1afd",
+  "publicHistorySha256": "b7c9064032f7de308fbd6b18b92d53872429fb764df81435a531f25f57e789cf",
+  "python": {
+    "commit": "b59c82f982033d711b6257dafa129207c5c13f7c",
+    "modules": [
+      "test_paid_fleet_cadence",
+      "test_paid_inference_timing",
+      "test_paid_model_admission_fleet",
+      "test_paid_autonomous_four",
+      "test_testnet12_lifecycle_preflight",
+      "test_testnet12_session_verdict",
+      "test_testnet12_dag_miner",
+      "test_testnet12_dag_parallel",
+      "test_gc2_rolling_genesis",
+      "test_paid_fleet_slots",
+      "test_paid_model_settlement",
+      "test_testnet12_tx_observations",
+      "test_testnet12_exec_carriers",
+      "test_testnet12_runtime_imports",
+      "test_testnet12_tx_latency",
+      "test_testnet12_role_recovery"
+    ],
+    "runs": [
+      {
+        "log": "tests01.log",
+        "sha256": "95e19566bad62a714bde7f6f1ae1fae7aa95412ef9bd3093d692feb6677993c5",
+        "exit": 1,
+        "testCount": 27
+      },
+      {
+        "log": "tests02.log",
+        "sha256": "c05b8ad551f7edc7ba1e23711b46056514a21a4d5a6b7e18e9ea44fd8e08e46a",
+        "exit": 0,
+        "testCount": 30
+      },
+      {
+        "log": "tests03.log",
+        "sha256": "830ab7951340687c04e69c5d0a554da026195a911e84d275f62be84d3dddff92",
+        "exit": 0,
+        "testCount": 93
+      },
+      {
+        "log": "tests04.log",
+        "sha256": "da9e5d953a06bdd082ed414d7027a7194306769d5baf0fabe3f1acda3e597180",
+        "exit": 0,
+        "testCount": 95
+      },
+      {
+        "log": "tests05.log",
+        "sha256": "44bfd5c793fc99ce8a9588f7b7ec2fd48666991963e7ecade8403525a95cae24",
+        "exit": 0,
+        "testCount": 125
+      },
+      {
+        "log": "tests06.log",
+        "sha256": "10f8602e8cd4cbdbff329e8fd7e431222bee055365b4f7cd377e0e205b8bee0a",
+        "exit": 0,
+        "testCount": 127
+      },
+      {
+        "log": "tests07.log",
+        "sha256": "7249dc0c3a6e448a58c0a32d9738d8dad46bc66c42b946c1aa9a3d2ab9cac5de",
+        "exit": 0,
+        "testCount": 130
+      },
+      {
+        "log": "tests08.log",
+        "sha256": "f29bbddcd65888b86e305c8c673864a138b7e46bf27971f12d00b22577983102",
+        "exit": 0,
+        "testCount": 134
+      },
+      {
+        "log": "tests09.log",
+        "sha256": "b35160fa0b30370ac18d11f2905aaae5fb3c2063121b1115f269a1221263ec20",
+        "exit": 0,
+        "testCount": 134
+      },
+      {
+        "log": "tests10.log",
+        "sha256": "bcbc7bfdb41ad53d6ba7259a68f7b392ac8d9ec6833af2a007945f1ac8e9d1c1",
+        "exit": 0,
+        "testCount": 138
+      },
+      {
+        "log": "tests11.log",
+        "sha256": "d08207fa2c2c4f55d7b9d392710e51100883966eec691b84636ffa62a08e66b3",
+        "exit": 0,
+        "testCount": 139
+      },
+      {
+        "log": "tests12.log",
+        "sha256": "1d8301d64b94c85034e7489b61105f6d4b8d3ee62a0caab09404d8b031ff115a",
+        "exit": 0,
+        "testCount": 143
+      },
+      {
+        "log": "tests13.log",
+        "sha256": "89d66d48246b1e1a8c8f0733c200e1825fb908fa99d18150583d56c0119a9a81",
+        "exit": 0,
+        "testCount": 144
+      },
+      {
+        "log": "tests14.log",
+        "sha256": "3dce51ddddc019df795b3a0c3cefd7c1a96f437d96273cc43f7796966432e718",
+        "exit": 0,
+        "testCount": 145
+      },
+      {
+        "log": "tests15.log",
+        "sha256": "212744f7cf19b806a3326036672cb9745353453c4d026817da8d566e53514492",
+        "exit": 0,
+        "testCount": 147
+      },
+      {
+        "log": "tests16.log",
+        "sha256": "6116767fa0dec5039e70bd1d689e3fc3d75e2e2af81611ef8d0c6ebe8f2b2e01",
+        "exit": 0,
+        "testCount": 148
+      },
+      {
+        "log": "tests17.log",
+        "sha256": "6a343a925646ffd29ab2439572e4f0fd0ea10756160f3679a0ddedd75ff49299",
+        "exit": 0,
+        "testCount": 163
+      },
+      {
+        "log": "tests18.log",
+        "sha256": "996578907ad6defcce12f34fd7ad11c1df974d4dde49bb1528da0dbdfd008735",
+        "exit": 0,
+        "testCount": 164
+      },
+      {
+        "log": "tests19.log",
+        "sha256": "dc7f36ce1476fd640461ebe3b443d51de5c7ebcf9710fa5f0e61a6be6edd095d",
+        "exit": 1,
+        "testCount": 168
+      },
+      {
+        "log": "tests20.log",
+        "sha256": "79e9e95e0934a73fbfbbc971de5b3ffc2f872df8c32e0d9157ea717f7da6eec7",
+        "exit": 0,
+        "testCount": 168
+      },
+      {
+        "log": "tests21.log",
+        "sha256": "5ebc65cb1aa59456a3d83539f004734f0f72a28b0c73cffc7db02b05e10d99e0",
+        "exit": 0,
+        "testCount": 168
+      },
+      {
+        "log": "tests22.log",
+        "sha256": "05042814a66c06a615e9a98af3246b237dba6c0fbc8bf44f90c6830cc5494f09",
+        "exit": 0,
+        "testCount": 169
+      },
+      {
+        "log": "tests23.log",
+        "sha256": "70c295b8f2de0a285d7c0b941b5fd616900abc4ab1e74076f7354dec81d07351",
+        "exit": 0,
+        "testCount": 212
+      }
+    ],
+    "modulesForRun": 23
+  },
+  "cargoLockSha256": "044837754a16a2eb55ce22d5cb5caad4038eccec54c750d47e76960dddaf0479",
+  "rust": {
+    "earlierCli": {
+      "log": "1c498886c-cli-1797400487147268000-cli.log",
+      "sha256": "c23fafeba03605b8ecc327ed8914b00e8eb2c40932d5ff734842ea005e844bc5",
+      "commit": "1c498886cd42c1e7743d94edfad7ddd75f906e55",
+      "tree": "9cb2e8822a443f18d94e60a08a5bfcef202608d0",
+      "recipeSha256": "fe5d718a8df75db465cfa375ebaf86bb2d437b4996277b1ea73494e464d2592e",
+      "flags": {
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "args": [
+        "--config",
+        "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+        "test",
+        "--no-fail-fast",
+        "--locked",
+        "--offline",
+        "-j1",
+        "-p",
+        "kaspa-database",
+        "-p",
+        "kaspa-consensusmanager",
+        "-p",
+        "kaspa-p2p-lib",
+        "-p",
+        "kaspa-rpc-service",
+        "-p",
+        "kaspa-p2p-flows",
+        "-p",
+        "kaspa-wallet-core",
+        "-p",
+        "kaspad",
+        "-p",
+        "misaka-cli",
+        "--bin",
+        "misaka",
+        "--features",
+        "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm",
+        "--",
+        "ops010_court_presence_is_independent_of_reward_holds",
+        "ops010_panel_seats_do_not_supply_auditor_receipts",
+        "ops010_final_does_not_imply_certification_or_settlement",
+        "adr0132_the_end_to_end_reading_is_what_was_paid",
+        "position_refresh_discards_the_first_read_and_stops_after_one_change",
+        "refreshed_position_rechecks_expiry_rollback_and_funding_clock",
+        "position_refusals_keep_the_diagnostic_without_reusing_the_same_parent",
+        "model_list_separates_dag_samples_and_registry_from_classes",
+        "registry_clock_distinguishes_zero_from_no_observation",
+        "committee_funding_rechecks_the_actual_template_before_fee_signature",
+        "committee_signature_requires_the_same_sink_and_template_clock",
+        "committee_retry_is_only_for_a_stale_complete_read_before_fee_signing",
+        "reward_authority_rejects_a_different_manifest_genesis_or_job_count",
+        "reward_series_distinguishes_shared_close_from_repeated_work",
+        "reward_inspection_never_restores_or_accepts_a_replaced_registration",
+        "missing_original_is_not_a_claim_or_a_confirmed_miss",
+        "missing_original_cannot_lend_another_jobs_selected_authority",
+        "empty_outbox_waits_for_each_predecessor_and_uses_its_selected_authority",
+        "relative_follower_requires_canonical_prior_and_all_series_options",
+        "relative_follower_waits_without_creating_or_repairing_miner_records",
+        "relative_follower_rejects_redirected_outboxes_and_wrong_manifest_hash",
+        "inspection_lists_only_each_jobs_inputs_and_rejects_cross_job_reuse",
+        "series_rejects_repeated_assignment_even_with_another_request",
+        "a_pending_archive_does_not_block_the_next_miner_job",
+        "pending_archive_is_restored_from_its_immutable_job_binding",
+        "--test-threads=1"
+      ],
+      "results": [
+        "test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 443 filtered out; finished in 0.04s"
+      ]
+    },
+    "targeted": {
+      "log": "106253615-cli-1797401956421232000-cli.log",
+      "sha256": "98fb4d97476032211fbf2d6e6d96a5c6770d5a07de4043ac342f788c0f95f8b3",
+      "commit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+      "recipeSha256": "80994bb2c6945c1fe6a44f9ce66bb8856bb4335128e08bf6912d915ff2f10693",
+      "flags": {
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "args": [
+        "--config",
+        "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+        "test",
+        "--no-fail-fast",
+        "--locked",
+        "--offline",
+        "-j2",
+        "-p",
+        "kaspa-database",
+        "-p",
+        "kaspa-consensusmanager",
+        "-p",
+        "kaspa-p2p-lib",
+        "-p",
+        "kaspa-rpc-service",
+        "-p",
+        "kaspa-p2p-flows",
+        "-p",
+        "kaspa-wallet-core",
+        "-p",
+        "kaspad",
+        "-p",
+        "misaka-cli",
+        "-p",
+        "misaka-palw-sdk",
+        "--bin",
+        "misaka",
+        "--bin",
+        "palw-tir-equiv",
+        "--features",
+        "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm",
+        "--",
+        "ops010_court_presence_is_independent_of_reward_holds",
+        "ops010_panel_seats_do_not_supply_auditor_receipts",
+        "ops010_final_does_not_imply_certification_or_settlement",
+        "adr0132_the_end_to_end_reading_is_what_was_paid",
+        "position_refresh_discards_the_first_read_and_stops_after_one_change",
+        "refreshed_position_rechecks_expiry_rollback_and_funding_clock",
+        "position_refusals_keep_the_diagnostic_without_reusing_the_same_parent",
+        "model_list_separates_dag_samples_and_registry_from_classes",
+        "registry_clock_distinguishes_zero_from_no_observation",
+        "committee_funding_rechecks_the_actual_template_before_fee_signature",
+        "committee_signature_requires_the_same_sink_and_template_clock",
+        "committee_retry_is_only_for_a_stale_complete_read_before_fee_signing",
+        "reward_authority_rejects_a_different_manifest_genesis_or_job_count",
+        "reward_series_distinguishes_shared_close_from_repeated_work",
+        "reward_inspection_never_restores_or_accepts_a_replaced_registration",
+        "missing_original_is_not_a_claim_or_a_confirmed_miss",
+        "missing_original_cannot_lend_another_jobs_selected_authority",
+        "empty_outbox_waits_for_each_predecessor_and_uses_its_selected_authority",
+        "relative_follower_requires_canonical_prior_and_all_series_options",
+        "relative_follower_waits_without_creating_or_repairing_miner_records",
+        "relative_follower_rejects_redirected_outboxes_and_wrong_manifest_hash",
+        "inspection_lists_only_each_jobs_inputs_and_rejects_cross_job_reuse",
+        "series_rejects_repeated_assignment_even_with_another_request",
+        "a_pending_archive_does_not_block_the_next_miner_job",
+        "pending_archive_is_restored_from_its_immutable_job_binding",
+        "devnet_genesis_requires_explicit_absence_at_the_reviewed_model_and_parent",
+        "published_smollm2_opening_recomputes_the_reviewed_root_and_registrant_message",
+        "mad2_and_capital_accept_exactly_one_reviewed_block_source",
+        "slot_identity_preserves_carrier_bond_and_attempt_fields",
+        "award_attempt_identity_preserves_the_full_gc2_width_and_legacy_domain",
+        "selected_attempt_requires_its_own_bounded_regular_record",
+        "reorg_cannot_start_a_second_draw_for_the_same_registration",
+        "strict_inventory_match_still_requires_the_original_artifact_digest",
+        "strict_parser_rejects_missing_duplicate_or_misspelled_scope",
+        "arithmetic_equality_alone_cannot_pass_a_registration_check",
+        "registration_options_never_fall_back_to_a_synthetic_or_partial_check",
+        "exact_t12_selector_uses_the_chain_prompt_and_one_token_draw",
+        "--test-threads=1"
+      ],
+      "results": [
+        "test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 439 filtered out; finished in 0.16s",
+        "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s"
+      ],
+      "binarySha256": {
+        "CLI": "9620dda5e6f41427a45c0634e306f4e3e85ee6f6068e1a8130b48d6727d47d88",
+        "A16 comparison": "2e307aab332df0c46bbd60bc396462a6a27df1e7a95722f42b1d7f80d8a6f078"
+      }
+    },
+    "retainedTest": {
+      "log": "106253615-real-1797402927094954000-tiles.log",
+      "sha256": "35309cf5c9882d2b902362e2164cb32d8ab9dbc555cd5676108c123e02bf7b87",
+      "commit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+      "recipeSha256": "44b56d97b23f0e7901d9a76b883e70c057dd868fe2b3d1f43a7f63f90b88d246",
+      "flags": {
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "args": [
+        "--config",
+        "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+        "test",
+        "--no-fail-fast",
+        "--locked",
+        "--offline",
+        "-j2",
+        "-p",
+        "kaspad",
+        "--lib",
+        "-p",
+        "misaka-cli",
+        "--bin",
+        "misaka",
+        "-p",
+        "kaspa-rpc-service",
+        "--features",
+        "kaspad/private-integration-clock,kaspad/evm,misaka-cli/paid-devnet",
+        "--",
+        "shortest_registered_job_retains_authenticated_tiles",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1"
+      ],
+      "results": [
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.00s",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1353 filtered out; finished in 0.00s",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 16.80s",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 471 filtered out; finished in 0.00s"
+      ]
+    },
+    "comparisonTool": {
+      "log": "106253615-real-1797403937626948000-equiv-build.log",
+      "sha256": "f4e7670cfeef875d81ca68ecd71f35a2adecd9e58d4164e1a5a34bc59128699d",
+      "commit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "tree": "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77",
+      "recipeSha256": "3c47e561bff14ed9ab77df08e307066517de63cd642d428df1ac5351af5873b0",
+      "flags": {
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "RUST_MIN_STACK": "67108864"
+      },
+      "args": [
+        "--config",
+        "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+        "--config",
+        "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+        "--config",
+        "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+        "build",
+        "--profile",
+        "test",
+        "--locked",
+        "--offline",
+        "-j2",
+        "-p",
+        "kaspa-database",
+        "-p",
+        "kaspa-consensusmanager",
+        "-p",
+        "kaspa-p2p-lib",
+        "-p",
+        "kaspa-rpc-service",
+        "-p",
+        "kaspa-p2p-flows",
+        "-p",
+        "kaspa-wallet-core",
+        "-p",
+        "kaspad",
+        "-p",
+        "misaka-cli",
+        "-p",
+        "misaka-palw-sdk",
+        "--bin",
+        "palw-tir-equiv",
+        "--features",
+        "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm"
+      ],
+      "results": []
+    },
+    "comparisonToolSha256": "7892c7b72618c162b3873a13e38d8b0e99916e59baebd4fa618affca77e8bfaf",
+    "embeddedCommit": "Not found in standalone SDK diagnostics and retained replay test binaries. Separate full HEAD, build probe, recipe and SHA-256 recorded. Not release artifacts.",
+    "probe": {
+      "106253615-cli-1797401956421232000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797402810908772000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797402927094954000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797403937626948000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797404038285753000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797404175418690000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797404225704357000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5",
+      "106253615-real-1797404669345531000-probe.log": "c1c334d8da25e575c33d2cd334375a13eb0ac81f9bde28e18ca13d551c6ddfa5"
+    }
+  },
+  "smol17": {
+    "scope": "offline retained replay, one sample per version",
+    "prior": {
+      "log": "real-model.log",
+      "sha256": "fdadeb1137ff26e737c6fb01700713c07d51a1d9e52c635ec5f8a61248d8f1b3",
+      "inventorySeconds": 2.650630542,
+      "inventoryAndReplaySeconds": 13.53057875,
+      "archiveBytes": 343216384,
+      "commit": "55e29f0c293940d027990f9e75ab19ef2a3cb5b9"
+    },
+    "current": {
+      "log": "106253615-real-1797402927094954000-tiles.log",
+      "sha256": "35309cf5c9882d2b902362e2164cb32d8ab9dbc555cd5676108c123e02bf7b87",
+      "inventorySeconds": 5.680459292,
+      "inventoryAndReplaySeconds": 16.725821334,
+      "archiveBytes": 343216384,
+      "commit": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+      "binarySha256": "808ff030e71f47847d7ff8143e972c3934f38c924a717e4aeb5bc223fd10887b"
+    },
+    "sourceFixture": "testnet12-smollm2-framed-replay.json",
+    "fixtureSha256": "a060de364a53400127c9f18502a03692d8229b4d71ee735d7f13a5d11b4845cd",
+    "artifactSha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+    "positions": 98,
+    "generated": [
+      34,
+      2
+    ],
+    "ticket": "e3e48b3693de01a2d55a79a8827401a513591e9e1d5a9334cd31a371f5d12007",
+    "optimizationAdopted": false
+  },
+  "offlineA16": {
+    "a16": {
+      "log": "106253615-real-1797403937626948000-equiv-a16.log",
+      "sha256": "f2f2bd0d50258876a1a8ca1382d2d9a07ae44d7691941ec39322d2df25a8c9f6",
+      "observed": {
+        "a16_registration": {
+          "artifact_digest": "f4af38d91cb4d012189051742a98322ba9a20c9e62bbc9383b0d2c03727d0e5dbb7292be7186b7bc948a28ca0e02a4f59191edc71ff37bb4d7067b559bc3f0d0",
+          "artifact_digest_source": "t12_8k_manifest",
+          "artifact_root": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+          "class_id": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+          "source": "genesis_and_external_pin",
+          "tir_file_checked": false,
+          "tokenizer_commitment": "fa9a43521e324f8482d88a2f4147ae2321202db8806b7c039322fc8a3d265ab482c35e0ab1bd2819b86d50449b0270db435823b002aef001c07a8c7c10a649bb",
+          "tokenizer_file_checked": false
+        },
+        "artifact_root": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+        "class_id": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+        "decode": 2,
+        "first_mismatches": [],
+        "ir_commits_without_legacy_row_per_position": 56,
+        "ir_ms_per_position": 95.70937500000001,
+        "jobs": 1,
+        "legacy_ms_per_position": 737.4724863333334,
+        "logit_rows": 3,
+        "logit_rows_equal": 3,
+        "network": "testnet-12",
+        "node_rows": 2031,
+        "node_rows_equal": 2031,
+        "pairs": true,
+        "positions": 3,
+        "prefill": 1,
+        "prompts": 0,
+        "registered_root": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+        "row": "Qwen/Qwen2.5-1.5B/graph-v7@8192",
+        "seed": 24301,
+        "verdict": "EQUAL"
+      },
+      "elapsedSeconds": 47.71,
+      "maxRssBytes": 3737042944,
+      "strictRegistration": true,
+      "source": "verified file",
+      "paidJob": false
+    },
+    "2k-diagnostic": {
+      "log": "106253615-real-1797404175418690000-equiv-2k-diagnostic.log",
+      "sha256": "10d3af58b8c3157cbb38dc91ed424406ccb61d8788b9fffe5316eb2ccd855a5e",
+      "observed": {
+        "artifact_root": "cf4afc6944d782f3c54ed041d9a575febfb8f7fa148460066b39f4bb3dd0fd8183fc84e3b9d9ef1f43a39784f28576bbfde995f8a6e9ef949ca0c1e4fa2db24f",
+        "class_id": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+        "decode": 2,
+        "first_mismatches": [],
+        "ir_commits_without_legacy_row_per_position": 56,
+        "ir_ms_per_position": 98.058222,
+        "jobs": 1,
+        "legacy_ms_per_position": 739.6447783333333,
+        "logit_rows": 3,
+        "logit_rows_equal": 3,
+        "network": "testnet-12",
+        "node_rows": 2031,
+        "node_rows_equal": 2031,
+        "pairs": false,
+        "positions": 3,
+        "prefill": 1,
+        "prompts": 0,
+        "registered_root": null,
+        "row": "Qwen/Qwen2.5-1.5B/graph-v7@2048",
+        "seed": 24301,
+        "verdict": "EQUAL"
+      },
+      "elapsedSeconds": 44.58,
+      "maxRssBytes": 3731685376,
+      "strictRegistration": false,
+      "source": "8K respanned in memory",
+      "paidJob": false
+    },
+    "2m": {
+      "log": "106253615-real-1797404225704357000-equiv-2m.log",
+      "sha256": "666442a93fd901ab59dd3d7cc32798df56896ef87500b868b57eb3ae8e0f191f",
+      "observed": {
+        "a16_registration": {
+          "artifact_digest": "b5baca6364135a62bd4512a58c2ca747373019a495505968d884b2c0e52e4ce9322a8af0db90d3ec1001c15b5a89fe0e8008519e55a5f3f865e15562fb8967ae",
+          "artifact_digest_source": "external_pin",
+          "artifact_root": "f63af2c46b3816f6a16c168a130d28ec95b0ca5107da76d4abe24e4d9396e65c80d6d83014c47855e2394af20ce3333a59359fd3eb06090fdc7bfd502f75c7c2",
+          "class_id": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+          "source": "genesis_and_external_pin",
+          "tir_file_checked": false,
+          "tokenizer_commitment": "fa9a43521e324f8482d88a2f4147ae2321202db8806b7c039322fc8a3d265ab482c35e0ab1bd2819b86d50449b0270db435823b002aef001c07a8c7c10a649bb",
+          "tokenizer_file_checked": false
+        },
+        "artifact_root": "f63af2c46b3816f6a16c168a130d28ec95b0ca5107da76d4abe24e4d9396e65c80d6d83014c47855e2394af20ce3333a59359fd3eb06090fdc7bfd502f75c7c2",
+        "class_id": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+        "decode": 2,
+        "first_mismatches": [],
+        "ir_commits_without_legacy_row_per_position": 56,
+        "ir_ms_per_position": 95.96436133333334,
+        "jobs": 1,
+        "legacy_ms_per_position": 740.3049306666668,
+        "logit_rows": 3,
+        "logit_rows_equal": 3,
+        "network": "testnet-12",
+        "node_rows": 2031,
+        "node_rows_equal": 2031,
+        "pairs": true,
+        "positions": 3,
+        "prefill": 1,
+        "prompts": 0,
+        "registered_root": "f63af2c46b3816f6a16c168a130d28ec95b0ca5107da76d4abe24e4d9396e65c80d6d83014c47855e2394af20ce3333a59359fd3eb06090fdc7bfd502f75c7c2",
+        "row": "Qwen/Qwen2.5-1.5B/graph-v7@2097152",
+        "seed": 24301,
+        "verdict": "EQUAL"
+      },
+      "elapsedSeconds": 234.28,
+      "maxRssBytes": 6945423360,
+      "strictRegistration": true,
+      "source": "verified file",
+      "paidJob": false
+    }
+  },
+  "sourceDistributions": [
+    {
+      "scope": "streamed distribution SHA-256 and manifest pins only",
+      "classId": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "inventoryRoot": "f63af2c46b3816f6a16c168a130d28ec95b0ca5107da76d4abe24e4d9396e65c80d6d83014c47855e2394af20ce3333a59359fd3eb06090fdc7bfd502f75c7c2",
+      "url": "https://huggingface.co/Misakachain/Qwen2.5-1.5B-PALW-A16-runtime/resolve/aae9559bae6abd91988b465728d2ccbb2039e435/palw-runtime/qwen25-1.5b-a16-2m.palwart",
+      "artifactBytes": 2868906956,
+      "artifactSha256": "35d41da6272010035894d76bbd0c17edfb76f20a6b6625063e639ccd06739bf3",
+      "manifestSha256": "55899687b83c879b6d75921e38953a5ee061e633c6d668ca0bd1eeca86cd2bf2",
+      "manifestArtifactDigest": "b5baca6364135a62bd4512a58c2ca747373019a495505968d884b2c0e52e4ce9322a8af0db90d3ec1001c15b5a89fe0e8008519e55a5f3f865e15562fb8967ae",
+      "retained": false,
+      "inventoryRecomputed": false,
+      "executionVerified": false,
+      "elapsedSeconds": 304.02480545802973,
+      "inventoryRecomputedInSeparateRun": "offlineA16.2m"
+    },
+    {
+      "scope": "GGUF source only, registered PALWTIR1 not rebuilt or verified",
+      "classId": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+      "inventoryRoot": "d5a4ef2d6c0ed8a97055b89e178ac38df81771d2e643d95fd5210f497be67be8f857b4c50555196cb8aac52163e51ab2162da495b163d089078c52672e52e2a5",
+      "url": "https://huggingface.co/mradermacher/Llama-3.2-3B-Instruct-uncensored-GGUF/resolve/186911b5658f85bfe68684b83646ba2e89169a0c/Llama-3.2-3B-Instruct-uncensored.Q4_K_M.gguf",
+      "sourceBytes": 2241004096,
+      "sourceSha256": "1a01383341be9bf04a904e168089401c3f0533b3af4089d3536d8b36e497ccd6",
+      "archivedDeclaration": {
+        "layout_digest": "bfd7733e655d96d2e8808078540250b8ddb397692dfa68172f5b382cf444f67eb605ec53216c8c507cdfba13715f3806239c877757be6e951dec72fd64bd6b99",
+        "declared_file_digest": "2f76528daa676ee6e906c91ff9a018574162d75d5c85471280e6b6ba39aa44ca1cd1b0b4daf9d157bd35708a1d1aa1c4db5404c2d6a29447e23f3aae12703da9",
+        "declared_file_bytes": 5079273984,
+        "max_context": 512,
+        "h_tile": 32
+      },
+      "retained": false,
+      "inventoryRecomputed": false,
+      "executionVerified": false,
+      "elapsedSeconds": 237.48858645895962
+    }
+  ],
+  "attempts": [
+    {
+      "log": "replay02.log",
+      "sha256": "c952375b381a792da6f82c0142ee90d7da5fe8afbd660ba9855aa6249d039473",
+      "exit": 1
+    },
+    {
+      "log": "replay03.log",
+      "sha256": "01d4ecc6d0373643642c016fbfcc32159921dd93d73343c1a0e5cf609dd4ac45",
+      "exit": 0
+    },
+    {
+      "log": "replay04.log",
+      "sha256": "78c52e9a3820d5c4ec56500e1d9a836abfee49adf12e338ef20fdcaf4beb2fe0",
+      "exit": 0
+    },
+    {
+      "log": "replay05.log",
+      "sha256": "59d4cc32df8275dfa2469f8ae83a156dadfa6b483642481186c8dd92df785080",
+      "exit": 1
+    },
+    {
+      "log": "replay06.log",
+      "sha256": "bdf2ea7f7b538c19b5f6f9d4d99c2fb8992f1d0fc2289e5dd81619f8719f30cc",
+      "exit": 0
+    },
+    {
+      "log": "replay07.log",
+      "sha256": "a1818ccd9961f91b3d626c2e72c7a78da9886b9f0d3b915b5cba8f36ed19e93a",
+      "exit": 0
+    },
+    {
+      "log": "replay08.log",
+      "sha256": "627a3ef7f3943f3e84afe53f28b98cded63296141a75d8948007dc2faad0dbf8",
+      "exit": 0
+    },
+    {
+      "log": "replay09.log",
+      "sha256": "d11b6d83f1711c036b86a2c4ab76b5b2a4fd463c14da0441bf355cc76db31f50",
+      "exit": 0
+    }
+  ],
+  "anchorInputReplay": {
+    "scope": "Offline SDK job_for_anchor only. Checkpoint hash used directly as input, no network draw, admission, signatures, rewards or recovery claim.",
+    "anchor": "6b9b9717dddb8e484e9500bbbebe551fedcbffa74a6dd9d09ae75e86d0a74a4d27f5ea528d60224005302b60cbaa655d8639644d4839ed787312227d390294b7",
+    "build": [
+      "--config",
+      "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+      "--config",
+      "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+      "--config",
+      "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+      "build",
+      "--profile",
+      "test",
+      "--locked",
+      "--offline",
+      "-j2",
+      "-p",
+      "kaspa-database",
+      "-p",
+      "kaspa-consensusmanager",
+      "-p",
+      "kaspa-p2p-lib",
+      "-p",
+      "kaspa-rpc-service",
+      "-p",
+      "kaspa-p2p-flows",
+      "-p",
+      "kaspa-wallet-core",
+      "-p",
+      "kaspad",
+      "-p",
+      "misaka-cli",
+      "-p",
+      "misaka-palw-sdk",
+      "--bin",
+      "palw-attempt-exec",
+      "--features",
+      "misaka-cli/paid-devnet,kaspad/private-integration-clock,kaspad/evm"
+    ],
+    "binarySha256": "de662e10c846c02824f254d05eb64cd5267f3777feb05ff33ff3f7f79ae63b22",
+    "cases": {
+      "base-default": {
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "artifactRoot": "bcf2d9eb7357bd6c267df2df6588393ca71c67d7c802903ca7031948303c793dcb78bfe26488f52d0393be08e0cc0777b080e2dce9355d3576036b734545b8df",
+        "nominalPrefill": 8,
+        "nominalDecode": 4,
+        "log": "106253615-real-1797404669345531000-base-default.log",
+        "logSha256": "d489d3f4323d69727bc6c6983edb6f0909417d5b75c91d4e7b532f81b153df17",
+        "material": "106253615-real-1797404669345531000-base-default.material",
+        "materialBytes": 2291417,
+        "materialSha256": "383f9547eb0dedcf3cb80f4550d6768f7d5d427c3b0a807b0535a47d26704c47",
+        "elapsedSeconds": 46.15,
+        "maxRssBytes": 51200000,
+        "roots": {
+          "execution_root": "49162119fd0228ef11e027698322f545f46b6faecab05ad52ea06b8e6b13268ee73e2db102f545a5f68041bf605ef29b335c19efa83f8db3a186adb37bbdcb9e",
+          "output_root": "0414f5b0d8cdb747302058714b2bdd2d60f5cfc2d6da0c0006544b15abe13d19e5a0021333912f7551f6aa3d1f51e268b487a038e5221d1ab112cb0a78a3a9a8",
+          "trace_chunk_count": 1,
+          "trace_manifest_root": "9cf2c45279233134c16f00e9430fa1be76a6092a55e4690d0c701074dd72ca7ad239a7068feecca3534e42f63db89fc18bab6806cc47899afd1cfb8f9bc6ee5d",
+          "trace_root": "ead0e7b4eade8fb112fd9da4184f7591cd84996420ed669d44c9c99a55b4d06d33a909bf60a841cfd2875e346eac1cabab36392724d05895b81b7939209b08e1"
+        }
+      },
+      "base-registered": {
+        "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+        "artifactRoot": "bcf2d9eb7357bd6c267df2df6588393ca71c67d7c802903ca7031948303c793dcb78bfe26488f52d0393be08e0cc0777b080e2dce9355d3576036b734545b8df",
+        "nominalPrefill": 8,
+        "nominalDecode": 4,
+        "log": "106253615-real-1797404669345531000-base-registered.log",
+        "logSha256": "4076ca150450645975b18e989eb3b947eb3e16cb467c69164cc3e78ea16efe3f",
+        "material": "106253615-real-1797404669345531000-base-registered.material",
+        "materialBytes": 2291417,
+        "materialSha256": "383f9547eb0dedcf3cb80f4550d6768f7d5d427c3b0a807b0535a47d26704c47",
+        "elapsedSeconds": 45.03,
+        "maxRssBytes": 50692096,
+        "roots": {
+          "execution_root": "49162119fd0228ef11e027698322f545f46b6faecab05ad52ea06b8e6b13268ee73e2db102f545a5f68041bf605ef29b335c19efa83f8db3a186adb37bbdcb9e",
+          "output_root": "0414f5b0d8cdb747302058714b2bdd2d60f5cfc2d6da0c0006544b15abe13d19e5a0021333912f7551f6aa3d1f51e268b487a038e5221d1ab112cb0a78a3a9a8",
+          "trace_chunk_count": 1,
+          "trace_manifest_root": "9cf2c45279233134c16f00e9430fa1be76a6092a55e4690d0c701074dd72ca7ad239a7068feecca3534e42f63db89fc18bab6806cc47899afd1cfb8f9bc6ee5d",
+          "trace_root": "ead0e7b4eade8fb112fd9da4184f7591cd84996420ed669d44c9c99a55b4d06d33a909bf60a841cfd2875e346eac1cabab36392724d05895b81b7939209b08e1"
+        }
+      },
+      "smol135-registered": {
+        "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+        "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+        "nominalPrefill": 1023,
+        "nominalDecode": 2,
+        "log": "106253615-real-1797404669345531000-smol135-registered.log",
+        "logSha256": "1846875f8e6236c84c97203c0bed3b22de080ddeadbcb17072fb984c41891d14",
+        "material": "106253615-real-1797404669345531000-smol135-registered.material",
+        "materialBytes": 412326,
+        "materialSha256": "6113ac0f020251ee60f89b38e9f9314216b191fef5ce78b6514076c0750ea656",
+        "elapsedSeconds": 78.89,
+        "maxRssBytes": 1339047936,
+        "roots": {
+          "execution_root": "1a4140eef09f8cc7c61bf9b82e80e3abb596f08e3d23fab04f43111cfda89de17029f5374c48e58854b362c10c63430e344a6b334a1e605519139ad76964311b",
+          "output_root": "31ed50f0ff5db180824be1b7ff4e1450fac3db14a28b258ca944329d987bce02dfd66ab6c6583a0b953ef6bbe5d2eb118b254e5d161e6821feffe817c5ca0354",
+          "trace_chunk_count": 1,
+          "trace_manifest_root": "fb65319265e7546219ecfac17fe2107103ad02898a6509d3a654b1fd35d4a4fdac53104bcd08c60ce3d07e709e3276153dccff6dd68a995a0b432b95fb435e7c",
+          "trace_root": "e8d2b125e7c000610d37c2667ac4f98471f070f46438ca355644d432432c8b84f090eb8c82d5281556dd1322e2b754ddf410a0754377e63753727974fd06642f"
+        }
+      },
+      "smol17-registered": {
+        "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+        "artifactRoot": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+        "nominalPrefill": 63,
+        "nominalDecode": 2,
+        "log": "106253615-real-1797404853252401000-smol17-registered.log",
+        "logSha256": "a504f8b7df72e93e86c33a5dbf6ca682dc895cb02fea13d61a69a1f08b4d352a",
+        "material": "106253615-real-1797404853252401000-smol17-registered.material",
+        "materialBytes": 408480,
+        "materialSha256": "03e243431bb1b87bb7d28051e083b88a3ddbd03d74991b8c1df4c2f01609446b",
+        "elapsedSeconds": 54.1,
+        "maxRssBytes": 2284830720,
+        "roots": {
+          "execution_root": "a244900bd0480bdeb0d75ddb5792d2e686c0f2f71cc97c2d328bddeadef642173624eef255ea79f8769185643e058cb2401dfb7db41ea44cd30dc6e890efe5c5",
+          "output_root": "9a8bdc0d63f2782e204bc29bb8d411311c966b30a0e18f9ad92270dc5979fe2e9abb797c5a227c0b105a60c28e5305ebf75ead5886ebefd9fa428acb90a889f6",
+          "trace_chunk_count": 1,
+          "trace_manifest_root": "2751407c45efe0ed7e8b097fc4809853dadc76a9b21f2fbc836d7bd898b5fa16832b10b196156d814186471f41e62660294acbeec709e0b2d21418defd42f140",
+          "trace_root": "655b348919084b91a0fe57cf479a01dde8d241b9ddf07f53b8876a286258d4ff60f258cc4da572979bb9745804bb1a5475e0c02b117a43b1a4f7332a7ea50982"
+        }
+      }
+    }
+  }
+}

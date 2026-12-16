@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**2026-12-16 16:12 JST　[オフライン実行と残件](docs/devnet/seven-model-autonomy.md)**　Rust 106253615は対象32＋5件、保存済み1.7B再実行1件、Python b59c82f98は212件を確認。DAA 30,804の選択hashを固定入力にしてBASEとSmolLM2 2件をSDKで実行。Qwen 8K・2Mは原本照合と短い整数比較、2Kは再生成診断、LlamaはGGUFまで。新会期の有償決済0/12、BASE実復旧未達。[検証記録](docs/evidence/palw/devnet-seven-1216/verification.json)。
+
 **2026-12-16 15:47 JST　[6モデルの計時・BASE分離](docs/devnet/seven-model-autonomy.md)**　755b5410eまで、Python回帰168件成功。公開4台の選択DAA 30,804までの追加42ブロックは全てHeartbeatで、登録7件の採掘認可なし。BASE復旧は未実証。有償決済0/12、同時稼働、無人後継、障害分離は未達。通常版RC1にはこれらの差分を含めない。
 
 **2026-12-16 15:14 JST　[7件の再照合](docs/devnet/seven-model-autonomy.md)**　既存CLIで3現物のclass IDとinventory rootが一致、公開の採掘認可は未確認のまま。決済読取99b0d03f2、再起動c884edd52、停止時監視81b67c3c1。Python回帰148件終了0。新規有償決済0/12、BASE復旧・実機並行運転未達。CLIの先行試験は1c498886cを固定し実行中。
