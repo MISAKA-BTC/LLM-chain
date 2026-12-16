@@ -35,8 +35,11 @@ def need(ok, reason):
 
 def digest(path):
     need(path.resolve(strict=True) == path and path.is_file(), "noncanonical test input")
+    checksum = hashlib.sha256()
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 def listing(executable, options, expected=None):
@@ -141,6 +144,7 @@ def receipt(base, cases, total, ignored=(), *, command=None):
     return dict(receiptSha256=meta, logSha256=row["logSha256"], selected=len(cases), passed=len(cases)-len(ignored))
 
 
+METADATA_CARGO_SHA = "46c9483604e913070b085dc5acf972bc560395c10dfec1cdb389c4b6bf17cf67"
 NOTIFY = "palw_artifact_pin::tests::the_pinners_readiness_reaches_the_notify_socket"
 
 
@@ -157,6 +161,44 @@ def socket_temp(volume, parent=Path("/private/tmp")):
             probe.bind(os.fspath(address))
         address.unlink()
         yield temp, len(os.fsencode(address))
+
+
+def check_workspace(metadata):
+    members = metadata["workspace_members"]
+    defaults = metadata["workspace_default_members"]
+    worker = [row["id"] for row in metadata["packages"] if row["name"] == "misaka-palw-worker"]
+    need(len(worker) == 1 and worker[0] in members and len(members) == len(set(members)) > 50
+         and Counter(defaults + worker) == Counter(members), "unexpected Cargo default members")
+    return dict(members=len(members), defaultMembers=len(defaults))
+
+
+@contextmanager
+def isolated_test_env(volume, workspace, cargo, *, parent=Path("/private/tmp")):
+    """Check both external dependencies before starting the long Mac node partition.
+
+    Use the installed, pinned Cargo directly for the metadata test. Its rustup
+    proxy would try to find toolchains under the empty, private HOME.
+    """
+    need(digest(workspace / "rust-toolchain.toml") ==
+         "10fe019a963ff62c5314ccd3f3eeb1f1d4711ad7683e28bfafe944b8af4761f5", "wrong toolchain pin")
+    cargo_sha = digest(cargo)
+    need(cargo_sha == METADATA_CARGO_SHA, "wrong metadata Cargo")
+    need(digest(workspace / "Cargo.toml") ==
+         "9fb3533c83ace2c95b74af65dfe300ebd7a078fe6845657caf4d3866dfbdb114", "wrong workspace manifest")
+    with tempfile.TemporaryDirectory(dir=volume) as home, socket_temp(volume, parent) as (temp, size):
+        flags = dict(HOME=home, TMPDIR=temp, CARGO=str(cargo), RUSTUP_AUTO_INSTALL="0")
+        env = dict(flags, PATH=os.environ["PATH"])
+        options = dict(cwd=workspace / "kaspad", env=env, stdin=subprocess.DEVNULL, timeout=30)
+        version = subprocess.check_output([cargo, "--version"], **options).decode().strip()
+        need(version.startswith("cargo 1.93.0 "), "wrong Cargo version")
+        raw = subprocess.check_output([cargo, "metadata", "--no-deps", "--format-version", "1",
+                                       "--manifest-path", workspace / "Cargo.toml", "--offline", "--locked"], **options)
+        metadata = json.loads(raw)
+        need(metadata["workspace_root"] == str(workspace), "wrong Cargo workspace")
+        report = check_workspace(metadata)
+        need(digest(cargo) == cargo_sha, "Cargo changed during preflight")
+        yield flags, dict(report, cargoSha256=cargo_sha, version=version, socketBytes=size)
+        need(digest(cargo) == cargo_sha, "Cargo changed during tests")
 
 
 def failed_remainder(base, command, cases, ignored):
@@ -193,3 +235,14 @@ def audit(build, root, evidence):
     return dict(source=PIN, tree=TREE, exeSha256=SHA, listSha256=CATALOG, ignored=ignored,
                 priorFailures=retries, failedRemainder=prior, required=sorted(REQUIRED), batches=batches,
                 passed=sum(row["passed"] for row in batches.values()), scope="ISOLATED_ONLY")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Check the private Mac test environment without running the suite")
+    parser.add_argument("--volume", type=Path, required=True)
+    parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--cargo", type=Path, required=True)
+    args = parser.parse_args()
+    with isolated_test_env(args.volume, args.workspace, args.cargo) as (_, preflight):
+        print(json.dumps(preflight, sort_keys=True))

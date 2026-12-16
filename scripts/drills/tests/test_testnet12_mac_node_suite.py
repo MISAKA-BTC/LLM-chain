@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from testnet12_mac_node_suite import NOTIFY, PIN, SHA, TREE, check_log, failed_remainder, partition, receipt, socket_temp
 
@@ -22,6 +23,46 @@ class NodeSuiteTests(unittest.TestCase):
                 with socket_temp(volume, parent=volume):
                     self.fail("an unbindable socket reached the tests")
             self.assertFalse(list(volume.iterdir()))
+
+    def test_private_home_verifies_the_exact_cargo_and_default_workspace(self):
+        from testnet12_mac_node_suite import isolated_test_env
+
+        with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as folder:
+            root = Path(folder).resolve()
+            cargo = root / "cargo"
+            cargo.write_bytes(b"fixture")
+            workspace = Path(__file__).resolve().parents[3]
+            members = [str(i) for i in range(60)]
+            doc = dict(workspace_root=str(workspace), workspace_members=members, workspace_default_members=members[:-1],
+                       packages=[dict(name="misaka-palw-worker", id=members[-1])])
+
+            def run(command, **kwargs):
+                env = kwargs["env"]
+                self.assertEqual(str(command[0]), env["CARGO"])
+                self.assertEqual(env["RUSTUP_AUTO_INSTALL"], "0")
+                self.assertNotIn("RUSTUP_HOME", env)
+                self.assertEqual(Path(env["HOME"]).parent, root)
+                if command[1] == "--version":
+                    return b"cargo 1.93.0 (fixture)"
+                self.assertIn("--offline", command)
+                self.assertIn("--locked", command)
+                return json.dumps(doc).encode()
+
+            with self.assertRaisesRegex(ValueError, "wrong metadata Cargo"):
+                with isolated_test_env(root, workspace, cargo, parent=root):
+                    self.fail("wrong Cargo accepted")
+            with patch("testnet12_mac_node_suite.METADATA_CARGO_SHA", hashlib.sha256(b"fixture").hexdigest()), \
+                    patch("testnet12_mac_node_suite.subprocess.check_output", side_effect=run):
+                with isolated_test_env(root, workspace, cargo, parent=root) as (flags, report):
+                    self.assertEqual(report["members"], 60)
+                    self.assertEqual(report["defaultMembers"], 59)
+                    self.assertEqual(Path(flags["HOME"]).stat().st_mode & 0o777, 0o700)
+                self.assertFalse(Path(flags["HOME"]).exists())
+                for bad in (members, members[:-2], members[:-2] + [members[0]]):
+                    doc["workspace_default_members"] = bad
+                    with self.assertRaisesRegex(ValueError, "default members"):
+                        with isolated_test_env(root, workspace, cargo, parent=root):
+                            self.fail("wrong default membership accepted")
 
     def test_failed_partition_is_pinned_and_cannot_count_as_success(self):
         with tempfile.TemporaryDirectory() as root:
