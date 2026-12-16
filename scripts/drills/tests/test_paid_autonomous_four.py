@@ -814,6 +814,32 @@ class PaidFourFixture(unittest.TestCase):
             self.assertEqual(watch.count, 2)
             self.assertFalse(launch.read(watch.base / '001.json')['qualification'])
 
+    def test_external_observer_stops_at_original_frontier_without_another_review(self):
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        report = dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                      evidence={}, peers=[], private='unrelated')
+        guard = Mock()
+        with patch.object(watch, 'tick') as tick:
+            self.assertFalse(watch.observe_pair(report, guard, float('inf'), lambda: True))
+            tick.assert_not_called()
+        guard.assert_called_once_with(setup=False)
+        self.assertNotIn('private', watch.supplied)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            watch.observe_pair(report, guard, 0, lambda: False)
+
+    def test_attached_observer_rejects_replaced_node_before_any_worker(self):
+        from paid_session_rewards import attach_observer
+        root, manifest, profile, nodes, commands, review, start = self.watch_args()
+        with (patch('paid_session_rewards.WsRpc'),
+              patch('paid_session_rewards.confirm_decisions', return_value=start)):
+            facts = [dict(peerId=n['peer']) for n in start['nodes']]
+            facts[1]['peerId'] = 'different'
+            with self.assertRaisesRegex(ValueError, 'different live peers'):
+                attach_observer(root, manifest, profile, nodes, commands, review, start['point']['block'], facts)
+            self.assertTrue(profile['requireSelectedEconomics'])
+            self.assertFalse((root / 'reward-observations').exists())
+
     def test_reward_watch_quota_stops_only_observation(self):
         watch, _ = self.start_watch()
         watch.total = 16 << 20

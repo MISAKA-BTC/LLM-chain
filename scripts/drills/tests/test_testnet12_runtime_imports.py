@@ -78,6 +78,61 @@ def main():
                 build()
 
 
+    def test_reward_staging_is_complete_and_cannot_extend_holder_frontier(self):
+        from testnet12_runtime_imports import _stage_reward_observation as stage
+        miner = "save(P / 'miner-worker.json', dict(node=0, command='mine-paid-series', manifest=m))"
+        name = 'miner-worker-preparation/prepare.py'
+        ready = stage(miner, name)
+        self.assertIn("modelIds=[MODEL['classId']] * 2", ready)
+        with self.assertRaises(ValueError):
+            stage(ready, name)
+        controller = """def main():
+    if active:
+        save(dict(awardReport=dict(path=str(award),sha256=sha(award)),unassistedSuccessfulRuns=int(measured),
+                  inferenceTiming=timing,acceptancePassed=measured,observedUnixNs=time.time_ns()))
+        if point["checkpoint"]["daa"]>=2034:
+            pass
+        success=dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED",
+                     acceptancePassed=measured)
+"""
+        with self.assertRaisesRegex(ValueError, 'holder frontier'):
+            stage(controller.replace('2034', '2035'), 'run_eight_release.py')
+        result = stage(controller, 'run_eight_release.py')
+        self.assertLess(result.index('bothSettled'), result.index('success=dict'))
+        self.assertIn('unassistedSuccessfulRuns=0', result)
+        self.assertIn('acceptancePassed=False,settlementCheckPending=True', result)
+        self.assertLess(result.index('isChainBlock'), result.index('success=dict'))
+
+    def test_worker_stage_keeps_guard_and_stop_path(self):
+        from testnet12_runtime_imports import _stage_reward_observation as stage
+        worker = """def run():
+    pin, nodes, _unused, argv, builders, review = prepare(manifest)
+    handles = []
+    try:
+        need(all((p.poll() is None for p in children.values())), 'a follower ended before the Miner started')
+        guard()
+        launch(0)
+        while True:
+            guard(setup=False)
+            if observed < 2 and time.monotonic() >= next_sample:
+                sample()
+            if pair:
+                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')
+                return
+    finally:
+        sample()
+        cleanup()
+"""
+        result = stage(worker, 'worker-attach/attach.py')
+        self.assertLess(result.index('reward_watch = attach_observer'), result.index('launch(0)'))
+        self.assertIn('guard()\n        launch(0)', result)
+        self.assertIn('guard(setup=False)\n            reward_watch.tick()', result)
+        self.assertLess(result.index('reward_watch.close()'), result.index('cleanup()'))
+        self.assertIn('reward_watch.observe_pair(result, watch_guard, deadline, at_frontier)', result)
+        self.assertIn('watch_guard(setup=False)', result)
+        with self.assertRaises(ValueError):
+            stage(worker.replace('prepare(manifest)', 'pass'), 'worker-attach/attach.py')
+
     def test_staged_worker_reports_a_slow_measurement_without_rejecting_it(self):
         from testnet12_runtime_imports import _stage_interval_measurement
         src = """def cadence_verdict(timing, begin, end, interval, clock, result):

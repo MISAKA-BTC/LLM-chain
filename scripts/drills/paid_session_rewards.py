@@ -5,6 +5,7 @@ or decide unattended acceptance. Start only with the launcher's in-memory
 prepare() and confirm_decisions() results.
 """
 from concurrent.futures import Future
+from contextlib import ExitStack, closing
 import hashlib
 import json
 from pathlib import Path
@@ -12,15 +13,42 @@ import subprocess
 from threading import Lock, Thread
 import time
 
-from paid_autonomous_four import checked_file, publish_review, required_pairs, rpc
+from misaka_wrpc_json import WsRpc
+from paid_autonomous_four import checked_file, confirm_decisions, publish_review, required_pairs, rpc
 from paid_model_admission_fleet import BASE
 from paid_model_settlement import inspect_prepared
 from palw_fleet_pin import selected
 from protected_claim_observation import hash64, require, unsigned
 
 
+def check_observer_support(manifest, profile):
+    """Refuse an old worker or a missing model binding in the unsigned inspection."""
+    models = required_pairs(profile)
+    workers = [w for w in manifest['workers'] if w['command'] == 'mine-paid-series']
+    require(len(models) == 1 and BASE not in models and len(workers) == 1
+            and workers[0].get('modelIds') == list(models)*2, 'missing single-model binding')
+    cli = checked_file(manifest['workerBinary'])
+    help_text = subprocess.check_output([cli, 'mining', 'mine-paid-series', '--help'],
+                                        timeout=10, stdin=subprocess.DEVNULL, text=True)
+    require(all(flag in help_text for flag in ('--inspect-rewards', '--expected-reward-peer', '--checkpoint')),
+            'worker lacks peer-pinned reward inspection')
+    return cli
+
+
+def attach_observer(directory, manifest, profile, nodes, commands, review, block, facts):
+    """Bind the eight-node operator to its own four selected observers."""
+    profile['requireSelectedEconomics'] = True
+    with ExitStack() as stack:
+        peers = [stack.enter_context(closing(WsRpc(port=nodes[i]['ports']['json'], timeout=3)))
+                 for i in profile['observationNodes']]
+        admission = confirm_decisions(peers, block, profile)
+    require([n['peer'] for n in admission['nodes']] == [f['peerId'] for f in facts],
+            'worker admission used different live peers')
+    return RewardWatch(directory, manifest, profile, nodes, commands, review, admission, external_review=True)
+
+
 class RewardWatch:
-    def __init__(self, directory, manifest, profile, nodes, commands, review, admission):
+    def __init__(self, directory, manifest, profile, nodes, commands, review, admission, *, external_review=False):
         models = required_pairs(profile)
         require(len(models) == 1 and BASE not in models and admission is not None
                 and set(admission['models']) == models, 'expected one admitted paid model')
@@ -31,21 +59,21 @@ class RewardWatch:
                 and profile['modelJobCounts'][self.model] == 2, 'expected one two-job miner')
         worker, command = miners[0]
         self.command = command.copy()
-        self.binary = checked_file(manifest['workerBinary'])
+        self.binary = (checked_file(manifest['workerBinary']) if external_review
+                       else check_observer_support(manifest, profile))
         self.outbox = Path(worker['outbox']).resolve(strict=True)
         require(command[0] == review[0] == self.binary and 'review-continuous-awards' in review
                 and command[-6:] == ['mining', 'mine-paid-series', '--manifest', checked_file(worker['manifest']),
                                      '--outbox', self.outbox], 'different prepared miner')
-        # Older CLI builds do not bind reward queries to a peer identity.
-        help_text = subprocess.check_output([self.binary, 'mining', 'mine-paid-series', '--help'],
-                                            timeout=10, stdin=subprocess.DEVNULL, text=True)
-        require(all(flag in help_text for flag in ('--inspect-rewards', '--expected-reward-peer', '--checkpoint')),
-                'worker lacks peer-pinned reward inspection')
         self.identities = [(n['peer'], n['importEpoch']) for n in admission['nodes']]
         require(len(self.identities) == len({p for p, _ in self.identities}) == 4, 'invalid starting observers')
         self.start = hash64(admission['point']['block'])
         self.manifest, self.profile, self.nodes = manifest, profile, nodes
         self.commands, self.review = commands, review
+        self.external_review = external_review
+        self.supplied = None
+        self.settled = False
+        self.record = None
         self.base = directory / 'reward-observations'
         self.base.mkdir(mode=0o700)
         digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
@@ -98,13 +126,15 @@ class RewardWatch:
             require(len(sinks) == 1, 'observers not at common tip')
             block, = sinks
             require(checked_file(self.manifest['workerBinary']) == self.binary, 'worker binary changed')
-            report = self.report
+            report = self.supplied if self.external_review else self.report
             row = inspect_prepared(self.manifest, report, block, self.profile, self.nodes, self.commands, session=self)
             if report is not None:
                 row['awardReview'] = report
+                row['workerStartBlock'] = self.start
+                row['observers'] = self.identities
             else:
                 jobs = row['nativeReadings'][0]['quote']['seriesJobs']
-                if len(jobs) == 2 and all(j['status'] == 'awarded' for j in jobs):
+                if not self.external_review and len(jobs) == 2 and all(j['status'] == 'awarded' for j in jobs):
                     a, b = [hash64(j['claim']) for j in jobs]
                     # Keep the stable native reading even if the controller
                     # stops the separate review before its process returns.
@@ -149,10 +179,14 @@ class RewardWatch:
                 publish_review(self.base / 'truncated.json', dict(qualification=False, observations=self.count,
                                reason='observation_limit', recordedBytes=self.total))
                 return
-            publish_review(self.base / f'{self.count:03}.json', row)
+            path = self.base / f'{self.count:03}.json'
+            publish_review(path, row)
+            self.record = dict(file=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
             self.total += size
             self.count += 1
             self.last = state
+        self.settled = (not self.truncated and row.get('settledClaims') == 2
+                        and not row.get('additionalClaims') and 'awardReview' in row)
 
     def tick(self):
         self._collect()
@@ -164,6 +198,22 @@ class RewardWatch:
         self.next_read = now + 15
         self.pending = Future()
         Thread(target=self._sample, args=(self.pending,), daemon=True).start()
+
+    def observe_pair(self, result, guard, deadline, at_frontier):
+        """Reuse the native review without extending the existing holder window."""
+        require(self.external_review and self.supplied is None and result['workerStartBlock'] == self.start,
+                'different or duplicate live review')
+        self.supplied = {k: result[k] for k in ('outcome', 'evidence', 'peers')}
+        self.next_read = 0
+        while time.monotonic() < deadline:
+            guard(setup=False)
+            self._collect()
+            if self.settled or self.truncated or at_frontier():
+                break
+            self.tick()
+            time.sleep(.5)
+        self._collect()
+        return self.settled
 
     def close(self):
         with self.lock:

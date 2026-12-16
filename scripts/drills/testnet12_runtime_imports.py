@@ -197,6 +197,97 @@ def _stage_interval_measurement(source, name):
     return source
 
 
+REWARD_MODULES = ('paid_session_rewards', 'paid_model_settlement', 'paid_model_admission_fleet')
+
+
+def _stage_reward_observation(source, name):
+    """Only stage a fresh, pinned operator. Keep its original safety and drain limits."""
+    def change(old, new):
+        nonlocal source
+        if source.count(old) != 1:
+            raise ValueError(f"unexpected {name} reward observer anchor")
+        source = source.replace(old, new)
+
+    if name == 'miner-worker-preparation/prepare.py':
+        change("save(P / 'miner-worker.json', dict(node=0, command='mine-paid-series', manifest=",
+               "save(P / 'miner-worker.json', dict(node=0, command='mine-paid-series', "
+               "modelIds=[MODEL['classId']] * 2, manifest=")
+    elif name == 'worker-attach/attach.py':
+        change("    pin, nodes, _unused, argv, builders, review = prepare(manifest)",
+               """    pin, nodes, _unused, argv, builders, review = prepare(manifest)
+    from paid_session_rewards import check_observer_support
+    check_observer_support(manifest, pin)""")
+        change("    handles = []", """    from paid_session_rewards import attach_observer
+    reward_watch = None
+    handles = []""")
+        anchor = "        need(all((p.poll() is None for p in children.values())), 'a follower ended before the Miner started')"
+        change(anchor, """        reward_watch = attach_observer(state_dir, manifest, pin, nodes, argv, review, base, observer_facts)
+        need(common_tip() == base, 'worker-start selection moved during reward preflight')
+""" + anchor)
+        change("            if observed < 2 and time.monotonic() >= next_sample:",
+               "            reward_watch.tick()\n            if observed < 2 and time.monotonic() >= next_sample:")
+        change("                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')",
+               """                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')
+                def at_frontier():
+                    tip = rpc(observer_nodes[0], 'getBlockDagInfo')['sink']
+                    header = rpc(observer_nodes[0], 'getBlock', dict(hash=tip, includeTransactions=False))
+                    return int(header['block']['header']['daaScore']) >= 2034
+                def watch_guard(*, setup):
+                    guard(setup=setup)
+                    for fact in facts:
+                        os.kill(fact['pid'], 0)
+                    need(all(p.poll() in (None, 0) for p in children.values()), 'worker failed during settlement')
+                both = reward_watch.observe_pair(result, watch_guard, deadline, at_frontier)
+                watch_guard(setup=False)
+                save('settlement-observation.json', dict(qualification=False, bothSettled=both,
+                     workerStartBlock=base, record=reward_watch.record))""")
+        change("    finally:\n        sample()", """    finally:
+        if reward_watch is not None:
+            try:
+                reward_watch.close()
+            except Exception as exc:
+                print('Reward observation cleanup failed', type(exc).__name__, file=sys.stderr)
+        sample()""")
+    elif name == 'run_eight_release.py':
+        if 'if point["checkpoint"]["daa"]>=2034:' not in source:
+            raise ValueError('unexpected original holder frontier')
+        change('sha256=sha(award)),unassistedSuccessfulRuns=int(measured),',
+               'sha256=sha(award)),unassistedSuccessfulRuns=0,')
+        change('inferenceTiming=timing,acceptancePassed=measured,observedUnixNs=',
+               'inferenceTiming=timing,acceptancePassed=False,settlementCheckPending=True,observedUnixNs=')
+        # Preserve the original drain and retained-obligation inventory even
+        # when the observation was inconclusive. Never report that as success.
+        change('        success=dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED",',
+               """        settlement=read(award.parent/"settlement-observation.json")
+        require(settlement["bothSettled"] is True and settlement["workerStartBlock"] == read(award)["workerStartBlock"],
+                "both four-peer settlements were not observed")
+        record=settlement["record"]
+        require(len(record["file"])==8 and record["file"][:3].isdigit() and record["file"][3:]==".json",
+                "unexpected reward observation path")
+        receipt=award.parent/"reward-observations"/record["file"]
+        require(not receipt.is_symlink() and sha(receipt)==record["sha256"], "changed reward observation")
+        pair=read(receipt)
+        require(pair["settledClaims"]==2 and pair["workerStartBlock"]==settlement["workerStartBlock"]
+                and pair["awardReview"]["evidence"]==read(award)["evidence"]
+                and pair["observers"]==[[n["peer"],n["importEpoch"]] for n in point["nodes"]],
+                "different obligations or generation at holder frontier")
+        for i in range(4):
+            fleet.safety()
+            block=pair["checkpoint"]["block"]
+            body=rpc(i,"getBlock",dict(hash=block,includeTransactions=False))["block"]
+            require(body["header"]["hash"]==block and body["verboseData"]["isChainBlock"] is True
+                    and body["header"]["palwStateRoot"]==pair["checkpoint"]["palwCommitment"]
+                    and body["header"]["utxoCommitment"]==pair["checkpoint"]["utxoCommitment"],
+                    "settlement left the selected chain")
+        fleet.safety()
+        success=dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED",
+            settlementReport=dict(path=str(receipt),sha256=record["sha256"]),""")
+    else:
+        raise ValueError('unexpected reward observation entrypoint')
+    compile(source, name, 'exec')
+    return source
+
+
 def pin_timing_profile(source, name, directory, ledger, expected_hash, native_commit):
     """Bind the actual imported observer, the immutable catalog and the report together."""
     import hashlib
@@ -222,12 +313,20 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
         return text[:match.start()] + new + text[match.end():]
 
     dependencies = {}
-    for module in ('paid_inference_timing', 'paid_autonomous_four', 'testnet12_lifecycle_preflight'):
+    rewards = any(f'scripts/drills/{module}.py' in profile['files'] for module in REWARD_MODULES)
+    modules = ('paid_inference_timing', 'paid_autonomous_four', 'testnet12_lifecycle_preflight')
+    if rewards:
+        if not all(f'scripts/drills/{module}.py' in profile['files'] for module in REWARD_MODULES):
+            raise ValueError('incomplete reward observer profile')
+        modules += REWARD_MODULES
+    for module in modules:
         path = root / (module + '.py')
         digest = profile['files']['scripts/drills/' + path.name]
         if path.resolve(strict=True) != path or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"unexpected observer bytes for {module}")
         dependencies[module] = (str(path), digest)
+    if rewards and name == 'miner-worker-preparation/prepare.py':
+        return _stage_reward_observation(source, name)
     provenance = dict(nativeSource=native_commit, drillSource=profile['drillSource'],
                       ledgerSha256=expected_hash, timingSha256=dependencies['paid_inference_timing'][1])
     if name == 'run_eight_release.py':
@@ -237,6 +336,9 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
     require(json.loads(_observer) == {provenance!r}, "wrong timing profile before session start")''')
         source = replace(source, r"""Path\(cfg\[["']workspace["']\]\)\s*/\s*["']scripts/drills/paid_inference_timing\.py["']""",
                          f"Path({dependencies['paid_inference_timing'][0]!r}), Path({str(ledger)!r})")
+        if rewards:
+            extra = ', '.join(f'Path({dependencies[m][0]!r})' for m in REWARD_MODULES)
+            source = replace(source, re.escape(f'Path({str(ledger)!r})'), f'Path({str(ledger)!r}), {extra}')
         for path, _ in dependencies.values():
             if path not in source:
                 raise ValueError("incomplete immutable catalog")
@@ -263,5 +365,7 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
     else:
         raise ValueError("unexpected timing entrypoint")
     source = _stage_interval_measurement(source, name)
+    if rewards:
+        source = _stage_reward_observation(source, name)
     compile(source, name, "exec")
     return source
