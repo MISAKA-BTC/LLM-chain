@@ -4,10 +4,43 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from testnet12_mac_node_suite import PIN, SHA, TREE, check_log, partition, receipt
+from testnet12_mac_node_suite import NOTIFY, PIN, SHA, TREE, check_log, failed_remainder, partition, receipt, socket_temp
 
 
 class NodeSuiteTests(unittest.TestCase):
+    def test_short_private_socket_workspace_ignores_long_home(self):
+        with tempfile.TemporaryDirectory(dir=Path("/tmp").resolve()) as root:
+            base = Path(root).resolve()
+            volume = base / ("x" * 95)
+            volume.mkdir()
+            with socket_temp(volume, parent=base) as (tmp, size):
+                self.assertLess(size, 104)
+                self.assertEqual(Path(tmp).stat().st_mode & 0o777, 0o700)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.assertFalse(Path(tmp).exists())
+            with self.assertRaises(OSError):
+                with socket_temp(volume, parent=volume):
+                    self.fail("an unbindable socket reached the tests")
+            self.assertFalse(list(volume.iterdir()))
+
+    def test_failed_partition_is_pinned_and_cannot_count_as_success(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root).resolve() / "failed"
+            log = ("test " + NOTIFY + " ... FAILED\npath must be shorter than SUN_LEN\n"
+                   "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n")
+            base.with_suffix(".log").write_text(log)
+            row = dict(source=PIN, tree=TREE, cases=[NOTIFY], ignored=[], command=["test"], exeSha256=SHA,
+                       exit=101, logSha256=hashlib.sha256(log.encode()).hexdigest())
+            path = base.with_suffix(".json")
+            path.write_text(json.dumps(row))
+            self.assertEqual(failed_remainder(base, ["test"], [NOTIFY], [])["exit"], 101)
+            with self.assertRaises(ValueError):
+                receipt(base, [NOTIFY], 1, [], command=["test"])
+            for bad in (dict(exit=0), dict(exit=True), dict(command=[]), dict(cases=["other"]), dict(logSha256="0"*64)):
+                path.write_text(json.dumps(row | bad))
+                with self.assertRaises(ValueError):
+                    failed_remainder(base, ["test"], [NOTIFY], [])
+
     def test_disjoint_catalog_with_original_ignores_only(self):
         names = ["a", "b", "c"]
         partition(names, ["c"], [["a"], ["b", "c"]])

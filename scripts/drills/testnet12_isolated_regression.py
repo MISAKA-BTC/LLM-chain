@@ -21,7 +21,7 @@ PQ_ARGS = ["test", "--no-fail-fast", "--locked", "--offline", "-j2", "-p", "kasp
 RUNNERS = {
     "pq-queued01": "aff44d1f2a30cdee456d4756cfc302e0f50cf241db31fd9998a4f81d2e7440de",
     "private-split03": "02b97384c67fd253d915e8402bc006980c93dc944c8d5d7185d1d8083c9191ee",
-    "remaining01": "8e7ed5ba0f0509d8d461eea625c654e97d28f84a7246302f236601e74a8aca00",
+    "remaining02b": "12431c0bb157b4d3dcf71c442547a23b71b2c8d544c2d4615516d6963344f5d5",
 }
 
 
@@ -66,7 +66,7 @@ def audit(build, root, evidence, receipt):
         need(digest(evidence / (runner+".py")) == pin and
              (evidence / (runner+".exit")).read_text().strip() == "0", "runner incomplete or changed: " + runner)
     native = node.audit(build, root, evidence)
-    need(native == json.loads((evidence / "node-suite01.json").read_bytes()), "node replay differs")
+    need(native == json.loads((evidence / "node-suite02.json").read_bytes()), "node replay differs")
     other = cli.audit(build, evidence, receipt)
     pq = pq_audit(build, evidence)
     counts = dict(other["checkedSuites"], kaspad_lib=native["passed"])

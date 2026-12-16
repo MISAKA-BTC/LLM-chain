@@ -4,11 +4,15 @@ A case from a different executable, a partial run or an unexpected ignore
 cannot contribute to the complete result. The catalog comes from libtest.
 """
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import socket
 import subprocess
+import tempfile
 
 PIN = "106253615bacc8d4abfb557402ccb54e910f9b7e"
 TREE = "ad85b3f117f2f23928920bb49bfc0c8a68fe5c77"
@@ -137,16 +141,55 @@ def receipt(base, cases, total, ignored=(), *, command=None):
     return dict(receiptSha256=meta, logSha256=row["logSha256"], selected=len(cases), passed=len(cases)-len(ignored))
 
 
+NOTIFY = "palw_artifact_pin::tests::the_pinners_readiness_reaches_the_notify_socket"
+
+
+@contextmanager
+def socket_temp(volume, parent=Path("/private/tmp")):
+    """Bind at the longest PID suffix before starting the serial Mac partition."""
+    with tempfile.TemporaryDirectory(prefix="m12-", dir=parent) as temp:
+        path = Path(temp)
+        st = path.stat()
+        need(path.resolve(strict=True) == path and st.st_dev == volume.stat().st_dev
+             and st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700, "wrong temp directory")
+        address = path / "misaka-notify-2147483647.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+            probe.bind(os.fspath(address))
+        address.unlink()
+        yield temp, len(os.fsencode(address))
+
+
+def failed_remainder(base, command, cases, ignored):
+    """Retain the failed partition as evidence only. No partial results count."""
+    meta, log = base.with_suffix(".json"), base.with_suffix(".log")
+    need(all(path.resolve(strict=True) == path and path.is_file() for path in (meta, log)), "noncanonical failed receipt")
+    data, output = meta.read_bytes(), log.read_bytes()
+    fingerprint = hashlib.sha256(data).hexdigest()
+    record = json.loads(data)
+    need(record["source"] == PIN and record["tree"] == TREE and record["exeSha256"] == SHA
+         and record["cases"] == cases and record["ignored"] == ignored and record["command"] == command
+         and type(record["exit"]) is int and record["exit"] == 101 and hashlib.sha256(output).hexdigest() == record["logSha256"],
+         "wrong failed partition")
+    text = output.decode(errors="replace")
+    need("test " + NOTIFY + " ... FAILED" in text and "path must be shorter than SUN_LEN" in text
+         and text.strip().splitlines()[-1].startswith("test result: FAILED."), "missing socket failure")
+    return dict(receiptSha256=fingerprint, logSha256=record["logSha256"], exit=record["exit"])
+
+
 def audit(build, root, evidence):
     exe, options, names, ignored, retries, recovered, remainder = plan(build, root, evidence)
     batches = {"holder": receipt(evidence / "holder-recovery-01", recovered, len(names))}
     for i, case in enumerate(retries):
         base = root / ("private-inherited02" if i == 1 else f"private-split03-{i:02}")
         batches[base.name] = receipt(base, [case], len(names))
-    rest = root / "private-remainder01"
-    batches[rest.name] = receipt(rest, remainder, len(names), ignored,
-                                 command=[str(exe), *options, "--test-threads=1"])
+    command = [str(exe), *options, "--test-threads=1"]
+    prior = failed_remainder(root / "private-remainder01", command, remainder, ignored)
+    rest = root / "private-remainder02"
+    batches[rest.name] = receipt(rest, remainder, len(names), ignored, command=command)
+    row = json.loads(rest.with_suffix(".json").read_bytes())
+    need(row["previousFailure"] == prior and row["socketBindChecked"] is True
+         and type(row["socketBytes"]) is int and 0 < row["socketBytes"] < 104, "missing socket preflight")
     need(digest(exe) == SHA, "remainder executable changed")
     return dict(source=PIN, tree=TREE, exeSha256=SHA, listSha256=CATALOG, ignored=ignored,
-                priorFailures=retries, required=sorted(REQUIRED), batches=batches,
+                priorFailures=retries, failedRemainder=prior, required=sorted(REQUIRED), batches=batches,
                 passed=sum(row["passed"] for row in batches.values()), scope="ISOLATED_ONLY")
