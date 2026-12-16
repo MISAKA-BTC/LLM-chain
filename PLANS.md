@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　02:05 JST　第2回再試験と第4回の先行検証**　[同期中のRPC、CPUと再開判定の回帰](docs/evidence/palw/testnet12-fence-30835-rc1/replay-0205-1217.json)。38caa12bbでMacのPython回帰854件、Linux対象242件成功。仮想DAA 19,106、目標24,338。[旧版4台](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31034.json)はDAA 31,034で一致し、認可0/7。Mac一括再試験中、無人Claim 0/2、公開保留。
+
 **2026-12-17　01:48 JST　第2回追試・第4回先行**　[初回回帰の2件失敗、1,314件再試験、実機37頁の集計と結合前確認](docs/evidence/palw/testnet12-fence-30835-rc1/wire-binding-mac-0148-1217.json)。139入力と制御174件成功。MacのPython回帰849件、Linux対象237件。新規ノードは仮想DAA 19,057。公開seat5のDAA 31,027でSmolLM2未結合。初回委員期限超過。無人Claim 0/2、公開保留。
 
 **2026-12-17　01:36 JST　第2回追試・第4回先行**　[7eac788b8のPython回帰はMac 841件、Linux対象204件成功](docs/evidence/palw/testnet12-fence-30835-rc1/review-0136-1217.json)。[公開4台はDAA 31,026で一致](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31026.json)。実機の合意設定でMAD2登録期限超過を検出。認可0/7。新規ノードは仮想DAA 19,020まで。Mac一括回帰の通知ソケット失敗、メモリ不足、無人Claim 0/2。公開保留。
