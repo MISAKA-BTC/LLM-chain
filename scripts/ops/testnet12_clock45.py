@@ -40,13 +40,14 @@ def load(root):
 
 
 def root_after(parent, ids):
-    if len(ids) != 3:
+    if len(ids) not in (3, 4):
         return accepted_root(parent, ids)
+    require(digest(parent) and all(map(digest, ids)) and len(set(ids)) == len(ids), "invalid accepted-ID batch")
     # consensus/core/src/merkle.rs pads the last pair with a zero right leaf.
     def pair(a, b):
         return blake2b(a+b, key=b"AcceptedIdMerkleBranchHash64").digest()
-    x, y, z = sorted(map(bytes.fromhex, ids))
-    return pair(bytes.fromhex(parent), pair(pair(x, y), pair(z, bytes(64)))).hex()
+    x, y, z, *right = sorted(map(bytes.fromhex, ids))
+    return pair(bytes.fromhex(parent), pair(pair(x, y), pair(z, right[0] if right else bytes(64)))).hex()
 
 
 def selected(data):
