@@ -518,6 +518,9 @@ def prepare(args, rpc):
         stages, fees = ['enrollment'], [request]
     elif args.stage == 'proposal':
         require(request.get('measurementRef') is None, 'extra measurement outside approved proposal')
+        # RC1 adds another signed disclosure fee for canonical work. This
+        # journal only authorizes the proposal and the registered HEX64 opening.
+        require(request.get('canonicalWork') is None, 'extra disclosure fee outside approved proposal')
         stages, fees = ['proposal','disclosure'], request['fees']
     else:
         op = request['operation']
