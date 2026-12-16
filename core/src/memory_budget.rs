@@ -286,7 +286,10 @@ impl MemoryBudget {
         Err(error)
     }
     pub fn set_headroom_probe(&self, probe: Box<dyn Fn() -> Option<u64> + Send + Sync>) -> Result<(), String> {
-        self.set_headroom_sample_probe(Box::new(move || HeadroomSample { available: probe(), ..HeadroomSample::unavailable("unknown") }))
+        self.set_headroom_sample_probe(Box::new(move || HeadroomSample {
+            available: probe(),
+            ..HeadroomSample::unavailable("unknown")
+        }))
     }
     pub fn set_headroom_sample_probe(&self, probe: Box<dyn Fn() -> HeadroomSample + Send + Sync>) -> Result<(), String> {
         self.headroom.set(probe).map_err(|_| "byte budget headroom probe is already installed".to_string())
