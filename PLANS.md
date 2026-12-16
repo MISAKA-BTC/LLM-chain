@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　03:00 JST　有償受領の再編検査を調査中**　RC1の私設試験で、正規の受領から選択承認を保存し同一DB再起動まで通過。競合枝への切替で失敗。後続35fef09fcに[試験限定の検査](consensus/src/pipeline/virtual_processor/tests/g14_kernel_route_e2e/opv_bootstrap/paid_archive_v3.rs)を追加。分岐点のroot再現、受信側finalityの祖先関係、実累積作業量、経済優位、UTXO有効性、受信側の順位、実際の旧枝離脱、rootと承認取消をすべて要求する。EVM・PQ有効のLinuxで同じ試験と別のOPV手数料試験を実施予定。公開用の有償Claim、配備、同期回復の合格には含めない。
+
 **2026-12-17　02:54 JST　Testnet12 第2回継続、公開保留**　[公開4台の照合](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-31054.json)はDAA 31,054で一致。MAD2初回登録期限超過、認可0/7。Macは再試験763件成功の途中経過、推定メモリ約657 MB不足。新会期未起動、無人Claim 0/2。[5回の進行記録](docs/maintenance/testnet12-sessions-1216.md)。
 
 **2026-12-17　02:44 JST　第2回再試験・第4回先行**　[ヘッダー転送の単独判定と予約の照合](docs/evidence/palw/testnet12-fence-30835-rc1/header-transfer-0244-1217.json)。105ef4da5でPython回帰Mac 860件、Linux対象248件成功。DAA 24,338の停止済みログ37頁は旧上限内。320 MiB超の実履歴、同期・復旧は未達。Linuxの有償取引履歴の回帰とMacの一括再試験が進行中。無人Claim 0/2、公開保留。
