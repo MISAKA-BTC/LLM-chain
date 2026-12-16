@@ -5458,6 +5458,23 @@ mod p6_tests {
         assert!(!authority.publication_parent_matches(&live, live.tip, true, None));
         assert!(!authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(3), h64(4)])));
         assert_eq!((starts.get(), submits.get()), (1, 1));
+
+        // A descendant can advance both parent and DAA during execution.
+        // Authorization belongs to that later cut, even if ancestry holds.
+        live.facts.daa_score += 1;
+        assert!(advance(&live, start, true, true).is_err());
+        for hold in [PalwProducerClassHoldV1::Frozen, PalwProducerClassHoldV1::MiningStopped] {
+            live.facts.class_hold = Some(hold);
+            let reason = advance(&live, None, true, true).unwrap_err();
+            assert!(reason.contains("ancestry=ancestor"));
+            assert!(reason.contains(&hold.detail(live.facts.class_id)));
+        }
+        assert_eq!((starts.get(), submits.get()), (1, 1));
+        live.facts.class_hold = None;
+        assert_eq!(advance(&live, None, true, true).unwrap(), (h64(3), CANDIDATE + 1));
+        live.ancestry = Some(false);
+        assert!(advance(&live, None, true, true).unwrap_err().contains("left the selected chain"));
+        assert_eq!((starts.get(), submits.get()), (1, 2));
     }
 
     #[test]
