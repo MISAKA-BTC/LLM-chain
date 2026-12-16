@@ -10,7 +10,7 @@ import subprocess
 from threading import Thread
 import time
 
-from protected_claim_observation import require
+from protected_claim_observation import hash64, require
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -241,7 +241,18 @@ class NonConsecutiveAwards(ValueError):
     """Both awards have observed starts, but another Job intervened."""
 
 
-def match_paid_starts(rows, evidence, chain_clock_mode):
+def _selected_identity(award, *, archived):
+    # The registration key and producer actor are not the carrier transaction
+    # hash and bond outpoint. Older reports can lack the selected slot identity.
+    if 'identityScope' not in award and (archived or 'canonicalAttempt' not in award):
+        return {}
+    require(award.get('identityScope') == 'selected_awarded_slot_only', 'missing selected award identity')
+    return {field: hash64(award.get(key)) for field, key in (
+        ('registration_id', 'registrationKey'), ('model_id', 'model'), ('inventory_root', 'inventory'),
+        ('descriptor', 'descriptor'), ('owner_id', 'owner'), ('producer_id', 'producer'))}
+
+
+def match_paid_starts(rows, evidence, chain_clock_mode, *, archived=False):
     require(chain_clock_mode in ('wall', 'accelerated'), 'missing or unknown chain clock')
     # The supervisor may observe multiple miners. Identify the award worker
     # before grouping attempts, so a different worker cannot mask a retry.
@@ -278,6 +289,8 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
         award = evidence[name]
         hits = [p for p in attempts.values() if p.get('paid_ticket_evaluated', {}).get('claim_id') == award['claim']]
         require(hits and award['finalMarker'] and award['award'], 'awarded Claim lacks a new miner Ticket')
+        identity = _selected_identity(award, archived=archived)
+        work = hash64(award.get('work')) if identity and 'canonicalAttempt' in award else None
         for phases in hits:
             require(all(k in phases for k in ('inference_started', 'inference_finished', 'paid_ticket_evaluated')),
                     'awarded Claim lacks a complete observed inference')
@@ -287,7 +300,10 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
             require(all(r['job_id'] == award['reservation'] and r['execution_anchor'] == award['execClose']
                         and int(r['exec_slot']) == award['slot']
                         and r['attempt_label'] == (award['containerAttempt'] if 'canonicalAttempt' in award else award['attempt'])
-                        and r['canonical_attempt'] == award.get('canonicalAttempt') for r in (begin, end, ticket))
+                        and r['canonical_attempt'] == award.get('canonicalAttempt')
+                        and (work is None or r.get('work_key') == work)
+                        and all(r.get(field) == value for field, value in identity.items())
+                        for r in (begin, end, ticket))
                     and end['details']['outcome'] == 'ok' and ticket['details']['qualified'] is True
                     and int(begin['host_monotonic_ns']) <= int(end['host_monotonic_ns']) <= int(ticket['host_monotonic_ns']),
                     'miner occurrence differs from the reviewed job')
@@ -302,6 +318,10 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
         require(all(r['job_id'] == job and int(r['exec_slot']) == award['slot']
                     for group in starts.values() for r in group if r['execution_anchor'] == award['execClose']),
                 'parallel starts require a complete selected EXEC slot review')
+        # A retry can have its own attempt or work, but it must belong to the
+        # selected registration to determine the first start of this job.
+        require(all(r.get(k) == v for r in selected for k, v in identity.items()),
+                'selected start belongs to another paid registration')
         selected_start = min(int(r['host_monotonic_ns']) for r in selected)
         jobs.append(dict(job=job, execClose=award['execClose'], claim=award['claim'], finalMarker=award['finalMarker'], award=award['award'],
                          firstInferenceStartNs=selected_start, qualifiedAttempts=[p['inference_started']['attempt_id'] for p in hits]))

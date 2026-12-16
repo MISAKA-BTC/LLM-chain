@@ -178,11 +178,13 @@ def replay_pair(award, manifest, files, events, read, *, fleet=False):
     if not fleet:
         require(cut.keys() == local.keys(), 'missing award telemetry session')
     prefix = [r for r in events if int(r['observation_seq']) <= cut.get(r['output_basename'], 0)]
-    actual = match_paid_starts(prefix, evidence, mode)
+    archived = 'settlementPolicy' not in award.get('timingProfile', {})
+    actual = match_paid_starts(prefix, evidence, mode, archived=archived)
     if fleet:
         require(all(r['output_basename'] in cut for r in events if r['node_id'] == actual['nodeId']),
                 'missing award miner session')
-    require(actual == match_paid_starts(events, evidence, mode), 'later observations change award timing')
+    require(actual == match_paid_starts(events, evidence, mode, archived=archived),
+            'later observations change award timing')
     # Earlier reports lack these fields. Both identities must still be derived
     # from occurrences and the original ledger references, even on legacy runs.
     if 'intervalPolicy' not in timing:

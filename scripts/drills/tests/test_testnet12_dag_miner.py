@@ -189,6 +189,51 @@ class MinerEvidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.collect()
 
+    def test_gc2_single_miner_binds_all_phases_to_selected_awards(self):
+        from paid_inference_timing import match_paid_starts
+        from testnet12_dag_parallel import container_attempt_label
+        self.packet = {}
+        phases, self.events = self.events, []
+        evidence = dict(genesis=h(1))
+        for i, name in enumerate(('first', 'second')):
+            label = container_attempt_label(h(100+i)).hex()
+            evidence[name] = dict(execClose=h(5+i), slot=i, reservation=h(40+i), claim=h(50+i),
+                                  canonicalAttempt=h(100+i), containerAttempt=label, work=h(110+i),
+                                  award=h(60+i), finalMarker=h(70+i), identityScope='selected_awarded_slot_only',
+                                  registrationKey=h(80+i), model=h(11), inventory=h(12), descriptor=h(13),
+                                  producer=h(14), owner=h(15))
+            for j, phase in enumerate(phases):
+                row = dict(phase, observation_seq=str(len(self.events)+1), attempt_id=f'10-ab:{i+1}',
+                           job_id=h(40+i), execution_anchor=h(5+i), exec_slot=str(i), canonical_attempt=h(100+i),
+                           work_key=h(110+i), attempt_label=label, registration_id=h(80+i), model_id=h(11),
+                           inventory_root=h(12), descriptor=h(13), producer_id=h(14), owner_id=h(15),
+                           host_monotonic_ns=str(i*100+int(phase['host_monotonic_ns'])))
+                if j == 2:
+                    row.update(details=dict(qualified=True), claim_id=h(50+i))
+                self.events.append(row)
+        timing = match_paid_starts(self.events, evidence, 'accelerated')
+        def replay():
+            # Recompute the prefix to exercise identity checks, not file corruption.
+            raw = ''.join(json.dumps(row)+chr(10) for row in self.events).encode()
+            timing['telemetryFiles'] = [dict(path=self.log, observedBytes=len(raw), lastSequence=6,
+                                             prefixSha256=hashlib.sha256(raw).hexdigest())]
+            self.write('award-report.json', dict(outcome='four_node_award_overlap', clockMode='accelerated',
+                       timingProfile=dict(settlementPolicy='two-job-v1'), timingSourceCommit='e'*40,
+                       evidence=evidence, paidInferenceTiming=timing))
+            return self.collect()
+        self.assertEqual(replay()['replayedPair']['intervalNs'], 100)
+        for field in ('registration_id', 'model_id', 'inventory_root', 'descriptor', 'producer_id', 'owner_id', 'work_key'):
+            old = self.events[3][field]
+            for row in self.events[3:]:
+                row[field] = h(999)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                replay()
+            for row in self.events[3:]:
+                row[field] = old
+        del evidence['first']['identityScope']
+        with self.assertRaises(ValueError):
+            replay()
+
     def test_archived_pair_replays_only_distinct_execs_and_exact_prefix(self):
         from paid_inference_timing import match_paid_starts
         self.packet = {}
