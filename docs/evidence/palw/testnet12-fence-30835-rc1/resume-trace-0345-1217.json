@@ -1,0 +1,113 @@
+{
+  "scope": "T12-IBD-001/STOP-021, resume113 on the isolated Linux RC1 db and separate diagnostic source change",
+  "publicQualification": false,
+  "complete": false,
+  "liveBinarySource": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "live": {
+    "utc": "2026-12-16T18:44:53.204083+00:00",
+    "snapshotOnly": true,
+    "sourcePrefix": {
+      "bytes": 1119906,
+      "sha256": "d6083d3dc80f6f4e1e2f1de3d5268baed4301a7cc2d3bf776c13201898c880b1"
+    },
+    "receiverPrefix": {
+      "bytes": 1737129,
+      "sha256": "9288e5a0e04bd31ee5bee1b9651b3ba88ebd21e6404d254e0518c44f69e87c66"
+    },
+    "queuePrefix": {
+      "bytes": 1787,
+      "sha256": "106b86a8b4dfd25fc264ee732393a0d27d56a18c1409f911bd870f36cdb105ff"
+    },
+    "interruptedSHA256": "97dccfa6f581a8c0f7e009ac74e2f0ba1a26b3d9614e16beca9a5b2907b00d93",
+    "sourcePages": 37,
+    "priorRequest": {
+      "finalCount": 193644,
+      "finalPercent": 69,
+      "first": "152e0dcc3c38f8f67b8b714681896a173f05e2e763f4d12d89751c60ed97497ca5ed9a78a0ea213f0c0c4f70739ce932c945c629940e8045efb069656a4e8981",
+      "firstDaa": 7392,
+      "last": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+      "lastDaa": 24338,
+      "missing": 220253,
+      "percent": 69,
+      "processed": 193644
+    },
+    "retry": {
+      "missing": 23540,
+      "first": "7837b4e008e4dcdee6f0ff0cf1c430c86a068369287da041fd75021f2f4bfc8f57615ab81e370406c1e7869eda80ca413776c16451433d608dab15f634432921",
+      "firstDaa": 19153,
+      "last": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+      "lastDaa": 24338
+    },
+    "receiver": [
+      {
+        "time": 1797446318.9169574,
+        "daa": 19149
+      },
+      {
+        "time": 1797446440.4328804,
+        "daa": 19149
+      },
+      {
+        "time": 1797446561.5069115,
+        "daa": 19153
+      },
+      {
+        "time": 1797446682.8521695,
+        "daa": 19153
+      }
+    ],
+    "misclassified": [
+      "2026-12-16 19:39:52.598+01:00 [INFO ] recovery-trace stage=Rejected attempt=Some(1) candidate=Some(eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3) peer=Some(\"127.0.0.1:42911\") participation=import-recovery validating proof: levels=226 claimed_blue_work=66339254858",
+      "2026-12-16 19:41:01.473+01:00 [INFO ] recovery-trace stage=Rejected attempt=None candidate=None peer=Some(\"127.0.0.1:42911\") participation=import-recovery ibd_type=Sync recovery_permit=false"
+    ]
+  },
+  "historicalRefusals": {
+    "utc": "2026-12-16T18:45:21Z",
+    "receiverBytes": 2227535,
+    "receiverPrefixSha256": "bd8559d722450050e287dd23403e682a6ad1c34958e972c7bee5b00bcb73eca6",
+    "count": 346,
+    "uniqueSourceBlocks": 346,
+    "reason": "bond budget window exhausted in Reward",
+    "daaRange": [
+      19151,
+      19157
+    ],
+    "ibdErrors": 0,
+    "panics": 0,
+    "note": "Historical candidate fold output. No new mining credit, timing estimate or proof of a finished sync."
+  },
+  "change": {
+    "commit": "30a2512eec06b3e95145cb5e6d51932ce7d7c842",
+    "sourceArchiveSha256": "827de20237ea3c806a71b2d60c333e62cb098b67134bb656d5585e1ee192d75e",
+    "moduleSha256": "5c1721defc2ea2e338c7ca49ca6876ebaf6aa2631cf595fb26f6024e05982fca",
+    "realRefusalsUnchanged": true,
+    "observations": [
+      "no nomination available",
+      "handoff received for evaluation",
+      "proof validation started",
+      "sync mode selected"
+    ],
+    "tests": {
+      "host": "Linux",
+      "rustc": "1.93.0",
+      "scope": "Standalone recovery_trace.rs with original CandidateId declaration and prior libraries. Not the whole flow or node.",
+      "first": {
+        "exit": 1,
+        "reason": "test harness missing --extern log",
+        "logSHA256": "fd5135b0d4db511b8f0502904d942bd7f1dfa7301ef2c3795a7022f4c6c4d876"
+      },
+      "second": {
+        "exit": 0,
+        "passed": 3,
+        "ignored": 0,
+        "elapsedCompileSeconds": 22.4,
+        "peakKiB": 901724,
+        "fixtureSHA256": "5bb8c29838031076698c1225ee8772fc538979741e57f4bcb17da8c860eef1d9",
+        "logSHA256": "90b87d2640b37730a490136b2003229a93ed5699b987c28c64bf40fc2f7da431"
+      }
+    },
+    "deployed": false,
+    "fullNodeBuild": false,
+    "performanceChange": false
+  }
+}
