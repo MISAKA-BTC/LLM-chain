@@ -28,7 +28,39 @@
         "sha256": "48c72278b0d9b45c7ab92b6e70f5fbcef47fa86cc8644cd4307798354639fe90",
         "localMatch": true
       },
-      "role": "paid"
+      "role": "paid",
+      "offline": {
+        "kind": "tir",
+        "gate": true,
+        "gateAt": "at DAA 22850 (every fence this network schedules in force, palw_tir_v1 among them)",
+        "fresh": {
+          "observed": {
+            "all_tiles_64": false,
+            "context": 8192,
+            "depth": 30,
+            "vocabulary": 49152
+          },
+          "paid_hex64": {
+            "decoder_carry_error": null,
+            "decoder_final_carry": "I32",
+            "registration_final_carry": "I16[4096]",
+            "status": "INCOMPATIBLE_MAD2CD01"
+          },
+          "required": {
+            "commit_tile": 64,
+            "context": 8192,
+            "depth": 36,
+            "vocabulary": 151936
+          },
+          "route": "MAD2CD01",
+          "status": "INCOMPATIBLE_GEOMETRY"
+        },
+        "artifactRoot": "8e31580dc81f6548b9e440c9b6d45fe63bff1d42ed2dbb4b342bdb58fc4590f0b8210f10a2a23e6c352c866a4313004b547ec363997e5757d2bce31a6838eec4",
+        "matched": true,
+        "rawSha256": "e5ff74b81ec2f592fd2d4b288897821d07728b98a92dfb05edd904af27d95deb",
+        "exit": 0,
+        "elapsedSeconds": 46.74
+      }
     },
     {
       "classId": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
@@ -53,7 +85,15 @@
         "sha256": "b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8",
         "localMatch": true
       },
-      "role": "paid"
+      "role": "paid",
+      "offline": {
+        "kind": "legacy_a16",
+        "artifactRoot": "88096dc177826d880c1c5fca4ec93cffe5ab51af108ed169a8e03cd4726308f91263f79f81904b043327bfa277e3558b1656f14259f6dd33603a9f91871aae20",
+        "matched": true,
+        "rawSha256": "9112affa37fbba7c0d202f61bacb24654e565c93471aadce67e49230ac63e0d0",
+        "exit": 0,
+        "elapsedSeconds": 87.46
+      }
     },
     {
       "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
@@ -72,7 +112,46 @@
         "sha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
         "localMatch": true
       },
-      "role": "paid"
+      "role": "paid",
+      "offline": {
+        "kind": "tir",
+        "gate": true,
+        "gateAt": "at DAA 22850 (every fence this network schedules in force, palw_tir_v1 among them)",
+        "fresh": {
+          "observed": {
+            "all_tiles_64": false,
+            "context": 512,
+            "depth": 24,
+            "vocabulary": 49152
+          },
+          "paid_hex64": {
+            "decoder_carry_error": null,
+            "decoder_final_carry": "I32",
+            "registration_final_carry": "I16[4096]",
+            "status": "INCOMPATIBLE_MAD2CD01"
+          },
+          "required": {
+            "commit_tile": 64,
+            "context": 8192,
+            "depth": 36,
+            "vocabulary": 151936
+          },
+          "route": "MAD2CD01",
+          "status": "INCOMPATIBLE_GEOMETRY"
+        },
+        "artifactRoot": "d1d5fad69a2b91fab49cbd95539a5a5e93134fc277e70dd6eefb7c7a6b67c685d0f9a51ec36cdaa19f39f8c455a268d69a7e6c060197490b1150b3fd8ad3ca81",
+        "matched": true,
+        "rawSha256": "f2c8d855c3d5b0c9d1981e49e25564109eb84cdc1fe7f02bd22d6ab19419d5c0",
+        "exit": 0,
+        "elapsedSeconds": 52.55
+      }
     }
-  ]
+  ],
+  "inspection": {
+    "network": "testnet-12",
+    "mode": "offline model inspect",
+    "binarySource": "55e29f0c293940d027990f9e75ab19ef2a3cb5b9",
+    "binarySha256": "aeaeb277eb284a572c107f10235afa6a9a51230f57efb00aae268c1e80edd5d4",
+    "scope": "Class ID and registered inventory root only. Does not establish active admission."
+  }
 }

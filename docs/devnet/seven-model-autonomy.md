@@ -47,3 +47,24 @@
 - 370bd72e2 は `mine-paid-series` の `modelIds` を各Jobの `accepted` と関連付け、4台の有効な決定ブロックを起動時に検査する。任意の `fleetRegistry` は上記registry.jsonのpathとsha256。指定時は有償6件すべてのJob枠が必要。従来の最初の1組で全終了する問題を修正。複数モデルの `--award-report` は各モデル2件を確認して終了する受賞専用観測。後続決済を含む本運転に使う場合はこの早期終了オプションを外す。実動での障害分離は未確認。
 - 64b975ded と955f92456 は `testnet12_dag_parallel.py --capture-miners DIR --fleet-review PLAN [--fleet-capture FILE ...]` を追加。PLANは登録7ID、6件のreviews、genesis、network、bootId、sourceCommit、workerSha256、clockMode、windowsを持つ。試験の形式は `scripts/drills/tests/test_paid_fleet_cadence.py` と `test_paid_fleet_slots.py`。半開区間で3つ以上の異なるEXEC開始と600秒上限を測定し、成功した推論の実重複時間を別掲。停止窓の記載だけでは障害発生を認定しない。同一観測点のFILEを照合し、別のEXEC、重複、誤った登録やActorを拒否。未受賞・欠落枠は未確認とする。
 - tests04〜11の終了値は順に0。件数は95、125、127、130、134、134、138、139。累計ではない。単体検査はMacで1c498886cのみ、ビルド前空き19,208,396,800 B、独立試験下限14 GiB。実ノードの保持下限24,719,239,750 Bと事前の追加容量検査を維持。旧2 Job会期の事前見積を6モデルに流用しない。新しい性能比較・安全性判定・Fence・公開への反映は未実施。
+
+## 15:14 JST の再調査と次の検証
+
+### 現物の読み取り
+
+既存Mac CLI `55e29f0c293940d027990f9e75ab19ef2a3cb5b9` をSHA-256照合後、`--network testnet-12 --output json model inspect` を実ファイルに対して順に実行した。登録原票の全IDとinventory rootに一致。値は検査時間であり、推論周期や性能改善を示さない。原票とJSONのハッシュは[assets.json](../evidence/palw/devnet-seven-1216/assets.json)を参照。
+
+| モデル | ID / root 先頭 | 終了値 | 実時間 | 結果 |
+|---|---|---|---|---|
+| SmolLM2 135M | 7a2616b4 / 8e31580d | 0 | 46.74秒 | TIRの静的受付可。30層、語彙49152、context 8192、最終I32。既登録用の正規開示は未照合 |
+| SmolLM2 1.7B | f7e45711 / d1d5fad6 | 0 | 52.55秒 | 同24層、語彙49152、context 512、最終I32。旧隔離会期 fresh-eight-exec-window-01 の quorum-observed.json ではDAA 70でYESと市場・採掘認可。現会期と別 |
+| Qwen A16 8K | ebf44d0a / 88096dc1 | 0 | 87.46秒 | 8K原本のみ一致。2K・2Mの両方に非該当。HEX64への結合・採択は未達 |
+
+SmolLM2の2件はともにMAD2CD01に必要な36層・語彙151936・全commit tile 64に不一致。旧profileの登録済みHEX64とは分けて記録。公開側の資本・採択状態はこの読取りで更新していない。
+
+### 受賞から決済、再起動、異常時
+
+- `99b0d03f2`。4台が同じ選択点にあるとき `paid_model_settlement.py MANIFEST AWARDS --block HASH --output NEW_FILE` が通常の `mine-paid-series --inspect-rewards` を呼ぶ。各JSON RPCで読んだ現P2P IDを対応するBorshでも要求する。以前の4台のIDは別に記録し、旧tipと各受賞位置が現在も選択されているか確認する。ヘッダーのPALW commitment・UTXO commitment、carriage内部root、同じ受賞へのG14・Final・成熟・市場・POSITION配分が対象。現残高は売買で変わるため決済時と分離。未確定・失効・没収は成功に数えない。個別UTXO支出可否・無人性・後継成立は別途検証を要する。
+- `c884edd52`。従来の1記録前提に反し、通常はslotとtxの2記録が順に作成される。再起動注入は両方を待ち、内容、hash、4台のregistrationKeyとregistrationTxを照合。実プロセスでの再開は未確認。
+- `81b67c3c1`。6モデル構成で専用Minerの停止を検出した場合、他のworkerと既存役務を継続させ、停止記録を残して終了時は不合格とする。終了38は署名後の期限超過を含むため継続対象から外した。一般異常・容量拒否・共有worker異常からの独立継続は未達。通常の未署名期限切れは既存の次Job処理を維持。
+- tests12〜16は143、144、145、147、148件、各終了0。tests15の終了コード分類は独立レビューで不適切と判明し、tests16で修正。署名・送信・資金移動なし。隔離8台での1.7B再現について、旧承認消費のため別途照会。過去の2 Job見積が要求した空き30,969,239,750 Bに対し、15:14のMac空きは約18.53 GB。新会期は未作成。旧会期・DB・鍵・公開切替用の事前コピーを保全した。
