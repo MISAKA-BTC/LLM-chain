@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-16 18:33 JST**　[公開前の5セッション計画](docs/maintenance/testnet12-sessions-1216.md)で進める。第1回は固定候補のLinux検査と基準値の確定。b51c8f52cで会計の取得点・保存則・決済境界の検査を強化。Mac監査728件成功。[公開4台の同一DAAの親子](docs/evidence/palw/testnet12-fence-30835-rc1/ledger-30867.json)で会計・Courtを照合。既存債務と新規実動0/2は別判定。
+
 **2026-12-16 18:25 JST**　[起動前の選択枝再検査](docs/devnet/seven-model-autonomy.md#起動前の選択枝再検査)を52f88331aで修正。対象133件・監査727件成功。公開4台のDAA 30,865で一致、MAD2未登録。無人0/2。[旧ビルド62件の退避](docs/devnet/seven-model-autonomy.md#macの退避と保護対象)でMacの実空き38.76 GB。
 
 **2026-12-16 18:20 JST**　[隔離版のROLE V2起動前検査](docs/devnet/seven-model-autonomy.md#隔離ノードと検証ツールの照合)は両経路で一致。追加Python回帰56件成功、実動0/2。[旧版4台のDAA 30,861](docs/evidence/palw/testnet12-fence-30835-rc1/preflight-30861.json)は一致、MAD2原期限超過で公開不可。Linux RC1は対象Rust回帰32件と追加8件成功、型検査中。
