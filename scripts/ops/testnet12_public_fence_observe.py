@@ -78,6 +78,23 @@ def collect(peers, *, exposure_sompi=None):
     raise RuntimeError(TB1_UNAVAILABLE)
 
 
+def candidate_summary(candidates, block, exposure, roster):
+    """Compare operator and bond together at the requested exposure only."""
+    def identity(row):
+        return (row["operator"], row["transactionId"], row["index"])
+
+    gate.require(candidates["point"] == block and gate.uint(candidates["exposureSompi"])
+                 and candidates["exposureSompi"] == int(exposure) and type(candidates["maxCandidates"]) is int
+                 and candidates["maxCandidates"] == 4096 and type(candidates["commonRolesActive"]) is bool
+                 and isinstance(candidates["seats"], list) and len(candidates["seats"]) <= 4096,
+                 "candidate_probe_mismatch")
+    ids = {identity(r) for r in candidates["seats"]}
+    gate.require(len(ids) == len(candidates["seats"]), "duplicate_candidate")
+    return dict(seats=len(ids), active=candidates["commonRolesActive"],
+                matchingProvisionalSeats=[r["seat"] for r in roster["seats"] if identity(r) in ids],
+                digest=sha256(json.dumps(candidates, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+
+
 def _collect_once(peers, exposures):
     plan = pinned_document("testnet12-tb1-predecessor-public.json",
                            "324b91c4b6117adfd9e7310c2e30d5f4c1cb7d514e0bb174eb502167d7946380")
@@ -87,9 +104,6 @@ def _collect_once(peers, exposures):
     with ThreadPoolExecutor(4) as pool:
         before = observe(peers, block, map_peers=pool.map)
     origin = gate.snapshot(before)
-
-    def identity(row):
-        return (row["operator"], row["transactionId"], row["index"])
 
     def read(peer):
         parent = committed_parent(read_committed_court_rows(peer, before["checkpoint"]))
@@ -108,16 +122,7 @@ def _collect_once(peers, exposures):
                 if exc.args == (TB1_UNAVAILABLE,):
                     return None
                 raise
-            gate.require(candidates["point"] == block and gate.uint(candidates["exposureSompi"])
-                         and candidates["exposureSompi"] == int(exposure) and type(candidates["maxCandidates"]) is int
-                         and candidates["maxCandidates"] == 4096 and type(candidates["commonRolesActive"]) is bool
-                         and isinstance(candidates["seats"], list) and len(candidates["seats"]) <= 4096,
-                         "candidate_probe_mismatch")
-            ids = {identity(r) for r in candidates["seats"]}
-            gate.require(len(ids) == len(candidates["seats"]), "duplicate_candidate")
-            view[exposure] = dict(seats=len(ids), active=candidates["commonRolesActive"],
-                                  matchingProvisionalSeats=[r["seat"] for r in roster["seats"] if identity(r) in ids],
-                                  digest=sha256(json.dumps(candidates, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
+            view[exposure] = candidate_summary(candidates, block, exposure, roster)
         return parent, view
 
     with ThreadPoolExecutor(4) as pool:
