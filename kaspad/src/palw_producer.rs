@@ -1232,6 +1232,45 @@ pub(crate) async fn local_template_current(
         && session.get_virtual_parents() == direct.iter().copied().collect::<kaspa_consensus_core::BlockHashSet>()
 }
 
+// The producer log numbers all successful submissions together. Receipt and
+// redemption blocks are a subset. Neither count establishes selected-chain acceptance.
+fn record_submission_v1(
+    runtime: &mut kaspa_p2p_flows::flow_context::PalwNodeRuntimeV1,
+    number: u64,
+    hash: &impl std::fmt::Display,
+    receipt: bool,
+) {
+    runtime.produced_blocks = number;
+    runtime.receipt_blocks += u64::from(receipt);
+    runtime.last_block = hash.to_string();
+    runtime.last_block_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
+}
+
+fn retention_hold_v1(runtime: &mut kaspa_p2p_flows::flow_context::PalwNodeRuntimeV1) {
+    runtime.set_producer("holding", "local attempt retention unavailable");
+}
+
+fn record_attempt_v1(
+    runtime: &mut kaspa_p2p_flows::flow_context::PalwNodeRuntimeV1,
+    draws: u64,
+    network_lost: u64,
+    submitted: u64,
+    outcome: &Result<Option<(kaspa_consensus_core::BlockHash, Hash64)>, String>,
+) {
+    runtime.draws = draws + u64::from(outcome.is_ok());
+    runtime.network_lost = network_lost;
+    if let Ok(block) = outcome {
+        runtime.last_draw_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
+        if let Some((hash, _)) = block {
+            record_submission_v1(runtime, submitted + 1, hash, false);
+        }
+    } else if runtime.producer_state == "drawing" {
+        // Keep a more specific authorization hold. Local errors can include
+        // private file names and must never be copied into the public status.
+        runtime.set_producer("holding", "attempt failed, awaiting the next readiness check");
+    }
+}
+
 impl PalwProducerService {
     pub fn new(
         config: PalwProducerConfig,
@@ -1685,12 +1724,8 @@ impl PalwProducerService {
                     Ok(Some(hash)) => {
                         produced += 1;
                         last_progress_at = std::time::Instant::now();
-                        info!("[{PALW_PRODUCER}] produced RECEIPT block #{produced} {hash} (a certified free-prompt claim, mined)");
-                        self.flow_context.update_palw_runtime(|r| {
-                            r.receipt_blocks += 1;
-                            r.last_block = hash.to_string();
-                            r.last_block_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
-                        });
+                        info!("[{PALW_PRODUCER}] produced RECEIPT block #{produced} {hash} (a certified free-prompt claim submitted, selected-chain inclusion pending)");
+                        self.flow_context.update_palw_runtime(|r| record_submission_v1(r, produced, &hash, true));
                         last_receipt_err = None;
                         continue;
                     }
@@ -1706,13 +1741,9 @@ impl PalwProducerService {
                                     produced += 1;
                                     last_progress_at = std::time::Instant::now();
                                     info!(
-                                        "[{PALW_PRODUCER}] produced REDEMPTION receipt block #{produced} {hash} (another miner's authorized quantum, mined)"
+                                        "[{PALW_PRODUCER}] produced REDEMPTION receipt block #{produced} {hash} (another miner's authorized quantum submitted, selected-chain inclusion pending)"
                                     );
-                                    self.flow_context.update_palw_runtime(|r| {
-                                        r.receipt_blocks += 1;
-                                        r.last_block = hash.to_string();
-                                        r.last_block_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
-                                    });
+                                    self.flow_context.update_palw_runtime(|r| record_submission_v1(r, produced, &hash, true));
                                     continue;
                                 }
                                 Ok(None) => {}
@@ -1986,13 +2017,7 @@ impl PalwProducerService {
             let outcome = self.produce_one(&session, &facts, network_domain, bond, miner_data.clone(), &mut cursor,
                 &mut projection_retry, required_source, None, None).await;
             let network_lost = self.network_draw_lost.load(std::sync::atomic::Ordering::Relaxed);
-            self.flow_context.update_palw_runtime(|r| {
-                r.draws = draws + u64::from(outcome.is_ok());
-                r.network_lost = network_lost;
-                if outcome.is_ok() {
-                    r.last_draw_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
-                }
-            });
+            self.flow_context.update_palw_runtime(|r| record_attempt_v1(r, draws, network_lost, produced, &outcome));
             match outcome {
                 Ok(Some((hash, claim))) => {
                     if facts.is_base_class && model_one {
@@ -2006,6 +2031,14 @@ impl PalwProducerService {
                     last_progress_at = std::time::Instant::now();
                     info!(
                         "[{PALW_PRODUCER}] produced block #{produced} {hash} (submitted, selected-chain inclusion pending)"
+                    );
+                    // A rider can fail independently after this submission, including during batch allocation.
+                    // ADR-0122 Decision 8: the work's own line, by the id every later stage of it
+                    // carries — the claim id is the attempt id — beside the prose line above.
+                    let id = claim.to_string();
+                    info!(
+                        "[{PALW_PRODUCER}] event work={} lane=block stage=SUBMITTED block={hash} claim={id}",
+                        &id[..16.min(id.len())]
                     );
                     // ADR-0164 F-M1: this lead's riders, if the operator asked for them and the fence is armed.
                     if self.config.riders > 0
@@ -2089,18 +2122,6 @@ impl PalwProducerService {
                             crate::palw_rider_outbox::palw_rider_outbox_push_v2(built);
                         }
                     }
-                    // ADR-0122 Decision 8: the work's own line, by the id every later stage of it
-                    // carries — the claim id is the attempt id — beside the prose line above.
-                    let id = claim.to_string();
-                    info!(
-                        "[{PALW_PRODUCER}] event work={} lane=block stage=SUBMITTED block={hash} claim={id}",
-                        &id[..16.min(id.len())]
-                    );
-                    self.flow_context.update_palw_runtime(|r| {
-                        r.produced_blocks = produced;
-                        r.last_block = hash.to_string();
-                        r.last_block_unix = kaspa_p2p_flows::flow_context::unix_now_secs();
-                    });
                     // **The two numbers that say whether this is a PALW network or a hash chain
                     // wearing its clothes.** `safe_weight` leaves zero only when a claim reaches
                     // `Final`, which needs the whole lattice — panel, receipts, quorum, a submitted
@@ -3044,12 +3065,19 @@ impl PalwProducerService {
         };
         // Reserve once for the whole draw, before the last parent check. The
         // rider only stores its own capture. Exact writes can grow this hold.
+        // Riders have no independent block submission. Their storage errors
+        // must not overwrite the already submitted lead's status.
+        let retention_failure = || {
+            if rider.is_none() {
+                self.flow_context.update_palw_runtime(retention_hold_v1);
+            }
+        };
         let dir = &self.config.retention_dir;
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot prepare retention directory {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).inspect_err(|_| retention_failure()).map_err(|e| format!("cannot prepare retention directory {}: {e}", dir.display()))?;
         let needs_grace = rider.is_none() && !facts.is_base_class && !self.config.attempt_retention.is_zero()
             && self.consensus_config.params.palw_model_panel_one_retention_v1_fence().is_some();
         let grace = if needs_grace {
-            crate::palw_retention::attempt_pressure_grace_disk_quote_v1(dir).map_err(|e| e.to_string())?
+            crate::palw_retention::attempt_pressure_grace_disk_quote_v1(dir).inspect_err(|_| retention_failure()).map_err(|e| e.to_string())?
         } else {
             0
         };
@@ -3058,8 +3086,8 @@ impl PalwProducerService {
                 .map(|entry| entry.profile.vocab_size)).unwrap_or(0);
         let quote = retention_quote::attempt_retention_quote_v1(
             profile.as_ref(), &job, vocab, if rider.is_none() { facts.witness_chunks } else { 0 }, grace,
-        )?;
-        let mut storage = AttemptStorage::acquire(dir, quote)
+        ).inspect_err(|_| retention_failure())?;
+        let mut storage = AttemptStorage::acquire(dir, quote).inspect_err(|_| retention_failure())
             .map_err(|e| format!("holding before inference: class={} retention_quote={quote}: {e}", facts.class_id))?;
         let (job_for_blocking, prompt_for_blocking) = (job.clone(), prompt.clone());
         let tamper = self.config.drill_tamper_leaf;
@@ -3423,7 +3451,7 @@ impl PalwProducerService {
             // The promise, kept before it is made. See `retain_execution`.
             require_fresh_routing_v2()?;
             let _retention_pin = crate::palw_retention::pin_attempt_publication(message);
-            self.retain_execution(&mut storage, message, &material)?;
+            self.retain_execution(&mut storage, message, &material).inspect_err(|_| retention_failure())?;
             // **RFC-0007 Part II: the witness is the producer's obligation** (§II.7): a class whose attempts commit witness chunks keeps its
             // witness for the claim — the canonical serving set's `MatMul` outputs, in exactly the pinned number of chunks, with their
             // digests — before the block that promises it is published. A producer that cannot make it does not publish: a claim whose
@@ -3444,6 +3472,9 @@ impl PalwProducerService {
                 })
                 .await
                 .map_err(|e| format!("the witness task did not finish: {e}"))?
+                .inspect_err(|_| {
+                    self.flow_context.update_palw_runtime(|r| r.set_producer("holding", "attempt witness unavailable"));
+                })
                 .map_err(|e| format!("cannot keep the witness this class's attempt commits ({e}): not publishing"))?;
             }
             // The last bracket of the attempt (ADR-0151 follow-up): the material is on disk, the
@@ -3507,12 +3538,12 @@ impl PalwProducerService {
                     return Err("the model carrier does not bind its retained attempt".into());
                 }
                 let path = palw_retained_material_path(&self.config.retention_dir, &message);
-                let quote = attempt_pressure_grace_disk_quote_v1(&path)
+                let quote = attempt_pressure_grace_disk_quote_v1(&path).inspect_err(|_| retention_failure())
                     .map_err(|e| format!("cannot quote the local pressure grace for model attempt {message}: {e}"))?;
                 storage.write(quote, || {
                     stage_attempt_pressure_grace_v1(&path, &_retention_pin, hash, material.len() as u64)
                         .map_err(|e| format!("cannot retain the local pressure grace for model attempt {message}: {e}"))
-                })?;
+                }).inspect_err(|_| retention_failure())?;
             }
             drop(storage);
             self.checked_producer_publish_v1(session, context_epoch).await?;
@@ -4319,6 +4350,39 @@ mod accepted_rider_tests {
 #[cfg(test)]
 mod tests {
     use super::palw_da_court_in_force_v1;
+
+    #[test]
+    fn submission_numbers_include_receipts_and_do_not_count_unsent_work() {
+        let mut runtime = kaspa_p2p_flows::flow_context::PalwNodeRuntimeV1::default();
+        let hash = super::Hash64::from_u64_word;
+        for number in 1..=2 {
+            super::record_submission_v1(&mut runtime, number, &hash(number), true);
+            assert_eq!((runtime.produced_blocks, runtime.receipt_blocks), (number, number));
+            assert_eq!(runtime.last_block, hash(number).to_string());
+            assert_eq!(runtime.draws, 0);
+        }
+        runtime.set_producer("drawing", "");
+        super::record_attempt_v1(&mut runtime, 0, 0, 2, &Ok(None));
+        assert_eq!((runtime.draws, runtime.produced_blocks), (1, 2));
+        super::record_attempt_v1(&mut runtime, 1, 0, 2, &Ok(Some((hash(3), hash(4)))));
+        assert_eq!((runtime.draws, runtime.produced_blocks, runtime.receipt_blocks), (2, 3, 2));
+        assert_eq!(runtime.last_block, hash(3).to_string());
+        let refused = Err("cannot publish /private/example".to_owned());
+        super::record_attempt_v1(&mut runtime, 2, 0, 3, &refused);
+        assert_eq!(runtime.producer_state, "holding");
+        assert!(!runtime.producer_reason.contains("/private"));
+        assert_eq!((runtime.draws, runtime.produced_blocks), (2, 3));
+        assert_eq!(runtime.last_block, hash(3).to_string());
+        runtime.set_producer("drawing", "");
+        super::retention_hold_v1(&mut runtime);
+        let held = runtime.clone();
+        super::record_attempt_v1(&mut runtime, 2, 0, 3, &refused);
+        assert_eq!(runtime, held);
+        assert_eq!(runtime.producer_reason, "local attempt retention unavailable");
+        runtime.set_producer("holding", "authorization changed");
+        super::record_attempt_v1(&mut runtime, 2, 0, 3, &refused);
+        assert_eq!(runtime.producer_reason, "authorization changed");
+    }
 
     #[test]
     fn receipt_retry_holds_only_a_retained_child_of_the_current_parent() {
