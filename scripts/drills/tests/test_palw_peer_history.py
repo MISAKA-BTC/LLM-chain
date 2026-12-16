@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -9,10 +10,50 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import palw_isolated_peer_history as history
 from palw_isolated_peer_history import KILL_WAIT, RESERVE, archival_samples, db_identity, observe_removal, receiver_epoch, start, stop_owned
 
 
 class PeerHistoryTest(unittest.TestCase):
+    def test_archival_source_and_receiver_modes_are_independent(self):
+        commit, genesis, pin = "a" * 40, "1" * 128, "2" * 128
+        interval = dict(addedChainBlockHashes=[pin], removedChainBlockHashes=[],
+                        acceptedTransactionIds=[dict(acceptingBlockHash=pin)])
+        for donor, receiver in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(donor=donor, receiver=receiver), tempfile.TemporaryDirectory() as tmp, ExitStack() as mocks:
+                binary, source = Path(tmp) / "node", Path(tmp) / "sealed"
+                binary.write_bytes(commit.encode())
+                source.mkdir()
+                argv = ["history", "--binary", str(binary), "--commit", commit,
+                        "--sha256", hashlib.sha256(commit.encode()).hexdigest(),
+                        "--source-db", str(source), "--scratch", tmp, "--pin", pin]
+                if donor:
+                    argv.append("--source-archival")
+                if receiver:
+                    argv.append("--archival")
+                mocks.enter_context(patch.object(sys, "argv", argv))
+                mocks.enter_context(patch("builtins.print"))
+                mocks.enter_context(patch.object(history.socket, "if_nameindex", return_value=[(1, "lo")]))
+                mocks.enter_context(patch.object(history.shutil, "disk_usage", return_value=Mock(free=100 * RESERVE)))
+                mocks.enter_context(patch.object(subprocess, "check_output", return_value=b"1"))
+                mocks.enter_context(patch.object(history, "copy_database"))
+                mocks.enter_context(patch.object(history, "db_identity", return_value=[1, 2]))
+                mocks.enter_context(patch.object(history, "await_sink", side_effect=[dict(sink=genesis)] + [dict(sink=pin)] * 3))
+                mocks.enter_context(patch.object(history, "pinned", return_value=dict(parent=genesis)))
+                mocks.enter_context(patch.object(history, "receiver_epoch", return_value=0))
+                mocks.enter_context(patch.object(history, "rpc", side_effect=[dict(genesisHash=genesis)] + [interval] * 3))
+                bodies = mocks.enter_context(patch.object(history, "archival_samples", return_value={}))
+                spawn = mocks.enter_context(patch.object(subprocess, "Popen"))
+                mocks.enter_context(patch.object(history.os, "killpg", side_effect=ProcessLookupError))
+                spawn.return_value = Mock(pid=73, returncode=None, poll=Mock(return_value=None), wait=Mock(return_value=0))
+                history.main()
+                commands = [call.args[0] for call in spawn.call_args_list]
+                self.assertEqual([cmd.count("--archival") for cmd in commands], [receiver, donor, receiver])
+                self.assertFalse(any("--yes" in cmd for cmd in commands))
+                self.assertEqual(bodies.call_count, 2 if receiver else 0)
+                report = json.loads(next(Path(tmp).glob("palw-peer-history.*/verified.json")).read_text())
+                self.assertEqual((report["sourceArchival"], report["archival"]), (donor, receiver))
+
     def test_reopen_rechecks_historical_bodies_even_with_unchanged_tip(self):
         pin = dict(genesis="1"*128, parent="2"*128, block="3"*128)
         auxiliary = dict(blockHash="4"*128, txMerkleRoot="5"*128, transactionIds=["6"*128, "7"*128])

@@ -226,6 +226,8 @@ def main():
     ap.add_argument("--source-declaration", nargs=3, metavar=("CLASS_ID", "SHA256", "PATH"), action="append", default=[],
                     help="authenticate this declaration on the isolated donor using the candidate node")
     ap.add_argument("--source-db", type=Path, required=True, help="sealed canonical datadir")
+    ap.add_argument("--source-archival", action="store_true",
+                    help="preserve archival mode on the donor copy, independently of the receiver's --archival")
     ap.add_argument("--donor-table-cache", type=Path, help="reuse immutable SSTs from a stopped disposable donor in this scratch directory")
     ap.add_argument("--old-db", type=Path, help="sealed off-branch datadir for reorg")
     ap.add_argument("--old-tip", type=hash64)
@@ -305,7 +307,7 @@ def main():
             initial_epoch = receiver_epoch(42922)
             observer = stack.enter_context(closing(WsRpc(port=42922, timeout=60)))
             observer.call("subscribe", {"VirtualChainChanged": {"include_accepted_transaction_ids": True}})
-        server = start(stack, binary, root/"source", 42911, 42912, donor_args, False, profile,
+        server = start(stack, binary, root/"source", 42911, 42912, donor_args, args.source_archival, profile,
                        stop_timeout=args.stop_timeout)
         require(await_sink([recv, server], 42912, root, deadline)["sink"] == args.pin, "source DB is not at pin")
         if declarations:
@@ -351,7 +353,7 @@ def main():
             require(removed and removed[0] == args.old_tip and change["addedChainBlockHashes"], "old selected tip never left")
             (root / "reorg-first-page.json").write_text(json.dumps(change))
         report = dict(receiverCheckpoint=args.receiver_checkpoint, sourceDeclarations=declarations, commit=args.commit, sha256=args.sha256, paramsSha256=args.params_sha256, before=expected, final=actual, archival=args.archival,
-                      removedFirstPage=len(removed) if args.old_tip else 0)
+                      sourceArchival=args.source_archival, removedFirstPage=len(removed) if args.old_tip else 0)
     # Both original children have now been reaped. Reopen the exact receiver
     # without a donor so a missing import cannot be repaired behind the check.
     with ExitStack() as stack:
