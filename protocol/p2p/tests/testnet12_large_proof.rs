@@ -37,7 +37,7 @@ fn large_t12_proof_restarts_at_zero_and_round_trips_above_the_old_frame_cap() {
     log::set_logger(&TRACE).unwrap();
     log::set_max_level(log::LevelFilter::Debug);
     let format = HeaderFormat::Compressed;
-    let proof = fixture::proof();
+    let proof = fixture::proof(|| vec![0x5a; 7900]);
     assert!(matches!(legacy_proof_response(format, &proof, u32::MAX),
         Err(ProtocolError::LocalNativeResourceUnavailable(message)) if message.contains("legacy P2P frame limit")));
 

@@ -15,6 +15,7 @@ use kaspa_p2p_lib::{
 use kaspa_utils::networking::PeerId;
 use kaspa_utils_tower::counters::TowerConnectionCounters;
 use prost::Message;
+use rand::{RngCore, SeedableRng, rngs::StdRng};
 use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
@@ -77,11 +78,18 @@ impl ConnectionInitializer for Peer {
 async fn t12_proof_pages_cross_loopback_with_the_normal_router_and_frame_limit() {
     log::set_logger(&TransportLog).unwrap();
     log::set_max_level(log::LevelFilter::Debug);
-    tokio::time::timeout(Duration::from_secs(120), transfer()).await.expect("loopback deadline");
+    tokio::time::timeout(Duration::from_secs(600), transfer()).await.expect("loopback deadline");
 }
 
 async fn transfer() {
-    let proof = fixture::proof();
+    // Fixed, distinct payloads exercise the compressed path without relying on
+    // a run of identical bytes collapsing to a tiny fraction of the incident.
+    let mut rng = StdRng::seed_from_u64(502_155_152);
+    let proof = fixture::proof(|| {
+        let mut bytes = vec![0; 7900];
+        rng.fill_bytes(&mut bytes);
+        bytes
+    });
     let network = format!("isolated-{}", Uuid::new_v4());
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
     let (server_ready, mut server_rx) = mpsc::channel(1);
@@ -134,10 +142,20 @@ async fn transfer() {
     };
     let sent = outgoing.bytes_tx.load(Ordering::SeqCst) - sent_before;
     let received = incoming.bytes_rx.load(Ordering::SeqCst) - received_before;
-    assert!(pages > 1 && decoded_bytes >= 502_155_152 && sent > 0);
+    assert!(pages > 1 && decoded_bytes >= 502_155_152 && sent > 320 << 20);
     assert_eq!(sent, received);
     assert_eq!(result, *proof);
     eprintln!("T12 loopback pages={pages} response_protobuf_bytes={decoded_bytes} grpc_body_bytes={received}");
     client.close().await;
     server.close().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while kaspa_core::memory_budget::global_memory_budget().snapshot().class_bytes
+            [kaspa_core::memory_budget::MemoryClass::Transport as usize]
+            != 0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("transport reservations were not released");
 }
