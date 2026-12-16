@@ -498,3 +498,10 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - 79df57e54、固定タグ外の読取専用ツールに --model-id と --mad2。実担保20,165,333,013 sompiの候補数、原期限、登録、モデル別有効票（欠落・null・NOを区別）と採掘認可を分離。独立レビュー後に選択DAAと次回評価DAAでの期限到達を別表示し親の委員情報も再検査。E/fence-1235/mad2ops03.log、33件成功。admission02.json（ead87ea66f14810c58b87c1537089fe400d9aa57a463ce43f9f6be9f529344c8）・mad2review03.json。4台DAA 30,760、評価30,761。24候補、未登録、7件とも有効票なし・採掘未認可で旧期限の初回登録は拒否。診断終了1（blocked）、通常配備の判定とは別。
 - f3d7263af、後続のRust診断。既存の推論前・提出直前照合は変更なし。候補側でWorkの元、処理点、親、DAAと判定時のclass状態・共通認可拒否を結び付ける。独立レビューで同一sourceの別理由を誤帰属し得るため、拒否表現・classも照合。64行の診断上限を超えた未捕捉はunknown。既存の合意エラーは維持。parse90-02.logの4ファイル構文確認まで。型検査、実行回帰、負荷比較、4台検証は未実施。RC1には含めない。
 - 公開ビルドとは別の旧target-candidate17・target-cli59-pqではfingerprint・dep-infoのない使用終了済みのproc-macro 99件のみ圧縮退避。proc_review3.pyはmount確認中に一時エラーで原本変更なし、4は対象と使用状態を再確認して正常終了。archive-proc/retry/archive.ndjsonで個々の元パス・原本と圧縮SHA照合、計406,803,272 B、終了時空き32,671,776,768 B。旧incoming.tar.zstは移動未承認、未変更。
+
+## 13:56　通常切替前の独立照合と追加観測
+
+- audit-dpm9jvdq、指示書 da59aa6073f11da12eb05b51280061a7019c86ea7c3f6afbd2fd16bc2b63226d。累計26。pre93のLinuxはRC1由来14ファイル限定で12件、同一候補全体のLinux回帰は未達。fee95の品質報酬判定機会は支払い未確認。別候補 a0ef5abca の E/offline-25.json、SHA 71b65ef9b5a83d13df8270ca4796b5a2c2ad7f7920e3e4e82acf56955d587336 は319+221+52件成功、skipなし。配備対象には含めない。
+- 旧版とRC1の混在を通信、合意、DBの3観点から独立静的レビュー。既存profile、通常P2P 108、隔離GC2や新規発効なし。確定した接続拒否や合意差は見つからず、混在で旧IBD一括応答のサイズと予算、実際の履歴再生・reorg、旧クライアントとの疎通は未確認。v8→v10更新はgenesis検査前にも起こるため、失敗時は正常停止時点のv8から復旧し、旧版で更新済DBを開かない。移行ドリルは隔離コピーで --yes を使い、配備起動では除去。
+- *-wal02.log。4台ともArchival、外部WAL指定なし、UTXO indexあり、consensus-001。seat5の別ログ2件は一時pruning-db配下。E/fence-1235/live04.jsonは13:55:40〜42、4台でDAA 30,765、Blue 126006、817e8be0d…が一致。境界は30,835に固定。実配備前。
+- seat5の資料監視は13:50のi=40を最後に空き下限で再度休止。別監視unitの稼働表示だけで連続とは判定しない。ビルド専用unitのfull avg60=17.22、主rustcと副rustcのユーザーCPU停滞・major fault増加につき、13:55:53にMemoryHighのみ11,264 MiBへ。上限・原本・ノード設定を維持。
