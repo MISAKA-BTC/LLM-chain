@@ -21,6 +21,11 @@ def normalized(rows=None,evidence_kind="fixture"):
                        evidence_kind=evidence_kind,contract=contract)
 
 class NativeTargetEncoding(unittest.TestCase):
+    def test_changed_timing_reducer_is_rejected(self):
+        from unittest.mock import patch
+        with patch.object(a, "REDUCER_SHA", "0"*64), self.assertRaisesRegex(a.InputError, "validator changed"):
+            normalized()
+
     def test_native_33_byte_target_and_max_minus_one_ticket(self):
         self.assertTrue(t.valid_minimal_ticket("ff"*31+"fe","00"+"ff"*32))
     def test_equality_loses(self):

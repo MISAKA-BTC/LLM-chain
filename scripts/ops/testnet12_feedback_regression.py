@@ -42,7 +42,9 @@ def inputs(root):
 def run_suite(path):
     modules = sorted(p.stem for p in path.glob("test_testnet12_*.py"))
     if path.name == "tests":
-        modules.append("test_palw_peer_history")
+        modules.extend(("test_palw_peer_history", "test_paid_inference_timing", "test_testnet_rfc_qualification"))
+    elif path.name == "timing":
+        modules.extend(("test_timing_analysis", "test_occurrence_adapter"))
     sys.path.insert(0, str(path))
     suite = unittest.TestLoader().loadTestsFromNames(modules)
     started = time.monotonic_ns()
@@ -63,7 +65,8 @@ def main():
     root = parser.parse_args().evidence.resolve(strict=True)
     os.environ.update(T12_EPOCH_ROOT=str(root), T12_AGE_ROOT=str(root), T12_BALANCES33=str(root / "balances33"))
     before = inputs(root)
-    suites = {name: run_suite(ROOT / "scripts" / name) for name in ("ops", "drills/tests")}
+    groups = ("ops", "drills/tests", "drills/isolated-resident-controller/timing")
+    suites = {name: run_suite(ROOT / "scripts" / name) for name in groups}
     after = inputs(root)
     ok = before == after and not before["dirty"] and all(row["complete"] for row in suites.values())
     print(json.dumps(dict(diagnosticOnly=True, issuesAssessed=False, offlineRegressionPassed=ok,

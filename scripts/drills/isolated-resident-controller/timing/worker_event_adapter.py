@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CONTRACT = HERE.parent / "telemetry/runtime-events-contract-v2.json"
 REDUCER = HERE / "timing_analysis_v3.py"
-REDUCER_SHA = "7507bafe8798b00cbcb8faba6bfdb837b41fe5f96a45aaca76c3e6b77083ae51"
+REDUCER_SHA = "e4cc8ae16c5cffac6185c59a2daaddf909333262f209a4d23a8fbbfa88d76af8"
 CONTRACT_SHA = "a5b8a5d3d0d1601cd3356c9d7e4e5d4ace994f1df4c8fc455504a460fa22872a"
 MAX_BYTES = 256 << 20
 MAX_RECORDS = 100000
