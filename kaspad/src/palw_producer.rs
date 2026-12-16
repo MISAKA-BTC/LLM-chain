@@ -895,6 +895,7 @@ fn read_public_source(
 #[derive(Clone, Copy)]
 struct ProducerWorkAuthority {
     scope: ProducerInferenceScope,
+    rcore_plus: Option<kaspa_consensus_core::config::params::ForkActivation>,
     artifact: Hash64,
     parent: Hash64,
     daa: u64,
@@ -977,6 +978,7 @@ impl ProducerWorkAuthority {
         self,
         api: &dyn ConsensusApi,
         start_root: Option<Hash64>,
+        local_pubkey: &[u8],
         current: impl Fn() -> bool,
         participating: impl FnOnce() -> bool,
         observed: &mut Option<ProducerClassObservation>,
@@ -1031,6 +1033,12 @@ impl ProducerWorkAuthority {
                 }
                 import.epoch
             };
+            // A queued draw can lose its signing bond while waiting for a
+            // worker, or on a selected descendant before publication. Keep
+            // the BASE recovery and existing receipt lanes independent.
+            if !facts.is_base_class {
+                facts.check_producer_bond_v3(local_pubkey, self.rcore_plus.is_some_and(|f| f.is_active(selected.1)))?;
+            }
             if api.is_consensus_in_transitional_ibd_state() {
                 return Err("producer consensus is transitioning".into());
             }
@@ -2689,12 +2697,13 @@ impl PalwProducerService {
     ) -> Result<(), String> {
         let manager = self.consensus_manager.clone();
         let flow = self.flow_context.clone();
+        let public_key = self.verification_key();
         let (checked, observed) = palw_until_exit_v1(
             &self.shutdown.listener,
             session.clone().spawn_blocking(move |api| {
                 let mut observed = None;
                 let checked = authority.check(
-                    api, None, || manager.is_current_consensus_v1(api), || flow.is_consensus_participation_allowed(), &mut observed,
+                    api, None, &public_key, || manager.is_current_consensus_v1(api), || flow.is_consensus_participation_allowed(), &mut observed,
                 );
                 (checked, observed)
             }),
@@ -3227,11 +3236,13 @@ impl PalwProducerService {
         let inference_root = template.block.header.palw_state_root;
         let authority = ProducerWorkAuthority {
             scope: inference_scope,
+            rcore_plus: self.consensus_config.params.palw_rcore_plus_fence(),
             artifact: facts.artifact_root,
             parent: inference_parent,
             daa: template.block.header.daa_score,
             funded_parent,
         };
+        let inference_key = self.verification_key();
         let inference_session = session.clone();
         let inference_path = public_path.clone();
         let manager = self.consensus_manager.clone();
@@ -3252,7 +3263,7 @@ impl PalwProducerService {
                 let mut observed = None;
                 let checked = inference_session.with_consensus_api_v1(|api| {
                     let selected = authority.check(
-                        api, Some(inference_root), || manager.is_current_consensus_v1(api),
+                        api, Some(inference_root), &inference_key, || manager.is_current_consensus_v1(api),
                         || !exit.is_triggered() && flow.is_consensus_participation_allowed(),
                         &mut observed,
                     )?;
@@ -5424,6 +5435,7 @@ mod p6_tests {
         let mut live = Selected(facts(&state(AMPLE, 0, false), &params(1, false), 1));
         let authority = super::ProducerWorkAuthority {
             scope: super::ProducerInferenceScope { genesis: h64(0), class: live.0.class_id, bond: outpoint(1), import_epoch: 7 },
+            rcore_plus: None,
             artifact: live.0.artifact_root,
             parent: live.0.chain_point,
             daa: live.0.daa_score,
@@ -5438,16 +5450,20 @@ mod p6_tests {
             template_current_protocol: true,
         };
         let mut observed = None;
-        authority.check(&live, Some(h64(9)), || true, || true, &mut observed).unwrap();
+        authority.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).unwrap();
+        assert!(live.0.is_base_class);
+        let base_bond = live.0.bond.take();
+        authority.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).unwrap();
+        live.0.bond = base_bond;
         let start = audit.fields(authority, observed);
         let funded = super::ProducerWorkAuthority { funded_parent: Some(authority.parent), ..authority };
         live.0.class_hold = Some(PalwProducerClassHoldV1::ModelBlockOpportunity);
-        funded.check(&live, Some(h64(9)), || true, || true, &mut observed).unwrap();
+        funded.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).unwrap();
         assert!(audit.fields(funded, observed).contains("class_hold=Some(ModelBlockOpportunity) effective_class_hold=None"));
         assert!(start.contains(&format!("evaluation_parent={} candidate_daa={CANDIDATE} class_hold=None", h64(1))));
         live.0.chain_point = h64(3);
         live.0.class_hold = Some(PalwProducerClassHoldV1::Frozen);
-        let why = authority.check(&live, None, || true, || true, &mut observed).unwrap_err();
+        let why = authority.check(&live, None, &KEY, || true, || true, &mut observed).unwrap_err();
         assert!(why.contains("ancestry=ancestor"));
         let submit = audit.fields(authority, observed);
         assert!(submit.contains("effective_class_hold=Some(Frozen)"));
@@ -5457,11 +5473,11 @@ mod p6_tests {
             assert!(line.contains("source_contract=None template_common_admission=true template_current_protocol=true"));
             assert!(line.contains("template_gc2_contract=none"));
         }
-        assert!(authority.check(&live, Some(h64(9)), || true, || true, &mut observed).is_err());
+        assert!(authority.check(&live, Some(h64(9)), &KEY, || true, || true, &mut observed).is_err());
         assert_eq!(audit.fields(authority, observed), submit);
-        assert!(authority.check(&live, None, || false, || true, &mut observed).is_err());
+        assert!(authority.check(&live, None, &KEY, || false, || true, &mut observed).is_err());
         live.0.class_id = h64(99);
-        assert!(authority.check(&live, None, || true, || true, &mut observed).is_err());
+        assert!(authority.check(&live, None, &KEY, || true, || true, &mut observed).is_err());
         let missing = super::ProducerJobAudit { gc2: Some(h64(8)), ..audit }.fields(authority, observed);
         assert!(missing.contains(&format!("template_gc2_contract={} evaluation_parent=unknown candidate_daa=unknown class_hold=unknown", h64(8))));
     }
@@ -5516,6 +5532,7 @@ mod p6_tests {
         f.is_base_class = false;
         let authority = super::ProducerWorkAuthority {
             scope: super::ProducerInferenceScope { genesis: h64(0), class: f.class_id, bond: outpoint(1), import_epoch: 7 },
+            rcore_plus: Some(kaspa_consensus_core::config::params::ForkActivation::new(CANDIDATE)),
             artifact: f.artifact_root,
             parent: f.chain_point,
             daa: f.daa_score,
@@ -5527,7 +5544,7 @@ mod p6_tests {
         let advance = |live: &Live, root: Option<Hash64>, same_instance: bool, participating: bool| {
             // The session can be replaced while the worker reads the selected state.
             let current = Cell::new(true);
-            let selected = authority.check(live, root, || current.replace(same_instance), || participating, &mut None)?;
+            let selected = authority.check(live, root, &KEY, || current.replace(same_instance), || participating, &mut None)?;
             let counter = if root.is_some() { &starts } else { &submits };
             counter.set(counter.get() + 1);
             Ok::<_, String>(selected)
@@ -5548,6 +5565,22 @@ mod p6_tests {
             live.tip = h64(3);
             assert!(advance(&live, stage, true, true).is_err());
             live.tip = authority.parent;
+            use kaspa_consensus_core::palw_producer_v2::{
+                PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2, PALW_NOT_READY_BOND_FROZEN_V1,
+                PALW_NOT_READY_BOND_UNKNOWN_V2, PALW_NOT_READY_KEY_MISMATCH_V2,
+            };
+            let bond = live.facts.bond.take().unwrap();
+            assert_eq!(advance(&live, stage, true, true).unwrap_err(), PALW_NOT_READY_BOND_UNKNOWN_V2);
+            live.facts.bond = Some(bond.clone());
+            live.facts.bond.as_mut().unwrap().registered_pubkey = KEY_2.to_vec();
+            assert_eq!(advance(&live, stage, true, true).unwrap_err(), PALW_NOT_READY_KEY_MISMATCH_V2);
+            live.facts.bond = Some(bond.clone());
+            live.facts.bond.as_mut().unwrap().producer_floor_shortfall = Some(1);
+            assert_eq!(advance(&live, stage, true, true).unwrap_err(), PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2);
+            live.facts.bond.as_mut().unwrap().producer_floor_shortfall = None;
+            live.facts.bond.as_mut().unwrap().frozen = true;
+            assert_eq!(advance(&live, stage, true, true).unwrap_err(), PALW_NOT_READY_BOND_FROZEN_V1);
+            live.facts.bond = Some(bond);
             for hold in [
                 PalwProducerClassHoldV1::MiningAuthorityNotEnrolled,
                 PalwProducerClassHoldV1::MiningNotAuthorized,
@@ -5560,7 +5593,7 @@ mod p6_tests {
         }
         assert_eq!((starts.get(), submits.get()), (0, 0));
         assert_eq!(advance(&live, start, true, true).unwrap(), (h64(1), CANDIDATE));
-        let evaluated = authority.check(&live, None, || true, || true, &mut None).unwrap();
+        let evaluated = authority.check(&live, None, &KEY, || true, || true, &mut None).unwrap();
         // Worker returned, same parent and clock, but the import was replaced
         // before the publication future could be polled again.
         live.epoch += 1;
@@ -5573,6 +5606,23 @@ mod p6_tests {
         assert!(authority.publication_parent_matches(&live, live.tip, true, None));
         assert!(authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(4), h64(1)])));
         assert!(!authority.publication_parent_matches(&live, live.tip, false, Some(&[h64(1)])));
+        // The initial readiness decision may have admitted an anchor at the
+        // ceiling. Rechecking the signer must not demand fresh claim room.
+        let original_bond = live.facts.bond.clone();
+        live.facts.binder_due = true;
+        let bond = live.facts.bond.as_mut().unwrap();
+        bond.committed = bond.exposure_ceiling;
+        assert!(!bond.has_committed_room());
+        authority.check(&live, start, &KEY, || true, || true, &mut None).unwrap();
+        live.facts.bond = original_bond;
+        live.facts.binder_due = false;
+        let crossing = super::ProducerWorkAuthority {
+            rcore_plus: Some(kaspa_consensus_core::config::params::ForkActivation::new(CANDIDATE + 1)),
+            ..authority
+        };
+        live.facts.bond.as_mut().unwrap().frozen = true;
+        crossing.check(&live, start, &KEY, || true, || true, &mut None).unwrap();
+        live.facts.bond.as_mut().unwrap().frozen = false;
         // Same DAA, different selected parent during execution. A fresh
         // grant alone does not tell us whether this is still the same branch.
         live.tip = h64(3);
@@ -5600,6 +5650,11 @@ mod p6_tests {
         // Authorization belongs to that later cut, even if ancestry holds.
         live.facts.daa_score += 1;
         assert!(advance(&live, start, true, true).is_err());
+        live.facts.bond.as_mut().unwrap().frozen = true;
+        assert_eq!(crossing.check(&live, None, &KEY, || true, || true, &mut None).unwrap_err(),
+            kaspa_consensus_core::palw_producer_v2::PALW_NOT_READY_BOND_FROZEN_V1);
+        assert!(advance(&live, None, true, true).is_err());
+        live.facts.bond.as_mut().unwrap().frozen = false;
         for hold in [PalwProducerClassHoldV1::Frozen, PalwProducerClassHoldV1::MiningStopped] {
             live.facts.class_hold = Some(hold);
             let reason = advance(&live, None, true, true).unwrap_err();
@@ -5622,6 +5677,7 @@ mod p6_tests {
         };
         let authority = super::ProducerWorkAuthority {
             scope: super::ProducerInferenceScope { genesis: h64(6), class: h64(2), bond: outpoint(1), import_epoch: 7 },
+            rcore_plus: None,
             artifact: h64(8),
             parent: h64(7),
             daa: CANDIDATE,
