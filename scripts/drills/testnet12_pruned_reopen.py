@@ -1,0 +1,121 @@
+"""Compare the DAA 24338 isolated RC1 receiver to the frozen legacy and donor records.
+
+Only the caller can attest to the running binary, DB directory and shutdown.
+An imported DB has its own epoch. This is not a public fleet observation.
+"""
+from copy import deepcopy
+from hashlib import sha256
+import json
+
+from palw_fleet_pin import selected
+from testnet12_offline_db_migration import need, observe
+from testnet12_reopen import boundary, kernel_rows
+
+LEGACY = "1ca918787e68e06453c9085790e9ddaaed2f7b4abb0f730f0310cea47e7334ea"
+MIGRATION = "f1ac374c8e2c0a8a2a110b4d241ce386b1aa44d946b44c04d12698b93051cad6"
+DONOR = "01d5387c397936355a01272e0bf87a280f21490e4fa3af68895cd9584a32cfae"
+RC1 = "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2"
+EXTRA = ("capacityAudit", "newAttemptOfClassNowScope", "miningAuthorization")
+READS = ("getPalwAcceptanceReads", "getPalwRewardVesting", "getPalwSettlement", "getCoinSupply")
+MIGRATED = ("parentCarriage", "obligations", "economicSnapshot")
+
+
+def identical(a, b, label):
+    # JSON numbers and booleans are distinct even where Python equality isn't.
+    def encode(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    need(encode(a) == encode(b), "different " + label)
+
+
+def pinned(path, digest):
+    data = path.read_bytes()
+    need(sha256(data).hexdigest() == digest, "changed " + path.name)
+    return json.loads(data)
+
+
+def references(legacy, receipt, donor):
+    old = pinned(legacy, LEGACY)
+    migration = pinned(receipt, MIGRATION)
+    src = pinned(donor, DONOR)
+    trial = migration["trials"][2]
+    cp = migration["checkpoint"]
+    need(migration["outcome"] == "verified" and trial["binary"]["sourceCommit"] == RC1
+         and trial["checkpoint"] == cp and cp["daa"] == 24338, "wrong migration")
+    for name in MIGRATED:
+        identical(src[name], trial[name], name)
+    for key in ("header", "info", *READS):
+        identical(src[key], old[key], key)
+    identical(src["start"], src["end"], "donor boundary")
+    identical(src["start"], dict(sink=old["dag"]["sink"], virtualDaa=old["dag"]["virtualDaaScore"],
+              parents=sorted(old["dag"]["virtualParentHashes"]), importState=old["imp"]), "control boundary")
+    need(src["start"]["sink"] == cp["block"] and src["header"]["hash"] == cp["block"]
+         and src["info"]["hasUtxoIndex"] is True and len(src["claims"]) == 6, "wrong control")
+    class LegacyRows:
+        def call(self, method, params):
+            need(method == "getPalwKernelRows" and params["hasCursor"] is False, "incomplete saved Kernel page")
+            return old[method]
+    identical(src["kernel"], kernel_rows(LegacyRows(), src["start"]["virtualDaa"]), "legacy Kernel")
+    legacy_claims = deepcopy(src["claims"])
+    for cid, row in legacy_claims.items():
+        view = row["viewJson"]
+        need(row["found"] is True and view["tipBlock"] == cp["block"] and view["claimId"] == cid
+             and view["newAttemptOfClassNowScope"] == "g14-route-only"
+             and view["miningAuthorization"]["scope"] == "common-model-policy", "wrong claim")
+        for field in EXTRA:
+            del view[field]  # Only project the RC1 donor for this legacy comparison.
+    identical(legacy_claims, old["claims"], "legacy claims")
+    return src, trial
+
+
+def capture(rpc, cfg, source, epoch):
+    """Read a standalone receiver. Save the result before comparing to retain differences."""
+    node, cp = cfg["candidateNode"], cfg["checkpoint"]
+    start = boundary(rpc)
+    need(type(epoch) is int and epoch >= 0 and start["importState"]["importSessionEpoch"] == epoch
+         and start["sink"] == source["start"]["sink"] == cp["block"], "wrong receiver")
+    need(rpc.call("getConnectedPeerInfo")["peerInfo"] == [], "connected receiver")
+    state = observe(rpc, cfg, node, selected)
+    state["start"] = start
+    state["info"] = rpc.call("getServerInfo")
+    state["header"] = rpc.call("getBlock", dict(hash=cp["block"], includeTransactions=False))["block"]["header"]
+    state["kernel"] = kernel_rows(rpc, start["virtualDaa"])
+    state["claims"] = {}
+    for cid in sorted(source["claims"]):
+        reply = rpc.call("getPalwFenceSchedule", dict(view="claim-lifecycle", key=cid))
+        if reply["viewJson"]:
+            reply["viewJson"] = json.loads(reply["viewJson"])
+        state["claims"][cid] = reply
+    bonds = [row["outpoint"] for row in source["getPalwAcceptanceReads"]["outpoints"]]
+    state["getPalwAcceptanceReads"] = rpc.call("getPalwAcceptanceReads", dict(reserveBlocks=[], outpoints=bonds))
+    state["getPalwRewardVesting"] = rpc.call("getPalwRewardVesting", dict(claimId="", bond="", payoutAddress="",
+                                                                       limit=100, after="", execAfter=""))
+    state["getPalwSettlement"] = rpc.call("getPalwSettlement", dict(daaScore=cp["daa"]))
+    state["getCoinSupply"] = rpc.call("getCoinSupply", {})
+    need(rpc.call("getConnectedPeerInfo")["peerInfo"] == [], "reconnected receiver")
+    state["end"] = boundary(rpc)
+    return state
+
+
+def compare(state, source, trial, epoch):
+    identical(state["start"], state["end"], "receiver boundary")
+    imp = state["start"]["importState"]
+    need(type(epoch) is int and 0 <= epoch < 2**64 and type(state["importEpoch"]) is int
+         and type(imp["importSessionEpoch"]) is int and imp["importSessionEpoch"] == state["importEpoch"] == epoch
+         and imp["pruningImportStable"] is True and imp["importSessionAvailable"] is True
+         and imp["importSessionPhase"] == ("legacy-stable" if epoch == 0 else "idle"), "receiver import")
+    for k in ("sink", "virtualDaa", "parents"):
+        identical(state["start"][k], source["start"][k], k)
+    for k in ("checkpoint", "genesis", "params", "schedule", "peers"):
+        identical(state[k], trial[k], k)
+    # isSynced depends on peer availability. Record it separately on this offline DB.
+    need(type(state["info"]["isSynced"]) is bool, "missing receiver sync status")
+    for k in ("hasUtxoIndex", "networkId", "virtualDaaScore"):
+        identical(state["info"][k], source["info"][k], k)
+    for k in ("header", "kernel", "claims", *MIGRATED, *READS):
+        identical(state[k], source[k], k)
+    return dict(scope="isolated-receiver-only", importState=imp, kernelRows=state["kernel"]["totalRows"],
+                reportedSynced=state["info"]["isSynced"],
+                kernelRowsSha256=state["kernel"]["rowsSha256"], historicalClaims=len(state["claims"]),
+                bonds=len(state["getPalwAcceptanceReads"]["outpoints"]), supply=state["getCoinSupply"],
+                courtRows=state["obligations"]["courtRows"], settlement=state["economicSnapshot"]["settlement"],
+                publicJoinVerified=False)

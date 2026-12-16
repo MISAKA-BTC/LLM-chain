@@ -1,0 +1,96 @@
+"""Replay three original T12 records. No node, signing or write access."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import testnet12_pruned_reopen as check
+
+
+@unittest.skipUnless(os.getenv("T12_EPOCH_ROOT"), "requires DAA 24338 records")
+class ReceiverTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = Path(os.environ["T12_EPOCH_ROOT"])
+        pin = root / "fence-1235/reopen95"
+        cls.source, cls.trial = check.references(root / "resume31/before.json", pin / "migration01.json",
+                                                pin / "donor01.json")
+
+    def setUp(self):
+        # Simulate an imported DB, distinct from the donor with legacy epoch zero.
+        self.state = deepcopy(self.source)
+        for key in ("start", "end"):
+            self.state[key]["importState"].update(importSessionEpoch=3, importSessionPhase="idle")
+        self.state.update(importEpoch=3, **{k:self.trial[k] for k in ("checkpoint", "genesis", "params", "schedule", "peers")})
+
+    def compare(self):
+        return check.compare(self.state, self.source, self.trial, 3)
+
+    def test_control_and_migrated_donor(self):
+        result = self.compare()
+        self.assertEqual((result["kernelRows"], result["courtRows"], result["historicalClaims"], result["bonds"]),
+                         (125, 91, 6, 2))
+        self.assertEqual(result["settlement"]["safeFrontierDaa"], 18348)
+        self.assertFalse(result["publicJoinVerified"])
+
+    def test_import_epoch_is_local_and_must_stay_fixed(self):
+        for key, bad in (("virtualDaa", 24339), ("parents", []), ("sink", "1"*128)):
+            with patch.dict(self.state["end"], {key:bad}), self.assertRaises(ValueError):
+                self.compare()
+        with patch.dict(self.state, importEpoch=0), self.assertRaises(ValueError):
+            self.compare()
+        with patch.dict(self.state, peers=False), self.assertRaises(ValueError):
+            self.compare()
+        with self.assertRaises(ValueError):
+            check.compare(self.state, self.source, self.trial, 4)
+
+    def test_peer_sync_flag_is_diagnostic_but_index_and_clock_are_required(self):
+        with patch.dict(self.state["info"], isSynced=True):
+            self.assertTrue(self.compare()["reportedSynced"])
+        for key, bad in (("hasUtxoIndex", 1), ("virtualDaaScore", 24339), ("networkId", "devnet")):
+            with patch.dict(self.state["info"], {key:bad}), self.assertRaises(ValueError):
+                self.compare()
+
+    def test_does_not_drop_rc1_fields(self):
+        view = next(iter(self.state["claims"].values()))["viewJson"]
+        for key in (*check.EXTRA, "phase", "bond"):
+            with self.subTest(key=key), patch.dict(view, {key:None}), self.assertRaisesRegex(ValueError, "claims"):
+                self.compare()
+
+    def test_no_partial_or_same_height_matches(self):
+        for key in ("kernel", "header", *check.READS, *check.MIGRATED):
+            with self.subTest(key=key), patch.dict(self.state, {key:{}}), self.assertRaisesRegex(ValueError, key):
+                self.compare()
+
+    def test_receiver_read_uses_named_claims_and_bonds(self):
+        source = self.source
+        def reply(method, args=None):
+            if method == "getConnectedPeerInfo":
+                return dict(peerInfo=[])
+            if method == "getServerInfo":
+                return source["info"]
+            if method == "getBlock":
+                return {"block": {"header": source["header"]}}
+            if method == "getPalwFenceSchedule":
+                self.assertEqual(args["view"], "claim-lifecycle")
+                row = source["claims"][args["key"]]
+                return dict(row, viewJson=json.dumps(row["viewJson"]))
+            if method == "getPalwAcceptanceReads":
+                self.assertEqual(args["outpoints"], [r["outpoint"] for r in source[method]["outpoints"]])
+            if method == "getPalwSettlement":
+                self.assertEqual(args["daaScore"], 24338)
+            return source[method]
+        cfg = dict(candidateNode=self.trial["binary"], checkpoint=self.trial["checkpoint"])
+        rpc = Mock()
+        rpc.call.side_effect = reply
+        observed = {k:self.state[k] for k in ("checkpoint", "genesis", "params", "schedule", "peers", "importEpoch",
+                                               *check.MIGRATED)}
+        with patch.object(check, "boundary", return_value=self.state["start"]), \
+             patch.object(check, "kernel_rows", return_value=source["kernel"]), \
+             patch.object(check, "observe", return_value=observed):
+            state = check.capture(rpc, cfg, source, 3)
+        self.assertEqual(check.compare(state, source, self.trial, 3), self.compare())
