@@ -364,6 +364,44 @@ fn unsigned_committee_carrier(payload: Vec<u8>, fee: Option<kaspa_consensus_core
     Transaction::new(0, inputs, vec![], 0, SUBNETWORK_ID_PALW_LIFECYCLE, 0, payload)
 }
 
+// The sink authenticates the reviewed state, but a fee signature is for
+// a future carrier. Keep the sink checks and also enforce the template's
+// actual DAA, including a flat DAA or an exclusive service boundary.
+fn recheck_committee_clock(
+    sink_daa: u64, candidate_daa: u64, check: impl FnOnce(u64) -> CliResult,
+) -> CliResult {
+    if candidate_daa < sink_daa {
+        return Err(error("committee template precedes reviewed sink"));
+    }
+    if candidate_daa == sink_daa { return Ok(()); }
+    check(candidate_daa)
+}
+
+fn check_committee_tip(pinned: Hash64, candidate: u64, sink: Hash64, virtual_daa: u64) -> CliResult {
+    if sink != pinned { return Err(error(MAD2_CURRENT_SINK)); }
+    if virtual_daa != candidate {
+        return Err(error("committee inclusion clock changed before fee signature"));
+    }
+    Ok(())
+}
+
+async fn recheck_committee_before_funding(
+    node: &wallet::NodeView, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
+    head: &kaspa_rpc_core::RpcHeader, input: &misaka_cli::paid_hex64::Funding,
+    carriers: &[Transaction], values: &CommitteeValues,
+) -> CliResult {
+    use misaka_cli::paid_hex64::{candidate_clock, CandidateTipChanged};
+    let (_, daa) = candidate_clock(&node.client, &node.params, head, input).await
+        .map_err(|why| if why.is::<CandidateTipChanged>() { error(MAD2_CURRENT_SINK) } else { error(why) })?;
+    recheck_committee_clock(head.daa_score, daa, |candidate| {
+        misaka_cli::mad2_enrollment::check_signed_enrollment(
+            &node.params, state, candidate, carriers, |point| values.get(point).copied(),
+        ).map_err(error)
+    })?;
+    let dag = node.client.get_block_dag_info().await.map_err(error)?;
+    check_committee_tip(head.hash, daa, dag.sink, dag.virtual_daa_score)
+}
+
 pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest: &Path, signatures: &Path,
     funding: &Path, output: &Path) -> CliResult {
     use kaspa_consensus_core::config::Config;
@@ -381,9 +419,7 @@ pub async fn fund_mad2_service_bonds(ctx: &Ctx, review: ReviewedBlock, manifest:
     misaka_cli::mad2_enrollment::check_signed_enrollment(
         &node.params, &view.state, head.daa_score, &carriers, |point| values.get(point).copied(),
     ).map_err(error)?;
-    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error(MAD2_CURRENT_SINK));
-    }
+    recheck_committee_before_funding(&node, &view.state, &head, &input, &carriers, &values).await?;
     let [_, consent] = carriers;
     let transaction = misaka_cli::paid_hex64::fund(&Config::new(node.params.clone()), input, consent.payload).map_err(error)?;
     let native = Transaction::try_from(transaction.clone()).map_err(error)?;
@@ -443,9 +479,7 @@ pub async fn fund_mad2_enrollment(
     mad2_enrollment::check_signed_enrollment(
         &node.params, &view.state, head.daa_score, &carriers, |point| values.get(point).copied(),
     ).map_err(error)?;
-    if node.client.get_block_dag_info().await.map_err(error)?.sink != pinned {
-        return Err(error(MAD2_CURRENT_SINK));
-    }
+    recheck_committee_before_funding(&node, &view.state, &head, &input, &carriers, &values).await?;
     let consent_id = carriers.get(1).map(Transaction::id);
     let amount = input.output.value;
     let tx = paid_hex64::fund(&Config::new(node.params.clone()), input, review.payload).map_err(error)?;
@@ -3377,6 +3411,28 @@ mod tests {
         assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(format!("carrier rejected: {message}")), 0), None);
         assert_eq!(claim_template_retry_ms(&RpcError::RpcSubsystem(message.replace(
             "own bootstrap selected-chain history is unavailable", "own native store/context is unreadable")), 0), None);
+    }
+
+    #[test]
+    fn committee_funding_rechecks_the_actual_template_before_fee_signature() {
+        // These callers already validated the sink. A new blue can have the same DAA.
+        assert!(recheck_committee_clock(28713, 28713, |_| panic!("duplicate review")).is_ok());
+        assert!(recheck_committee_clock(28713, 28712, |_| panic!("regression")).is_err());
+        let review = |daa| if daa < 28714 { Ok(()) } else { Err(error("expired")) };
+        assert!(recheck_committee_clock(28711, 28713, review).is_ok());
+        for candidate in [28714, 28716] {
+            assert_eq!(recheck_committee_clock(28713, candidate, review).unwrap_err().msg, "expired");
+        }
+    }
+
+    #[test]
+    fn committee_signature_requires_the_same_sink_and_template_clock() {
+        let pin = Hash64::from_u64_word(1);
+        assert!(check_committee_tip(pin, 28713, pin, 28713).is_ok());
+        for later in [28712, 28714] {
+            assert_ne!(check_committee_tip(pin, 28713, pin, later).unwrap_err().msg, MAD2_CURRENT_SINK);
+        }
+        assert_eq!(check_committee_tip(pin, 28713, Hash64::from_u64_word(2), 28713).unwrap_err().msg, MAD2_CURRENT_SINK);
     }
 
     #[test]
