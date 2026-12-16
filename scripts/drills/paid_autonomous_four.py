@@ -15,7 +15,7 @@ import time
 
 from misaka_wrpc_json import WsRpc
 from paid_rpc_delay import BuilderRpcDelay
-from paid_inference_timing import PaidInferenceTiming
+from paid_inference_timing import NonConsecutiveAwards, PaidInferenceTiming
 from protected_claim_observation import hash64, require, unsigned
 from rfc12_acceptance_observe import sha256_file
 
@@ -1118,7 +1118,20 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                                     'fresh awards lost the common worker-start checkpoint')
                         result['workerStartBlock'] = baseline
                     if timing:
-                        result['paidInferenceTiming'] = timing.report(evidence, pin['chainClockMode'])
+                        try:
+                            result['paidInferenceTiming'] = timing.report(evidence, pin['chainClockMode'])
+                        except NonConsecutiveAwards:
+                            if not multiple or 'fleetRoots' not in pin:
+                                raise
+                            # Keep both verified awards, but a miss or another
+                            # Job between them disqualifies this interval.
+                            key = hashlib.sha256(b''.join(bytes.fromhex(a.claim + a.block) for a in pair)).hexdigest()
+                            publish_review(report.with_name(report.name + '.nonconsecutive-' + key + '.json'),
+                                           dict(outcome='nonconsecutive_awards', qualification=False, review=result))
+                            mixed_pairs.add(pair)
+                            verifier = None
+                            last_review_tip = None
+                            continue
                         if 'fleetRoots' in pin:
                             result.update(clockMode=pin['chainClockMode'], timingSourceCommit=pin['build']['sourceCommit'])
                     if admission is not None:

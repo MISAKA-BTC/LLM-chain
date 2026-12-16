@@ -237,6 +237,10 @@ def read_observations(directory, pids, binary, *, stopped=False):
     return rows, files
 
 
+class NonConsecutiveAwards(ValueError):
+    """Both awards have observed starts, but another Job intervened."""
+
+
 def match_paid_starts(rows, evidence, chain_clock_mode):
     require(chain_clock_mode in ('wall', 'accelerated'), 'missing or unknown chain clock')
     # The supervisor may observe multiple miners. Identify the award worker
@@ -305,9 +309,10 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
     began, ended = (j['firstInferenceStartNs'] for j in jobs)
     require(first['job'] != second['job'] and first['claim'] != second['claim'] and began < ended,
             'expected two distinct newly inferred jobs in order')
-    require(not any(began <= int(r['host_monotonic_ns']) <= ended
-                    for job, group in starts.items() if job not in (first['job'], second['job'])
-                    for r in group), 'another job started between the reviewed pair')
+    if any(began <= int(r['host_monotonic_ns']) <= ended
+           for job, group in starts.items() if job not in (first['job'], second['job'])
+           for r in group):
+        raise NonConsecutiveAwards('another job started between the reviewed pair')
     elapsed = ended - began
     within_target = elapsed <= 600_000_000_000
     return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall',

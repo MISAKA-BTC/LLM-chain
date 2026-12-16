@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_inference_timing import PaidInferenceTiming, match_paid_starts, measure_model_cadence, measure_model_isolation
+from paid_inference_timing import NonConsecutiveAwards, PaidInferenceTiming, match_paid_starts, measure_model_cadence, measure_model_isolation
 
 
 class FleetRecording(unittest.TestCase):
@@ -180,9 +180,12 @@ class PaidCadence(unittest.TestCase):
             rows[index] = dict(rows[index], **diff)
             with self.subTest(diff=diff), self.assertRaises(ValueError):
                 match_paid_starts(rows, self.evidence, 'wall')
-        other = dict(self.rows[0], attempt_id='other', job_id='intervening', host_monotonic_ns='10')
-        with self.assertRaises(ValueError):
+        other = dict(self.rows[0], attempt_id='other', job_id='intervening', execution_anchor='middle', host_monotonic_ns='10')
+        with self.assertRaises(NonConsecutiveAwards):
             match_paid_starts([*self.rows, other], self.evidence, 'wall')
+        with self.assertRaises(ValueError) as error:
+            match_paid_starts([*self.rows[:-1], other], self.evidence, 'wall')
+        self.assertNotIsInstance(error.exception, NonConsecutiveAwards)
 
 
 class ModelCadence(unittest.TestCase):

@@ -288,7 +288,14 @@ def stopped_miners(directory, cycle=None, *, fleet_plan=None):
     award = directory/'award-report.json'
     if award.exists() or award.is_symlink():
         summary = load('award-report.json')
-        if 'reviews' in summary:
+        if summary['outcome'] in ('paid_fleet_worker_failure', 'incomplete_model_award_pairs'):
+            require(summary.get('qualification') is False and isinstance(summary.get('reviews'), dict),
+                    'invalid failed fleet report')
+            # Diagnose timing independently. No failed or partial review
+            # contributes awards, even for miners that remained operational.
+            report['failedFleet'] = dict(outcome=summary['outcome'], qualification=False,
+                                         reviewedAwardsAccepted=0, reportSha256=inputs['award-report.json'])
+        elif 'reviews' in summary:
             from paid_fleet_slots import fleet_reviews
             pairs = fleet_reviews(summary, report)
             replayed = {}

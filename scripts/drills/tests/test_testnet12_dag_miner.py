@@ -171,12 +171,19 @@ class MinerEvidence(unittest.TestCase):
             check_fleet_slots(plan, result, list(packet['reviews'].values()))
         for target, key, wrong in [(pair, 'workerStartBlock', h(999)), (pair, 'finalObservedSink', h(999)),
                 (pair['evidence'], 'tip', h(200)), (pair['evidence']['first'], 'model', BASE),
-                (packet, 'outcome', 'incomplete_model_award_pairs')]:
+                (packet, 'outcome', 'unrecognized_fleet')]:
             saved, target[key] = target[key], wrong
             self.write('award-report.json', packet)
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.collect()
             target[key] = saved
+        for failure in ('paid_fleet_worker_failure', 'incomplete_model_award_pairs'):
+            self.write('award-report.json', dict(packet, outcome=failure, qualification=False))
+            failed = self.collect()
+            self.assertEqual(failed['observedStarts'], 12)
+            self.assertEqual(failed['failedFleet']['reviewedAwardsAccepted'], 0)
+            self.assertNotIn('replayedPairs', failed)
+            self.assertNotIn('replayedPair', failed)
         self.write('award-report.json', packet)
         self.events[0]['model_id'] = h(999)
         with self.assertRaises(ValueError):
