@@ -98,11 +98,13 @@ def transform(unit, template, digest, live, inputs):
     require(n == 1, "unexpected confirmation flag")
     # The relay does not have the seat launchers' environment guard.
     new = previous.replace_once(new, previous.FINAL_EXEC,
-                                '[[ -z ${KASPAD_RESET_DB+x} && -z ${KASPAD_NONINTERACTIVE+x} ]] || exit 78\n'
+                                '[[ -z ${KASPAD_RESET_DB+x} && -z ${KASPAD_NONINTERACTIVE+x} && -z ${KASPAD_CONFIGFILE+x} ]] || exit 78\n'
                                 + previous.FINAL_EXEC)
     flags = [arg.partition(b"=")[0] for arg in live]
     require(flags.count(b"--yes") == live.count(b"--yes") == 1 and b"--reset-db" not in flags,
             "unsafe database flags")
+    require(b"--configfile" not in flags and not any(re.match(rb"^-(?!-)[^=]*C", f) for f in flags),
+            "configuration file can override database guards")
     require([a for a, f in zip(live, flags) if f in (b"--override-params-file", b"--palw-class-carriage")] == inputs,
             "unexpected paid profile or declarations")
     checkpoints = [a for a, f in zip(live, flags) if f == b"--trusted-checkpoint"]
@@ -112,7 +114,16 @@ def transform(unit, template, digest, live, inputs):
     return new
 
 
-def stage(unit, digest):
+def recovery_script(unit, template, digest, live, inputs):
+    # Use this only with the verified pre-upgrade DB. Keep the safety guards on both paths.
+    candidate = transform(unit, template, digest, live, inputs)
+    old = previous.replace_once(candidate, f"BIN={NEW}/kaspad\n", f"BIN={OLD}/kaspad\n")
+    old = previous.replace_once(old, digest, previous.NODE)
+    require(capture(old) == [a for a in live if a != b"--yes"], "unexpected recovery arguments")
+    return old
+
+
+def stage(unit, digest, recovery=False):
     require(unit in TEMPLATES and re.fullmatch("[0-9a-f]{64}", digest), "invalid unit or digest")
     check_file(OLD / "kaspad", previous.NODE)
     check_file(NEW / "kaspad", digest)
@@ -121,7 +132,8 @@ def stage(unit, digest):
     require(hashlib.sha256(template).hexdigest() == TEMPLATES[unit], "unknown installed launcher")
     inputs = pinned_inputs()
     pid, live = live_arguments(unit)
-    candidate = transform(unit, template.decode(), digest, live, inputs)
+    generator = recovery_script if recovery else transform
+    candidate = generator(unit, template.decode(), digest, live, inputs)
     require(live_arguments(unit) == (pid, live), "running service changed")
     # Publish only a complete file. Linking fails if any destination already exists.
     with tempfile.NamedTemporaryFile(dir=NEW) as out:
@@ -129,16 +141,17 @@ def stage(unit, digest):
         out.flush()
         os.fchmod(out.fileno(), 0o700)
         os.fsync(out.fileno())
-        os.link(out.name, NEW / "start-candidate")
+        os.link(out.name, NEW / ("recover-v8" if recovery else "start-candidate"))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", required=True, choices=sorted(TEMPLATES))
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--recovery", action="store_true", help="stage the guarded legacy launcher for restored v8 only")
     args = parser.parse_args()
     try:
-        stage(args.unit, args.sha256)
+        stage(args.unit, args.sha256, args.recovery)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__
         print("launcher staging refused:", reason, file=sys.stderr)

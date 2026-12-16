@@ -1,6 +1,8 @@
 """Synthetic units and files only. No running service required."""
 from contextlib import ExitStack
 import hashlib
+import os
+import subprocess
 from pathlib import Path
 import shlex
 import sys
@@ -87,7 +89,7 @@ class OrdinaryLauncher(unittest.TestCase):
                 output.unlink()
 
     def test_reset_checkpoint_duplicates_and_live_drift_refused(self):
-        for bad in ("--reset-db", "--reset-db=true", "--yes", launch.previous.NEW_CHECKPOINT,
+        for bad in ("--configfile=/other", "-C", "-C/other", "-aC/other", "--reset-db", "--reset-db=true", "--yes", launch.previous.NEW_CHECKPOINT,
                     "--override-params-file=/other", "--palw-class-carriage=wrong"):
             self.fixture(launch.RELAY, [bad])
             with self.assertRaises(ValueError):
@@ -116,3 +118,17 @@ class OrdinaryLauncher(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "service changed"):
             launch.stage(launch.RELAY, self.sha)
         self.assertFalse((self.new / "start-candidate").exists())
+
+    def test_recovery_guards_include_config_file(self):
+        for unit in launch.TEMPLATES:
+            self.fixture(unit)
+            launch.stage(unit, self.sha, recovery=True)
+            output = self.new / "recover-v8"
+            script = output.read_text()
+            self.assertIn(f"BIN={self.old}/kaspad", script)
+            self.assertIn(launch.previous.NODE, script)
+            self.assertNotIn("--yes", script)
+            for var in ("KASPAD_CONFIGFILE", "KASPAD_RESET_DB", "KASPAD_NONINTERACTIVE"):
+                with patch.dict(os.environ, {var: "unexpected"}), self.assertRaises(subprocess.CalledProcessError):
+                    launch.capture(script)
+            output.unlink()
