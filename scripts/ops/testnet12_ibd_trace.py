@@ -154,13 +154,8 @@ def inspect(source, receiver, *, legacy_ibd=False):
                 **paged_sizes(frames))
 
 
-def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
-    """DAA 24338 only. Supply the receiver prefix before the controlled stop.
-
-    The driver separately pins both executable hashes and the donor sink.
-    The old sender has no per-frame accounting trace.
-    """
-    require(type(rc1_sender) is bool and type(port) is int and 0 < port <= 65535, "invalid mode")
+def initial_headers(source, receiver, port):
+    """Check a single v108 loopback connection through initial header progress."""
     endpoint = f"127.0.0.1:{port}"
     for log, outgoing in ((source, False), (receiver, True)):
         registrations = [line.split("Registering p2p flows for peer ", 1)[1] for line in log.splitlines()
@@ -175,7 +170,6 @@ def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
         require("P2P Connected to " + connection in log, "unexpected connection")
         require(not re.search(r"panicked at|transport capacity unavailable|IBD with peer .* completed", log),
                 "peer error or IBD ended before stop")
-    require(proof_receipt(receiver) == (49375, 49150), "wrong checkpoint proof counts")
     steps = ["Registering p2p flows for peer ", "P2P Connected to outgoing peer ", "IBD started with peer ",
              "Starting IBD with headers proof with peer ", "Received headers proof with overall "]
     previous = -1
@@ -189,6 +183,18 @@ def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
     require(progress and progress.start() > previous and int(progress[1]) > 0 and 0 < int(progress[2]) < 100,
             "missing initial header progress")
     require(not re.search(r"IBD: Processed \d+ block (?:bodies|headers \(100%)", receiver), "past interruption")
+    return int(progress[1]), int(progress[2])
+
+
+def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
+    """DAA 24338 only. Supply the receiver prefix before the controlled stop.
+
+    The driver separately pins both executable hashes and the donor sink.
+    The old sender has no per-frame accounting trace.
+    """
+    require(type(rc1_sender) is bool and type(port) is int and 0 < port <= 65535, "invalid mode")
+    headers, percent = initial_headers(source, receiver, port)
+    require(proof_receipt(receiver) == (49375, 49150), "wrong checkpoint proof counts")
     if rc1_sender:
         transfer = inspect(source, receiver, legacy_ibd=True)
     else:
@@ -196,7 +202,7 @@ def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
         transfer = dict(scope="receiver-observation-only", frames=None, headerSlots=49375, uniqueHeaders=49150,
                         encodedBytes=None, processReservationBytes=None, releasedLeases=None)
     return dict(scope="mixed-initial-headers-only", protocol=108, rc1Sender=rc1_sender, transfer=transfer,
-                headers=int(progress[1]), daaPercent=int(progress[2]))
+                headers=headers, daaPercent=percent)
 
 
 if __name__ == "__main__":
