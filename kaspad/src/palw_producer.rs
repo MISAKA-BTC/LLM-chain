@@ -554,7 +554,32 @@ impl ProducerInferenceStart {
     }
 }
 
+// Keep isolated observations out of the normal log stream and its predecessor
+// history, even when multiple nodes are exercised in one process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProducerInferenceStream {
+    Normal,
+    Isolated,
+}
+
+impl ProducerInferenceStream {
+    fn for_lead(salted: bool, rider: bool, answer_only: bool, ignore_floor: bool, delayed: bool) -> Option<Self> {
+        if rider || answer_only || ignore_floor || delayed {
+            return None;
+        }
+        Some(if salted { Self::Isolated } else { Self::Normal })
+    }
+
+    fn markers(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Normal => ("PALW_PRODUCER_INFERENCE_STARTED", "PALW_PRODUCER_INFERENCE_CLOCK_UNAVAILABLE"),
+            Self::Isolated => ("PALW_ISOLATED_INFERENCE_STARTED", "PALW_ISOLATED_INFERENCE_CLOCK_UNAVAILABLE"),
+        }
+    }
+}
+
 fn observe_producer_inference_start(
+    stream: ProducerInferenceStream,
     scope: ProducerInferenceScope,
     job: Hash64,
     anchor: Hash64,
@@ -563,23 +588,29 @@ fn observe_producer_inference_start(
     award: Option<source_request::Source>,
 ) {
     static PREVIOUS: std::sync::Mutex<Option<ProducerInferenceStart>> = std::sync::Mutex::new(None);
+    static ISOLATED: std::sync::Mutex<Option<ProducerInferenceStart>> = std::sync::Mutex::new(None);
+    let history = match stream {
+        ProducerInferenceStream::Normal => &PREVIOUS,
+        ProducerInferenceStream::Isolated => &ISOLATED,
+    };
+    let (started, unavailable) = stream.markers();
     let Some(ns) = misaka_palw_remote::host_monotonic_ns() else {
-        if let Ok(mut previous) = PREVIOUS.lock() {
+        if let Ok(mut previous) = history.lock() {
             *previous = None;
         }
-        warn!("PALW_PRODUCER_INFERENCE_CLOCK_UNAVAILABLE job={job} class={}", scope.class);
+        warn!("{unavailable} job={job} class={}", scope.class);
         return;
     };
     let current = ProducerInferenceStart { scope, job, parent, blue, ns };
     // The node learns starts on its local branch. Changes in parent do not
     // establish a selected successor EXEC, and retries at one parent must not
     // masquerade as a cycle. This diagnostic never qualifies a cadence run.
-    let preceding = PREVIOUS.lock().ok().and_then(|mut previous| {
+    let preceding = history.lock().ok().and_then(|mut previous| {
         let old = previous.take().filter(|old| current.follows(old));
         *previous = Some(current);
         old
     });
-    info!("PALW_PRODUCER_INFERENCE_STARTED {}", serde_json::json!({
+    info!("{started} {}", serde_json::json!({
         "genesis": scope.genesis,
         "class": scope.class,
         "bondTx": scope.bond.transaction_id,
@@ -3092,11 +3123,13 @@ impl PalwProducerService {
         let (job_for_blocking, prompt_for_blocking) = (job.clone(), prompt.clone());
         let tamper = self.config.drill_tamper_leaf;
         let (drill_fault, drill_sparse_seed) = (self.config.drill_fault, self.config.drill_sparse_fault_seed);
-        let observe_inference = self.consensus_config.palw_drill_genesis_salt.is_none()
-            && !self.config.drill_answer_only
-            && !self.config.drill_floor_ignore_policy
-            && self.config.drill_real_submit_delay.is_none()
-            && rider.is_none();
+        let observe_inference = ProducerInferenceStream::for_lead(
+            self.consensus_config.palw_drill_genesis_salt.is_some(),
+            rider.is_some(),
+            self.config.drill_answer_only,
+            self.config.drill_floor_ignore_policy,
+            self.config.drill_real_submit_delay.is_some(),
+        );
         let inference_scope = ProducerInferenceScope {
             genesis: self.config.genesis_hash,
             class: facts.class_id,
@@ -3179,8 +3212,9 @@ impl PalwProducerService {
                         backend.execute_with_injected_fault(&job_for_blocking, &prompt_for_blocking, leaf)
                     }
                     None => {
-                        if observe_inference {
+                        if let Some(stream) = observe_inference {
                             observe_producer_inference_start(
+                                stream,
                                 inference_scope,
                                 job_for_blocking.context_hash(),
                                 anchor,
@@ -4153,6 +4187,20 @@ mod da_ladder_tests {
 
 #[cfg(test)]
 mod attempt_lane_tests {
+    #[test]
+    fn isolated_inference_observation_never_uses_normal_markers() {
+        use super::ProducerInferenceStream as Stream;
+        for salted in [false, true] {
+            let expected = if salted { Stream::Isolated } else { Stream::Normal };
+            assert_eq!(Stream::for_lead(salted, false, false, false, false), Some(expected));
+            for mask in 1..16 {
+                assert_eq!(Stream::for_lead(salted, mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0), None);
+            }
+        }
+        assert_eq!(Stream::Normal.markers(), ("PALW_PRODUCER_INFERENCE_STARTED", "PALW_PRODUCER_INFERENCE_CLOCK_UNAVAILABLE"));
+        assert_eq!(Stream::Isolated.markers(), ("PALW_ISOLATED_INFERENCE_STARTED", "PALW_ISOLATED_INFERENCE_CLOCK_UNAVAILABLE"));
+    }
+
     #[test]
     fn producer_inference_observation_excludes_retries_and_import_changes() {
         use super::{Hash64, ProducerInferenceScope, ProducerInferenceStart, TransactionOutpoint};
@@ -5332,7 +5380,11 @@ mod p6_tests {
             live.tip = h64(3);
             assert!(advance(&live, stage, true, true).is_err());
             live.tip = authority.parent;
-            for hold in [PalwProducerClassHoldV1::MiningAuthorityNotEnrolled, PalwProducerClassHoldV1::MiningNotAuthorized] {
+            for hold in [
+                PalwProducerClassHoldV1::MiningAuthorityNotEnrolled,
+                PalwProducerClassHoldV1::MiningNotAuthorized,
+                PalwProducerClassHoldV1::ModelBlockOpportunity,
+            ] {
                 live.facts.class_hold = Some(hold);
                 assert!(advance(&live, stage, true, true).is_err());
             }
