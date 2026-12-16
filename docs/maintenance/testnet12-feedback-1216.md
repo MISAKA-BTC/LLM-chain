@@ -505,3 +505,9 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - 旧版とRC1の混在を通信、合意、DBの3観点から独立静的レビュー。既存profile、通常P2P 108、隔離GC2や新規発効なし。確定した接続拒否や合意差は見つからず、混在で旧IBD一括応答のサイズと予算、実際の履歴再生・reorg、旧クライアントとの疎通は未確認。v8→v10更新はgenesis検査前にも起こるため、失敗時は正常停止時点のv8から復旧し、旧版で更新済DBを開かない。移行ドリルは隔離コピーで --yes を使い、配備起動では除去。
 - *-wal02.log。4台ともArchival、外部WAL指定なし、UTXO indexあり、consensus-001。seat5の別ログ2件は一時pruning-db配下。E/fence-1235/live04.jsonは13:55:40〜42、4台でDAA 30,765、Blue 126006、817e8be0d…が一致。境界は30,835に固定。実配備前。
 - seat5の資料監視は13:50のi=40を最後に空き下限で再度休止。別監視unitの稼働表示だけで連続とは判定しない。ビルド専用unitのfull avg60=17.22、主rustcと副rustcのユーザーCPU停滞・major fault増加につき、13:55:53にMemoryHighのみ11,264 MiBへ。上限・原本・ノード設定を維持。
+
+## 14:11　資料再照合と復旧準備
+
+- seat5のspace84/resumed.jsonlでi=40→41の間隔540.717秒。13:59:43に全23,988,675 B再読、欠落・不一致なし。14:02:53〜57、*-retain02.logは4台同PIDで全15件24コピーが一致。空白を連続監視に加えない。incoming.tar.zstは原位置のまま。指示は14:11にも26件。
+- IBMは旧11/29ビルドで後続版がある15件のrlibに限定。ロック・使用状況確認後、zstd圧縮データからSHAを再計算して退避。元の計1,082,693,150 B、空き15,794,364,416→16,685,162,496 B。ibm-archive02.log、superseded-1129/plan.json SHA b9cc6892744a429bfaaee24ee164dcf96b00adc93b697abbdda67cb2b4d032fb、retry/archive.ndjsonに個別記録。稼働版・旧実行ファイル不変。
+- rollout-backups/d423c70c4-30835 の test04.log、reconstruct01.log と02。合成データ12ファイルの停止時バックアップ、誤パス・破損の拒否。初回はMac実ディスクにVPS用5%下限が適用され拒否。再試験ではIBM実測の容量を模擬し、低容量の拒否と、マニフェスト一致の不変SSTのみ2件共有・他10件の新規復元・余分な末尾バイト拒否・失敗DBの原状維持を確認。実DBでの復元未実施。署名journalは巻き戻さない。
