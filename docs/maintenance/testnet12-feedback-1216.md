@@ -491,3 +491,10 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - E/fence-1235/auth90.tar（de04d5ba71d057166a1d08fa18c5b192a435e4f26a0f3561aa536e4a4b8524d3）。4台の保存資料のダイジェスト一致、41件の親状態・classesのコレクションとartifactを再検算。DAA 30,725〜30,748、29親、2クラスはすべてActive。別途、13:33に4台から取得したauth01.jsonで選択DAA 30,757、評価DAA 30,758。両クラスのauthorityEnrolled=false、authorized=false、miningAuthorized=false、effectiveAdmissionYesなし、stopped=false、burnPaused=false。これは後刻の現状であり、過去のマージ処理時点の認可不足の直接証拠ではない。通常切替でMAD2初回登録の再開、認可、署名や発効は行わない。
 - d0dc257fe は検証用差分。E/fence-1235/auth90-test01.logで2件、ops11.logでランチャー・BMR1・認可の合計11件成功。固定配布ソースは変更なし。Macの使用していない中間ファイル69件は排他・生成元・単独使用領域・内容と属性を照合して透過圧縮。B/compact19.log、空き18,856,726,528→19,517,005,824 B。
 - Linuxビルド専用の一時unitのMemoryHighを10,240→10,624→10,880 MiBへ調整。ハード上限12 GiB・swap上限1 GiB・停止ガード、稼働ノード設定・ソース・ビルド引数は維持。最初の調整前後でメモリ待ちfull avg10が20.80から0.01へ低下、13:34再び23.58となり2回目を実施。build01-throttle{1,2}.{before,after}。候補の性能改善とは扱わない。
+
+## 13:43　期限の表示、通常Minerの判定記録を後続候補へ分離
+
+- audit-8lzido0o（13:34、指示書 70b93281ff20d169eb82d9982c9a087249124ee10583bada61976c7c1dd6287c）。roles92/live.json、DAA 30,757で全7クラスが採掘未認可、委員未登録。候補24件と資金は登録を意味しない。PANEL・EXEC・ROLEと共同準備は未成立、EXEC詳細は取得不能で実行数不明。原役務終端28,714を維持。
+- 79df57e54、固定タグ外の読取専用ツールに --model-id と --mad2。実担保20,165,333,013 sompiの候補数、原期限、登録、モデル別有効票（欠落・null・NOを区別）と採掘認可を分離。独立レビュー後に選択DAAと次回評価DAAでの期限到達を別表示し親の委員情報も再検査。E/fence-1235/mad2ops03.log、33件成功。admission02.json（ead87ea66f14810c58b87c1537089fe400d9aa57a463ce43f9f6be9f529344c8）・mad2review03.json。4台DAA 30,760、評価30,761。24候補、未登録、7件とも有効票なし・採掘未認可で旧期限の初回登録は拒否。診断終了1（blocked）、通常配備の判定とは別。
+- f3d7263af、後続のRust診断。既存の推論前・提出直前照合は変更なし。候補側でWorkの元、処理点、親、DAAと判定時のclass状態・共通認可拒否を結び付ける。独立レビューで同一sourceの別理由を誤帰属し得るため、拒否表現・classも照合。64行の診断上限を超えた未捕捉はunknown。既存の合意エラーは維持。parse90-02.logの4ファイル構文確認まで。型検査、実行回帰、負荷比較、4台検証は未実施。RC1には含めない。
+- 公開ビルドとは別の旧target-candidate17・target-cli59-pqではfingerprint・dep-infoのない使用終了済みのproc-macro 99件のみ圧縮退避。proc_review3.pyはmount確認中に一時エラーで原本変更なし、4は対象と使用状態を再確認して正常終了。archive-proc/retry/archive.ndjsonで個々の元パス・原本と圧縮SHA照合、計406,803,272 B、終了時空き32,671,776,768 B。旧incoming.tar.zstは移動未承認、未変更。
