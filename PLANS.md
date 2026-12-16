@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　03:52 JST　Testnet12**　隔離LinuxのRC1は共有メモリ予約の競合で本文同期を中断。b65eeb3b0の送信再試行は単体4件成功、実機未確認。公開旧版4台DAA 31,076一致、MAD2未登録。新規無人Claim 0/2。[判定と証跡](docs/maintenance/testnet12-sessions-1216.md)。
+
 **2026-12-17　03:46 JST　公開保留**　[Linux RC1で中断した本文同期を再開](docs/evidence/palw/testnet12-fence-30835-rc1/resume-trace-0345-1217.json)。同じDBと終点で23,540件を要求、仮想DAA 19,153を確認。30a2512eeで通常観測の拒否表示を修正、単体3件成功。全体への組込と同期完了は未検証。
 
 **2026-12-17　03:38 JST　公開保留**　[4276a299bの移行検査と公開4台](docs/evidence/palw/testnet12-fence-30835-rc1/accounting-31069.json)。EXECを含む残高と支払区分の照合を追加。DAA 31,069は旧版4台の会計一致、EXEC 0行。移行関連27件はMac・Linuxで成功。[Linux型検査](docs/evidence/palw/testnet12-fence-30835-rc1/linux-check-0336-1217.json)は空き下限で中断。再試験は排他待ち。同期再開の送信側を起動中。無人Claim 0/2。
