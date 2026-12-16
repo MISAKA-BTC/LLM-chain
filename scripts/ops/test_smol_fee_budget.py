@@ -68,6 +68,23 @@ class FeeBudgetTests(unittest.TestCase):
             reserve(self.db, entries, signed_transactions=bodies, packet=dict(packet, selectedParent="ef" * 64))
         self.assertEqual(lookup_packet(self.db, "proposal"), packet)
 
+    def test_registered_proposal_export_keeps_legacy_fields_and_rejects_unreviewed_extras(self):
+        entries = [self.rows[stage] for stage in ("proposal", "disclosure")]
+        ids = [entry[1] for entry in entries]
+        txs = [{"payload": stage} for stage in ("proposal", "disclosure")]
+        packet = dict(selectedParent="ab"*64, templateParent="ac"*64, proposalId="ad"*64,
+                      descriptor="ae"*64, generation=1, deadlineExclusive=20,
+                      commitment="af"*64, transactions=txs, transactionIds=ids)
+        for i, extra in enumerate(({}, {"modelAdmission": {}}, {"point": "ff"*64}, {"reviewDaa": 20})):
+            db = self.db.with_name(f"journal-{i}.db")
+            reserve(db, entries, signed_transactions=dict(zip(ids, txs)), packet=dict(packet, **extra))
+            if not extra:
+                self.assertEqual(heartbeat_packet(db, "proposal"), packet)
+            else:
+                with self.assertRaises(ValueError):
+                    heartbeat_packet(db, "proposal")
+            self.assertEqual(lookup_packet(db, "proposal"), dict(packet, **extra))
+
     def test_single_packet_and_legacy_journal(self):
         entry = self.rows["vote"]
         reserve(self.db, [entry])

@@ -172,7 +172,18 @@ def heartbeat_packet(db, stage):
     if stage == "enrollment" and ("signedStage" in packet or "committeeConsent" in packet):
         return check_funded_enrollment(packet)
     if stage == "proposal":
-        return packet
+        # local_mad2::Packet rejects unknown fields. Retain CLI diagnostics in
+        # the journal and export only the registered two-carrier proposal.
+        fields = ("selectedParent", "templateParent", "proposalId", "descriptor", "generation",
+                  "deadlineExclusive", "commitment", "transactionIds", "transactions")
+        if not set(fields) <= packet.keys() or packet.keys() - set(fields) - {"point", "reviewDaa"}:
+            raise ValueError("unexpected registered proposal fields")
+        if "point" in packet and packet["point"] != packet["selectedParent"]:
+            raise ValueError("proposal review parent differs")
+        if "reviewDaa" in packet and not (type(packet["reviewDaa"]) is int and type(packet["deadlineExclusive"]) is int
+                                           and 0 <= packet["reviewDaa"] < packet["deadlineExclusive"] < 2**64):
+            raise ValueError("invalid proposal review clock")
+        return {field: packet[field] for field in fields}
     marker = packet.get({"enrollment": "rosterMarker", "vote": "decisionMarker"}[stage])
     if not isinstance(marker, str) or not TXID.fullmatch(marker) or not int(marker, 16):
         raise ValueError("missing native admission marker")

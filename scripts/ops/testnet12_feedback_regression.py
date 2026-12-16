@@ -42,7 +42,7 @@ def inputs(root):
 def run_suite(path):
     modules = sorted(p.stem for p in path.glob("test_testnet12_*.py"))
     if path.name == "ops":
-        modules.extend(("test_smol_admission_carriers", "test_smol_fee_budget", "test_review_smol_committee_terms"))
+        modules.extend(("test_smol_admission_carriers", "test_smol_proposal_funding", "test_smol_fee_budget", "test_review_smol_committee_terms"))
     if path.name == "tests":
         # The operator and its safety checks predate the test_testnet12_ prefix.
         # Include them in every recorded intake so a green run covers shutdown too.

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from smol_admission_carriers import CONSENT_FEE_INPUT, TESTNET12_GENESIS, ADDRESS, REGISTRANT_BOND, CLASS, CONTAINER, INVENTORY, ROOTS, SCRIPT, binding_preflight, check_binding, check_live_profile, check_coin_maturity, check_migration, authorized_value, payment, spendable, snapshot, verify_assignment, verify_budget, verify_binding, verify_enrollment, verify_proposal, verify_vote
 from smol_admission_carriers import CONSENT_INPUT_SOMPI, prepare
-from smol_fee_budget import heartbeat_packet, lookup, reserve
+from smol_fee_budget import heartbeat_packet, lookup, lookup_packet, reserve
 
 
 class FundingTests(unittest.TestCase):
@@ -812,6 +812,198 @@ class FundingTests(unittest.TestCase):
         self.assertEqual(result['signedStage'], envelope)
         self.assertEqual(heartbeat_packet(db, 'enrollment'), envelope)
         self.assertEqual(lookup(db, 'enrollment'), dict(txid='c1'*64, outpoint=source, fee=43))
+
+    def prepare_followup(self, db, stage, fault=None):
+        # RC1 emits a report on stdout and a separate SignedStage on disk.
+        # Keep the actual preparation, profile pinning, reservation and recovery paths.
+        tip, parent, other = 'a1'*64, 'a2'*64, 'a4'*64
+        vote = stage == 'vote'
+        args = SimpleNamespace(stage=stage, db=db, parent=parent, header='a3'*64, history=None,
+                               request=db.parent/'request', manifest=db.parent/'manifest', candidate=db.parent/'candidate',
+                               cli=db.parent/'cli', borsh_port=1, override_params_file=db.parent/'node.json',
+                               carriage=db.parent/'state', state_root='fe'*64)
+        args.cli.write_bytes(b'current')
+        args.carriage.write_bytes(b'state')
+        args.override_params_file.write_bytes(b'{"test":1}')
+        args.manifest.write_text(json.dumps(dict(network='testnet-12', mad2TermsHex='01', mad2EnrollmentPayloadHex='02')))
+        descriptor, disclosure = 'd1'*64, b'\x11\x12'
+        args.candidate.write_text(json.dumps(dict(network='testnet-12', classId=CLASS, inventoryRoot=INVENTORY,
+                                                  descriptor=descriptor, programDisclosureHex=disclosure.hex())))
+        roster = dict(rosterMarker='b1'*64, policy='b2'*64, version=1)
+        opening = dict(selectedTip=tip, selectedDaa=101, proposalBlock='b3'*64, commitment='b4'*64,
+                       authority=dict(roster, version=2) if fault == 'roster' else roster,
+                       deadlineExclusive=120, generation=1, descriptor=descriptor)
+        review = dict(roster, selectedParent=other if fault == 'parent' else parent, daa=100, reviewDaa=101,
+                      migrationActivationDaa=90, commonRolesActivationDaa=90, initialRecoveryActivationDaa=90,
+                      genesisHash=TESTNET12_GENESIS, consensusParamsId='ba'*32, consensusScheduleId='bb'*32,
+                      coinbaseSpendMaturityDaa=2, commonAdmissionActive=True, marketMigrationActive=True,
+                      authorityEnrolled=fault != 'unenrolled', enrolledAuthorityMatchesManifest=not vote,
+                      committeeConsentTransactionPresent=False, enrollmentEligibilityError='already enrolled',
+                      fundedGovernanceActive=True, serviceUntilExclusive=4186,
+                      genesisMarkets=[dict(migrationPending=False, migrationCompleted=True, moe3Exists=True)],
+                      bindingReview=dict(inventory=INVENTORY, container=CONTAINER, **{'class': CLASS},
+                                         registeredHex64MarketEligible=True))
+        stages = ['vote'] if vote else ['proposal', 'disclosure']
+        payloads = [b'MAD2QC03'] if vote else [b'MAD2PR02', b'MAD2HX01' + disclosure]
+        ids, fees, txs, entries = [], [], [], []
+        for i, (source, payload) in enumerate(zip(ROOTS, payloads)):
+            txid, index = source.split(':')
+            point = dict(transactionId=txid, index=int(index))
+            ids.append(('c1' if i == 0 else 'c2')*64)
+            fees.append(dict(point=point, payer_seed='unused'))
+            entries.append(dict(outpoint=point, utxoEntry=dict(amount=ROOTS[source], scriptPublicKey=SCRIPT,
+                                                               blockDaaScore=11, isCoinbase=False)))
+            txs.append(dict(payload=payload.hex(), subnetworkId='4b' + '00'*19,
+                            inputs=[dict(previousOutpoint=point, signatureScript='01')],
+                            outputs=[dict(value=ROOTS[source] - 43 - i, scriptPublicKey=SCRIPT)]))
+        report = dict(point=parent, selectedParent=parent, reviewDaa=101, deadlineExclusive=120,
+                      commitment=opening['commitment'], transactions=txs)
+        if vote:
+            request = dict(yes=True, anchor=opening['proposalBlock'], expectedCommitment=opening['commitment'],
+                           operation=dict(action='assemble', funding=fees[0],
+                                          votes=[dict(slot=i, signatureHex='01') for i in range(3)]))
+            report.update(anchor=request['anchor'], yes=True, transactionId=ids[0], decisionMarker='d2'*64)
+        else:
+            request = dict(proposalId='d3'*64, deadlineExclusive=120, fees=fees)
+            report.update(proposalId=request['proposalId'], descriptor=descriptor, generation=1, transactionIds=ids)
+        if fault == 'expired':
+            opening['deadlineExclusive'] = 101
+            if not vote:
+                request['deadlineExclusive'] = 101
+        if fault == 'inactive':
+            review['commonAdmissionActive'] = False
+        if fault == 'reviewClock':
+            review['reviewDaa'] = 100
+        if fault == 'packetClock':
+            report['reviewDaa'] = 100
+        if fault == 'id':
+            if vote:
+                report['transactionId'] = '00'*64
+            else:
+                report['transactionIds'] = [ids[0], ids[0]]
+        if fault == 'count':
+            report['transactions'] = txs + [txs[0]]
+        if fault == 'deadline':
+            report['deadlineExclusive'] += 1
+        if fault == 'missingSig':
+            txs[0]['inputs'][0]['signatureScript'] = ''
+        if fault == 'disclosure':
+            txs[1]['payload'] = b'MAD2HX01other'.hex()
+        if fault == 'initialWindowClosed':
+            review.update(fundedGovernanceActive=False, serviceUntilExclusive=None)
+        args.request.write_text(json.dumps(request))
+        issued = False
+        prefixes = []
+
+        def check_command(command):
+            prefix = command[:command.index('mining')]
+            frozen = Path(prefix[prefix.index('--override-params-file') + 1])
+            self.assertNotEqual(frozen, args.override_params_file)
+            self.assertEqual(frozen.read_bytes(), b'{"test":1}')
+            prefixes.append(prefix)
+            self.assertEqual(prefixes[0], prefix)
+            self.assertEqual(command[command.index('--pinned-block') + 1], tip)
+
+        def observe(command):
+            check_command(command)
+            self.assertIn('review-mad2-enrollment', command)
+            args.override_params_file.write_bytes(b'changed')
+            return json.dumps(review)
+
+        def builder(command, **options):
+            nonlocal issued
+            self.assertNotIn(fault, ('unenrolled', 'parent', 'roster'))
+            self.assertFalse(issued)
+            self.assertTrue(prefixes)
+            check_command(command)
+            self.assertIn('prepare-mad2-model-quorum' if vote else 'prepare-mad2-model-proposal', command)
+            self.assertNotIn('--class', command)
+            checked = json.loads(Path(command[command.index('--request') + 1]).read_bytes())
+            if vote:
+                self.assertEqual(Path(command[command.index('--manifest') + 1]).read_bytes(), args.manifest.read_bytes())
+                self.assertEqual(checked['operation']['votes'], request['operation']['votes'])
+            candidate = checked['candidate'] if vote else command[command.index('--candidate') + 1]
+            self.assertEqual(Path(candidate).read_bytes(), args.candidate.read_bytes())
+            issued = True
+            saved = json.loads(json.dumps(report['transactions']))
+            if fault == 'packet':
+                saved[-1]['inputs'][0]['signatureScript'] = '02'
+            envelope = dict(genesis=TESTNET12_GENESIS, pinned_block=tip, source_parent=parent, transactions=saved)
+            if fault == 'pinned':
+                envelope['pinned_block'] = other
+            Path(command[command.index('--output-packet') + 1]).write_text(json.dumps(envelope))
+            return SimpleNamespace(stdout=json.dumps(report))
+
+        def call(method, params=None):
+            if method == 'getPalwNodeStatus':
+                return {k:review[k] for k in ('genesisHash', 'consensusParamsId', 'consensusScheduleId')}
+            if method == 'getPalwStateCarriage':
+                self.assertEqual(params['blockHash'], tip)
+                return dict(available=True, offset=0, totalBytes=5, header=dict(hash=tip),
+                            parentHeader=dict(hash=parent), stateRoot=args.state_root, bytes=b'state'.hex())
+            if method == 'getBlock':
+                self.assertEqual(params['hash'], tip)
+                return dict(block=dict(header=dict(hash=tip, daaScore=101)))
+            if method == 'getUtxosByAddresses':
+                return dict(entries=entries)
+            if method == 'getMempoolEntriesByAddresses':
+                return dict(entries=[])
+            if method == 'getPalwProducerFacts':
+                return dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND])
+            if method == 'getStakeBond':
+                return dict(available=False)
+            self.fail(method)
+
+        rpc = Mock()
+        rpc.call.side_effect = call
+        def current(*args, **kwargs):
+            return 100, other if issued and fault == 'tip' else tip
+
+        with (patch('smol_admission_carriers.snapshot', side_effect=current),
+              patch('smol_admission_carriers.verify_proposal', return_value=opening) as audited,
+              patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
+              patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
+              patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'current').hexdigest()),
+              patch('smol_admission_carriers.subprocess.check_output', side_effect=observe),
+              patch('smol_admission_carriers.subprocess.run', side_effect=builder)):
+            if fault and fault != 'initialWindowClosed':
+                with self.assertRaises(ValueError):
+                    prepare(args, rpc)
+                self.assertTrue(prefixes)
+                self.assertEqual(issued, fault not in ('unenrolled', 'parent', 'roster', 'expired', 'inactive', 'reviewClock'))
+                self.assertFalse(db.exists())
+                return
+            result = prepare(args, rpc)
+        self.assertTrue(issued)
+        self.assertEqual(audited.called, vote)
+        for i, name in enumerate(stages):
+            self.assertEqual(lookup(db, name, include_transaction=True),
+                             dict(txid=ids[i], outpoint=list(ROOTS)[i], fee=43+i, transaction=txs[i]))
+        if vote:
+            self.assertEqual(result['transaction'], txs[0])
+            expected = dict(stage='vote', selectedParent=parent, templateParent=tip, marker=report['decisionMarker'],
+                            transactionId=ids[0], transaction=txs[0], deadlineExclusive=120)
+        else:
+            self.assertEqual(lookup_packet(db, stage), dict(report, templateParent=tip))
+            # local_mad2::Packet denies unknown fields, including CLI audit fields.
+            expected = dict(selectedParent=parent, templateParent=tip, proposalId=request['proposalId'],
+                            descriptor=descriptor, generation=1, deadlineExclusive=120,
+                            commitment=opening['commitment'], transactionIds=ids, transactions=txs)
+        self.assertEqual(heartbeat_packet(db, stage), expected)
+
+    def test_override_reserves_proposal_pair_and_rotated_roster_vote_for_heartbeat(self):
+        for stage in ('proposal', 'vote'):
+            for variant in (None, 'initialWindowClosed'):
+                with self.subTest(stage=stage, variant=variant), tempfile.TemporaryDirectory() as directory:
+                    self.prepare_followup(Path(directory)/'fees.db', stage, variant)
+
+    def test_override_followups_reject_unreviewed_authority_parent_and_changed_packet_or_tip(self):
+        for stage in ('proposal', 'vote'):
+            for fault in ('unenrolled', 'parent', 'packet', 'tip', 'expired', 'inactive', 'reviewClock',
+                          'packetClock', 'deadline', 'count', 'id', 'missingSig', 'pinned',
+                          'roster' if stage == 'vote' else 'disclosure'):
+                with self.subTest(stage=stage, fault=fault), tempfile.TemporaryDirectory() as directory:
+                    self.prepare_followup(Path(directory)/'fees.db', stage, fault)
 
     def test_prepare_keeps_both_inputs_through_enrollment_and_recovery(self):
         for legacy in (False, True):

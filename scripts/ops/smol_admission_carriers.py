@@ -411,11 +411,14 @@ class EnrollmentCli:
                 stream.write(data)
             self.prefix.extend(['--override-params-file', str(self.profile)])
 
-    def command(self, action, tip, manifest):
+    def pinned_command(self, action, tip):
         check_enrollment_cli(self.binary)
         if self.profile is not None:
             require(hashlib.sha256(self.profile.read_bytes()).digest() == self.digest, 'MAD2 frozen profile changed')
-        return self.prefix + ['mining', action, '--pinned-block', tip, '--manifest', str(manifest), '--class', CLASS]
+        return self.prefix + ['mining', action, '--pinned-block', tip]
+
+    def command(self, action, tip, manifest):
+        return self.pinned_command(action, tip) + ['--manifest', str(manifest), '--class', CLASS]
 
     def _observe(self, tip, manifest, rpc):
         head = block(rpc, tip)['header']
@@ -430,7 +433,7 @@ class EnrollmentCli:
         check_enrollment_window(current, daa)
         return current
 
-    def review_parent(self, args, tip, manifest, rpc, parent_daa, *, stage='enrollment'):
+    def review_parent(self, args, tip, manifest, rpc, parent_daa, *, stage='enrollment', proposal_authority=None):
         # The testnet fixture always uses shipped params. For an override the CLI
         # opens the committed parent itself. Also bind the supplied local bytes.
         from palw_devnet_spent import pinned_carriage
@@ -439,17 +442,22 @@ class EnrollmentCli:
             require(page['parent'] == args.parent and page['root'] == args.state_root
                     and page['sha256'] == hashlib.file_digest(stream, 'sha256').hexdigest(),
                     'MAD2 selected carriage differs')
-        if stage == 'binding':
-            # This read-only observation does not authorize enrollment or signing.
+        if stage == 'enrollment':
+            review = self.review(tip, manifest, rpc)
+        else:
+            require(stage in ('binding', 'proposal', 'vote'), 'unexpected MAD2 review stage')
             review, daa = self._observe(tip, manifest, rpc)
             check_review_clock(review, daa)
-        else:
-            require(stage == 'enrollment', 'unexpected MAD2 review stage')
-            review = self.review(tip, manifest, rpc)
+            if stage != 'binding':
+                # The one-time enrollment window can already be closed. The
+                # enrolled committee and a pending ballot have their own terms.
+                require(review.get('commonAdmissionActive') is True and review.get('marketMigrationActive') is True,
+                        'MAD2 model admission inactive')
+                require(stage != 'vote' or proposal_authority is not None, 'missing selected proposal authority')
         require(review['daa'] == parent_daa and review['selectedParent'] == args.parent
                 and review.get('committeeConsentTransactionPresent') is False
                 and 'enrollmentEligibilityError' in review, 'MAD2 initial review differs')
-        return validate_admission(review, args, stage)
+        return validate_admission(review, args, stage, proposal_authority)
 
 
 def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli):
@@ -511,6 +519,52 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
                                       feeSompi=coin['amount'] - change['value']))
 
 
+def funded_model_packet(cli, stage, tip, manifest, candidate, checked, reviewed, request, opening):
+    # Only package an already signed ballot. The CLI never opens a member
+    # key in prepare-mad2-model-quorum. Both commands sign registrant fees.
+    proposal = stage == 'proposal'
+    require(proposal or stage == 'vote', 'unexpected model carrier stage')
+    end = request['deadlineExclusive'] if proposal else opening['deadlineExclusive']
+    require(type(end) is int and reviewed['reviewDaa'] < end < 2**64, 'MAD2 model deadline is not open')
+    output = checked.with_name('signed-model.json')
+    if proposal:
+        cmd = cli.pinned_command('prepare-mad2-model-proposal', tip) + ['--candidate', str(candidate)]
+    else:
+        cmd = cli.pinned_command('prepare-mad2-model-quorum', tip) + ['--manifest', str(manifest)]
+    cmd += ['--request', str(checked), '--output-packet', str(output)]
+    result = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
+    envelope = json.loads(output.read_bytes())
+    txs = result.get('transactions')
+    count = 2 if proposal else 1
+    require(type(result.get('reviewDaa')) is int and result['reviewDaa'] == reviewed['reviewDaa']
+            and type(result.get('deadlineExclusive')) is int and result['deadlineExclusive'] == end
+            and result.get('point') == result.get('selectedParent') == reviewed['selectedParent'],
+            'MAD2 model packet differs from reviewed parent or clock')
+    require(isinstance(txs, list) and len(txs) == count
+            and envelope == dict(genesis=TESTNET12_GENESIS, pinned_block=tip, source_parent=reviewed['selectedParent'],
+                                 transactions=txs)
+            and all(len(tx['inputs']) == 1 and tx['inputs'][0].get('signatureScript') for tx in txs),
+            'MAD2 signed packet differs from reviewed transactions or branch')
+    ids = result.get('transactionIds') if proposal else [result.get('transactionId')]
+    require(isinstance(ids, list) and len(ids) == count
+            and all(isinstance(i, str) and TXID.fullmatch(i) and int(i, 16) for i in ids) and len(set(ids)) == count,
+            'missing or duplicate MAD2 model transaction IDs')
+    if proposal:
+        approved = pinned_candidate(candidate)
+        require(result.get('proposalId') == request['proposalId'] and result.get('descriptor') == approved['descriptor']
+                and type(result.get('generation')) is int and 0 <= result['generation'] < 2**64
+                and bytes.fromhex(txs[1]['payload']) == TAGS['disclosure'] + bytes.fromhex(approved['programDisclosureHex']),
+                'signed proposal differs from approved SmolLM2 disclosure')
+    else:
+        # Restore the existing single-transaction journal schema. The CLI
+        # serializes a list for paid_submission::save even for a single vote.
+        require('transaction' not in result and 'transactionIds' not in result, 'ambiguous MAD2 vote packet')
+        result['transaction'], = result.pop('transactions')
+    marker = result.get('commitment' if proposal else 'decisionMarker')
+    require(isinstance(marker, str) and TXID.fullmatch(marker) and int(marker, 16), 'missing MAD2 model marker')
+    return result
+
+
 def prepare(args, rpc):
     request = json.loads(args.request.read_text())
     history = json.loads(args.history.read_text()) if args.history else {}
@@ -529,7 +583,7 @@ def prepare(args, rpc):
         stages, fees = ['vote'], [op['funding']]
     require(len(stages) == len(fees), 'wrong number of fee sources')
     daa, template_parent = snapshot(rpc, args.parent, args.header, include_sink=True)
-    proposal_authority = None
+    opening = proposal_authority = None
     if args.stage == 'vote':
         opening = verify_proposal(args, rpc)
         require(opening['selectedTip'] == template_parent and opening['proposalBlock'] == request['anchor']
@@ -561,17 +615,21 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        cli = EnrollmentCli(args, directory) if args.stage == 'enrollment' else None
-        if cli is not None and cli.profile is not None:
-            reviewed = cli.review_parent(args, template_parent, manifest, rpc, daa)
+        override = getattr(args, 'override_params_file', None) is not None
+        cli = EnrollmentCli(args, directory) if args.stage == 'enrollment' or override else None
+        if override:
+            reviewed = cli.review_parent(args, template_parent, manifest, rpc, daa, stage=args.stage,
+                                         proposal_authority=proposal_authority)
         else:
             reviewed = review_admission(args, manifest, args.stage, rpc, daa, proposal_authority)
             if cli is not None:
                 check_enrollment_window(reviewed, daa)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
-        if cli is not None:
+        if args.stage == 'enrollment':
             result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli)
+        elif override:
+            result = funded_model_packet(cli, args.stage, template_parent, manifest, candidate, checked, reviewed, request, opening)
         else:
             cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
                    str(candidate if args.stage == 'proposal' else manifest), str(checked)]
@@ -876,8 +934,8 @@ def main():
     for flag in ('builder','config','carriage','manifest'):
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
-    parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for funded public enrollment')
-    parser.add_argument('--override-params-file', type=Path, help='review-binding or enrollment: same JSON override as the running node')
+    parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for public MAD2 carriers')
+    parser.add_argument('--override-params-file', type=Path, help='same JSON override as the running node for binding review or MAD2 preparation')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
     parser.add_argument('--db', type=Path)
@@ -892,8 +950,8 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
-    if args.override_params_file is not None and args.stage not in ('review-binding', 'enrollment'):
-        parser.error('--override-params-file is only supported for review-binding and enrollment')
+    if args.override_params_file is not None and args.stage not in ('review-binding', *COMMANDS):
+        parser.error('--override-params-file is only supported for review-binding and MAD2 preparation')
     if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote', 'verify-assignment'):
         if args.stage == 'verify-assignment' and not args.assignment_sompi:
             parser.error('verify-assignment requires the expected --assignment-sompi')
