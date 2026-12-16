@@ -696,6 +696,24 @@ def publish_review(path, record):
         os.close(fd)
 
 
+def restart_input(path, limit):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= limit,
+            'missing or invalid miner restart input')
+    raw = path.read_bytes()
+    row = json.loads(raw)
+    require(isinstance(row, dict), 'invalid miner restart input')
+    return row, hashlib.sha256(raw).hexdigest()
+
+
+def slot_attempt_id(key):
+    return hashlib.blake2b(b'MISAKA/miner/certified-registration-key/v1' + bytes.fromhex(hash64(key))).hexdigest()
+
+
+def attempt_name(genesis, identity, slot):
+    raw = bytes.fromhex(hash64(genesis) + hash64(identity)) + unsigned(slot).to_bytes(8, 'big')
+    return '.palw-attempt-' + hashlib.blake2b(b'MISAKA/miner/certified-attempt/v1' + raw).hexdigest() + '.json'
+
+
 class MinerRestart:
     """Crash one owned miner after its certified attempt is durable, before it publishes a result."""
 
@@ -703,8 +721,9 @@ class MinerRestart:
         require(0 <= index < len(workers), 'restart worker index is outside the manifest')
         command = workers[index]
         require('mine-paid-series' in command, 'restart worker must be a mine-paid-series process')
-        series = read(command[command.index('--manifest') + 1])
-        job = series['assignments'][0]
+        manifest = Path(command[command.index('--manifest') + 1])
+        job = read(manifest)['assignments'][0]
+        self.slot = unsigned(read(manifest.parent / job['mine_request'])['slot'])
         selector = job['assignment']
         name = hash64(selector) if isinstance(selector, str) else 'successor-of-' + hash64(selector['successor_of'])
         self.directory = Path(command[command.index('--outbox') + 1]) / name
@@ -723,42 +742,72 @@ class MinerRestart:
         process = roles[self.index]
         require(process.poll() is None and not self.original.exists() and not self.miss.exists(),
                 'miner completed or published before the requested crash boundary')
-        attempts = list(self.directory.glob('.palw-attempt-*.json'))
-        if not attempts:
+        # registration_resume writes the slot guard first, then the signed
+        # transaction guard. Neither directory order nor mtime identifies them.
+        attempts = {p.name for p in self.directory.glob('.palw-attempt-*.json')}
+        if len(attempts) < 2:
             return
-        require(len(attempts) == 1, 'ambiguous certified miner attempt')
-        path = attempts[0]
-        binding = read(path)
-        require(binding['genesis'] == self.genesis and read(self.registration)['genesis'] == self.genesis,
-                'miner restart inputs belong to another genesis')
-        for key in ('registration_tx', 'close', 'certificate'):
-            hash64(binding[key])
-        signed = sha256_file(self.registration)
-        attempt_digest = sha256_file(path)
+        require(len(attempts) == 2, 'ambiguous certified miner attempt')
+        stage, signed = restart_input(self.registration, 16 << 20)
+        require(stage['genesis'] == self.genesis, 'miner restart inputs belong to another genesis')
+        candidates = {}
+        common = None
+        for name in sorted(attempts):
+            path = self.directory / name
+            row, digest = restart_input(path, 4096)
+            identity = hash64(row['registration_tx'])
+            require(unsigned(row['slot']) == self.slot and row['genesis'] == self.genesis
+                    and name == attempt_name(self.genesis, identity, self.slot), 'wrong certified miner attempt file')
+            scope = dict(genesis=self.genesis, slot=self.slot, close=hash64(row['close']),
+                         certificate=hash64(row['certificate']))
+            require(row == dict(scope, registration_tx=identity) and common in (None, scope),
+                    'certified miner bindings disagree')
+            common = scope
+            candidates[identity] = dict(name=name, sha256=digest)
+        # The two journals have the same schema. Only the four-node review
+        # distinguishes the signed carrier from the registration-key guard.
+        snapshot = dict(binding=common, registrationSha256=signed, candidates=candidates)
+        require(not self.original.exists() and not self.miss.exists(), 'miner published before crash injection')
         process.kill()
         require(process.wait() == -signal.SIGKILL, 'miner did not stop at the injected crash')
         require(not self.original.exists() and not self.miss.exists(), 'miner published while crash was being injected')
+        self.check_snapshot(snapshot)
         replacement = (timing.start(self.index, workers[self.index], subprocess.Popen) if timing
                        else subprocess.Popen(workers[self.index]))
         roles[self.index] = replacement
-        self.record = dict(worker=self.index, stoppedPid=process.pid, resumedPid=replacement.pid, binding=binding,
-                           registrationSha256=signed, attemptSha256=attempt_digest, attemptFile=path.name)
+        self.record = dict(worker=self.index, stoppedPid=process.pid, resumedPid=replacement.pid, **snapshot)
+
+    def check_snapshot(self, record):
+        paths = {self.directory / item['name']: item['sha256'] for item in record['candidates'].values()}
+        require(set(self.directory.glob('.palw-attempt-*.json')) == set(paths),
+                'certified attempt files changed across restart')
+        paths[self.registration] = record['registrationSha256']
+        require(all(p.is_file() and not p.is_symlink() and sha256_file(p) == digest for p, digest in paths.items()),
+                'registration or certified attempt changed across restart')
 
     def verify(self, evidence):
         require(self.record is not None, 'two awards observed before requested restart')
         record = self.record
-        require(sha256_file(self.registration) == record['registrationSha256']
-                and sha256_file(self.directory / record['attemptFile']) == record['attemptSha256'],
-                'registration or certified attempt changed across restart')
+        self.check_snapshot(record)
         binding = record['binding']
         matches = [job for job in (evidence['first'], evidence['second']) if
-                   (job['registrationTx'], job['execClose'], job['execCertificate'], job['slot']) ==
-                   (binding['registration_tx'], binding['close'], binding['certificate'], binding['slot'])]
-        require(len(matches) == 1 and self.original.is_file() and not self.miss.exists(),
+                   (job['execClose'], unsigned(job['slot'])) == (binding['close'], binding['slot'])]
+        require(evidence['genesis'] == self.genesis and len(matches) == 1
+                and matches[0]['execCertificate'] == binding['certificate']
+                and self.original.is_file() and not self.original.is_symlink() and not self.miss.exists(),
                 'verified awards do not include the interrupted miner attempt')
+        job = matches[0]
+        # A rewrapped shared EXEC cannot establish that the selected
+        # carrier is the interrupted miner's original signed transaction.
+        tx, key = hash64(job['registrationTx']), hash64(job.get('registrationKey'))
+        slot_id = slot_attempt_id(key)
+        require({tx, slot_id} == set(record['candidates']), 'verified awards do not include the interrupted miner attempt')
+        carrier, guard = record['candidates'][tx], record['candidates'][slot_id]
         digest = sha256_file(self.original)
-        require(matches[0].get('recoveredOriginalSha256') == digest, 'four-node review did not authenticate the recovered Original file')
-        return dict(record, claim=matches[0]['claim'], originalSha256=digest)
+        require(job.get('recoveredOriginalSha256') == digest, 'four-node review did not authenticate the recovered Original file')
+        return dict(record, claim=job['claim'], originalSha256=digest, registrationKey=key,
+                    binding=dict(binding, registration_tx=tx), attemptSha256=carrier['sha256'], attemptFile=carrier['name'],
+                    slotBinding=dict(binding, registration_tx=slot_id), slotAttemptSha256=guard['sha256'], slotAttemptFile=guard['name'])
 
 
 def required_pairs(pin):

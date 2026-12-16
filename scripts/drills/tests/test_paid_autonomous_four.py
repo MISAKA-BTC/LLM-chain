@@ -654,11 +654,29 @@ class PaidFourFixture(unittest.TestCase):
                        certificate='3' * 128, slot=0)
         drill.directory.mkdir()
         drill.registration.write_text(json.dumps({'genesis': binding['genesis']}))
+        key = '8' * 128
+        slot_id = hashlib.blake2b(b'MISAKA/miner/certified-registration-key/v1' + bytes.fromhex(key)).hexdigest()
+        slot_binding = dict(binding, registration_tx=slot_id)
+        path = drill.directory / launch.attempt_name(drill.genesis, binding['registration_tx'], 0)
+        guard = drill.directory / launch.attempt_name(drill.genesis, slot_id, 0)
         with patch.object(launch.subprocess, 'Popen', return_value=new) as start:
             drill.inject_if_ready(commands, roles)
+            guard.write_text(json.dumps(slot_binding))
+            drill.inject_if_ready(commands, roles)
             old.kill.assert_not_called()
-            path = drill.directory / '.palw-attempt-test.json'
             path.write_text(json.dumps(binding))
+            for change in (dict(close='9' * 128), dict(certificate='9' * 128), dict(genesis='9' * 128),
+                           dict(slot=False), dict(slot=1), dict(registration_tx=binding['registration_tx'])):
+                guard.write_text(json.dumps(dict(slot_binding, **change)))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    drill.inject_if_ready(commands, roles)
+            guard.write_text(json.dumps(slot_binding))
+            extra = drill.directory / '.palw-attempt-unrelated.json'
+            extra.write_text(json.dumps(slot_binding))
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                drill.inject_if_ready(commands, roles)
+            extra.unlink()
+            old.kill.assert_not_called()
             drill.inject_if_ready(commands, roles)
             drill.inject_if_ready(commands, roles)
             old.kill.assert_called_once()
@@ -666,14 +684,38 @@ class PaidFourFixture(unittest.TestCase):
         self.assertIs(roles[0], new)
         drill.original.write_text('{}')
         job = dict(claim='4' * 128, execClose=binding['close'], execCertificate=binding['certificate'],
-                   slot=0, registrationTx=binding['registration_tx'], recoveredOriginalSha256=launch.sha256_file(drill.original))
+                   slot=0, registrationTx=binding['registration_tx'], registrationKey=key,
+                   recoveredOriginalSha256=launch.sha256_file(drill.original))
         other = dict(job, claim='5' * 128, execClose='6' * 128)
-        evidence = dict(first=job, second=other)
-        self.assertEqual(drill.verify(evidence)['claim'], job['claim'])
+        evidence = dict(genesis=drill.genesis, first=job, second=other)
+        result = drill.verify(evidence)
+        self.assertEqual(result['claim'], job['claim'])
+        self.assertEqual(result['binding'], binding)
+        self.assertEqual(result['slotBinding'], slot_binding)
+        self.assertEqual(result['attemptFile'], path.name)
+        self.assertEqual(result['attemptSha256'], launch.sha256_file(path))
+        self.assertEqual(result['slotAttemptFile'], guard.name)
+        self.assertEqual(result['slotAttemptSha256'], launch.sha256_file(guard))
+        self.assertEqual(drill.verify(dict(evidence, first=other, second=job)), result)
+        for change in (dict(registrationTx='7' * 128), dict(registrationTx=slot_id),
+                       dict(registrationKey='7' * 128), dict(registrationKey=None),
+                       dict(execCertificate='7' * 128), dict(slot=False)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                drill.verify(dict(evidence, first=dict(job, **change)))
         with self.assertRaisesRegex(ValueError, 'interrupted miner attempt'):
-            drill.verify(dict(first=dict(job, registrationTx='7' * 128), second=other))
+            drill.verify(dict(evidence, second=dict(other, execClose=binding['close'])))
         with self.assertRaisesRegex(ValueError, 'authenticate the recovered Original'):
-            drill.verify(dict(first=dict(job, recoveredOriginalSha256='0' * 64), second=other))
-        path.write_text(json.dumps(dict(binding, slot=1)))
-        with self.assertRaisesRegex(ValueError, 'changed across restart'):
-            drill.verify(evidence)
+            drill.verify(dict(evidence, first=dict(job, recoveredOriginalSha256='0' * 64)))
+        for file in (guard, path, drill.registration):
+            saved = file.read_bytes()
+            file.write_bytes(saved + b' ')
+            with self.subTest(file=file), self.assertRaisesRegex(ValueError, 'changed across restart'):
+                drill.verify(evidence)
+            file.write_bytes(saved)
+
+    def test_certified_attempt_name_binds_the_full_big_endian_slot(self):
+        genesis, identity = '1' * 128, '2' * 128
+        raw = bytes.fromhex(genesis + identity + '0102030405060708')
+        digest = hashlib.blake2b(b'MISAKA/miner/certified-attempt/v1' + raw).hexdigest()
+        self.assertEqual(launch.attempt_name(genesis, identity, 0x0102030405060708),
+                         f'.palw-attempt-{digest}.json')
