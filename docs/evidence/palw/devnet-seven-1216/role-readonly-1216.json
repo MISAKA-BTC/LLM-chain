@@ -1,0 +1,141 @@
+{
+  "binaries": {
+    "misaka": "cdd6380423e4cd16bb4cefbd380eefb9770aeeddb2b9b4e186ac5926134c23be",
+    "misaka-rfc12-private-node": "9a96d7340508bcb00c36a8851c34d85fcf5b8e6d4f1bc0412de04a2a275aeb7c",
+    "palw-evidence": "a1c308f7aded07b4407e291fc6842075f2c26af6ab75448a8acf43ea233cb2ca",
+    "verify-paid-devnet": "a37e439438caeb3cc0d8ae800735fd54d55692c711fb8570226bd810ee8cf8df"
+  },
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "scope": "historical isolated manifest, inspection only, no node launched",
+  "baseline": [
+    "bondCount",
+    "capacityPolicy",
+    "consensusParamsId",
+    "consensusScheduleId",
+    "deferredAwardProfile",
+    "fullDaa",
+    "genesis",
+    "manifestSha256",
+    "network",
+    "panelMaxOriginals",
+    "predecessorPlan",
+    "premineTxid",
+    "recoveryDaa",
+    "shortCourtProfile",
+    "utxoCommitment"
+  ],
+  "cases": {
+    "daa41": {
+      "node": {
+        "exit": 0,
+        "logSha256": "7097b6a72777dfe872b061ff1b95e19948159bcd7e750b63b7b1b7dcc4ba4363"
+      },
+      "verify": {
+        "exit": 0,
+        "logSha256": "d1a2a7be6ef36f07050277907eeeda25f4ab95fb02ed050ad4bd80e35e8959a0"
+      },
+      "common": [
+        "bondCount",
+        "capacityPolicy",
+        "commonRoleReleaseV2",
+        "consensusParamsId",
+        "consensusScheduleId",
+        "deferredAwardProfile",
+        "fullDaa",
+        "genesis",
+        "manifestSha256",
+        "network",
+        "panelMaxOriginals",
+        "predecessorPlan",
+        "premineTxid",
+        "recoveryDaa",
+        "shortCourtProfile",
+        "utxoCommitment"
+      ],
+      "parametersChanged": true,
+      "scheduleChanged": true,
+      "predecessorUnchanged": true
+    },
+    "schedule": {
+      "node": {
+        "exit": 1,
+        "logSha256": "698f14a2e1c358062a8e1ceeee26ee126fce300e832df9c425e0d687741c115f"
+      },
+      "verify": {
+        "exit": 1,
+        "logSha256": "d5ea65cfca76db22c63744099786254c1be2e0a975e4590102f04b280d45aef5"
+      },
+      "expectedRejection": "exact common-duty network and predecessor"
+    },
+    "params": {
+      "node": {
+        "exit": 1,
+        "logSha256": "698f14a2e1c358062a8e1ceeee26ee126fce300e832df9c425e0d687741c115f"
+      },
+      "verify": {
+        "exit": 1,
+        "logSha256": "d5ea65cfca76db22c63744099786254c1be2e0a975e4590102f04b280d45aef5"
+      },
+      "expectedRejection": "exact common-duty network and predecessor"
+    },
+    "genesis": {
+      "node": {
+        "exit": 1,
+        "logSha256": "698f14a2e1c358062a8e1ceeee26ee126fce300e832df9c425e0d687741c115f"
+      },
+      "verify": {
+        "exit": 1,
+        "logSha256": "d5ea65cfca76db22c63744099786254c1be2e0a975e4590102f04b280d45aef5"
+      },
+      "expectedRejection": "exact common-duty network and predecessor"
+    },
+    "daa0": {
+      "node": {
+        "exit": 1,
+        "logSha256": "7dc4ac17df61e62fedd131b8b7390da112fc6f454415bcb8e357f5a9e99f5e7c"
+      },
+      "verify": {
+        "exit": 1,
+        "logSha256": "21258f248dd9fcb05b8c7227660a66ab9ec686cc9f9af2c2db236030df644913"
+      },
+      "expectedRejection": "distinct finite fence"
+    },
+    "pin": {
+      "node": {
+        "exit": 1,
+        "logSha256": "55843821bc4c8545efb1a342dfa5f4e57d80f08be8e451f41590573202284ece"
+      },
+      "verify": {
+        "exit": 1,
+        "logSha256": "165e27eab3c0ed4286bedcec3ddde59eeed6e5b1c4f7b9d13582b442467405f1"
+      },
+      "expectedRejection": "SHA256 pin mismatch"
+    }
+  },
+  "baselineLogs": {
+    "genesis-old-01.log": "2eec7a38532dd0188e24bcd9bc7489d2fc763d27e44e165ca7779df645cea397",
+    "genesis-node-01.log": "460ab1b99174dad365640acb17f501f2568f57c4f65db120fda432be15e87383"
+  },
+  "comparedTiming": {
+    "courtClock": "courtTiming.court_clock",
+    "postFinalPolicy": "courtTiming.post_final"
+  },
+  "extraMacRegression": {
+    "scriptSource": "ec970e256856c5eeeec95343672d9ad186861eec",
+    "suites": [
+      "test_moe3_ordinary_trade_readback",
+      "test_protected_claim_observation",
+      "test_pruned_retention_cycles",
+      "test_tb1_common_ready87",
+      "test_tb1_recovery_review",
+      "test_tb1_role_inventory",
+      "test_tb1_role_release_observation"
+    ],
+    "run": "tests38",
+    "passed": 56,
+    "exit": 0,
+    "sha256": "2c2af0c5bef0067e6260eeca992aa5c1fdf6edfdb9d7e3de7d2e798a9eb65f1a"
+  },
+  "unattendedClaims": 0,
+  "qualified": false
+}
