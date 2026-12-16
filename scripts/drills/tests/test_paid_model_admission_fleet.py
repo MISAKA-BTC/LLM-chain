@@ -1,0 +1,286 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paid_model_admission_fleet import BASE, expected_ids, inspect_fleet, observer_ports, read_admission
+
+
+def h(i):
+    return f"{i:0128x}"
+
+
+IDS = [h(i) for i in range(11, 17)] + [BASE]
+MANIFEST = dict(network="devnet-1", genesis=h(1), consensusParamsId="12"*32, consensusScheduleId="34"*32)
+
+
+class Peer:
+    def __init__(self, index):
+        self.index = index
+        self.virtual = 28
+        self.epoch = 1
+        self.seen = []
+        self.classes = [dict(classId=k, artifactRoot=h(i + 30), registeredDaa=i,
+                             status="Active", isBaseClass=k == BASE) for i, k in enumerate(IDS)]
+        self.responses = {}
+        authority = dict(block=h(6), rosterMarker=h(7), policy=h(8), version=1)
+        for i, model in enumerate(IDS + [""]):
+            row = None
+            if model:
+                root = self.classes[i]["artifactRoot"]
+                row = dict(model=model, authorized=True, miningAuthorized=True, stopped=False,
+                           containerBinding=dict(containerRoot=h(120+i), boundDaa=20),
+                           registeredTirInventoryRoot=root, effectiveAdmissionYes=True,
+                           effectiveAdmissionAnchor=h(50+i), effectiveAdmissionBlock=h(60+i),
+                           effectiveAdmissionOpening=dict(artifactRoot=root, registrationRef=h(80+i),
+                                                          descriptor=h(90+i), kernelContract=h(100), generation=1),
+                           effectiveAdmissionMarker=h(70+i),
+                           effectiveAdmissionAuthority=authority,
+                           latestProposal=dict(state="BFT_APPROVED", anchor=h(50+i), deadlineExclusive=45))
+                if model == BASE:
+                    row.update(registeredTirInventoryRoot=None, containerBinding=None, effectiveAdmissionYes=None,
+                               effectiveAdmissionBlock=None, effectiveAdmissionAnchor=None, effectiveAdmissionMarker=None,
+                               effectiveAdmissionOpening=None, effectiveAdmissionAuthority=None, latestProposal=None)
+            self.responses[model] = dict(kind="palwMad2Admission", version=1, selectedBlock=h(2), selectedDaa=28,
+                                         authorityEnrolled=True, authority=authority, commonAdmissionActive=True,
+                                         nowDaa=29, model=row)
+
+    def call(self, method, params=None):
+        if method == "getInfo":
+            return dict(isSynced=True, p2pId=str(self.index))
+        if method == "getPalwNodeStatus":
+            return dict(importSessionAvailable=True, pruningImportStable=True, importSessionPhase="idle",
+                        genesisHash=h(1), consensusParamsId="12"*32, consensusScheduleId="34"*32,
+                        importSessionEpoch=self.epoch)
+        if method == "getBlock":
+            return dict(block=dict(header=dict(hash=h(2), daaScore=28, blueScore=56, palwStateRoot=h(3),
+                                               utxoCommitment=h(4)),
+                                   verboseData=dict(hash=h(2), isChainBlock=True, selectedParentHash=h(5))))
+        if method == "getPalwStateCarriage":
+            return dict(available=True, offset=0, totalBytes=2000, header=dict(hash=h(2)),
+                        parentHeader=dict(hash=h(5)), stateRoot=h(9))
+        if method == "getBlockDagInfo":
+            return dict(network="devnet-1", sink=h(2), virtualDaaScore=self.virtual)
+        if method == "getPalwClasses":
+            return dict(available=True, tipDaa=self.virtual, classes=self.classes)
+        if method == "getPalwFenceSchedule" and params["view"] == "mad2-admission":
+            key = params["key"]
+            self.seen.append(key)
+            value = self.responses[key]
+            if callable(value):
+                return value()
+            return dict(available=True, found=True, nowDaa=value["nowDaa"], viewJson=json.dumps(value))
+        raise AssertionError(method)
+
+
+class FleetTests(unittest.TestCase):
+    def setUp(self):
+        self.peers = [Peer(i) for i in range(4)]
+
+    def inspect(self):
+        return inspect_fleet(self.peers, h(2), IDS, MANIFEST)
+
+    def test_seven_with_distinct_selected_virtual_and_intake_clocks(self):
+        for p in self.peers:
+            p.responses[IDS[0]]["model"]["latestProposal"] = dict(
+                state="VOTING", anchor=h(200), deadlineExclusive=55)
+        result = self.inspect()
+        self.assertTrue(result["complete"])
+        self.assertTrue(result["allSevenRegistered"])
+        self.assertTrue(result["allSixAuthorized"])
+        self.assertEqual(result["paidAdmissionCount"], 6)
+        self.assertEqual(result["routes"]["recovery_only"], [BASE])
+        self.assertFalse(result["models"][BASE]["authorizationConfirmed"])
+        self.assertEqual(result["point"], dict(block=h(2), daa=28, virtualDaa=28, nowDaa=29))
+        self.assertEqual(result["models"][IDS[0]]["admission"]["model"]["latestProposal"]["state"], "VOTING")
+        for p in self.peers:
+            p.virtual = 33
+            for row in p.responses.values():
+                row["nowDaa"] = 33
+        self.assertTrue(self.inspect()["complete"])
+
+    def test_wrong_count_duplicate_or_invalid_rejected_before_rpc(self):
+        for ids in (IDS[:-1], IDS + [h(80)], IDS[:-1] + [IDS[0]], IDS[:-1] + [h(0)],
+                    IDS[:-1] + ["xyz"], IDS[:-1] + [h(24)]):
+            with self.assertRaises(ValueError):
+                expected_ids(ids)
+
+    def test_missing_null_false_and_non_boolean_are_distinct(self):
+        for p in self.peers:
+            rows = [p.responses[k]["model"] for k in IDS]
+            del rows[0]["effectiveAdmissionYes"]
+            rows[1].update(effectiveAdmissionYes=None, effectiveAdmissionBlock=None, effectiveAdmissionAnchor=None,
+                           effectiveAdmissionOpening=None, effectiveAdmissionMarker=None, effectiveAdmissionAuthority=None)
+            rows[2]["effectiveAdmissionYes"] = False
+            rows[3]["miningAuthorized"] = False
+            rows[4]["miningAuthorized"] = 1
+            p.classes.pop(5)
+        result = self.inspect()
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["registeredCount"], 6)
+        self.assertEqual(result["paidAdmissionCount"], 0)
+        self.assertEqual([result["models"][k]["status"] for k in IDS], [
+            "unknown", "no_effective_vote", "effective_no", "not_authorized", "unknown", "missing_class", "recovery_only"])
+
+    def test_individual_read_errors_do_not_stop_remaining_models(self):
+        def timeout():
+            raise TimeoutError("unavailable")
+
+        for p in self.peers:
+            p.responses[IDS[0]] = timeout
+            p.responses[IDS[1]] = lambda: dict(available=False, found=False)
+            p.responses[IDS[2]] = lambda: dict(available=True, found=False)
+            p.responses[IDS[3]]["model"]["model"] = IDS[0]
+            p.responses[IDS[4]]["selectedBlock"] = h(44)
+            p.responses[IDS[5]]["nowDaa"] = 28
+        result = self.inspect()
+        self.assertEqual([result["models"][k]["status"] for k in IDS], [
+            "rpc_error", "unavailable", "not_found", "model_mismatch", "point_mismatch", "point_mismatch", "recovery_only"])
+        self.assertTrue(all(p.seen == ["", *IDS] for p in self.peers))
+
+    def test_wrong_class_and_peer_disagreement(self):
+        self.peers[0].responses[IDS[0]]["model"]["effectiveAdmissionMarker"] = h(303)
+        for p in self.peers:
+            p.classes[1]["artifactRoot"] = h(304)
+            p.classes.append(p.classes[2])
+            p.responses[IDS[3]]["model"]["effectiveAdmissionOpening"]["artifactRoot"] = h(305)
+            p.responses[IDS[4]]["authority"] = dict(p.responses[""]["authority"], block=h(306))
+            p.classes[5]["status"] = "Frozen { since_daa: 26 }"
+        result = self.inspect()
+        self.assertEqual([result["models"][k]["status"] for k in IDS], [
+            "peer_mismatch", "registration_mismatch", "duplicate_class", "opening_mismatch",
+            "committee_mismatch", "authorized", "recovery_only"])
+        self.assertFalse(result["models"][IDS[5]]["paidAdmissionConfirmed"])
+        self.assertEqual(len(result["models"][IDS[0]]["byPeer"]), 4)
+
+    def test_registration_authorization_and_tir_are_separate(self):
+        for p in self.peers:
+            for i in (0, 2, 4):
+                p.responses[IDS[i]]["model"].update(registeredTirInventoryRoot=None, containerBinding=None)
+            for i in (3, 5):
+                p.responses[IDS[i]]["model"]["containerBinding"] = None
+            p.responses[BASE]["model"].update(authorized=False, miningAuthorized=False)
+        result = self.inspect()
+        self.assertTrue(result["allSevenRegistered"])
+        self.assertTrue(result["allSixAuthorized"])
+        self.assertEqual(result["routes"]["non_tir"], IDS[0:6:2])
+        self.assertEqual(result["routes"]["tir_unbound"], [IDS[3], IDS[5]])
+        self.assertEqual(result["boundTirCount"], 1)
+        self.assertEqual(result["paidAdmissionCount"], 1)
+        self.assertFalse(result["complete"])
+
+    def test_root_mismatch_and_mislabelled_base_are_local(self):
+        self.peers[1].classes[1]["artifactRoot"] = h(310)
+        self.peers[2].classes[3]["classId"] = h(311)
+        for p in self.peers:
+            p.classes[-1]["isBaseClass"] = False
+        result = self.inspect()
+        self.assertEqual(result["registeredCount"], 4)
+        self.assertEqual(result["models"][BASE]["status"], "base_mismatch")
+        self.assertEqual(result["models"][IDS[1]]["status"], "peer_mismatch")
+        self.assertEqual(result["models"][IDS[3]]["status"], "peer_mismatch")
+        self.assertEqual(result["paidAdmissionCount"], 4)
+
+    def test_missing_activation_cannot_be_inferred_from_other_positive_fields(self):
+        for p in self.peers:
+            for doc in p.responses.values():
+                del doc["commonAdmissionActive"]
+        result = self.inspect()
+        self.assertEqual(result["models"][IDS[0]]["status"], "activation_unknown")
+        self.assertEqual(result["authorizedNonBaseCount"], 0)
+        self.assertEqual(result["boundTirCount"], 6)
+        self.assertTrue(result["allSevenRegistered"])
+        self.assertFalse(result["complete"])
+
+    def test_base_observation_required_even_when_all_six_authorized(self):
+        for failure in ("point_mismatch", "peer_mismatch", "missing_model", "not_found"):
+            with self.subTest(failure=failure):
+                peers = [Peer(i) for i in range(4)]
+                for peer in peers:
+                    if failure == "point_mismatch":
+                        peer.responses[BASE]["selectedBlock"] = h(310)
+                    elif failure == "peer_mismatch":
+                        peer.responses[BASE]["model"]["authorized"] = peer.index == 0
+                    elif failure == "missing_model":
+                        peer.responses[BASE]["model"] = None
+                    else:
+                        peer.responses[BASE] = lambda: dict(available=True, found=False)
+                result = inspect_fleet(peers, h(2), IDS, MANIFEST)
+                self.assertTrue(result["allSixPaidAdmissions"])
+                self.assertTrue(result["allSevenRegistered"])
+                self.assertEqual(result["models"][BASE]["status"], failure)
+                self.assertFalse(result["recoveryBaseObserved"])
+                self.assertFalse(result["complete"])
+
+    def test_effective_opening_requires_complete_typed_fields(self):
+        for key, value in (("artifactRoot", None), ("registrationRef", h(0)), ("descriptor", 1),
+                           ("kernelContract", "abc"), ("generation", True), ("generation", 0),
+                           ("generation", 2**64), ("generation", "1")):
+            with self.subTest(key=key, value=value):
+                peers = [Peer(i) for i in range(4)]
+                for peer in peers:
+                    opening = peer.responses[IDS[0]]["model"]["effectiveAdmissionOpening"]
+                    opening[key] = value
+                    peer.responses[IDS[1]]["model"]["effectiveAdmissionOpening"] = dict(artifactRoot=h(31))
+                result = inspect_fleet(peers, h(2), IDS, MANIFEST)
+                self.assertEqual(result["paidAdmissionCount"], 4)
+                self.assertEqual(result["models"][IDS[0]]["status"], "unknown")
+                self.assertEqual(result["models"][IDS[1]]["status"], "unknown")
+                self.assertEqual(result["hex64Compatibility"], "not_checked")
+                self.assertFalse(result["complete"])
+
+    def test_four_or_first_four_of_eight_local_nodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes = []
+            for i in range(8):
+                path = Path(tmp) / str(i)
+                path.mkdir()
+                nodes.append(dict(ports=dict(json=21000+i), argv=[f"--appdir={path}"]))
+            for count in (4, 8):
+                self.assertEqual(observer_ports(nodes[:count]), list(range(21000, 21004)))
+            with self.assertRaises(ValueError):
+                observer_ports(nodes[:5])
+            nodes[-1]["ports"]["json"] = 21000
+            with self.assertRaises(ValueError):
+                observer_ports(nodes)
+
+    @unittest.skipUnless(os.getenv("T12_EPOCH_ROOT"), "optional historical four-peer observation")
+    def test_roles92_four_old_views_without_activation(self):
+        raw = (Path(os.environ["T12_EPOCH_ROOT"]) / "fence-1235/roles92/live.json").read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), "6d006905070959d9b7c5ab50dbc7d1648d186dde0157299e98509df8da40b70a")
+        capture = json.loads(raw)
+        self.assertEqual(set(capture), set("abcd"))
+        point = dict(block=capture["a"]["first"]["sink"], daa=30757, nowDaa=30758)
+        previous = None
+        for i, node in enumerate(capture.values()):
+            ids = expected_ids(sorted(node["admission"]))
+            peer = Peer(i)
+            peer.responses = {key: reply["data"] for key, reply in node["admission"].items()}
+            peer.responses[""] = node["governance"]["data"]
+            rows = {key: read_admission(peer, key, point) for key in ["", *ids]}
+            self.assertTrue(all(row["commonAdmissionActive"] is None and not row["authorityEnrolled"]
+                                for row in rows.values()))
+            self.assertTrue(all(rows[k]["model"]["effectiveAdmissionYes"] is None
+                                and rows[k]["model"]["miningAuthorized"] is False for k in ids))
+            self.assertEqual([k[:8] for k in ids if rows[k]["model"]["registeredTirInventoryRoot"]],
+                             ["7a2616b4", "b4a2ba78", "f7e45711"])
+            self.assertEqual([k[:8] for k in ids if rows[k]["model"]["containerBinding"]], ["7a2616b4"])
+            if previous is not None:
+                self.assertEqual(rows, previous)
+            previous = rows
+
+    def test_import_generation_change_invalidates_whole_observation(self):
+        def changed():
+            self.peers[0].epoch += 1
+            return dict(available=False, found=False)
+        self.peers[0].responses[IDS[-1]] = changed
+        with self.assertRaisesRegex(ValueError, "generation changed"):
+            self.inspect()
+
+
+if __name__ == "__main__":
+    unittest.main()
