@@ -1039,9 +1039,16 @@ enum MiningCmd {
     /// Watch one assignment and slot for the authorized G14 replay, public Final or funded award.
     #[cfg(unix)]
     FollowPaidClaim {
-        /// Assignment ID or successor-of:<certified predecessor cohort authority>.
+        /// Assignment ID, successor-of:<authority>, or successor-of-job:<earlier series index>.
         #[arg(long)]
-        assignment: paid_submission::assignment::Assignment,
+        assignment: String,
+        /// Pinned Individual series, required only for successor-of-job.
+        #[arg(long)]
+        series_manifest: Option<std::path::PathBuf>,
+        #[arg(long)]
+        series_sha256: Option<String>,
+        #[arg(long)]
+        series_outbox: Option<std::path::PathBuf>,
         #[arg(long)]
         request: std::path::PathBuf,
         #[arg(long)]
@@ -4575,17 +4582,24 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::continuous_awards::review(ctx, peers, first_claim, second_claim, shared_exec, recovered_original.as_deref(), observed_award.as_deref()).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::FollowPaidClaim { assignment, request, output_packet, watch_until_daa, inspect_authority }) => Box::pin(async move {
+        Command::Mining(MiningCmd::FollowPaidClaim { assignment, series_manifest, series_sha256, series_outbox,
+            request, output_packet, watch_until_daa, inspect_authority }) => Box::pin(async move {
+            let selector = paid_submission::miner_series::follower::Selector::load(
+                &assignment, series_manifest, series_sha256, series_outbox, ctx.paid_devnet.is_some(),
+            )?;
+            let grant = misaka_cli::paid_hex64::AssignmentClaimAuthorization::load(&request)
+                .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
+            selector.check_grant(&grant)?;
             if inspect_authority {
-                let grant = misaka_cli::paid_hex64::AssignmentClaimAuthorization::load(&request)
-                    .map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
                 let opening = grant.job_opening().map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
                 let inputs = grant.inspect_funding().map_err(|e| CliError::new(exit::GENERIC, e.to_string()))?;
                 let stage = if grant.award { "award" } else if grant.actor.is_some() { "replay" } else { "final" };
-                println!("{}", serde_json::json!({"assignment":assignment,"slot":grant.slot,"stage":stage,"actor":grant.actor,"fundingInputs":inputs,"jobOpening":opening}));
+                let mut report = serde_json::json!({"slot":grant.slot,"stage":stage,"actor":grant.actor,"fundingInputs":inputs,"jobOpening":opening});
+                selector.describe(&mut report);
+                println!("{report}");
                 return Ok(());
             }
-            paid_submission::selected_replay::follow(ctx, assignment, &request, &output_packet, watch_until_daa).await
+            paid_submission::selected_replay::follow(ctx, selector, grant, &output_packet, watch_until_daa).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::ReviewG14Claim { pinned_block, claim, require_original, final_marker }) => Box::pin(async move {

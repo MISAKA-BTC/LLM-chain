@@ -11,6 +11,9 @@ use std::{
 
 const MAX_ASSIGNMENTS: usize = 4096;
 
+#[path = "series_follower.rs"]
+pub(crate) mod follower;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Series {
@@ -323,6 +326,74 @@ fn reserve_job_inputs(
 #[path = "series_award_receipts.rs"]
 mod award_receipts;
 
+/// Read the same successor record as Assignment::resolve without creating it.
+/// Every retained pin, including a job with no Original, is checked before it
+/// can be used as the predecessor of another job.
+fn checked_assignment(
+    state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2, genesis: Hash64,
+    selector: Assignment, registration: &Path, pin: Option<&AssignmentPin>,
+) -> Result<Hash64, crate::CliError> {
+    let assignment = match selector {
+        Assignment::Exact(id) => id,
+        Assignment::Successor { successor_of } => {
+            let Some([id, authority, _]) = state.tb1_cohort_successor(successor_of).map_err(error)? else {
+                return Err(error("recorded successor absent on selected branch"));
+            };
+            let name = blake2b_simd::blake2b(b"registration.json").to_hex();
+            let path = registration.with_file_name(format!(".palw-successor-{name}.json"));
+            let saved = signing_journal::read::<serde_json::Value>(&path, 1024)?;
+            if saved != Some(serde_json::json!({"genesis":genesis,"predecessor":successor_of,"assignment":id,"authority":authority}))
+                || state.tb1_cohort_authority(id).map_err(error)? != Some(authority)
+            {
+                return Err(error("retained successor differs from selected assignment or authority"));
+            }
+            id
+        }
+    };
+    if let Some(pin) = pin {
+        check_assignment_pin(pin, assignment, state.tb1_cohort_authority(assignment).map_err(error)?)?;
+    }
+    Ok(assignment)
+}
+
+fn check_assignment_pin(pin: &AssignmentPin, assignment: Hash64, authority: Option<Hash64>) -> CliResult {
+    if pin.assignment != assignment || Some(pin.authority) != authority {
+        return Err(error("retained job pin differs from selected assignment or authority"));
+    }
+    Ok(())
+}
+
+fn job_binding(
+    assignment: SeriesAssignment, miner: &Path, inputs: &MinerInputs, provider: Option<std::net::SocketAddr>,
+) -> Result<serde_json::Value, crate::CliError> {
+    Ok(serde_json::json!({
+        "assignment": assignment, "minerPath": miner, "provider": provider,
+        "registration": signing_journal::digest(&inputs.registration_bytes)?,
+        "miner": signing_journal::digest(&inputs.miner_bytes)?,
+        "signers": inputs.signer_bytes.as_ref().map(signing_journal::digest).transpose()?
+    }))
+}
+
+/// Never repair permissions on an existing job. Create new directories with
+/// no group/other access even when the launcher's umask would allow it.
+fn prepare_job_directory(path: &Path) -> CliResult {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Ok(()) => {
+            // An unusually restrictive mask can remove owner bits as well.
+            let meta = path.symlink_metadata().map_err(error)?;
+            if !meta.is_dir() { return Err(error("new miner job directory was replaced")); }
+            if meta.permissions().mode() & 0o777 != 0o700 {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(error)?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(error(e)),
+    }
+    follower::directory_id(path)?;
+    Ok(())
+}
+
 pub(crate) async fn run(
     ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
@@ -334,9 +405,22 @@ pub(crate) async fn run(
     let base = manifest.parent().unwrap_or(Path::new("."));
     if inspect_rewards {
         let checkpoint = checkpoint.ok_or_else(|| error("reward review requires an authorized checkpoint"))?;
-        return award_receipts::inspect(ctx, &series, outbox, checkpoint).await;
+        return award_receipts::inspect(ctx, &series, base, signing_journal::digest(&bytes)?, outbox, checkpoint).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
+    if series.assignments.iter().any(|job| matches!(job.assignment, SeriesAssignment::Prior { .. })) {
+        follower::directory_id(&root)?;
+    }
+    // Reject insecure retained jobs before archive recovery, authority
+    // inspection or a signature for an earlier job. No creation in preflight.
+    for job in &series.assignments {
+        let directory = root.join(job.assignment.directory_name());
+        match directory.symlink_metadata() {
+            Ok(_) => { follower::directory_id(&directory)?; }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(error(e)),
+        }
+    }
     let target=series.follow_on.as_ref().map(|goal|Target::load(base,&root,series.genesis,goal)).transpose()?;
     let binding=serde_json::json!({"manifestSha256":follow_on::sha(&bytes),"genesis":series.genesis,
         "target":target.as_ref().map(|t|t.identity()),"workingDirectory":std::env::current_dir().map_err(error)?});
@@ -479,12 +563,7 @@ pub(crate) async fn run(
         .map_err(|why| error(format!("another miner series owns this outbox: {why}")))?;
     let manifest_digest = signing_journal::digest(&bytes)?;
     let bindings = pending.iter().map(|(assignment, miner, inputs, provider, _)| {
-        Ok(serde_json::json!({
-            "assignment": assignment, "minerPath": miner, "provider": provider,
-            "registration": signing_journal::digest(&inputs.registration_bytes)?,
-            "miner": signing_journal::digest(&inputs.miner_bytes)?,
-            "signers": inputs.signer_bytes.as_ref().map(signing_journal::digest).transpose()?
-        }))
+        job_binding(*assignment, miner, inputs, *provider)
     }).collect::<Result<Vec<_>, crate::CliError>>()?;
     signing_journal::retain(&root.join("miner-series-authority.json"),
         &serde_json::json!({"version":1, "genesis":series.genesis,
@@ -525,7 +604,7 @@ pub(crate) async fn run(
         let mut prior=Vec::new();
         for (index,(selector, miner, inputs, provider,guard)) in pending.into_iter().enumerate() {
             let dir = root.join(selector.directory_name());
-            fs::create_dir_all(&dir).map_err(error)?;
+            prepare_job_directory(&dir)?;
             fs::File::open(&root).and_then(|parent| parent.sync_all()).map_err(error)?;
             let output = dir.join("original.json");
             let assignment=match selector.resolve(index,&prior) {
@@ -731,6 +810,39 @@ mod tests {
         assert!(parse(vec![]).validate(false).is_err());
         assert!(parse(vec![job(id, "a"), job(id, "b")]).validate(false).is_err());
         assert!(parse(vec![job(id, "a"), job(Hash64::from_u64_word(1), "b")]).validate(false).is_ok());
+    }
+
+    #[test]
+    fn miner_creates_private_job_directories_and_never_repairs_existing_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let path = root.join("job");
+        let mode = || path.symlink_metadata().unwrap().permissions().mode() & 0o777;
+        prepare_job_directory(&path).unwrap();
+        assert_eq!(mode(), 0o700);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+        prepare_job_directory(&path).unwrap();
+        assert_eq!(mode(), 0o750);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(prepare_job_directory(&path).is_err());
+        assert_eq!(mode(), 0o770);
+        let alias = root.join("alias");
+        symlink(&path, &alias).unwrap();
+        assert!(prepare_job_directory(&alias).is_err());
+        assert_eq!(mode(), 0o770);
+    }
+
+    #[test]
+    fn missing_original_cannot_lend_another_jobs_selected_authority() {
+        let id = Hash64::from_u64_word;
+        let pin: AssignmentPin = serde_json::from_value(serde_json::json!({
+            "genesis":id(1),"assignment":id(2),"authority":id(3)
+        })).unwrap();
+        assert!(check_assignment_pin(&pin, id(2), Some(id(3))).is_ok());
+        assert!(check_assignment_pin(&pin, id(4), Some(id(3))).is_err());
+        assert!(check_assignment_pin(&pin, id(2), Some(id(4))).is_err());
+        assert!(check_assignment_pin(&pin, id(2), None).is_err());
     }
 
     #[test]

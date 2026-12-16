@@ -121,8 +121,14 @@ pub(super) async fn reconnect_follower(ctx: &Ctx, previous: &wallet::NodeView) -
     }
 }
 
-pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, request: &Path, output: &Path, until: u64) -> CliResult {
-    let auth = AssignmentClaimAuthorization::load(request).map_err(error)?;
+/// Only a wait that ended before assignment resolution may be reopened by
+/// a local pin. All later stages keep their existing per-tip suppression.
+fn revisit_after_pin(waiting: bool, pending: impl FnOnce() -> Result<bool, CliError>) -> Result<bool, CliError> {
+    Ok(waiting && !pending()?)
+}
+
+pub(crate) async fn follow(ctx: &Ctx, selector: super::miner_series::follower::Selector,
+    auth: AssignmentClaimAuthorization, output: &Path, until: u64) -> CliResult {
     let slot = auth.slot;
     let mut saved: Option<SignedStage> = match File::open(output) {
         Ok(file) => Some(serde_json::from_reader(file).map_err(error)?),
@@ -136,6 +142,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, r
     let mut court_handoff = None;
     let mut inspected_duty = None;
     let mut last_tip = None;
+    let mut waiting_for_pin = false;
     loop {
         let tip = match worker_sink(&node).await {
             Ok(tip) => tip,
@@ -153,12 +160,22 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, r
         };
         if last_tip == Some(tip) {
             tokio::time::sleep(Duration::from_millis(500)).await;
+            if revisit_after_pin(waiting_for_pin, || selector.waiting_for_miner(node.params.genesis.hash))? {
+                // Re-fetch the tip and its authenticated carriage, including
+                // the original watch deadline, before acting on the new pin.
+                last_tip = None;
+            }
             continue;
         }
         let (view, head) = selected_carriage(&node, tip).await?;
         last_tip = Some(tip);
         if head.daa_score >= until {
             return Err(error("assignment watch reached its DAA limit"));
+        }
+        waiting_for_pin = selector.waiting_for_miner(node.params.genesis.hash)?;
+        if waiting_for_pin {
+            cached_close = None;
+            continue;
         }
         let Some(assignment) = selector.resolve(&view.state, node.params.genesis.hash, output)? else {
             cached_close = None;
@@ -222,6 +239,7 @@ pub(crate) async fn follow(ctx: &Ctx, selector: super::assignment::Assignment, r
             }
             continue;
         };
+        selector.verify_claim(&node, &view, assignment, close, claim, intake.original_block).await?;
         if auth.award && let Some((reservation, expires_at, released)) = view.state.qf1_expired_award(claim) {
             let body = qf1_source_body(&node, &view.state, intake.original_block).await?;
             let job = Moe2AwardReference::from_transactions(body.transactions.iter()).map_err(|why| error(why.reason()))?;
@@ -496,6 +514,14 @@ async fn follow_final(
 #[cfg(test)]
 mod short_close_tests {
     use super::*;
+
+    #[test]
+    fn same_tip_reopens_only_the_unsigned_predecessor_wait() {
+        assert!(!revisit_after_pin(true, || Ok(true)).unwrap());
+        assert!(revisit_after_pin(true, || Ok(false)).unwrap());
+        assert!(revisit_after_pin(true, || Err(error("changed authority"))).is_err());
+        assert!(!revisit_after_pin(false, || panic!("resolved work cannot be reopened by a pin")).unwrap());
+    }
 
     #[test]
     fn waits_for_selected_freeze_until_original_deadline_and_recovers_after_it() {
