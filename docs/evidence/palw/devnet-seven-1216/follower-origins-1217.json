@@ -1,0 +1,105 @@
+{
+  "scope": "T12 isolated paid session selected follower evidence. Offline, no signing, no deployment.",
+  "source": "28e61374b2b324b0f3d1f1e80dc01f59f3f1c95a",
+  "ready": false,
+  "diagnosticsOnly": true,
+  "activePlan32Changed": false,
+  "rustBuild": false,
+  "priorGap": "Summary receipts alone did not attest to the six original follower outputs. An initial implementation accepted another Job at capture if the wrapper and count matched.",
+  "reviewFix": "Require six distinct workers and launches, pinned request, final stdout record and digest, replay packet and selected key, retained carrier group and execution reference. Final and award may observe an existing on-chain result without a local signed packet.",
+  "limits": [
+    "Structural signature presence only. Native verification and four-node observation are required.",
+    "Source generation and regression do not establish native or active plan32 compatibility.",
+    "Natural award, lock, settlement, recovery, two consecutive unattended Claims and public eligibility remain unproven."
+  ],
+  "mac": {
+    "logs": {
+      "offline-76": {
+        "exit": 0,
+        "logSHA256": "b05d6805cfe12978a206bbb45bfeb10394d2f10acfd732c0f12220c10d2abada"
+      },
+      "sourcecheck-121a": {
+        "exit": 0,
+        "logSHA256": "56fd609eafc77ad7d1630edbe02afa76a15258761511ad670ca69192139e2a21"
+      },
+      "origins121a": {
+        "exit": 0,
+        "logSHA256": "f4307e4893eeba33ef7b9ac53b50086dcff7557228972eb0ea72c9c7d994d7f0"
+      },
+      "origins121b": {
+        "exit": 0,
+        "logSHA256": "810c509f7971ff40b0f845ca66dfb3310f79e8026c545a316a1402a2afda1f5c"
+      },
+      "envelope50": {
+        "exit": 2,
+        "logSHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "resultSHA256": "5e57912c1ddc4fe4fd6120c52ae06c112f070136035550acea9b47323c8e3e05",
+    "suites": {
+      "drills/isolated-resident-controller/timing": {
+        "ran": 52,
+        "complete": true,
+        "skipped": [],
+        "failed": [],
+        "elapsedNs": 120748458
+      },
+      "drills/tests": {
+        "ran": 423,
+        "complete": true,
+        "skipped": [],
+        "failed": [],
+        "elapsedNs": 5695364042
+      },
+      "ops": {
+        "ran": 399,
+        "complete": true,
+        "skipped": [],
+        "failed": [],
+        "elapsedNs": 15947531792
+      }
+    },
+    "sourceOnly": {
+      "generatorSHA256": "cc3569f5fea349bd91b7171b569d63589ffebe91463fb77bd831d15a44c35c18",
+      "files": 30,
+      "reviewModules": 11,
+      "controls": 6,
+      "entrypoints": 3,
+      "modifiedAdapterRejected": true,
+      "modifiedLedgerRejected": true,
+      "nativeSource": "28e61374b2b324b0f3d1f1e80dc01f59f3f1c95a"
+    },
+    "capacity": {
+      "observedUtc": "2026-12-16T18:26:27.194455+00:00",
+      "bounds": {
+        "peakNodesBytes": 9328541696,
+        "largestDrawdownBytes": 3441618944,
+        "laneBytes": 2483027968,
+        "lanes": 4,
+        "requiredMemoryBytes": 27801159936,
+        "estimatedMemoryBytes": 27144193310,
+        "memoryMarginBytes": -656966626,
+        "requiredDiskBytes": 32177635910,
+        "freeDiskBytes": 38828871680,
+        "diskMarginBytes": 6651235770,
+        "belowMinimum": true
+      },
+      "sha256": "43a35aef293e9c50b457b4f0f500fe3c6db2aff70d747f97db6778e28461abf5"
+    }
+  },
+  "linux": {
+    "directory": "review121",
+    "archiveSHA256": "22c82ada0b5ad550b775db9c134db6a66881e4cb1a4409269d56f02d5fe0172c",
+    "ops": {
+      "ran": 105,
+      "exit": 0,
+      "sha256": "0424367923ba29d2da5c45c138c3214f2ff0799a9fc3ec223451799e92897181"
+    },
+    "drills": {
+      "ran": 157,
+      "exit": 0,
+      "sha256": "239daca543be9dbf4efd5185f88ac3b66241d7049a6bf1dd0347e76a19ad4065"
+    }
+  },
+  "performanceChange": false
+}
