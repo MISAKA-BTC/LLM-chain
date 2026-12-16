@@ -1,0 +1,179 @@
+"""Bounded live observations for one admitted two-job Devnet miner.
+
+A diagnostic cannot authorize another job, extend the controller deadline,
+or decide unattended acceptance. Start only with the launcher's in-memory
+prepare() and confirm_decisions() results.
+"""
+from concurrent.futures import Future
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from threading import Lock, Thread
+import time
+
+from paid_autonomous_four import checked_file, publish_review, required_pairs, rpc
+from paid_model_admission_fleet import BASE
+from paid_model_settlement import inspect_prepared
+from palw_fleet_pin import selected
+from protected_claim_observation import hash64, require, unsigned
+
+
+class RewardWatch:
+    def __init__(self, directory, manifest, profile, nodes, commands, review, admission):
+        models = required_pairs(profile)
+        require(len(models) == 1 and BASE not in models and admission is not None
+                and set(admission['models']) == models, 'expected one admitted paid model')
+        self.model, = models
+        miners = [(w, cmd) for w, cmd in zip(manifest['workers'], commands, strict=True)
+                  if w['command'] == 'mine-paid-series']
+        require(len(miners) == 1 and miners[0][0]['modelIds'] == [self.model]*2
+                and profile['modelJobCounts'][self.model] == 2, 'expected one two-job miner')
+        worker, command = miners[0]
+        self.command = command.copy()
+        self.binary = checked_file(manifest['workerBinary'])
+        self.outbox = Path(worker['outbox']).resolve(strict=True)
+        require(command[0] == review[0] == self.binary and 'review-continuous-awards' in review
+                and command[-6:] == ['mining', 'mine-paid-series', '--manifest', checked_file(worker['manifest']),
+                                     '--outbox', self.outbox], 'different prepared miner')
+        # Older CLI builds do not bind reward queries to a peer identity.
+        help_text = subprocess.check_output([self.binary, 'mining', 'mine-paid-series', '--help'],
+                                            timeout=10, stdin=subprocess.DEVNULL, text=True)
+        require(all(flag in help_text for flag in ('--inspect-rewards', '--expected-reward-peer', '--checkpoint')),
+                'worker lacks peer-pinned reward inspection')
+        self.identities = [(n['peer'], n['importEpoch']) for n in admission['nodes']]
+        require(len(self.identities) == len({p for p, _ in self.identities}) == 4, 'invalid starting observers')
+        self.start = hash64(admission['point']['block'])
+        self.manifest, self.profile, self.nodes = manifest, profile, nodes
+        self.commands, self.review = commands, review
+        self.base = directory / 'reward-observations'
+        self.base.mkdir(mode=0o700)
+        digest = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        publish_review(self.base / 'start.json', dict(qualification=False, sourceCommit=manifest['sourceCommit'],
+                       genesis=profile['genesis'], model=self.model, workerStartBlock=self.start,
+                       observers=self.identities, launchManifestCanonicalSha256=digest,
+                       workerSha256=manifest['workerBinary']['sha256'], seriesSha256=worker['manifest']['sha256']))
+        self.lock = Lock()
+        self.closed = self.truncated = False
+        self.partial = None
+        self.child = self.pending = self.last = self.report = None
+        self.next_read = self.count = self.total = 0
+
+    def check_start(self, peers, snapshot, report):
+        require([(n['peer'], n['importEpoch']) for n in snapshot['nodes']] == self.identities,
+                'observer or import generation changed')
+        headers = [selected(peer, self.start) for peer in peers]
+        require(all(h == headers[0] for h in headers), 'different worker-start header')
+        if report is not None:
+            e = report['evidence']
+            require(all(unsigned(headers[0]['blue']) < unsigned(e[k]['registrationBlue'])
+                        for k in ('first', 'second')), 'award predates worker start')
+
+    def read_only(self, argv):
+        expected = self.command.copy()
+        expected[expected.index('--rpc')+1] = argv[argv.index('--rpc')+1]
+        require(argv[0] == self.binary and ((argv[:-5] == expected and
+                argv[-5:-3] == ['--inspect-rewards', '--expected-reward-peer'] and argv[-2] == '--checkpoint') or
+                (argv[:-4] == self.review and argv[-4::2] == ['--first-claim', '--second-claim'])),
+                'unexpected observation command')
+        with self.lock:
+            require(not self.closed and self.child is None, 'inactive or overlapping observer')
+            self.child = proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                               stderr=subprocess.DEVNULL)
+        try:
+            data, _ = proc.communicate(timeout=120)
+            require(proc.returncode == 0, 'native observation failed')
+            return data
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+            with self.lock:
+                self.child = None
+
+    def _sample(self, future):
+        try:
+            sinks = {hash64(rpc(self.nodes[i], 'getBlockDagInfo')['sink']) for i in self.profile['observationNodes']}
+            require(len(sinks) == 1, 'observers not at common tip')
+            block, = sinks
+            require(checked_file(self.manifest['workerBinary']) == self.binary, 'worker binary changed')
+            report = self.report
+            row = inspect_prepared(self.manifest, report, block, self.profile, self.nodes, self.commands, session=self)
+            if report is not None:
+                row['awardReview'] = report
+            else:
+                jobs = row['nativeReadings'][0]['quote']['seriesJobs']
+                if len(jobs) == 2 and all(j['status'] == 'awarded' for j in jobs):
+                    a, b = [hash64(j['claim']) for j in jobs]
+                    # Keep the stable native reading even if the controller
+                    # stops the separate review before its process returns.
+                    with self.lock:
+                        require(not self.closed, 'observer closed')
+                        self.partial = row.copy()
+                    try:
+                        raw = self.read_only([*self.review, '--first-claim', a, '--second-claim', b])
+                        report = json.loads(raw)
+                        require([report['evidence'][k]['claim'] for k in ('first', 'second')] == [a, b],
+                                'unexpected award order')
+                    except Exception as exc:
+                        report = None
+                        row['awardReviewError'] = type(exc).__name__
+                    # Keep this observation diagnostic. Re-pin the review and
+                    # receipts together at the next common point before credit.
+            future.set_result((row, report))
+        except Exception as exc:
+            # Never store command lines, authority inputs or CLI stderr.
+            future.set_result((dict(qualification=False, error=type(exc).__name__), None))
+
+    def _collect(self):
+        if self.pending is None or not self.pending.done():
+            return
+        row, self.report = self.pending.result()
+        self.pending = self.partial = None
+        self._record(row)
+
+    def _record(self, row):
+        # Keep transitions, not a disk history of unchanged tips.
+        if 'error' in row:
+            state = row['error']
+        else:
+            q = row['nativeReadings'][0]['quote']
+            state = (row['scope'], row.get('awardReviewError'), q['seriesJobs'], q['claims'])
+        if state != self.last:
+            size = len(json.dumps(row).encode()) + 1
+            if self.total + size > 16 << 20 or self.count >= 256:
+                # Do not terminate miners or their existing duties on a
+                # diagnostic quota. A truncated record cannot qualify.
+                self.truncated = True
+                publish_review(self.base / 'truncated.json', dict(qualification=False, observations=self.count,
+                               reason='observation_limit', recordedBytes=self.total))
+                return
+            publish_review(self.base / f'{self.count:03}.json', row)
+            self.total += size
+            self.count += 1
+            self.last = state
+
+    def tick(self):
+        self._collect()
+        now = time.monotonic()
+        if self.closed or self.truncated or self.pending is not None or now < self.next_read:
+            return
+        if not (self.outbox / 'miner-series-authority.json').is_file():
+            return
+        self.next_read = now + 15
+        self.pending = Future()
+        Thread(target=self._sample, args=(self.pending,), daemon=True).start()
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            if self.child is not None:
+                self.child.kill()
+                self.child.wait()
+        self._collect()
+        if self.partial is not None:
+            self._record(self.partial)
+            self.partial = None

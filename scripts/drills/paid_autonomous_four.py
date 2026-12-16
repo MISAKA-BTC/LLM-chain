@@ -943,6 +943,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
     admission = None
     delayed_claim = None
     resources = ExitStack()
+    reward_watch = None
     last_review_tip = None
     retry_after = 0
     verifier = None
@@ -1036,6 +1037,9 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     break
                 require(time.monotonic() < deadline, 'no common worker-start checkpoint')
                 time.sleep(.5)
+        if timing and report is None and 'fleetRoots' not in pin:
+            from paid_session_rewards import RewardWatch
+            reward_watch = RewardWatch(timing.directory.parent, timing.fleet, pin, nodes, workers, review, admission)
         if delay is not None:
             resources.enter_context(delay)
         for index, command in enumerate(workers):
@@ -1056,6 +1060,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             healthy()
             if timing and (report is None or 'fleetRoots' in pin):
                 timing.check_capture()
+            if reward_watch is not None:
+                reward_watch.tick()
             if reorg is not None:
                 reorg.sample()
             if restart is not None:
@@ -1209,13 +1215,17 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 raise exc from save_error
         raise
     finally:
-        processes = ([verifier] if verifier is not None else []) + roles + children
-        for child in processes:
-            if child.poll() is None:
-                child.terminate()
-        for child in processes:
-            child.wait()
-        resources.close()
+        try:
+            if reward_watch is not None:
+                reward_watch.close()
+        finally:
+            processes = ([verifier] if verifier is not None else []) + roles + children
+            for child in processes:
+                if child.poll() is None:
+                    child.terminate()
+            for child in processes:
+                child.wait()
+            resources.close()
 
 
 def start_timing(directory, manifest, pin, workers, report):

@@ -749,6 +749,113 @@ class PaidFourFixture(unittest.TestCase):
         self.assertNotIn('outbox', (root / 'manifest.json').read_text())
         self.assertFalse((root / 'award-report.json').exists())
 
+    def watch_args(self):
+        self.relative_series()
+        pin, nodes, _, commands, _, review = self.prepare()
+        start = dict(models=pin['modelDecisions'], point=dict(block='e'*128),
+                     nodes=[dict(peer=str(i), importEpoch=1) for i in range(4)])
+        return self.root, self.manifest, pin, nodes, commands, review, start
+
+    def test_reward_watch_requires_peer_pinning_before_worker_start(self):
+        from paid_session_rewards import RewardWatch
+        args = self.watch_args()
+        with patch.object(launch.subprocess, 'check_output', return_value='--inspect-rewards --checkpoint'):
+            with self.assertRaisesRegex(ValueError, 'peer-pinned'):
+                RewardWatch(*args)
+        self.assertFalse((self.root / 'reward-observations').exists())
+
+    def start_watch(self):
+        from paid_session_rewards import RewardWatch
+        args = self.watch_args()
+        with patch.object(launch.subprocess, 'check_output',
+                          return_value='--expected-reward-peer --inspect-rewards --checkpoint'):
+            watch = RewardWatch(*args)
+        self.addCleanup(watch.close)
+        self.assertNotIn('outbox', (watch.base / 'start.json').read_text())
+        return watch, args[-1]
+
+    def test_reward_watch_rejects_new_import_and_earlier_registration(self):
+        watch, start = self.start_watch()
+        with patch('paid_session_rewards.selected', return_value=dict(blue=45)):
+            watch.check_start(range(4), start, None)
+            review = dict(evidence=dict(first=dict(registrationBlue=45), second=dict(registrationBlue=46)))
+            with self.assertRaisesRegex(ValueError, 'predates'):
+                watch.check_start(range(4), start, review)
+            start['nodes'][2]['importEpoch'] += 1
+            with self.assertRaisesRegex(ValueError, 'generation'):
+                watch.check_start(range(4), start, None)
+
+    def test_reward_watch_limits_storage_and_rechecks_after_awards(self):
+        watch, _ = self.start_watch()
+        jobs = [dict(status='awarded', claim=c*128) for c in 'ab']
+        review = dict(evidence=dict(first=jobs[0], second=jobs[1]))
+        def snapshot(*args, **kwargs):
+            return dict(scope='diagnostic' if args[1] is None else 'pair', qualification=False,
+                        nativeReadings=[dict(quote=dict(claims=[], seriesJobs=jobs))])
+        with (patch('paid_session_rewards.rpc', return_value=dict(sink='a'*128)),
+              patch('paid_session_rewards.inspect_prepared', side_effect=snapshot) as inspect,
+              patch.object(watch, 'read_only', return_value=json.dumps(review)) as native):
+            journal = watch.outbox / 'miner-series-authority.json'
+            saved = journal.with_suffix('.fixture')
+            journal.rename(saved)
+            watch.tick()
+            self.assertIsNone(watch.pending)
+            saved.rename(journal)
+            for _ in range(3):
+                watch.next_read = 0
+                watch.tick()
+                watch.pending.result(timeout=3)
+            watch.close()
+            watch.tick()
+            self.assertEqual(inspect.call_count, 3)
+            self.assertEqual(inspect.call_args.args[1], review)
+            self.assertIs(inspect.call_args.kwargs['session'], watch)
+            self.assertEqual(native.call_count, 1)
+            self.assertEqual(watch.count, 2)
+            self.assertFalse(launch.read(watch.base / '001.json')['qualification'])
+
+    def test_reward_watch_quota_stops_only_observation(self):
+        watch, _ = self.start_watch()
+        watch.total = 16 << 20
+        watch._record(dict(error='timeout', qualification=False))
+        watch.tick()
+        self.assertIsNone(watch.pending)
+        self.assertFalse(launch.read(watch.base / 'truncated.json')['qualification'])
+
+    def test_reward_watch_preserves_reading_on_stop_during_review(self):
+        from threading import Event
+        watch, _ = self.start_watch()
+        jobs = [dict(status='awarded', claim=c*128) for c in 'ab']
+        row = dict(scope='diagnostic', qualification=False,
+                   nativeReadings=[dict(quote=dict(claims=[], seriesJobs=jobs))])
+        entered, finish = Event(), Event()
+        def pause(argv):
+            entered.set()
+            finish.wait(3)
+            raise ValueError('interrupted')
+        with (patch('paid_session_rewards.rpc', return_value=dict(sink='a'*128)),
+              patch('paid_session_rewards.inspect_prepared', return_value=row),
+              patch.object(watch, 'read_only', side_effect=pause)):
+            watch.tick()
+            try:
+                self.assertTrue(entered.wait(3))
+                watch.close()
+                self.assertEqual(launch.read(watch.base / '000.json'), row)
+            finally:
+                finish.set()
+            watch.pending.result(timeout=3)
+
+    def test_reward_watch_records_failure_without_argv_and_never_invokes_miner(self):
+        watch, _ = self.start_watch()
+        with self.assertRaisesRegex(ValueError, 'unexpected observation'):
+            watch.read_only(watch.command)
+        (watch.outbox / 'miner-series-authority.json').touch()
+        with patch('paid_session_rewards.rpc', side_effect=RuntimeError('private-input')):
+            watch.tick()
+            watch.pending.result(timeout=3)
+            watch.close()
+            self.assertEqual(launch.read(watch.base / '000.json'), dict(error='RuntimeError', qualification=False))
+
     def test_single_model_capture_rejects_changed_job_scope_before_writing(self):
         from paid_model_admission_fleet import BASE
         self.relative_series()

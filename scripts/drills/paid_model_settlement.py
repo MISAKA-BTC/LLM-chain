@@ -175,7 +175,7 @@ def inspect(manifest, report, block):
     return inspect_prepared(manifest, report, block, profile, nodes, commands, same_session=False)
 
 
-def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_session=True):
+def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_session=True, session=None):
     """Reuse the launcher's prepared commands without repeating key-authority inspection."""
     models = required_pairs(profile)
     require(models, 'settlement requires explicit modelIds')
@@ -189,6 +189,9 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(PaidPeerRpc('127.0.0.1', n['ports']['json'], timeout=10))) for n in observers]
         before = pin(peers, block, profile)
+        if session is not None:
+            require(same_session, 'live reviews require matching observers')
+            session.check_start(peers, before, report)
         checkpoint = str(before['checkpoint']['daa']) + ':' + block
         for r in reviews.values():
             e = r['evidence']
@@ -212,7 +215,9 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
                 argv = list(cmd)
                 argv[argv.index('--rpc')+1] = f"127.0.0.1:{n['ports']['borsh']}"
                 argv += ['--inspect-rewards', '--expected-reward-peer', node['peer'], '--checkpoint', checkpoint]
-                quotes.append(json.loads(subprocess.check_output(argv, timeout=120, stdin=subprocess.DEVNULL)))
+                raw = (session.read_only(argv) if session is not None else
+                       subprocess.check_output(argv, timeout=120, stdin=subprocess.DEVNULL))
+                quotes.append(json.loads(raw))
             runs.append((digest, worker['modelIds'], quotes))
         after = pin(peers, block, profile)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
