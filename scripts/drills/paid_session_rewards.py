@@ -125,6 +125,8 @@ class RewardWatch:
         self.partial = None
         self.child = self.pending = self.last = self.report = None
         self.next_read = self.count = self.total = 0
+        self.retry_at = None
+        self.retry_used = False
 
     def check_start(self, peers, snapshot, report):
         require([(n['peer'], n['importEpoch']) for n in snapshot['nodes']] == self.identities,
@@ -201,17 +203,20 @@ class RewardWatch:
                         row['awardReviewError'] = type(exc).__name__
                     # Keep this observation diagnostic. Re-pin the review and
                     # receipts together at the next common point before credit.
-            future.set_result((row, report))
+            future.set_result((row, report, False))
         except Exception as exc:
             # Never store command lines, authority inputs or CLI stderr.
-            future.set_result((dict(qualification=False, error=type(exc).__name__), None))
+            moved = self.external_review and report is not None and isinstance(exc, TipMoved)
+            future.set_result((dict(qualification=False, error=type(exc).__name__), None, moved))
 
     def _collect(self):
         if self.pending is None or not self.pending.done():
             return
-        row, self.report = self.pending.result()
+        row, self.report, moved = self.pending.result()
         self.pending = self.partial = None
         self._record(row)
+        if moved and not self.retry_used:
+            self.retry_at = time.monotonic() + .5
 
     def _record(self, row):
         # Keep transitions, not a disk history of unchanged tips.
@@ -238,14 +243,24 @@ class RewardWatch:
         self.settled = (not self.truncated and row.get('settledClaims') == 2
                         and not row.get('additionalClaims') and 'awardReview' in row)
 
-    def tick(self):
+    def tick(self, *, reviewed_poll=False):
         self._collect()
         now = time.monotonic()
-        if self.closed or self.truncated or self.pending is not None or now < self.next_read:
+        if self.closed or self.truncated or self.pending is not None:
+            return
+        retry = now < self.next_read
+        if retry and (not reviewed_poll or self.retry_at is None or now < self.retry_at):
             return
         if not (self.outbox / 'miner-series-authority.json').is_file():
             return
-        self.next_read = now + 15
+        if self.supplied is not None and (self.settled or self.frontier_reached or time.monotonic_ns() >= self.deadline_ns):
+            return
+        # Only poll_pair checks the holder frontier. Keep the original regular
+        # schedule and never give an early retry a retry of its own.
+        self.retry_at = None
+        self.retry_used = retry
+        if not retry:
+            self.next_read = now + 15
         self.pending = Future()
         report = self.supplied if self.external_review else self.report
         Thread(target=self._sample, args=(self.pending, report), daemon=True).start()
@@ -277,7 +292,7 @@ class RewardWatch:
             return False
         if time.monotonic_ns() >= self.deadline_ns:
             return False
-        self.tick()
+        self.tick(reviewed_poll=True)
         return True
 
     def observe_pair(self, guard, at_frontier):

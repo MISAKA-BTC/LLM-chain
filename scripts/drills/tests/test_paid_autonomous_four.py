@@ -910,6 +910,78 @@ class PaidFourFixture(unittest.TestCase):
             self.assertFalse(watch.poll_pair(lambda: False))
             tick.assert_not_called()
 
+    def test_reviewed_tip_move_retries_once_without_shifting_regular_reads(self):
+        from paid_session_rewards import TipMoved
+        from paid_model_settlement import NativeReadFailed
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        report = dict(workerStartBlock=watch.start, outcome='four_node_award_overlap', evidence={}, peers=[])
+        with (patch('paid_session_rewards.time.monotonic', return_value=100) as now,
+              patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)),
+              patch('paid_session_rewards.inspect_prepared',
+                    side_effect=[TipMoved(), TipMoved(), TipMoved(), NativeReadFailed(), TipMoved()]) as inspect):
+            watch.tick()
+            watch.pending.result(timeout=3)
+            now.return_value = 101
+            watch.tick()
+            now.return_value = 102
+            watch.tick()
+            self.assertIsNone(watch.pending, 'diagnostics must keep the normal interval')
+            watch.supply_pair(report, 10**10)
+
+            def poll(at, launches):
+                now.return_value = at
+                self.assertTrue(watch.poll_pair(lambda: False))
+                if watch.pending is not None:
+                    watch.pending.result(timeout=3)
+                self.assertEqual(inspect.call_count, launches)
+
+            poll(102, 2)
+            poll(102, 2)  # collect the failure before starting the short wait
+            poll(102.49, 2)
+            poll(102.5, 3)
+            poll(103, 3)
+            poll(116.99, 3)
+            poll(117, 4)
+            poll(117, 4)
+            poll(118, 4)  # an ordinary native failure gets no quick retry
+            poll(132, 5)
+            poll(132, 5)
+            now.return_value = 133
+            self.assertFalse(watch.poll_pair(lambda: True))
+            self.assertFalse(watch.poll_pair(lambda: False))
+            self.assertEqual(inspect.call_count, 5)
+            self.assertFalse(watch.settled)
+
+    def test_reviewed_retry_never_extends_deadline_or_carries_over_diagnostic(self):
+        from paid_session_rewards import TipMoved
+        from paid_model_settlement import NativeReadFailed
+        watch, _ = self.start_watch()
+        watch.external_review = True
+        with (patch('paid_session_rewards.time.monotonic', return_value=100) as now,
+              patch('paid_session_rewards.rpc', return_value=dict(sink='b'*128)),
+              patch('paid_session_rewards.inspect_prepared', side_effect=[TipMoved(), NativeReadFailed(), TipMoved()]) as inspect):
+            watch.tick()
+            watch.pending.result(timeout=3)
+            watch.supply_pair(dict(workerStartBlock=watch.start, outcome='four_node_award_overlap',
+                                   evidence={}, peers=[]), 10**10)
+            watch.poll_pair(lambda: False)
+            watch.pending.result(timeout=3)
+            watch.poll_pair(lambda: False)
+            now.return_value = 101
+            watch.poll_pair(lambda: False)
+            self.assertIsNone(watch.pending)
+            self.assertEqual(inspect.call_count, 2)
+            now.return_value = 115
+            watch.poll_pair(lambda: False)
+            watch.pending.result(timeout=3)
+            watch.poll_pair(lambda: False)
+            now.return_value = 116
+            with patch('paid_session_rewards.time.monotonic_ns', return_value=watch.deadline_ns):
+                self.assertFalse(watch.poll_pair(lambda: False))
+            self.assertIsNone(watch.pending)
+            self.assertEqual(inspect.call_count, 3)
+
     def test_observer_waits_for_pending_review_and_rejects_late_result(self):
         from concurrent.futures import Future
         watch, _ = self.start_watch()
