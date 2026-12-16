@@ -3750,32 +3750,23 @@ impl ConsensusApi for Consensus {
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(_) = &self.config.params.palw_consensus_mode else {
             return Ok(false);
         };
-        let before = self.lkg_virtual_state.load();
-        let complete = || {
-            self.virtual_processor
-                .pruning_import_status()
-                .map_err(|error| error.to_string())
-                .map(|(session, stable)| (stable && session.active.is_none()).then_some(session.epoch))
-        };
-        let import_before = complete()?;
-        let snapshot = self.virtual_processor.palw_v2_gc_reader_state_v1();
-        let after = self.lkg_virtual_state.load();
-        let stable = import_before.is_some()
-            && import_before == complete()?
-            && before.ghostdag_data.selected_parent == after.ghostdag_data.selected_parent
-            && before.daa_score == after.daa_score;
-        let now = after.daa_score;
-        palw_material_hold::material_owed_from_snapshot_v1(stable, after.ghostdag_data.selected_parent, snapshot, |state| {
-            kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(state, &self.config.params, claim, now)
-        })
+        self.selected_material_owed(claim).map(|(owed, _)| owed)
     }
 
     fn palw_material_gc_pinned_v1(&self, claim: Hash64) -> Result<bool, String> {
-        self.material_reorg_pinned(claim, false)
+        self.material_reorg_pinned(claim, false).map(|observation| observation.0)
     }
 
     fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
-        self.material_reorg_pinned(claim, true)
+        self.material_reorg_pinned(claim, true).map(|observation| observation.0)
+    }
+
+    fn palw_material_gc_observed_v1(
+        &self,
+        claim: Hash64,
+        recheck: bool,
+    ) -> Result<kaspa_consensus_core::api::PalwMaterialGcObservationV1, String> {
+        self.material_reorg_pinned(claim, recheck)
     }
 
     fn palw_material_income_hold_until_v1(&self, claim: kaspa_hashes::Hash64) -> Option<u64> {

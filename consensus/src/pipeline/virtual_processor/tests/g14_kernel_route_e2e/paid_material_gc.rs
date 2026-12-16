@@ -95,6 +95,11 @@ pub(super) async fn measure(archive: &WireNode, peer: &WireNode, root: &Path, cf
         node.palw_claim_detail_v1(claim).unwrap();
         assert_eq!(node.palw_material_retention_owed_v1(claim).unwrap(), held);
         assert_eq!(node.palw_material_gc_pinned_v1(claim).unwrap(), held);
+        let point = Some((tip, node.get_virtual_daa_score()));
+        let basis = if held { "selected" } else { "clear" };
+        for recheck in [false, true] {
+            assert_eq!(node.palw_material_gc_observed_v1(claim, recheck), Ok((held, point, basis)));
+        }
         if held {
             serve_held_interval(archive, &backend, network, claim, &data, &bytes);
             check_wire_opening(peer, cfg, &new_backend(), network, claim, row, tip).await;

@@ -80,6 +80,12 @@ async fn material_retention_api_cold_import_and_parent_mismatch_recover_to_healt
     assert!(net.config.params.palw_material_income_active_at(now));
     let unknown = Hash64::from_bytes([0xF9; 64]);
     let read = || consensus.palw_material_retention_owed_v1(unknown);
+    let check_unavailable = || {
+        let error = read().unwrap_err();
+        for recheck in [false, true] {
+            assert_eq!(consensus.palw_material_gc_observed_v1(unknown, recheck).unwrap_err(), error);
+        }
+    };
     let original_import = vp.pruning_meta_stores.read().import_session().unwrap();
     assert!(original_import.active.is_none());
     assert!(vp.pruning_meta_stores.read().try_pruning_utxoset_stable_flag().unwrap());
@@ -92,6 +98,7 @@ async fn material_retention_api_cold_import_and_parent_mismatch_recover_to_healt
         *store = store.clone_with_new_cache(CachePolicy::Count(16));
     }
     assert!(read().is_err(), "cold native state is unknown, not absent");
+    check_unavailable();
     {
         let (_, state) = vp.palw_state_v2_store.read().load_tip_cached(&net.bundle.state).unwrap().unwrap();
         assert!(state.claim(&unknown).is_none());
@@ -105,6 +112,7 @@ async fn material_retention_api_cold_import_and_parent_mismatch_recover_to_healt
     assert_eq!(read(), Ok(false));
     consensus.set_pruning_utxoset_stable_flag(false).unwrap();
     assert!(read().is_err(), "an incomplete import cannot authorize GC");
+    check_unavailable();
     consensus.set_pruning_utxoset_stable_flag(true).unwrap();
     assert_eq!(read(), Ok(false), "stable recovery must not leave the API permanently held");
 
@@ -119,6 +127,7 @@ async fn material_retention_api_cold_import_and_parent_mismatch_recover_to_healt
         vp.db.write(batch).unwrap();
     }
     assert!(read().is_err(), "an active import remains unknown even with a stable flag");
+    check_unavailable();
     importing.active = None;
     {
         let mut batch = rocksdb::WriteBatch::default();
@@ -135,6 +144,7 @@ async fn material_retention_api_cold_import_and_parent_mismatch_recover_to_healt
     assert_ne!(other_virtual.ghostdag_data.selected_parent, original_virtual.ghostdag_data.selected_parent);
     virtual_stores.write().state.set(Arc::new(other_virtual)).unwrap();
     assert!(read().is_err(), "a resident state from a different selected parent is unknown");
+    check_unavailable();
     virtual_stores.write().state.set(original_virtual).unwrap();
     assert_eq!(read(), Ok(false), "restoring a healthy resident generation re-enables GC");
 }

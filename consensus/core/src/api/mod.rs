@@ -246,6 +246,11 @@ pub enum ChainAncestorSliceV1 {
     LocalUnavailable(String),
 }
 
+/// Local GC decision, the selected sink and virtual DAA used by the deciding
+/// check (when known), and its diagnostic basis. A reversible pin can come
+/// from a different block. Only the bool authorizes retention or release.
+pub type PalwMaterialGcObservationV1 = (bool, Option<(Hash64, u64)>, &'static str);
+
 /// Abstracts the consensus external API
 #[allow(unused_variables)]
 pub trait ConsensusApi: Send + Sync {
@@ -1422,6 +1427,12 @@ pub trait ConsensusApi: Send + Sync {
     /// planning pass if the expensive native reversible view must be rebuilt.
     fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
         self.palw_material_gc_pinned_v1(claim)
+    }
+
+    /// Observe the same single decision without attempting a separate tip read.
+    fn palw_material_gc_observed_v1(&self, claim: Hash64, recheck: bool) -> Result<PalwMaterialGcObservationV1, String> {
+        let pinned = if recheck { self.palw_material_gc_recheck_v1(claim)? } else { self.palw_material_gc_pinned_v1(claim)? };
+        Ok((pinned, None, "unattributed"))
     }
 
     /// Coherent signed service terms, recovery state and native payment/tail
@@ -4467,3 +4478,26 @@ pub trait ConsensusApi: Send + Sync {
 }
 
 pub type DynConsensus = Arc<dyn ConsensusApi>;
+
+#[test]
+fn material_gc_observation_preserves_legacy_dispatch_without_guessing_a_tip() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Legacy(AtomicUsize);
+    impl ConsensusApi for Legacy {
+        fn palw_material_gc_pinned_v1(&self, claim: Hash64) -> Result<bool, String> {
+            assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 0);
+            Ok(claim == Hash64::from_u64_word(1))
+        }
+        fn palw_material_gc_recheck_v1(&self, claim: Hash64) -> Result<bool, String> {
+            assert_eq!(self.0.fetch_add(1, Ordering::Relaxed), 1);
+            assert_eq!(claim, Hash64::from_u64_word(1));
+            Err("new planning pass required".into())
+        }
+    }
+    let api = Legacy::default();
+    let claim = Hash64::from_u64_word(1);
+    assert_eq!(api.palw_material_gc_observed_v1(claim, false), Ok((true, None, "unattributed")));
+    assert_eq!(api.palw_material_gc_observed_v1(claim, true), Err("new planning pass required".into()));
+    assert_eq!(api.0.load(Ordering::Relaxed), 2);
+}

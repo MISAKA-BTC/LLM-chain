@@ -3,6 +3,7 @@
 //! reversible native journals once per view, including merged sibling blocks.
 use super::*;
 use kaspa_consensus_core::{
+    api::PalwMaterialGcObservationV1,
     palw_bond_budget_v1::{PALW_BUDGET_TABLE_CONSUMER_CONTRACT_V1, PALW_BUDGET_TABLE_MATERIAL_INCOME_V1, PalwMaterialIncomeV1},
     palw_material_release_recovery_v2::PALW_MATERIAL_RELEASE_RECOVERY_TABLE_V2,
     palw_monetary_material_v1::PALW_MONETARY_MATERIAL_TABLE_V1,
@@ -103,6 +104,30 @@ impl Pins {
 }
 
 impl Consensus {
+    /// Called only in ConsensusV2 mode. Attribute the decision to the very
+    /// snapshot checked here, even if the virtual view moves on return.
+    pub(super) fn selected_material_owed(&self, claim: Hash64) -> Result<(bool, (Hash64, u64)), String> {
+        let before = self.lkg_virtual_state.load();
+        let complete = || {
+            self.virtual_processor
+                .pruning_import_status()
+                .map_err(|error| error.to_string())
+                .map(|(session, stable)| (stable && session.active.is_none()).then_some(session.epoch))
+        };
+        let import_before = complete()?;
+        let snapshot = self.virtual_processor.palw_v2_gc_reader_state_v1();
+        let after = self.lkg_virtual_state.load();
+        let stable = import_before.is_some()
+            && import_before == complete()?
+            && before.ghostdag_data.selected_parent == after.ghostdag_data.selected_parent
+            && before.daa_score == after.daa_score;
+        let now = after.daa_score;
+        let owed = palw_material_hold::material_owed_from_snapshot_v1(stable, after.ghostdag_data.selected_parent, snapshot, |state| {
+            kaspa_consensus_core::palw_da_rcore_v1::palw_capture_owed_v1(state, &self.config.params, claim, now)
+        })?;
+        Ok((owed, (after.ghostdag_data.selected_parent, now)))
+    }
+
     fn material_reorg_cut(&self) -> Result<Cut, String> {
         let (session, stable) = self.virtual_processor.pruning_import_status().map_err(|e| e.to_string())?;
         if !stable || session.active.is_some() {
@@ -121,13 +146,13 @@ impl Consensus {
         })
     }
 
-    pub(super) fn material_reorg_pinned(&self, claim: Hash64, recheck: bool) -> Result<bool, String> {
+    pub(super) fn material_reorg_pinned(&self, claim: Hash64, recheck: bool) -> Result<PalwMaterialGcObservationV1, String> {
         let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &self.config.params.palw_consensus_mode
         else {
-            return Ok(false);
+            return Ok((false, None, "inactive"));
         };
-        if self.palw_material_retention_owed_v1(claim)? {
-            return Ok(true);
+        if let (true, point) = self.selected_material_owed(claim)? {
+            return Ok((true, Some(point), "selected"));
         }
         let _pruning = self.pruning_lock.blocking_read();
         let cut = self.material_reorg_cut()?;
@@ -214,8 +239,11 @@ impl Consensus {
             cached.complete = Some((cut, inventory, volatile));
         }
         let (cut, inventory, _) = cached.complete.as_ref().unwrap();
+        // The inventory includes reversible siblings and pending headers.
+        // Its sink identifies the evaluation cut, not a particular sibling.
+        let point = Some((cut.sink, cut.daa));
         if inventory.claims.contains(&claim) {
-            return Ok(true);
+            return Ok((true, point, "reversible"));
         }
         let boundary_daa = self.headers_store.get_daa_score(cut.boundary).map_err(|e| e.to_string())?;
         let snapshot = self.virtual_processor.palw_v2_gc_reader_state_v1();
@@ -247,6 +275,6 @@ impl Consensus {
         if !pinned && *cut != self.material_reorg_cut()? {
             return Err("material GC reversible view changed".into());
         }
-        Ok(pinned)
+        Ok((pinned, point, if pinned { "reversible_window" } else { "clear" }))
     }
 }

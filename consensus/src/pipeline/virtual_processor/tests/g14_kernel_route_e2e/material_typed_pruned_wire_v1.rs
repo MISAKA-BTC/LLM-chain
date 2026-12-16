@@ -921,6 +921,11 @@ fn measure_retention_expiry(
     assert_eq!(native.palw_material_retention_owed_v1(displaced), Ok(false));
     assert_eq!(native.palw_material_gc_pinned_v1(displaced), Ok(true));
     assert_eq!(native.palw_material_gc_pinned_v1(orphan), Ok(false));
+    for recheck in [false, true] {
+        let (held, point, basis) = native.palw_material_gc_observed_v1(displaced, recheck).unwrap();
+        assert!(held && matches!(basis, "reversible" | "reversible_window"));
+        assert_eq!(point, Some((native.get_sink(), native.get_virtual_daa_score())));
+    }
     let janitor = kaspad_lib::palw_retention::PalwRetentionJanitor::new(
         target.manager.clone(), dir.clone(), horizon, cfg.params.palw_rcore_plus_fence(),
     );
