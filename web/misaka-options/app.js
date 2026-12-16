@@ -3872,18 +3872,17 @@ function pagePosition() {
     result.textContent = JSON.stringify(action);
   });
   const output = $('#positionResult');
-  let generation = 0;
-  $('#positionAccount').addEventListener('submit', async event => {
+  const accountForm = $('#positionAccount');
+  const beginRead = window.MisakaPositionRead.track(accountForm, output);
+  accountForm.addEventListener('submit', async event => {
     event.preventDefault();
-    const run = ++generation;
+    const current = beginRead();
     const params = Object.fromEntries(new FormData(event.target));
     output.textContent = 'Reading selected parent…';
     try {
-      const { sink: parent } = await rpc('getSink', {});
-      const view = await rpc('getMoe3Position', { ...params, parent, bondTxid: '', bondIndex: 0 });
-      if (view.parent !== parent || view.model !== params.model.toLowerCase() || view.quantityProfile !== 'MOE3' || view.decimals !== 8) {
-        throw new Error('POSITION response differs from the requested parent, model or quantity profile');
-      }
+      const account = await window.MisakaPositionRead.read(rpc, params, current);
+      if (!account || !current()) return;
+      const { parent, view } = account;
       function quantity(value) {
         if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,38})$/.test(value) || BigInt(value) >= (1n << 128n)) {
           throw new Error('Invalid POSITION atom quantity');
@@ -3891,7 +3890,7 @@ function pagePosition() {
         const digits = value.padStart(9, '0');
         return digits.slice(0, -8) + '.' + digits.slice(-8);
       }
-      if (generation === run) output.textContent = [
+      if (current()) output.textContent = [
         (view.settlement ? 'Latest balance  ' : 'Balance  ') + quantity(view.balanceAtoms) + ' POSITION',
         ...(view.settlement ? [
           'Market status  ' + view.settlement.status,
@@ -3905,7 +3904,7 @@ function pagePosition() {
         'Next owner nonce  ' + view.nextNonce, 'Parent  ' + parent, 'State root  ' + view.root,
       ].join('\n');
     } catch (err) {
-      if (generation === run) output.textContent = err.diagnostic ? JSON.stringify(err.diagnostic, null, 2) : err.message;
+      if (current()) output.textContent = window.MisakaPositionRead.describe(err);
     }
   });
 }
