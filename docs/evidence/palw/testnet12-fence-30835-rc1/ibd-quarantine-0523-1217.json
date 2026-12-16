@@ -1,0 +1,108 @@
+{
+  "observedJst": "2026-12-17T05:23:52+09:00",
+  "scope": [
+    "T12-IBD-001",
+    "T12-PRUNE-005"
+  ],
+  "linuxCandidate": "03e8bfcfe5eebb34cb34dd606b4b7a34edba1d09",
+  "leaseCommit": "d09c1c98deb742b88ba87f97346e28048423409c",
+  "auditCommit": "d7ac84b9d8e6365637c1dfd56f024d48f33e4db0",
+  "mac": {
+    "counterRed": {
+      "logSha256": "6e1506ce32f8efe2eb3d6998f67f22819433ecc52782a1011731928869908d20",
+      "exit": 1,
+      "tests": 47,
+      "failures": 19
+    },
+    "counterGreen": {
+      "logSha256": "7aaa576ecaf1aa012b38fd61411bb47074a684d1365315b567665d3e4fcdceec",
+      "exit": 0,
+      "tests": 52,
+      "failures": 0
+    },
+    "generationRed": {
+      "logSha256": "87f80d04b167a8b0cb9d6b2229c77476c8d24313fc61a4e8989f138f3414c971",
+      "exit": 1,
+      "tests": 53,
+      "failures": 2
+    },
+    "generationGreen": {
+      "logSha256": "16a3d6e6823d9135ce4b7d20565e2084f8fdfdf7b7380521604129c1fea8201a",
+      "exit": 0,
+      "tests": 53,
+      "failures": 0
+    },
+    "offline84": {
+      "tests": [
+        417,
+        430,
+        52
+      ],
+      "exit": 0,
+      "sha256": "f2bd686dea908a54dc264f4b171ddeeea01b9c67cde95b78d4933e0de82728e6",
+      "overlap": true
+    },
+    "plan32": {
+      "candidate": "106253615",
+      "observedUtc": "2026-12-16T20:23:35.234857+00:00",
+      "bounds": {
+        "peakNodesBytes": 9328541696,
+        "largestDrawdownBytes": 3441618944,
+        "laneBytes": 2483027968,
+        "lanes": 4,
+        "requiredMemoryBytes": 27801159936,
+        "estimatedMemoryBytes": 27144193310,
+        "memoryMarginBytes": -656966626,
+        "requiredDiskBytes": 32177635910,
+        "freeDiskBytes": 38860484608,
+        "diskMarginBytes": 6682848698,
+        "belowMinimum": true
+      },
+      "newPaidClaims": 0,
+      "started": false
+    }
+  },
+  "linux": {
+    "directory": "seat5/quarantine133",
+    "inputSha256": "0bb60980de9237b80982d22d5df9856582743203680894f28e6657037f6b4c59",
+    "tests": 53,
+    "exit": 0,
+    "logSha256": "5db7ec0382c617ff3e0fbf99314cce7e8fdaecd37763f3add721c38608c2f05b",
+    "retry": "First comparison incorrectly used resume113/interrupted.json (decl-* map), TypeError. Used review126a/result.json for r113-*.",
+    "replaySha256": "0f5510510fc8dc6912313757214759e30129ec334a5dad3cc72dd302a6fa2b95",
+    "replay": [
+      {
+        "name": "r113-receiver",
+        "leases": 3539,
+        "sha256": "c2bb7dc53e1488658a664bc69635f236ddd718bbd174ca4fdbb446c307ce1a67"
+      },
+      {
+        "name": "r113-source",
+        "leases": 2475,
+        "sha256": "1d1caa9a22689fb1d86c9162215f5e245248a06419807dd2f0611312e2586af5"
+      }
+    ],
+    "receiptsUnchanged": true,
+    "priorImportRecoveryRejected": true,
+    "inMemoryBadCountersRejected": 4,
+    "observer": {
+      "unit": "t12-observe133-03e8bfcfe.service",
+      "sha256": "f121d5201fda6dbd8211fb32465115e1af06856e4db13ccee88063fb9d3e8bd7",
+      "pinnedSha256": "c97a708f0cb40f16fad2cfb06712dd2d70d3367e2584b847ab88b4312aae0900",
+      "inputCheck": "pass",
+      "loopbackOwnerFixture": "pass",
+      "state": "waiting for resume127c",
+      "observedBoots": 0,
+      "requiredBoots": 2,
+      "scope": "startup RPC samples and shutdown records only"
+    },
+    "typesExit": 0,
+    "rust40": "compiling",
+    "bodyResume": "pending",
+    "realOver320MiB": false,
+    "participationRestored": false,
+    "publicJoinVerified": false
+  },
+  "performanceComparison": null,
+  "deployed": false
+}
