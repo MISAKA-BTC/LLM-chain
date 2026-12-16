@@ -484,3 +484,10 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - audit-kk7gsnx9（13:19、指示書 b4147cf8aabccc9c57113b0c76a25a303a745dedaed84cec9d8e2e2162a2a354）。jobs89の旧版41件はseat5 FALLBACK 30件、IBM REAL 11件、全件がクラス凍結によるWork拒否。受理に数えない。候補では新規推論・提出停止、既存債務維持、自然な認可回復後の次Jobを分けて調べる。window88は資料監視再開13:10:21.630、23,988,675 Bの再読7.519秒、標本間の欠測1,443.060秒。IBM監視の凍結904.083秒を含め連続性の証拠にしない。
 - Linux 容量。終了済み02a2bf9c0の専用dep-info・時刻・所有機・リンク数・mount・開放状態で選んだ39中間ファイルのみ（2,145,029,756 B）。E/fence-1235/のarchive2.pyとarchive3.py、seat5候補ディレクトリのarchive-02a-selectとarchive-02a-retry。個別圧縮後に全展開SHAと元のSHAを比較。先行処理は /proc の一時的な読取失敗で終了1、10件処理済、11件目は原本も保全。残り29件を再選定して終了0、空き31,693,443,072→33,051,533,312 B。復元時は対象ジョブ終了・容量・排他を確認し、両archive.jsonlのnameとstatに従いSHA照合付きで元のdepsへ未存在の場合にのみ復元。固定573fed011・旧候補のバイナリ・DBは変更していない。
 - Macの今回作成した仮SST 1,578個を全件展開検査し、同一ハッシュで小さくなったものだけ圧縮を更新。repack01.logとrepack01.ndjson。8,783,454,898→7,929,016,334 B。停止時の保存は未実施。Linux監視の空きを再び圧迫しないようseat5の保存先と必要量を再評価中。
+
+## 13:34　T12-MINER-002 誤判定の訂正
+
+- **13:21の「全件がクラス凍結」は撤回**。13:24版 audit-5xwkxwzb。旧版2b67d21d6のpalw_state_v2.rs:23835–23838では、明示的なFrozenと共通受付での採掘認可不足が同じFrozenClassに集約される。ログから状態を逆算していた。41件のWork拒否とClaim未受理は維持。
+- E/fence-1235/auth90.tar（de04d5ba71d057166a1d08fa18c5b192a435e4f26a0f3561aa536e4a4b8524d3）。4台の保存資料のダイジェスト一致、41件の親状態・classesのコレクションとartifactを再検算。DAA 30,725〜30,748、29親、2クラスはすべてActive。別途、13:33に4台から取得したauth01.jsonで選択DAA 30,757、評価DAA 30,758。両クラスのauthorityEnrolled=false、authorized=false、miningAuthorized=false、effectiveAdmissionYesなし、stopped=false、burnPaused=false。これは後刻の現状であり、過去のマージ処理時点の認可不足の直接証拠ではない。通常切替でMAD2初回登録の再開、認可、署名や発効は行わない。
+- d0dc257fe は検証用差分。E/fence-1235/auth90-test01.logで2件、ops11.logでランチャー・BMR1・認可の合計11件成功。固定配布ソースは変更なし。Macの使用していない中間ファイル69件は排他・生成元・単独使用領域・内容と属性を照合して透過圧縮。B/compact19.log、空き18,856,726,528→19,517,005,824 B。
+- Linuxビルド専用の一時unitのMemoryHighを10,240→10,624→10,880 MiBへ調整。ハード上限12 GiB・swap上限1 GiB・停止ガード、稼働ノード設定・ソース・ビルド引数は維持。最初の調整前後でメモリ待ちfull avg10が20.80から0.01へ低下、13:34再び23.58となり2回目を実施。build01-throttle{1,2}.{before,after}。候補の性能改善とは扱わない。
