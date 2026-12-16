@@ -1,0 +1,129 @@
+{
+  "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "tree": "31dbdb5807c15ef5def828b2b416b87b069710f8",
+  "binary": "kaspa_consensus-ad260ac4211e788f",
+  "binarySha256": "5268007f914a977c94dae426a6220b3f35647b5fd5635a8a167efb970ce99f76",
+  "scope": "Linux RC1 private regression fixtures only. EVM sells refused for missing market. One successful withdrawal, no repeat, and exact cold reopen. Not a paid public Claim or a POSITION trade.",
+  "first": {
+    "run": "award98",
+    "source": "core/src/memory_budget.rs default total, consensus/core/src/palw_native_resource_v1/demand.rs",
+    "cgroupBytes": 805306368,
+    "logicalLimitBytes": 563714452,
+    "outstandingBytes": 949944,
+    "requestBytes": 1173106428,
+    "passedBeforeFailure": 3,
+    "outcome": "G14 reward replay FAILED after local resource refusal. Next OPV test interrupted by transient unit runtime limit.",
+    "unitResult": "timeout",
+    "unitStatus": 15,
+    "systemdRunExit": 1,
+    "misleadingTrapExit": 0,
+    "sha256": {
+      "result.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa",
+      "targets": "d89e2cbe45c0aed9a94661a40637de1c73425997b79d045d5813babf40cb4efd",
+      "run.sh": "b6b93aeef78b325cdc4f3df39bf959b541a9cc9433505dd2e62bdc2a3ac65fb7",
+      "queue.log": "01f8b4dcbe99bf62bd866f3d50b51eed4f8887f7956d4ec63fcb43e641d9707e",
+      "tests.log": "382b699144ad6f8a1adf87234cbef2070150e31b07de5e7e0ddc1c3c1a51b184",
+      "time.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "second": {
+    "run": "award99",
+    "limitBytes": 3221225472,
+    "cpuQuota": "55% then 100% at 14:43:40 UTC after observing throttling",
+    "resources": {
+      "count": 797,
+      "peakSampledBytes": 948895744,
+      "minAvailableBytes": 13274558464,
+      "minFreeDiskBytes": 192019095552,
+      "sha256": "85bc8bb2c5e4a687f98d9228938fe71e91c276041151b870e90108b1bc1631f0"
+    },
+    "outcome": "Same binary, all 13 selected. First four printed ok. OPV reached DAA 1602 in 2700 blocks and was still running when unit timed out. Changing the running unit deadline was rejected by systemd.",
+    "unitResult": "timeout",
+    "unitStatus": 143,
+    "systemdRunExit": 1,
+    "trapExit": 143,
+    "sha256": {
+      "result.exit": "9d9b18720961e9b4689fd763b85e7b6f36160ccd3a8a1c9ddc5103bb0f66c396",
+      "quota-before.txt": "9e49fc2da7257d810ecaa128c694d81fd3a25baccf70b9b6f0d1b18885e54293",
+      "targets": "d89e2cbe45c0aed9a94661a40637de1c73425997b79d045d5813babf40cb4efd",
+      "quota-after.txt": "c7f0bf241fa5f999a685a5dc990686a9c983e44f45ce88c7ca3630acd31b67fd",
+      "run.sh": "57865a0704ccbb5a962d17be1f228d84afc2eb272319449954718b338f74cbaf",
+      "samples.jsonl": "85bc8bb2c5e4a687f98d9228938fe71e91c276041151b870e90108b1bc1631f0",
+      "queue.log": "f2c97aa8a35d32079c210950e450b66ac94ed546651c7cb8a7d7882dd8b3eb3d",
+      "tests.log": "5263583e7815c61f1bc9142b0c21d7ad4958f7e51bb326d488dbb325e0e34ffb",
+      "watch.py": "f6dc27aef508be37691bc483c2b561655ce77eb17ec67146cec4455570688deb",
+      "time.log": "b5ec7579bc643c3d77a0dded109b07ce2c57aee6a1d9d516e670951c6f5b9ab9"
+    }
+  },
+  "compact": {
+    "run": "award100",
+    "limitBytes": 3221225472,
+    "cpuQuota": "100%",
+    "command": "--exact --test-threads=1 --nocapture <11 listed cases>",
+    "resources": {
+      "count": 30,
+      "peakSampledBytes": 171171840,
+      "minAvailableBytes": 13939785728,
+      "minFreeDiskBytes": 192065961984,
+      "sha256": "a7cb20a2381963c2ec3d22b6d75d2d85eb1a5f571449e45a5ea70caf2b1e44a0"
+    },
+    "result": {
+      "cases": [
+        "model::stores::palw_state_v2::prefix_history_v1::tests::paid_public_archive_survives_body_delta_pruning_and_reorg_selects_only_requested_head",
+        "pipeline::virtual_processor::tests::g14_kernel_route_e2e::canonical::g14_canonical_opv_a_copied_claim_is_refused_and_the_job_paid_once",
+        "pipeline::virtual_processor::tests::g14_kernel_route_e2e::canonical::g14_canonical_panel_a_copied_claim_is_refused_and_the_job_paid_once",
+        "pipeline::virtual_processor::tests::g14_kernel_route_e2e::g14_kernel_route_the_final_reward_is_paid_once_out_of_the_posters_escrow_across_reorg_replay_and_redemption",
+        "pipeline::virtual_processor::tests::rfc12_reserve_settlement::rfc12_reserve_drip_reorg_and_cold_restart_conserve_actual_coinbase_utxos",
+        "pipeline::virtual_processor::tests::rfc12_zero_dns_matrix::production_market_pipeline_v2::evm_market_production_actual_settlements_withdraw_once_and_cold_reopen",
+        "processes::pruning_proof::apply::parent_order_tests::checkpoint_chain_is_available_after_actual_apply_and_history_import_without_block_statuses",
+        "processes::pruning_proof::apply::parent_order_tests::checkpoint_dag_ancestor_off_the_selected_parent_chain_is_still_refused",
+        "processes::pruning_proof::apply::parent_order_tests::checkpoint_incomplete_or_corrupt_context_is_typed_local_failure_instead_of_a_false_verdict",
+        "processes::pruning_proof::apply::parent_order_tests::checkpoint_uses_level_zero_ghostdag_even_when_all_level_import_tree_takes_another_parent",
+        "processes::pruning_proof::apply::parent_order_tests::complete_proof_reconstructs_checkpoint_chain_and_mergesets_clamped_by_trusted_subdag"
+      ],
+      "passed": 11,
+      "filtered": 1635,
+      "seconds": 82.69,
+      "exit": 0,
+      "maximumRssKiB": 327264,
+      "sha256": {
+        "tests.log": "d72340a2d3dafc48bc4940fa56a09b30942df374e39bbb6b5998794d10d4431e",
+        "targets": "aa5b6d0b948fe6737182b2bd97fc33195cfd02460ae3de50a119a26dba453164",
+        "time.log": "273a50360d7ca9270037943a08cf3d6d82a6ff3faf7737055f47b5453b504b88",
+        "run.sh": "b71fbaaf1d5dbfe979865b57873db65bcc0c24620d556bb1875eb9e3c67455f5",
+        "queue.log": "49a4c6b3d1e343860970b7fd6e15f071a787087b10d5b3857430aea3d3fac342",
+        "result.exit": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+      }
+    },
+    "amountOnBranchB": {
+      "minted": 500000000,
+      "owed": 0,
+      "posterSlashedIncludingFee": 600000000
+    },
+    "nestedReserveReaderInvocations": 2,
+    "changes": "Absolute exit file. A signal or missing final receipt cannot yield successful exit. Exact same binary. No consensus or production limits changed. No performance comparison."
+  },
+  "pending": {
+    "cases": [
+      "pipeline::virtual_processor::tests::g14_kernel_route_e2e::opv_bootstrap::paid_archive_v3::rfc23s2_paid_archive_genuine_selected_receipts_same_db_restart_and_reorg",
+      "pipeline::virtual_processor::tests::g14_kernel_route_e2e::opv_bootstrap::g14_opv_bootstrap_source_fee_prepaid_final_horizon_db_replay_and_two_reorgs_pay_once"
+    ],
+    "started": false,
+    "unit": "t12-rc1-award101",
+    "plan": {
+      "queue.sh": "a7dcf8e9b3f9a5cfca39f68baf47f2775ff3afa8144428120e9469a3b05051b9",
+      "files.sha256": "cc2de0a7142843ee4fe24fe2c656eb2e7ab1f78322981cbb24621ea08a2ae745",
+      "watch.py": "31d21b7cf5d2cd7e1bb66bfb010c7e0e64119a5dcd00a04d2060668c80ad8a5a"
+    },
+    "condition": "After prior jobs are terminal, 16 GiB available, shared lock and no non-public node. Prerequisite unit exits do not imply release acceptance."
+  },
+  "replay": {
+    "at": "2026-12-17T00:17:53.914000+09:00",
+    "pid": 2140944,
+    "sampleSha256": "0d6ebc21bc65304aaebc04c177f92841c5cc622f08b65f8b6f9698174a7860af",
+    "virtualDaa": 18631,
+    "bodies": 184657,
+    "chain": 34712,
+    "syncedVerified": false
+  }
+}
