@@ -17,6 +17,13 @@ PROGRESS = re.compile(rb"IBD: Processed (\d+) block bodies \((\d+)%\)")
 END = re.compile(rb"IBD with peer (\S+) completed (successfully|with error: .+)$")
 
 
+# The previous virtual-state batch can still be resolving when SIGTERM
+# arrives. RC1 surfaces RuleError::ConsensusExiting separately from a peer
+# disconnect. Neither message certifies a clean exit or an IBD result.
+LOCAL_EXIT = b"with error: local consensus is exiting; virtual resolution was not completed"
+PEER_CLOSE = b"with error: peer connection is closed"
+
+
 def stable_epoch(status, pin, expected=None):
     epoch = status["importSessionEpoch"]
     require(type(epoch) is int and 0 < epoch < 2**64 and
@@ -50,7 +57,7 @@ def body_attempt(lines, *, peer, pin, pre_stop_bytes, previous=None):
     endpoint = peer.encode("ascii")
     started = proof = committed = ahead = done = stopped = False
     requests = []
-    disconnect_after_stop = False
+    interrupted_by = None
     for raw in lines:
         require(raw.endswith(b"\n"), "incomplete log")
         require(not offset < pre_stop_bytes < offset + len(raw), "ambiguous stop boundary")
@@ -96,15 +103,14 @@ def body_attempt(lines, *, peer, pin, pre_stop_bytes, previous=None):
                 current.update(processed=count, percent=percent)
         if b"IBD with peer " in raw and b" completed" in raw:
             match = END.search(raw)
-            require(match and not disconnect_after_stop, "ambiguous IBD result")
+            require(match and interrupted_by is None, "ambiguous IBD result")
             require(match[1] == endpoint and not done and not stopped, "unexpected peer result")
             if match[2] == b"successfully":
                 require(retry and ahead and not after_stop, "success outside retry")
                 done = True
             else:
-                require(not retry and after_stop and match[2] == b"with error: peer connection is closed",
-                        "IBD error")
-                disconnect_after_stop = True
+                require(not retry and after_stop and match[2] in (PEER_CLOSE, LOCAL_EXIT), "IBD error")
+                interrupted_by = match[2]
     require(stopped, "missing termination")
     if retry:
         require(done and previous["scope"] == "interrupted" and previous["peer"] == peer and
@@ -121,4 +127,5 @@ def body_attempt(lines, *, peer, pin, pre_stop_bytes, previous=None):
                 "no partial body transfer")
     return dict(scope="resumed" if retry else "interrupted", peer=peer, target=pin["block"],
                 logSha256=digest.hexdigest(), logBytes=offset, requests=requests,
-                disconnectAfterStop=disconnect_after_stop, ibdSuccess=done)
+                disconnectAfterStop=interrupted_by == PEER_CLOSE, localConsensusExitAfterStop=interrupted_by == LOCAL_EXIT,
+                ibdSuccess=done)

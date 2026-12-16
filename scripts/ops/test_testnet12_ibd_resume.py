@@ -33,6 +33,23 @@ class ResumeTest(unittest.TestCase):
         self.assertFalse(self.old["ibdSuccess"])
         self.assertTrue(self.read(self.complete, retry=True)["ibdSuccess"])
 
+    def test_local_virtual_resolution_exit_is_an_interruption_only_after_stop(self):
+        end = ("IBD with peer " + self.peer + " completed with error: "
+               "local consensus is exiting; virtual resolution was not completed")
+        shutdown = self.read(self.partial, shutdown=[end, self.stop])
+        self.assertTrue(shutdown["localConsensusExitAfterStop"])
+        self.assertFalse(shutdown["disconnectAfterStop"])
+        self.assertFalse(shutdown["ibdSuccess"])
+        self.assertEqual(shutdown["scope"], "interrupted")
+        for extra in ([end, end], [end, self.close], [self.close, end],
+                      [end + " extra"], [end.replace("local consensus is exiting", "local native capacity unavailable")]):
+            with self.subTest(lines=extra), self.assertRaises(ValueError):
+                self.read(self.partial, shutdown=extra + [self.stop])
+        with self.assertRaises(ValueError):
+            self.read(self.partial + [end])
+        with self.assertRaises(ValueError):
+            self.read(self.complete[:-1], retry=True, shutdown=[end, self.stop])
+
     def test_silent_ranges_do_not_prove_body_reuse(self):
         with self.assertRaises(ValueError):
             self.read(self.resumed + [self.done], retry=True)
