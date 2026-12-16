@@ -75,6 +75,32 @@ def snapshot(report):
     return at, peers, next(iter(virtual.values()))
 
 
+# Match first_raw, never_enrolled and anchored in palw_state_v2/mad2_first.rs.
+# A historical row counts even when its value is empty. The native code
+# still owns the activation anchor, predecessor and all enrollment checks.
+MAD2_EXACT = {"authority": b"mad2-authority", "registration": b"MAD2/first-registration/v1",
+              "boundary": b"MAD2/first-boundary/v1"}
+MAD2_PREFIX = {"generation": b"MAD2/generation/", "opening": b"MAD2/generation-keys/",
+               "seat": b"MAD2/service-seat/", "due": b"MAD2/service-release/", "activity": b"MAD2/member-activity/"}
+
+
+def history_counts(rows):
+    counts = {label: int(key in rows) for label, key in MAD2_EXACT.items()}
+    counts.update({label: sum(key.startswith(prefix) for key in rows) for label, prefix in MAD2_PREFIX.items()})
+    return counts
+
+
+def parent_history(row, cp):
+    if "mad2History" not in row:
+        return None
+    counts = row["mad2History"]
+    require(isinstance(counts, dict) and set(counts) == MAD2_EXACT.keys() | MAD2_PREFIX.keys()
+            and all(uint(n) for n in counts.values()) and all(counts[k] <= 1 for k in MAD2_EXACT)
+            and sum(counts.values()) <= row["count"], "invalid_mad2_history_counts")
+    return dict(parent=cp["parent"], stateRoot=cp["parentStateRoot"], counts=counts,
+                markersPresent=any(counts.values()), enrollmentEligibilityProven=False)
+
+
 def check_committee(live, cp, reasons):
     facts = live["committedParent"]
     require(isinstance(facts, list) and len(facts) == 4, "expected_four_parent_views")
@@ -200,6 +226,12 @@ def authority_summary(capture, identity, not_before, until, reasons):
                                                 "original_service_term_expired" if next_daa >= until else None),
                      serviceBondSompi=SERVICE_BOND_SOMPI,
                      candidatesAtServiceBond=probes[str(SERVICE_BOND_SOMPI)], modelAdmissions=models)
+    if "modelIds" in capture and "committedParent" in capture:
+        history = parent_history(check_committee(capture, cp, []), cp)
+        if history is not None:
+            extra["parentMad2History"] = history
+            if history["markersPresent"] and not mad["authorityEnrolled"]:
+                reasons.append("parent_mad2_history_requires_review")
     return dict(observedAt=end.isoformat(), block=cp["block"], daa=cp["daa"], virtualDaa=virtual,
                 nextDaa=next_daa, recovery=tb1["initialRecovery"]["state"], enrolled=mad["authorityEnrolled"],
                 originalServiceUntilExclusive=until, originalEnrollmentStatus=enrollment,

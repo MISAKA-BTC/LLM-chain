@@ -84,6 +84,41 @@ class CandidateObservations(unittest.TestCase):
         self.assertEqual(models[ids[2]], {"status": "unavailable"})
         self.assertIn("incomplete_model_admission_observation", result["reasons"])
 
+    def test_parent_history_is_distinct_from_current_readiness(self):
+        gate = probe.gate
+        capture = self.collect(None, [NEW])
+        summary = capture["authorityObservation"]["parentMad2History"]
+        cp = capture["before"]["checkpoint"]
+        self.assertEqual((summary["parent"], summary["stateRoot"]), (cp["parent"], cp["parentStateRoot"]))
+        self.assertIs(summary["markersPresent"], False)
+        self.assertIs(summary["enrollmentEligibilityProven"], False)
+        self.assertIsNone(gate.parent_history({"count": 1}, cp))
+        capture["committedParent"][0]["mad2History"]["authority"] = 1
+        with self.assertRaisesRegex(ValueError, "parent_views_disagree"):
+            gate.authority_summary(capture, gate.snapshot(capture["before"])[1], gate.snapshot(capture["before"])[0],
+                                   gate.ORIGINAL_SERVICE_END, [])
+
+    def test_parent_history_includes_every_service_prefix_and_exact_boundary(self):
+        gate = probe.gate
+        rows = {key: b"" for key in (b"mad2-authority", b"MAD2/first-registration/v1", b"MAD2/first-boundary/v1",
+                                    b"MAD2/generation/1", b"MAD2/generation-keys/1", b"MAD2/service-seat/1",
+                                    b"MAD2/service-release/1", b"MAD2/member-activity/1", b"MAD2/service-seat/2",
+                                    b"mad2-authority-extra", b"MAD2/first-boundary/v10")}
+        self.assertEqual(gate.history_counts(rows), dict(authority=1, registration=1, boundary=1, generation=1,
+                                                        opening=1, seat=2, due=1, activity=1))
+        capture = self.collect(None, [NEW])
+        for row in capture["committedParent"]:
+            row.update(count=len(rows), mad2History=gate.history_counts(rows))
+        at, peers, _ = gate.snapshot(capture["before"])
+        reasons = []
+        result = gate.authority_summary(capture, peers, at, gate.ORIGINAL_SERVICE_END, reasons)
+        self.assertIn("parent_mad2_history_requires_review", reasons)
+        self.assertTrue(result["parentMad2History"]["markersPresent"])
+        for invalid in (dict(seat=True), dict(authority=2), dict(due=-1), dict(other=0), dict(opening=99)):
+            with self.assertRaisesRegex(ValueError, "invalid_mad2_history_counts"):
+                gate.parent_history(dict(count=len(rows), mad2History=dict(gate.history_counts(rows), **invalid)),
+                                    capture["before"]["checkpoint"])
+
     def test_model_read_requires_matching_clock_tip_authority_and_identity(self):
         for change in (dict(selectedBlock=OLD), dict(selectedDaa=30638), dict(nowDaa=30641),
                        dict(authorityEnrolled=True, authority={}), dict(model={"model": OLD})):

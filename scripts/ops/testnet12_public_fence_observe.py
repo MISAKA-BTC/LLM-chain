@@ -127,7 +127,10 @@ def _collect_once(peers, exposures, model_ids=None):
     origin = gate.snapshot(before)
 
     def read(peer):
-        parent = committed_parent(read_committed_court_rows(peer, before["checkpoint"]))
+        rows = read_committed_court_rows(peer, before["checkpoint"])
+        parent = committed_parent(rows)
+        if model_ids:
+            parent["mad2History"] = gate.history_counts(rows)
         tb1 = read_view(peer, "tb1-committee", plan["planBorshHex"])
         parent["committee"] = {k: tb1[k] for k in ("commonRolesActivationDaa", "network", "nowDaa",
                                 "selectedTip", "selectedTipBlueScore", "initialRecovery")}
