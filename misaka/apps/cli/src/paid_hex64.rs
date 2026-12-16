@@ -620,12 +620,25 @@ pub fn prepare(params: &Params, state: &PalwChainStateV2, path: &Path) -> Result
 /// Online callers also pin the selected child that commits the supplied parent state.
 pub fn prepare_at(params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, None, None, None)
+    prepare_offline(params, state, path, pinned_block, None)
 }
 
 pub fn prepare_at_header(params: &Params, state: &PalwChainStateV2, path: &Path, header: &kaspa_rpc_core::RpcHeader)
     -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-    prepare_with_tip(params, state, path, Request::load(path)?, Some(header.hash), Some(InclusionClock::after(header.blue_score, header.daa_score)), None, None)
+    prepare_offline(params, state, path, Some(header.hash), Some(InclusionClock::after(header.blue_score, header.daa_score)))
+}
+
+fn prepare_offline(
+    params: &Params, state: &PalwChainStateV2, path: &Path, pinned_block: Option<Hash64>, clock: Option<InclusionClock>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    // No online reviewer means no suspension. Preserve the synchronous API even
+    // inside a runtime, and fail closed if an offline path ever starts waiting.
+    use std::task::{Context, Poll, Waker};
+    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None));
+    match preparation.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(result) => result,
+        Poll::Pending => Err("offline HEX64 preparation unexpectedly requires asynchronous work".into()),
+    }
 }
 
 pub async fn fetch_authenticated_body(
@@ -644,6 +657,11 @@ impl std::fmt::Display for CandidateTipChanged {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { out.write_str("selected tip changed during template review") }
 }
 impl std::error::Error for CandidateTipChanged {}
+
+fn check_candidate_sink(expected: Hash64, observed: Hash64) -> Result<(), Box<dyn std::error::Error>> {
+    if observed != expected { return Err(CandidateTipChanged.into()); }
+    Ok(())
+}
 
 /// wRPC carries this local template preparation fault as server text.
 /// Never classify capacity, unreadable storage or submission errors as retries.
@@ -676,15 +694,13 @@ async fn reviewed_candidate_clock(
                 let Some(ms) = claim_template_retry_ms(&reason, attempt) else { return Err(reason.into()) };
                 attempt += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != header.hash {
-                    return Err(CandidateTipChanged.into());
-                }
+                check_candidate_sink(header.hash, read_with_transport_retry(|| client.get_block_dag_info()).await?.sink)?;
             }
             Err(reason) => return Err(reason.into()),
         }
     };
     let block = kaspa_consensus_core::block::Block::try_from(template.block)?;
-    if read_with_transport_retry(|| client.get_block_dag_info()).await?.sink != header.hash { return Err(CandidateTipChanged.into()); }
+    check_candidate_sink(header.hash, read_with_transport_retry(|| client.get_block_dag_info()).await?.sink)?;
     if !template.is_synced || !block.header.direct_parents().contains(&header.hash)
         || block.header.blue_score <= header.blue_score || block.header.daa_score < header.daa_score
     {
@@ -1101,7 +1117,8 @@ async fn prepare_online_request(
             Some(proposal)
         } else { None }
     } else { None };
-    prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref(), gc2_proposal.as_ref())
+    Box::pin(prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref(),
+        gc2_proposal.as_ref(), Some((client, header)))).await
 }
 
 pub fn gc2_tip_mentions_slot(tip: &kaspa_consensus_core::block::Block, close: Hash64, slot: u64) -> bool {
@@ -1121,12 +1138,22 @@ impl InclusionClock {
     fn after(parent_blue: u64, parent_daa: u64) -> Self {
         Self { earliest_blue: parent_blue.checked_add(1), daa: parent_daa }
     }
+
+    fn check_inference_clock(&self, reviewed: Result<(u64, u64), Box<dyn std::error::Error>>)
+        -> Result<(), Box<dyn std::error::Error>> {
+        let (blue, daa) = reviewed?;
+        if (Some(blue), daa) != (self.earliest_blue, self.daa) {
+            return Err(CandidateTipChanged.into());
+        }
+        Ok(())
+    }
 }
 
-fn prepare_with_tip(
+async fn prepare_with_tip(
     params: &Params, state: &PalwChainStateV2, path: &Path, request: Request, pinned_block: Option<Hash64>,
     clock: Option<InclusionClock>, tip_body: Option<&kaspa_consensus_core::block::Block>,
     gc2_proposal: Option<&kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1>,
+    online: Option<(&kaspa_wrpc_client::KaspaRpcClient, &kaspa_rpc_core::RpcHeader)>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
@@ -1603,6 +1630,11 @@ fn prepare_with_tip(
                 write_replay_row(out, &serde_json::json!({"version":1,"chain":Hash64::from_bytes(chain),
                     "close":close.hash(),"slot":request.slot,"descriptor":descriptor,"attempt":hex(&attempt),
                     "inventory":registration.model_root,"inputTokens":input.tokens(),"decodeLimit":registration.decode_tokens,"eos":decoder.spec.eos,"gc2":input.gc2_journal()}))?;
+            }
+            // GC2 lookup and inventory scanning may outlive the candidate. The
+            // same sink can also gain merge parents and change either clock.
+            if let Some((client, header)) = online {
+                clock.check_inference_clock(reviewed_candidate_clock(client, params, header, &a, false).await)?;
             }
             let observation = (mine && tip_body.is_some()).then(|| {
                 let work = match &input {
@@ -2337,6 +2369,20 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn paid_inference_requires_the_reviewed_sink_blue_and_daa() {
+        let clock = InclusionClock { earliest_blue: Some(44), daa: 30 };
+        let sink = Hash64::from_u64_word(1);
+        let review_at = |observed| check_candidate_sink(sink, observed).map(|()| (44, 30));
+        clock.check_inference_clock(review_at(sink)).unwrap();
+        for review in [Ok((45, 30)), Ok((44, 31)), Ok((43, 29)), review_at(Hash64::from_u64_word(2))] {
+            assert!(clock.check_inference_clock(review).unwrap_err().is::<CandidateTipChanged>());
+        }
+        let unavailable = clock.check_inference_clock(Err("template unavailable".into())).unwrap_err();
+        assert!(!unavailable.is::<CandidateTipChanged>());
+        assert_eq!(unavailable.to_string(), "template unavailable");
+    }
 
     #[test]
     fn supplier_lot_keeps_fixed_authority_and_resolves_only_explicit_unsigned_requests() {

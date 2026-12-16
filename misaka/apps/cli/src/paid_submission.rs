@@ -2780,6 +2780,20 @@ fn submission_report(group: &[Transaction], recovered_by_follower: bool) -> Opti
     (!recovered_by_follower).then(|| serde_json::json!({"transactionIds":group.iter().map(Transaction::id).collect::<Vec<_>>() }))
 }
 
+fn check_original_send_clock(
+    reviewed_tip: Hash64, reviewed_clock: (u64, u64), sink: Hash64, clock: (u64, u64),
+) -> CliResult {
+    if sink != reviewed_tip {
+        return Err(error("selected tip changed before Original submission; recheck the signed packet"));
+    }
+    if clock != reviewed_clock {
+        // The same sink may acquire a new candidate. Re-enter the bounded
+        // saved-packet review rather than continuing a partially sent group.
+        return Err(carrier_unconfirmed("Original inclusion clock changed; recheck the signed packet"));
+    }
+    Ok(())
+}
+
 async fn submit_connected(
     node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
 ) -> CliResult {
@@ -2972,7 +2986,7 @@ async fn submit_connected(
         }
     }
     use kaspa_consensus_core::palw_tb1::qf1_original_carrier;
-    if let Some(original_tx) = native.iter().find(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
+    let original_review = if let Some(original_tx) = native.iter().find(|tx| tx.payload.starts_with(qf1_original_carrier::TAG)) {
         use kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardSource;
         let reference = Moe2AwardSource::from_transactions(&native).map_err(|e| error(e.reason()))?.reference;
         let tip = worker_sink(&node).await?;
@@ -3023,7 +3037,10 @@ async fn submit_connected(
         if worker_sink(&node).await? != tip {
             return Err(error("selected tip changed during Original review; retry the signed packet"));
         }
-    }
+        Some((header, original_tx, (blue, daa)))
+    } else {
+        None
+    };
     use kaspa_consensus_core::palw_tb1::{panel_reply_carrier, panel_mismatch};
     let approval = native.iter().find(|tx| tx.payload.starts_with(panel_reply_carrier::TAG));
     let mismatch = native.iter().find(|tx| tx.payload.starts_with(panel_mismatch::TAG));
@@ -3241,6 +3258,9 @@ async fn submit_connected(
         }
     }
     let tip = worker_sink(&node).await?;
+    if original_review.as_ref().is_some_and(|(header, _, _)| header.hash != tip) {
+        return Err(error("selected tip changed between Original and fee review; recheck the signed packet"));
+    }
     if tip == stage.pinned_block {
         check_reserved_supplier_spends(&view.state, &native)?;
     } else {
@@ -3341,6 +3361,12 @@ async fn submit_connected(
                 return Err(error(format!("EXEC parent {} moved to {sink} before carrier {id}; preserve the signed group", stage.pinned_block)));
             }
         }
+        if let Some((header, original_tx, reviewed_clock)) = &original_review {
+            // Every carrier, including fee/support carriers, relies on the
+            // Original's reviewed candidate. Reconciliation may have taken time.
+            let clock = lifecycle_inclusion_clock(node, header, original_tx).await?;
+            check_original_send_clock(header.hash, *reviewed_clock, worker_sink(node).await?, clock)?;
+        }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
             Ok(_) => return Err(error("node returned a different carrier ID")),
@@ -3388,6 +3414,19 @@ async fn submit_connected(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn original_send_keeps_reviewed_tip_and_both_candidate_clocks() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let other = Hash64::from_bytes([2; 64]);
+        let clock = (127, 98);
+        assert!(check_original_send_clock(tip, clock, tip, clock).is_ok());
+        assert_eq!(check_original_send_clock(tip, clock, other, clock).unwrap_err().code, exit::GENERIC);
+        for changed in [(128, 98), (127, 99), (126, 98), (127, 97)] {
+            assert_eq!(check_original_send_clock(tip, clock, tip, changed).unwrap_err().code,
+                exit::PAID_SUBMISSION_UNCONFIRMED);
+        }
+    }
 
     #[test]
     fn claim_group_marker_excludes_shared_supporting_and_unrelated_carriers() {
