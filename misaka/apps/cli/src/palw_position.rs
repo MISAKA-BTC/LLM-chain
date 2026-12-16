@@ -15,8 +15,9 @@ use kaspa_consensus_core::{
     tx::{Transaction, TransactionOutpoint, UtxoEntry},
 };
 use kaspa_pq_validator_core::{PALW_TX_FEE_FLOOR_SOMPI, ValidatorKey, relay_fee_for_compute_mass};
-use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi};
+use kaspa_rpc_core::{GetPalwFenceScheduleRequest, api::rpc::RpcApi, error::{DiagnosticCode, RetryClass}};
 use serde_json::Value;
+use std::future::Future;
 
 fn rpc_failure(error: kaspa_rpc_core::RpcError) -> CliError {
     let fallback = if kaspa_wrpc_client::error::rpc_error_is_connection_loss(&error) {
@@ -47,7 +48,10 @@ fn read_creator(doc: &Value) -> Result<Creator, CliError> {
     if doc["tradeFeePayeesAdmitted"].as_bool() == Some(false) {
         return Err(CliError::generic("selected market cannot resolve its registered fee recipients"));
     }
-    if doc["tradingAuthorized"].as_bool() != Some(true) || doc["market"].is_null() {
+    if doc["market"].is_null() {
+        return Err(CliError::generic("POSITION balance unknown. Check whether the MOE3 market exists and is active at this parent."));
+    }
+    if doc["tradingAuthorized"].as_bool() != Some(true) {
         return Err(CliError::generic("selected state has no authorized MOE3 market"));
     }
     match doc["creator"].as_str() {
@@ -55,6 +59,75 @@ fn read_creator(doc: &Value) -> Result<Creator, CliError> {
         Some("registered") => Ok(Creator::Registered),
         _ => Err(CliError::generic("selected market has no authenticated creator terms")),
     }
+}
+
+async fn selected_market(node: &NodeView, model: Hash64) -> Result<(Hash64, Creator), CliError> {
+    let doc = view(node, "moe3-market", model.to_string()).await?;
+    if doc["model"].as_str().and_then(|s| s.parse::<Hash64>().ok()) != Some(model) {
+        return Err(CliError::generic("selected market differs from the requested model"));
+    }
+    let parent = doc["selectedBlock"].as_str().and_then(|s| s.parse().ok())
+        .ok_or_else(|| CliError::generic("missing or invalid selected market parent"))?;
+    Ok((parent, read_creator(&doc)?))
+}
+
+async fn sink(node: &NodeView) -> Result<Hash64, CliError> {
+    Ok(node.client.get_sink().await.map_err(rpc_failure)?.sink)
+}
+
+// Only implicit-tip reads can reselect. Each attempt returns the entire set or
+// discards it. The caller checks the quote and nonce and submits outside this loop.
+async fn read_selected<T, R, S>(
+    mut parent: Hash64,
+    mut read: impl FnMut(Hash64) -> R,
+    refresh: impl FnOnce() -> S,
+) -> Result<(T, Option<Hash64>), CliError>
+where
+    R: Future<Output = Result<T, CliError>>,
+    S: Future<Output = Result<Hash64, CliError>>,
+{
+    let mut refresh = Some(refresh);
+    loop {
+        let mut error = match read(parent).await {
+            Ok(value) => return Ok((value, refresh.is_none().then_some(parent))),
+            Err(error) => error,
+        };
+        let Some(detail) = error.diagnostic.as_ref().filter(|d| d.parent == Some(parent)) else { return Err(error) };
+        if detail.code == DiagnosticCode::NotFinalized {
+            error.msg.push_str(". POSITION balance unknown. Check whether the MOE3 market exists and is active at this parent.");
+            return Err(error);
+        }
+        if detail.code != DiagnosticCode::NativeUnavailable || detail.retry != RetryClass::AfterStateChange {
+            return Err(error);
+        }
+        let Some(get_sink) = refresh.take() else { return Err(error) };
+        let next = get_sink().await?;
+        if next == parent { return Err(error); }
+        parent = next;
+    }
+}
+
+fn checked_daa(
+    read: &kaspa_rpc_core::GetPalwAcceptanceReadsResponse,
+    parent: Hash64,
+    deadline: u64,
+    expected_daa: Option<u64>,
+) -> Result<u64, CliError> {
+    if !read.available || read.sink.parse::<Hash64>().ok() != Some(parent)
+        || expected_daa.is_some_and(|daa| daa != read.virtual_daa)
+    {
+        return Err(CliError::generic("cannot confirm the refreshed POSITION parent and DAA before signing"));
+    }
+    if palw_model_sell_window_v1(read.virtual_daa, deadline) != PalwModelSellWindowV1::Live {
+        return Err(CliError::generic("order deadline outside the refreshed DAA window"));
+    }
+    Ok(read.virtual_daa)
+}
+
+async fn refreshed_daa(node: &NodeView, parent: Hash64, deadline: u64, expected: Option<u64>) -> Result<u64, CliError> {
+    // An empty acceptance read samples the sink and DAA under one virtual-state lock.
+    let read = node.client.get_palw_acceptance_reads(Default::default()).await.map_err(rpc_failure)?;
+    checked_daa(&read, parent, deadline, expected)
 }
 
 fn settlement_note(account: &kaspa_rpc_core::GetMoe3PositionResponse) -> String {
@@ -123,7 +196,7 @@ pub(crate) async fn trade(
 ) -> CliResult {
     let model: Hash64 = model.parse().map_err(|_| CliError::generic("invalid model id"))?;
     let bond = bond.map(crate::bond::parse_outpoint).transpose()?.map(PalwBondKeyV2);
-    let node = crate::wallet::connect(ctx).await?;
+    let mut node = crate::wallet::connect(ctx).await?;
     if palw_model_sell_window_v1(node.virtual_daa, deadline) != PalwModelSellWindowV1::Live {
         return Err(CliError::generic("order deadline outside the live DAA window"));
     }
@@ -138,7 +211,7 @@ pub(crate) async fn trade(
         let payer = Hash64::from_bytes(key.reward_spk_payload());
         let what = format!("Claim {whole} legacy POSITION for model {model} from {owner} into native wallet {payer}");
         let order = Order { genesis: node.params.genesis.hash, model, bond: None, deadline, side };
-        return submit(ctx, &node, &key, order, what, yes).await;
+        return submit(ctx, &mut node, &key, order, what, yes, None).await;
     }
     if matches!(side, Side::Transfer { .. } | Side::Approve { .. } | Side::TransferFrom { .. }) {
         let payer = Hash64::from_bytes(key.reward_spk_payload());
@@ -149,19 +222,23 @@ pub(crate) async fn trade(
             Side::TransferFrom { owner, nonce, .. } => (owner, payer, nonce),
             _ => unreachable!(),
         };
-        let parent = node.client.get_sink().await.map_err(rpc_failure)?.sink;
-        let request = kaspa_rpc_core::GetMoe3PositionRequest {
-            parent: parent.to_string(), model: model.to_string(), owner: owner.to_string(), spender: spender.to_string(),
-            bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
-            bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
-        };
-        let account = misaka_palw_sdk::moe3_position::read_position(&node.client, request.clone()).await.map_err(rpc_failure)?;
-        let signer_nonce = if owner == payer { account.next_nonce.clone() } else {
-            let signer = misaka_palw_sdk::moe3_position::read_position(&node.client, kaspa_rpc_core::GetMoe3PositionRequest {
-                owner: payer.to_string(), bond_txid: String::new(), bond_index: 0, ..request
-            }).await.map_err(rpc_failure)?;
-            signer.next_nonce
-        };
+        let client = &node.client;
+        let ((account, signer_nonce), refreshed) = read_selected(sink(&node).await?, |parent| async move {
+            let request = kaspa_rpc_core::GetMoe3PositionRequest {
+                parent: parent.to_string(), model: model.to_string(), owner: owner.to_string(), spender: spender.to_string(),
+                bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
+                bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
+            };
+            let account = misaka_palw_sdk::moe3_position::read_position(client, request.clone()).await.map_err(rpc_failure)?;
+            let signer_nonce = if owner == payer { account.next_nonce.clone() } else {
+                let signer = misaka_palw_sdk::moe3_position::read_position(client, kaspa_rpc_core::GetMoe3PositionRequest {
+                    owner: payer.to_string(), bond_txid: String::new(), bond_index: 0, ..request
+                }).await.map_err(rpc_failure)?;
+                if account.root != signer.root { return Err(CliError::generic("POSITION owner and signer state roots differ")); }
+                signer.next_nonce
+            };
+            Ok((account, signer_nonce))
+        }, || sink(&node)).await?;
         if signer_nonce != nonce.to_string() { return Err(CliError::generic(format!("expected signer nonce {signer_nonce}"))); }
         let quantity = |s: &str| misaka_palw_sdk::moe3_position::atoms(s).map_err(CliError::generic);
         if let Side::Transfer { atoms, .. } | Side::TransferFrom { atoms, .. } = side {
@@ -171,17 +248,24 @@ pub(crate) async fn trade(
             }
         }
         let what = format!("MOE3 {side:?}, signer {payer}, model {model}, bond {bond:?}, deadline {deadline}{}", settlement_note(&account));
-        return submit(ctx, &node, &key, order, what, yes).await;
+        return submit(ctx, &mut node, &key, order, what, yes, refreshed).await;
     }
-    let market_doc = view(&node, "moe3-market", model.to_string()).await?;
-    let creator = read_creator(&market_doc)?;
-    let parent = market_doc["selectedBlock"].as_str().ok_or_else(|| CliError::generic("missing selected market parent"))?;
+    let selected = &node;
+    let (initial_parent, initial_creator) = selected_market(selected, model).await?;
     let payer = Hash64::from_bytes(key.reward_spk_payload());
-    let account = misaka_palw_sdk::moe3_position::read_position(&node.client, kaspa_rpc_core::GetMoe3PositionRequest {
-        parent: parent.to_owned(), model: model.to_string(), owner: payer.to_string(), spender: payer.to_string(),
-        bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
-        bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
-    }).await.map_err(rpc_failure)?;
+    let ((creator, account), refreshed) = read_selected(initial_parent, |parent| async move {
+        let creator = if parent == initial_parent { initial_creator } else {
+            let (point, creator) = selected_market(selected, model).await?;
+            if point != parent { return Err(CliError::generic("selected MOE3 market changed again during refresh")); }
+            creator
+        };
+        let account = misaka_palw_sdk::moe3_position::read_position(&selected.client, kaspa_rpc_core::GetMoe3PositionRequest {
+            parent: parent.to_string(), model: model.to_string(), owner: payer.to_string(), spender: payer.to_string(),
+            bond_txid: bond.map(|b| b.0.transaction_id.to_string()).unwrap_or_default(),
+            bond_index: bond.map(|b| b.0.index).unwrap_or_default(),
+        }).await.map_err(rpc_failure)?;
+        Ok((creator, account))
+    }, || sink(selected)).await?;
     let market = misaka_palw_sdk::moe3_position::market_amounts(&account).map_err(CliError::generic)?;
     let trade = match side {
         Side::Buy { gross, .. } => market.buy_atoms(gross, creator),
@@ -203,12 +287,20 @@ pub(crate) async fn trade(
         "MOE3 {:?}, model {model}, owner {payer}, bond {bond:?}, deadline {deadline}, quote {} atoms, gross {} sompi, net {}, burn {}, creator {}",
         side, trade.atoms, trade.cash.gross, trade.cash.net, trade.cash.burn, trade.cash.registrant
     );
-    submit(ctx, &node, &key, order, what + &settlement_note(&account), yes).await
+    submit(ctx, &mut node, &key, order, what + &settlement_note(&account), yes, refreshed).await
 }
 
-async fn submit(ctx: &Ctx, node: &NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool) -> CliResult {
+async fn submit(
+    ctx: &Ctx, node: &mut NodeView, key: &ValidatorKey, order: Order, what: String, yes: bool, refreshed: Option<Hash64>,
+) -> CliResult {
+    if let Some(parent) = refreshed {
+        node.virtual_daa = refreshed_daa(node, parent, order.deadline, None).await?;
+    }
     let addr = key.funding_address(node.params.prefix());
     let inputs = crate::palw_fp::spendable_candidates_v1(node, &addr).await?;
+    if let Some(parent) = refreshed {
+        refreshed_daa(node, parent, order.deadline, Some(node.virtual_daa)).await?;
+    }
     let (tx, fee) = fund_order(&node.params, key, order, inputs)?;
     let result = crate::palw_model::submit_move(ctx, node, tx, fee, &what, yes).await;
     let _ = node.client.disconnect().await;
@@ -219,6 +311,79 @@ async fn submit(ctx: &Ctx, node: &NodeView, key: &ValidatorKey, order: Order, wh
 mod tests {
     use super::*;
     use kaspa_consensus_core::{config::params::Params, network::{NetworkId, NetworkType}, tx::PopulatedTransaction};
+
+    fn diagnostic(parent: Hash64, code: DiagnosticCode, retry: RetryClass) -> CliError {
+        let mut detail = kaspa_rpc_core::error::RpcDiagnostic::new(code, retry, "selected state".into());
+        detail.parent = Some(parent);
+        rpc_failure(kaspa_rpc_core::RpcError::Diagnostic(Box::new(detail)))
+    }
+
+    #[tokio::test]
+    async fn position_refresh_discards_the_first_read_and_stops_after_one_change() {
+        let old = Hash64::from_u64_word(1);
+        let new = Hash64::from_u64_word(2);
+        for fail_again in [false, true] {
+            let mut reads = Vec::new();
+            let result = read_selected(old, |parent| {
+                reads.push(parent);
+                std::future::ready(if parent == old || fail_again {
+                    Err(diagnostic(parent, DiagnosticCode::NativeUnavailable, RetryClass::AfterStateChange))
+                } else {
+                    Ok(parent)
+                })
+            }, || async { Ok(new) }).await;
+            assert_eq!(reads, [old, new]);
+            if fail_again {
+                assert_eq!(result.unwrap_err().diagnostic.unwrap().parent, Some(new));
+            } else {
+                assert_eq!(result.unwrap(), (new, Some(new)));
+            }
+        }
+    }
+
+    #[test]
+    fn refreshed_position_rechecks_expiry_rollback_and_funding_clock() {
+        use kaspa_consensus_core::palw_model_market_v1::PALW_MODEL_SELL_MAX_WINDOW_DAA_V1;
+        let parent = Hash64::from_u64_word(1);
+        let deadline = 100 + PALW_MODEL_SELL_MAX_WINDOW_DAA_V1;
+        let mut read = kaspa_rpc_core::GetPalwAcceptanceReadsResponse {
+            available: true, sink: parent.to_string(), virtual_daa: 100, ..Default::default()
+        };
+        assert_eq!(checked_daa(&read, parent, deadline, None).unwrap(), 100);
+        assert!(checked_daa(&read, Hash64::from_u64_word(2), deadline, None).is_err());
+        read.virtual_daa = 99;
+        assert!(checked_daa(&read, parent, deadline, None).is_err());
+        read.virtual_daa = deadline + 1;
+        assert!(checked_daa(&read, parent, deadline, None).is_err());
+        read.virtual_daa = deadline;
+        assert_eq!(checked_daa(&read, parent, deadline, Some(deadline)).unwrap(), deadline);
+        assert!(checked_daa(&read, parent, deadline, Some(100)).is_err());
+        read.available = false;
+        assert!(checked_daa(&read, parent, deadline, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn position_refusals_keep_the_diagnostic_without_reusing_the_same_parent() {
+        use DiagnosticCode::{NativeUnavailable, NotFinalized};
+        use RetryClass::{AfterStateChange, Never};
+        let parent = Hash64::from_u64_word(1);
+        for (point, code, retry, expected) in [
+            (parent, NativeUnavailable, AfterStateChange, 1),
+            (Hash64::from_u64_word(2), NativeUnavailable, AfterStateChange, 0),
+            (parent, NativeUnavailable, Never, 0),
+            (parent, NotFinalized, AfterStateChange, 0),
+        ] {
+            let mut refreshes = 0;
+            let error = read_selected(parent, |_| std::future::ready(Err::<(), _>(diagnostic(point, code, retry))), || {
+                refreshes += 1;
+                std::future::ready(Ok(parent))
+            }).await.unwrap_err();
+            assert_eq!(refreshes, expected);
+            assert_eq!(error.msg.contains("balance unknown"), code == NotFinalized);
+            let detail = error.diagnostic.unwrap();
+            assert_eq!((detail.code, detail.retry, detail.parent), (code, retry, Some(point)));
+        }
+    }
 
     #[test]
     fn exact_funding_builds_one_signed_buy_deposit_without_change() {
