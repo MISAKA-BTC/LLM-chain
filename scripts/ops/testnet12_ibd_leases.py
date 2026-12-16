@@ -128,9 +128,12 @@ def inspect(lines):
     require(shutdown is not None and not active and charged == returned, "missing shutdown or outstanding reservations")
     require(charged["Native"] > 0 and charged["Transport"] > 0, "missing native or transport trace")
     require(all(not b.waiting and b.used == b.pending == 0 for b in banks.values()), "incomplete bank history")
+    # A retry compares this receipt with the one persisted at shutdown.
+    # JSON object keys are strings and the three counters form an array.
+    releases = {str(bank): list(row) for bank, row in latest.items()}
     return dict(scope="observed-leases-only", observedLeasesReleased=True, leases=len(seen),
                 events=counts, chargedBytes=charged, returnedBytes=returned, logBytes=size, shutdownOffset=shutdown,
-                logSha256=digest.hexdigest(), lastReleaseSeqReservedPending=latest)
+                logSha256=digest.hexdigest(), lastReleaseSeqReservedPending=releases)
 
 
 def inspect_log(log):

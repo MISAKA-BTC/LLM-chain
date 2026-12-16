@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from testnet12_ibd_leases import inspect, inspect_log
@@ -28,7 +29,13 @@ class IbdLeases(unittest.TestCase):
             self.assertIs(result["observedLeasesReleased"], True)
             self.assertEqual(result["leases"], 3)
             self.assertEqual(result["chargedBytes"], {"Native": 24, "Transport": 24})
-            self.assertEqual(result["lastReleaseSeqReservedPending"], {1: (7, 0, 0)})
+            self.assertEqual(result["lastReleaseSeqReservedPending"], {"1": [7, 0, 0]})
+
+    def test_recomputed_receipt_matches_json_and_detects_a_changed_release(self):
+        stored = json.loads(json.dumps(inspect(iter(self.lines))))
+        self.assertEqual(inspect(iter(self.lines)), stored)
+        stored["lastReleaseSeqReservedPending"]["1"][1] = 1
+        self.assertNotEqual(inspect(iter(self.lines)), stored)
 
     def test_missing_event_including_zero_byte_drop_or_shutdown(self):
         for i in range(len(self.lines)):
