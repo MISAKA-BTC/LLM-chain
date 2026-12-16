@@ -24,7 +24,7 @@ def _parent_rows(rpc, tip, collection):
     pos = 2 + 7 * 64
     require(pre[:2] == b"\x16\0" and len(pre) >= pos + 13 and pre[pos] in (0, 1), "unknown state layout")
     pos += 13 + 72 * struct.unpack_from("<I", pre, pos + 9)[0] if pre[pos] else 1
-    offsets = {"bonds": 2, "claims": pos + 128, "pending-payouts-v32": pos + 192}
+    offsets = {"bonds": 2, "classes": 2 + 2 * 64, "claims": pos + 128, "pending-payouts-v32": pos + 192}
     label = b"pending_payouts" if collection == "pending-payouts-v32" else collection.encode()
     root = blake2b(key=b"misaka-palw/state-v2/collection/v1")
     root.update(struct.pack("<Q", len(label)) + label + struct.pack("<Q", len(reply["rows"])))
