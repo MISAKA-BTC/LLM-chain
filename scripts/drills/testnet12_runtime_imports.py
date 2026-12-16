@@ -149,7 +149,7 @@ def pin_drill_imports(source, directory):
                 f"{indent}{statement}")
 
     result = re.sub(
-        r"(?m)^( *)(from (?:paid_autonomous_four|testnet12_lifecycle_preflight) import .*)$",
+        r"(?m)^( *)(from (?:paid_autonomous_four|testnet12_lifecycle_preflight|palw_fleet_pin) import .*)$",
         pin, source,
     )
     if source != result:

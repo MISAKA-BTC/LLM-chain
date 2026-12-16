@@ -31,6 +31,22 @@ def observe():
                 self.assertEqual(paths[0], str(path))
                 self.assertEqual(paths.count(str(path)), 1)
 
+    def test_cold_miner_import_uses_fixed_fleet_before_lifecycle(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            fixed = root / "fixed"
+            fixed.mkdir()
+            (root / "palw_fleet_pin.py").write_text("observe = 0")
+            (fixed / "palw_fleet_pin.py").write_text("observe = 1\nclass SelectionLost(Exception): pass")
+            (fixed / "testnet12_lifecycle_preflight.py").write_text("from palw_fleet_pin import SelectionLost")
+            source = """from palw_fleet_pin import observe
+from testnet12_lifecycle_preflight import SelectionLost
+assert observe == 1
+"""
+            subprocess.run([sys.executable, "-B", "-S", "-c", pin_drill_imports(source, fixed)],
+                           cwd=root, env={}, check=True, timeout=10)
+
     def test_distinct_timing_profile_and_catalog(self):
         import hashlib
         import json
