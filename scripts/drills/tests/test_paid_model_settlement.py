@@ -184,7 +184,7 @@ class Settlement(unittest.TestCase):
             (root/'manifest.json').write_text(launch)
             start = directory/'start.json'
             start.write_text(json.dumps(dict(genesis=h(1), model=self.model, sourceCommit='c'*40,
-                            workerSha256='d'*64, seriesSha256='e'*64, workerStartBlock=h(900),
+                            workerSha256='d'*64, seriesSha256='e'*64, seriesJournalDigest=h(6), workerStartBlock=h(900),
                             launchManifestCanonicalSha256=hashlib.sha256(launch.encode()).hexdigest(),
                             observers=[[str(i), 1] for i in range(4)])))
             result.update(observers=[[str(i), 1] for i in range(4)], startSha256=control.digest(start))
@@ -202,6 +202,10 @@ class Settlement(unittest.TestCase):
             path.write_text('{}')
             with self.assertRaisesRegex(ValueError, 'changed settlement'):
                 stopped_settlements(control, root, completed, report)
+            result['nativeReadings'][0]['series'] = self.q['seriesManifest'] = h(7)
+            with self.assertRaisesRegex(ValueError, 'changed reward checkpoint'):
+                stopped_settlements(control, root, seal(), report)
+            result['nativeReadings'][0]['series'] = self.q['seriesManifest'] = h(6)
             result['observers'][0][1] = 2
             with self.assertRaisesRegex(ValueError, 'changed launch'):
                 stopped_settlements(control, root, seal(), report)

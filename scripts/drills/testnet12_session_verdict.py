@@ -128,7 +128,7 @@ def stopped_settlements(control, workers, completed, report):
     native = row["nativeReadings"][0]
     q = native["quote"]
     require(q["seriesAuthorityPresent"] is True and q["profileChecked"] is True
-            and hash64(q["seriesManifest"]) == native["series"]
+            and hash64(q["seriesManifest"]) == native["series"] == start["seriesJournalDigest"]
             and q["genesis"] == cp["genesis"] == completed["genesis"] and q["sink"] == cp["block"]
             and q["stateRoot"] == cp["palwCommitment"] and q["stateParent"] == cp["parent"]
             and q["innerStateRoot"] == cp["parentStateRoot"], "changed reward checkpoint")

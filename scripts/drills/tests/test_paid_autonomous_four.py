@@ -791,7 +791,7 @@ class PaidFourFixture(unittest.TestCase):
         review = dict(evidence=dict(first=jobs[0], second=jobs[1]))
         def snapshot(*args, **kwargs):
             return dict(scope='diagnostic' if args[1] is None else 'pair', qualification=False,
-                        nativeReadings=[dict(quote=dict(claims=[], seriesJobs=jobs))])
+                        nativeReadings=[dict(series=watch.series_digest, quote=dict(claims=[], seriesJobs=jobs))])
         with (patch('paid_session_rewards.rpc', return_value=dict(sink='a'*128)),
               patch('paid_session_rewards.inspect_prepared', side_effect=snapshot) as inspect,
               patch.object(watch, 'read_only', return_value=json.dumps(review)) as native):
@@ -853,7 +853,7 @@ class PaidFourFixture(unittest.TestCase):
         watch, _ = self.start_watch()
         jobs = [dict(status='awarded', claim=c*128) for c in 'ab']
         row = dict(scope='diagnostic', qualification=False,
-                   nativeReadings=[dict(quote=dict(claims=[], seriesJobs=jobs))])
+                   nativeReadings=[dict(series=watch.series_digest, quote=dict(claims=[], seriesJobs=jobs))])
         entered, finish = Event(), Event()
         def pause(argv):
             entered.set()

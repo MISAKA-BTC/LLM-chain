@@ -14,7 +14,7 @@ from threading import Lock, Thread
 import time
 
 from misaka_wrpc_json import WsRpc
-from paid_autonomous_four import checked_file, confirm_decisions, publish_review, required_pairs, rpc
+from paid_autonomous_four import checked_file, confirm_decisions, journal_digest, publish_review, required_pairs, rpc
 from paid_model_admission_fleet import BASE
 from paid_model_settlement import inspect_prepared
 from palw_fleet_pin import selected
@@ -62,8 +62,10 @@ class RewardWatch:
         self.binary = (checked_file(manifest['workerBinary']) if external_review
                        else check_observer_support(manifest, profile))
         self.outbox = Path(worker['outbox']).resolve(strict=True)
+        series = checked_file(worker['manifest'])
+        self.series_digest = journal_digest(series.read_bytes())
         require(command[0] == review[0] == self.binary and 'review-continuous-awards' in review
-                and command[-6:] == ['mining', 'mine-paid-series', '--manifest', checked_file(worker['manifest']),
+                and command[-6:] == ['mining', 'mine-paid-series', '--manifest', series,
                                      '--outbox', self.outbox], 'different prepared miner')
         self.identities = [(n['peer'], n['importEpoch']) for n in admission['nodes']]
         require(len(self.identities) == len({p for p, _ in self.identities}) == 4, 'invalid starting observers')
@@ -80,7 +82,8 @@ class RewardWatch:
         publish_review(self.base / 'start.json', dict(qualification=False, sourceCommit=manifest['sourceCommit'],
                        genesis=profile['genesis'], model=self.model, workerStartBlock=self.start,
                        observers=self.identities, launchManifestCanonicalSha256=digest,
-                       workerSha256=manifest['workerBinary']['sha256'], seriesSha256=worker['manifest']['sha256']))
+                       workerSha256=manifest['workerBinary']['sha256'], seriesSha256=worker['manifest']['sha256'],
+                       seriesJournalDigest=self.series_digest))
         self.start_sha256 = hashlib.sha256((self.base / 'start.json').read_bytes()).hexdigest()
         self.lock = Lock()
         self.closed = self.truncated = False
@@ -129,6 +132,8 @@ class RewardWatch:
             require(checked_file(self.manifest['workerBinary']) == self.binary, 'worker binary changed')
             report = self.supplied if self.external_review else self.report
             row = inspect_prepared(self.manifest, report, block, self.profile, self.nodes, self.commands, session=self)
+            require(len(row['nativeReadings']) == 1 and row['nativeReadings'][0]['series'] == self.series_digest,
+                    'reward manifest differs from the series admitted at launch')
             if report is not None:
                 row['awardReview'] = report
                 row['workerStartBlock'] = self.start
