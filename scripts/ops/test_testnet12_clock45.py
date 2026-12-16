@@ -30,7 +30,8 @@ class Clock45(unittest.TestCase):
         self.assertEqual(report["timings"]["b"]["cache_seconds"], [])
         self.assertEqual(report["timings"]["c"]["cache_seconds"], [382.2038, 372.6977, 385.2589, 367.3583])
         self.assertIsNone(report["first_inference_intervals"])
-        self.assertFalse(report["six_hundred_second_goal_verified"])
+        self.assertIsNone(report["inference_interval_limit_seconds"])
+        self.assertNotIn("six_hundred_second_goal_verified", report)
         self.assertFalse(report["authorization_at_job_start_verified"])
 
     def test_stale_allocation_or_different_selected_hash(self):

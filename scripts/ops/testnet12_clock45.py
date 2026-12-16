@@ -216,7 +216,7 @@ def verify(data):
                 timings=timing, registered_claims_at_lookup=0, refusal_summaries_per_peer=21,
                 classified_log_lines_per_peer=38, source_log_lines_per_peer=38,
                 refusal_hash_join_verified=False, signature_verified=False, authorization_at_job_start_verified=False,
-                first_inference_intervals=None, six_hundred_second_goal_verified=False, dag_color=None,
+                first_inference_intervals=None, inference_interval_limit_seconds=None, dag_color=None,
                 existing_duties_verified=False, authorized_restart_verified=False, candidate_worker_verified=False)
 
 
