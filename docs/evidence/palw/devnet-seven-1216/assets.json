@@ -1,0 +1,78 @@
+{
+  "observation": "2026-12-16 JST",
+  "scope": "file size and SHA-256 against retained release inventory only",
+  "localInventoryDigest": "4a300b9cba4b5d7570dd892237394ecdaab3bfa5ad2dce4780db43c2f4f8edd0",
+  "paidExecutionVerified": false,
+  "classes": [
+    {
+      "classId": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "label": "Qwen2.5-1.5B A16 2M",
+      "artifact": {
+        "repo": "Misakachain/Qwen2.5-1.5B-PALW-A16-runtime",
+        "revision": "aae9559bae6abd91988b465728d2ccbb2039e435",
+        "file": "palw-runtime/qwen25-1.5b-a16-2m.palwart",
+        "bytes": 2868906956,
+        "sha256": "35d41da6272010035894d76bbd0c17edfb76f20a6b6625063e639ccd06739bf3",
+        "localMatch": false
+      },
+      "role": "paid"
+    },
+    {
+      "classId": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "label": "SmolLM2-135M",
+      "artifact": {
+        "repo": "Misakachain/SmolLM2-135M-PALW",
+        "revision": "d2346b7204d2134287c1cd8ae9e5cdd8ccc398dd",
+        "file": "palw-runtime/model.palwtir",
+        "bytes": 180336320,
+        "sha256": "48c72278b0d9b45c7ab92b6e70f5fbcef47fa86cc8644cd4307798354639fe90",
+        "localMatch": true
+      },
+      "role": "paid"
+    },
+    {
+      "classId": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "label": "Qwen2.5-1.5B family A16 2K",
+      "artifact": null,
+      "role": "paid"
+    },
+    {
+      "classId": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+      "label": "Llama-3.2-3B-Instruct Uncensored",
+      "artifact": null,
+      "role": "paid"
+    },
+    {
+      "classId": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "label": "Qwen2.5-1.5B A16 8K",
+      "artifact": {
+        "repo": "Misakachain/Qwen2.5-1.5B-PALW-A16-runtime",
+        "revision": "aae9559bae6abd91988b465728d2ccbb2039e435",
+        "file": "palw-runtime/qwen25-1.5b-a16-8k.palwart",
+        "bytes": 1799359436,
+        "sha256": "b73600cfeef3f54fd6e9f6a831c504588aa3b20ea2506ae824799206201e8ac8",
+        "localMatch": true
+      },
+      "role": "paid"
+    },
+    {
+      "classId": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "label": "PALW-BASE-0",
+      "artifact": null,
+      "role": "recovery"
+    },
+    {
+      "classId": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "label": "SmolLM2-1.7B-Instruct",
+      "artifact": {
+        "repo": "Misakachain/SmolLM2-1.7B-Instruct-PALW",
+        "revision": "8c77f086260e5397946aedcd516dc52c38f845c3",
+        "file": "palw-runtime/smollm2-1.7b-instruct.class.palwtir",
+        "bytes": 1866691136,
+        "sha256": "23ae215b3f4f8eb1d1438cc8e469493a7332750c01e8e512021e7eb71825b45f",
+        "localMatch": true
+      },
+      "role": "paid"
+    }
+  ]
+}
