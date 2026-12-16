@@ -642,6 +642,46 @@ class PaidFourFixture(unittest.TestCase):
             launch.publish_review(path, {'run': 2})
         self.assertEqual(launch.read(path), {'run': 1})
 
+    def test_scoped_exit_is_recorded_once_without_stopping_other_actors(self):
+        models = [f'{i:0128x}' for i in range(1, 7)]
+        pin = dict(fleetRoots={}, minerIndices=list(range(6)), modelDecisions={m: m for m in models}, workerModels=[[m] for m in models])
+        code = -launch.signal.SIGTERM
+        roles = [Mock(pid=i) for i in range(6)]
+        for i, role in enumerate(roles):
+            role.poll.return_value = code if i == 3 else None
+        failures = {}
+        with patch('builtins.print') as output:
+            launch.observe_worker_exits(pin, roles, failures)
+            launch.observe_worker_exits(pin, roles, failures)
+            output.assert_called_once()
+        self.assertEqual(failures[3]['model'], models[3])
+        self.assertEqual(failures[3]['exitCode'], code)
+        for role in roles:
+            role.terminate.assert_not_called()
+            role.kill.assert_not_called()
+
+    def test_unclassified_shared_or_single_mode_failure_stays_fatal(self):
+        model = 'a'*128
+        pin = dict(fleetRoots={}, minerIndices=[0], modelDecisions={model: 'b'*128}, workerModels=[[model]])
+        role = Mock(pid=77)
+        for code in (1, 7, 33, 34, 35, 38, 39, -launch.signal.SIGKILL):
+            role.poll.return_value = code
+            with self.assertRaises(ValueError):
+                launch.observe_worker_exits(pin, [role], {})
+        role.poll.return_value = -launch.signal.SIGTERM
+        for invalid in ({}, dict(pin, minerIndices=[]), dict(pin, workerModels=[[model, 'b'*128]])):
+            with self.assertRaises(ValueError):
+                launch.observe_worker_exits(invalid, [role], {})
+
+    def test_no_awards_preserves_model_failure_in_incomplete_record(self):
+        path = self.root / 'partial.json'
+        failure = dict(pid=7, model='a'*128, exitCode=-launch.signal.SIGTERM)
+        launch.incomplete_pairs(path, {'a'*128, 'b'*128}, {}, {3: failure})
+        result = launch.read(path)
+        self.assertFalse(result['qualification'])
+        self.assertEqual(result['missingModels'], ['a'*128, 'b'*128])
+        self.assertEqual(result['workerFailures'], [failure])
+
     def test_restart_requires_existing_binding_and_an_award_for_the_same_signed_close(self):
         _, _, _, commands, _, _ = self.prepare()
         drill = launch.MinerRestart(0, commands, self.pin['genesis'])

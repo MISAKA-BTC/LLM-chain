@@ -502,6 +502,8 @@ def prepare(manifest, *, authority_inspections=None):
         registered = expected_ids([r['classId'] for r in registry])
         require(set(decisions) == set(registered) - {BASE}, 'fleet requires exactly the six registered paid models')
         pin['fleetRoots'] = {r['classId']: hash64(r['artifactRoot']) for r in registry}
+        pin['minerIndices'] = sorted(series_workers)
+        pin['workerModels'] = [sorted({models[job] for _, job in group}) for group in worker_jobs]
         required_pairs(pin)
     pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
@@ -849,6 +851,35 @@ def confirm_decisions(peers, baseline, pin):
     return dict(point=point, models=expected, nodes=before['nodes'])
 
 
+def observe_worker_exits(pin, roles, failures):
+    """Only an isolated, model-specific exit may leave other workers running.
+
+    Keep the failure in the final verdict even if other actors finish that
+    model's duties. Never retry a signer or terminate its other obligations.
+    """
+    for index, role in enumerate(roles):
+        status = role.poll()
+        if status in (None, 0) or index in failures:
+            continue
+        # Expiry after a signed packet can surface as 38. Never infer an
+        # unsigned refusal from a generic or model exit code. Only observe
+        # termination of a dedicated miner. Its responders keep their duties.
+        models = pin['workerModels'][index] if 'fleetRoots' in pin else []
+        require(len(models) == 1 and status == -signal.SIGTERM and index in pin['minerIndices']
+                and models[0] in pin['modelDecisions'],
+                f'paid worker {role.pid} exited with {status}')
+        record = dict(worker=index, model=models[0], pid=role.pid, exitCode=status, reason='stopped',
+                      observedMonotonicNs=time.clock_gettime_ns(time.CLOCK_MONOTONIC))
+        failures[index] = record
+        print(json.dumps(dict(outcome='paid_worker_failed', **record)), flush=True)
+
+
+def incomplete_pairs(report, required, reviewed, failures):
+    publish_review(report, dict(outcome='incomplete_model_award_pairs', qualification=False,
+                                reviews=reviewed, missingModels=sorted(required - reviewed.keys()),
+                                workerFailures=list(failures.values())))
+
+
 def pending_receipts(receipts, reviewed):
     return [r for r in receipts if r.get('expectedModel') not in reviewed]
 
@@ -883,6 +914,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
     receipts = []
     mixed_pairs = set()
     reviewed = {}
+    failures = {}
     required = required_pairs(pin) if report is not None else set()
     multiple = len(required) > 1
     if multiple:
@@ -1003,8 +1035,11 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 reorg.sample()
             if restart is not None:
                 restart.inject_if_ready(workers, roles, timing)
-            for role in roles:
-                require(role.poll() in (None, 0), f'paid worker {role.pid} exited with {role.returncode}')
+            observe_worker_exits(pin, roles, failures)
+            for index in failures:
+                observed.pop(index, None)
+            if failures and report is None and all(role.poll() is not None for role in roles):
+                raise ValueError('paid fleet workers ended with model-specific failures')
             for index in tuple(observed):
                 if roles[index].poll() == 0:
                     stream = observed.pop(index)
@@ -1024,8 +1059,10 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         job = pin['awardJobs'][str(index)]
                         require(unsigned(outcome['slot']) == job['slot'], 'award worker reported another slot')
                         receipts.append(dict(outcome, expectedModel=job['model']))
-            if report is not None and not observed:
-                require(len({r['claim'] for r in receipts}) >= 2, 'authorized jobs ended with fewer than two distinct awards')
+            if report is not None and not observed and len({r['claim'] for r in receipts}) < 2:
+                if multiple:
+                    incomplete_pairs(report, required, reviewed, failures)
+                raise ValueError('authorized jobs ended with fewer than two distinct awards')
             if verifier is not None and verifier.poll() is not None:
                 if verifier.returncode == 0:
                     review_output.seek(0)
@@ -1074,7 +1111,12 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                             last_review_tip = None
                             continue
                         result = current_reviews(observers, reviewed)
+                    observe_worker_exits(pin, roles, failures)
+                    if failures:
+                        result.update(outcome='paid_fleet_worker_failure', qualification=False,
+                                      workerFailures=list(failures.values()))
                     publish_review(report, result)
+                    require(not failures, 'paid fleet worker failure despite completed award pairs')
                     return
                 require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
                 verifier = None
@@ -1098,6 +1140,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         if not observed and {rpc(node, 'getBlockDagInfo')['sink'] for node in observers} == tips:
                             if reorg is not None:
                                 raise ValueError('no verified award pair spans an observed selected branch replacement')
+                            if multiple:
+                                incomplete_pairs(report, required, reviewed, failures)
                             raise ValueError('authorized builders ended without a same-model selected pair within the first liability window')
                         time.sleep(.5)
                         continue
