@@ -81,6 +81,14 @@ def compare_award(job, claim, award, parent_daa):
                 payout=claim['payout'], positionAtoms=atoms)
 
 
+def checked_parent_daa(checkpoint, quote):
+    # The selected child commits the parent's state. Equal DAA scores are legal.
+    parent = unsigned(checkpoint['parentDaa'])
+    require(parent <= unsigned(checkpoint['daa']) and amount(quote['stateParentDaa'], 64) == parent,
+            'reward parent DAA differs from selected carriage')
+    return parent
+
+
 def checked_series(snapshot, runs):
     """runs contains (journal digest, authorized model sequence, four native quotes)."""
     cp = snapshot['checkpoint']
@@ -99,6 +107,7 @@ def checked_series(snapshot, runs):
                     ('genesis', 'genesis'), ('sink', 'block'), ('stateRoot', 'palwCommitment'),
                     ('innerStateRoot', 'parentStateRoot'), ('stateParent', 'parent'))),
                 'reward read differs from pinned state or series')
+        parent_daa = checked_parent_daa(cp, q)
         require(len(q['seriesJobs']) == len(models), 'incomplete series job inventory')
         by_id = {hash64(c['claim']): c for c in q['claims']}
         require(len(by_id) == len(q['claims']), 'duplicate Claim within one series')
@@ -114,7 +123,7 @@ def checked_series(snapshot, runs):
             execution = claim.get('gc2Execution')
             if execution is not None:
                 require(hash64(execution['modelClass']) == models[index], 'claim belongs to another model')
-            retained[key] = models[index], job, claim, amount(q['stateParentDaa'], 64)
+            retained[key] = models[index], job, claim, parent_daa
         require(not by_id, 'unassigned Claim in reward view')
     return cp, peers, retained
 
@@ -200,7 +209,7 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
     observers = [nodes[i] for i in profile['observationNodes']]
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(PaidPeerRpc('127.0.0.1', n['ports']['json'], timeout=10))) for n in observers]
-        before = pin(peers, block, profile)
+        before = pin(peers, block, profile, include_parent_daa=True)
         if session is not None:
             require(same_session, 'live reviews require matching observers')
             session.check_start(peers, before, report)
@@ -231,7 +240,7 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
                        subprocess.check_output(argv, timeout=120, stdin=subprocess.DEVNULL))
                 quotes.append(json.loads(raw))
             runs.append((digest, worker['modelIds'], quotes))
-        after = pin(peers, block, profile)
+        after = pin(peers, block, profile, include_parent_daa=True)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
                 'selected point changed during settlement review')
         result = (observe_series(before, runs) if report is None else

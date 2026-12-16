@@ -14,6 +14,7 @@ class Node:
     def __init__(self, peer):
         self.peer = str(peer)
         self.root = h(8)
+        self.parent_daa = 27
         self.selected = iter([True, True])
 
     def call(self, method, params=None):
@@ -26,7 +27,7 @@ class Node:
             return dict(block=dict(header=dict(hash=h(2), daaScore=28, blueScore=56, palwStateRoot=h(3), utxoCommitment=h(4)),
                              verboseData=dict(hash=h(2), isChainBlock=next(self.selected), selectedParentHash=h(5))))
         if method == "getPalwStateCarriage":
-            return dict(available=True, offset=0, totalBytes=2000, header=dict(hash=h(2)), parentHeader=dict(hash=h(5)),
+            return dict(available=True, offset=0, totalBytes=2000, header=dict(hash=h(2)), parentHeader=dict(hash=h(5), daaScore=self.parent_daa),
                         stateRoot=self.root)
         if method == "getBlockDagInfo":
             return dict(sink=h(100+int(self.peer)), virtualDaaScore=29)
@@ -41,6 +42,17 @@ class FleetPinTest(unittest.TestCase):
         report = observe(self.nodes, h(2))
         self.assertEqual(report["checkpoint"]["parentStateRoot"], h(8))
         self.assertEqual(len({row["sink"] for row in report["nodes"]}), 4)
+
+    def test_parent_score_must_agree_and_not_exceed_selected_child(self):
+        for parent in (26, 29, True):
+            nodes = [Node(i) for i in range(4)]
+            nodes[-1].parent_daa = parent
+            with self.subTest(parent=parent), self.assertRaises(ValueError):
+                observe(nodes, h(2), include_parent_daa=True)
+        for node in self.nodes:
+            node.parent_daa = 28
+        report = observe(self.nodes, h(2), include_parent_daa=True)
+        self.assertEqual(report['checkpoint']['parentDaa'], 28)
 
     def test_same_header_with_different_native_state_is_rejected(self):
         self.nodes[2].root = h(9)

@@ -35,9 +35,9 @@ class TipMoved(ValueError):
     """A read-only admission may restart on a new common point before launch."""
 
 
-def pin(peers, block, manifest):
+def pin(peers, block, manifest, *, include_parent_daa=False):
     try:
-        report = observe(peers, block, include_selected_daa=True)
+        report = observe(peers, block, include_selected_daa=True, include_parent_daa=include_parent_daa)
     except SelectionLost as exc:
         raise TipMoved("Devnet checkpoint left the selected chain") from exc
     cp = report["checkpoint"]

@@ -18,7 +18,7 @@ def h(i):
 class Settlement(unittest.TestCase):
     def setUp(self):
         nodes = [dict(peer=str(i)) for i in range(4)]
-        cp = dict(genesis=h(1), block=h(2), parent=h(3), palwCommitment=h(4), parentStateRoot=h(5))
+        cp = dict(genesis=h(1), block=h(2), daa=211, parentDaa=210, parent=h(3), palwCommitment=h(4), parentStateRoot=h(5))
         self.view = dict(checkpoint=cp, nodes=nodes)
         self.model = h(8)
         self.q = dict(genesis=h(1), sink=h(2), stateParent=h(3), stateRoot=h(4), innerStateRoot=h(5),
@@ -215,6 +215,10 @@ class Settlement(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changed reward checkpoint'):
                 stopped_settlements(control, root, seal(), report)
             result['nativeReadings'][0]['series'] = self.q['seriesManifest'] = h(6)
+            result['checkpoint']['parentDaa'] = 199
+            with self.assertRaisesRegex(ValueError, 'parent DAA'):
+                stopped_settlements(control, root, seal(), report)
+            result['checkpoint']['parentDaa'] = 210
             result['observers'][0][1] = 2
             with self.assertRaisesRegex(ValueError, 'changed launch'):
                 stopped_settlements(control, root, seal(), report)
@@ -229,6 +233,17 @@ class Settlement(unittest.TestCase):
             result = self.check()
             self.assertEqual(result['settledClaims'], 1)
             self.assertEqual(result['models'][self.model][0]['status'], state)
+
+    def test_parent_daa_comes_from_selected_carriage_not_quote(self):
+        cp = self.view['checkpoint']
+        for parent, reported in [(199,'210'), (212,'212'), (True,'1'), (210,'0210')]:
+            cp['parentDaa'] = parent
+            self.q['stateParentDaa'] = reported
+            with self.subTest(parent=parent,reported=reported), self.assertRaises(ValueError):
+                self.check()
+        cp['parentDaa'] = cp['daa']
+        self.q['stateParentDaa'] = str(cp['daa'])
+        self.assertEqual(self.check()['settledClaims'], 2)
 
     def test_every_observer_and_both_state_roots_must_agree(self):
         changed = deepcopy(self.q)

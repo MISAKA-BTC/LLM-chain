@@ -90,7 +90,7 @@ def stopped_settlements(control, workers, completed, report):
     if (policy is None and "settlementPolicy" not in completed and "settlementReport" not in completed
             and not directory.exists() and not marker.exists()):
         return "UNOBSERVED", []
-    from paid_model_settlement import amount, compare_award, record_award
+    from paid_model_settlement import checked_parent_daa, compare_award, record_award
     from protected_claim_observation import hash64, unsigned
 
     require(policy == completed.get("settlementPolicy") == "two-job-v1"
@@ -134,6 +134,7 @@ def stopped_settlements(control, workers, completed, report):
             and q["genesis"] == cp["genesis"] == completed["genesis"] and q["sink"] == cp["block"]
             and q["stateRoot"] == cp["palwCommitment"] and q["stateParent"] == cp["parent"]
             and q["innerStateRoot"] == cp["parentStateRoot"], "changed reward checkpoint")
+    parent_daa = checked_parent_daa(cp, q)
     claims = {c["claim"]: c for c in q["claims"]}
     model = report["evidence"]["first"]["model"]
     require(model == start["model"], "different settlement model")
@@ -144,7 +145,7 @@ def stopped_settlements(control, workers, completed, report):
         record_award(seen, award)
         require(type(job["index"]) is int and job["index"] == i and award["model"] == model and job["claim"] == award["claim"] in claims,
                 "different paid job order")
-        checked = compare_award(job, claims[job["claim"]], award, amount(q["stateParentDaa"], 64))
+        checked = compare_award(job, claims[job["claim"]], award, parent_daa)
         require(checked["settled"] and checked == row["models"][model][i], "reward no longer settled")
     return "PAIR_RECEIPTS_MATCHED", [marker, path, start_path, manifest_path]
 

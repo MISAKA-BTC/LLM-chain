@@ -39,7 +39,7 @@ def selected(rpc, block):
     return row
 
 
-def observe(peers, block, *, map_peers=map, include_selected_daa=False):
+def observe(peers, block, *, map_peers=map, include_selected_daa=False, include_parent_daa=False):
     hash64(block)
     require(len(peers) == 4, "exactly four nodes required")
 
@@ -52,6 +52,9 @@ def observe(peers, block, *, map_peers=map, include_selected_daa=False):
                 and page["offset"] == 0 and page["totalBytes"] > 0, "state carriage names a different checkpoint")
         at = dict(header, genesis=node["genesis"], params=node["params"], schedule=node["schedule"],
                   parentStateRoot=hash64(page["stateRoot"]))
+        if include_parent_daa:
+            at["parentDaa"] = unsigned(page["parentHeader"]["daaScore"])
+            require(at["parentDaa"] <= header["daa"], "selected parent DAA exceeds checkpoint")
         return node, at
 
     nodes, checkpoints = zip(*map_peers(first, peers))
