@@ -46,7 +46,7 @@ def paged_sizes(frames):
     """Recover inner proof sizes and bound the legacy response without materializing it."""
     levels = route_width = None
     previous = 0
-    proof_sizes, payloads = [], []
+    proof_sizes, counts = [], []
     for encoded, proof, span in frames:
         field, width = int(proof["response_field_bytes"]), int(proof["response_varint_bytes"])
         require(proof["header_format"] == "compressed" and 1 <= width <= 5 and field == width + 2,
@@ -66,7 +66,13 @@ def paged_sizes(frames):
         size = inner_bytes(encoded - field, 2)
         require(size <= 8 << 20, "page exceeds proof budget")
         proof_sizes.append(size)
-        payloads.append((inner_bytes(size, 1), slots))  # PruningPointProofMessage.page = 2
+        counts.append(slots)
+    return legacy_bounds(levels, proof_sizes, counts)
+
+
+def legacy_bounds(levels, proof_sizes, counts):
+    # PruningPointProofMessage.page = 2
+    payloads = [(inner_bytes(size, 1), slots) for size, slots in zip(proof_sizes, counts, strict=True)]
     require(sum(proof_sizes) <= 2 << 30 and levels[0] > 0, "invalid total proof budget or first level")
 
     # Every page repeats the packed level lengths. fixed64 stream_id is nonzero,
@@ -91,6 +97,50 @@ def paged_sizes(frames):
     verdict = "over-limit" if low > 320 << 20 else "within-limit" if high <= 320 << 20 else "indeterminate"
     return dict(maximumProofBytes=max(proof_sizes), totalProofBytes=sum(proof_sizes),
                 legacyOrdinaryMinBytes=low, legacyOrdinaryMaxBytes=high, legacyOrdinarySize=verdict)
+
+
+DECODED = "event=proof_page_decoded"
+PAGE = re.compile(
+    r"transport mono_us=\d+ event=proof_page_decoded stream=(\d+) offset=(\d+) end=(\d+) page=(\d+) "
+    r"proof_bytes=(\d+) unique=(\d+) complete=(true|false) compressed=true levels=(\[(?:\d+(?:, \d+)*)?\])$")
+
+
+def inspect_received(receiver, *, frames=None):
+    """One ordinary IBD receive interval. Sizes exclude the route, envelope and compression."""
+    count, unique = proof_receipt(receiver)
+    lines = receiver.splitlines()
+    start = next(i for i, s in enumerate(lines) if "Starting IBD with headers proof with peer " in s)
+    finish = next(i for i, s in enumerate(lines) if "Received headers proof with overall " in s)
+    rows = [(i, PAGE.search(s)) for i, s in enumerate(lines) if DECODED in s]
+    require(1 < len(rows) <= 1024 and (frames is None or len(frames) == len(rows)), "missing or mixed pages")
+    stream = None
+    previous = seen = 0
+    sizes, counts = [], []
+    for index, (line, match) in enumerate(rows):
+        require(start < line < finish and match, "unexpected page record")
+        current, offset, end, page, size, distinct = map(int, match.groups()[:6])
+        if stream is None:
+            stream = current
+        require(0 < current == stream < 1 << 64 and offset == previous < end <= count
+                and page == index+1 and 0 < size <= 8 << 20, "invalid stream or position")
+        require(0 < distinct <= unique and seen <= distinct <= seen + end - offset, "invalid unique count")
+        final = page == len(rows)
+        levels = json.loads(match[8])
+        require((match[7] == "true") == final == (end == count) and bool(levels) == final,
+                "incomplete or premature assembly")
+        if frames is not None:
+            encoded, proof, span = frames[index]
+            require(proof.get("stream") == str(current) and proof.get("offset") == str(offset)
+                    and end - offset == sum(span) and inner_bytes(encoded - int(proof["response_field_bytes"]), 2) == size,
+                    "sent and received pages differ")
+        sizes.append(size)
+        counts.append(end - offset)
+        previous, seen = end, distinct
+    require(seen == unique and 0 < len(levels) <= 256 and sum(levels) == count, "final shape mismatch")
+    if frames is not None:
+        require(levels == list(map(sum, zip(*(span for _, _, span in frames), strict=True))), "sent level counts differ")
+    return dict(scope="decoded-pages-only", pages=len(rows), headerSlots=count, uniqueHeaders=unique,
+                fullSyncVerified=False, **legacy_bounds(levels, sizes, counts))
 
 
 def inspect(source, receiver, *, legacy_ibd=False):
@@ -152,12 +202,18 @@ def inspect(source, receiver, *, legacy_ibd=False):
     require(headers == count and len(connections) == 1 and
             (len(pages) == 1 if legacy_ibd else 1 < len(pages) <= 1024), "mixed or incomplete pages")
     if legacy_ibd:
+        require(DECODED not in receiver, "unexpected paged receiver")
         return dict(scope="legacy-ibd-response-only", frames=1, headerSlots=count, uniqueHeaders=unique,
                     encodedBytes=pages[0][0], processReservationBytes=pages[0][1], releasedLeases=len(leases))
+    sizes = paged_sizes(frames)
+    # Retain historical two-log reports. Never silently downgrade a new trace.
+    if DECODED in receiver or any("stream" in proof or "offset" in proof for _, proof, _ in frames):
+        inspect_received(receiver, frames=frames)
+        sizes["decodedPagesMatched"] = True
     return dict(scope="single-transfer-only", pages=len(pages), headerSlots=count, uniqueHeaders=unique,
                 encodedBytes=sum(size for size, _ in pages), maximumFrameBytes=max(size for size, _ in pages),
                 maximumPerPageProcessReservationBytes=max(cost for _, cost in pages), releasedLeases=len(leases),
-                **paged_sizes(frames))
+                **sizes)
 
 
 def initial_headers(source, receiver, port):
@@ -204,7 +260,7 @@ def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
     if rc1_sender:
         transfer = inspect(source, receiver, legacy_ibd=True)
     else:
-        require("event=pruning_proof" not in source, "unexpected sender telemetry")
+        require("event=pruning_proof" not in source and DECODED not in receiver, "unexpected page telemetry")
         transfer = dict(scope="receiver-observation-only", frames=None, headerSlots=49375, uniqueHeaders=49150,
                         encodedBytes=None, processReservationBytes=None, releasedLeases=None)
     return dict(scope="mixed-initial-headers-only", protocol=108, rc1Sender=rc1_sender, transfer=transfer,
@@ -213,8 +269,12 @@ def mixed_checkpoint(source, receiver, *, rc1_sender, port=42911):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path)
+    parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("receiver", type=Path)
     parser.add_argument("--legacy-ibd", action="store_true", help="RC1 sender to a legacy ordinary IBD receiver")
     args = parser.parse_args()
-    print(json.dumps(inspect(args.source.read_text(), args.receiver.read_text(), legacy_ibd=args.legacy_ibd), indent=2))
+    if args.source is None and args.legacy_ibd:
+        parser.error("legacy IBD requires the source log")
+    result = (inspect_received(args.receiver.read_text()) if args.source is None else
+              inspect(args.source.read_text(), args.receiver.read_text(), legacy_ibd=args.legacy_ibd))
+    print(json.dumps(result, indent=2))

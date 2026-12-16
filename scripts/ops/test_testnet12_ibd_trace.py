@@ -1,6 +1,6 @@
 import unittest
 
-from testnet12_ibd_trace import inspect, mixed_checkpoint
+from testnet12_ibd_trace import inspect, inspect_received, mixed_checkpoint
 
 
 class IbdTrace(unittest.TestCase):
@@ -24,6 +24,42 @@ class IbdTrace(unittest.TestCase):
         self.shape = ("header_format=compressed response_field_bytes=3 response_varint_bytes=1 "
                       "level_count=1 sent_per_level=[2]")
         self.paged = self.source.replace("without_palw=1", "without_palw=1 " + self.shape)
+        self.traced = self.paged.replace("paged=true", "paged=true stream=71 offset=0", 1).replace(
+            "send=2 paged=true", "send=2 paged=true stream=71 offset=2")
+        self.decoded = (
+            "transport mono_us=1 event=proof_page_decoded stream=71 offset=0 end=2 page=1 proof_bytes=26 "
+            "unique=2 complete=false compressed=true levels=[]\n"
+            "transport mono_us=2 event=proof_page_decoded stream=71 offset=2 end=4 page=2 proof_bytes=26 "
+            "unique=3 complete=true compressed=true levels=[4]\n")
+        self.rx = self.receiver.replace("Received", self.decoded + "Received")
+
+    def test_decoded_pages_require_a_complete_single_stream(self):
+        receipt = inspect_received(self.rx)
+        self.assertEqual((receipt["pages"], receipt["totalProofBytes"], receipt["uniqueHeaders"]), (2, 52, 3))
+        self.assertEqual(receipt["legacyOrdinaryMaxBytes"], 27)
+        self.assertFalse(receipt["fullSyncVerified"])
+        for old, new in (("stream=71", "stream=72"), ("offset=0", "offset=2"), ("page=2", "page=1"),
+                         ("end=2", "end=1"), ("end=4", "end=5"), ("unique=2", "unique=0"),
+                         ("unique=3", "unique=2"), ("compressed=true", "compressed=false"),
+                         ("proof_bytes=26", "proof_bytes=8388609"), ("levels=[4]", "levels=[1, 2]"),
+                         ("levels=[]", "levels=[4]"), ("complete=false", "complete=true"),
+                         ("complete=true", "complete=false"), ("stream=71", "stream=0")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                inspect_received(self.rx.replace(old, new, 1))
+        for rx in (self.receiver, self.rx + self.decoded, self.decoded + self.receiver,
+                   self.rx.replace(self.decoded.splitlines()[0], "")):
+            with self.assertRaises(ValueError):
+                inspect_received(rx)
+
+    def test_sent_and_decoded_pages_must_agree(self):
+        self.assertTrue(inspect(self.traced, self.rx)["decodedPagesMatched"])
+        for src, rx in ((self.paged, self.rx), (self.traced, self.receiver),
+                        (self.traced.replace("stream=71", "stream=72"), self.rx),
+                        (self.traced.replace("offset=2", "offset=1"), self.rx),
+                        (self.traced, self.rx.replace("proof_bytes=26", "proof_bytes=25")),
+                        (self.traced, self.rx.replace("levels=[4]", "levels=[4, 0]"))):
+            with self.assertRaises(ValueError):
+                inspect(src, rx)
 
     def test_single_transfer_only(self):
         result = inspect(self.paged, self.receiver)
@@ -135,6 +171,8 @@ class IbdTrace(unittest.TestCase):
         observed = mixed_checkpoint(source, receiver, rc1_sender=False)
         self.assertEqual(observed["headers"], 1015)
         self.assertIsNone(observed["transfer"]["encodedBytes"])
+        with self.assertRaises(ValueError):
+            mixed_checkpoint(source, receiver.replace("Received", self.decoded + "Received"), rc1_sender=False)
         frame = "\n".join(self.source.splitlines()[:12]).replace(
             "paged=true", "paged=false header_format=compressed response_field_bytes=0 response_varint_bytes=0"
         ).replace("without_palw=1", "without_palw=49374")

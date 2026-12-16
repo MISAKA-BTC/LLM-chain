@@ -41,7 +41,7 @@ def stopped_prefix(path):
             and not re.search(rb"panicked at|Committed staging consensus|IBD with peer .* completed successfully", trace),
             "node failure or past initial download")
     require(not re.search(rb"IBD started with peer|Starting IBD with headers proof|Received headers proof|"
-                          rb"event=pruning_proof|Registering p2p flows|P2P Connected to", trace[boundary:]),
+                          rb"event=pruning_proof|event=proof_page_decoded|Registering p2p flows|P2P Connected to", trace[boundary:]),
             "new transfer during shutdown")
     return trace[:boundary].decode(), trace[boundary:], stop, audit
 
