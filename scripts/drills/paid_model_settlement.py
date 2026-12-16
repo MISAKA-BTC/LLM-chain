@@ -39,11 +39,11 @@ def compare_award(job, claim, award, parent_daa):
             and hash64(claim['awardBlock']) == hash64(award['award'])
             and amount(execution['finalDaa'], 64) == unsigned(award['finalDaa'])
             and all(hash64(execution[a]) == hash64(award[b]) for a, b in (
-                ('modelClass', 'model'), ('canonicalAttempt', 'canonicalAttempt'), ('g14Block', 'approval'),
+                ('modelClass', 'model'), ('canonicalAttempt', 'canonicalAttempt'), ('workKey', 'work'),
+                ('g14Block', 'approval'),
                 ('finalMarker', 'finalMarker'), ('modelRoot', 'inventory'), ('decoder', 'descriptor'))),
             'award differs from the original GC2 model, attempt, G14 or Final')
     hash64(execution['executionContext'])
-    hash64(execution['workKey'])
     reward = claim['gc2Reward']
     status = reward['status']
     report = dict(claim=key, status=status, settled=False, final=execution['finalMarker'],
@@ -85,7 +85,7 @@ def checked_series(snapshot, runs):
     """runs contains (journal digest, authorized model sequence, four native quotes)."""
     cp = snapshot['checkpoint']
     peers = {n['peer'] for n in snapshot['nodes']}
-    require(len(peers) == len(snapshot['nodes']) == 4 and runs,
+    require(len(peers) == len(snapshot['nodes']) == 4 and all(isinstance(p, str) and p for p in peers) and runs,
             'expected four observers and miner series')
     retained, manifests = {}, set()
     for digest, models, quotes in runs:
@@ -130,25 +130,33 @@ def observe_series(snapshot, runs):
                 awardReview='NOT_CHECKED', settlement='NOT_CHECKED', unattended='NOT_CHECKED')
 
 
-def reconcile(snapshot, runs, reviews):
+def reconcile(snapshot, runs, reviews, *, same_session=False):
     require(reviews and BASE not in reviews, 'expected named paid models')
     cp, peers, retained = checked_series(snapshot, runs)
     result, review_peers = {}, {}
-    seen = set()
+    # Mirror continuous_awards::capture. Ticket consumption belongs to the
+    # reservation, attempt and work. The numeric draw alone is not its ID.
+    seen = {field: set() for field in ('claim', 'canonicalAttempt', 'reservation', 'work', 'source', 'award', 'outpoint')}
     for model, review in reviews.items():
         e = review['evidence']
         prior = {p['node'] for p in review['peers']}
         require(review['outcome'] == 'four_node_award_overlap' and e['genesis'] == cp['genesis']
                 and len(review['peers']) == len(prior) == 4 and all(isinstance(k, str) and k for k in prior),
                 'award review belongs to another ledger or lacks four distinct observers')
+        require(not same_session or prior == peers, 'award and settlement observers differ during the live session')
         review_peers[model] = dict(peerIds=sorted(prior), samePeerSet=prior == peers)
         pair = []
         for name in ('first', 'second'):
             a = e[name]
             key = hash64(a['claim'])
-            require(key not in seen and key in retained and retained[key][0] == a['model'] == hash64(model),
+            require(key in retained and retained[key][0] == a['model'] == hash64(model),
                     'award not bound to a distinct authorized job of this model')
-            seen.add(key)
+            for field, values in seen.items():
+                value = a[field]
+                identity = ((hash64(value['transactionId']), unsigned(value['index'], 32))
+                            if field == 'outpoint' else hash64(value))
+                require(identity not in values, f'duplicate award {field}')
+                values.add(identity)
             _, job, claim, parent_daa = retained[key]
             pair.append(compare_award(job, claim, a, parent_daa))
         require(e['first']['execClose'] != e['second']['execClose']
@@ -158,11 +166,17 @@ def reconcile(snapshot, runs, reviews):
     return dict(scope='REVIEWED_GC2_AWARD_SETTLEMENTS_ONLY', qualification=False, checkpoint=cp,
                 peerIds=sorted(peers), awardObservers=review_peers, models=result, recoveryOnly=BASE,
                 settledClaims=sum(c['settled'] for pair in result.values() for c in pair),
-                additionalClaims=sorted(retained.keys()-seen), unattended='NOT_CHECKED', utxoSpendability='NOT_CHECKED')
+                additionalClaims=sorted(retained.keys()-seen['claim']), unattended='NOT_CHECKED', utxoSpendability='NOT_CHECKED')
 
 
 def inspect(manifest, report, block):
     profile, nodes, _, commands, _, _ = prepare(manifest)
+    # Historical reviews may precede a restart. Keep both sets of peer IDs.
+    return inspect_prepared(manifest, report, block, profile, nodes, commands, same_session=False)
+
+
+def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_session=True):
+    """Reuse the launcher's prepared commands without repeating key-authority inspection."""
     models = required_pairs(profile)
     require(models, 'settlement requires explicit modelIds')
     reviews = {}
@@ -183,9 +197,10 @@ def inspect(manifest, report, block):
             for name in ('first', 'second'):
                 award = e[name]
                 headers = [selected(peer, hash64(award['award'])) for peer in peers]
-                require(all(h == headers[0] and unsigned(h['blue']) == unsigned(award['awardBlue'])
+                require(all(h == headers[0] and h['parent'] == hash64(award['source'])
+                            and unsigned(h['blue']) == unsigned(award['awardBlue'])
                             and unsigned(h['daa']) == unsigned(award['awardDaa']) for h in headers),
-                        'award is no longer selected at its recorded blue score and DAA')
+                        'award source, blue score or DAA differs from selected header')
         runs = []
         for worker, cmd in zip(manifest['workers'], commands, strict=True):
             if worker['command'] != 'mine-paid-series':
@@ -202,7 +217,8 @@ def inspect(manifest, report, block):
         after = pin(peers, block, profile)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
                 'selected point changed during settlement review')
-        result = observe_series(before, runs) if report is None else reconcile(before, runs, reviews)
+        result = (observe_series(before, runs) if report is None else
+                  reconcile(before, runs, reviews, same_session=same_session))
         result['nativeReadings'] = [dict(series=digest, quote=quotes[0]) for digest, _, quotes in runs]
         return result
 

@@ -1,10 +1,13 @@
 """Only verifies the diagnostic reader. Synthetic rows never qualify a run."""
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import paid_model_settlement as reader
 from paid_model_settlement import observe_series, reconcile
 
 
@@ -28,7 +31,8 @@ class Settlement(unittest.TestCase):
             a = dict(claim=h(10+i), model=h(8), execClose=h(20+i), reservation=h(30+i), slot=i,
                      execCertificate=h(40+i), canonicalAttempt=h(50+i), approval=h(60+i), finalMarker=h(70+i),
                      inventory=h(80), descriptor=h(81), finalDaa=60+i, award=h(90+i), awardDaa=78+i,
-                     original=h(100+i), source=h(110+i), awardBlue=160+i, economics=dict(coinbase=99, purchase=8, lpCash=2))
+                     original=h(100+i), source=h(110+i), work=h(150+i), outpoint=dict(transactionId=h(200+i), index=0),
+                     awardBlue=160+i, economics=dict(coinbase=99, purchase=8, lpCash=2))
             proof[name] = a
             self.q['seriesJobs'].append(dict(index=i, claim=a['claim'], slot=i, reservation=a['reservation'],
                 close=a['execClose'], certificate=a['execCertificate'], status='awarded'))
@@ -38,7 +42,7 @@ class Settlement(unittest.TestCase):
                               position=position, serviceDebitSompi='8', marketReserveDebitSompi='10')
             execution = dict(modelClass=h(8), modelRoot=h(80), decoder=h(81), g14Block=a['approval'],
                              finalMarker=a['finalMarker'], finalDaa=str(a['finalDaa']), canonicalAttempt=a['canonicalAttempt'],
-                             executionContext=h(140+i), workKey=h(150+i))
+                             executionContext=h(140+i), workKey=a['work'])
             self.q['claims'].append(dict(claim=a['claim'], gc2Execution=execution, gc2Settlement=settlement,
                 gc2Reward=dict(status='marketFilled', certificateId=h(160+i)), awardSompi='99', positionAtoms='11',
                 marketTerminal=h(120+i), awardBlock=a['award'], originalBlock=a['original'], status='awarded', payout=h(180)))
@@ -77,6 +81,76 @@ class Settlement(unittest.TestCase):
         self.assertEqual(result['settledClaims'], 2)
         self.assertFalse(result['qualification'])
         self.assertEqual(result['utxoSpendability'], 'NOT_CHECKED')
+
+    def test_consumption_and_funding_cannot_be_reused_even_in_matching_readings(self):
+        first, second = (self.reviews[self.model]['evidence'][k] for k in ('first', 'second'))
+        c = self.q['claims'][1]
+        for key, other, field in (
+                ('canonicalAttempt', c['gc2Execution'], 'canonicalAttempt'),
+                ('reservation', self.q['seriesJobs'][1], 'reservation'),
+                ('work', c['gc2Execution'], 'workKey'),
+                ('award', c, 'awardBlock'),
+                ('source', c['gc2Settlement'], 'sourceBlock')):
+            saved = second[key]
+            second[key] = other[field] = first[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'duplicate award ' + key):
+                self.check()
+            second[key] = other[field] = saved
+        second['outpoint'] = dict(first['outpoint'])
+        with self.assertRaisesRegex(ValueError, 'duplicate award outpoint'):
+            self.check()
+        second['outpoint'] = dict(first['outpoint'], index=1)
+        self.assertEqual(self.check()['settledClaims'], 2)
+        c['gc2Execution']['workKey'] = h(500)
+        with self.assertRaisesRegex(ValueError, 'award differs'):
+            self.check()
+
+    def test_prepared_session_reuses_launch_and_requires_the_same_observers(self):
+        profile = dict(observationNodes=list(range(4)), modelDecisions={self.model: h(201)},
+                       modelJobCounts={self.model: 2})
+        nodes = [dict(ports=dict(json=9000+i, borsh=9100+i)) for i in range(4)]
+        worker = dict(command='mine-paid-series', modelIds=[self.model]*2, manifest={})
+        manifest = dict(workers=[worker])
+        commands = [['cli', '--rpc', '127.0.0.1:9100', 'mining', 'mine-paid-series']]
+        original = deepcopy(commands)
+        self.view['checkpoint']['daa'] = 211
+        review = self.reviews[self.model]
+        e = review['evidence']
+        e.update(tip=h(220), tipRoot=h(221))
+        headers = {a['award']: dict(blue=a['awardBlue'], daa=a['awardDaa'], parent=a['source']) for a in (e['first'], e['second'])}
+        headers[e['tip']] = dict(palwCommitment=e['tipRoot'])
+        source = Mock()
+        source.read_bytes.return_value = b'series'
+        with (patch.object(reader, 'prepare', return_value=(profile, nodes, [], commands, set(), [])) as prepare,
+              patch.object(reader, 'PaidPeerRpc'), patch.object(reader, 'pin', return_value=self.view),
+              patch.object(reader, 'selected', side_effect=lambda peer, block: headers[block]),
+              patch.object(reader, 'checked_file', return_value=source),
+              patch.object(reader, 'journal_digest', return_value=h(6)),
+              patch.object(reader.subprocess, 'check_output', return_value=json.dumps(self.q)) as run):
+            review['peers'].reverse()
+            args = (manifest, review, h(2), profile, nodes, commands)
+            self.assertEqual(reader.inspect_prepared(*args)['settledClaims'], 2)
+            self.assertEqual(run.call_count, 4)
+            for i, call in enumerate(run.call_args_list):
+                argv = call.args[0]
+                self.assertEqual(argv[2], f'127.0.0.1:{9100+i}')
+                self.assertEqual(argv[-5:], ['--inspect-rewards', '--expected-reward-peer', str(i),
+                                             '--checkpoint', '211:' + h(2)])
+            self.assertEqual(commands, original)
+            first = e['first']
+            headers[first['award']]['parent'] = h(250)
+            with self.assertRaisesRegex(ValueError, 'award source'):
+                reader.inspect_prepared(*args)
+            headers[first['award']]['parent'] = first['source']
+            diagnostic = reader.inspect_prepared(manifest, None, h(2), profile, nodes, commands)
+            self.assertEqual(diagnostic['settlement'], 'NOT_CHECKED')
+            review['peers'][0]['node'] = 'old-session'
+            with self.assertRaisesRegex(ValueError, 'observers differ'):
+                reader.inspect_prepared(*args)
+            prepare.assert_not_called()
+            historical = reader.inspect(manifest, review, h(2))
+            prepare.assert_called_once_with(manifest)
+            self.assertFalse(historical['awardObservers'][self.model]['samePeerSet'])
 
     def test_pending_or_failed_claims_remain_visible(self):
         for state in ('certifiedImmature', 'courtRefuted', 'workerForfeited', 'marketExpired', 'matured'):
