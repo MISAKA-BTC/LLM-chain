@@ -679,7 +679,7 @@ class FundingTests(unittest.TestCase):
             spendable(rpc, fees, (CONSENT_FEE_INPUT,), **self.LOCK_CLOCK)
 
     def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, profile=None,
-                           parent_change=None, tip_change=None, lock_before=None):
+                           parent_change=None, tip_change=None, lock_before=None, consent_clock=None):
         # No key, node or signer. Use the real funding checks, packet and journal.
         def outpoint(source):
             txid, index = source.split(':')
@@ -767,6 +767,7 @@ class FundingTests(unittest.TestCase):
 
         def builder(command, **options):
             nonlocal issued
+            self.assertIsNone(consent_clock, 'signer reached with mismatched consent observation')
             self.assertIsNone(lock_before, 'signer reached with mismatched lock observation')
             self.assertFalse(old_cli or replace_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
             check_prefix(command)
@@ -823,7 +824,8 @@ class FundingTests(unittest.TestCase):
             if method == 'getStakeBond':
                 return dict(available=fault == 'stake' and params['bondOutpoint'] == CONSENT_FEE_INPUT)
             if method == 'getPalwAcceptanceReads':
-                return dict(available=True, sink=tip, outpoints=[dict(outpoint=CONSENT_FEE_INPUT, present=True,
+                clock = dict(virtualDaa=102) if consent_clock is None else consent_clock
+                return dict(available=True, sink=tip, **clock, outpoints=[dict(outpoint=CONSENT_FEE_INPUT, present=True,
                             amount=CONSENT_INPUT_SOMPI, scriptVersion=0, scriptHex=SCRIPT[4:])])
             self.fail(method)
 
@@ -1081,6 +1083,14 @@ class FundingTests(unittest.TestCase):
                 db = Path(tmp)/'journal.db'
                 with self.assertRaisesRegex(ValueError, 'MAD2|consensusScheduleId'):
                     self.prepare_enrollment(db, **changes)
+                self.assertFalse(db.exists())
+
+    def test_enrollment_requires_consent_at_same_virtual_clock_before_signing(self):
+        for clock in ({}, dict(virtualDaa=101), dict(virtualDaa=103), dict(virtualDaa=102.0), dict(virtualDaa=True)):
+            with self.subTest(clock=clock), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'committee fee input unavailable'):
+                    self.prepare_enrollment(db, consent_clock=clock)
                 self.assertFalse(db.exists())
 
     def test_enrollment_requires_lock_sink_and_virtual_daa_before_signing(self):

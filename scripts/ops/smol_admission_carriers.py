@@ -470,7 +470,7 @@ class EnrollmentCli:
         return validate_admission(review, args, stage, proposal_authority)
 
 
-def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli):
+def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli, *, expected_virtual_daa):
     require(args.bond_consent_transaction, 'funded enrollment requires separately signed --bond-consent-transaction')
     base = json.loads(manifest.read_bytes())  # freeze_file already verified the complete approved bytes.
     require('bondConsentTransaction' not in base, 'approved base manifest unexpectedly includes a consent carrier')
@@ -484,7 +484,9 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cl
     require(source not in ROOTS and source != point(json.loads(funding.read_bytes())['point']),
             'committee carrier consumes a SmolLM2 input')
     reply = rpc.call('getPalwAcceptanceReads', dict(reserveBlocks=[], outpoints=[source]))
-    require(reply.get('available') is True and reply['sink'] == tip and len(reply['outpoints']) == 1,
+    require(reply.get('available') is True and reply.get('sink') == tip
+            and type(reply.get('virtualDaa')) is int and reply['virtualDaa'] == expected_virtual_daa
+            and len(reply['outpoints']) == 1,
             'separate committee fee input unavailable at the reviewed tip')
     coin = reply['outpoints'][0]
     change = support['outputs'][0]
@@ -647,7 +649,8 @@ def prepare_unreserved(args, rpc, request, history, stages, fees, write):
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
         if args.stage == 'enrollment':
-            result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli)
+            result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli,
+                                       expected_virtual_daa=virtual)
         elif override:
             result = funded_model_packet(cli, args.stage, template_parent, manifest, candidate, checked, reviewed, request, opening)
         else:
