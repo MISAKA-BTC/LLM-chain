@@ -29,6 +29,7 @@ fn archived(net: &Net, claim: Digest) -> Option<bool> {
 async fn rfc23s2_paid_archive_genuine_selected_receipts_same_db_restart_and_reorg() {
     use kaspa_database::{create_temp_db, prelude::ConnBuilder};
     kaspa_core::log::try_init_logger("warn");
+    eprintln!("paid archive build {}", kaspa_utils::git::version_with_commit());
     let (_lifetime, db) = create_temp_db!(ConnBuilder::default().with_files_limit(10));
     let (sender, receiver) = async_channel::unbounded();
     let mut net = Net::over_cfg(config(), |c| TestConsensus::with_db(db.clone(), c, sender));
