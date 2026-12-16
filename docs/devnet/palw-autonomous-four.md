@@ -103,3 +103,11 @@ palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
 ```
 
 取得側の設定に `"whole_container": true` を追加し、`providers` に `dir:<供給ディレクトリ>` またはそのディレクトリを配信するHTTP(S)のURLを指定する。`palw-evidence serve --root "$PROVIDER" --listen 127.0.0.1:8088` でもローカルHTTPから配信できる。標準HTTP提供元からは4 MiBずつRange取得し、先頭のRange要求に全体を返す静的HTTP提供元にも対応する。取得側は元ファイルの長さ・digest・class・inventoryを確認する。HTTPの取得全体に600秒の上限があり、workerの取得期限が短い場合はその期限で停止する。従来のDA16提供元には `whole_container` の既定値 `false` を使用する。
+
+## 1モデル2 Job の決済観測
+
+通常の `paid_autonomous_four.py run` に `--inference-timing DIR/timing` を付け、早期終了用の `--award-report` を指定しない場合、単一の有償モデルの2件を登録した1 Miner で起動する。全6件の fleetRegistry は従来の別経路。決済観測には CLI の `--expected-reward-peer` が必要で、RC1 d423c70c4 は対応していない。既存の委員・採択・配賦、実プロセス、世代、期限、署名と原資の審査は維持する。
+
+同じ起動時の検査済み引数を使い、Miner の系列記録ができてから4台の同一選択点を読み取る。自然受賞2件の時だけ受賞を照合し、次の観測で選択枝と受賞原資、成熟・決済を再確認する。15秒以上間隔を空け、前回処理中の重複実行はしない。追加の鍵検査・署名・提出を行わない。別の import 世代や起動時ブロックの離脱、先行する登録、受賞の重複は不適格。
+
+`DIR/reward-observations/` に起動情報と状態が変化した観測を保存する。観測本文の上限は256件または16 MiB。到達時は truncated.json を書き、追加の照会だけを停止する。失敗・欠測・打切り、受賞確認前の観測、settledClaims だけで無人合格を出さない。手動操作の有無、連続2件と後継の実開始、UTXO と資産保存は別の証拠も照合する。停止後に観測期限を延ばさない。

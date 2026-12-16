@@ -129,3 +129,11 @@ Qwen 8Kは保存したanchorとDAA 6,491をCoreV1に入力。実時間812.84秒�
 承認済み運転の起動引数では paid_autonomous_four.py run に `--inference-timing DIR/timing` を渡し `--award-report` を外す。上位の承認済み停止条件を維持する。停止前、同じ4台の選択点で別の読取処理が `paid_model_settlement.py MANIFEST --series-only --block HASH --output NEW_FILE` を実行する。署名なしの診断用で、正常に記録できても終了2、決済合否は未判定。停止後はtestnet12_dag_parallel.pyの --capture-miners で照合する。missRecordedのみでは自然落選を証明できない。2件受賞時の正式な照合には同じClaimの受賞票と決済の検証を要する。停止前の自動取得と新会期での動作は未検証。
 
 tests24は216件、独立レビュー後のtests25は217件成功。後者のSHA-256は97e705679535fdd9f1f7fcd3b503e83f7673d7aae296a4fa94eb34e9f845d4cd。Pythonのみの変更。旧会期・署名・資金・RC1に変更なし。
+
+## 17:04 JST　旧版の切替目標到達と最小試験
+
+[4台の旧版](../evidence/palw/testnet12-fence-30835-rc1/selected-30835.json) で選択 DAA 30,835、Blue 126,290、選択 hash 231d92efd800…、親・親状態・UTXO commitment、genesis、params、schedule と観測前後の各 peer・import 世代が一致。17:03:32〜17:04:08 に再読した [104ブロックの履歴](../evidence/palw/devnet-seven-1216/history-30835.json) は4台同一、30,783の次から全て Heartbeat。7件とも採掘認可 false、有効な YES、現行配賦、market なし。更新版4台の証跡、有償 Job の実行、生成権の実消費には数えない。
+
+- 369ac8722 はモデルと2件制限の再照合。a77428c1b は受賞原資の親、work、attempt、outpoint の重複を検査。00e7d9efc は[運転中の観測](palw-autonomous-four.md#1モデル2-job-の決済観測)を追加。受賞確認中の停止で先に取得した4台の記録が失われる問題も修正。
+- devnet7/tests26、27 は237、239件成功。28 は243件中1件失敗。試験 fixture が既に作成した系列記録を未作成と仮定していた。試験入力のみを修正し29 は244件、30 は容量上限の回帰を含め245件成功、終了0。通常版RC1のLinux検査と別のPython検証。実動0/2、性能比較は未実施。
+- 保存された model-stop-2110/tx-profile/market-actual-observations/archive-summary.json に適格な実測なし。旧売買の会計一致や孤立した訓練記録から TX-09 の複数採択モデル、保護された出金、生成・売買の最大時間を判定しない。
