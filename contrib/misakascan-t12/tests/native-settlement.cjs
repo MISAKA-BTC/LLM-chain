@@ -315,5 +315,136 @@ vm.runInContext(['readDnsView', 'dnsBlockLookup', 'readBlockReserve', 'dnsStatus
   await stale;
   checkFeed(d, c);
   assert.equal(nodes.finalBody.innerHTML, currentBody);
+  // A licensed Panel can report 1/1 while only one of two auditors has responded.
+  const id = '1'.repeat(128), tipBlock = '2'.repeat(128), classId = '3'.repeat(128), bond = classId + ':5';
+  const claim = { claimId:id, classId, executorBond:bond, phase:'receipt_licensed', securityCertification:'pending',
+    boundDaa:10, seats:[classId + ':7'], phaseDeadlineDaa:null, execLane:null, escrowedRewardSompi:987 };
+  const detail = { kind:'palwClaimDetail', tipBlock, nowDaa:25, claim, awaitsCapacityAudit:true };
+  const life = { kind:'palwClaimLifecycle', route:'chain', tipBlock, nowDaa:25, claimId:id, classId, bond,
+    phase:claim.phase, securityCertified:false, certificationCode:'pending', capacityAudit:{ status:'applicable',
+      validReceipts:1, requiredReceipts:2, satisfied:false, awaiting:true, auditedAtDaa:null } };
+  const panel = { claimId:id, classId, selectedPanelSeats:1, validReceiptSeats:1, licensedState:'receiptLicensed' };
+  const panelReply = { available:true, tipDaa:24, assignments:[panel] };
+  const wrap = v => ({ available:true, found:true, nowDaa:v.nowDaa, viewJson:JSON.stringify(v) });
+  Object.assign(context, {
+    recent:[], short:String, scanKnownBonds:() => [], scanClaimClassName:String,
+    WS_PATH:'/kaspa', scanClaimsOf:async () => [{ claimId:id, classId, executorBond:bond, vestingStage:'maturing' }],
+    pathRpc:async (path, op, args) => {
+      assert.equal(path, '/kaspa');
+      return context.optionalView(op, args);
+    },
+    showErrFor:(_, msg) => { surface.innerHTML = msg; }, viewFor:() => surface,
+    palwRead:async (op, args) => {
+      assert.equal(op, 'getPalwPanelAssignments');
+      return panelReply;
+    },
+    optionalView:async (op, args) => {
+      if (op === 'getPalwClaimDetail') { assert.equal(args.claimHex, id); return wrap(detail); }
+      if (op === 'getPalwFenceSchedule') {
+        assert.equal(args.view, 'claim-lifecycle'); assert.equal(args.key, id); return wrap(life);
+      }
+      throw new Error('unexpected optional method');
+    },
+  });
+  vm.runInContext(['scanClaimView', 'scanAuditStep', 'renderClaim'].map(extract).join('\n'), context);
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /1 \/ 1 reported at DAA 24.*branch unverified/);
+  assert.match(surface.innerHTML, /1 \/ 2 · below quorum/);
+  assert.match(surface.innerHTML, /maturing · separate bond list, branch unverified/);
+  const optional = context.optionalView;
+  context.optionalView = async () => { throw new Error('older node closed optional connection'); };
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /Claim status unknown/);
+  assert.match(surface.innerHTML, /1 \/ 1 reported at DAA 24/);
+  context.optionalView = optional;
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /awaiting capacity audit · phase deadline not set/);
+  assert.match(surface.innerHTML, /execution lane unavailable or no longer retained/);
+  assert.doesNotMatch(surface.innerHTML, /Final floor|no tickets minted/);
+  assert.doesNotMatch(surface.innerHTML, /class="done"><b>(Panel receipts|Capacity auditor receipts|SecurityCertified)|987 sompi/);
+  Object.assign(life.capacityAudit, { validReceipts:2, satisfied:true, awaiting:false, auditedAtDaa:21 });
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /awaiting capacity audit/);
+  assert.doesNotMatch(surface.innerHTML, /quorum at DAA/);
+  detail.awaitsCapacityAudit = false;
+  claim.phase = life.phase = panel.licensedState = 'final';
+  claim.securityCertification = life.certificationCode = 'not-certified';
+  life.certification = { heldRewardSompi:456 };
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /2 \/ 2 · quorum at DAA 21/);
+  assert.match(surface.innerHTML, /not-certified/);
+  assert.match(surface.innerHTML, /456 sompi/);
+  assert.doesNotMatch(surface.innerHTML, /class="done"><b>(SecurityCertified|Panel receipts|Claim-local settlement)/);
+  for (const mismatch of [{ tipBlock:classId }, { nowDaa:26 }, { claimId:classId }, { tipBlock:null }]) {
+    const saved = { ...life };
+    Object.assign(life, mismatch);
+    await context.renderClaim(id);
+    assert.doesNotMatch(surface.innerHTML, /quorum at DAA|456 sompi/);
+    Object.assign(life, saved);
+  }
+  panel.claimId = classId;
+  life.securityCertified = true;
+  claim.securityCertification = life.certificationCode = 'certified';
+  await context.renderClaim(id);
+  assert.doesNotMatch(surface.innerHTML, /1 \/ 1 reported/);
+  assert.match(surface.innerHTML, /class="done"><b>SecurityCertified/);
+  detail.tipBlock = null;
+  panel.claimId = id;
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /Claim status unknown/);
+  assert.match(surface.innerHTML, /1 \/ 1 reported at DAA 24.*branch unverified/);
+  assert.doesNotMatch(surface.innerHTML, /Bond list|quorum at DAA|456 sompi/);
+  panelReply.available = false;
+  context.scanClaimsOf = async () => [{ claimId:id, classId, phase:'final', acceptedDaa:12,
+    execFirstRound:33, execLastRound:36, execTicketsSpent:2, execTickets:4, vestingStage:'maturing' }];
+  await context.renderClaim(id + '/' + bond);
+  assert.match(surface.innerHTML, /Bond list/);
+  assert.ok(surface.innerHTML.includes('model ' + classId));
+  assert.match(surface.innerHTML, /accepted DAA 12 · rounds 33–36/);
+  assert.match(surface.innerHTML, /tickets spent 2 \/ 4 · vesting maturing/);
+  assert.doesNotMatch(surface.innerHTML, /1 \/ 1 reported|class="done"/);
+  Object.assign(panelReply, { available:true, truncated:true, assignments:[] });
+  await context.renderClaim(id);
+  assert.match(surface.innerHTML, /Panel receipts · unknown · response truncated/);
+  assert.doesNotMatch(surface.innerHTML, /no active|no record/);
+  assert.equal(context.scanAuditStep({ status:'not-applicable' }).d, 'not applicable');
+  assert.equal(context.scanAuditStep({ ...life.capacityAudit, validReceipts:1 }, false, 25).d, 'unknown');
+  if (process.argv.includes('--census52')) {
+    const records = JSON.parse(fs.readFileSync(0, 'utf8'));
+    assert.equal(records.length, 83);
+    let waiting = 0, finals = 0, voided = 0;
+    for (const [cid, observed, , assignments] of records) {
+      context.optionalView = context.palwRead = async (method, args) => {
+        if (method === 'getPalwClaimDetail') {
+          assert.equal(args.claimHex, cid);
+          return wrap(observed);
+        }
+        if (method === 'getPalwPanelAssignments') {
+          assert.equal(args.claimId, cid);
+          return assignments;
+        }
+        assert.equal(method, 'getPalwFenceSchedule');
+        return { __unsupported: true }; // no matching lifecycle observation in this archive
+      };
+      await context.renderClaim(cid);
+      assert.ok(surface.innerHTML.includes(observed.tipBlock));
+      assert.doesNotMatch(surface.innerHTML, /class="done"><b>(Panel receipts|Capacity auditor receipts|SecurityCertified|Claim-local settlement)|quorum at DAA/);
+      if (observed.awaitsCapacityAudit) {
+        assert.match(surface.innerHTML, /1 \/ 1 reported at DAA .*branch unverified/);
+        assert.match(surface.innerHTML, /awaiting capacity audit · phase deadline not set/);
+        waiting++;
+      } else if (observed.claim.phase === 'final') {
+        assert.match(surface.innerHTML, /Final at DAA/);
+        assert.match(surface.innerHTML, /not-certified/);
+        finals++;
+      } else {
+        assert.match(surface.innerHTML, /voided at DAA/);
+        assert.match(surface.innerHTML, /withdrawn/);
+        voided++;
+      }
+    }
+    assert.deepEqual([waiting, finals, voided], [15, 6, 62]);
+    console.log('83 historical claims rendered');
+  }
   console.log('native settlement explorer tests passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

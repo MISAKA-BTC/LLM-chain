@@ -203,6 +203,7 @@ function pathRpc(path, method, params = {}, timeout = 12000) {
       done(resolve, body);
     };
     s.onerror = () => done(reject, new Error(path + " connection failed"));
+    s.onclose = () => { clearTimeout(to); reject(new Error(method + " closed without a reply")); };
   });
 }
 function seedRpc(method, params = {}, timeout = 12000){ return pathRpc(WS_PATH_SEED, method, params, timeout); }
@@ -1163,11 +1164,12 @@ async function renderModelClass(arg){
   const seatHtml = seatRows.map(s => `<tr><td class="mono" title="${esc(s.bondOutpoint)}">${esc(short(s.bondOutpoint, 10))}</td>
     <td>${s.ready ? `<span class="scan-ok">ready</span>` : `<span class="scan-warn">not ready</span>`}</td><td>${s.eligible == null ? "unreported" : s.eligible ? "eligible" : "held"}</td>
     <td class="num">${s.assigned == null ? "—" : num(s.assigned)}</td><td class="dim">${esc(s.hold ? (s.hold.message || s.hold.code || JSON.stringify(s.hold)) : "")}</td></tr>`).join("");
-  const assignments = panels && Array.isArray(panels.assignments)
+  const hasAssignments = panels?.available === true && Array.isArray(panels.assignments);
+  const assignments = hasAssignments
     ? panels.assignments.filter(a => String(a.classId || "").toLowerCase() === classId) : [];
   const panelHtml = assignments.map(a => `<tr><td><a class="hash" href="#/claim/${esc(a.claimId)}">${esc(short(a.claimId, 8))}</a></td>
     <td>${esc(a.licensedState || "—")}</td><td class="num">${num(a.validReceiptSeats)} / ${num(a.selectedPanelSeats)}</td>
-    <td>${(a.seats || []).map(s => `<span class="scan-chip mono" title="${esc(s.seatId)}">${esc(short(s.seatId, 8))} · ${esc(s.receiptStatus || "pending")}</span>`).join("")}</td>
+    <td>${(a.seats || []).map(s => `<span class="scan-chip mono" title="${esc(s.seatId)}">${esc(short(s.seatId, 8))} · ${esc(s.receiptStatus || "unknown")}</span>`).join("")}</td>
     <td class="num">${num(a.deadlineDaa)}</td></tr>`).join("");
   // producers + their claims of this class
   const bonds = Array.from(new Set(scanKnownBonds(classId).concat(seatRows.map(x => x.bondOutpoint).filter(Boolean)))).slice(0, 24);   // producers seen on the page + the class's seats (genesis bonds are both)
@@ -1193,9 +1195,9 @@ async function renderModelClass(arg){
     <h2 class="sec">Panel seats (${seatRows.length}) <span class="dim" style="font-size:13px">${esc(panel.source)} · DAA ${num(panel.tipDaa)}</span></h2>
     <div class="tblscroll"><table class="tbl"><thead><tr><th>Seat bond</th><th>Readiness</th><th>Eligible</th><th class="num">Assigned</th><th>Hold</th></tr></thead>
       <tbody>${seatHtml || `<tr><td colspan="5" class="dim">${seats && seats.__unsupported ? "getPalwPanelSeats is not served by this node" : "no seat for this class"}</td></tr>`}</tbody></table></div>
-    <h2 class="sec">Panel assignments (${assignments.length})${panels && panels.truncated ? ' <span class="dim" style="font-size:13px">node response capped at 512 across all classes</span>' : ""}</h2>
-    <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th>Receipts</th><th>Drawn seats</th><th class="num">Deadline DAA</th></tr></thead>
-      <tbody>${panelHtml || `<tr><td colspan="5" class="dim">${panels && panels.__unsupported ? "getPalwPanelAssignments is not served by this node" : "no active panel assignment for this class"}</td></tr>`}</tbody></table></div>
+    <h2 class="sec">Reported Panel assignments (${hasAssignments ? assignments.length : "unknown"})${panels && panels.truncated ? ' <span class="dim" style="font-size:13px">node response capped at 512 across all classes</span>' : ""}</h2>
+    <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th>Panel receipts / seats</th><th>Reported seats (including terminal claims)</th><th class="num">Panel deadline DAA</th></tr></thead>
+      <tbody>${panelHtml || `<tr><td colspan="5" class="dim">${!hasAssignments || panels.truncated ? "assignment coverage unknown" : "no panel assignment reported for this class"}</td></tr>`}</tbody></table></div>
     ${claimRulesView()}
     <h2 class="sec">Claims (${claims.length}) <span class="dim" style="font-size:13px">Final / Court / Expired · rounds spent/permitted</span></h2>
     <div class="tblscroll"><table class="tbl"><thead><tr><th>Claim</th><th>State</th><th class="num">Accepted DAA</th><th>Rounds</th><th>Producer</th></tr></thead>
@@ -1203,6 +1205,24 @@ async function renderModelClass(arg){
 }
 
 // ---- claim page: #/claim/<claim id>[/<executor bond>]
+function scanClaimView(reply, kind, id){
+  if (reply?.available !== true || reply.found !== true || !Number.isSafeInteger(reply.nowDaa) || reply.nowDaa < 0) return null;
+  let v;
+  try { v = JSON.parse(reply.viewJson); } catch { return null; }
+  if (v?.kind !== kind || v.nowDaa !== reply.nowDaa || typeof v.tipBlock !== "string" || !/^[0-9a-f]{128}$/.test(v.tipBlock) || /^0+$/.test(v.tipBlock)) return null;
+  return (kind === "palwClaimDetail" ? v.claim?.claimId : v.claimId) === id ? v : null;
+}
+function scanAuditStep(audit, awaiting, nowDaa){
+  const step = { k:"", n:"Capacity auditor receipts", d:"unknown" };
+  if (audit?.status === "not-applicable" && awaiting !== true) return { ...step, d:"not applicable" };
+  if (audit?.status !== "applicable") return step;
+  const { validReceipts:v, requiredReceipts:r, satisfied, auditedAtDaa:at } = audit;
+  if (typeof awaiting !== "boolean" || audit.awaiting !== awaiting || (awaiting && satisfied) ||
+      !Number.isSafeInteger(v) || v < 0 || !Number.isSafeInteger(r) || r < 1 || satisfied !== (v >= r) ||
+      (satisfied ? !Number.isSafeInteger(at) || at < 0 || at > nowDaa : at != null)) return step;
+  return { ...step, k:satisfied ? "done" : audit.awaiting === true ? "active" : "",
+    d:`${num(v)} / ${num(r)} · ${satisfied ? "quorum at DAA " + num(at) : "below quorum"}` };
+}
 async function renderClaim(arg){
   const __g = routeGen;
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -1211,33 +1231,79 @@ async function renderClaim(arg){
   let bond = bondRaw ? decodeURIComponent(bondRaw) : "";
   const head = `<div class="crumbs"><a href="#/">Home</a> › Claim</div>`;
   viewFor(__g).innerHTML = head + `<h1 class="page">Claim <span class="mono" style="font-size:15px">${esc(short(id, 12))}</span></h1><div class="loading">Loading…</div>`;
-  if (!/^[0-9a-f]{16,}$/.test(id)) return showErrFor(__g, "A claim id is hex.");
-  let claim = null;
-  const tryBond = async b => { const rows = await scanClaimsOf(b); const c = rows && rows.find(x => x.claimId === id); if (c) { claim = c; bond = b; } };
-  if (bond) await tryBond(bond);
-  if (!claim) for (const b of scanKnownBonds()) { await tryBond(b); if (claim) break; }
-  const asg = await palwRead("getPalwPanelAssignments", { claimId: id, seatId: "" });
-  if (curSeg() !== "claim") return;
-  const a = asg && Array.isArray(asg.assignments) ? asg.assignments[0] : null;
-  if (!claim && !a) return showErrFor(__g, "This node holds no record of that claim among the bonds this page knows (open it from a model or execution row), and it has no panel assignment for it.");
-  const c = claim || {};
+  if (!/^[0-9a-f]{128}$/.test(id)) return showErrFor(__g, "A claim id requires 128 hex digits.");
+  const [raw, status, asg] = await Promise.all([
+    // Older nodes close a socket on an unknown operation. Probe each optional
+    // method separately so the shared Panel connection survives either close.
+    pathRpc(WS_PATH, "getPalwClaimDetail", { claimHex:id }).catch(() => null),
+    pathRpc(WS_PATH, "getPalwFenceSchedule", { view:"claim-lifecycle", key:id }).catch(() => null),
+    palwRead("getPalwPanelAssignments", { claimId:id, seatId:"" }),
+  ]);
+  if (__g !== routeGen) return;
+  const detail = scanClaimView(raw, "palwClaimDetail", id);
+  const life = scanClaimView(status, "palwClaimLifecycle", id);
+  // Assignment RPC reports DAA only, which cannot identify the selected branch.
+  const a = asg?.available === true && Array.isArray(asg.assignments) && asg.assignments.length === 1 &&
+    asg.assignments[0]?.claimId === id && (!detail || asg.assignments[0].classId === detail.claim.classId) ? asg.assignments[0] : null;
+  const rc = a ? `${num(a.validReceiptSeats)} / ${num(a.selectedPanelSeats)} reported at DAA ${num(asg.tipDaa)} · ${esc(a.licensedState || "")}${a.fullSeat ? " · full seat " + esc(short(a.fullSeat, 8)) : ""} · branch unverified` : "unknown";
+  const panelReport = rc + (asg?.available === true && asg.truncated ? " · response truncated" : "");
+  if (!detail) {
+    // Older list responses have no selected block. Keep both observations separate.
+    let list = "";
+    for (const b of new Set([bond, ...scanKnownBonds()].filter(Boolean))) {
+      const row = (await scanClaimsOf(b))?.find(x => x.claimId === id);
+      if (__g !== routeGen) return;
+      if (row) {
+        list = `<div class="note">Bond list · ${esc(b)} · ${esc(row.phase || "unknown")} · model ${esc(row.classId || "unknown")}
+          · accepted DAA ${row.acceptedDaa ? num(row.acceptedDaa) : "unknown"} · rounds ${num(row.execFirstRound)}–${num(row.execLastRound)}
+          · tickets spent ${num(row.execTicketsSpent)} / ${num(row.execTickets)} · vesting ${esc(row.vestingStage || "unknown")}</div>`;
+        break;
+      }
+    }
+    viewFor(__g).innerHTML = head + `<h1 class="page">Claim ${esc(short(id, 12))}</h1>
+      <div class="note">Selected block unavailable. Claim status unknown. Certification and settlement unverified.</div>
+      ${list}<div class="note">Panel receipts · ${panelReport}</div>`;
+    return;
+  }
+  const row = detail.claim, lane = row.execLane;
+  bond = row.executorBond;
+  const listRow = bond ? (await scanClaimsOf(bond))?.find(x => x.claimId === id && x.executorBond === bond && x.classId === row.classId) : null;
+  if (__g !== routeGen) return;
+  const c = { ...row, isFreePrompt:row.freePrompt, deadlineDaa:row.phaseDeadlineDaa, execStage:lane?.stage,
+    execSpan:lane?.span, execCredit:lane?.credit, execTickets:lane?.tickets, execTicketsSpent:lane?.ticketsSpent,
+    execFirstRound:lane?.firstRound, execLastRound:lane?.lastRound };
+  const matched = life?.route === "chain" && life.tipBlock === detail.tipBlock && life.nowDaa === detail.nowDaa && !!c.classId && !!bond &&
+    life.phase === c.phase && life.classId === c.classId && life.bond === bond;
   const roundBlocks = (recent || []).filter(b => scanIsRound(b) && ((b.exec && b.exec.claimId === id) ||
       (!b.exec && b.round && b.round.bond === bond && c.execTickets > 0 && b.round.round >= Number(c.execFirstRound) && b.round.round <= Number(c.execLastRound))));
   const st = (done, active, fail) => fail ? "fail" : done ? "done" : active ? "active" : "";
   const phase = String(c.phase || ""), isFinal = phase === "final", isVoid = phase === "voided";
   const steps = [];
   steps.push({ k: st(!!c.acceptedDaa), n: "Attempt", d: c.acceptedDaa ? `accepted at DAA ${num(c.acceptedDaa)} in ${c.acceptedBlock ? linkBlock(c.acceptedBlock) : "—"}${c.reboundDaa ? ` · re-anchored at ${num(c.reboundDaa)}` : ""}` : "not seen" });
-  steps.push({ k: st(c.boundDaa != null, phase === "provisional", false), n: "Panel bind", d: c.boundDaa != null ? `bound at DAA ${num(c.boundDaa)} · ${num((c.seats || []).length)} seat(s)` : "waiting for the panel draw" + (c.deadlineDaa && phase === "provisional" ? ` (by DAA ${num(c.deadlineDaa)})` : "") });
-  const rc = a ? `${num(a.validReceiptSeats)} Valid receipt seat(s) of ${num(a.selectedPanelSeats)} · ${esc(a.licensedState || "")}${a.fullSeat ? " · full seat " + esc(short(a.fullSeat, 8)) : ""}` : "assignment not reported by this node";
-  steps.push({ k: st(["receipt_licensed", "final"].includes(phase), phase === "panel_bound", isVoid && c.boundDaa != null && !isFinal), n: "Receipts", d: rc + (phase === "panel_bound" && c.deadlineDaa ? ` · receipt window ends DAA ${num(c.deadlineDaa)}` : "") });
-  steps.push({ k: st(isFinal, ["receipt_licensed", "default_disputed"].includes(phase), isVoid), n: "Final / Court", d: isFinal ? `Final at DAA ${num(c.phaseDaa)}` : isVoid ? `voided at DAA ${num(c.phaseDaa)} · ${esc(c.voidReason || "")}` : phase === "default_disputed" || Number(c.openCourts) > 0 ? `court open (${num(c.openCourts)}) · deadline DAA ${num(c.deadlineDaa)}` : phase === "receipt_licensed" ? `licensed; Final floor at DAA ${num(c.deadlineDaa)}` : "—" });
-  steps.push({ k: c.securityCertification === "certified" ? "done" : "", n: "SecurityCertified", d: c.securityCertification ? esc(c.securityCertification) : "not reported by this node; Final alone does not establish certification" });
+  const seatCount = Array.isArray(c.seats) ? num(c.seats.length) : "unknown";
+  steps.push({ k: st(c.boundDaa != null, phase === "provisional", false), n: "Panel bind", d: c.boundDaa != null ? `bound at DAA ${num(c.boundDaa)} · reported seats: ${seatCount} (history not included)` : phase === "provisional" ? "waiting for the panel draw" + (c.deadlineDaa ? ` (by DAA ${num(c.deadlineDaa)})` : "") : "not reported" });
+  steps.push({ k:"", n:"Panel receipts", d:panelReport + (phase === "panel_bound" && c.deadlineDaa ? ` · claim receipt window ends DAA ${num(c.deadlineDaa)}` : "") });
+  steps.push(scanAuditStep(matched ? life.capacityAudit : null, detail.awaitsCapacityAudit, detail.nowDaa));
+  const waiting = detail.awaitsCapacityAudit === true ? " · awaiting capacity audit" : "";
+  const deadline = c.deadlineDaa === null ? "phase deadline not set" : c.deadlineDaa === undefined ? "phase deadline unknown" : `deadline DAA ${num(c.deadlineDaa)}`;
+  const resolution = isFinal ? `Final at DAA ${num(c.phaseDaa)}` :
+    isVoid ? `voided at DAA ${num(c.phaseDaa)} · ${esc(c.voidReason || "")}` :
+    phase === "default_disputed" || Number(c.openCourts) > 0 ? `court open (${num(c.openCourts)})${waiting} · ${deadline}` :
+    phase === "receipt_licensed" ? `licensed${waiting} · ${waiting || c.deadlineDaa == null ? deadline : "Final floor at DAA " + num(c.deadlineDaa)}` : "—";
+  steps.push({ k: st(isFinal, ["receipt_licensed", "default_disputed"].includes(phase), isVoid), n: "Final / Court", d:resolution });
+  const cert = matched && (life.certificationCode !== c.securityCertification || life.securityCertified !== (c.securityCertification === "certified")) ? null : c.securityCertification;
+  steps.push({ k: cert === "certified" ? "done" : "", n: "SecurityCertified", d: esc(cert || "unknown") });
+  const held = matched && cert && life.certification?.heldRewardSompi;
+  steps.push({ k:"", n:"Certification reward held", d:Number.isSafeInteger(held) && held >= 0 ? num(held) + " sompi" : "unknown" });
+  steps.push({ k:"", n:"Claim-local settlement", d:esc(c.claimLocalSettlement || "unknown") });
+  steps.push({ k:"", n:"Reward vesting", d:esc(listRow?.vestingStage || "unknown") + " · separate bond list, branch unverified" });
   const stg = String(c.execStage || "");
-  steps.push({ k: st(stg === "scheduled", stg === "credited" || stg === "maturing", false), n: "Maturity", d: stg ? `execution lane: ${esc(stg)} (span ${num(c.execSpan)}, credit ${num(c.execCredit)})${c.vestingStage ? " · reward " + esc(c.vestingStage) : ""}` : isFinal ? "earned no execution credit, or the state no longer keeps it" : "—" });
+  steps.push({ k: st(stg === "scheduled", stg === "credited" || stg === "maturing", false), n: "Execution maturity", d: stg ? `execution lane: ${esc(stg)} (span ${num(c.execSpan)}, credit ${num(c.execCredit)})` : isFinal ? "earned no execution credit, or the state no longer keeps it" : "—" });
   const t = Number(c.execTickets) || 0, n = Number(c.execTicketsSpent) || 0;
-  steps.push({ k: st(t > 0 && n >= t, t > 0 && n < t, isVoid && t > 0), n: "Execution rounds", d: t > 0 ? `<span class="scan-bar ${n >= t ? "done" : ""}"><i style="width:${Math.round(100 * n / t)}%"></i></span> <b>${num(n)}</b> accepted of ${num(t)} permitted · rounds ${num(c.execFirstRound)}–${num(c.execLastRound)}` : "no tickets minted" });
+  steps.push({ k: st(t > 0 && n >= t, t > 0 && n < t, isVoid && t > 0), n: "Execution rounds", d: t > 0 ? `<span class="scan-bar ${n >= t ? "done" : ""}"><i style="width:${Math.round(100 * n / t)}%"></i></span> <b>${num(n)}</b> accepted of ${num(t)} permitted · rounds ${num(c.execFirstRound)}–${num(c.execLastRound)}` : lane?.tickets === 0 ? "no tickets in this lane" : "execution lane unavailable or no longer retained" });
   const kv = [["Claim id", `<span class="hash">${esc(id)}</span>`], ["Model", `<a href="#/models/${esc(c.classId || "")}">${esc(scanClaimClassName(c.classId))}</a>`],
-    ["Producer bond", `<span class="mono">${esc(bond || "—")}</span>`], ["Source", c.isFreePrompt ? "free-prompt" : "attempt"]];
+    ["Producer bond", `<span class="mono">${esc(bond || "—")}</span>`], ["Source", c.isFreePrompt ? "free-prompt" : "attempt"],
+    ["Selected block", linkBlock(detail.tipBlock) + " · evaluated at DAA " + num(detail.nowDaa)]];
   viewFor(__g).innerHTML = head + `<h1 class="page">Claim <span class="mono" style="font-size:15px">${esc(short(id, 12))}</span></h1>
     <div class="kv">${kv.map(x => `<div class="row"><div class="key">${x[0]}</div><div class="val">${x[1]}</div></div>`).join("")}</div>
     <h2 class="sec">Timeline</h2>
