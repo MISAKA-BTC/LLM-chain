@@ -16,6 +16,8 @@ IDENTITY = {
     "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
 }
 OLD_CUT = 24618
+ORIGINAL_SERVICE_END = 28714
+SERVICE_BOND_SOMPI = 20_165_333_013
 SELECTED_CANDIDATE_LEAD_DAA = 100
 
 
@@ -102,6 +104,38 @@ def check_committee(live, cp, reasons):
     return row
 
 
+def validate_model_ids(ids):
+    require(isinstance(ids, list) and ids and all(digest64(k) for k in ids)
+            and len(set(ids)) == len(ids), "invalid_or_duplicate_model_id")
+
+
+def model_summary(ids, readings, mad):
+    """Keep a missing field distinct from no effective vote (null) and a NO vote."""
+    validate_model_ids(ids)
+    require(isinstance(readings, dict) and set(readings) == set(ids), "model_set_changed")
+    result = {}
+    for key in ids:
+        row = readings[key]
+        require(isinstance(row, dict), "invalid_model_read")
+        if row in ({"status": "unavailable"}, {"status": "not_found"}):
+            result[key] = row
+            continue
+        require(all(row[k] == mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa",
+                                              "authorityEnrolled", "authority"))
+                and row["authorityEnrolled"] is mad["authorityEnrolled"]
+                and row["model"]["model"] == key, "model_point_or_authority_mismatch")
+        model = row["model"]
+        values = {}
+        for field in ("effectiveAdmissionYes", "miningAuthorized"):
+            if field in model:
+                value = model[field]
+                require(type(value) is bool or (field == "effectiveAdmissionYes" and value is None),
+                        "invalid_model_admission_value")
+                values[field] = value
+        result[key] = dict(status="observed" if len(values) == 2 else "incomplete", **values)
+    return result
+
+
 def authority_summary(capture, identity, not_before, until, reasons):
     # This is a separate observation. Never join UTXO eligibility or a vote
     # to the older checkpoint, even if both observations have identical peers.
@@ -141,6 +175,10 @@ def authority_summary(capture, identity, not_before, until, reasons):
         exposures.append(str(diagnostic))
     for exposure in exposures:
         entry = view[exposure]
+        if "modelIds" in capture:
+            require(entry["point"] == cp["block"] and entry["nowDaa"] == cp["daa"]
+                    and uint(entry["exposureSompi"]) and entry["exposureSompi"] == int(exposure),
+                    "candidate_capture_mismatch")
         require(entry["active"] is True and uint(entry["seats"]) and entry["seats"] <= 4096
                 and re.fullmatch("[0-9a-f]{64}", entry["digest"]), "invalid_candidate_probe")
         probes[exposure] = entry["seats"]
@@ -149,10 +187,43 @@ def authority_summary(capture, identity, not_before, until, reasons):
             require(all(uint(i) and i < 4 for i in seats) and len(set(seats)) == len(seats) <= entry["seats"],
                     "invalid_provisional_seats")
             matches[exposure] = sorted(seats)
+    extra = {}
+    if "modelIds" in capture or "modelAdmissions" in view:
+        require(until == ORIGINAL_SERVICE_END and capture.get("additionalExposureSompi") == SERVICE_BOND_SOMPI,
+                "wrong_original_service_terms")
+        models = model_summary(capture["modelIds"], view["modelAdmissions"], mad)
+        if any(item["status"] != "observed" for item in models.values()):
+            reasons.append("incomplete_model_admission_observation")
+        extra = dict(originalTermExpiredAtNextDaa=next_daa >= until,
+                     originalTermExpiredAtSelectedDaa=cp['daa'] >= until,
+                     originalEnrollmentBlocker=("authority_present" if mad["authorityEnrolled"] else
+                                                "original_service_term_expired" if next_daa >= until else None),
+                     serviceBondSompi=SERVICE_BOND_SOMPI,
+                     candidatesAtServiceBond=probes[str(SERVICE_BOND_SOMPI)], modelAdmissions=models)
     return dict(observedAt=end.isoformat(), block=cp["block"], daa=cp["daa"], virtualDaa=virtual,
                 nextDaa=next_daa, recovery=tb1["initialRecovery"]["state"], enrolled=mad["authorityEnrolled"],
                 originalServiceUntilExclusive=until, originalEnrollmentStatus=enrollment,
-                candidateCountsByExposureSompi=probes, matchedProvisionalSeats=matches, candidateSelectionProven=False)
+                candidateCountsByExposureSompi=probes, matchedProvisionalSeats=matches, candidateSelectionProven=False,
+                **extra)
+
+
+def mad2_diagnostic(profile, live):
+    """Read the original service terms without selecting any activation height."""
+    duty = profile["palw_common_duty"]
+    governance = duty["model_governance"]
+    require(duty["recovery_daa"] == duty["winner_registration_daa"] == governance["activation_daa"] == OLD_CUT
+            and governance["service_bond_sompi"] == SERVICE_BOND_SOMPI and "modelIds" in live,
+            "wrong_mad2_profile_or_capture")
+    start, peers, _ = snapshot(live["before"])
+    reasons = []
+    require("committedParent" in live, "missing_committee_observation")
+    parent = check_committee(live, live["before"]["checkpoint"], [])
+    summary = authority_summary(live, peers, start, governance["service_until_exclusive"], reasons)
+    require(parent["committee"]["initialRecovery"] == live["views"][0]["tb1"]["initialRecovery"],
+            "committee_recovery_mismatch")
+    require(live.get("authorityObservation", summary) == summary and live.get("reasons", reasons) == reasons,
+            "mad2_summary_changed")
+    return dict(authorityObservation=summary, reasons=reasons)
 
 
 def diagnose(profile, before, live, authority=None):
@@ -265,6 +336,7 @@ def main():
     mode.add_argument("--before", type=Path)
     mode.add_argument("--pq-200", action="store_true", help="Review the historical virtual-DAA +200 observation")
     mode.add_argument("--pq-100", action="store_true", help="Report selected DAA +100 from a four-node selected-only capture")
+    mode.add_argument("--mad2", action="store_true", help="Inspect a four-node --model-id capture only")
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--authority", type=Path)
     args = parser.parse_args()
@@ -272,6 +344,8 @@ def main():
         parser.error("--pq-200 requires authority data from the same capture")
     if args.pq_100 and args.authority is not None:
         parser.error("--pq-100 requires the four-node selected-only capture")
+    if args.mad2 and args.authority is not None:
+        parser.error("--mad2 requires all observations in --live")
     paths = {k: v for k, v in vars(args).items() if isinstance(v, Path)}
     result = dict(diagnosticOnly=True, activationAllowed=False, sha256={})
     try:
@@ -288,6 +362,8 @@ def main():
             diagnostic = pq_candidate
         if args.pq_100:
             diagnostic = pq_selected_candidate
+        if args.mad2:
+            diagnostic = mad2_diagnostic
         result.update(diagnostic(**documents), status="blocked")
         output = json.dumps(result, sort_keys=True, allow_nan=False)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, RecursionError) as error:

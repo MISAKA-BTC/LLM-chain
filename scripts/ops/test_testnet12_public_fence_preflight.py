@@ -83,9 +83,12 @@ class PublicFenceTests(unittest.TestCase):
         self.assertEqual(until, 28714)
         for daa, virtual, enrolled, expected in (
             (28712, 28712, False, "original_term_not_expired_unenrolled"),
+            (28712, 28712, True, "authority_present"),
             (28712, 28714, False, "original_term_closed_unenrolled"),
             (28713, 28713, False, "original_term_closed_unenrolled"),
+            (28713, 28713, True, "authority_present"),
             (28714, 28714, False, "original_term_closed_unenrolled"),
+            (28714, 28714, True, "authority_present"),
             (30533, 30534, False, "original_term_closed_unenrolled"),
             (30533, 30534, True, "authority_present"),
         ):
@@ -109,6 +112,60 @@ class PublicFenceTests(unittest.TestCase):
                 self.assertFalse(summary["candidateSelectionProven"])
                 self.assertEqual("no_mad2_authority_before_original_expiry" in reasons,
                                  expected == "original_term_closed_unenrolled")
+                self.assertNotIn("modelAdmissions", summary)
+                key = "f" * 128
+                capture.update(modelIds=[key], additionalExposureSompi=gate.SERVICE_BOND_SOMPI)
+                for view in capture["views"]:
+                    view[str(gate.SERVICE_BOND_SOMPI)] = dict(seats=12, active=True, digest="8" * 64)
+                    for exposure in ("1", "100000000", str(gate.SERVICE_BOND_SOMPI)):
+                        view[exposure].update(point=block, nowDaa=daa, exposureSompi=int(exposure))
+                    view["modelAdmissions"] = {key: dict(mad, model=dict(model=key, effectiveAdmissionYes=True,
+                                                                         miningAuthorized=False))}
+                with self.assertRaisesRegex(ValueError, "missing_committee_observation"):
+                    gate.mad2_diagnostic(self.profile, capture)
+                committee = dict(tb1, network="testnet-12", selectedTipBlueScore=current["checkpoint"]["blue"])
+                capture["committedParent"] = [dict(count=9, round=None, committee=committee) for _ in range(4)]
+                with patch.dict(committee, selectedTip="8" * 128), self.assertRaisesRegex(ValueError, "committee_checkpoint_mismatch"):
+                    gate.mad2_diagnostic(self.profile, capture)
+                with patch.dict(committee, initialRecovery={"state": "authorized"}), self.assertRaisesRegex(ValueError, "committee_recovery_mismatch"):
+                    gate.mad2_diagnostic(self.profile, capture)
+                report = gate.mad2_diagnostic(self.profile, capture)["authorityObservation"]
+                self.assertEqual(report["nextDaa"], max(daa + 1, virtual))
+                self.assertEqual(report["originalTermExpiredAtNextDaa"], report["nextDaa"] >= until)
+                self.assertEqual(report["originalTermExpiredAtSelectedDaa"], daa >= until)
+                self.assertEqual(report["originalEnrollmentBlocker"],
+                                 "authority_present" if enrolled else
+                                 "original_service_term_expired" if report["nextDaa"] >= until else None)
+                self.assertEqual(report["candidatesAtServiceBond"], 12)
+                self.assertIs(report["modelAdmissions"][key]["effectiveAdmissionYes"], True)
+                self.assertIs(report["modelAdmissions"][key]["miningAuthorized"], False)
+                if daa == 28713 and not enrolled:
+                    capture["authorityObservation"] = report
+                    profile = (json.dumps(self.profile, indent=2) + "\n").encode()
+                    argv = ["gate", "--profile", "profile", "--mad2", "--live", "live"]
+                    for changed, code in ((False, 1), (True, 2)):
+                        if changed:
+                            report["candidatesAtServiceBond"] = 24
+                        inputs = [profile, json.dumps(capture).encode()]
+                        out = StringIO()
+                        with patch("sys.argv", argv), patch.object(Path, "read_bytes", side_effect=inputs), redirect_stdout(out):
+                            self.assertEqual(gate.main(), code)
+                        result = json.loads(out.getvalue())
+                        self.assertIs(result["activationAllowed"], False)
+                        self.assertNotIn("candidateDaa", result)
+
+    def test_missing_vote_is_not_an_explicit_null_or_a_no(self):
+        key = "f" * 128
+        mad = dict(kind="palwMad2Admission", selectedBlock="a" * 128, selectedDaa=30757, nowDaa=30758,
+                   authorityEnrolled=False, authority=None)
+        model = dict(model=key, miningAuthorized=False)
+        rows = {key: dict(mad, model=model)}
+        self.assertEqual(gate.model_summary([key], rows, mad)[key], dict(status="incomplete", miningAuthorized=False))
+        for field, invalid in (("effectiveAdmissionYes", 0), ("miningAuthorized", None)):
+            with patch.dict(model, {field: invalid}), self.assertRaisesRegex(ValueError, "invalid_model_admission_value"):
+                gate.model_summary([key], rows, mad)
+        with self.assertRaisesRegex(ValueError, "model_set_changed"):
+            gate.model_summary([key, "b" * 128], rows, mad)
 
     def test_distinct_authority_snapshot_never_silently_fills_the_activation_parent(self):
         current = snapshot(29220, 29220, "7" * 128)

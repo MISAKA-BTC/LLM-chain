@@ -62,7 +62,12 @@ TB1_UNAVAILABLE = ("getPalwFenceSchedule: {'code': 0, 'message': "
                    "'TB1 selected ledger unavailable at requested tip', 'data': None}")
 
 
-def collect(peers, *, exposure_sompi=None):
+def collect(peers, *, exposure_sompi=None, model_ids=None):
+    if model_ids is not None:
+        gate.validate_model_ids(model_ids)
+        gate.require(exposure_sompi is None or exposure_sompi == gate.SERVICE_BOND_SOMPI,
+                     "model_reads_require_original_service_bond")
+        exposure_sompi = gate.SERVICE_BOND_SOMPI
     exposures = ["1", "100000000"]
     if exposure_sompi is not None:
         gate.require(gate.uint(exposure_sompi) and exposure_sompi > 0, "invalid_candidate_exposure")
@@ -71,7 +76,7 @@ def collect(peers, *, exposure_sompi=None):
     # This is a read-only observation. Never retarget a transaction, a
     # signing request, or an existing checkpoint. Recollect all four peers.
     for attempt in (1, 2):
-        sample = _collect_once(peers, exposures)
+        sample = _collect_once(peers, exposures, model_ids)
         if sample is not None:
             sample["candidateReadAttempts"] = attempt
             return sample
@@ -95,7 +100,23 @@ def candidate_summary(candidates, block, exposure, roster):
                 digest=sha256(json.dumps(candidates, sort_keys=True, separators=(",", ":")).encode()).hexdigest())
 
 
-def _collect_once(peers, exposures):
+def admission_read(peer, key):
+    reply = peer.call("getPalwFenceSchedule", {"view": "mad2-admission", "key": key})
+    gate.require(type(reply["available"]) is bool and type(reply["found"]) is bool, "invalid_admission_response")
+    if not reply["available"] or not reply["found"]:
+        gate.require(key and not reply["found"], "authority_view_unavailable")
+        return {"status": "not_found" if reply["available"] else "unavailable"}
+    data = json.loads(reply["viewJson"], object_pairs_hook=gate.unique_object)
+    gate.require(gate.uint(reply["nowDaa"]) and reply["nowDaa"] == data["nowDaa"], "admission_clock_mismatch")
+    row = {k: data[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa", "authorityEnrolled", "authority")}
+    if key:
+        model = data["model"]
+        gate.require(isinstance(model, dict) and model.get("model") == key, "wrong_admission_model")
+        row["model"] = {k: model[k] for k in ("model", "effectiveAdmissionYes", "miningAuthorized") if k in model}
+    return row
+
+
+def _collect_once(peers, exposures, model_ids=None):
     plan = pinned_document("testnet12-tb1-predecessor-public.json",
                            "324b91c4b6117adfd9e7310c2e30d5f4c1cb7d514e0bb174eb502167d7946380")
     roster = pinned_document("testnet12-tb1-successor-public/candidate-bindings.json",
@@ -110,19 +131,31 @@ def _collect_once(peers, exposures):
         tb1 = read_view(peer, "tb1-committee", plan["planBorshHex"])
         parent["committee"] = {k: tb1[k] for k in ("commonRolesActivationDaa", "network", "nowDaa",
                                 "selectedTip", "selectedTipBlueScore", "initialRecovery")}
-        mad = read_view(peer, "mad2-admission")
+        mad = admission_read(peer, "") if model_ids else read_view(peer, "mad2-admission")
         view = dict(tb1={k: tb1[k] for k in ("nowDaa", "selectedTip", "initialRecovery", "bootstrapPreparation",
                                                  "timingInput", "commonRolesActivationDaa")},
                     mad2={k: mad[k] for k in ("kind", "selectedBlock", "selectedDaa", "nowDaa", "authorityEnrolled",
                                               "authority")})
+        if model_ids:
+            view["modelAdmissions"] = {key: admission_read(peer, key) for key in model_ids}
         for exposure in exposures:
             try:
-                candidates = read_view(peer, "tb1-common-candidates", f"{block}/{exposure}/4096")
+                key = f"{block}/{exposure}/4096"
+                if model_ids:
+                    reply = peer.call("getPalwFenceSchedule", {"view": "tb1-common-candidates", "key": key})
+                    gate.require(reply["available"] is True and reply["found"] is True
+                                 and reply["nowDaa"] == before["checkpoint"]["daa"], "candidate_clock_mismatch")
+                    candidates = json.loads(reply["viewJson"], object_pairs_hook=gate.unique_object)
+                else:
+                    candidates = read_view(peer, "tb1-common-candidates", key)
             except RuntimeError as exc:
                 if exc.args == (TB1_UNAVAILABLE,):
                     return None
                 raise
             view[exposure] = candidate_summary(candidates, block, exposure, roster)
+            if model_ids:
+                view[exposure].update(point=candidates["point"], nowDaa=reply["nowDaa"],
+                                      exposureSompi=candidates["exposureSompi"])
         return parent, view
 
     with ThreadPoolExecutor(4) as pool:
@@ -137,7 +170,12 @@ def _collect_once(peers, exposures):
     if len(exposures) == 3:
         result["additionalExposureSompi"] = int(exposures[2])
     gate.check_committee(result, before["checkpoint"], [])
-    gate.authority_summary(result, origin[1], origin[0], 28714, [])
+    if model_ids:
+        result["modelIds"] = list(model_ids)
+    reasons = []
+    summary = gate.authority_summary(result, origin[1], origin[0], gate.ORIGINAL_SERVICE_END, reasons)
+    if model_ids:
+        result.update(authorityObservation=summary, reasons=reasons)
     return result
 
 
@@ -151,16 +189,20 @@ def collect_selected(peers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ports", type=int, nargs=4, required=True)
+    parser.add_argument("--model-id", action="append", help="repeat for each model; probes the original service bond")
     probes = parser.add_mutually_exclusive_group()
     probes.add_argument("--candidate-exposure-sompi", type=int,
                         help="additional read-only TB1 candidate probe at the requested exposure")
     probes.add_argument("--selected-only", action="store_true",
                         help="capture the selected checkpoint for the selected DAA +100 diagnostic")
     args = parser.parse_args()
+    if args.model_id and args.selected_only:
+        parser.error("--model-id cannot be combined with --selected-only")
     gate.require(len(set(args.ports)) == 4 and all(0 < p < 65536 for p in args.ports), "distinct_ports_required")
     with ExitStack() as stack:
         peers = [stack.enter_context(closing(WsRpc(port=port, timeout=120))) for port in args.ports]
-        report = collect_selected(peers) if args.selected_only else collect(peers, exposure_sompi=args.candidate_exposure_sompi)
+        report = collect_selected(peers) if args.selected_only else collect(
+            peers, exposure_sompi=args.candidate_exposure_sompi, model_ids=args.model_id)
         print(json.dumps(report, sort_keys=True, allow_nan=False))
 
 

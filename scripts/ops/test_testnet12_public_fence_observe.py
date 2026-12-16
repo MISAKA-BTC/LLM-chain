@@ -1,5 +1,7 @@
 """Exercise the four-peer diagnostic without opening a real socket."""
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,7 @@ class Peer:
         self.cohort = cohort
         self.index = index
         self.keys = []
+        self.admissions = []
 
     def call(self, method, args=None):
         if method == "getBlockDagInfo":
@@ -31,6 +34,15 @@ class Peer:
         elif args["view"] == "mad2-admission":
             value = dict(kind="palwMad2Admission", selectedBlock=tip, selectedDaa=30639, nowDaa=30640,
                          authorityEnrolled=False, authority=None)
+            key = args["key"]
+            if key:
+                self.admissions.append((tip, key))
+                if key == "c" * 128:
+                    return dict(available=False, found=False)
+                value["model"] = dict(model=key, effectiveAdmissionYes=None if key == OLD else False,
+                                      miningAuthorized=False)
+                if tip == NEW:
+                    value.update(self.cohort.admission_override)
         else:
             assert args["view"] == "tb1-common-candidates"
             self.keys.append(args["key"])
@@ -42,19 +54,76 @@ class Peer:
                          commonRolesActive=True, seats=seats)
             if point == NEW and int(exposure) == AMOUNT:
                 value.update(self.cohort.overrides)
-        return dict(available=True, found=True, viewJson=json.dumps(value))
+        return dict(available=True, found=True, nowDaa=value.get("nowDaa", 30639), viewJson=json.dumps(value))
 
 
 class CandidateObservations(unittest.TestCase):
     def setUp(self):
-        self.cohort = SimpleNamespace(reads=0, error=probe.TB1_UNAVAILABLE, always=False, overrides={})
+        self.cohort = SimpleNamespace(reads=0, error=probe.TB1_UNAVAILABLE, always=False, overrides={}, admission_override={})
         self.peers = [Peer(self.cohort, i) for i in range(4)]
 
-    def collect(self, amount=AMOUNT):
+    def collect(self, amount=AMOUNT, models=None):
         def selected(peers, tip, **kwargs):
             return snapshot(30639, 30639, tip)
         with patch.object(probe, "observe", selected), patch.object(probe, "read_committed_court_rows", return_value={b"unrelated": b"record"}):
-            return probe.collect(self.peers, exposure_sompi=amount)
+            return probe.collect(self.peers, exposure_sompi=amount, model_ids=models)
+
+    def test_model_probes_retry_as_a_group_at_the_service_amount(self):
+        ids = [OLD, NEW, "c" * 128]
+        result = self.collect(None, ids)
+        for peer in self.peers:
+            self.assertEqual(peer.admissions, [(tip, k) for tip in (OLD, NEW) for k in ids])
+        report = result["authorityObservation"]
+        self.assertEqual((report["serviceBondSompi"], report["candidatesAtServiceBond"]), (AMOUNT, 1))
+        self.assertFalse(report["enrolled"])
+        self.assertEqual(report["originalEnrollmentBlocker"], "original_service_term_expired")
+        models = report["modelAdmissions"]
+        self.assertIsNone(models[OLD]["effectiveAdmissionYes"])
+        self.assertIs(models[NEW]["effectiveAdmissionYes"], False)
+        self.assertIs(models[NEW]["miningAuthorized"], False)
+        self.assertEqual(models[ids[2]], {"status": "unavailable"})
+        self.assertIn("incomplete_model_admission_observation", result["reasons"])
+
+    def test_model_read_requires_matching_clock_tip_authority_and_identity(self):
+        for change in (dict(selectedBlock=OLD), dict(selectedDaa=30638), dict(nowDaa=30641),
+                       dict(authorityEnrolled=True, authority={}), dict(model={"model": OLD})):
+            self.cohort.reads = 0
+            self.cohort.admission_override = change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.collect(None, [NEW])
+
+    def test_reject_ambiguous_request_before_observing(self):
+        for amount, ids in ((1, [OLD]), (None, [OLD, OLD]), (None, []), (None, ["invalid"])):
+            with self.assertRaises(ValueError):
+                self.collect(amount, ids)
+        self.assertEqual(self.cohort.reads, 0)
+
+    @unittest.skipUnless(os.getenv("T12_EPOCH_ROOT"), "requires roles92")
+    def test_roles92_model_responses_at_the_recorded_tip(self):
+        raw = (Path(os.environ["T12_EPOCH_ROOT"]) / "fence-1235/roles92/live.json").read_bytes()
+        self.assertEqual(probe.sha256(raw).hexdigest(), "6d006905070959d9b7c5ab50dbc7d1648d186dde0157299e98509df8da40b70a")
+        live = json.loads(raw)
+        self.assertEqual(set(live), set("abcd"))
+        ids = sorted(live["a"]["admission"])
+        self.assertEqual(len(ids), 7)
+        for capture in live.values():
+            def call(method, params):
+                self.assertEqual((method, params["view"]), ("getPalwFenceSchedule", "mad2-admission"))
+                row = capture["admission"][params["key"]] if params["key"] else capture["governance"]
+                return dict(row, viewJson=json.dumps(row["data"]))
+
+            peer = SimpleNamespace(call=call)
+            mad = probe.admission_read(peer, "")
+            self.assertEqual(capture["first"], capture["last"])
+            self.assertEqual(mad["selectedBlock"], live["a"]["first"]["sink"])
+            self.assertEqual((mad["selectedDaa"], mad["nowDaa"]), (30757, 30758))
+            self.assertIs(mad["authorityEnrolled"], False)
+            pool = probe.candidate_summary(capture["checkPool"]["data"], mad["selectedBlock"], str(AMOUNT), {"seats": []})
+            self.assertEqual(pool["seats"], 24)
+            rows = {k: probe.admission_read(peer, k) for k in ids}
+            for model in probe.gate.model_summary(ids, rows, mad).values():
+                self.assertIsNone(model["effectiveAdmissionYes"])
+                self.assertIs(model["miningAuthorized"], False)
 
     def test_same_daa_replacement_rechecks_every_amount_on_every_peer(self):
         result = self.collect()
