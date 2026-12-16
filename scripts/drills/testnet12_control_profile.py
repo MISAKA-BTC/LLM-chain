@@ -1,0 +1,137 @@
+"""Source-only adapters for a new isolated controller. Never edit a consumed session."""
+import ast
+from pathlib import Path
+
+from testnet12_runtime_imports import REWARD_MODULES
+
+REVIEW = ('paid_autonomous_four', 'testnet12_lifecycle_preflight', 'paid_inference_timing',
+          *REWARD_MODULES, 'testnet12_dag_parallel', 'testnet12_dag_miner', 'paid_fleet_slots',
+          'testnet12_session_verdict')
+
+GENERATORS = ('testnet12_role_observer', 'testnet12_runtime_imports', 'testnet12_supplier_authority',
+              'testnet12_control_profile')
+DRILLS = tuple(m + '.py' for m in REVIEW + GENERATORS) + tuple(
+    'tests/test_' + m + '.py' for m in (*REVIEW, 'testnet12_funding', 'testnet12_control_profile',
+                                       'testnet12_runtime_imports') if m != 'paid_session_rewards')
+
+
+def bind_review(policy, workspace):
+    """Check ledger before import, then reject cached modules from a different checkout."""
+    import importlib
+    import sys
+    ledger = policy.check_drills()
+    root = policy.FIXED_DRILLS
+    for name in REVIEW:
+        path = root / (name + '.py')
+        key = 'scripts/drills/' + path.name
+        if (path.resolve(strict=True) != path or key not in ledger['files']
+                or policy.digest(path) != ledger['files'][key]):
+            raise ValueError('missing or changed review source: ' + name)
+        if name in sys.modules and getattr(sys.modules[name], '__file__', None) != str(path):
+            raise ValueError('foreign cached review module: ' + name)
+    # Unchanged dependencies come from the fixed native checkout.
+    for path in (workspace / 'scripts/drills', root):
+        sys.path[:] = [str(path)] + [entry for entry in sys.path if entry != str(path)]
+    for name in REVIEW:
+        module = importlib.import_module(name)
+        if module.__file__ != str(root / (name + '.py')):
+            raise ValueError('unexpected review import: ' + name)
+    from paid_model_settlement import record_award
+    if not callable(record_award):
+        raise ValueError('missing settlement receipt reader')
+
+
+def check_openssl(workspace):
+    """Run the exact checkout helper with the non-secret fixture, before reservation."""
+    import hashlib
+    import json
+    import subprocess
+    import sys
+    helper = workspace / 'scripts/drills/mac_paid_devnet_genesis.py'
+    result = json.loads(subprocess.check_output([sys.executable, '-B', str(helper), '--check-openssl'],
+                        stdin=subprocess.DEVNULL, timeout=40))
+    openssl = Path(result['executable'])
+    if (openssl.resolve(strict=True) != openssl or hashlib.sha256(openssl.read_bytes()).hexdigest() != result['sha256']
+            or result['operation'] != 'ML-DSA-87 seed-only DER public key'):
+        raise ValueError('unexpected ML-DSA-87 provider')
+    return str(openssl)
+
+
+def check_source_pair(repository, native, drill, files):
+    """Require fixed Git objects and permit only documentation or drill changes."""
+    import hashlib
+    import re
+    import subprocess
+    if not all(re.fullmatch('[0-9a-f]{40}', rev) for rev in (native, drill)):
+        raise ValueError('expected full commit identifiers')
+
+    def git(*args):
+        return subprocess.check_output(['git', '--no-replace-objects', '-C', str(repository), *args], timeout=30)
+
+    for rev in (native, drill):
+        if git('cat-file', '-t', rev).strip() != b'commit':
+            raise ValueError('expected commit object')
+    for path in git('diff', '--no-renames', '--name-only', '-z', native, drill).split(b'\0'):
+        if path and path not in (b'GOALS.md', b'PLANS.md') and not path.startswith((b'scripts/', b'docs/')):
+            raise ValueError('candidate changed outside scripts and documentation')
+    required = {'scripts/drills/' + m + '.py' for m in REVIEW}
+    if not required <= files.keys():
+        raise ValueError('incomplete review ledger')
+    for name, digest in files.items():
+        if (not re.fullmatch(r'scripts/drills/(?:tests/)?[a-zA-Z0-9_]+\.py', name)
+                or hashlib.sha256(git('show', drill + ':' + name)).hexdigest() != digest):
+            raise ValueError('drill source differs: ' + name)
+
+
+def stage_control(name, source, *, repository=None):
+    """Generate new source only. Caller owns source pins, approvals and all launch conditions."""
+    def change(anchor, replacement):
+        nonlocal source
+        if source.count(anchor) != 1:
+            raise ValueError('missing or duplicate control anchor in ' + name)
+        source = source.replace(anchor, replacement)
+    if name == 'prepare_run.py':
+        anchor = '''DRILL_FILES = ("paid_autonomous_four.py", "testnet12_lifecycle_preflight.py",
+               "tests/test_paid_autonomous_four.py", "tests/test_testnet12_lifecycle_preflight.py",
+               "paid_inference_timing.py", "tests/test_paid_inference_timing.py")'''
+        change(anchor, 'DRILL_FILES = ' + repr(DRILLS))
+        change('    return ledger', f'''    for module in {GENERATORS!r}:
+        path = CONTROL / (module + '.py')
+        need(path.resolve(strict=True) == path and digest(path) == ledger["files"]["scripts/drills/" + path.name],
+             'control generator changed: ' + module)
+    return ledger''')
+        change('if filename in ("worker-attach/attach.py", "run_eight_release.py"):',
+               'if filename in ("miner-worker-preparation/prepare.py", "worker-attach/attach.py", "run_eight_release.py"):')
+    elif name in ('postrun_role.py', 'observe_role.py'):
+        change('sys.path.insert(0, str(WORKTREE / "scripts/drills"))',
+               'import prepare_run as _profile\nfrom testnet12_control_profile import bind_review\nbind_review(_profile, WORKTREE)')
+    elif name == 'execute_approved.py':
+        anchor = '("testnet12_session_verdict.py", "postrun_role.py", "observe_role.py", "prepare_run.py")'
+        change(anchor, '(' + anchor + ' + ' + repr(tuple(m + '.py' for m in GENERATORS)) + ')')
+        for text in ('        execute("complete_capacity_bounds.py")', '                import testnet12_session_verdict'):
+            indent = text[:len(text)-len(text.lstrip())]
+            change(text, indent + 'import prepare_run as _profile\n' + indent +
+                   'from testnet12_control_profile import bind_review\n' + indent + 'bind_review(_profile, WORKTREE)\n' + text)
+    elif name == 'collect_evidence.py':
+        if repository is None or Path(repository).resolve(strict=True) != Path(repository):
+            raise ValueError('expected canonical repository for fixed drill objects')
+        change('    for rel, sha in ledger["files"].items():\n'
+               '        policy.need(policy.digest(WORKTREE / rel) == sha, "candidate drill differs: " + rel)',
+               '    from testnet12_control_profile import check_source_pair, stage_control\n'
+               f'    check_source_pair(Path({str(repository)!r}), policy.COMMIT, policy.DRILL_SOURCE, ledger["files"])')
+        change('"testnet12_supplier_authority.py", "testnet12_session_verdict.py"):',
+               '"testnet12_supplier_authority.py", "testnet12_session_verdict.py", "testnet12_control_profile.py"):')
+        change('policy.digest(WORKTREE / "scripts/drills" / name)', 'ledger["files"]["scripts/drills/" + name]')
+        change('testnet12_role_observer.stage_observer(original.read_text())',
+               'stage_control("observe_role.py", testnet12_role_observer.stage_observer(original.read_text()))')
+    elif name == 'bootstrap.py':
+        pin = 'record(CONTROL / "prepare_run.py"), record(CONTROL / "connect_role.py"),'
+        change(pin, pin + '\n                         ' +
+               ', '.join(f'record(CONTROL / "{m}.py")' for m in GENERATORS) + ',')
+        anchor = '    approval, packet, tree = prerequisites(args.packet, args.sha256)'
+        change(anchor, anchor + '\n    from testnet12_control_profile import check_openssl\n'
+               '    os.environ["OPENSSL"] = check_openssl(WORKTREE)')
+    else:
+        raise ValueError('unrecognized control template')
+    ast.parse(source, filename=name)
+    return source
