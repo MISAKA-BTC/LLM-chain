@@ -93,7 +93,8 @@ def stopped_settlements(control, workers, completed, report):
     if (policy is None and "settlementPolicy" not in completed and "settlementReport" not in completed
             and not directory.exists() and not marker.exists()):
         return "UNOBSERVED", []
-    from paid_model_settlement import checked_parent_daa, compare_award, record_award
+    from paid_model_settlement import checked_parent_daa, compare_award, individual_assignments, record_award
+    from paid_autonomous_four import journal_digest
     from protected_claim_observation import hash64, unsigned
 
     require(policy == completed.get("settlementPolicy") == "two-job-v1"
@@ -143,14 +144,29 @@ def stopped_settlements(control, workers, completed, report):
     require(model == start["model"], "different settlement model")
     seen = {}
     require(len(q["seriesJobs"]) == len(claims) == len(q["claims"]) == 2, "incomplete reward receipts")
+    # Only the fixed, launch-pinned series can authorize a shared carrier.
+    # Don't open an arbitrary path from an archived report.
+    individual = set(claims)
+    if required is not None:
+        path_to_series = control.SESSION / "miner-worker-preparation/paid-series.json"
+        require(miners[0]["manifest"]["path"] == str(path_to_series)
+                and path_to_series.resolve(strict=True) == path_to_series and path_to_series.is_file()
+                and path_to_series.stat().st_size <= 4 << 20, "unexpected launch series")
+        series = path_to_series.read_bytes()
+        require(hashlib.sha256(series).hexdigest() == start["seriesSha256"]
+                and journal_digest(series) == native["series"], "changed launch series")
+        individual = individual_assignments(series, q["seriesJobs"])
     for i, key in enumerate(("first", "second")):
         award, job = report["evidence"][key], q["seriesJobs"][i]
         record_award(seen, award)
         require(type(job["index"]) is int and job["index"] == i and award["model"] == model and job["claim"] == award["claim"] in claims,
                 "different paid job order")
-        checked = compare_award(job, claims[job["claim"]], award, parent_daa)
+        checked = compare_award(job, claims[job["claim"]], award, parent_daa, individual=job["claim"] in individual)
         require(checked["settled"] and checked == row["models"][model][i], "reward no longer settled")
-    return "PAIR_RECEIPTS_MATCHED", [marker, path, start_path, manifest_path]
+    files = [marker, path, start_path, manifest_path]
+    if required is not None:
+        files.append(path_to_series)
+    return "PAIR_RECEIPTS_MATCHED", files
 
 
 def verify_role_history(available, session, read, profile):

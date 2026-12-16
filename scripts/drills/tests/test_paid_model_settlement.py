@@ -29,13 +29,13 @@ class Settlement(unittest.TestCase):
                                         outcome='four_node_award_overlap', evidence=proof)}
         for i, name in enumerate(('first', 'second')):
             a = dict(claim=h(10+i), model=h(8), execClose=h(20+i), reservation=h(30+i), slot=i,
-                     execCertificate=h(40+i), canonicalAttempt=h(50+i), approval=h(60+i), finalMarker=h(70+i),
+                     execCertificate=h(40+i), registrationTx=h(210+i), canonicalAttempt=h(50+i), approval=h(60+i), finalMarker=h(70+i),
                      inventory=h(80), descriptor=h(81), finalDaa=60+i, award=h(90+i), awardDaa=78+i,
                      original=h(100+i), source=h(110+i), work=h(150+i), outpoint=dict(transactionId=h(200+i), index=0),
                      awardBlue=160+i, economics=dict(coinbase=99, purchase=8, lpCash=2))
             proof[name] = a
             self.q['seriesJobs'].append(dict(index=i, claim=a['claim'], slot=i, reservation=a['reservation'],
-                close=a['execClose'], certificate=a['execCertificate'], status='awarded'))
+                close=a['execClose'], registrationTxHash=a['registrationTx'], certificate=a['execCertificate'], status='awarded'))
             position = dict(issuedAtoms='60', inventoryAtoms='30', holderAtoms='28', retiredAtoms='2', ownerAtoms='22')
             settlement = dict(ticketConsumed=True, sourceBlock=a['source'], marketTerminalBlock=h(120+i),
                               maturityDaa='200', maturityBlock=h(130+i), minerAtoms='11', lpAtoms='3', grossAtoms='14',
@@ -120,7 +120,7 @@ class Settlement(unittest.TestCase):
         headers = {a['award']: dict(blue=a['awardBlue'], daa=a['awardDaa'], parent=a['source']) for a in (e['first'], e['second'])}
         headers[e['tip']] = dict(palwCommitment=e['tipRoot'])
         source = Mock()
-        source.read_bytes.return_value = b'series'
+        source.read_bytes.return_value = b'{"assignments":[{},{"shared_exec":false}]}'
         with (patch.object(reader, 'prepare', return_value=(profile, nodes, [], commands, set(), [])) as prepare,
               patch.object(reader, 'PaidPeerRpc'), patch.object(reader, 'pin', return_value=self.view),
               patch.object(reader, 'selected', side_effect=lambda peer, block: headers[block]),
@@ -138,6 +138,15 @@ class Settlement(unittest.TestCase):
                                              '--checkpoint', '211:' + h(2)])
             self.assertEqual(commands, original)
             first = e['first']
+            first['registrationTx'] = e['second']['registrationTx']
+            with self.assertRaisesRegex(ValueError, 'registration transaction'):
+                reader.inspect_prepared(*args)
+            source.read_bytes.return_value = b'{"assignments":[{"shared_exec":true},{}]}'
+            self.assertEqual(reader.inspect_prepared(*args)['settledClaims'], 2)
+            e['second']['registrationTx'] = h(210)
+            with self.assertRaisesRegex(ValueError, 'registration transaction'):
+                reader.inspect_prepared(*args)
+            e['second']['registrationTx'] = h(211)
             headers[first['award']]['parent'] = h(250)
             with self.assertRaisesRegex(ValueError, 'award source'):
                 reader.inspect_prepared(*args)
@@ -198,6 +207,53 @@ class Settlement(unittest.TestCase):
                             sourceCommit='c'*40, settlementPolicy='two-job-v1')
             completed = seal()
             self.assertEqual(stopped_settlements(control, root, completed, report)[0], 'PAIR_RECEIPTS_MATCHED')
+            from paid_autonomous_four import journal_digest
+            # A shared slot can be wrapped in a different selected carrier.
+            # Only the actual pinned assignment can establish that exception.
+            control.SESSION = root.resolve()
+            control.REQUIRED_SETTLEMENT_POLICY = 'two-job-v1'
+            series = control.SESSION / 'miner-worker-preparation/paid-series.json'
+            series.parent.mkdir()
+            series.write_text(json.dumps(dict(genesis=h(1), assignments=[dict(shared_exec=True), {}])))
+            saved_start = start.read_bytes()
+            manifest['workers'][0]['manifest'] = dict(path=str(series), sha256=control.digest(series))
+            shared_launch = json.dumps(manifest, sort_keys=True)
+            (root/'manifest.json').write_text(shared_launch)
+            self.q['seriesManifest'] = result['nativeReadings'][0]['series'] = journal_digest(series.read_bytes())
+            start.write_text(json.dumps(dict(json.loads(saved_start), seriesSha256=control.digest(series),
+                seriesJournalDigest=self.q['seriesManifest'],
+                launchManifestCanonicalSha256=hashlib.sha256(shared_launch.encode()).hexdigest())))
+            result['startSha256'] = control.digest(start)
+            self.q['seriesJobs'][0]['registrationTxHash'] = h(310)
+            self.assertEqual(stopped_settlements(control, root, seal(), report)[0], 'PAIR_RECEIPTS_MATCHED')
+            self.q['seriesJobs'][1]['registrationTxHash'] = h(311)
+            with self.assertRaisesRegex(ValueError, 'registration transaction'):
+                stopped_settlements(control, root, seal(), report)
+            series.write_text(json.dumps(dict(assignments=[dict(shared_exec=True)]*2)))
+            with self.assertRaisesRegex(ValueError, 'changed launch series'):
+                stopped_settlements(control, root, seal(), report)
+            del control.REQUIRED_SETTLEMENT_POLICY
+            (root/'manifest.json').write_text(launch)
+            start.write_bytes(saved_start)
+            result['startSha256'] = control.digest(start)
+            self.q['seriesManifest'] = result['nativeReadings'][0]['series'] = h(6)
+            self.q['seriesJobs'][0]['registrationTxHash'] = h(210)
+            self.q['seriesJobs'][1]['registrationTxHash'] = h(211)
+
+            job = self.q['seriesJobs'][1]
+            for bad in (None, h(210), h(0), 'a'*64, 'A'*128):
+                if bad is None:
+                    del job['registrationTxHash']
+                else:
+                    job['registrationTxHash'] = bad
+                with self.subTest(registration=bad), self.assertRaises(ValueError):
+                    stopped_settlements(control, root, seal(), report)
+            job['registrationTxHash'] = h(211)
+            selected = review['evidence']['second'].pop('registrationTx')
+            with self.assertRaises(ValueError):
+                stopped_settlements(control, root, seal(), report)
+            review['evidence']['second']['registrationTx'] = selected
+            completed = seal()
             with self.assertRaisesRegex(ValueError, 'missing or truncated'):
                 stopped_settlements(control, root, {}, report)
             result['checkpoint']['daa'] = 2035

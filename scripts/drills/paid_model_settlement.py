@@ -74,7 +74,19 @@ def amount(raw, bits=128):
     return unsigned(int(raw), bits)
 
 
-def compare_award(job, claim, award, parent_daa):
+def individual_assignments(series, jobs):
+    entries = json.loads(series)['assignments']
+    require(isinstance(entries, list) and len(entries) == len(jobs), 'different series length')
+    result = set()
+    for index, (entry, job) in enumerate(zip(entries, jobs, strict=True)):
+        shared = entry.get('shared_exec', False)
+        require(type(shared) is bool and unsigned(job['index']) == index, 'invalid EXEC sharing mode or order')
+        if not shared and 'claim' in job:
+            result.add(hash64(job['claim']))
+    return result
+
+
+def compare_award(job, claim, award, parent_daa, *, individual=True):
     """Check continuity through economic maturity, preserving pending statuses."""
     key = hash64(award['claim'])
     require(job['claim'] == claim['claim'] == key and job['status'] == claim['status'],
@@ -83,6 +95,12 @@ def compare_award(job, claim, award, parent_daa):
         hash64(job[a]) == hash64(award[b]) for a, b in (
             ('close', 'execClose'), ('reservation', 'reservation'), ('certificate', 'execCertificate'))),
         'different selected EXEC, slot, certificate or reservation')
+    # The stopped two-job Individual review and the live inspector both
+    # compare full carrier transaction hashes (not txids or slot guards).
+    # A shared EXEC may instead rewrap the miner's signed slot.
+    if individual:
+        require(hash64(job.get('registrationTxHash')) == hash64(award.get('registrationTx')),
+                'different Individual EXEC registration transaction')
     if claim['status'] != 'awarded':
         return dict(claim=key, status=claim['status'], settled=False)
     execution = claim['gc2Execution']
@@ -201,7 +219,7 @@ def record_award(seen, award):
         values.add(identity)
 
 
-def reconcile(snapshot, runs, reviews, *, same_session=False):
+def reconcile(snapshot, runs, reviews, *, same_session=False, individual_jobs=()):
     require(reviews and BASE not in reviews, 'expected named paid models')
     cp, peers, retained = checked_series(snapshot, runs)
     if same_session and len(runs) == len(reviews) == 1:
@@ -230,7 +248,7 @@ def reconcile(snapshot, runs, reviews, *, same_session=False):
                     'award not bound to a distinct authorized job of this model')
             record_award(seen, a)
             _, job, claim, parent_daa = retained[key]
-            pair.append(compare_award(job, claim, a, parent_daa))
+            pair.append(compare_award(job, claim, a, parent_daa, individual=key in individual_jobs))
         require(e['first']['execClose'] != e['second']['execClose']
                 and unsigned(e['first']['awardBlue']) < unsigned(e['second']['awardBlue']),
                 'expected successive award blocks and distinct EXECs')
@@ -276,12 +294,13 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
                             and unsigned(h['blue']) == unsigned(award['awardBlue'])
                             and unsigned(h['daa']) == unsigned(award['awardDaa']) for h in headers),
                         'award source, blue score or DAA differs from selected header')
-        runs = []
+        runs, individual_jobs = [], set()
         for worker, cmd in zip(manifest['workers'], commands, strict=True):
             if worker['command'] != 'mine-paid-series':
                 continue
             source = checked_file(worker['manifest'])
-            digest = journal_digest(source.read_bytes())
+            series = source.read_bytes()
+            digest = journal_digest(series)
             quotes = []
             for n, node in zip(observers, before['nodes'], strict=True):
                 argv = list(cmd)
@@ -291,12 +310,17 @@ def inspect_prepared(manifest, report, block, profile, nodes, commands, *, same_
                        inspect_bytes(argv))
                 quotes.append(json.loads(raw))
                 del raw
+            if same_session and report is not None:
+                # Use only the launch-pinned manifest checked against all
+                # four series digests below. Historical diagnostics do not
+                # assert that the carrier itself was individually signed.
+                individual_jobs.update(individual_assignments(series, quotes[0]['seriesJobs']))
             runs.append((digest, worker['modelIds'], quotes))
         after = pin(peers, block, profile, include_parent_daa=True)
         require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
                 'selected point changed during settlement review')
         result = (observe_series(before, runs) if report is None else
-                  reconcile(before, runs, reviews, same_session=same_session))
+                  reconcile(before, runs, reviews, same_session=same_session, individual_jobs=individual_jobs))
         result['nativeReadings'] = [dict(series=digest, quote=quotes[0]) for digest, _, quotes in runs]
         return result
 
