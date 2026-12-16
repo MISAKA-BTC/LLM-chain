@@ -155,7 +155,12 @@ def main():
                 save('cadence-verdict.json', cadence_verdict(result['paidInferenceTiming']))
                 while True:
                     stages = stage_evidence(e, terminal_receipts(workers, children, files))
-                    break
+                    if stages['verified'] or all((children[i].poll() is not None for i in range(1, len(argv)))):
+                        break
+                    if time.monotonic() >= deadline - 1:
+                        break
+                    guard(setup=False)
+                    time.sleep(0.25)
                 need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')
                 return
     finally:
@@ -169,6 +174,29 @@ def main():
         self.assertLess(result.index('reward_watch.close()'), result.index('cleanup()'))
         self.assertLess(result.index('reward_watch.supply_pair('), result.index('reward_watch.poll_pair('))
         self.assertLess(result.index('reward_watch.poll_pair('), result.index('stages = stage_evidence'))
+        # Run the generated receipt loop in isolation. The last child exits
+        # between two polls, so a fresh exit check after a stale read loses it.
+        import ast
+        from unittest.mock import Mock
+        loop, = (n for n in ast.walk(ast.parse(result)) if isinstance(n, ast.While)
+                 and 'reward_watch.poll_pair' in ast.unparse(n.body[0]))
+        code = compile(ast.Module(body=[loop], type_ignores=[]), 'receipt-loop', 'exec')
+        for exit_code, valid, expected in [(0, True, True), (1, True, False), (0, False, False)]:
+            child = Mock()
+            child.poll.side_effect = [None, exit_code, exit_code, exit_code]
+            clock = Mock()
+            clock.monotonic.return_value = 0
+            env = dict(children={1: child}, argv=[0, 1], files={}, workers=[], e=None,
+                       deadline=10, time=clock, guard=Mock(), reward_watch=Mock(), at_frontier=Mock(),
+                       terminal_receipts=lambda w, c, f: c[1].poll() == 0,
+                       stage_evidence=lambda e, received: dict(verified=received and valid))
+            exec(code, env)
+            self.assertIs(env['stages']['verified'], expected)
+            if not expected:
+                env['guard'].assert_called_once_with(setup=False)
+                clock.sleep.assert_called_once_with(0.25)
+        with self.assertRaises(ValueError):
+            stage(worker.replace(' or all((children', ' or any((children'), 'worker-attach/attach.py')
         self.assertIn('reward_watch.observe_pair(watch_guard, at_frontier)', result)
         self.assertIn('if reward_watch is not None:\n                    break', result)
         self.assertIn('for node in observer_nodes:', result)

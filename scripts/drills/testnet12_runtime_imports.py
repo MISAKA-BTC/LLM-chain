@@ -240,8 +240,15 @@ def _stage_reward_observation(source, name):
                             return False
                     return True
                 reward_watch.supply_pair(result, deadline)""")
-        anchor = "                    stages = stage_evidence(e, terminal_receipts(workers, children, files))"
-        change(anchor, "                    reward_watch.poll_pair(at_frontier)\n" + anchor)
+        # Snapshot completion before collecting receipts. A child that exits
+        # during collection must never end the loop with an earlier empty read.
+        collect = "                    stages = stage_evidence(e, terminal_receipts(workers, children, files))"
+        done = "all((children[i].poll() is not None for i in range(1, len(argv))))"
+        condition = "                    if stages['verified'] or "
+        change(collect + "\n" + condition + done + ":",
+               "                    reward_watch.poll_pair(at_frontier)\n"
+               "                    followers_done = " + done + "\n" + collect + "\n"
+               + condition + "followers_done:")
         anchor = "                need(stages['verified'], 'incomplete G14, public Final, award or reward lock evidence')"
         change(anchor, anchor + """
                 def watch_guard(*, setup):
