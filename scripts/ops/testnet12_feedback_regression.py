@@ -68,7 +68,7 @@ def main():
     print(json.dumps(dict(diagnosticOnly=True, issuesAssessed=False, offlineRegressionPassed=ok,
                           before=before, after=after, suites=suites,
                           pinnedEvidence=["balances33", "age34", "fees-03.txt", "exec24", "epoch25",
-                                          "epoch35", "epoch36", "epoch37", "epoch38"]), sort_keys=True))
+                                          "epoch35", "epoch36", "epoch37", "epoch38", "deferred39"]), sort_keys=True))
     return 0 if ok else 1
 
 
