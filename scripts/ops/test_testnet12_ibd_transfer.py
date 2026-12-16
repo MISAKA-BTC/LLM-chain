@@ -1,0 +1,132 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from testnet12_ibd_transfer import audit_transfer, check_shutdown, stopped_prefix
+
+
+class Transfer(unittest.TestCase):
+    def test_local_shutdown_only_after_stop(self):
+        peer = b"IBD with peer 127.0.0.1:42911 completed with error: peer connection is closed\n"
+        warning = b"IBD with headers proof from 127.0.0.1:42911 was unsuccessful (peer connection is closed)\n"
+        check_shutdown(warning + peer, True)
+        check_shutdown(b"", False)
+        for event in (peer*2, peer + warning, peer.replace(b"42911", b"42912"), warning*2,
+                      peer.replace(b"peer connection is closed", b"bad block"),
+                      warning.replace(b"peer connection is closed", b"timeout")):
+            with self.assertRaises(ValueError):
+                check_shutdown(event, True)
+        with self.assertRaises(ValueError):
+            check_shutdown(peer, False)
+
+    def test_stopped_prefix_bound_to_receipt_and_clean_exit(self):
+        import test_testnet12_ibd_leases
+        fixture = test_testnet12_ibd_leases.IbdLeases()
+        fixture.setUp()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receiver.log"
+            prefix = b"".join(fixture.lines[:-1])
+            stop = dict(pid=11, dbBefore=[1, 2], dbAfter=[1, 2], returncode=0, requested=True, exitSignal=None,
+                        forced=False, timedOut=False, groupRemaining=False, killWaitTimedOut=False,
+                        preStopLogBytes=len(prefix), requestMonotonicNs=1, waitStartedMonotonicNs=2,
+                        waitCompletedMonotonicNs=3)
+
+            def read(tail=b"", **changes):
+                path.write_bytes(prefix + tail + fixture.lines[-1])
+                (path.parent / "receiver-exit.json").write_text(json.dumps(dict(stop, **changes)))
+                return stopped_prefix(path)
+
+            self.assertEqual(read()[0], prefix.decode())
+            for change in (dict(preStopLogBytes=len(prefix)-1), dict(dbAfter=[1, 3]), dict(pid=True),
+                           dict(forced=True), dict(waitCompletedMonotonicNs=1)):
+                with self.assertRaises(ValueError):
+                    read(**change)
+            for late in (b"Committed staging consensus\n", b"IBD started with peer localhost\n", b"panicked at node\n"):
+                with self.assertRaises(ValueError):
+                    read(late)
+
+    def test_pre_stop_peer_and_strict_legacy_limit(self):
+        import test_testnet12_ibd_trace
+        fixture = test_testnet12_ibd_trace.IbdTrace()
+        fixture.setUp()
+        source = ("Registering p2p flows for peer 127.0.0.1:39996 for protocol version 108\n"
+                  "P2P Connected to incoming peer 127.0.0.1:39996 (inbound: 1)\n" + fixture.paged + "\n")
+        receiver = ("Registering p2p flows for peer 127.0.0.1:42911 for protocol version 108\n"
+                    "P2P Connected to outgoing peer 127.0.0.1:42911 (outbound: 1)\n"
+                    "IBD started with peer 127.0.0.1:42911\n" + fixture.receiver.replace("localhost", "127.0.0.1:42911")
+                    + "IBD: Processed 1015 block headers (1%)\n")
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "receiver.log"
+
+            def check(rx=receiver, tail=b"", sid=1, wait=3):
+                log.write_bytes(rx.encode() + tail)
+                stops = [(source, b"", dict(pid=sid, dbBefore=[1, 1], requestMonotonicNs=4), {}),
+                         (rx, tail, dict(pid=2, dbBefore=[1, 2], waitCompletedMonotonicNs=wait),
+                          dict(preStopLogBytes=len(rx)))]
+                with patch("testnet12_ibd_transfer.stopped_prefix", side_effect=stops):
+                    return audit_transfer(log.parent / "source.log", log)
+
+            result = check()
+            self.assertFalse(result["exceedsLegacyLimit"] or result["fullSyncVerified"] or result["publicJoinVerified"])
+            self.assertEqual(result["transfer"]["pages"], 2)
+            for size in ((320 << 20)-1, 320 << 20, (320 << 20)+1):
+                with patch("testnet12_ibd_transfer.inspect", return_value=dict(legacyOrdinaryMinBytes=size)):
+                    self.assertEqual(check()["exceedsLegacyLimit"], size > 320 << 20)
+            for bad in (dict(rx=receiver.replace("42911", "42912")), dict(tail=b"IBD: Processed 1 block bodies (1%)\n"),
+                        dict(rx=receiver + "IBD with peer 127.0.0.1:42911 completed with error: peer connection is closed\n"),
+                        dict(sid=2), dict(wait=5)):
+                with self.assertRaises(ValueError):
+                    check(**bad)
+
+    def test_two_owned_nodes_no_retry_or_database_copy(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        import palw_isolated_peer_history as peer
+        import testnet12_offline_db_migration as migration
+        import testnet12_ibd_transfer as transfer
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as mocks:
+            root = Path(tmp)
+            (root / "source.log").touch()
+            cfg = dict(backup="/sealed", backupManifestSha256="abc", genesis="g", startupTimeoutSeconds=30,
+                       shutdownTimeoutSeconds=60, checkpoint=dict(block="b", parentStateRoot="r"),
+                       candidateNode=dict(path="/node", profile="/profile", sourceCommit="c", sha256="n",
+                                          profileSha256="p", params="params", schedule="s"))
+            pin = dict(block="b", parentState="r", params="params", schedule="s", genesis="g")
+            for name, result in dict(prepare_process_limits=None, isolated={}, overlay_copy=(root/"app", dict(bytes=42)),
+                                     verify_tree=42, read={}, sha="abc", check_space=None, active_db_used=None).items():
+                mocks.enter_context(patch.object(migration, name, return_value=result))
+            for name in ("await_sink", "check_source_adoption", "db_identity"):
+                mocks.enter_context(patch.object(peer, name))
+            copy = mocks.enter_context(patch.object(peer, "copy_database"))
+            mocks.enter_context(patch.object(peer, "pinned", return_value=pin))
+            mocks.enter_context(patch.object(transfer.os, "statvfs", return_value=Mock(f_flag=1)))
+            mocks.enter_context(patch.object(Path, "is_mount", return_value=True))
+            closed = []
+
+            def start(owner, *args, label, **kwargs):
+                owner.callback(closed.append, label)
+                return Mock(pid=dict(source=9, receiver=10)[label], poll=Mock(return_value=None))
+
+            def interrupt(root, procs, owner, deadline):
+                self.assertEqual([p.pid for p in procs], [10, 9])
+                owner.close()
+                self.assertEqual(closed, ["receiver"])
+                return dict(headers=100, daaPercent=1)
+
+            def audit(*args):
+                self.assertEqual(closed, ["receiver", "source"])
+                return dict(sender=dict(pid=9), receiver=dict(pid=10), headers=100, daaPercent=1)
+
+            mocks.enter_context(patch.object(transfer, "audit_transfer", side_effect=audit))
+            spawn = mocks.enter_context(patch.object(peer, "start", side_effect=start))
+            mocks.enter_context(patch.object(peer, "interrupt_headers", side_effect=interrupt))
+            report = transfer.exercise(root, cfg, [], 7)
+            self.assertEqual(report["pin"], pin)
+            self.assertEqual(spawn.call_count, 2)
+            copy.assert_called_once_with(None, root / "receiver")
+            self.assertEqual([(x.args[6], "--yes" in x.args[5]) for x in spawn.call_args_list],
+                             [(True, True), (False, False)])
+            self.assertFalse((root / "verified.json").exists())
