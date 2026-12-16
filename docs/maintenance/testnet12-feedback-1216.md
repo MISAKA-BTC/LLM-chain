@@ -511,3 +511,10 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - seat5のspace84/resumed.jsonlでi=40→41の間隔540.717秒。13:59:43に全23,988,675 B再読、欠落・不一致なし。14:02:53〜57、*-retain02.logは4台同PIDで全15件24コピーが一致。空白を連続監視に加えない。incoming.tar.zstは原位置のまま。指示は14:11にも26件。
 - IBMは旧11/29ビルドで後続版がある15件のrlibに限定。ロック・使用状況確認後、zstd圧縮データからSHAを再計算して退避。元の計1,082,693,150 B、空き15,794,364,416→16,685,162,496 B。ibm-archive02.log、superseded-1129/plan.json SHA b9cc6892744a429bfaaee24ee164dcf96b00adc93b697abbdda67cb2b4d032fb、retry/archive.ndjsonに個別記録。稼働版・旧実行ファイル不変。
 - rollout-backups/d423c70c4-30835 の test04.log、reconstruct01.log と02。合成データ12ファイルの停止時バックアップ、誤パス・破損の拒否。初回はMac実ディスクにVPS用5%下限が適用され拒否。再試験ではIBM実測の容量を模擬し、低容量の拒否と、マニフェスト一致の不変SSTのみ2件共有・他10件の新規復元・余分な末尾バイト拒否・失敗DBの原状維持を確認。実DBでの復元未実施。署名journalは巻き戻さない。
+
+## 14:18　RC1の収録と有効化の区別
+
+- testnet12-fence-30835-rc1 を再解決して d423c70c4d2844ccdb5a9c25bce7171e1a91daa2 と照合。2b67d21d6からの祖先差集合は文書・試験を含む784 commit。以下の各commitの祖先関係と固定版内の該当箇所を確認。
+- 0b3e81ca2 のPQ親検査をメモリプールとテンプレートで共有。consensus/core/src/config/params/pq_fence.rs 冒頭の通り検査だけで発効しない。既存公開profileの境界は24,618。30,835は通常ノード切替の時点。PQ移行を行わず、QF1解除なし。
+- 0e4948da3 のPANEL 1席の最小値選択（panel_reply_carrier.rs:136）、6ecc50c16 の検証済みCourtデータの再利用（palw_state_v2.rs:847）、573fed011 のTRACE用タイル検証の共通部分再利用（provider_archive.rs）。RC1全体で性能改善が確認できたという判断はしていない。Mac上の旧台帳オフライン再生の短縮は別計測。
+- aa083abe1 の隔離復旧用記録読み出しの共通化（recovery_votes.rs:126、isolated_recovery_v1/signed.rs:564）は対象経路限定。2c14b5082 の有償実行前・提出前の状態再確認（kaspad/src/palw_producer.rs:1049）を含む。c2f608d5c・386c927ed の実推論間隔は計測のみ。617.038304秒は旧573fed011の加速会期で、RC1の実測・無人2件の達成を表さない。
