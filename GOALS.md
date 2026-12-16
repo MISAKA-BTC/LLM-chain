@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-16　20:48 JST　第2回追試2・第4回先行**　[新規同期の再試験](docs/evidence/palw/testnet12-fence-30835-rc1/join-declarations-progress-1216.json)で、送信元の宣言不足解消後にヘッダー220,274件、staging確定、UTXO 86,999件の受信を確認。本文と再起動は未判定。Macの推定空きは必要量まで656,966,626 B不足。旧公開4台は選択DAA 30,918で一致。新規Claim 0/2。署名とテスト資金は承認済・未使用。[記録と次の判定](docs/maintenance/testnet12-sessions-1216.md)。
+
 **2026-12-16　新規同期 T12-IBD-001 と第2回追試2**　[受信量・実ノードの初回試験](docs/evidence/palw/testnet12-fence-30835-rc1/join-1216.json)と[5回計画](docs/maintenance/testnet12-sessions-1216.md)。旧版の502,155,152 B超過を確認。両端RC1の隔離実機で37頁の再構成後に試験期限到達。同じDBで再試験、同期完了は未達。Mac新会期は未署名、承認は未消費。
 
 **2026-12-16 19:45 JST**　[第2回追試2](docs/maintenance/testnet12-sessions-1216.md#第2回追試2)。新規隔離1会期の署名・テスト資金承認を受領。plan32は準備中で未消費。bf9ba4edfと7cae6d90fで復旧・決済・ROLEの判定を修正。Linux 234件、Macはb64050568で758件成功。メモリ1.34 GB不足、Court単独追試中、Claim 0/2。旧公開4台DAA 30,895で一致。IBD-001を並行実測中。

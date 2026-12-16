@@ -1,0 +1,77 @@
+{
+  "capturedUtc": "2026-12-16T11:47:12.255448+00:00",
+  "receiverDatabase": [
+    2049,
+    6861247
+  ],
+  "controllerSha256": "3f3c2c5075ab733ba0ad7dfa75a9d7c5502ad489acea8faaccce8b2be056f978",
+  "proofReconstructed": true,
+  "transfer": {
+    "scope": "single-transfer-only",
+    "pages": 37,
+    "headerSlots": 49375,
+    "uniqueHeaders": 49150,
+    "encodedBytes": 302519649,
+    "maximumFrameBytes": 8378976,
+    "maximumPerPageProcessReservationBytes": 35017967,
+    "releasedLeases": 148
+  },
+  "block": "eb7163413fd5bb737066fb8aac2c9c3424094be8ec7a56fa4815e490d3a7058c4a818148a6dbd75132b38489e87ee3317ccbee1d195e41d530d6bf3a3f92b9e3",
+  "daa": 24338,
+  "logs": {
+    "decl-source.log": {
+      "prefixBytes": 3935640,
+      "prefixSha256": "6f3b453ed01d77f75271a7b6ea4f266e569dfec469af047953431b3fc373db3a"
+    },
+    "decl-receiver.log": {
+      "prefixBytes": 2273206,
+      "prefixSha256": "14dc51f14dadbb788677a4acec4dd051d101d1749abb8714e7dc6fb3acf4f526"
+    },
+    "fresh.log": {
+      "prefixBytes": 1289575,
+      "prefixSha256": "9fc147e3d4b55fe92105314a55fe9fb269f157134d2ae3063da632f08b3a7fb7"
+    }
+  },
+  "matchingFirstThreeSamples": [
+    [
+      "1015",
+      "1",
+      "2026-10-09 20:06:37.000:+0200"
+    ],
+    [
+      "3063",
+      "2",
+      "2026-10-10 04:54:38.000:+0200"
+    ],
+    [
+      "5018",
+      "3",
+      "2026-10-10 12:29:35.000:+0200"
+    ]
+  ],
+  "processed": 220274,
+  "reportedDaaProgress": 100,
+  "controllerExit": null,
+  "ibdSuccessLog": false,
+  "stagingCommitted": true,
+  "fixedPointRecord": false,
+  "restartRecord": false,
+  "publicJoinVerified": false,
+  "declarations": {
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a": "4ebc8f249632ef5a64893399c7c25cde260cb4b46418a51672f8b5c40f53394b",
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc": "806d26f2a7e1c5d31e1d649689814c7d3af0e72705bb3d7ce0cb8d540ada72f5",
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01": "516db5a3dad27337dc04a524d7fc17f2bdeaf0c423908603ef8393887eda388e"
+  },
+  "adopted": [
+    "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+    "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+    "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01"
+  ],
+  "utxoReceived": 86999,
+  "initialMissingBodies": 220253,
+  "firstDaa": 7392,
+  "lastDaa": 24338,
+  "nodeBinary": "4b1d182a9fdfd3afab1b4c0dc67e5eac45a559ea8226d47e9bd638b7c26d1170",
+  "sourceCommit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+  "observerSha256": "531e93bee672b56cd8becf55450ff82a78616536063bf5919114825efca28392"
+}
