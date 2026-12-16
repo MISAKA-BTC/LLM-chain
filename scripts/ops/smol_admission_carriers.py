@@ -154,7 +154,13 @@ def spendable(rpc, fees, additional_outpoints=()):
     for outpoint in sorted(expected):
         stake = rpc.call('getStakeBond', {'bondOutpoint': outpoint})
         require(stake.get('available') is False, 'approved fee input is a stake bond or its status is unknown')
-    return {point(r['outpoint']):r['utxoEntry'] for r in coins if point(r['outpoint']) in expected}
+    found = {}
+    for row in coins:
+        key = point(row['outpoint'])
+        if key in expected:
+            require(key not in found, 'duplicate fee UTXO in address index')
+            found[key] = row['utxoEntry']
+    return found
 
 
 def freeze_file(path, digests, destination):

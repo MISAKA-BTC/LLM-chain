@@ -564,6 +564,19 @@ class FundingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'view unavailable'):
             check([])
 
+    def test_duplicate_fee_row_cannot_mask_a_conflicting_amount(self):
+        source = next(iter(ROOTS))
+        txid, index = source.split(':')
+        outpoint = dict(transactionId=txid, index=int(index))
+        for initial in (0, ROOTS[source]):
+            rpc = Mock()
+            rows = [dict(outpoint=outpoint, utxoEntry=dict(amount=n)) for n in (initial, ROOTS[source])]
+            rpc.call.side_effect = [dict(entries=rows), dict(entries=[]),
+                                    dict(available=True, bondKnown=True, classId=CLASS, lockedBondOutpoints=[REGISTRANT_BOND]),
+                                    dict(available=False)]
+            with self.subTest(initial=initial), self.assertRaisesRegex(ValueError, 'duplicate fee UTXO'):
+                spendable(rpc, [dict(point=outpoint)])
+
     def test_enrollment_checks_the_separate_consent_fee_input_for_conflicts(self):
         txid, index = next(iter(ROOTS)).split(':')
         fees = [dict(point=dict(transactionId=txid, index=int(index)))]
