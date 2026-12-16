@@ -285,15 +285,31 @@ impl log::Log for TransportTrace {
     fn flush(&self) {}
 }
 
+struct TraceGuard;
+impl Drop for TraceGuard {
+    fn drop(&mut self) {
+        EVENTS.with(|events| *events.borrow_mut() = None);
+    }
+}
+fn start_trace() -> TraceGuard {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&TransportTrace).unwrap();
+        log::set_max_level(log::LevelFilter::Debug);
+    });
+    EVENTS.with(|events| assert!(events.replace(Some(Vec::new())).is_none()));
+    TraceGuard
+}
+fn read() -> Vec<String> {
+    EVENTS.with(|events| std::mem::take(events.borrow_mut().as_mut().unwrap()))
+}
+fn field(line: &str, name: &str) -> u64 {
+    line.split_ascii_whitespace().find_map(|part| part.strip_prefix(name)).unwrap().parse::<u64>().unwrap()
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn trace_follows_admission_discard_reconnect_and_last_frame_owner() {
-    log::set_logger(&TransportTrace).unwrap();
-    log::set_max_level(log::LevelFilter::Debug);
-    EVENTS.with(|events| *events.borrow_mut() = Some(Vec::new()));
-    let read = || EVENTS.with(|events| std::mem::take(events.borrow_mut().as_mut().unwrap()));
-    let field = |line: &str, name: &str| {
-        line.split_ascii_whitespace().find_map(|part| part.strip_prefix(name)).unwrap().parse::<u64>().unwrap()
-    };
+    let _trace = start_trace();
     let local = bank(1 << 20);
     let message = || Blob { value: b"never log this payload".to_vec() };
     let tiny = bank(1);
@@ -364,5 +380,79 @@ async fn trace_follows_admission_discard_reconnect_and_last_frame_owner() {
     released.sort_unstable();
     assert_eq!(released, leases);
     assert_eq!(next.snapshot().reserved_bytes, 0);
-    EVENTS.with(|events| *events.borrow_mut() = None);
+}
+
+#[test]
+fn window58_trace_links_native_owners_and_transport_refusal_in_one_bank() {
+    let _trace = start_trace();
+    let local = MemoryBudget::new(1000, [15, 1000, 1000, 1000]);
+    let mut owner = local.try_reserve(MemoryClass::Native, 800).unwrap();
+    let parent = owner.trace_id();
+    let page = owner.split(300).unwrap();
+    let child = page.trace_id();
+    assert!(parent != 0 && child != 0 && parent != child);
+    owner.merge(page).unwrap();
+    let last = owner.clone();
+    owner.materialized();
+    last.materialized();
+    drop(owner);
+    assert_eq!(local.snapshot().reserved_bytes, 800);
+    assert_eq!(local.snapshot().pending_bytes, 0);
+
+    // Use real outbound admission. The process reservation is a separate
+    // bank and must not contribute to the connection's Native balance.
+    let mut send = None;
+    let message = Blob { value: vec![1] };
+    assert!(Outbound::with_traced_resources(message, &local, Vec::new(), |id, _| send = Some(id)).is_err());
+    let events = read();
+    let start = events.iter().find(|line| line.contains("event=start ")).unwrap();
+    assert_eq!(field(start, "connection="), local.trace_id());
+    assert_eq!(field(start, "send="), send.unwrap());
+    let rejected = events.iter().find(|line| line.contains("scope=connection phase=retained requested=")).unwrap();
+    assert_eq!(field(rejected, "send="), send.unwrap());
+    assert_eq!(field(rejected, "available="), 15);
+    let bank_tag = format!("bank={} ", local.trace_id());
+    let rows: Vec<_> = events.iter().filter(|line| line.contains(&bank_tag)).collect();
+    let &[reserve, split, merge, emptied, materialized, refusal] = rows.as_slice() else {
+        panic!("unexpected local trace: {rows:?}");
+    };
+    assert!(reserve.contains("event=reserve ") && reserve.contains("class=Native "));
+    assert_eq!(field(reserve, "lease="), parent);
+    assert_eq!(field(reserve, "bytes="), 800);
+    assert!(split.contains("event=split ") && merge.contains("event=merge "));
+    for (row, from, to) in [(split, parent, child), (merge, child, parent)] {
+        assert_eq!(field(row, "source="), from);
+        assert_eq!(field(row, "lease="), to);
+        assert_eq!(field(row, "bytes="), 300);
+        assert_eq!(field(row, "pending_bytes="), 300);
+    }
+    assert!(emptied.contains("event=release "));
+    assert_eq!(field(emptied, "lease="), child);
+    assert_eq!(field(emptied, "bytes="), 0);
+    assert_eq!(field(emptied, "reserved_after="), 800);
+    assert_eq!(field(emptied, "pending_after="), 800);
+    assert!(materialized.contains("event=materialized "));
+    assert_eq!(field(materialized, "lease="), parent);
+    assert_eq!(field(materialized, "pending_released="), 800);
+    assert_eq!(field(materialized, "pending_after="), 0);
+    assert!(refusal.contains("event=budget_refused ") && refusal.contains("class=Transport "));
+    assert!(refusal.contains("min_total=false min_class=true min_live=false"));
+    assert_eq!(field(refusal, "bytes="), field(rejected, "requested="));
+    assert_eq!(field(refusal, "class_left="), 15);
+    assert_eq!(field(refusal, "total_left="), 200);
+    assert_eq!(field(refusal, "native_bytes="), 800);
+    assert_eq!(field(refusal, "transport_bytes="), 0);
+    assert_eq!(local.snapshot().reserved_bytes, 800);
+    drop(last);
+    let released = read();
+    assert_eq!(released.len(), 1);
+    let release = &released[0];
+    assert!(release.contains("event=release ") && release.contains(&bank_tag));
+    assert_eq!(field(release, "lease="), parent);
+    assert_eq!(field(release, "bytes="), 800);
+    assert_eq!(field(release, "reserved_after="), 0);
+    assert_eq!(field(release, "pending_after="), 0);
+    assert_eq!(local.snapshot().reserved_bytes, 0);
+    let seq = [reserve, emptied, materialized, refusal, release].map(|row| field(row, "seq="));
+    assert!(seq.windows(2).all(|pair| pair[0] < pair[1]));
 }

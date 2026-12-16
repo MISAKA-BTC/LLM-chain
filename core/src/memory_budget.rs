@@ -13,6 +13,14 @@ pub enum MemoryClass {
     Native,
     Cache,
 }
+impl MemoryClass {
+    fn lease_trace_id(self) -> u64 {
+        match self {
+            Self::Transport | Self::Snapshot | Self::Native => transport_trace_id(),
+            Self::Cache => 0,
+        }
+    }
+}
 // Correlate leases across layers without retaining owners or exposing process addresses.
 // Zero denotes disabled tracing. Budget IDs also cover banks created before logging starts.
 fn next_id() -> u64 {
@@ -92,6 +100,15 @@ struct Usage {
     total: u64,
     pending: u64,
     classes: [u64; CLASSES],
+    // Per-bank order of admission decisions and balance changes. Logging
+    // happens after unlocking, so emission timestamps alone can be reordered.
+    seq: u64,
+}
+impl Usage {
+    fn advance(&mut self) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
 }
 
 /// One live observation. Only `available` participates in admission. The provider
@@ -130,40 +147,44 @@ impl fmt::Display for Reading {
     }
 }
 
-struct NativeRefusal {
+struct BudgetRefusal {
+    seq: u64,
+    class: MemoryClass,
     requested: u64,
     request_pending: bool,
     external: bool,
     total_left: u64,
-    native_left: u64,
+    class_left: u64,
     sample: HeadroomSample,
     live_left: Option<u64>,
     local_available: u64,
     pending: u64,
     classes: [u64; CLASSES],
 }
-impl fmt::Display for NativeRefusal {
+impl fmt::Display for BudgetRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = if self.external { "external" } else { "local" };
         let [transport, snapshot, native, cache] = self.classes;
         let sample = self.sample;
         let minimum = self.local_available;
+        // Preserve the established Native diagnostic field names.
+        let cap = if self.class == MemoryClass::Native { "native" } else { "class" };
         write!(
             f,
-            "kind={kind} bytes={} request_pending={} total_left={} native_left={} probe_measured={} probe_bytes={} \
-             pending_bytes={} live_left={} local_available={minimum} min_total={} min_native={} min_live={} \
+            "kind={kind} bytes={} request_pending={} total_left={} {cap}_left={} probe_measured={} probe_bytes={} \
+             pending_bytes={} live_left={} local_available={minimum} min_total={} min_{cap}={} min_live={} \
              transport_bytes={transport} snapshot_bytes={snapshot} native_bytes={native} cache_bytes={cache} \
              host_bytes={} cgroup_bytes={} lazyfree_status={} lazyfree_age_ms={} lazyfree_eligible_bytes={}",
             self.requested,
             self.request_pending,
             self.total_left,
-            self.native_left,
+            self.class_left,
             sample.available.is_some(),
             Reading(sample.available),
             self.pending,
             Reading(self.live_left),
             self.total_left == minimum,
-            self.native_left == minimum,
+            self.class_left == minimum,
             self.live_left == Some(minimum),
             Reading(sample.host_bytes),
             Reading(sample.cgroup_bytes),
@@ -204,10 +225,11 @@ impl MemoryBudget {
             headroom: OnceLock::new(),
         })
     }
-    fn charge(&self, class: MemoryClass, bytes: u64, pending: bool) -> Result<u64, MemoryBudgetError> {
+    fn charge(&self, class: MemoryClass, bytes: u64, pending: bool) -> Result<(u64, u64), MemoryBudgetError> {
         self.charge_observed(class, bytes, pending, |refusal| {
             if log::log_enabled!(target: TRANSPORT_TRACE, log::Level::Debug) {
-                transport_trace(format_args!("event=native_refused bank={} {refusal}", self.trace_id));
+                let event = if class == MemoryClass::Native { "native_refused" } else { "budget_refused" };
+                transport_trace(format_args!("event={event} bank={} {refusal} class={class:?} seq={}", self.trace_id, refusal.seq));
             }
         })
     }
@@ -216,8 +238,8 @@ impl MemoryBudget {
         class: MemoryClass,
         bytes: u64,
         pending: bool,
-        observe: impl FnOnce(NativeRefusal),
-    ) -> Result<u64, MemoryBudgetError> {
+        observe: impl FnOnce(BudgetRefusal),
+    ) -> Result<(u64, u64), MemoryBudgetError> {
         let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
         let total_left = self.limit.saturating_sub(usage.total);
         let class_left = self.class_limits[class as usize].saturating_sub(usage.classes[class as usize]);
@@ -239,17 +261,19 @@ impl MemoryBudget {
                 usage.total += bytes;
                 usage.pending = next_pending;
                 usage.classes = next_classes;
-                return Ok(available);
+                return Ok((available, usage.advance()));
             }
         };
-        if class == MemoryClass::Native {
+        if class != MemoryClass::Cache {
             // No second probe, lock acquisition or logging under the usage guard.
-            let refusal = NativeRefusal {
+            let refusal = BudgetRefusal {
+                seq: usage.advance(),
+                class,
                 requested: bytes,
                 request_pending: pending,
                 external: error.external_reason.is_some(),
                 total_left,
-                native_left: class_left,
+                class_left,
                 sample,
                 live_left,
                 local_available: available,
@@ -296,8 +320,8 @@ impl MemoryBudget {
     }
     #[track_caller]
     fn reserve_phase(self: &Arc<Self>, class: MemoryClass, bytes: u64, pending: bool) -> Result<MemoryLease, MemoryBudgetError> {
-        let trace_id = if matches!(class, MemoryClass::Transport | MemoryClass::Snapshot) { transport_trace_id() } else { 0 };
-        let available = self.charge(class, bytes, pending)?;
+        let trace_id = class.lease_trace_id();
+        let (available, seq) = self.charge(class, bytes, pending)?;
         let lease = MemoryLease(Arc::new(Reservation {
             trace_id,
             budget: Arc::clone(self),
@@ -309,7 +333,8 @@ impl MemoryBudget {
             let caller = std::panic::Location::caller();
             let file = caller.file().rsplit(['/', '\\']).next().unwrap_or_default();
             transport_trace(format_args!(
-                "event=reserve bank={} lease={trace_id} class={class:?} bytes={bytes} pending={pending} owner={file}:{} available_before={available}",
+                "event=reserve bank={} lease={trace_id} class={class:?} bytes={bytes} pending={pending} \
+                 owner={file}:{} available_before={available} seq={seq}",
                 self.trace_id,
                 caller.line()
             ));
@@ -338,18 +363,23 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         let mut usage = self.budget.usage.lock().unwrap_or_else(|e| e.into_inner());
         usage.total -= self.bytes;
-        usage.pending -= self.pending.load(Ordering::Relaxed);
+        let pending = self.pending.load(Ordering::Relaxed);
+        usage.pending -= pending;
         usage.classes[self.class as usize] -= self.bytes;
-        if let Some(external) = self.budget.external.get() {
+        let external_failed = self.budget.external.get().is_some_and(|external| {
             // A failed release may leave a conservative host row. The next
             // mutation replaces that row, including reductions, so it cannot
             // require the stale row's bytes in order to make progress.
-            let _ = external(usage.classes, usage.pending);
-        }
+            external(usage.classes, usage.pending).is_err()
+        });
+        let seq = usage.advance();
+        let remaining = usage.total;
+        let pending_after = usage.pending;
         drop(usage);
         if self.trace_id != 0 {
             transport_trace(format_args!(
-                "event=release bank={} lease={} class={:?} bytes={}",
+                "event=release bank={} lease={} class={:?} bytes={} seq={seq} pending_released={pending} \
+                 reserved_after={remaining} pending_after={pending_after} external_failed={external_failed}",
                 self.budget.trace_id, self.trace_id, self.class, self.bytes
             ));
         }
@@ -372,9 +402,18 @@ impl MemoryLease {
     /// Clones share this phase transition; repeated calls have no effect.
     pub fn materialized(&self) {
         let mut usage = self.0.budget.usage.lock().unwrap_or_else(|e| e.into_inner());
-        usage.pending -= self.0.pending.swap(0, Ordering::Relaxed);
-        if let Some(external) = self.0.budget.external.get() {
-            let _ = external(usage.classes, usage.pending);
+        let pending = self.0.pending.swap(0, Ordering::Relaxed);
+        usage.pending -= pending;
+        let external_failed = self.0.budget.external.get().is_some_and(|external| external(usage.classes, usage.pending).is_err());
+        if self.0.trace_id != 0 && (pending != 0 || external_failed) {
+            let seq = usage.advance();
+            let pending_after = usage.pending;
+            drop(usage);
+            transport_trace(format_args!(
+                "event=materialized bank={} lease={} class={:?} pending_released={pending} pending_after={pending_after} \
+                 seq={seq} external_failed={external_failed}",
+                self.0.budget.trace_id, self.0.trace_id, self.0.class
+            ));
         }
     }
     /// Split unique ownership without charging either budget a second time.
@@ -384,7 +423,7 @@ impl MemoryLease {
         if bytes > available || Arc::strong_count(&self.0) != 1 {
             return Err(MemoryBudgetError { class, requested_bytes: bytes, available_bytes: available, external_reason: None });
         }
-        let trace_id = if matches!(class, MemoryClass::Transport | MemoryClass::Snapshot) { transport_trace_id() } else { 0 };
+        let trace_id = class.lease_trace_id();
         let source = Arc::get_mut(&mut self.0).expect("unique lease checked");
         source.bytes -= bytes;
         let pending = source.pending.load(Ordering::Relaxed).min(bytes);
@@ -398,7 +437,7 @@ impl MemoryLease {
         }));
         if trace_id != 0 {
             transport_trace(format_args!(
-                "event=split bank={} source={} lease={trace_id} class={class:?} bytes={bytes}",
+                "event=split bank={} source={} lease={trace_id} class={class:?} bytes={bytes} pending_bytes={pending}",
                 source.budget.trace_id, source.trace_id
             ));
         }
@@ -417,10 +456,14 @@ impl MemoryLease {
         let source = Arc::get_mut(&mut other.0).expect("unique merge source");
         let destination = Arc::get_mut(&mut self.0).expect("unique merge target");
         destination.bytes += source.bytes;
-        destination.pending.fetch_add(source.pending.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+        let pending = source.pending.swap(0, Ordering::Relaxed);
+        destination.pending.fetch_add(pending, Ordering::Relaxed);
         let transferred = std::mem::take(&mut source.bytes);
         if source.trace_id != 0 || destination.trace_id != 0 {
-            transport_trace(format_args!("event=merge source={} lease={} bytes={transferred}", source.trace_id, destination.trace_id));
+            transport_trace(format_args!(
+                "event=merge source={} lease={} bytes={transferred} bank={} pending_bytes={pending}",
+                source.trace_id, destination.trace_id, source.budget.trace_id
+            ));
         }
         Ok(())
     }
@@ -431,11 +474,14 @@ impl MemoryLease {
         let Some(source) = Arc::get_mut(&mut self.0) else {
             return Err(MemoryBudgetError { class, requested_bytes: additional, available_bytes: 0, external_reason: None });
         };
-        source.budget.charge(class, additional, true)?;
+        let (_, seq) = source.budget.charge(class, additional, true)?;
         source.bytes += additional;
         source.pending.fetch_add(additional, Ordering::Relaxed);
         if source.trace_id != 0 {
-            transport_trace(format_args!("event=grow lease={} additional={additional} bytes={}", source.trace_id, source.bytes));
+            transport_trace(format_args!(
+                "event=grow lease={} additional={additional} bytes={} bank={} seq={seq}",
+                source.trace_id, source.bytes, source.budget.trace_id
+            ));
         }
         Ok(())
     }
@@ -593,6 +639,80 @@ mod tests {
         drop(transfer);
         check(0, AVAILABLE + MAX_TRANSPORT_BUDGET);
         assert_eq!(REQUEST - (AVAILABLE + MAX_TRANSPORT_BUDGET), 3_072_136_525);
+    }
+
+    #[test]
+    fn window58_native_and_transport_overlap_releases_only_the_last_owner() {
+        // Logical tickets only. Model a shared total bottleneck without
+        // attributing the historical difference to any particular owner.
+        const REQUEST: u64 = 7_491_124_906;
+        const BASE: u64 = 5_223_740_745;
+        const TRANSFER: u64 = 2_343_480_007;
+        const DELTA: u64 = 300_892_394;
+        const TOTAL: u64 = 8_779_016_596;
+        let bank = MemoryBudget::new(TOTAL, [MAX_TRANSPORT_BUDGET, TOTAL, TOTAL - 128 * MIB, TOTAL]);
+        let baseline = bank.try_reserve_retained(MemoryClass::Native, TOTAL - BASE - TRANSFER).unwrap();
+        let transfer = bank.try_reserve_retained(MemoryClass::Transport, TRANSFER).unwrap();
+        let refusal = |class, bytes, available| {
+            let before = bank.snapshot();
+            let mut observation = None;
+            let error = bank
+                .charge_observed(class, bytes, true, |row| {
+                    assert!(bank.usage.try_lock().is_ok());
+                    observation = Some(row);
+                })
+                .unwrap_err();
+            let row = observation.unwrap();
+            assert_eq!(row.class, class);
+            assert_eq!(row.classes, before.class_bytes);
+            assert_eq!(row.pending, before.pending_bytes);
+            assert_eq!(row.local_available, available);
+            assert_eq!(error.available_bytes, available);
+            assert_eq!(bank.snapshot().reserved_bytes, before.reserved_bytes);
+            assert_eq!(bank.snapshot().pending_bytes, before.pending_bytes);
+            row
+        };
+        let check = |available| {
+            let row = refusal(MemoryClass::Native, REQUEST, available);
+            assert!(row.to_string().contains("min_total=true min_native=false min_live=false"));
+            row.seq
+        };
+        let first = check(BASE);
+        assert_eq!(REQUEST - BASE, 2_267_384_161);
+        let control = bank.try_reserve_retained(MemoryClass::Native, 13_443_714).unwrap();
+        check(5_210_297_031);
+        drop(control);
+        let overlap = bank.try_reserve(MemoryClass::Transport, DELTA).unwrap();
+        assert_eq!(bank.snapshot().pending_bytes, DELTA);
+        let during = check(4_922_848_351);
+        assert!(during > first);
+        let frame = overlap.clone();
+        overlap.materialized();
+        drop(overlap);
+        assert_eq!(bank.snapshot().pending_bytes, 0);
+        let row = refusal(MemoryClass::Transport, 576_853_072, 576_853_071);
+        assert!(row.seq > during);
+        assert_eq!(row.total_left, 4_922_848_351);
+        assert!(row.to_string().contains("min_total=false min_class=true min_live=false"));
+        let retry = bank.try_reserve(MemoryClass::Transport, 576_853_071).unwrap();
+        assert_eq!(bank.snapshot().class_bytes[MemoryClass::Transport as usize], MAX_TRANSPORT_BUDGET);
+        drop(retry);
+        check(4_922_848_351);
+        drop(frame);
+        assert!(check(BASE) > row.seq);
+        drop(transfer);
+        drop(baseline);
+        let mut owner = bank.try_reserve(MemoryClass::Native, REQUEST).unwrap();
+        let page = owner.split(DELTA).unwrap();
+        assert_eq!(bank.snapshot().reserved_bytes, REQUEST);
+        page.materialized();
+        page.materialized();
+        assert_eq!(bank.snapshot().pending_bytes, REQUEST - DELTA);
+        drop(owner);
+        assert_eq!(bank.snapshot().reserved_bytes, DELTA);
+        assert_eq!(bank.snapshot().pending_bytes, 0);
+        drop(page);
+        assert_eq!(bank.snapshot().reserved_bytes, 0);
     }
 
     #[test]
