@@ -1,4 +1,4 @@
-"""RC1 proof transfer on a sealed T12 donor. No body replay or public join verdict.
+"""Pinned proof transfer on a sealed T12 donor. No body replay or public join verdict.
 
 Use the migration input and three pinned declarations, with this checkout’s
 scripts/drills on PYTHONPATH. The Linux scheduler provides the same exclusive node/build lock,
@@ -19,6 +19,19 @@ from testnet12_ibd_resume import END, LOCAL_EXIT, PEER_CLOSE
 from testnet12_ibd_trace import TRANSPORT_FAILURE_BYTES, initial_headers, inspect, require
 
 RC1 = "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2"
+TRACED = "e34d09e6a0f0e8a52d9b7971279a76778a68ac7c"
+
+
+def verify_candidate(cfg, profile):
+    node = cfg["candidateNode"]
+    require(cfg["copyMode"] == "overlay" and node["sourceCommit"] == cfg["helperCommit"]
+            and node["sourceCommit"] in (RC1, TRACED)
+            and node["profileSha256"] == profile, "expected pinned overlay inputs")
+
+
+def verify_page_evidence(commit, report):
+    if commit == TRACED:
+        require(report["transfer"].get("decodedPagesMatched") is True, "missing receiver page evidence")
 
 
 def stopped_prefix(path):
@@ -142,6 +155,7 @@ def exercise(root, cfg, declarations, parent):
     require(m.sha(backup / "files.json") == cfg["backupManifestSha256"]
             and m.verify_tree(backup / "datadir", m.read(backup / "files.json")) == overlay["bytes"], "donor changed")
     result = audit_transfer(root / "source.log", root / "receiver.log")
+    verify_page_evidence(node["sourceCommit"], result)
     require((result["sender"]["pid"], result["receiver"]["pid"]) == (server.pid, child.pid)
             and all(result[k] == observed[k] for k in ("headers", "daaPercent")), "different trial")
     return dict(result, pin=pin, sourceCommit=node["sourceCommit"], nodeSha256=node["sha256"],
@@ -168,8 +182,7 @@ def main():
     require(m.sha(path) == args.input_sha256, "migration input changed")
     cfg = m.validate(path, output)
     node = cfg["candidateNode"]
-    require(cfg["copyMode"] == "overlay" and node["sourceCommit"] == cfg["helperCommit"] == RC1
-            and node["profileSha256"] == PROFILE, "expected pinned RC1 overlay inputs")
+    verify_candidate(cfg, PROFILE)
     peer.check_source_declarations(PROFILE, args.source_declaration)
     for _, digest, filename in args.source_declaration:
         require(m.sha(m.canonical(Path(filename))) == digest, "wrong declaration")

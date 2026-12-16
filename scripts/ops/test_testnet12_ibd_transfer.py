@@ -8,6 +8,24 @@ from testnet12_ibd_transfer import audit_transfer, check_shutdown, stopped_prefi
 
 
 class Transfer(unittest.TestCase):
+    def test_candidate_cannot_silently_reuse_old_page_receipt(self):
+        from testnet12_ibd_transfer import RC1, TRACED, verify_candidate, verify_page_evidence
+
+        node = dict(sourceCommit=TRACED, profileSha256="pinned")
+        cfg = dict(copyMode="overlay", candidateNode=node, helperCommit=TRACED)
+        verify_candidate(cfg, "pinned")
+        verify_candidate(dict(cfg, candidateNode=dict(node, sourceCommit=RC1), helperCommit=RC1), "pinned")
+        for bad in (dict(cfg, helperCommit=RC1), dict(cfg, copyMode="copy"),
+                    dict(cfg, candidateNode=dict(node, profileSha256="other")),
+                    dict(cfg, helperCommit="0"*40, candidateNode=dict(node, sourceCommit="0"*40))):
+            with self.assertRaises(ValueError):
+                verify_candidate(bad, "pinned")
+        verify_page_evidence(RC1, dict(transfer={}))
+        verify_page_evidence(TRACED, dict(transfer=dict(decodedPagesMatched=True)))
+        for receipt in ({}, dict(decodedPagesMatched=1), dict(decodedPagesMatched=False)):
+            with self.assertRaises(ValueError):
+                verify_page_evidence(TRACED, dict(transfer=receipt))
+
     def test_local_shutdown_only_after_stop(self):
         peer = b"IBD with peer 127.0.0.1:42911 completed with error: peer connection is closed\n"
         warning = b"IBD with headers proof from 127.0.0.1:42911 was unsuccessful (peer connection is closed)\n"
@@ -48,7 +66,8 @@ class Transfer(unittest.TestCase):
                 for boundary in (len(prefix), len(prefix) + len(failure)):
                     with self.subTest(message=message, boundary=boundary), self.assertRaisesRegex(ValueError, "node failure"):
                         read(failure, preStopLogBytes=boundary)
-            for late in (b"Committed staging consensus\n", b"IBD started with peer localhost\n", b"panicked at node\n"):
+            for late in (b"Committed staging consensus\n", b"IBD started with peer localhost\n",
+                         b"event=proof_page_decoded stream=9\n", b"panicked at node\n"):
                 with self.assertRaises(ValueError):
                     read(late)
 
