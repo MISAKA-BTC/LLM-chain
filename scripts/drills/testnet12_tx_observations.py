@@ -19,11 +19,31 @@ from protected_claim_observation import block_read, consensus_params_id, hash64,
 from rfc12_acceptance_observe import context, utxo_entries
 from testnet12_exec_carriers import block_carriers, network_domain
 
+# Historical TX-09 algorithm labels. The "base" label for generic PoW
+# does not identify the PALW BASE class. Derive observed roles separately.
 ROLES = {1: 'base', 2: 'base', 3: 'base', 4: 'llm', 5: 'ollama', 6: 'palw',
          7: 'receipt', 8: 'heartbeat', 9: 'exec', 10: 'round'}
 STAGES = ('consumed', 'reserved', 'invalidated', 'expired', 'unreserved')
 METRICS = dict(processMetrics=True, connectionMetrics=False, bandwidthMetrics=False,
                consensusMetrics=False, storageMetrics=True, customMetrics=False)
+
+
+def observed_role(row):
+    """Match palw_block_kind_v1. An observed REAL header alone proves no award."""
+    algo, kind = row.get('algo'), row.get('blockKind')
+    if type(algo) is not int:
+        return 'unknown'
+    if algo in (6, 9):
+        if kind in ('FALLBACK', 'LEGACY_FLOOR'):
+            return 'base'
+        return ROLES[algo] if kind == 'REAL' else 'unknown'
+    if algo == 8:
+        return 'heartbeat' if kind in (None, '', 'LEGACY_HEARTBEAT') else 'unknown'
+    if algo == 10:
+        return 'round' if kind in (None, '', 'EXEC') else 'unknown'
+    if kind not in (None, ''):
+        return 'unknown'
+    return 'legacyPow' if algo in (1, 2, 3) else ROLES.get(algo, 'unknown')
 
 
 def history(rpc, tip, start, maximum, *, capture=False):
@@ -35,12 +55,13 @@ def history(rpc, tip, start, maximum, *, capture=False):
         block = block_read(rpc, tip)
         header = block['header']
         algo = unsigned(header['powAlgoId'], 8)
-        rows.append(dict(block=tip, timestampMs=unsigned(header['timestamp']), daa=unsigned(header['daaScore']),
-                         algo=algo, role=ROLES.get(algo, 'unknown')))
+        kind = block['verboseData'].get('blockKind')
         if capture:
-            kind = block['verboseData']['blockKind']
             require(isinstance(kind, str), 'missing RPC block kind')
-            rows[-1]['blockKind'] = kind
+        row = dict(block=tip, timestampMs=unsigned(header['timestamp']), daa=unsigned(header['daaScore']),
+                   algo=algo, blockKind=kind)
+        row['role'] = observed_role(row)
+        rows.append(row)
         if tip == start:
             return rows[::-1]
         if unsigned(header['version'], 16) == 3:
@@ -52,18 +73,24 @@ def history(rpc, tip, start, maximum, *, capture=False):
 
 def block_stats(rows):
     """Intervals are elapsed header time, including the baseline's first gap."""
-    roles = Counter(row['role'] for row in rows[1:])
+    # Do not trust pre-existing algorithm-only labels in archived rows.
+    classified = [observed_role(row) for row in rows]
+    roles = Counter(classified[1:])
     count = len(rows) - 1
     times = [r['timestampMs'] for r in rows]
     gaps = [b-a for a, b in zip(times, times[1:])]
     ordered = all(g >= 0 for g in gaps)
     elapsed = times[-1] - times[0]
-    heartbeat = [row['timestampMs'] for row in rows if row['role'] == 'heartbeat']
-    recovery_start, recoveries = None, []
-    for row in rows[1:]:
-        if row['role'] in ('base', 'heartbeat') and recovery_start is None:
+    heartbeat = [row['timestampMs'] for row, role in zip(rows, classified) if role == 'heartbeat']
+    recovery_start, recoveries, unknown = None, [], []
+    for row, role in zip(rows[1:], classified[1:]):
+        if role == 'unknown':
+            unknown.append(row['block'])
+            # The first subsequent REAL header cannot time a gap through missing evidence.
+            recovery_start = None
+        elif role in ('base', 'heartbeat') and recovery_start is None:
             recovery_start = row
-        elif row['role'] in ('palw', 'exec') and recovery_start is not None:
+        elif role in ('palw', 'exec') and recovery_start is not None:
             recoveries.append(dict(firstRecoveryBlock=recovery_start['block'], nextPalwOrExec=row['block'],
                                    headerGapMs=row['timestampMs']-recovery_start['timestampMs'] if ordered else None))
             recovery_start = None
@@ -72,6 +99,7 @@ def block_stats(rows):
                 maximumHeaderGapMs=max(gaps, default=None) if ordered else None,
                 maximumHeartbeatHeaderGapMs=max((b-a for a, b in zip(heartbeat, heartbeat[1:])), default=None) if ordered else None,
                 recoverySequences=recoveries, openRecoveryStart=recovery_start and recovery_start['block'],
+                unknownRoleBlocks=unknown, recoveryScope='HEADER_KINDS_ONLY',
                 headerClockNondecreasing=ordered)
 
 
@@ -280,8 +308,11 @@ def summarize(samples, rows, series=None):
             same_since = after
     if not linear:
         missing.append('linearSampleAncestry')
+    stats = block_stats(rows)
+    if stats['unknownRoleBlocks']:
+        missing.append('continuousRecoveryRoles')
     return dict(schema=1, status='OBSERVATION_ONLY', qualifyingRuns=0, start=rows[0]['block'], tip=last['tip'],
-                observedTipBps=bps, longestObservedUnchangedTipNs=longest, headerStats=block_stats(rows), observedFinals=events, finalIntervals=intervals,
+                observedTipBps=bps, longestObservedUnchangedTipNs=longest, headerStats=stats, observedFinals=events, finalIntervals=intervals,
                 terminalClaimBudgetTotals={k: sum(r[k] for r in last['budgets'].values()) for k in ('issued', *STAGES)}
                 if last['budgets'] else None, suffixBlocks=suffix, sampledPeaks=peaks, unavailable=missing, samples=samples)
 

@@ -35,7 +35,8 @@ class Peer:
             n = int(block, 16)
             header = dict(hash=block, daaScore=100+n, timestamp=1000*n, powAlgoId=[1, 6, 8, 8, 3, 9, 6][n],
                           version=3, gc2Extension=dict(securityParent=h(n-1)))
-            return dict(block=dict(header=header, verboseData=dict(hash=block, isHeaderOnly=False, blockKind='FALLBACK' if n == 5 else 'REAL', selectedParentHash=h(500))))
+            kind = ['', 'REAL', 'LEGACY_HEARTBEAT', 'LEGACY_HEARTBEAT', '', 'FALLBACK', 'REAL'][n]
+            return dict(block=dict(header=header, verboseData=dict(hash=block, isHeaderOnly=False, blockKind=kind, selectedParentHash=h(500))))
         if method == 'getPalwFenceSchedule':
             if args['view'] == 'exec-tx-live-claims':
                 return dict(available=True, found=True, nowDaa=100+self.tip, viewJson=json.dumps(dict(
@@ -73,10 +74,56 @@ class ObservationTests(unittest.TestCase):
         stats = report['headerStats']
         self.assertEqual(stats['roleShares']['heartbeat'], .4)
         self.assertEqual(stats['maximumHeartbeatHeaderGapMs'], 1000)
-        self.assertEqual(stats['recoverySequences'][0]['headerGapMs'], 3000)
-        self.assertEqual(stats['roleCounts']['exec'], 1)
+        self.assertEqual(stats['recoverySequences'], [dict(firstRecoveryBlock=h(2), nextPalwOrExec=h(6), headerGapMs=4000)])
+        self.assertEqual(stats['roleCounts'], dict(heartbeat=2, legacyPow=1, base=1, palw=1))
+        self.assertEqual(stats['unknownRoleBlocks'], [])
+        self.assertEqual(stats['recoveryScope'], 'HEADER_KINDS_ONLY')
         self.assertIsNone(report['observedTipBps'])
         self.assertEqual(report['qualifyingRuns'], 0)
+
+    def test_base_attempts_require_a_real_header_to_close_the_gap(self):
+        for algo in (6, 9):
+            for kind in ('LEGACY_FLOOR', 'FALLBACK'):
+                with self.subTest(algo=algo, kind=kind):
+                    base = dict(self.rows[4], algo=algo, blockKind=kind, role=tx.ROLES[algo])
+                    prefix = [self.rows[0], self.rows[3], base]
+                    stats = tx.block_stats(prefix)
+                    self.assertEqual(stats['openRecoveryStart'], h(5))
+                    self.assertEqual(stats['recoverySequences'], [])
+                    stats = tx.block_stats(prefix + [dict(self.rows[5], algo=9)])
+                    self.assertEqual(stats['roleCounts'], dict(legacyPow=1, base=1, exec=1))
+                    self.assertEqual(stats['recoverySequences'], [dict(firstRecoveryBlock=h(5), nextPalwOrExec=h(6), headerGapMs=1000)])
+                    self.assertIsNone(stats['openRecoveryStart'])
+
+    def test_incomplete_or_contradictory_roles_cannot_establish_recovery(self):
+        for kind in (None, '', 'EXEC', 'LEGACY_HEARTBEAT', 'unknown'):
+            rows = [dict(row) for row in self.rows]
+            rows[4].update(role='exec', blockKind=kind)
+            if kind is None:
+                del rows[4]['blockKind']
+            report = tx.summarize([self.snapshot()], rows)
+            self.assertIn('continuousRecoveryRoles', report['unavailable'])
+            self.assertEqual(report['headerStats']['unknownRoleBlocks'], [h(5)])
+            self.assertEqual(report['headerStats']['recoverySequences'], [])
+            self.assertEqual(report['qualifyingRuns'], 0)
+        self.assertEqual(tx.observed_role(dict(algo=8, blockKind='REAL')), 'unknown')
+        self.assertEqual(tx.observed_role(dict(algo=10, blockKind='EXEC')), 'round')
+        self.assertEqual(tx.observed_role(dict(algo=8)), 'heartbeat')
+
+    def test_default_history_records_kind_and_handles_old_peer_without_kind(self):
+        self.assertEqual((self.rows[4]['blockKind'], self.rows[4]['role']), ('FALLBACK', 'base'))
+        original = self.peer.call
+
+        def old_peer(method, args):
+            reply = original(method, args)
+            del reply['block']['verboseData']['blockKind']
+            return reply
+
+        self.peer.call = old_peer
+        rows = tx.history(self.peer, h(6), h(5), 1)
+        self.assertEqual([r['role'] for r in rows], ['unknown', 'unknown'])
+        with self.assertRaisesRegex(ValueError, 'missing RPC block kind'):
+            tx.history(self.peer, h(6), h(5), 1, capture=True)
 
     def test_tx09_read_only_position_and_payment_snapshot(self):
         original = self.peer.call
