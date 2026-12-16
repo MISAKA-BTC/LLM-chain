@@ -396,3 +396,8 @@ e2a222e11 の scripts/ops/testnet12_staging_observations.py を E/resume31 で�
 - 03は1d388ed604871e688c28210c5fae137c63a6686a、restore-candidate-wa50em1x.noindex。3回同一DB、PID 45804 / 45916 / 46009、通常終了0、608.012625 / 599.057125 / 603.247458 ms。子の終了要求から合意処理4本の最終joinは468208 / 488833 / 522792 ns、そこからDB解放まで518665334 / 515626000 / 515984541 ns。全workerの終了時刻と終了表示は未実証。E/restore-mac-03.sha256（36ファイル、d4800975c84139fe92c7d4e78f541f67cba1487422c91a51f4f718411f9584f1）。元の保護台帳に変更なし。
 - DAA 2120、sink 03113e9a…、blue 4251、legacy-stable epoch 0で一致。Kernel 367行、aux再計算、ledgerRoot照合、親Court 372行、ROLE予約2件、bond 8件、safeFrontierDaa 0。03では終端込みのexecutor一覧、詳細と親17件が一致（voided 10、panel_bound 6、provisional 1）。追加・消失0。過去559eac51…と3b9938e1…は初回からこの17件に含まれない。元ブロックと期限167445 / 167785はCourt契約と一致。履歴Final 1件、自然受賞0。現行detail・lifecycle双方で2件ずつ欠損、publicationReadiness.ready=false、03も終了3。palw_user_views_v1.rs の現行Claim検索と保存済みOriginal受領記録、status_v1のライフサイクル検索は対象が異なる。再起動に起因する消失は観測されず、過去2件が現行行から外れた遷移の確認は残る。
 - E/offline-18.json はa056e30b8で247+196+52件成功、SHA256 94a468006aaa7fce047d9551175e6e73ca99ccb68133199cc12bb925c9590268。e093062c5で失敗状態も含む03の再照合を追加。E/reopen-10.log は45件成功。現行照会・空DB同期・4台無人実走の合格には算入しない。Fence保留。
+
+## 11:36　11:34版受領後のオフライン回帰
+
+- ソース0c525b71611e88a5015aad5fc6f315dd0e871f52。E/offline-19.json（SHA256 3d18be527f1d9a7bc6ba34182dfd43b1fd86f8582d822606a6a0dc6af21823f0）、E/offline-19.log。開始・終了時のソース、受領記録は同一。未記録差分・未読版なし。ops 247件、drills 201件、timing 52件、計500件成功、失敗・スキップ0、終了0。
+- 目標9の判定変更c2f608d5c・386c927edを含む。600秒超でも必要な役務・報酬記録と実測が揃えば機能判定を通す。元の履歴は当時の結果を保持。実測間隔の上限や時間から換算した必要件数は設けない。03の不合格を正しく再現できたことを含む回帰であり、実走の終了3は維持。公開版の修正確認0件、Fence保留。
