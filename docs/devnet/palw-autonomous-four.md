@@ -117,7 +117,7 @@ palw-evidence container-publish --file "$MODEL" --root "$PROVIDER" \
 起動前に、既存のROLE・供給権限の変換後に `testnet12_runtime_imports.pin_timing_profile` で次の3ファイルを固定する。消費済みの会期・署名・証跡を書き換えない。
 
 1. `miner-worker-preparation/prepare.py` で、同じ有償モデルを2件に明記する。
-2. `worker-attach/attach.py` で、候補の検査、同じ4台の採択・資本と開始点の再照合、受賞前後の読取を行う。正規の受賞確認結果を渡し、元の実行期限と保管者の終了境界 DAA 2,034 の範囲で決済を追跡する。
+2. `worker-attach/attach.py` で、候補の検査、同じ4台の採択・資本と開始点の再照合、受賞前後の読取を行う。先端移動を確認した場合だけ起動期限内に再照合する。正規の受賞確認結果を直ちに渡して役務の終了待ち中も観測する。読取の完了は元の実行期限より前、対象は DAA 2,034 以下とする。終了境界で診断や次の観測周期を待たない。
 3. `run_eight_release.py` で、保管者の終了点でも各ノードで決済時のブロックが選択枝に残り、state root・UTXO commitment と peer・import 世代が一致することを確認する。受賞のみの中間記録は未合格。保持中の義務も別途記録する。
 
 台帳には `paid_inference_timing`、`paid_autonomous_four`、`testnet12_lifecycle_preflight`、`paid_session_rewards`、`paid_model_settlement`、`paid_model_admission_fleet` の6モジュールのパスと SHA256 を固定する。起動前に `--check-observers` と実際の CLI の対応を確認する。停止時は `testnet12_session_verdict.stopped_settlements` で起動情報、元の系列、受賞、使用原資、決済を再照合する。旧会期に決済記録がなければ UNOBSERVED とする。
