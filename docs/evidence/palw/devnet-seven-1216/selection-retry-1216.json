@@ -1,0 +1,59 @@
+{
+  "scriptCommit": "52f88331aaf9080300b21a52f7d1937d666c1a68",
+  "regressions": [
+    {
+      "run": "tests39",
+      "exit": 1,
+      "ran": 85,
+      "logSha256": "1e0d7f52aee4e8bcd11cd41535585b1919c41c2bb9064bc46665407289f9423f",
+      "result": "FAILED (failures=2, errors=1)"
+    },
+    {
+      "run": "tests40",
+      "exit": 0,
+      "ran": 85,
+      "logSha256": "66b720e0eeac3f9d438d4ad7b4a3be4c5ffeab450f24d5863f0a76089b69fb64",
+      "result": "OK"
+    },
+    {
+      "run": "tests41",
+      "exit": 0,
+      "ran": 132,
+      "logSha256": "100d3ff7984ebaf860bac85cbbb466723e51cf3c9374c88487e6c3c50778c322",
+      "result": "OK"
+    },
+    {
+      "run": "tests42",
+      "exit": 1,
+      "ran": 28,
+      "logSha256": "b2c52d15625893af69796ea4b0e06a1c705140d472e8d64d174308990d42b933",
+      "result": "FAILED (failures=1)"
+    },
+    {
+      "run": "tests43",
+      "exit": 0,
+      "ran": 133,
+      "logSha256": "777462374fb06bfdc2c1bef671d4811be096e08781fc73115bcb67b106b153de",
+      "result": "OK"
+    }
+  ],
+  "offline": {
+    "file": "offline-31.json",
+    "sha256": "5a9976e3b6431e5ac0a6b3d619e654bb58551fcd73625ee573d60f36852206db",
+    "exit": 0,
+    "runs": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 356,
+      "ops": 319
+    }
+  },
+  "realClaims": 0,
+  "qualified": false,
+  "importCheck": {
+    "templates": 3,
+    "syntheticInputs": true,
+    "ledgerMutationRefused": true,
+    "modules": 7,
+    "logSha256": "b00e38706bcfd33bb1669ecd2c7a9c5238230be2926eba6d3fa3846a709468ad"
+  }
+}
