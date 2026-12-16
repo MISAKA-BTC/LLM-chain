@@ -7,7 +7,30 @@ pub(super) struct LazyFreeSample {
     pub(super) sampled_at: Option<Instant>,
     pub(super) succeeded: bool,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Reading {
+    pub(super) status: &'static str,
+    pub(super) age_ms: Option<u64>,
+    pub(super) credit: u64,
+}
+
 impl LazyFreeSample {
+    pub(super) fn reading(&self, now: Instant, expiry: Duration) -> Reading {
+        let age = self.sampled_at.and_then(|at| now.checked_duration_since(at));
+        let status = match age {
+            None if self.sampled_at.is_none() => "unsampled",
+            None => "invalid_time",
+            Some(_) if !self.succeeded => "unavailable",
+            Some(t) if t >= expiry => "expired",
+            Some(_) => "fresh",
+        };
+        Reading {
+            status,
+            age_ms: age.map(|t| u64::try_from(t.as_millis()).unwrap_or(u64::MAX)),
+            credit: self.credit(now, expiry),
+        }
+    }
+
     pub(super) fn complete(&mut self, started_at: Instant, result: Option<u64>) {
         self.sampled_at = Some(started_at);
         self.succeeded = result.is_some();
@@ -26,6 +49,23 @@ impl LazyFreeSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refusal_trace_distinguishes_measured_zero_missing_and_expired_credit() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(30);
+        let mut sample = LazyFreeSample::default();
+        assert_eq!(sample.reading(now, ttl).status, "unsampled");
+        sample.complete(now, Some(0));
+        assert_eq!(sample.reading(now, ttl), Reading { status: "fresh", age_ms: Some(0), credit: 0 });
+        sample.complete(now, None);
+        assert_eq!(sample.reading(now, ttl).status, "unavailable");
+        sample.complete(now, Some(42));
+        assert_eq!(sample.reading(now + ttl, ttl), Reading { status: "expired", age_ms: Some(30000), credit: 0 });
+        sample.complete(now + ttl, Some(42));
+        assert_eq!(sample.reading(now, ttl), Reading { status: "invalid_time", age_ms: None, credit: 0 });
+        assert_eq!(sample.reading(now + ttl, ttl).credit, 42);
+    }
+
     #[test]
     fn success_failure_expiry_and_recovery() {
         let start = Instant::now();

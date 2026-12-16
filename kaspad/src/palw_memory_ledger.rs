@@ -600,8 +600,8 @@ fn pools() -> &'static Mutex<Pools> {
 pub fn arm_host_share_v1(share: Option<u64>) {
     // All audited transport/native allocations see the same cgroup-aware live
     // headroom, with LazyFree credited only while the sample is fresh.
-    let _ = kaspa_core::memory_budget::global_memory_budget().set_headroom_probe(Box::new(|| {
-        crate::palw_backends::host_available_bytes_v1().map(|available| available.saturating_sub(128 << 20))
+    let _ = kaspa_core::memory_budget::global_memory_budget().set_headroom_sample_probe(Box::new(|| {
+        crate::palw_backends::host_budget_sample_v1(128 << 20)
     }));
     let mut pools = pools().lock().unwrap_or_else(|p| p.into_inner());
     if pools.host.reserved_bytes() == 0 && pools.host.share.is_none() && share.is_some() {
