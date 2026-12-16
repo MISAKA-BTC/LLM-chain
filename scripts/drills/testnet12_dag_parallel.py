@@ -1373,6 +1373,8 @@ def main():
     parser.add_argument('--rpc-port', type=int, action='append', help='repeat for every local wRPC peer')
     parser.add_argument('--fleet-review', type=Path,
                         help='measure six paid models from the same local miner recording')
+    parser.add_argument('--fleet-capture', type=Path, action='append',
+                        help='repeat for distinct four-peer award pairs or minimal cycle captures at a common point')
     args = parser.parse_args()
     try:
         require(sum(x is not None for x in (args.file, args.capture_path, args.capture_cycle or args.capture_miners)) == 1,
@@ -1383,6 +1385,7 @@ def main():
         require(not args.final_mass or args.outcomes, '--final-mass requires --outcomes')
         require(not args.merge_sources or (args.rpc_port and (args.file or args.capture_path or args.outcomes)),
                 '--merge-sources requires peers and a cohort, --capture-path or --outcomes')
+        require(not args.fleet_capture or args.fleet_review, '--fleet-capture needs --fleet-review')
         fleet_plan = None
         if args.fleet_review is not None:
             require(args.capture_miners is not None, '--fleet-review needs --capture-miners')
@@ -1391,6 +1394,27 @@ def main():
             require(len(raw_plan) <= MAX_BYTES, 'fleet review exceeds 16 MiB')
             fleet_plan = json.loads(raw_plan, object_pairs_hook=distinct)
             require(isinstance(fleet_plan, dict), 'invalid fleet review')
+        def miner_report(cycle=None):
+            report = stopped_miners(args.capture_miners, cycle, fleet_plan=fleet_plan)
+            if fleet_plan is not None:
+                from paid_fleet_slots import check_fleet_slots
+                captures, digests = [], []
+                remaining = MAX_BYTES
+                for path in args.fleet_capture or []:
+                    with path.open('rb') as f:
+                        raw = f.read(remaining + 1)
+                    remaining -= len(raw)
+                    require(remaining >= 0, 'combined fleet captures exceed 16 MiB')
+                    captures.append(json.loads(raw, object_pairs_hook=distinct))
+                    digests.append(hashlib.sha256(raw).hexdigest())
+                if captures:
+                    report['fleetSlots'] = check_fleet_slots(fleet_plan, report, captures)
+                else:
+                    report['fleetSlots'] = dict(scope='UNOBSERVED', qualification=False, complete=False)
+                report['fleetSlots']['captureSha256'] = digests
+                report['fleetSlots']['planSha256'] = hashlib.sha256(raw_plan).hexdigest()
+            return report
+
         previous = None
         if args.previous_cycle is not None:
             require(args.outcomes, '--previous-cycle requires --outcomes')
@@ -1403,7 +1427,7 @@ def main():
             from testnet12_dag_miner import stopped_miners
             if args.capture_cycle is None:
                 require(not args.rpc_port, 'specify --capture-cycle when joining RPC observations')
-                print(json.dumps(stopped_miners(args.capture_miners, fleet_plan=fleet_plan), sort_keys=True))
+                print(json.dumps(miner_report(), sort_keys=True))
                 return
         if args.capture_cycle is not None:
             lease, sequence = digest(args.capture_cycle[0]), decimal(args.capture_cycle[1])
@@ -1413,7 +1437,7 @@ def main():
             if previous is not None:
                 result['previousCycleSha256'] = hashlib.sha256(raw).hexdigest()
             if args.capture_miners is not None:
-                result['minerObservation'] = stopped_miners(args.capture_miners, result, fleet_plan=fleet_plan)
+                result['minerObservation'] = miner_report(result)
             print(json.dumps(result, sort_keys=True))
             return
         if args.capture_path is not None:

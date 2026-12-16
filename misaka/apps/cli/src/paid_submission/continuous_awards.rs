@@ -78,6 +78,24 @@ enum AwardAttempt {
     Gc2(Hash64),
 }
 
+// Keep the paid_hex64 worker's actor IDs separate from the producer bond
+// outpoint (miner) and the EXEC carrier transaction hash (registrationTx).
+fn append_slot_identity(
+    report: &mut Value, registration: [u8; 64], inventory: Hash64, descriptor: Hash64,
+    owner: &[u8; kaspa_consensus_core::mldsa87_primitives::MLDSA87_PUBKEY_LEN], producer: &[u8],
+) -> Result<(), CliError> {
+    use kaspa_consensus_core::palw_tb1::panel_reply_carrier::actor_id;
+    use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+    let producer = MLDSA87VerificationKey::new(producer.try_into().map_err(|_| error("invalid Original producer bond key"))?);
+    report["registrationKey"] = json!(Hash64::from_bytes(registration));
+    report["inventory"] = json!(inventory);
+    report["descriptor"] = json!(descriptor);
+    report["owner"] = json!(actor_id(&MLDSA87VerificationKey::new(*owner)));
+    report["producer"] = json!(actor_id(&producer));
+    report["identityScope"] = json!("selected_awarded_slot_only");
+    Ok(())
+}
+
 struct Award {
     attempt: AwardAttempt,
     job: Moe2AwardReference,
@@ -223,6 +241,19 @@ async fn award(node: &wallet::NodeView, state: &PalwChainStateV2, claim: Hash64,
         "source":source,"outpoint":issued.outpoint,"sourceValue":issued.output_value,"sourceDaa":issued.source_daa,
         "work":receipt.work,"reservation":receipt.reservation,
         "liabilityUntil":permit.1,"liabilityEndExclusive":liability_end_exclusive,"miner":receipt.miner.0,"model":receipt.model,"economics":economics,"lots":lots,"calendar":calendar});
+    // Both responsibility checks above authenticate the Original's exact
+    // close, slot, reservation, attempt and producer against the Final row.
+    // This covers neither other slots in the close nor local mining attempts.
+    let (_, registration, _) = before_original.state.execution_registration(&close_body, job.slot).map_err(error)?;
+    if let kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistrationProfile::RegisteredPaidHex64 { descriptor, .. } = registration.profile {
+        let bond = before_original.state.bond(&receipt.miner).ok_or_else(|| error("missing Original producer bond"))?;
+        if registration.class_id != receipt.model
+            || kaspa_consensus_core::palw_tb1::exec_registration::bonded_beneficiary(&receipt.miner, bond.payout_payload) != registration.beneficiary
+        {
+            return Err(error("selected registration differs from award model or producer"));
+        }
+        append_slot_identity(&mut report, registration.key, registration.model_root, descriptor, registration.owner, bond.pubkey.as_slice())?;
+    }
     match attempt {
         AwardAttempt::Legacy(id) => report["attempt"] = json!(faster_hex::hex_string(&id)),
         AwardAttempt::Gc2(id) => {
@@ -410,6 +441,30 @@ pub(crate) async fn review(ctx: &Ctx, peers: Vec<SocketAddr>, first: Hash64, sec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_identity_preserves_carrier_bond_and_attempt_fields() {
+        use kaspa_consensus_core::{mldsa87_primitives::MLDSA87_PUBKEY_LEN, palw_tb1::panel_reply_carrier::actor_id};
+        use libcrux_ml_dsa::ml_dsa_87::MLDSA87VerificationKey;
+        let owner = [4; MLDSA87_PUBKEY_LEN];
+        let producer = [5; MLDSA87_PUBKEY_LEN];
+        let mut report = json!({"slot":7,"miner":{"index":3},"registrationTx":"carrier","containerAttempt":"label","canonicalAttempt":"full"});
+        let original = report.clone();
+        let inventory = Hash64::from_bytes([2; 64]);
+        let descriptor = Hash64::from_bytes([3; 64]);
+        assert!(append_slot_identity(&mut report, [1; 64], inventory, descriptor, &owner, &producer[1..]).is_err());
+        assert_eq!(report, original);
+        append_slot_identity(&mut report, [1; 64], inventory, descriptor, &owner, &producer).unwrap();
+        for (name, value) in original.as_object().unwrap() {
+            assert_eq!(&report[name.as_str()], value);
+        }
+        assert_eq!(report["registrationKey"], json!(Hash64::from_bytes([1; 64])));
+        assert_eq!(report["inventory"], json!(inventory));
+        assert_eq!(report["descriptor"], json!(descriptor));
+        assert_eq!(report["owner"], json!(actor_id(&MLDSA87VerificationKey::new(owner))));
+        assert_eq!(report["producer"], json!(actor_id(&MLDSA87VerificationKey::new(producer))));
+        assert_eq!(report["identityScope"], "selected_awarded_slot_only");
+    }
 
     #[test]
     fn award_attempt_identity_preserves_the_full_gc2_width_and_legacy_domain() {
