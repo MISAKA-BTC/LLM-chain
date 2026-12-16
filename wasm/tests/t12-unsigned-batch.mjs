@@ -1,4 +1,5 @@
-// Offline T12-SDK-024 regression. Node 24+. Run with the original overlap.json,
+// Offline T12-SDK-024 regression. Node 24+. Set RUSTY_KASPA_EXPECTED_COMMIT
+// to the pinned 40-character candidate. Run with the original overlap.json,
 // t12-wallet-unsigned native JSON, and the directory containing nodejs-sdk,
 // web-sdk and web-core. Each r3 entry is a new process, including on failure.
 // Web bindings execute as ES modules in Node. This is not a browser test.
@@ -9,6 +10,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
+const expectedRevision = process.env.RUSTY_KASPA_EXPECTED_COMMIT;
+assert.match(expectedRevision, /^[a-f0-9]{40}$/, 'missing or invalid RUSTY_KASPA_EXPECTED_COMMIT');
 const args = process.argv.slice(2);
 assert.equal(args.length, 3, 'expected overlap.json, native.json, bindings-root');
 const [fixture, reference, root] = args.map(x => resolve(x));
@@ -29,7 +32,7 @@ assert.notDeepEqual(artifacts.slice(2, 4), artifacts.slice(5, 7), 'Web SDK and W
 assert.equal(overlap, 'f223429ca916984669ccd95af5a00882759e391fc3effeaa7056189233761ae0', 'wrong audit inputs');
 assert.equal(JSON.parse(readFileSync(reference, 'utf8')).length, 6, 'expected six funded rows');
 const report = {
-    node: process.version, overlap, native, test, runner, bindings: {}, results: [],
+    node: process.version, expectedRevision, overlap, native, test, runner, bindings: {}, results: [],
     expectedMassRefusals: 0, successfulControls: 0, parityPasses: 0
 };
 
@@ -83,7 +86,10 @@ for (const [variant, slots] of variants) {
     }
     run(variant, target, [reference], 'parity-and-retry', out => {
         assert.equal(out.status, 0);
-        assert.deepEqual(JSON.parse(out.stdout), { target, tested: 6, eligible: 73, unsigned: true });
+        const { revision, ...result } = JSON.parse(out.stdout);
+        assert.deepEqual(result, { target, tested: 6, eligible: 73, unsigned: true });
+        assert.equal(revision, expectedRevision, 'unexpected source revision');
+        report.bindings[variant].revision = revision;
         report.parityPasses++;
     });
 }

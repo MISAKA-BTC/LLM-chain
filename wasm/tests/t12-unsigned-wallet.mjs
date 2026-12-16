@@ -4,7 +4,7 @@
 // separately with the same fixture in the UtxoProcessor regression.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 // With --repro in place of the reference, run exactly one original r3 case per
@@ -20,6 +20,18 @@ const module = await import(pathToFileURL(resolve(bindings, 'kaspa.js')));
 const api = target === 'nodejs' ? module.default : module;
 if (target === 'web') {
     await api.default({ module_or_path: readFileSync(resolve(bindings, 'kaspa_bg.wasm')) });
+}
+// Original r3 packages predate sourceCommit. A new candidate must identify
+// itself independently of its JS package name or the directory it came from.
+if (!reproduce) {
+    const variant = basename(resolve(bindings));
+    assert(target === 'nodejs' ? variant === 'nodejs-sdk' : ['web-core', 'web-sdk'].includes(variant));
+    assert.equal(typeof api.Wallet, variant === 'web-core' ? 'undefined' : 'function', 'wrong Wallet binding');
+    const revision = api.sourceCommit();
+    assert.match(revision, /^[a-f0-9]{40}$/);
+    if (process.env.RUSTY_KASPA_EXPECTED_COMMIT !== undefined) {
+        assert.equal(revision, process.env.RUSTY_KASPA_EXPECTED_COMMIT);
+    }
 }
 const native = reproduce ? null : JSON.parse(readFileSync(reference, 'utf8'));
 // Audit rows also contain fractional wall times. Only integer tokens can
@@ -180,5 +192,5 @@ if (!reproduce) {
     }
     assert.equal(api.calculateStorageMass(networkId, [Number.MAX_SAFE_INTEGER], [1_000_000]), 1_000_000n);
     assert.equal(api.calculateStorageMass(networkId, [2_000_000], [1_000_000]), 500_000n);
-    console.log(JSON.stringify({ target, tested, eligible, unsigned: true }));
+    console.log(JSON.stringify({ target, tested, eligible, unsigned: true, revision: api.sourceCommit() }));
 }
