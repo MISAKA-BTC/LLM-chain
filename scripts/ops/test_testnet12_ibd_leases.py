@@ -37,6 +37,77 @@ class IbdLeases(unittest.TestCase):
         stored["lastReleaseSeqReservedPending"]["1"][1] = 1
         self.assertNotEqual(inspect(iter(self.lines)), stored)
 
+    def refused(self, *changes):
+        # seq=4 is logged after seq=5 and 6. The latter changes pending from 32 to 24.
+        refusal = (
+            b"[DEBUG] transport mono_us=7 event=native_refused bank=1 kind=local bytes=977 request_pending=true "
+            b"total_left=976 native_left=1000 probe_measured=true probe_bytes=1008 pending_bytes=32 live_left=976 "
+            b"local_available=976 min_total=true min_native=false min_live=true "
+            b"transport_bytes=24 snapshot_bytes=0 native_bytes=24 cache_bytes=0 "
+            b"host_bytes=NA cgroup_bytes=NA lazyfree_status=unknown lazyfree_age_ms=NA lazyfree_eligible_bytes=0 "
+            b"class=Native seq=4\n"
+        )
+        for old, new in changes:
+            self.assertIn(old, refusal)
+            refusal = refusal.replace(old, new)
+        lines = self.lines.copy()
+        for i, seq in enumerate(range(4, 8), 5):
+            lines[i] = lines[i].replace(f"seq={seq}".encode(), f"seq={seq + 1}".encode())
+        lines.insert(7, refusal)
+        return lines
+
+    def test_refusal_observes_bank_sequence_and_does_not_charge(self):
+        for changes in (
+            (),
+            ((b"probe_bytes=1008", b"probe_bytes=8"), (b"live_left=976", b"live_left=0"),
+             (b"local_available=976 min_total=true", b"local_available=0 min_total=false")),
+            ((b"native_refused", b"budget_refused"), (b"class=Native", b"class=Transport"),
+             (b"native_left", b"class_left"), (b"min_native", b"min_class"),
+             (b"kind=local bytes=977", b"kind=external bytes=976"),
+             (b"probe_measured=true probe_bytes=1008", b"probe_measured=false probe_bytes=NA"),
+             (b"live_left=976", b"live_left=NA"), (b"min_live=true", b"min_live=false")),
+        ):
+            result = inspect(self.refused(*changes))
+            self.assertEqual(result["lastReleaseSeqReservedPending"], {"1": [8, 0, 0]})
+            self.assertEqual(result["chargedBytes"], {"Native": 24, "Transport": 24})
+            self.assertEqual(result["events"], inspect(self.lines)["events"])
+
+    def test_refusal_requires_exact_snapshot_and_reason(self):
+        for old, new in (
+            (b"transport_bytes=24 snapshot_bytes=0", b"transport_bytes=23 snapshot_bytes=1"),
+            (b"native_bytes=24 cache_bytes=0", b"native_bytes=23 cache_bytes=1"),
+            (b"pending_bytes=32", b"pending_bytes=24"), (b"pending_bytes=32", b""),
+            (b"probe_measured=true", b"probe_measured=false"), (b"probe_bytes=1008", b"probe_bytes=NA"),
+            (b"live_left=976", b"live_left=1008"), (b"local_available=976", b"local_available=975"),
+            (b"min_total=true", b"min_total=false"), (b"min_native=false", b"min_native=true"),
+            (b"min_live=true", b"min_live=false"), (b"native_left=1000", b"native_left=976"),
+            (b"kind=local", b"kind=external"), (b"bytes=977", b"bytes=976"),
+            (b"request_pending=true", b"request_pending=1"), (b"native_refused", b"budget_refused"),
+            (b"kind=local", b"kind=local kind=local"), (b"bank=1", b"bank=1 bank=1"),
+            (b"mono_us=7", b"mono_us=7 mono_us=7"),
+        ):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                inspect(self.refused((old, new)))
+
+    def test_refusal_limits_persist_only_within_a_nonzero_bank(self):
+        lines = self.refused()
+        empty = self.refused(
+            (b"seq=4", b"seq=9"), (b"transport_bytes=24", b"transport_bytes=0"),
+            (b"native_bytes=24", b"native_bytes=0"), (b"pending_bytes=32", b"pending_bytes=0"),
+            (b"total_left=976 native_left=1000", b"total_left=1024 native_left=1024"),
+            (b"probe_bytes=1008", b"probe_bytes=976"), (b"min_total=true", b"min_total=false"),
+        )[7]
+        lines.insert(-1, empty)
+        self.assertEqual(inspect(lines)["lastReleaseSeqReservedPending"], {"1": [8, 0, 0]})
+        for key in (b"total_left", b"native_left"):
+            changed = empty.replace(key + b"=1024", key + b"=1025")
+            with self.assertRaises(ValueError):
+                inspect(lines[:-2] + [changed, lines[-1]])
+        separate = empty.replace(b"seq=9", b"seq=1").replace(b"bank=1", b"bank=2").replace(b"1024", b"1025")
+        self.assertEqual(inspect(lines[:-2] + [separate, lines[-1]])["leases"], 3)
+        with self.assertRaises(ValueError):
+            inspect(lines[:-2] + [separate.replace(b"bank=2", b"bank=0"), lines[-1]])
+
     def test_missing_event_including_zero_byte_drop_or_shutdown(self):
         for i in range(len(self.lines)):
             with self.subTest(missing=i), self.assertRaises(ValueError):

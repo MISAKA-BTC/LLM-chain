@@ -8,6 +8,10 @@ import argparse
 from testnet12_ibd_trace import require
 
 
+REFUSALS = (b"budget_refused", b"native_refused")
+CLASSES = (b"Transport", b"Native", b"Snapshot")
+
+
 def number(raw):
     require(raw.isdigit() and len(raw) <= 20 and int(raw) < 1 << 64, "invalid lease counter")
     return int(raw)
@@ -17,17 +21,66 @@ class Bank:
     def __init__(self):
         self.seq = self.used = self.pending = 0
         self.waiting = {}
+        self.classes = Counter()
+        self.limits = {}
 
-    def record(self, row, charged=0, promised=0):
+    def refusal(self, row):
+        # Same locked snapshot as MemoryBudget::charge_observed. No charge
+        # occurs on either local failure or a subsequent external veto.
+        def n(key):
+            return number(row.get(key, b""))
+
+        def flag(key, expected):
+            require(row.get(key) == (b"true" if expected else b"false"), f"incorrect {key!r}")
+
+        def reading(key):
+            return None if row.get(key) == b"NA" else n(key)
+
+        kind = row.get(b"class")
+        native = row[b"event"] == b"native_refused"
+        require(kind in CLASSES and native == (kind == b"Native"), "incorrect refusal class")
+        require(row.get(b"request_pending") in (b"true", b"false"), "missing refusal phase")
+        for label in (*CLASSES, b"Cache"):
+            require(n(label.lower() + b"_bytes") == self.classes[label], "incorrect class balance")
+        require(n(b"pending_bytes") == self.pending, "incorrect refusal pending")
+        probe = reading(b"probe_bytes")
+        flag(b"probe_measured", probe is not None)
+        live = None if probe is None else max(0, probe - self.pending)
+        require(reading(b"live_left") == live, "incorrect live headroom")
+        # The probe is supplied by the caller. Its auxiliary measurements
+        # have no universal formula relating them to available headroom.
+        for key in (b"host_bytes", b"cgroup_bytes", b"lazyfree_age_ms"):
+            reading(key)
+        n(b"lazyfree_eligible_bytes")
+        require(row.get(b"lazyfree_status"), "missing probe status")
+
+        cap, other = (b"native", b"class") if native else (b"class", b"native")
+        require(other + b"_left" not in row and b"min_" + other not in row, "ambiguous class limit")
+        total, left = n(b"total_left"), n(cap + b"_left")
+        for label, limit in ((b"total", total + self.used), (kind, left + self.classes[kind])):
+            require(limit < 1 << 64 and self.limits.setdefault(label, limit) == limit, "inconsistent bank limit")
+        minimum = min(total, left) if live is None else min(total, left, live)
+        require(n(b"local_available") == minimum, "incorrect local availability")
+        flag(b"min_total", total == minimum)
+        flag(b"min_" + cap, left == minimum)
+        flag(b"min_live", live == minimum)
+        require(row.get(b"kind") == (b"local" if n(b"bytes") > minimum else b"external"), "incorrect refusal kind")
+
+    def record(self, row, charged=0, promised=0, kind=None):
         seq = number(row.get(b"seq", b""))
         require(seq > self.seq and seq not in self.waiting, "duplicate bank sequence")
-        self.waiting[seq] = (charged, promised, row)
+        self.waiting[seq] = (charged, promised, row, kind or row.get(b"class"))
         while self.seq + 1 in self.waiting:
             self.seq += 1
-            delta, pending, fields = self.waiting.pop(self.seq)
+            delta, pending, fields, label = self.waiting.pop(self.seq)
+            if fields[b"event"] in REFUSALS:
+                self.refusal(fields)
+                continue
             self.used += delta
             self.pending += pending
-            require(0 <= self.pending <= self.used, "inconsistent bank charge")
+            self.classes[label] += delta
+            require(0 <= self.pending <= self.used <= self.limits.get(b"total", (1 << 64) - 1)
+                    and 0 <= self.classes[label] <= self.limits.get(label, (1 << 64) - 1), "inconsistent bank charge")
             if fields[b"event"] in (b"release", b"materialized"):
                 require(number(fields.get(b"pending_after", b"")) == self.pending, "incorrect pending balance")
             if fields[b"event"] == b"release":
@@ -62,26 +115,28 @@ def inspect(lines):
         row = dict(fields)
         event = row.get(b"event")
         require(event is not None, "missing event")
-        if event in (b"budget_refused", b"native_refused"):
-            banks[number(row.get(b"bank", b""))].record(row)
-            continue
-        if event not in (b"reserve", b"release", b"materialized", b"split", b"merge", b"grow"):
+        if event not in REFUSALS and event not in (b"reserve", b"release", b"materialized", b"split", b"merge", b"grow"):
             require(b"bank" not in row, "unknown bank event")
             continue
-        require(len(fields) == len(row), "repeated lease field")
+        require(len(fields) == len(row) and b"mono_us" not in row, "repeated lease field")
 
         def n(key):
             return number(row.get(key, b""))
 
-        bank, key = n(b"bank"), n(b"lease")
-        require(bank and key, "tracing disabled")
+        bank = n(b"bank")
+        require(bank, "tracing disabled")
+        if event in REFUSALS:
+            banks[bank].record(row)
+            continue
+        key = n(b"lease")
+        require(key, "tracing disabled")
         op = event.decode()
         counts[op] += 1
         if event in (b"reserve", b"split"):
             require(key not in seen, "duplicate lease")
             seen.add(key)
             kind = row.get(b"class")
-            require(kind in (b"Transport", b"Native", b"Snapshot"), "unknown memory class")
+            require(kind in CLASSES, "unknown memory class")
             amount = n(b"bytes")
             if event == b"reserve":
                 require(row.get(b"pending") in (b"true", b"false"), "missing allocation phase")
@@ -112,7 +167,7 @@ def inspect(lines):
             entry[3] += extra
             require(entry[2] == n(b"bytes"), "growth differs")
             charged[label] += extra
-            banks[bank].record(row, extra, extra)
+            banks[bank].record(row, extra, extra, entry[1])
         elif event in (b"materialized", b"release"):
             require(row.get(b"class") == entry[1] and row.get(b"external_failed") == b"false"
                     and n(b"pending_released") == entry[3], "unconfirmed release")
