@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 from smol_fee_budget import LIMITS, TOTAL, heartbeat_packet, lookup, lookup_packet, reserve
@@ -27,7 +28,7 @@ class FeeBudgetTests(unittest.TestCase):
             reserve(self.db, [(*binding[:3], binding[3] - 1)])
         for stages in [('enrollment',), ('proposal', 'disclosure'), ('vote',)]:
             reserve(self.db, [self.rows[s] for s in stages])
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute('SELECT COUNT(*), SUM(fee) FROM reservations').fetchone(), (5, TOTAL))
 
     def test_resume_uses_existing_journal_only(self):
@@ -103,7 +104,7 @@ class FeeBudgetTests(unittest.TestCase):
         reserve(self.db, [entry], signed_transactions={entry[1]:tx}, packet=packet)
         self.assertEqual(heartbeat_packet(self.db, "enrollment"), envelope)
         self.assertEqual(lookup(self.db, "enrollment")["fee"], entry[3])
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*), SUM(fee) FROM reservations").fetchone(), (1, entry[3]))
         with self.assertRaisesRegex(ValueError, "overlaps"):
             reserve(self.db, [("vote", self.rows["vote"][1], source+":0", 1)])
@@ -126,7 +127,7 @@ class FeeBudgetTests(unittest.TestCase):
         reserve(self.db, [self.rows['binding']])
         with self.assertRaises(sqlite3.IntegrityError):
             reserve(self.db, [proposal, (*disclosure[:2], self.rows['binding'][2], disclosure[3])])
-        with sqlite3.connect(self.db) as connection:
+        with closing(sqlite3.connect(self.db)) as connection:
             self.assertEqual(connection.execute('SELECT stage FROM reservations').fetchall(), [('binding',)])
         reserve(self.db, [proposal, disclosure])
 
