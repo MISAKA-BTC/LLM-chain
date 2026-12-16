@@ -1,0 +1,128 @@
+{
+  "inputs": {
+    "checked.json": "989490a11e08071ed962a91f52c30cc89aaf5e7ffd3a41cf3f169a2b4b2caf54",
+    "links.json": "a349b432d88c828302b64e8da8ae3db7e3121afff16868d0fe4d539f526bfbf1",
+    "picked.gz": "3c51f37801d0f921d2e4f3f99328866585d24e36c95af54c1efe0af87826082f",
+    "records.gz": "56bf318eb54d4a704ecd3fa44b7ff4417d21332d7c381feab3c26c0af4b8d5f6",
+    "records.json": "d45446e28f712e2244b7aa2a608117f531e1ba21911ae0c850c7d64b42c54494",
+    "source.json": "21c53c4dc975c52650909905f7813dc199346a35803121705c6d49e617438a24"
+  },
+  "source": {
+    "consensus/core/src/config/params.rs": {
+      "blob": "509f1c43f3c327e9c9592e074fd8ed9cad18a69c",
+      "sha256": "d6eef0809cd2f3054aa3e92b21b971fdee2b7395f965954058ad16b1ef233371",
+      "matchedLines": 27
+    },
+    "consensus/core/src/palw_state_v2/common_admission.rs": {
+      "blob": "ebc542f2b5c3ea49b7527d6589971237a25bb2c5",
+      "sha256": "3f44b868f774852e8c0c24889c4544cff4f7042ddac45a488449bf69923bf5ca",
+      "matchedLines": 69
+    },
+    "consensus/core/src/palw_state_v2/qf1_terminal_court.rs": {
+      "blob": "b7517827520d4435718fa21a965712b751a72aa4",
+      "sha256": "c6fd7dae2cc6073cd68ffbf8ac5bbac723e3132622196b37c03e32e20dca4025",
+      "matchedLines": 11
+    },
+    "consensus/src/pipeline/virtual_processor/processor/palw_candidate_v3.rs": {
+      "blob": "e0cb6f019366e2f7d3beaa6a189e32e390d89387",
+      "sha256": "779c26a491d6887d1c131299cc9f04da5b73571853c314e97b2e3a3511ec7a8a",
+      "matchedLines": 6
+    }
+  },
+  "observations": {
+    "bondEligibilityAtSubmission": null,
+    "changedParent": 41,
+    "claimAccepted": null,
+    "commonAdmissionDaa": 22760,
+    "contractCut": 24618,
+    "distinctAnchors": 41,
+    "distinctParentBlocks": 41,
+    "firstDaa": 30725,
+    "lastDaa": 30749,
+    "mergeBlocks": 32,
+    "mergeColors": {
+      "Blue": 22,
+      "Red": 19
+    },
+    "miningPermissionAtInferenceStart": null,
+    "models": 2,
+    "peers": 4,
+    "postCutOpeningsWithoutMiningAuthority": 73,
+    "publicCommit": "2b67d21d62e08d232139eed1afa4c9e1469e9e29",
+    "releaseQualification": false,
+    "signatures": 41
+  },
+  "signerReferenceSha256": "0f8f28effdd232c2b42a5859732bb35548cdbabdfdd534cd8cb2b9cb7a16e917",
+  "authorizationReferenceSha256": "6782c261cfd0d3642cf887de3d88cc79dd934ae7fd5206901b45adc78a612308",
+  "referenceKeyScope": "Earlier matching four-peer bond keys only",
+  "reportSha256": "4acc7e575c32a33e7d46f1f4cf62a8f31a92d66828d03c5aee5c3cb6446dc226",
+  "testsSha256": "81417b11825429b63bdec34b2b48dd2b403de5a6521e39588ab5bcd448861a98",
+  "reader": "3d34834e7cc8632344529b54782a154eb6396e7b",
+  "sharedReader": "ac57ab6bcaf1e5115df771770538ac7becf5c457",
+  "offline": {
+    "commit": "3d34834e7cc8632344529b54782a154eb6396e7b",
+    "sha256": "5afef21341c93cf1cacb33bdeb8230c7747669df22d839f0e4379bc08f23baac",
+    "groups": {
+      "drills/isolated-resident-controller/timing": 52,
+      "drills/tests": 402,
+      "ops": 336
+    }
+  },
+  "linuxRC1": {
+    "commit": "d423c70c4d2844ccdb5a9c25bce7171e1a91daa2",
+    "binarySha256": "ea547839684be2438c513772b21e6a88e5186c6d363c931d5133bb71f91d5b03",
+    "exit": 101,
+    "passed": 1,
+    "failed": 1,
+    "logSha256": "d0c9528719eb7480ae6d2564bf63fafa61885342fa4fcadf9f056e416040ad3c",
+    "error": "t12_clock45_base_block_room_and_mining_authorization_are_independent / SlashValueNotTheNetworks, class 2, got 1 want 5"
+  },
+  "candidate": {
+    "refactor": "2b130523bcbfae3669b062e6c4beb9531f5911ca",
+    "fixture": "45569d829b0b085ad2cf9d795d18c5f4b753fab6",
+    "cli": "ff754436fe0f40db15243a1bac017cbd08fcc67b",
+    "tree": "49198f00a88086add27e87e1b1491ad3c2fcb970",
+    "sourcePackSha256": "fe2258c4bc1bc6ad478fe488cd2b70d24401ddb6f2b94f7d8cab172b1bb8b02c",
+    "buildProbeSha256": "578e0c1fe43ee6930a6981633a6df6d7ed2220d51ae14f526078db2b9c7de9cb",
+    "runnerSha256": "06bcba7219cc0524f8c57c532fe3227c6da3bb572cd38f2f2df7fd69d88db56e",
+    "guardSha256": "ff72f5abc8d5478f9178db840641fdbf15283097c6ab377fdf87981deee9d859",
+    "typeCheck": "running",
+    "regression": "queued",
+    "release": false
+  },
+  "mac": {
+    "unchanged": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "status": "separate pinned run, does not exercise ff754436f",
+    "capacity": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38232780800,
+      "diskMarginBytes": 6055144890,
+      "belowMinimum": true
+    },
+    "previousFailuresVerified": [
+      0,
+      1,
+      10,
+      11,
+      12
+    ],
+    "retryReceiptsSha256": "3ac1bc2a31fa4470d825c0e196c80f5144c733c5166f98f614bf0d83c04f8360",
+    "tirFrameDefaults": {
+      "receiptSha256": "a021fe9b9e764a38fdabeb09f7940d00b805312b0c878b20b7b0843580ebf773",
+      "logSha256": "3ca14de57416a1a68a64037e210ddc27c6511559c79e0f2ea22968762f8232ba",
+      "selected": 1,
+      "passed": 1,
+      "seconds": 2103.969914749963,
+      "test": "palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_default_semantics_spends_an_actual_honest_quantum",
+      "nestedValidated7880": 2,
+      "identicalReopens": true
+    }
+  }
+}
