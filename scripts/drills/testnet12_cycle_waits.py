@@ -152,7 +152,7 @@ def uploads(attempts, genesis, stderr):
 
 
 def check_clock(utc_ns, mono_ns):
-    # Diagnostic join tolerance only. Never changes the native 600 s decision.
+    # Diagnostic join tolerance only. Never changes the measured interval.
     require(abs(utc_ns-mono_ns) <= 5_000_000 + mono_ns//2000, 'wall clock drift during observation')
 
 

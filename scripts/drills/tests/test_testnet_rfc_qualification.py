@@ -157,11 +157,13 @@ class QualificationTests(unittest.TestCase):
         def check(points):
             rows = [dict(first_actual_start=dict(timestamp_basis="occurrence", monotonic_domain="worker",
                                                  monotonic_ns=t * scale)) for t in points]
-            q.check_cycle_window(reducer, window, rows, 1)
+            q.check_cycle_window(reducer, window, rows)
         check([0, 600, 1200, 1800, 2400, 3000])
-        with self.assertRaisesRegex(ValueError, "gap over 600"):
-            check([0, 300, 600, 1800, 2400, 3000])
+        check([0, 300, 600, 1800, 2400, 3000])
+        check([700, 1900])
         with self.assertRaisesRegex(ValueError, "insufficient"):
+            check([700])
+        with self.assertRaisesRegex(ValueError, "outside"):
             check([600, 1200, 1800, 2400, 3000, 3600])
 
     def test_bounded_cycle_start_uses_occurrence_interval(self):
@@ -173,10 +175,12 @@ class QualificationTests(unittest.TestCase):
                 for t in range(0, 3600, 600)]
         rows[-1]["first_actual_start"] = dict(timestamp_basis="occurrence", monotonic_domain="peer",
                                                utc="2026-01-01T00:50:00Z")
-        q.check_cycle_window(reducer, window, rows, 1)
+        q.check_cycle_window(reducer, window, rows)
         rows[2]["first_actual_start"]["monotonic_upper_ns"] += 1
-        with self.assertRaisesRegex(ValueError, "gap over 600"):
-            q.check_cycle_window(reducer, window, rows, 1)
+        q.check_cycle_window(reducer, window, rows)
+        rows[2]["first_actual_start"]["monotonic_upper_ns"] = window["end_monotonic_ns"]
+        with self.assertRaisesRegex(ValueError, "outside"):
+            q.check_cycle_window(reducer, window, rows)
 
     def test_missing_or_tampered_evidence(self):
         g = self.group("independence")
@@ -219,10 +223,11 @@ class QualificationTests(unittest.TestCase):
                 e["claim_id"] = q.digest(e["claim_id"].encode()) * 2
             if e.get("native_block"):
                 e["native_block"] = q.digest(e["native_block"].encode()) * 2
-        for i in range(4, 144):
+        # The full day is observed. Its actual starts are more than ten minutes apart.
+        for i in range(4, 120):
             timing["schedule"].append(dict(stream_id="miner", cycle=i, lease_id="lease-g1", generation="g1"))
             for kind, delta in (("job_started", 0), ("inference_started", 1), ("inference_finished", 2)):
-                timing["events"].append(fixture.make_event(kind, f"job{i}/{kind}", i*600+delta, i, f"job{i}"))
+                timing["events"].append(fixture.make_event(kind, f"job{i}/{kind}", i*720+delta, i, f"job{i}"))
         timing["window"].update(end_utc=(fixture.UTC0+timedelta(days=1)).isoformat(), end_monotonic_ns=86400*10**9)
         group = self.group("unattended24")
         self.doc["unattended24"] = group
@@ -249,9 +254,24 @@ class QualificationTests(unittest.TestCase):
             q.collect(args, self.cfg)
         group["samples"] = dict(path=capture.name, sha256=q.file_digest(capture))
         group["timingInput"] = self.store("events",timing)
+        coverage = dict(startUtc=timing["window"]["start_utc"], endUtc=timing["window"]["end_utc"],
+                        running=True, scheduleComplete=True)
+        receipt.update(timingInputSha256=group["timingInput"]["sha256"], workerCoverage=[coverage])
+        key = "deploymentAndCollectorCoverage"
+        group["evidence"][key] = self.store(key, receipt)
         output=self.evaluate()["results"]["unattended24"]
         self.assertEqual(output["status"], "PASS", output)
-        self.assertEqual(output["observation"]["opportunities"],144)
+        self.assertEqual(output["observation"]["opportunities"],120)
+        self.assertGreater(output["observation"]["cycleIntervalsSeconds"]["max"], 600)
+        for incomplete in ([], [dict(coverage, endUtc=(fixture.UTC0+timedelta(minutes=30)).isoformat())],
+                           [dict(coverage, running=False)], [dict(coverage, scheduleComplete=False)],
+                           [dict(coverage, endUtc=(fixture.UTC0+timedelta(hours=1)).isoformat()),
+                            dict(coverage, startUtc=(fixture.UTC0+timedelta(hours=2)).isoformat())]):
+            group["evidence"][key] = self.store(key, dict(receipt, workerCoverage=incomplete))
+            partial = self.evaluate()["results"]["unattended24"]
+            self.assertEqual(partial["status"], "NOT_ESTABLISHED")
+            self.assertIn("worker", partial["reason"])
+        group["evidence"][key] = self.store(key, receipt)
         # Workers ran one second before the native collector. The remaining
         # overlap is a full day, but the reported rate includes that first second.
         for endpoint, missed in (("start_utc", fixture.UTC0 - timedelta(seconds=1)),
@@ -272,7 +292,11 @@ class QualificationTests(unittest.TestCase):
             if event["kind"] == "natural_win" and event["claim_id"] == selected["claim_id"]:
                 event["in_window"] = False
         group["timingInput"] = self.store("out-of-window", timing)
+        key = "deploymentAndCollectorCoverage"
+        self.assertIn("another observation", self.evaluate()["results"]["unattended24"]["reason"])
+        group["evidence"][key] = self.store(key, dict(receipt, timingInputSha256=group["timingInput"]["sha256"]))
         self.assertEqual(self.evaluate()["results"]["unattended24"]["status"], "NOT_ESTABLISHED")
+        group["evidence"][key] = self.store(key, receipt)
         group["timingInput"] = dict(path="events", sha256=q.file_digest(self.root / "events"))
         receipt["manualActions"] = ["topup"]
         group["evidence"]["fundingJournal"] = self.store("fundingJournal", receipt)

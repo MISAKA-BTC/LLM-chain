@@ -46,10 +46,22 @@ def observe():
             ledger = path / 'profile.json'
             ledger.write_text(json.dumps(dict(nativeSource='a'*40, drillSource='b'*40, files=files)))
             digest = hashlib.sha256(ledger.read_bytes()).hexdigest()
-            src = f"""def main():
+            src = f"""def paired_launch(fleet,candidate,manifest,catalog):
+    elapsed=timing["intervalNs"]
+    require(timing["within600Seconds"] is read(workers/"cadence-verdict.json")["accepted"])
+    return award,timing
+
+def main():
     catalog=fixed_gate(cfg,candidate)
     inputs = [Path({str(path/'paid_autonomous_four.py')!r}),Path({str(path/'testnet12_lifecycle_preflight.py')!r}),
               Path(cfg["workspace"])/"scripts/drills/paid_inference_timing.py"]
+    if ready:
+        award,timing=paired_launch(fleet,candidate,manifest,catalog)
+        cadence=timing["within600Seconds"]
+        events(within600=cadence)
+        save(dict(unassistedSuccessfulRuns=int(cadence),acceptancePassed=cadence))
+        return dict(status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED" if cadence else "TWO_AWARDS_CADENCE_FAILED",
+                    unassistedSuccessfulRuns=int(cadence),acceptancePassed=cadence)
 """
             def build():
                 return pin_timing_profile(src, 'run_eight_release.py', path, ledger, digest, 'a'*40)
@@ -58,9 +70,33 @@ def observe():
             self.assertIn('--check-observers', result)
             self.assertIn('b'*40, result)
             self.assertNotIn('cfg["workspace"]', result)
+            self.assertIn('acceptancePassed=measured', result)
+            self.assertNotIn('TWO_AWARDS_CADENCE_FAILED', result)
+            self.assertIn('within600=timing["within600Seconds"]', result)
             (path/'paid_inference_timing.py').write_text('# other')
             with self.assertRaises(ValueError):
                 build()
+
+
+    def test_staged_worker_reports_a_slow_measurement_without_rejecting_it(self):
+        from testnet12_runtime_imports import _stage_interval_measurement
+        src = """def cadence_verdict(timing, begin, end, interval, clock, result):
+    result['wallClockQualification'] = clock['mode'] == 'wall' and result['paidInferenceTiming']['within600Seconds']
+    return dict(accepted=timing['within600Seconds'], intervalNs=interval)
+"""
+        name = 'worker-attach/attach.py'
+        ns = {}
+        exec(_stage_interval_measurement(src, name), ns)
+        timing = dict(within600Seconds=False, wallClockQualification=False)
+        out = dict(paidInferenceTiming=timing)
+        delta = 600_000_000_001
+        def measure(end):
+            return ns['cadence_verdict'](timing, 1, end, delta, dict(mode='accelerated'), out)
+        self.assertTrue(measure(delta + 1)['accepted'])
+        self.assertFalse(out['wallClockQualification'])
+        self.assertFalse(measure(delta)['accepted'])
+        with self.assertRaises(ValueError):
+            _stage_interval_measurement(src + src, name)
 
 
 class MinerStopInventory(unittest.TestCase):

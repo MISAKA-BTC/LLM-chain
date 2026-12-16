@@ -370,9 +370,12 @@ def analyze(document):
     if not interval_rows:
         issues.append("MULTIPLE_ACTUAL_STARTS_UNAVAILABLE")
     cadence_complete = not issues and not findings and all(
-        r["limit_assessment"] != "UNDETERMINED" and r["cycle_step"] == 1 for r in interval_rows)
+        r["lower_seconds"] is not None and r["lower_seconds"] > 0 and r["cycle_step"] == 1
+        for r in interval_rows)
+    # A bounded interval can prove order while straddling the historical reference.
+    comparable_to_reference = all(r["limit_assessment"] != "UNDETERMINED" for r in interval_rows)
     over = any(r["limit_assessment"] == "OVER_600" for r in interval_rows)
-    cadence_status = ("UNDETERMINED" if not cadence_complete else
+    cadence_status = ("UNDETERMINED" if not cadence_complete or not comparable_to_reference else
                       "OBSERVED_INTERVAL_OVER_600_SECONDS" if over else "NO_OBSERVED_INTERVAL_OVER_600_SECONDS")
 
     wins, invalid_wins = {}, []
@@ -516,7 +519,7 @@ def analyze(document):
         "overall_goal_verdict": "NOT_ESTABLISHED_BY_OFFLINE_REDUCER",
         "source": document.get("source"), "experiment_started": document["experiment_started"],
         "window": window, "observation_issues": issues, "cadence_findings": findings,
-        "cadence": {"status": cadence_status, "confirmed_interval_over_600": over,
+        "cadence": {"successive_starts_observed": cadence_complete, "status": cadence_status, "confirmed_interval_over_600": over,
                     "adopted_jitter_tolerance_seconds": None, "jitter_added": False,
                     "cycle_rows": cycle_rows, "intervals": interval_rows,
                     "exact_interval_summary_seconds": summary([r["seconds"] for r in interval_rows if r["seconds"] is not None]),
@@ -604,7 +607,7 @@ def markdown(report):
     def val(x):
         return "未取得／未判定" if x is None else str(x)
     lines = [
-        "# 600秒周期・世代引継ぎの集計結果", "",
+        "# 実開始間隔・世代引継ぎの集計結果", "",
         "**この集計器だけで実運転目標の達成を宣言しません。**", "",
         f"- 証拠区分: {report['evidence_scope']}",
         f"- 複数周期実験の開始: {report['experiment_started']}",
@@ -618,7 +621,7 @@ def markdown(report):
         "欠損時の観測件数0は「自然当選0件を証明した」という意味ではありません。", "",
         "## 判定表", "",
         "| 項目 | 判定 |", "|---|---|",
-        f"| 実開始間隔 | {c['status']} |",
+        f"| 実開始間隔と600秒の比較（参考） | {c['status']} |",
         f"| 世代引継ぎ | {len(report['generation_handovers'])} 境界の記録 |",
         f"| 自然当選の短期率 | {n['status']} |",
         "| 自然当選平均600秒への長期収束 | 未実証 |",

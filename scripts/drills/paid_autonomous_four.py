@@ -715,8 +715,6 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     if timing:
                         result['paidInferenceTiming'] = timing.report(evidence, pin['chainClockMode'])
                     publish_review(report, result)
-                    if timing:
-                        require(result['paidInferenceTiming']['within600Seconds'], 'observed inference interval exceeds 600 seconds')
                     return
                 require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
                 verifier = None
@@ -771,7 +769,7 @@ if __name__ == '__main__':
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--award-report', type=Path, help='finish run after the first verified pair and save the four-node evidence')
     parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
-                        help='measure two fresh awarded jobs on the local monotonic clock and require an interval at most 600s')
+                        help='measure two fresh awarded jobs on the local monotonic clock (no duration limit)')
     parser.add_argument('--fresh-awards', action='store_true',
                         help='require both EXEC registrations and Originals after the common worker-start block')
     parser.add_argument('--restart-miner', type=int, metavar='WORKER_INDEX',

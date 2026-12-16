@@ -165,6 +165,38 @@ def pin_drill_imports(source, directory):
     return result
 
 
+def _stage_interval_measurement(source, name):
+    """Update only newly staged operators. Never rewrite a pinned session or its records."""
+    def change(old, new, count=1):
+        nonlocal source
+        if source.count(old) != count:
+            raise ValueError(f"unexpected {name} interval policy")
+        source = source.replace(old, new)
+
+    if name == "worker-attach/attach.py":
+        # cadence_verdict already checks the jobs, the monotonic clock and the
+        # reference flag against the measured interval before returning.
+        change("accepted=timing['within600Seconds']", "accepted=(end > begin and interval == end - begin)")
+        change("clock['mode'] == 'wall' and result['paidInferenceTiming']['within600Seconds']",
+               "result['paidInferenceTiming']['wallClockQualification']")
+    elif name == "run_eight_release.py":
+        change('    elapsed=timing["intervalNs"]',
+               '    elapsed=timing["intervalNs"]\n    measurement=read(workers/"cadence-verdict.json")')
+        change('timing["within600Seconds"] is read(workers/"cadence-verdict.json")["accepted"]',
+               'measurement["accepted"] is True and measurement["intervalNs"] == elapsed\n'
+               '            and measurement["bootId"] == timing["bootId"] and measurement["clock"] == timing["clock"]')
+        change('return award,timing', 'return award,timing,measurement["accepted"]')
+        change('award,timing=paired_launch(', 'award,timing,measured=paired_launch(')
+        change('        cadence=timing["within600Seconds"]\n', '')
+        change('within600=cadence', 'within600=timing["within600Seconds"]')
+        change('unassistedSuccessfulRuns=int(cadence)', 'unassistedSuccessfulRuns=int(measured)', 2)
+        change('acceptancePassed=cadence', 'acceptancePassed=measured', 2)
+        change(' if cadence else "TWO_AWARDS_CADENCE_FAILED"', '')
+    else:
+        raise ValueError("unexpected interval entrypoint")
+    return source
+
+
 def pin_timing_profile(source, name, directory, ledger, expected_hash, native_commit):
     """Bind the actual imported observer, the immutable catalog and the report together."""
     import hashlib
@@ -230,5 +262,6 @@ def pin_timing_profile(source, name, directory, ledger, expected_hash, native_co
                          "                result['timingProfile'] = _timing_profile")
     else:
         raise ValueError("unexpected timing entrypoint")
+    source = _stage_interval_measurement(source, name)
     compile(source, name, "exec")
     return source

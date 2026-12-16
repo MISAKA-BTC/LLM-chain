@@ -27,7 +27,9 @@ class PaidCadence(unittest.TestCase):
         self.assertEqual(result['faultCadenceStatus'], 'UNOBSERVED')
         for r in self.rows[3:]:
             r['host_monotonic_ns'] = str(int(r['host_monotonic_ns']) + 1)
-        self.assertFalse(match_paid_starts(self.rows, self.evidence, 'wall')['within600Seconds'])
+        observed = match_paid_starts(self.rows, self.evidence, 'wall')
+        self.assertFalse(observed['within600Seconds'])
+        self.assertTrue(observed['wallClockQualification'])
 
     def test_accelerated_chain_only_qualifies_functional_run(self):
         observed = match_paid_starts(self.rows, self.evidence, 'accelerated')

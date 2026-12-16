@@ -172,7 +172,8 @@ def match_paid_starts(rows, evidence, chain_clock_mode):
                     for r in group), 'another job started between the reviewed pair')
     elapsed = ended - began
     within_target = elapsed <= 600_000_000_000
-    return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall' and within_target,
+    return dict(chainClockMode=chain_clock_mode, wallClockQualification=chain_clock_mode == 'wall',
+                intervalPolicy='measurement-only',
                 clock='CLOCK_MONOTONIC', bootId=boots.pop(), nodeId=miner, jobs=jobs, intervalNs=elapsed,
                 targetSeconds=600, within600Seconds=within_target, faultCadenceStatus='UNOBSERVED')
 

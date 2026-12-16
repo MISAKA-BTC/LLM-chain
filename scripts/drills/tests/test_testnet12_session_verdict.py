@@ -15,6 +15,8 @@ h = fixtures.h
 
 
 class SessionVerdict(unittest.TestCase):
+    interval = 600_000_000_000
+
     def setUp(self):
         self.worker = fixtures.MinerEvidence()
         self.worker.setUp()
@@ -34,7 +36,7 @@ class SessionVerdict(unittest.TestCase):
                 row = dict(phase, observation_seq=str(len(self.worker.events)+1), attempt_id=f'10-ab:{i+1}',
                            attempt_label=a['attempt'], job_id=a['reservation'], execution_anchor=a['execClose'],
                            exec_slot=str(i), canonical_attempt=None,
-                           host_monotonic_ns=str(i*600_000_000_000+int(phase['host_monotonic_ns'])))
+                           host_monotonic_ns=str(i*self.interval+int(phase['host_monotonic_ns'])))
                 if j == 2:
                     row.update(details=dict(qualified=True), claim_id=a['claim'])
                 self.worker.events.append(row)
@@ -61,7 +63,7 @@ class SessionVerdict(unittest.TestCase):
                            evidence=evidence, paidInferenceTiming=timing, observationNodeIndexes=list(range(4)),
                            peers=[dict(node=str(i)) for i in range(4)], wallClockQualification=False)
         self.cadence = dict(clock='CLOCK_MONOTONIC', bootId='boot', targetSeconds=600, firstInferenceStartNs=1,
-                            secondInferenceStartNs=600_000_000_001, intervalNs=600_000_000_000, accepted=True)
+                            secondInferenceStartNs=self.interval+1, intervalNs=self.interval, accepted=True)
         self.completed = dict(genesis=h(1), sourceCommit='e'*40, freshClaims=2, clockMode='accelerated',
                               realWallClockNetworkQualification=False, inferenceTiming=timing, acceptancePassed=True,
                               unassistedSuccessfulRuns=1, status='TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED')
@@ -83,7 +85,7 @@ class SessionVerdict(unittest.TestCase):
                                       closure=lambda: (dict(genesis=h(1)), root),
                                       snapshots=lambda _: ({i: (summary, None) for i in range(6)}, [])))
 
-    def test_legacy_report_needs_original_telemetry_even_at_600_seconds(self):
+    def test_legacy_report_needs_original_telemetry(self):
         self.assertTrue(self.run_assessment()['verified'])
         timing = self.report['paidInferenceTiming']
         timing.pop('nodeId')
@@ -107,3 +109,56 @@ class SessionVerdict(unittest.TestCase):
                 paired_evidence(h(1), 'e'*40, self.completed, self.report, self.stages, self.cadence)
             for t in targets:
                 t[key] = old
+
+
+class SlowSession(SessionVerdict):
+    interval = 617_038_304_000
+
+    def test_slow_pair_still_requires_full_role_and_award_receipts(self):
+        result = self.run_assessment()
+        self.assertTrue(result["verified"])
+        self.assertFalse(result["publicQualification"])
+        self.assertFalse(result["pair"]["within600Seconds"])
+        self.assertEqual(result["pair"]["intervalNs"], self.interval)
+        self.stages["claims"][1]["rewardLockedAtOverlap"] = False
+        with self.assertRaisesRegex(ValueError, "reward lock"):
+            self.run_assessment()
+
+    def test_wall_clock_replay_distinguishes_archived_duration_flag(self):
+        manifest_path = self.workers/"manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["clock"]["mode"] = self.report["clockMode"] = "wall"
+        manifest_path.write_text(json.dumps(manifest))
+        timing = self.report["paidInferenceTiming"]
+        timing.update(chainClockMode="wall", wallClockQualification=True)
+        from testnet12_dag_miner import stopped_miners
+
+        def replay():
+            self.worker.write("ordinary-workers/award-report.json", self.report)
+            return stopped_miners(self.workers)["replayedPair"]
+
+        self.assertTrue(replay()["wallClockQualification"])
+        timing["wallClockQualification"] = False
+        with self.assertRaisesRegex(ValueError, "reported award timing"):
+            replay()
+        timing.pop("intervalPolicy")
+        self.assertFalse(replay()["wallClockQualification"])
+        timing["wallClockQualification"] = True
+        with self.assertRaisesRegex(ValueError, "reported award timing"):
+            replay()
+
+    def test_old_failure_is_preserved_and_contradictions_rejected(self):
+        self.completed.update(acceptancePassed=False, unassistedSuccessfulRuns=0,
+                              status="TWO_AWARDS_CADENCE_FAILED")
+        self.cadence["accepted"] = False
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            self.run_assessment()
+        self.report["paidInferenceTiming"].pop("intervalPolicy")
+        self.assertFalse(self.run_assessment()["verified"])
+        self.cadence["accepted"] = True
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            self.run_assessment()
+        self.completed.update(acceptancePassed=True, unassistedSuccessfulRuns=1,
+                              status="TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED")
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            self.run_assessment()

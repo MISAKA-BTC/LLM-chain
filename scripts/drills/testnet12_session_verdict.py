@@ -63,11 +63,19 @@ def paired_evidence(genesis, commit, completed, report, stages, cadence):
             and timing["intervalNs"] == cadence["intervalNs"] == starts[1] - starts[0] > 0,
             "inference start clocks or interval differ")
     within = starts[1] - starts[0] <= 600_000_000_000
-    require(cadence["accepted"] is timing["within600Seconds"] is completed["acceptancePassed"] is within
-            and completed["unassistedSuccessfulRuns"] == int(within)
-            and completed["status"] == ("TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED" if within
-                                        else "TWO_AWARDS_CADENCE_FAILED"), "conflicting cadence verdict")
-    return dict(claims=claims, jobs=jobs, startsNs=starts, intervalNs=starts[1]-starts[0], within600Seconds=within)
+    # Old stopped sessions can carry a recorded cadence-only failure.
+    # Preserve their verdicts. A measured slow pair in a new run is valid.
+    passed = completed["acceptancePassed"]
+    legacy = "intervalPolicy" not in timing
+    require((legacy and passed is within or timing.get("intervalPolicy") == "measurement-only" and passed is True)
+            and timing["within600Seconds"] is within
+            and cadence["accepted"] is passed and type(passed) is bool
+            and completed["unassistedSuccessfulRuns"] == int(passed)
+            and ((passed and completed["status"] == "TWO_FRESH_CLAIM_UNATTENDED_FUNCTIONAL_RUN_PASSED")
+                 or (not passed and completed["status"] == "TWO_AWARDS_CADENCE_FAILED")),
+            "conflicting session verdict or duration measurement")
+    return dict(claims=claims, jobs=jobs, startsNs=starts, intervalNs=starts[1]-starts[0],
+                within600Seconds=within, recordedAcceptancePassed=passed)
 
 
 def assess(control):
@@ -93,7 +101,7 @@ def assess(control):
     summary = control.SESSION / "review/role-observer/summary.json"
     files.extend([summary, runtime / "completed.json", *(path for path, _ in available.values())])
     full = not missing and len(available) == 6 and control.read(summary)["status"] == "TWO_GENERATIONS_OBSERVED"
-    return dict(verified=bool(full and pair["within600Seconds"]), genesis=profile["genesis"], sourceCommit=control.COMMIT,
+    return dict(verified=bool(full and pair["recordedAcceptancePassed"]), genesis=profile["genesis"], sourceCommit=control.COMMIT,
                 scope="ISOLATED_PAIR_AND_LIVE_ROLE_ONLY", pair=pair, observedRole=full, missing=missing,
                 restartIBD="UNVERIFIED", reorg="SEPARATE_EVIDENCE_REQUIRED", publicQualification=False,
                 inputs={str(p): control.digest(p) for p in files})

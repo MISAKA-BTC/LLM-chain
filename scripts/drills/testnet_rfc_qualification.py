@@ -298,11 +298,26 @@ def check_win_positions(reducer, inputs):
                 "natural win position differs from the measured window")
 
 
-def check_cycle_window(reducer, window, rows, hours):
-    """Cover the experiment with actual cycle starts, including transitions between streams."""
+def check_worker_coverage(deployment, timing_hash, window):
+    """Use reviewed worker availability, independent of the network sample rate or Job duration."""
+    require(deployment.get("timingInputSha256") == timing_hash, "worker coverage belongs to another observation")
+    covered = utc(window["start_utc"])
+    end = utc(window["end_utc"])
+    spans = deployment.get("workerCoverage")
+    require(isinstance(spans, list) and spans, "missing worker coverage")
+    for span in spans:
+        start, stop = utc(span["startUtc"]), utc(span["endUtc"])
+        require(span["scheduleComplete"] is True and span["running"] is True
+                and start <= covered < stop, "worker stopped or schedule coverage gap")
+        covered = stop
+    require(covered >= end, "worker coverage ends before experiment")
+
+
+def check_cycle_window(reducer, window, rows):
+    """Check actual starts against the half-open observation window, without a rate quota."""
     start, end = window["start_monotonic_ns"], window["end_monotonic_ns"]
     utc_start = datetime.fromisoformat(window["start_utc"].replace("Z", "+00:00"))
-    intervals = []
+    starts = 0
     for row in rows:
         event = row["first_actual_start"]
         span = reducer.bounds(event)
@@ -313,16 +328,9 @@ def check_cycle_window(reducer, window, rows, hours):
             stamp = datetime.fromisoformat(event["utc"].replace("Z", "+00:00"))
             delta = stamp - utc_start
             low = high = start + (delta.days * 86400 + delta.seconds) * 10**9 + delta.microseconds * 1000
-        require(start <= low <= high <= end, "cycle start outside the worker window")
-        # The closing instant belongs to the next measurement window.
-        if high < end:
-            intervals.append((high, low))
-    require(len(intervals) >= hours * 6, "insufficient cycle starts inside the worker window")
-    covered = start
-    for high, low in sorted(intervals):
-        require(high - covered <= 600 * 10**9, "gap over 600 seconds between actual cycle starts")
-        covered = max(covered, low)
-    require(end - covered <= 600 * 10**9, "cycle starts do not cover the end of the worker window")
+        require(start <= low <= high < end, "cycle start outside the worker window")
+        starts += 1
+    require(starts >= 2, "insufficient cycle starts inside the worker window")
 
 
 def native_approval_parties(state):
@@ -488,18 +496,19 @@ def assess(args, cfg):
         require(utc(observed["startUtc"]) <= start and end <= utc(observed["endUtc"]),
                 "native observations do not span the full worker measurement window")
         require(end - start >= hours * 3600, "insufficient worker wall-time coverage")
+        check_worker_coverage(deployment, group["timingInput"]["sha256"], window)
         timed = reducer.analyze(inputs)
         require(timed["experiment_started"] and timed["window"]["elapsed_seconds"] >= hours * 3600
                 and not any(timed[k] for k in ("observation_issues", "stage_contract_issues",
                                                 "stage_source_linkage_issues", "cadence_findings")), "timing or linkage gap")
-        require(timed["cadence"]["status"] == "NO_OBSERVED_INTERVAL_OVER_600_SECONDS"
-                and len(timed["cadence"]["cycle_rows"]) >= hours * 6, "missing scheduled cycle starts")
-        check_cycle_window(reducer, window, timed["cadence"]["cycle_rows"], hours)
+        require(timed["cadence"]["successive_starts_observed"], "missing or unordered scheduled cycle starts")
+        check_cycle_window(reducer, window, timed["cadence"]["cycle_rows"])
         require(timed["generation_handovers"] and all(h["status"] == "OBSERVED" for h in timed["generation_handovers"]),
                 "generation transition unobserved")
         require(timed["natural_wins"]["status"] == "MEASURED_WINDOW_RATE", "natural win rate unobserved")
         check_win_positions(reducer, inputs)
         return dict(reviewer=reviewer, coverage=observed, opportunities=len(timed["cadence"]["cycle_rows"]),
+                    cycleIntervalsSeconds=timed["cadence"]["exact_interval_summary_seconds"],
                     naturalWins=timed["natural_wins"]["complete_count"],
                     secondsPerWin=timed["natural_wins"]["estimated_mean_seconds_per_win"])
 

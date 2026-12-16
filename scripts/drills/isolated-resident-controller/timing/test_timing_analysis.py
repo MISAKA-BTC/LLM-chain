@@ -263,6 +263,18 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(r["cadence"]["status"],"UNDETERMINED")
         self.assertEqual(r["cadence"]["intervals"][1]["lower_seconds"],599)
         self.assertEqual(r["cadence"]["intervals"][1]["upper_seconds"],601)
+        self.assertTrue(r["cadence"]["successive_starts_observed"])
+        self.assertEqual(r["generation_handovers"][0]["status"], "OBSERVED")
+
+    def test_nonpositive_or_overlapping_start_order_is_not_continuity(self):
+        for seconds in (599, 600):
+            d=fixture()
+            for e in d["events"]:
+                if e["kind"]=="job_started" and e["cycle"]==2:
+                    e["monotonic_ns"]=seconds*t.NS
+            r=t.analyze(d)
+            self.assertFalse(r["cadence"]["successive_starts_observed"])
+            self.assertEqual(r["generation_handovers"][0]["status"], "UNDETERMINED")
 
     def test_target_equality_is_not_a_natural_winner(self):
         r=t.analyze(scenario("target_equality"))

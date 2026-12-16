@@ -134,6 +134,11 @@ def replay_pair(award, manifest, files, events, read):
     require(actual == match_paid_starts(events, evidence, mode), 'later observations change award timing')
     # Earlier reports lack these fields. Both identities must still be derived
     # from occurrences and the original ledger references, even on legacy runs.
+    if 'intervalPolicy' not in timing:
+        # Replay the archived clock flag with its original meaning. This is
+        # a format compatibility check, never a verdict on a new pair.
+        actual.pop('intervalPolicy')
+        actual['wallClockQualification'] = mode == 'wall' and actual['within600Seconds']
     timing.setdefault('nodeId', actual['nodeId'])
     timing['jobs'] = [dict(job) for job in rows(timing['jobs'], 2)]
     for job, expected in zip(timing['jobs'], actual['jobs'], strict=True):
