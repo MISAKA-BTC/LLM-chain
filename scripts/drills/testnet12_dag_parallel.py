@@ -1371,6 +1371,8 @@ def main():
     parser.add_argument('--capture-cycle', nargs=2, metavar=('LEASE', 'SEQUENCE'),
                         help='check signed job limit, collected offers and actual EXEC slots on 4-8 peers')
     parser.add_argument('--rpc-port', type=int, action='append', help='repeat for every local wRPC peer')
+    parser.add_argument('--fleet-review', type=Path,
+                        help='measure six paid models from the same local miner recording')
     args = parser.parse_args()
     try:
         require(sum(x is not None for x in (args.file, args.capture_path, args.capture_cycle or args.capture_miners)) == 1,
@@ -1381,6 +1383,14 @@ def main():
         require(not args.final_mass or args.outcomes, '--final-mass requires --outcomes')
         require(not args.merge_sources or (args.rpc_port and (args.file or args.capture_path or args.outcomes)),
                 '--merge-sources requires peers and a cohort, --capture-path or --outcomes')
+        fleet_plan = None
+        if args.fleet_review is not None:
+            require(args.capture_miners is not None, '--fleet-review needs --capture-miners')
+            with args.fleet_review.open('rb') as f:
+                raw_plan = f.read(MAX_BYTES + 1)
+            require(len(raw_plan) <= MAX_BYTES, 'fleet review exceeds 16 MiB')
+            fleet_plan = json.loads(raw_plan, object_pairs_hook=distinct)
+            require(isinstance(fleet_plan, dict), 'invalid fleet review')
         previous = None
         if args.previous_cycle is not None:
             require(args.outcomes, '--previous-cycle requires --outcomes')
@@ -1393,7 +1403,7 @@ def main():
             from testnet12_dag_miner import stopped_miners
             if args.capture_cycle is None:
                 require(not args.rpc_port, 'specify --capture-cycle when joining RPC observations')
-                print(json.dumps(stopped_miners(args.capture_miners), sort_keys=True))
+                print(json.dumps(stopped_miners(args.capture_miners, fleet_plan=fleet_plan), sort_keys=True))
                 return
         if args.capture_cycle is not None:
             lease, sequence = digest(args.capture_cycle[0]), decimal(args.capture_cycle[1])
@@ -1403,7 +1413,7 @@ def main():
             if previous is not None:
                 result['previousCycleSha256'] = hashlib.sha256(raw).hexdigest()
             if args.capture_miners is not None:
-                result['minerObservation'] = stopped_miners(args.capture_miners, result)
+                result['minerObservation'] = stopped_miners(args.capture_miners, result, fleet_plan=fleet_plan)
             print(json.dumps(result, sort_keys=True))
             return
         if args.capture_path is not None:

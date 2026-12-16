@@ -27,6 +27,11 @@ def attempts(events, genesis, configs):
                         registration=digest(row['registration_id']), slot=decimal(row['exec_slot']),
                         reservation=digest(row['job_id']), executionAnchor=digest(row['execution_anchor']),
                         attemptLabel=digest(row['attempt_label'], 64), attemptId=attempt)
+        # Older snapshots have no model fields. Never infer these from the
+        # selected slot or accept an identity change at finish / Ticket.
+        identity.update(model=row.get('model_id'), inventory=row.get('inventory_root'),
+                        owner=row.get('owner_id'), producer=row.get('producer_id'),
+                        workerPath=row.get('worker_path'))
         ns = decimal(row['host_monotonic_ns'])
         if kind == PHASES[0]:
             require(attempt not in observed and row['details']['outcome'] == 'started', 'repeated inference start')
@@ -73,6 +78,57 @@ def join_slots(records, cycle):
     return linked
 
 
+def overlap(events, threshold):
+    """Sweep half-open intervals. Retries of one identity never add a seat."""
+    active = defaultdict(int)
+    peak = duration = 0
+    previous = None
+    for ns, delta, identity in sorted(events):
+        if previous is not None and ns > previous:
+            peak = max(peak, len(active))
+            if len(active) >= threshold:
+                duration += ns - previous
+        active[identity] += delta
+        if not active[identity]:
+            del active[identity]
+        previous = ns
+    return peak, duration
+
+
+def fleet_overlap(records, plan):
+    """Measure completed computation only. A Ticket miss is still inference."""
+    expected = {job['reservation']: (review, job)
+                for review in plan['reviews'] for job in review['jobs']}
+    intervals = []
+    for row in records:
+        if row['reservation'] not in expected:
+            continue
+        review, job = expected[row['reservation']]
+        require(row['workerPath'] == 'paid_hex64' and row['network'] == plan['network']
+                and row['bootId'] == plan['bootId'] and row['node'] == review['nodeId']
+                and row['producer'] == review['miner'] and row['executionAnchor'] == job['execClose']
+                and all(row[k] == review[k] for k in ('model', 'inventory', 'owner'))
+                and all(row[k] == job[k] for k in ('registration', 'descriptor', 'slot')),
+                'attempt identity differs from fleet plan')
+        if row['stage'] in ('finished', 'qualified', 'miss'):
+            intervals.append((row['startNs'], row['finishNs'], row['model']))
+    result = {}
+    for phase in plan['windows']:
+        start, end = phase['startNs'], phase['endNs']
+        required = {r['model'] for r in plan['reviews']} - {phase['affected']}
+        observed = set()
+        events = []
+        for a, b, model in intervals:
+            left, right = max(start, a), min(end, b)
+            if left < right and model in required:
+                events.extend([(left, 1, model), (right, -1, model)])
+                observed.add(model)
+        peak, duration = overlap(events, len(required))
+        result[phase['name']] = dict(requiredModels=sorted(required), completedModels=sorted(observed),
+            observedPeakModels=peak, simultaneousNs=duration, fullOverlapObserved=duration > 0)
+    return result
+
+
 def inference_overlap(records):
     """Measure [start, finish) for distinct reservations on one host boot per EXEC."""
     groups = defaultdict(list)
@@ -85,18 +141,7 @@ def inference_overlap(records):
         for r in group:
             if r['stage'] in ('finished', 'qualified', 'miss') and r['finishNs'] > r['startNs']:
                 events.extend([(r['startNs'], 1, r['reservation']), (r['finishNs'], -1, r['reservation'])])
-        active = defaultdict(int)
-        peak = duration = 0
-        previous = None
-        for ns, delta, reservation in sorted(events):
-            if previous is not None and ns > previous:
-                peak = max(peak, len(active))
-                if len(active) > 1:
-                    duration += ns-previous
-            active[reservation] += delta
-            if not active[reservation]:
-                del active[reservation]
-            previous = ns
+        peak, duration = overlap(events, 2)
         observations.append(dict(bootId=boot, executionAnchor=anchor, completedReservations=len(complete),
                                  excludedAttempts=sum(r['stage'] in ('failed', 'started') for r in group),
                                  peakConcurrentReservations=peak, parallelNs=duration))
@@ -148,7 +193,7 @@ def replay_pair(award, manifest, files, events, read):
     return actual
 
 
-def stopped_miners(directory, cycle=None):
+def stopped_miners(directory, cycle=None, *, fleet_plan=None):
     inputs = {}
 
     def read(name, limit=4 << 20):
@@ -240,4 +285,11 @@ def stopped_miners(directory, cycle=None):
     if cycle is not None:
         require(cycle['genesis'] == genesis and cycle['params'] == manifest['consensusParamsId'], 'different miner ledger')
         report['selectedSlots'] = join_slots(records, cycle)
+    if fleet_plan is not None:
+        from paid_inference_timing import measure_fleet_cadence
+        require(fleet_plan['genesis'] == genesis and fleet_plan['sourceCommit'] == commit and
+                fleet_plan['workerSha256'] == binary and fleet_plan['clockMode'] == report['clockMode'],
+                'fleet plan differs from recorded run')
+        report['fleetCadence'] = measure_fleet_cadence(events, fleet_plan)
+        report['fleetOverlap'] = fleet_overlap(records, fleet_plan)
     return report

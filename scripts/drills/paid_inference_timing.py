@@ -41,6 +41,12 @@ class PaidInferenceTiming:
         result['telemetryFiles'] = files
         return result
 
+    def fleet_cadence(self, plan):
+        rows, files = self._observations()
+        result = measure_fleet_cadence(rows, plan)
+        result['telemetryFiles'] = files
+        return result
+
     def model_isolation(self, control, candidate, fault_names):
         # Use a single snapshot of the supervised miners, including any retries.
         rows, files = self._observations()
@@ -316,3 +322,120 @@ def measure_model_isolation(rows, control, candidate, fault_names):
                                    intervalIndexes=indexes)
     return dict(scope='MODEL_ISOLATION_INTERVALS_ONLY', publicQualification=False,
                 status=status, control=a, candidate=b, plannedFaults=list(fault_names), faultCadence=fault_cadence)
+
+
+def measure_fleet_cadence(rows, plan):
+    """Measure six paid models in one host-clock window. This does not prove
+    a fault happened, a Job was selected, or an award was settled. The caller
+    supplies the independently checked EXEC inventory, including Ticket misses.
+    """
+    from paid_model_admission_fleet import BASE, expected_ids
+    from protected_claim_observation import hash64
+
+    paid = set(expected_ids(plan['registered'])) - {BASE}
+    require(isinstance(plan['bootId'], str) and plan['bootId'].strip().lower() not in ('', 'unavailable', 'unknown'),
+            'missing boot identity')
+    reviews = plan['reviews']
+    require(len(reviews) == len(paid) and {r['model'] for r in reviews} == paid,
+            'need one review for every paid model, excluding BASE')
+    phases = plan['windows']
+    require(phases and phases[0]['kind'] == 'parallel', 'missing healthy parallel window')
+    seen = {}
+    by_model = {k: {} for k in paid}
+    previous = 0
+    for item in phases:
+        name = item['name']
+        affected = item['affected']
+        kind = item['kind']
+        lo, hi = item['startNs'], item['endNs']
+        require(isinstance(name, str) and name and name not in seen and
+                type(lo) is int and type(hi) is int and 0 < lo < hi < 2**64 and lo >= previous,
+                'invalid or overlapping fleet phase')
+        require((kind == 'parallel' and affected is None) or
+                (kind in ('stop', 'error', 'expiry') and affected in paid), 'invalid affected model')
+        seen[name] = item
+        previous = hi
+        for model in paid - {affected}:
+            by_model[model][name] = [lo, hi]
+
+    # One supervisor can run several models under one worker. Route by the
+    # selected reservation, never by an untrusted model tag on an occurrence.
+    jobs, slots, workers = {}, set(), set()
+    for r in reviews:
+        require(r['genesis'] == plan['genesis'] and r['network'] == plan['network'] and
+                r['clock'] == 'CLOCK_MONOTONIC' and r['bootId'] == plan['bootId'],
+                'mixed ledger or host clock')
+        for field in ('model', 'inventory', 'miner', 'owner', 'network', 'genesis'):
+            hash64(r[field])
+        workers.add(r['nodeId'])
+        for job in r['jobs']:
+            key = hash64(job['reservation'])
+            slot = hash64(job['execClose']), job['slot']
+            require(key not in jobs and slot not in slots, 'shared reservation or EXEC slot')
+            slots.add(slot)
+            jobs[key] = (r['model'], r['nodeId'])
+    grouped = {k: [] for k in paid}
+    for row in rows:
+        if row['kind'] != 'inference_started':
+            continue
+        key = row['job_id']
+        if key not in jobs:
+            raw = row['host_monotonic_ns']
+            require(isinstance(raw, str) and raw.isascii() and raw.isdecimal() and int(raw) > 0, 'invalid clock')
+            if not phases[0]['startNs'] <= int(raw) < previous:
+                continue
+            require(row['node_id'] not in workers and row.get('model_id') not in paid,
+                    'unreviewed paid inference in fleet recording')
+            continue
+        model, node = jobs[key]
+        require(row['node_id'] == node and row.get('model_id') == model, 'misrouted paid occurrence')
+        grouped[model].append(row)
+
+    results = {}
+    for r in reviews:
+        model = r['model']
+        # Include the full span so that the affected worker's recovery is
+        # visible without imposing its outage on healthy workers' intervals.
+        req = dict(r, phases=dict(by_model[model], __span__=[phases[0]['startNs'], previous]))
+        require('__span__' not in seen, 'reserved phase name')
+        try:
+            results[model] = measure_model_cadence(grouped[model], req)
+        except ValueError as exc:
+            results[model] = dict(status='INSUFFICIENT', reason=str(exc))
+    windows = {}
+    for name, phase in seen.items():
+        checks = {}
+        left, right = phase['startNs'], phase['endNs']
+        for key, result in results.items():
+            if key == phase['affected']:
+                continue
+            window = result.get('phases', {}).get(name)
+            if window is None:
+                checks[key] = dict(status='INSUFFICIENT')
+                continue
+            times = result['startsNs']
+            starts = [t for t in times if left <= t < right]
+            # Include gaps crossing healthy phase boundaries. A scheduled
+            # interruption is excluded only for its own model.
+            outages = [(p['startNs'], p['endNs']) for p in phases if p['affected'] == key]
+            intervals = [b - a for a, b in zip(times, times[1:])
+                         if a < right and left < b and not any(a < end and start < b for start, end in outages)]
+            mx = max(intervals, default=None)
+            edge = max(starts[0] - window['startNs'], window['endNs'] - starts[-1]) if starts else None
+            status = ('EXCEEDED' if mx is not None and mx > result['targetNs'] else
+                      'INSUFFICIENT' if len(starts) < 3 or edge is None or edge > result['targetNs']
+                      else 'OBSERVED_WITHIN_TARGET')
+            checks[key] = dict(status=status, maxNs=mx, edgeNs=edge, internalIntervals=max(0, len(starts) - 1))
+        states = {c['status'] for c in checks.values()}
+        status = ('EXCEEDED' if 'EXCEEDED' in states else 'INSUFFICIENT' if 'INSUFFICIENT' in states
+                  else 'OBSERVED_WITHIN_TARGET')
+        affected = phase['affected']
+        affected_starts = None if affected is None else sum(
+            left <= int(r['host_monotonic_ns']) < right for r in grouped[affected])
+        windows[name] = dict(kind=phase['kind'], affected=affected, startNs=left, endNs=right,
+                             affectedStarts=affected_starts, measurements=checks, status=status)
+    return dict(scope='INFERENCE_INTERVALS_ONLY', publicQualification=False, genesis=plan['genesis'],
+                bootId=plan['bootId'], windows=windows, models=results, recoveryOnly=BASE,
+                faultEvidence='NOT_CHECKED', awardEvidence='NOT_CHECKED',
+                selectedSlotProvenance='SUPPLIED_BY_CALLER',
+                unscheduledFaultKinds=sorted({'stop','error','expiry'} - {p['kind'] for p in phases}))
