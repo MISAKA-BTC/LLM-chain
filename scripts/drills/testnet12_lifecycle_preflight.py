@@ -318,6 +318,54 @@ def check_follower_fees(worker, details, bindings):
                 integer(fee['output']['value'], 'follower value'), fee['payer_seed']), 'unapproved follower fee or signer')
 
 
+def quote_clocks(report, checkpoint):
+    parent = integer(checkpoint['parentDaa'], 'parent DAA')
+    tip = integer(checkpoint['daa'], 'tip DAA')
+    capacity = report['capacity']
+    require(parent <= tip and integer(report['stateParentDaa'], 'series parent DAA')
+            == integer(capacity['stateParentDaa'], 'capacity parent DAA') == parent,
+            'native quote parent DAA differs from selected carriage')
+    blue = integer(checkpoint['blue'], 'tip Blue')
+
+    def clock(row):
+        return integer(row['candidateBlue'], 'candidate Blue'), integer(row['candidateDaa'], 'candidate DAA')
+
+    def candidate(row):
+        b, d = clock(row)
+        require(b > blue and d >= tip, 'candidate does not follow selected tip')
+        return b, d
+
+    # SeriesCapacity re-quotes registrations independently, so compare only
+    # within that evaluation. Future demand alone uses the selected tip.
+    if capacity.get('profile') != 'ordinary-paid':
+        exact_clocks = []
+        for row in capacity['jobs']:
+            if row['status'] == 'exact-current-native-demand':
+                quoted = row['quote']
+                bound = quoted['courtBucketAtParent']['nativeAggregateInput']
+                require(quoted['completeP2PopulationVerified'] is True and candidate(quoted) == clock(bound),
+                        'P2 registration and native aggregate clocks differ')
+                exact_clocks.append(clock(bound))
+        common = clock(capacity)
+        require(common == (exact_clocks[0] if exact_clocks else (blue, tip)), 'different P2 capacity clock')
+        if capacity['status'] == 'exact-prospective-set-fits':
+            require(exact_clocks and all(value == common for value in exact_clocks), 'P2 exact clocks differ')
+        return
+    require(integer(capacity['evaluatedAtDaa'], 'capacity DAA') == tip, 'wrong ordinary capacity tip')
+    for i, (job, row) in enumerate(zip(report['jobs'], capacity['jobs'], strict=True)):
+        registration = job['registrationQuote']
+        exact = registration['status'] == 'native-unsigned-admission-quote'
+        require(integer(row['job'], 'capacity job') == integer(job['job'], 'quoted job') == i
+                and row['registrationStatus'] == registration['status']
+                and row['status'] == ('exact-native-admission' if exact else 'selected-state-lower-bound'),
+                'ordinary job and capacity registration differ')
+        expected = tip
+        if exact:
+            candidate_blue, expected = candidate(registration)
+            require(integer(row['candidateBlue'], 'capacity Blue') == candidate_blue, 'wrong ordinary job Blue')
+        require(integer(row['evaluatedAtDaa'], 'job DAA') == expected, 'wrong ordinary job evaluation DAA')
+
+
 def quoted_series(report, checkpoint, expected_jobs):
     require(report['outcome'] == 'finite_series_unsigned_preflight' and report['signatures'] == 0
             and report['privateKeyReads'] == 0 and report['submitted'] is False, 'not a native unsigned quote')
@@ -325,6 +373,7 @@ def quoted_series(report, checkpoint, expected_jobs):
     same_cut((report['sink'], report['stateParent'])==(checkpoint['block'],checkpoint['parent']), 'native quote cut changed')
     require(report['capacity']['stateRoot']==checkpoint['parentStateRoot'] and
             report['capacity']['stateParent']==checkpoint['parent'], 'native quote capacity root differs')
+    quote_clocks(report, checkpoint)
     jobs = report['jobs']
     require(len(jobs) == expected_jobs and len({(json.dumps(j['assignment'],sort_keys=True),j['slot']) for j in jobs}) == len(jobs)
             and [j['job'] for j in jobs] == list(range(len(jobs))), 'native quote omits/repeats a job')
@@ -656,7 +705,9 @@ def selected(peers, candidate, deadline=None, expected_tip=None):
         if deadline is not None:
             require(integer(end['virtualDaaScore'], 'virtual DAA') < deadline, 'original EXEC window elapsed')
         at = dict(header, genesis=before['genesis'], params=before['params'], schedule=before['schedule'],
-                  parentStateRoot=hash64(page['stateRoot']))
+                  parentStateRoot=hash64(page['stateRoot']),
+                  parentDaa=integer(page['parentHeader']['daaScore'], 'selected parent DAA'))
+        require(at['parentDaa'] <= integer(header['daa'], 'selected DAA'), 'parent DAA exceeds selected DAA')
         return at, dict(before, sink=tip, virtualDaa=end['virtualDaaScore'])
 
     observations = peer_map(peers, snapshot)

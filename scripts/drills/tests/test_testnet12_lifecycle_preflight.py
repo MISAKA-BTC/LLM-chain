@@ -191,7 +191,7 @@ class Lifecycle(unittest.TestCase):
                         return dict(sink=tip,virtualDaaScore=10)
                     if name=='getPalwStateCarriage':
                         return dict(available=True,offset=0,totalBytes=3,header={'hash':tip},
-                                    parentHeader={'hash':parent},stateRoot=root)
+                                    parentHeader={'hash':parent,'daaScore':8},stateRoot=root)
                     raise AssertionError(name)
                 finally:
                     self.lock.release()
@@ -203,7 +203,7 @@ class Lifecycle(unittest.TestCase):
             checks.check('before','ledger',lambda:peers[0].attempt)
             checks.check('cut','ledger',lambda:preflight.selected(peers,candidate,11))
         with patch.object(preflight,'identity',side_effect=lambda p:dict(candidate,peer=str(p.index),importEpoch=1)), \
-             patch.object(preflight,'selected_header',side_effect=lambda p,t:dict(block=t,parent=parent)):
+             patch.object(preflight,'selected_header',side_effect=lambda p,t:dict(block=t,parent=parent,daa=9)):
             rows,n=preflight.retry_cut(attempt,3)
             self.assertEqual(n,2)
             self.assertEqual(rows[0]['evidence'],2)
@@ -276,14 +276,66 @@ class Lifecycle(unittest.TestCase):
             with self.subTest(change=change),self.assertRaises((ValueError,KeyError)):
                 preflight.check_capacity(dict(data,**change),cut,2)
 
+    def test_quote_distinguishes_selected_daa_and_registration_candidate(self):
+        cut = dict(daa=10, parentDaa=10, blue=21)
+        pending = 'awaiting-actual-close-candidate'
+        exact = 'native-unsigned-admission-quote'
+        jobs = [dict(job=0, registrationQuote=dict(status=pending)),
+                dict(job=1, registrationQuote=dict(status=exact, candidateDaa=12, candidateBlue=22))]
+        bounds = [dict(job=0, registrationStatus=pending, evaluatedAtDaa=10, status='selected-state-lower-bound'),
+                  dict(job=1, registrationStatus=exact, candidateBlue=22, evaluatedAtDaa=12, status='exact-native-admission')]
+        capacity = dict(profile='ordinary-paid', stateParentDaa=10, evaluatedAtDaa=10, jobs=bounds)
+        quote = dict(stateParentDaa=10, jobs=jobs, capacity=capacity)
+        preflight.quote_clocks(quote, cut)
+        for row,key,wrong in ((cut,'parentDaa',11), (quote,'stateParentDaa',9), (capacity,'stateParentDaa',11),
+                              (capacity,'evaluatedAtDaa',True), (bounds[0],'evaluatedAtDaa',12),
+                              (bounds[1],'evaluatedAtDaa',10), (bounds[1],'registrationStatus',pending),
+                              (bounds[0],'job',False), (bounds[1],'status','selected-state-lower-bound')):
+            old, row[key] = row[key], wrong
+            with self.subTest(key=key,wrong=wrong),self.assertRaises(ValueError):
+                preflight.quote_clocks(quote,cut)
+            row[key] = old
+        for blue, daa in ((21,10), (22,9), (23,10)):
+            jobs[1]['registrationQuote'].update(candidateBlue=blue,candidateDaa=daa)
+            bounds[1]['evaluatedAtDaa'] = daa
+            with self.assertRaises(ValueError):
+                preflight.quote_clocks(quote,cut)
+        jobs[1]['registrationQuote'].update(candidateBlue=22,candidateDaa=10)
+        preflight.quote_clocks(quote,cut)
+        bounds.pop()
+        with self.assertRaises(ValueError):
+            preflight.quote_clocks(quote, cut)
+
+    def test_p2_clocks_follow_native_aggregate_not_outer_quote(self):
+        def demand(blue):
+            clock = dict(candidateBlue=blue, candidateDaa=20)
+            quote = dict(clock, completeP2PopulationVerified=True, courtBucketAtParent=dict(nativeAggregateInput=clock))
+            return dict(status='exact-current-native-demand', quote=quote)
+        cut = dict(blue=30, daa=20, parentDaa=19)
+        capacity = dict(candidateBlue=31, candidateDaa=20, stateParentDaa=19,
+                        jobs=[demand(31), demand(31)], status='exact-prospective-set-fits')
+        report = dict(stateParentDaa=19, capacity=capacity)
+        preflight.quote_clocks(report,cut)
+        capacity['jobs'][1] = demand(32)
+        with self.assertRaisesRegex(ValueError, 'exact clocks'):
+            preflight.quote_clocks(report,cut)
+        capacity['status'] = 'future-demands-pending'
+        preflight.quote_clocks(report,cut)
+        capacity['jobs'][0]['quote']['candidateBlue'] = 34
+        with self.assertRaisesRegex(ValueError, 'aggregate clocks'):
+            preflight.quote_clocks(report,cut)
+
     def test_native_quote_refuses_a_shared_payer_source_or_stale_cut(self):
-        cut=dict(block='b',parent='p',parentStateRoot='root',genesis='g')
+        cut=dict(block='b',parent='p',parentStateRoot='root',genesis='g',parentDaa=7,daa=8,blue=17)
         def job(n):
             fee=dict(outpoint=dict(transactionId='23'*64,index=n),coinSelection='exact-authorized-input',
                      inputSompi=500,maximumFeeSompi=5)
             return dict(job=n,slot=n,assignment='a',funding=[fee])
-        value=dict(outcome='finite_series_unsigned_preflight',genesis='g',sink='b',stateParent='p',
-                   signatures=0,privateKeyReads=0,submitted=False,jobs=[job(0),job(1)],capacity=dict(stateRoot='root',stateParent='p'))
+        value=dict(outcome='finite_series_unsigned_preflight',genesis='g',sink='b',stateParent='p',stateParentDaa=7,
+                   signatures=0,privateKeyReads=0,submitted=False,jobs=[job(0),job(1)],capacity=dict(
+                       stateRoot='root',stateParent='p',stateParentDaa=7,status='future-demands-pending',
+                       jobs=[dict(status='future-demand-lower-bound-only') for _ in range(2)],
+                       candidateBlue=17,candidateDaa=8))
         self.assertEqual(len(preflight.quoted_series(value,cut,2)),2)
         with self.assertRaises(ValueError):
             preflight.quoted_series(dict(value,sink='prior'),cut,2)
