@@ -593,7 +593,7 @@ class FundingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'locked or reserved'):
             spendable(rpc, fees, (CONSENT_FEE_INPUT,))
 
-    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, parent_change=None, tip_change=None):
+    def prepare_enrollment(self, db, change=None, *, legacy=False, old_cli=False, replace_cli=False, profile=None, parent_change=None, tip_change=None):
         # No key, node or signer. Use the real funding checks, packet and journal.
         def outpoint(source):
             txid, index = source.split(':')
@@ -605,6 +605,12 @@ class FundingTests(unittest.TestCase):
         args = SimpleNamespace(stage='enrollment', db=db, parent=parent, header='a3'*64, history=None,
                                request=db.parent/'request', manifest=db.parent/'manifest', candidate=db.parent/'candidate',
                                bond_consent_transaction=db.parent/'support', cli=db.parent/'cli', borsh_port=1)
+        if profile:
+            args.override_params_file = db.parent/'node.json'
+            args.override_params_file.write_bytes(b'{"test":1}')
+            args.carriage = db.parent/'state'
+            args.carriage.write_bytes(b'state')
+            args.state_root = 'fe'*64
         args.request.write_text(json.dumps(dict(point=primary)))
         args.cli.write_bytes(b'legacy' if old_cli else b'current')
 
@@ -629,6 +635,11 @@ class FundingTests(unittest.TestCase):
                         bindingReview={'inventory': INVENTORY, 'container': CONTAINER, 'class': CLASS,
                                        'registeredHex64MarketEligible': True,
                                        'activeRegistrant': dict(outpoint=REGISTRANT_BOND, address=ADDRESS)})
+        reviewed.update(commonRolesActivationDaa=90, initialRecoveryActivationDaa=90,
+                        genesisMarkets=[dict(marketEligibleUnderMigrationRules=True, enrollmentMarketError=None,
+                                             migrationPending=False, migrationCompleted=False, moe3Exists=False)])
+        if profile:
+            reviewed.update(reviewDaa=101)
         if not legacy:
             reviewed['enrollmentEligibilityError'] = None
         reviewed.update(parent_change or {})
@@ -638,11 +649,31 @@ class FundingTests(unittest.TestCase):
         current.update(tip_change or {})
         issued = False
 
+        prefixes = []
+
+        def check_prefix(command):
+            if not profile:
+                self.assertNotIn('--override-params-file', command)
+                return
+            prefix = command[:command.index('mining')]
+            frozen = Path(prefix[prefix.index('--override-params-file') + 1])
+            self.assertNotEqual(frozen, args.override_params_file)
+            self.assertEqual(frozen.read_bytes(), b'{"test":1}')
+            prefixes.append(prefix)
+            self.assertEqual(prefix, prefixes[0])
+
         def review(command):
+            check_prefix(command)
             self.assertIn('review-mad2-enrollment', command)
             self.assertNotIn('--funding', command)
             self.assertEqual(command[command.index('--pinned-block') + 1], tip)
             combined = Path(command[command.index('--manifest') + 1])
+            if profile and len(prefixes) == 1:
+                self.assertEqual(combined.read_bytes(), args.manifest.read_bytes())
+                args.override_params_file.write_bytes(b'changed')
+                return json.dumps(reviewed)
+            if profile == 'tamper':
+                Path(command[command.index('--override-params-file') + 1]).write_bytes(b'replaced')
             self.assertEqual(json.loads(combined.read_bytes())['bondConsentTransaction'], support)
             if replace_cli:
                 args.cli.write_bytes(b'replaced')
@@ -651,6 +682,10 @@ class FundingTests(unittest.TestCase):
         def builder(command, **options):
             nonlocal issued
             self.assertFalse(old_cli or replace_cli or parent_change or tip_change, 'signer reached despite failed enrollment review')
+            check_prefix(command)
+            if profile:
+                self.assertEqual(profile, 'ok')
+                self.assertEqual(len(prefixes), 3)
             self.assertIn('fund-mad2-enrollment', command)
             self.assertFalse(issued)
             issued = True
@@ -658,8 +693,16 @@ class FundingTests(unittest.TestCase):
             receipt = dict(pinnedBlock=tip, transactionId='c1'*64, committeeConsentTransactionId='c2'*64)
             return SimpleNamespace(stdout=json.dumps(receipt))
 
-        def call(method, params):
+        def call(method, params=None):
             fault = change if issued else None
+            if method == 'getPalwNodeStatus':
+                return {k:reviewed[k] for k in ('genesisHash', 'consensusParamsId', 'consensusScheduleId')}
+            if method == 'getPalwStateCarriage':
+                self.assertEqual(params['blockHash'], tip)
+                data = b'other' if profile == 'bad-state' else b'state'
+                return dict(available=True, offset=0, totalBytes=len(data), header=dict(hash=tip),
+                            parentHeader=dict(hash=parent), stateRoot='fa'*64 if profile == 'bad-root' else args.state_root,
+                            bytes=data.hex())
             if method == 'getBlock':
                 self.assertEqual(params['hash'], tip)
                 return dict(block=dict(header=dict(hash=tip, daaScore=101)))
@@ -688,7 +731,7 @@ class FundingTests(unittest.TestCase):
         rpc.call.side_effect = call
         latest = 'a4'*64 if change == 'branch' else tip
         with (patch('smol_admission_carriers.snapshot', side_effect=[(100, tip), (100, latest)]),
-              patch('smol_admission_carriers.review_admission', return_value=reviewed),
+              patch('smol_admission_carriers.read_admission', return_value=reviewed),
               patch('smol_admission_carriers.MANIFEST_DIGESTS', (hashlib.sha256(args.manifest.read_bytes()).hexdigest(),)),
               patch('smol_admission_carriers.CANDIDATE', hashlib.sha256(args.candidate.read_bytes()).hexdigest()),
               patch('smol_admission_carriers.ENROLLMENT_CLI_SHA256', hashlib.sha256(b'current').hexdigest()),
@@ -704,6 +747,18 @@ class FundingTests(unittest.TestCase):
         for legacy in (False, True):
             with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp:
                 self.prepare_enrollment(Path(tmp)/'journal.db', legacy=legacy)
+
+    def test_enrollment_reviews_both_manifests_and_funds_with_one_frozen_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.prepare_enrollment(Path(tmp)/'journal.db', profile='ok')
+
+    def test_enrollment_profile_and_carriage_are_checked_before_funding(self):
+        for mode in ('bad-state', 'bad-root', 'tamper'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                db = Path(tmp)/'journal.db'
+                with self.assertRaisesRegex(ValueError, 'MAD2 frozen profile' if mode == 'tamper' else 'MAD2 selected carriage'):
+                    self.prepare_enrollment(db, profile=mode)
+                self.assertFalse(db.exists())
 
     def test_enrollment_rejects_expiry_or_ineligibility_before_fee_signing(self):
         for changes in (
@@ -727,7 +782,7 @@ class FundingTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as tmp:
                 db = Path(tmp)/'journal.db'
-                with self.assertRaisesRegex(ValueError, 'MAD2'):
+                with self.assertRaisesRegex(ValueError, 'MAD2|consensusScheduleId'):
                     self.prepare_enrollment(db, **changes)
                 self.assertFalse(db.exists())
 

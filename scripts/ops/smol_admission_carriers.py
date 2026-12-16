@@ -257,6 +257,10 @@ def read_admission(args, manifest, rpc, parent_daa):
 
 def review_admission(args, manifest, stage, rpc, parent_daa, proposal_authority=None):
     review = read_admission(args, manifest, rpc, parent_daa)
+    return validate_admission(review, args, stage, proposal_authority)
+
+
+def validate_admission(review, args, stage, proposal_authority=None):
     check_migration(review, args.parent, stage, proposal_authority)
     check_binding(review, stage)
     row = review['bindingReview']
@@ -377,9 +381,57 @@ def check_enrollment_cli(path):
                 'MAD2 fee signing requires the reviewed Linux RC1 CLI')
 
 
-def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
-    require(args.cli and args.borsh_port and args.bond_consent_transaction,
-            'funded enrollment requires --cli, --borsh-port and separately signed --bond-consent-transaction')
+class EnrollmentCli:
+    """Pin the ordinary CLI and its node profile across review and fee preparation."""
+
+    def __init__(self, args, directory):
+        require(args.cli and type(args.borsh_port) is int and 0 < args.borsh_port < 65536,
+                'MAD2 review requires --cli and --borsh-port')
+        self.binary = args.cli.resolve(strict=True)
+        self.prefix = [str(self.binary), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}']
+        self.profile = None
+        source = getattr(args, 'override_params_file', None)
+        if source is not None:
+            self.profile = directory / 'node-profile.json'
+            data = source.read_bytes()
+            self.digest = hashlib.sha256(data).digest()
+            with self.profile.open('xb') as stream:
+                stream.write(data)
+            self.prefix.extend(['--override-params-file', str(self.profile)])
+
+    def command(self, action, tip, manifest):
+        check_enrollment_cli(self.binary)
+        if self.profile is not None:
+            require(hashlib.sha256(self.profile.read_bytes()).digest() == self.digest, 'MAD2 frozen profile changed')
+        return self.prefix + ['mining', action, '--pinned-block', tip, '--manifest', str(manifest), '--class', CLASS]
+
+    def review(self, tip, manifest, rpc):
+        head = block(rpc, tip)['header']
+        require(head['hash'] == tip, 'MAD2 review header differs')
+        command = self.command('review-mad2-enrollment', tip, manifest)
+        current = json.loads(subprocess.check_output(command))
+        check_live_profile(current, rpc)
+        check_enrollment_window(current, head['daaScore'])
+        return current
+
+    def review_parent(self, args, tip, manifest, rpc, parent_daa):
+        # The testnet fixture always uses shipped params. For an override the CLI
+        # opens the committed parent itself. Also bind the supplied local bytes.
+        from palw_devnet_spent import pinned_carriage
+        page = pinned_carriage(rpc, tip)
+        with args.carriage.open('rb') as stream:
+            require(page['parent'] == args.parent and page['root'] == args.state_root
+                    and page['sha256'] == hashlib.file_digest(stream, 'sha256').hexdigest(),
+                    'MAD2 selected carriage differs')
+        review = self.review(tip, manifest, rpc)
+        require(review['daa'] == parent_daa and review['selectedParent'] == args.parent
+                and review.get('committeeConsentTransactionPresent') is False
+                and 'enrollmentEligibilityError' in review, 'MAD2 initial review differs')
+        return validate_admission(review, args, 'enrollment')
+
+
+def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory, cli):
+    require(args.bond_consent_transaction, 'funded enrollment requires separately signed --bond-consent-transaction')
     base = json.loads(manifest.read_bytes())  # freeze_file already verified the complete approved bytes.
     require('bondConsentTransaction' not in base, 'approved base manifest unexpectedly includes a consent carrier')
     support = json.loads(args.bond_consent_transaction.read_bytes())
@@ -405,16 +457,8 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
     combined = directory / 'funded-committee.json'
     combined.write_text(json.dumps({**base, 'bondConsentTransaction': support}))
     output = directory / 'enrollment-packet.json'
-    binary = args.cli.resolve(strict=True)
-    check_enrollment_cli(binary)
-    cli = [str(binary), '--network', 'testnet-12', '--rpc', f'127.0.0.1:{args.borsh_port}', 'mining']
-    selection = ['--pinned-block', tip, '--manifest', str(combined), '--class', CLASS]
-    # The fixture reads the carriage parent without consent. Only the ordinary
-    # CLI reviews the combined manifest at the selected header's actual DAA.
-    head = block(rpc, tip)['header']
-    current = json.loads(subprocess.check_output(cli + ['review-mad2-enrollment'] + selection))
-    check_enrollment_window(current, head['daaScore'])
-    require(head['hash'] == tip and 'enrollmentEligibilityError' in current
+    current = cli.review(tip, combined, rpc)
+    require('enrollmentEligibilityError' in current
             and current.get('committeeConsentTransactionPresent') is True
             and current.get('marketAndAuthorityPreflightPassed') is True
             and current.get('selectedParent') == args.parent
@@ -426,9 +470,8 @@ def funded_enrollment(args, rpc, tip, manifest, funding, reviewed, directory):
     require(current['bindingReview'].get('registeredHex64MarketEligible') is True
             and current['bindingReview'].get('activeRegistrant') == dict(outpoint=REGISTRANT_BOND, address=ADDRESS),
             'MAD2 enrollment requires the approved active SmolLM2 registrant')
-    cmd = cli + ['fund-mad2-enrollment'] + selection + [
+    cmd = cli.command('fund-mad2-enrollment', tip, combined) + [
         '--expected-container-root', CONTAINER, '--funding', str(funding), '--output-packet', str(output)]
-    check_enrollment_cli(binary)
     receipt = json.loads(subprocess.run(cmd, stdout=subprocess.PIPE, check=True).stdout)
     envelope = json.loads(output.read_bytes())
     signed = envelope['transactions']
@@ -493,12 +536,17 @@ def prepare(args, rpc):
         if args.stage == 'vote':
             request['candidate'] = str(candidate)
         checked.write_text(json.dumps(request))
-        reviewed = review_admission(args, manifest, args.stage, rpc, daa, proposal_authority)
+        cli = EnrollmentCli(args, directory) if args.stage == 'enrollment' else None
+        if cli is not None and cli.profile is not None:
+            reviewed = cli.review_parent(args, template_parent, manifest, rpc, daa)
+        else:
+            reviewed = review_admission(args, manifest, args.stage, rpc, daa, proposal_authority)
+            if cli is not None:
+                check_enrollment_window(reviewed, daa)
         for entry in coins.values():
             check_coin_maturity(entry, reviewed['daa'], reviewed['coinbaseSpendMaturityDaa'])
-        if args.stage == 'enrollment':
-            check_enrollment_window(reviewed, daa)
-            result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory)
+        if cli is not None:
+            result = funded_enrollment(args, rpc, template_parent, manifest, checked, reviewed, directory, cli)
         else:
             cmd = [str(args.builder.resolve()), COMMANDS[args.stage], *native_context(args),
                    str(candidate if args.stage == 'proposal' else manifest), str(checked)]
@@ -804,6 +852,7 @@ def main():
         parser.add_argument('--'+flag, type=Path)
     parser.add_argument('--request', type=Path)
     parser.add_argument('--cli', type=Path, help='reviewed Linux RC1 misaka CLI for funded public enrollment')
+    parser.add_argument('--override-params-file', type=Path, help='enrollment only: same JSON override as the running node')
     parser.add_argument('--borsh-port', type=int, help='loopback wRPC Borsh port for the same node')
     parser.add_argument('--bond-consent-transaction', type=Path, help='separately authorized, already signed committee carrier')
     parser.add_argument('--db', type=Path)
@@ -818,6 +867,8 @@ def main():
         parser.add_argument('--'+flag)
     parser.add_argument('--rpc-port', type=int, default=26314)
     args = parser.parse_args()
+    if args.override_params_file is not None and args.stage != 'enrollment':
+        parser.error('--override-params-file is only supported for enrollment')
     if args.stage in ('verify-enrollment', 'verify-proposal', 'verify-vote', 'verify-assignment'):
         if args.stage == 'verify-assignment' and not args.assignment_sompi:
             parser.error('verify-assignment requires the expected --assignment-sompi')
@@ -831,8 +882,10 @@ def main():
         finally:
             rpc.close()
         return
-    if not all((args.builder, args.config, args.carriage, args.manifest, args.parent, args.state_root, args.header)):
-        parser.error('preparation requires builder, config, carriage, manifest, parent, state-root and header')
+    if not all((args.carriage, args.manifest, args.parent, args.state_root, args.header)):
+        parser.error('preparation requires carriage, manifest, parent, state-root and header')
+    if args.override_params_file is None and not (args.builder and args.config):
+        parser.error('fixture review requires builder and config')
     if args.stage == 'review-binding':
         if not args.fee_outpoint or args.request or args.db:
             parser.error('review-binding takes --fee-outpoint and reads no request or fee database')
