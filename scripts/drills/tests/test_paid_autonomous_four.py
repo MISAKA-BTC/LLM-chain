@@ -749,6 +749,24 @@ class PaidFourFixture(unittest.TestCase):
         self.assertNotIn('outbox', (root / 'manifest.json').read_text())
         self.assertFalse((root / 'award-report.json').exists())
 
+    def test_single_model_capture_rejects_changed_job_scope_before_writing(self):
+        from paid_model_admission_fleet import BASE
+        self.relative_series()
+        pin, _, _, workers, _, _ = self.prepare()
+        miner = self.manifest['workers'][0]
+        model = miner['modelIds'][0]
+        for ids in ([model], [model] * 3, [model, 'a' * 128], [BASE] * 2):
+            miner['modelIds'] = ids
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, 'exactly two jobs'):
+                launch.start_timing(self.root / 'timing', self.manifest, pin, workers, None)
+        miner['modelIds'] = [model, model]
+        self.manifest['workers'].append(dict(miner))
+        with self.assertRaisesRegex(ValueError, 'one miner series'):
+            launch.start_timing(self.root / 'timing', self.manifest, pin, workers, None)
+        self.assertFalse((self.root / 'timing').exists())
+        self.assertFalse((self.root / 'manifest.json').exists())
+        self.assertNotIn('requireSelectedEconomics', pin)
+
     def test_full_run_requires_named_single_model_or_complete_fleet(self):
         pin, _, _, workers, _, _ = self.prepare()
         for models in ([], ['1'*128, '2'*128]):

@@ -1222,10 +1222,14 @@ def start_timing(directory, manifest, pin, workers, report):
     """Keep the normal workers alive after an award when no early-stop report was requested."""
     capture = 'fleetRoots' in pin or report is None
     if report is None and 'fleetRoots' not in pin:
-        require(len(required_pairs(pin)) == 1,
+        from paid_model_admission_fleet import BASE
+        models = required_pairs(pin)
+        require(len(models) == 1 and BASE not in models,
                 'full-run timing needs exactly one named paid model or a complete fleetRegistry')
-        require(list(pin['modelJobCounts'].values()) == [2]
-                and sum(w['command'] == 'mine-paid-series' for w in manifest['workers']) == 1,
+        model, = models
+        miners = [w for w in manifest['workers'] if w['command'] == 'mine-paid-series']
+        require(pin['modelJobCounts'][model] == 2 and len(miners) == 1
+                and miners[0].get('modelIds') == [model, model],
                 'single-model timing requires exactly two jobs in one miner series')
     if report is None:
         pin['requireSelectedEconomics'] = True
