@@ -26,7 +26,7 @@ class OfflineMigration(unittest.TestCase):
         def read(amounts, frontier):
             rpc = Mock()
             rpc.call.side_effect = [dict(vesting, native=native | amounts), settlement | frontier]
-            return migration.economic_snapshot(rpc, {"daa": 42})
+            return migration.economic_snapshot(rpc, {"daa": 42, "block": "cd"*64})
 
         self.assertEqual(read({}, {})["amounts"]["liveSompi"], "4")
         for change in (dict(tipDaa=41), dict(createdSompi="12"), dict(burnedSompi="1"),
@@ -38,6 +38,21 @@ class OfflineMigration(unittest.TestCase):
                        dict(pendingAnchors=-1), dict(settled=1), dict(depthIsLowerBound=0)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 read({}, change)
+
+        snapshot = dict(generation="cd"*64, retirementDaa=42, rulesetId="12"*32, policyId="34"*64,
+                        frontier=None, latest=None, safe=None, finalized=None, uniqueWork="0")
+        retired = dict(dnsRetiredAt=42, nativeSettlement=snapshot)
+        self.assertEqual(read({}, retired)["settlement"]["native"], snapshot)
+        for change in (dict(nativeSettlement=None), dict(dnsRetiredAt=None), dict(dnsRetiredAt=42.0),
+                       dict(dnsRetiredAt=True, nativeSettlement=dict(snapshot, retirementDaa=1)),
+                       dict(dnsRetiredAt=43, nativeSettlement=dict(snapshot, retirementDaa=43)),
+                       dict(dnsRetiredAt=-1, nativeSettlement=dict(snapshot, retirementDaa=-1))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read({}, retired | change)
+        for change in (dict(generation="ef"*64), dict(generation=True), dict(generation=None),
+                       dict(retirementDaa=42.0), dict(retirementDaa=41), dict(retirementDaa=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read({}, dict(retired, nativeSettlement=snapshot | change))
 
     def test_archive_preflight_uses_effective_ancestor_and_available_memory(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,6 +14,61 @@ import testnet12_role_recovery as recovery
 
 
 class RoleRecovery(unittest.TestCase):
+    def test_compare_requires_stable_import_and_unique_events_before_publishing_claims(self):
+        check = recovery.Recovery.__new__(recovery.Recovery)
+        check.profile = dict(genesis="genesis")
+        check.plan = dict(missingEvents=[], availableEvents={"duty": "digest"})
+        check.originals, check.final_observations = [], [{}]
+        check.c = Mock()
+        event = dict(event="duty", referenceSha256="digest")
+        tip = dict(block="tip", palwCommitment="root")
+        stable = dict(importSessionEpoch=1, importSessionPhase="idle",
+                      pruningImportStable=True, importSessionAvailable=True)
+        legacy = dict(stable, importSessionEpoch=0, importSessionPhase="legacy-stable")
+
+        def compare(directory, before, after, events, last_tip):
+            node = SimpleNamespace(log=Path(directory) / "node.log", rpc=Mock(), ports={"json": 1},
+                                   peer="peer", tip=Mock(side_effect=[tip, last_tip]))
+            statuses = iter((before, after))
+            node.rpc.call.side_effect = lambda method: (next(statuses) if method == "getPalwNodeStatus"
+                                                        else dict(isSynced=False))
+            check.c.compare.return_value = dict(peer="peer", archival=False, missingEvents=[], observed=events,
+                                                status="MATCHED_AVAILABLE_CHECKPOINTS_ONLY")
+            with patch.object(recovery, "final_record", return_value=dict(claim="claim")):
+                check.compare(node, "restart", False)
+
+        invalid = [dict(stable, **patches) for patches in (
+            dict(importSessionAvailable=False), dict(pruningImportStable=False), dict(pruningImportStable=1),
+            dict(importSessionPhase="importing"), dict(importSessionPhase="legacy-stable"),
+            dict(importSessionEpoch=True), dict(importSessionEpoch=1.0), dict(importSessionEpoch=0),
+            dict(importSessionEpoch=-1), dict(importSessionEpoch=2**64))]
+        cases = [(stable, stable, [event, event], tip, None),
+                 (stable, stable, [dict(event, referenceSha256="wrong"), event], tip, None),
+                 (stable, legacy, [event], tip, None),
+                 (stable, stable, [event], dict(tip, block="another"), None),
+                 (stable, stable, [event], tip, "previous claims")]
+        for status in invalid:
+            cases.extend([(status, stable, [event], tip, None), (stable, status, [event], tip, None)])
+        for i, (before, after, events, last, previous) in enumerate(cases):
+            with self.subTest(case=i), tempfile.TemporaryDirectory() as tmp:
+                check.expected, check.expected_claims = None, previous
+                with self.assertRaises(RuntimeError):
+                    compare(tmp, before, after, events, last)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertIsNone(check.expected)
+                self.assertEqual(check.expected_claims, previous)
+
+        check.expected = check.expected_claims = None
+        for status in (legacy, stable):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                compare(tmp, status, status, [event], tip)
+                self.assertEqual(check.expected, tip)
+                saved = json.loads((Path(tmp) / "node.claims.json").read_text())
+                self.assertEqual(json.loads(check.expected_claims), saved["claims"])
+                summary = json.loads((Path(tmp) / "node.json").read_text())
+                self.assertEqual(summary["importEpoch"], status["importSessionEpoch"])
+                self.assertIs(summary["isSynced"], False)
+
     def test_candidate_preview_remains_one_plan_without_starting_a_node(self):
         plan = dict(capacityGate="MEETS_SUPPLIED_BOUND", missingEvents=[])
         control = SimpleNamespace(prepare=Mock(return_value=plan))

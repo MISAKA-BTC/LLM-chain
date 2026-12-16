@@ -258,6 +258,16 @@ class Node:
         return header
 
 
+def stable_import_epoch(rpc):
+    status = rpc.call("getPalwNodeStatus")
+    epoch = status.get("importSessionEpoch")
+    require(type(epoch) is int and 0 <= epoch < 2**64
+            and status.get("importSessionAvailable") is True and status.get("pruningImportStable") is True
+            and status.get("importSessionPhase") == ("legacy-stable" if epoch == 0 else "idle"),
+            "unstable or unavailable pruning import")
+    return epoch
+
+
 def shutdown_observation():
     return dict(requestMonotonicNs=None, signalReturnedMonotonicNs=None,
                 waitStartedMonotonicNs=None, waitCompletedMonotonicNs=None, timeoutMonotonicNs=None,
@@ -497,28 +507,30 @@ class Recovery:
                 self.c.no_open(app / "misaka-devnet-1/datadir")
 
     def compare(self, node, mode, archival):
+        epoch = stable_import_epoch(node.rpc)
         tip = node.tip(self.c)
         require(tip["block"] != self.profile["genesis"] and self.expected in (None, tip), "different restored tip")
-        status = node.rpc.call("getPalwNodeStatus")
         result = self.c.compare(node.ports["json"], mode)
+        require(result["peer"] == node.peer and result["archival"] is archival
+                and result["status"] == "MATCHED_AVAILABLE_CHECKPOINTS_ONLY"
+                and result["missingEvents"] == self.plan["missingEvents"]
+                and len(result["observed"]) == len(self.plan["availableEvents"])
+                and {r["event"]: r["referenceSha256"] for r in result["observed"]} == self.plan["availableEvents"],
+                "missing, duplicated or mismatched checkpoints")
         if self.final_observations:
             closing = self.c.read_committed_court_rows(node.rpc, dict(tip, parentStateRoot=tip["palwCommitment"]))
             claims = dict(originals=[original_record(self.c, node.rpc, row, closing) for row in self.originals],
                           finals=[final_record(self.c, node.rpc, row) for row in self.final_observations])
-            save(node.log.with_suffix(".claims.json"), dict(tip=tip, peer=node.peer, claims=claims,
-                                                          liveQualification=False))
             canonical = json.dumps(claims, sort_keys=True, allow_nan=False)
             require(self.expected_claims in (None, canonical), "restored claims differ")
+        synced = node.rpc.call("getInfo")["isSynced"]
+        require(node.tip(self.c) == tip and stable_import_epoch(node.rpc) == epoch, "checkpoint or import changed")
+        save(node.log.with_suffix(".json"), dict(tip=tip, checkpoints=result, importEpoch=epoch, isSynced=synced))
+        if self.final_observations:
+            save(node.log.with_suffix(".claims.json"), dict(tip=tip, peer=node.peer, claims=claims,
+                                                          liveQualification=False))
             self.expected_claims = canonical
-        require(result["peer"] == node.peer and result["archival"] is archival
-                and result["status"] == "MATCHED_AVAILABLE_CHECKPOINTS_ONLY"
-                and result["missingEvents"] == self.plan["missingEvents"]
-                and {r["event"]: r["referenceSha256"] for r in result["observed"]} == self.plan["availableEvents"]
-                and node.tip(self.c) == tip and status["importSessionEpoch"] ==
-                node.rpc.call("getPalwNodeStatus")["importSessionEpoch"], "checkpoint or import changed")
         self.expected = tip
-        save(node.log.with_suffix(".json"), dict(tip=tip, checkpoints=result, importEpoch=status["importSessionEpoch"],
-                                                 isSynced=node.rpc.call("getInfo")["isSynced"]))
 
     def sync(self, donor, receiver, mode):
         require(receiver.sink() == self.profile["genesis"], "receiver did not start at genesis")

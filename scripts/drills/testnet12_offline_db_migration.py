@@ -296,11 +296,18 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
          and all(type(frontier[k]) is int and 0 <= frontier[k] < 1 << 64 for k in
                  ("safeFrontierDaa", "safeFrontierBlueScore", "depth", "pendingAnchors", "uncertifiedFinalAnchors"))
          and frontier["safeFrontierDaa"] <= checkpoint["daa"], "invalid settlement frontier")
-    if settlement.get("dnsRetiredAt") is not None:
-        snapshot = settlement["nativeSettlement"]
-        frontier["dnsRetiredAt"] = settlement["dnsRetiredAt"]
+    retirement = settlement.get("dnsRetiredAt")
+    snapshot = settlement.get("nativeSettlement")
+    if retirement is not None or snapshot is not None:
+        need(type(retirement) is int and 0 <= retirement <= checkpoint["daa"]
+             and isinstance(snapshot, dict) and type(snapshot.get("retirementDaa")) is int
+             and snapshot["retirementDaa"] == retirement, "native settlement retirement differs")
+        # Equal DAA scores can belong to different selected branches.
+        need(exact_hex(snapshot.get("generation"), 128, "native settlement generation") == checkpoint["block"],
+             "native settlement generation differs from pinned sink")
+        frontier["dnsRetiredAt"] = retirement
         frontier["native"] = {key: snapshot[key] for key in (
-            "rulesetId", "policyId", "frontier", "latest", "safe", "finalized", "uniqueWork")}
+            "generation", "retirementDaa", "rulesetId", "policyId", "frontier", "latest", "safe", "finalized", "uniqueWork")}
     return dict(vestingStateRoot=vesting["stateRoot"], amounts=totals, counts=counts, settlement=frontier)
 
 
