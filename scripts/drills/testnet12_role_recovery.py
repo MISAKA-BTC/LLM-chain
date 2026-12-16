@@ -258,19 +258,60 @@ class Node:
         return header
 
 
-def stop(child):
+def shutdown_observation():
+    return dict(requestMonotonicNs=None, signalReturnedMonotonicNs=None,
+                waitStartedMonotonicNs=None, waitCompletedMonotonicNs=None, timeoutMonotonicNs=None,
+                terminateRequestedMonotonicNs=None, terminateReturnedMonotonicNs=None,
+                terminateWaitStartedMonotonicNs=None, terminateWaitCompletedMonotonicNs=None,
+                terminateTimeoutMonotonicNs=None, killRequestedMonotonicNs=None, killReturnedMonotonicNs=None,
+                killWaitStartedMonotonicNs=None, killWaitCompletedMonotonicNs=None,
+                pidGoneObservedMonotonicNs=None)
+
+
+def observe_reaped_pid(child, evidence):
+    # One probe after reaping. A reused PID or an inaccessible process does
+    # not establish absence. This timestamp is an upper bound, not exit time.
+    if child.returncode is not None:
+        try:
+            os.kill(child.pid, 0)
+        except ProcessLookupError:
+            evidence["pidGoneObservedMonotonicNs"] = time.monotonic_ns()
+        except OSError:
+            pass
+
+
+def stop(child, evidence=None):
+    if evidence is None:
+        evidence = shutdown_observation()
     require(child.poll() is None, "node exited before requested shutdown")
+    evidence["requestMonotonicNs"] = time.monotonic_ns()
     child.send_signal(signal.SIGINT)
+    # A return from Popen.send_signal is not proof of receipt by the node.
+    evidence["signalReturnedMonotonicNs"] = time.monotonic_ns()
+    evidence["waitStartedMonotonicNs"] = time.monotonic_ns()
     try:
-        return child.wait(timeout=240)
+        code = child.wait(timeout=240)
     except subprocess.TimeoutExpired:
+        evidence["timeoutMonotonicNs"] = time.monotonic_ns()
+        evidence["terminateRequestedMonotonicNs"] = time.monotonic_ns()
         child.terminate()
+        evidence["terminateReturnedMonotonicNs"] = time.monotonic_ns()
+        evidence["terminateWaitStartedMonotonicNs"] = time.monotonic_ns()
         try:
             child.wait(timeout=30)
         except subprocess.TimeoutExpired:
+            evidence["terminateTimeoutMonotonicNs"] = time.monotonic_ns()
+            evidence["killRequestedMonotonicNs"] = time.monotonic_ns()
             child.kill()
+            evidence["killReturnedMonotonicNs"] = time.monotonic_ns()
+            evidence["killWaitStartedMonotonicNs"] = time.monotonic_ns()
             child.wait()
+            evidence["killWaitCompletedMonotonicNs"] = time.monotonic_ns()
+        else:
+            evidence["terminateWaitCompletedMonotonicNs"] = time.monotonic_ns()
         raise
+    evidence["waitCompletedMonotonicNs"] = time.monotonic_ns()
+    return code
 
 
 class Recovery:
@@ -430,21 +471,24 @@ class Recovery:
                 blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {
                     signal.SIGALRM, signal.SIGTERM, signal.SIGHUP, signal.SIGINT})
                 try:
+                    evidence = shutdown_observation()
                     shutdown_start = time.monotonic_ns()
                     exited, completed = None, False
                     try:
                         exited = child.poll() is not None
-                        code = child.returncode if exited else stop(child)
+                        code = child.returncode if exited else stop(child, evidence)
                         completed = not exited and code == 0
                     finally:
                         # Preserve the exit evidence even when stop() reaped a
                         # timed-out process and re-raised its TimeoutExpired.
                         checked_ns = time.monotonic_ns()
+                        ended_ns = time.time_ns()
+                        observe_reaped_pid(child, evidence)
                         save(self.out / f"{label}-exit.json", dict(
-                            pid=child.pid, endedNs=time.time_ns(), exitCode=child.returncode,
+                            pid=child.pid, endedNs=ended_ns, exitCode=child.returncode,
                             exitedBeforeStop=exited, waitCompleted=child.returncode is not None,
                             stopToCheckNs=checked_ns - shutdown_start, shutdownFailed=not completed,
-                            logSha256=self.c.digest(log)))
+                            logSha256=self.c.digest(log), **evidence))
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
                 # Keep the original startup/RPC error when the child has already exited.

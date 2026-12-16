@@ -1,12 +1,13 @@
 import io
 import json
 import signal
+import subprocess
 import tempfile
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import testnet12_role_recovery as recovery
@@ -111,6 +112,7 @@ class RoleRecovery(unittest.TestCase):
 
     def test_early_exit_preserves_startup_error_and_records_status(self):
         with tempfile.TemporaryDirectory() as out, patch.object(recovery, "node_stack_prefix", return_value=[]), \
+                patch.object(recovery.os, "kill", side_effect=ProcessLookupError), \
                 patch.object(recovery.subprocess, "Popen") as start:
             child = start.return_value
             child.poll.return_value = child.returncode = -6
@@ -129,27 +131,80 @@ class RoleRecovery(unittest.TestCase):
 
             self.assertTrue(record["waitCompleted"])
             self.assertTrue(record["shutdownFailed"])
+            self.assertIsNone(record["requestMonotonicNs"])
+            self.assertIsNone(record["waitCompletedMonotonicNs"])
+            self.assertIsNotNone(record["pidGoneObservedMonotonicNs"])
+
+    def test_real_child_records_signal_wait_and_later_absence_separately(self):
+        program = ("import signal,sys; signal.signal(signal.SIGINT,lambda *_:sys.exit(0));"
+                   "signal.alarm(10); print('ready',flush=True); signal.pause()")
+        with tempfile.TemporaryDirectory() as out, subprocess.Popen(
+                [sys.executable, "-c", program], stdout=subprocess.PIPE, start_new_session=True) as child:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            rpc = Mock()
+            rpc.call.side_effect = [{"p2pId": "test"}, {"peerInfo": []}, {"sink": "tip"}]
+            probe = SimpleNamespace(capacity=Mock(), check_inputs=Mock(), out=Path(out), binary="fixture",
+                                    routes=SimpleNamespace(PORT_FLAGS={"json": "json"}, assemble_argv=lambda *args: []),
+                                    base=42500, seen=set(), review=None, clock="offline", origin_ms=1,
+                                    c=SimpleNamespace(digest=lambda _: "hash", no_open=Mock(), WsRpc=lambda **kw: rpc))
+            with (patch.object(recovery, "node_stack_prefix", return_value=[]),
+                  patch.object(recovery.socket, "socket"),
+                  patch.object(subprocess, "Popen", return_value=child),
+                  patch.object(subprocess, "check_output", return_value="n127.0.0.1:42500\n"),
+                  recovery.Recovery.launch(probe, "fixture", Path(out), 0, False)):
+                self.assertIsNone(child.poll())
+            record = json.loads((Path(out) / "fixture-exit.json").read_bytes())
+            self.assertEqual((record["pid"], record["exitCode"]), (child.pid, 0))
+            self.assertFalse(record["shutdownFailed"] or record["exitedBeforeStop"])
+            self.assertTrue(record["waitCompleted"])
+            stamps = [record[key] for key in ("requestMonotonicNs", "signalReturnedMonotonicNs",
+                                              "waitStartedMonotonicNs", "waitCompletedMonotonicNs",
+                                              "pidGoneObservedMonotonicNs")]
+            self.assertTrue(all(type(t) is int for t in stamps))
+            self.assertEqual(stamps, sorted(stamps))
+            self.assertIsNone(record["timeoutMonotonicNs"])
+            self.assertIsNone(record["terminateRequestedMonotonicNs"])
+            self.assertIsNone(record["killRequestedMonotonicNs"])
+
+    def test_pid_probe_cannot_infer_absence_from_wait_or_permission_denial(self):
+        for error in (None, PermissionError):
+            evidence = recovery.shutdown_observation()
+            child = Mock(pid=17, returncode=0)
+            with patch.object(recovery.os, "kill", side_effect=error) as probe:
+                recovery.observe_reaped_pid(child, evidence)
+                probe.assert_called_once_with(17, 0)
+                self.assertIsNone(evidence["pidGoneObservedMonotonicNs"])
+                child.returncode = None
+                recovery.observe_reaped_pid(child, evidence)
+                probe.assert_called_once_with(17, 0)
 
     def test_shutdown_timeout_stays_failed_even_if_child_eventually_returns_zero(self):
         with tempfile.TemporaryDirectory() as out, patch.object(recovery, "node_stack_prefix", return_value=[]), \
+                patch.object(recovery.socket, "socket"), \
                 patch.object(recovery.subprocess, "Popen") as start:
             child = start.return_value
             child.poll.return_value = None
             child.pid = 12
             child.returncode = None
 
-            def timeout(_):
+            def timeout_then_exit(*, timeout):
+                if timeout == 240:
+                    raise subprocess.TimeoutExpired("fixture", timeout)
                 child.returncode = 0
-                raise recovery.subprocess.TimeoutExpired("fixture", 240)
+                return 0
 
+            child.wait.side_effect = timeout_then_exit
             probe = SimpleNamespace(capacity=Mock(), check_inputs=Mock(), out=Path(out), binary="fixture",
-                                    routes=SimpleNamespace(PORT_FLAGS={}, assemble_argv=lambda _, __, tail: tail),
-                                    review=None, clock="offline", origin_ms=1, shutdown_trace=True,
+                                    routes=SimpleNamespace(PORT_FLAGS={"json": "json"}, assemble_argv=lambda _, __, tail: tail),
+                                    base=42500, review=None, clock="offline", origin_ms=1, shutdown_trace=True,
                                     c=SimpleNamespace(digest=lambda _: "hash", no_open=Mock(),
                                                       WsRpc=Mock(side_effect=ValueError("fixture startup"))))
-            with patch.object(recovery, "stop", side_effect=timeout), self.assertRaises(recovery.subprocess.TimeoutExpired):
+            with patch.object(recovery.os, "kill", side_effect=ProcessLookupError), self.assertRaises(subprocess.TimeoutExpired):
                 with recovery.Recovery.launch(probe, "fixture", Path(out), 0, False):
                     self.fail("fixture became ready")
+            self.assertEqual(child.wait.call_args_list, [call(timeout=240), call(timeout=30)])
+            child.terminate.assert_called_once_with()
+            child.kill.assert_not_called()
             self.assertIn("--loglevel=INFO,kaspa_utils::shutdown_trace=debug", start.call_args.args[0])
             record = json.loads((Path(out) / "fixture-exit.json").read_bytes())
             self.assertTrue(record["waitCompleted"])
@@ -157,6 +212,30 @@ class RoleRecovery(unittest.TestCase):
             self.assertFalse(record["exitedBeforeStop"])
             self.assertGreaterEqual(record["stopToCheckNs"], 0)
             self.assertEqual(record["exitCode"], 0)
+            self.assertIsNone(record["waitCompletedMonotonicNs"])
+            self.assertIsNone(record["killRequestedMonotonicNs"])
+            stamps = [record[key] for key in ("waitStartedMonotonicNs", "timeoutMonotonicNs",
+                                              "terminateRequestedMonotonicNs", "terminateReturnedMonotonicNs",
+                                              "terminateWaitStartedMonotonicNs", "terminateWaitCompletedMonotonicNs",
+                                              "pidGoneObservedMonotonicNs")]
+            self.assertEqual(stamps, sorted(stamps))
+
+    def test_second_timeout_preserves_the_original_failure_and_kill_wait(self):
+        proc = Mock(returncode=None)
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired("fixture", 240), subprocess.TimeoutExpired("fixture", 30), -9]
+        evidence = recovery.shutdown_observation()
+        with self.assertRaises(subprocess.TimeoutExpired) as error:
+            recovery.stop(proc, evidence)
+        self.assertEqual(error.exception.timeout, 240)
+        self.assertEqual(proc.wait.call_args_list, [call(timeout=240), call(timeout=30), call()])
+        proc.kill.assert_called_once_with()
+        self.assertIsNone(evidence["waitCompletedMonotonicNs"])
+        self.assertIsNone(evidence["terminateWaitCompletedMonotonicNs"])
+        stamps = [evidence[key] for key in ("terminateWaitStartedMonotonicNs", "terminateTimeoutMonotonicNs",
+                                            "killRequestedMonotonicNs", "killReturnedMonotonicNs",
+                                            "killWaitStartedMonotonicNs", "killWaitCompletedMonotonicNs")]
+        self.assertEqual(stamps, sorted(stamps))
 
     def test_last_attempt_requires_matching_complete_lines(self):
         peer = "127.0.0.1:40800"
