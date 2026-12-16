@@ -1,10 +1,93 @@
+import hashlib
+import io
+import json
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paid_inference_timing import match_paid_starts, measure_model_cadence, measure_model_isolation
+from paid_inference_timing import PaidInferenceTiming, match_paid_starts, measure_model_cadence, measure_model_isolation
+
+
+class FleetRecording(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.binary = self.root / 'cli'
+        self.binary.write_bytes(b'worker')
+        self.workers = [[self.binary, 'mining', 'follow-paid-claim'], [self.binary, 'mining', 'mine-paid-series']]
+        self.manifest = dict(genesis='a'*128, sourceCommit='b'*40, consensusParamsId='c'*64,
+                             workerBinary=dict(path=str(self.binary), sha256=hashlib.sha256(b'worker').hexdigest()),
+                             clock=dict(mode='accelerated', heartbeatPermit='fixture-secret-do-not-archive'),
+                             workers=[dict(command=cmd[2], request='fixture-secret-do-not-archive') for cmd in self.workers])
+        self.path = self.root / 'worker-1.stdout'
+
+    def prepare(self, report=None):
+        return PaidInferenceTiming(self.root / 'timing', self.workers, fleet=self.manifest, report=report)
+
+    def test_record_stopped_miner_without_early_award_exit(self):
+        timing = self.prepare()
+        self.assertEqual(list(timing.configs), [1])
+        retained = (self.root / 'manifest.json').read_text()
+        self.assertNotIn('fixture-secret-do-not-archive', retained)
+        self.assertEqual(json.loads(retained)['workers'][1], dict(command='mine-paid-series'))
+        packet = dict(registrationKey='3'*128, close='4'*128, descriptor='5'*128, slot=1, attempt='a'*64,
+                      targetHex='00'+'8'*64, result=dict(outcome='ticket_misses_target', target='00'+'8'*64,
+                      ticket='9'*64, transactions=[], signature='fixture-secret-do-not-archive'))
+        original = dict(outcome='original_included', claim='1'*128, originalBlock='2'*128, execClose='3'*128,
+                        slot=0, deadline=10, certificate='4'*128, sink='5'*128, selectedParent='6'*128,
+                        stateRoot='7'*128, request='fixture-secret-do-not-archive')
+        raw = ''.join(json.dumps(r)+'\n' for r in [dict(secret='fixture-secret-do-not-archive'), packet, original])
+        proc = Mock(pid=42, stdout=io.BytesIO(raw.encode()))
+        self.assertIs(timing.start(1, self.workers[1], Mock(return_value=proc)), proc)
+        timing.check_capture(stopped=True)
+        started = json.loads((self.root / 'worker-1-started.json').read_text())
+        self.assertEqual((started['pid'], started['index'], started['sourceCommit']), (42, 1, 'b'*40))
+        self.assertEqual(started['timingConfig'], str(self.root / 'timing/miner-1.json'))
+        self.assertNotIn('fixture-secret-do-not-archive', self.path.read_text())
+        miss, included = map(json.loads, self.path.read_text().splitlines())
+        self.assertEqual(miss['result']['ticket'], packet['result']['ticket'])
+        self.assertEqual(included['claim'], original['claim'])
+        self.assertFalse((self.root / 'award-report.json').exists())
+
+    def test_same_manifest_allowed_and_no_overwrite(self):
+        path = self.root / 'manifest.json'
+        path.write_text('{}')
+        with self.assertRaises(ValueError):
+            self.prepare()
+        raw = json.dumps(self.manifest)
+        path.write_text(raw)
+        with self.assertRaises(ValueError):
+            self.prepare(self.root / 'other.json')
+        self.prepare(self.root / 'award-report.json')
+        self.assertEqual(path.read_text(), raw)
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_late_start_collision_reaps_worker(self):
+        timing = self.prepare()
+        path = self.root / 'worker-1-started.json'
+        path.write_bytes(b'prior')
+        proc = Mock(pid=10, stdout=io.BytesIO())
+        proc.poll.return_value = None
+        with self.assertRaises(FileExistsError):
+            timing.start(1, self.workers[1], Mock(return_value=proc))
+        proc.terminate.assert_called_once()
+        proc.wait.assert_called_once()
+        self.assertEqual(path.read_bytes(), b'prior')
+        self.assertFalse(self.path.exists())
+
+    def test_truncated_stdout_never_becomes_stopped_evidence(self):
+        timing = self.prepare()
+        proc = Mock(pid=10, stdout=io.BytesIO(b'{"outcome":'))
+        timing.start(1, self.workers[1], Mock(return_value=proc))
+        with self.assertRaises(ValueError):
+            timing.check_capture(stopped=True)
+        self.assertFalse(self.path.exists())
 
 
 class PaidCadence(unittest.TestCase):

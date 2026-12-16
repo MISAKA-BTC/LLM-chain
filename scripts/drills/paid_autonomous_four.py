@@ -1051,6 +1051,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                 roles.append(subprocess.Popen(command, stdout=capture))
         while True:
             healthy()
+            if timing and 'fleetRoots' in pin:
+                timing.check_capture()
             if reorg is not None:
                 reorg.sample()
             if restart is not None:
@@ -1117,6 +1119,8 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         result['workerStartBlock'] = baseline
                     if timing:
                         result['paidInferenceTiming'] = timing.report(evidence, pin['chainClockMode'])
+                        if 'fleetRoots' in pin:
+                            result.update(clockMode=pin['chainClockMode'], timingSourceCommit=pin['build']['sourceCommit'])
                     if admission is not None:
                         result['workerStartAdmission'] = admission
                     if multiple:
@@ -1204,7 +1208,7 @@ if __name__ == '__main__':
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--award-report', type=Path, help='save four-node evidence after one verified pair per named model (one pair for legacy manifests)')
     parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
-                        help='measure two fresh awarded jobs on the local monotonic clock (no duration limit)')
+                        help='measure fresh jobs on the local monotonic clock. With fleetRegistry use DIR/timing, optionally with --award-report DIR/award-report.json')
     parser.add_argument('--fresh-awards', action='store_true',
                         help='require both EXEC registrations and Originals after the common worker-start block')
     parser.add_argument('--restart-miner', type=int, metavar='WORKER_INDEX',
@@ -1216,8 +1220,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.award_report and args.mode != 'run':
         parser.error('--award-report requires run')
-    if args.inference_timing:
-        args.fresh_awards = True
+    if args.inference_timing and args.mode != 'run':
+        parser.error('--inference-timing requires run')
     if args.fresh_awards and not args.award_report:
         parser.error('--fresh-awards requires --award-report')
     if args.restart_miner is not None and not args.award_report:
@@ -1226,7 +1230,12 @@ if __name__ == '__main__':
         parser.error('--require-reorg requires --award-report')
     if args.delay_builder and not args.award_report:
         parser.error('--delay-builder requires --award-report')
-    pin, nodes, specs, workers, award_workers, review = prepare(read(args.manifest))
+    manifest = read(args.manifest)
+    if args.inference_timing:
+        if not args.award_report and 'fleetRegistry' not in manifest:
+            parser.error('--inference-timing requires --award-report outside fleet mode')
+        args.fresh_awards = bool(args.award_report)
+    pin, nodes, specs, workers, award_workers, review = prepare(manifest)
     if args.mode == 'inspect':
         print(json.dumps(pin, indent=2))
     else:
@@ -1235,5 +1244,12 @@ if __name__ == '__main__':
             parser.error('--delay-builder must name an award worker')
         delay = BuilderRpcDelay(*args.delay_builder, workers) if args.delay_builder else None
         reorg = BranchChanges(args.require_reorg, nodes) if args.require_reorg is not None else None
-        timing = PaidInferenceTiming(args.inference_timing, workers) if args.inference_timing else None
-        supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing)
+        timing = None
+        if args.inference_timing:
+            timing = PaidInferenceTiming(args.inference_timing, workers,
+                                         fleet=manifest if 'fleetRoots' in pin else None, report=args.award_report)
+        try:
+            supervise(pin, nodes, specs, workers, award_workers, review, args.award_report, restart, delay, reorg, args.fresh_awards, timing)
+        finally:
+            if timing and 'fleetRoots' in pin:
+                timing.check_capture(stopped=True)

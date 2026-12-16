@@ -1,23 +1,123 @@
 """Measure ordinary local paid-miner inference against the four-node award review."""
 from collections import defaultdict
+from concurrent.futures import Future
 import json
 import hashlib
 import os
+from pathlib import Path
+import re
+import subprocess
+from threading import Thread
 import time
 
 from protected_claim_observation import require
 from rfc12_acceptance_observe import sha256_file
 
 
+def _exclusive(path):
+    return open(path, 'xb', opener=lambda name, flags: os.open(name, flags, 0o600))
+
+
+def _save(path, data):
+    with _exclusive(path) as stream:
+        stream.write(json.dumps(data, sort_keys=True).encode() + b'\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _public_record(line):
+    # Do not archive the full miner packet, signed transactions, arguments or stderr.
+    if not line.startswith(b'{'):
+        return None
+    packet = json.loads(line)
+    def fields(names, numbers):
+        out = {k: packet[k] for k in names}
+        require(all(isinstance(x, str) and re.fullmatch('[0-9a-f]{128}', x) for x in out.values()),
+                'invalid miner observation digest')
+        for key in numbers:
+            value = packet[key]
+            require(type(value) is int and 0 <= value < 2**64, 'invalid miner observation number')
+            out[key] = value
+        return out
+
+    if packet.get('outcome') == 'original_included':
+        return dict(fields(('claim', 'originalBlock', 'execClose', 'certificate', 'sink', 'selectedParent', 'stateRoot'),
+                           ('slot', 'deadline')), outcome='original_included')
+    if packet.get('outcome') == 'ticket_misses_target':
+        packet = packet['record']
+    result = packet.get('result')
+    if not isinstance(result, dict) or result.get('outcome') != 'ticket_misses_target':
+        return None  # A recovered miss without a new execution has no result packet.
+    out = fields(('registrationKey', 'close', 'descriptor'), ('slot',))
+    require(result['transactions'] == [] and packet['targetHex'] == result['target']
+            and re.fullmatch('[0-9a-f]{66}', result['target']) and re.fullmatch('[0-9a-f]{64}', result['ticket'])
+            and re.fullmatch('[0-9a-f]{64}', packet['attempt']), 'invalid miner miss')
+    return dict(out, targetHex=packet['targetHex'], attempt=packet['attempt'],
+                result={k: result[k] for k in ('outcome', 'ticket', 'target', 'transactions')})
+
+
+def _capture(source, output, path, done):
+    # Only publish a stopped, complete stream. A lost writer or a truncated
+    # line must leave the required .stdout absent for the offline reader.
+    try:
+        with source, output:
+            while line := source.readline((16 << 20) + 1):
+                require(len(line) <= 16 << 20 and line.endswith(b'\n'), 'incomplete or oversized miner stdout')
+                row = _public_record(line)
+                if row is not None:
+                    output.write(json.dumps(row).encode() + b'\n')
+                    require(output.tell() <= 16 << 20, 'oversized stopped miner stdout')
+            output.flush()
+            os.fsync(output.fileno())
+        os.link(output.name, path)
+        os.unlink(output.name)
+    except BaseException as exc:
+        done.set_exception(exc)
+    else:
+        done.set_result(None)
+
+
 class PaidInferenceTiming:
-    def __init__(self, directory, workers):
+    def __init__(self, directory, workers, *, fleet=None, report=None):
+        self.captures = []
+        self.fleet = fleet
+        if fleet is not None:
+            root = directory.parent.resolve(strict=True)
+            require(directory.name == 'timing' and root.is_dir() and not directory.parent.is_symlink()
+                    and not os.path.lexists(directory), 'expected a new timing directory in a dedicated run directory')
+            require(report is None or (report.name == 'award-report.json' and report.parent.resolve(strict=True) == root),
+                    'fleet award report must be award-report.json beside timing')
+            require(not os.path.lexists(root / 'award-report.json'), 'stale fleet award report')
+            binary = fleet['workerBinary']
+            require(len(workers) == len(fleet['workers']) <= 256 and
+                    Path(binary['path']).resolve(strict=True) == Path(workers[0][0]).resolve(strict=True)
+                    and sha256_file(workers[0][0]) == binary['sha256'], 'changed fleet worker identity')
+            for i, worker in enumerate(fleet['workers']):
+                if worker['command'] == 'mine-paid-series':
+                    for suffix in ('-started.json', '.stdout', '.stdout.partial'):
+                        require(not os.path.lexists(root / f'worker-{i}{suffix}'), 'existing miner evidence')
+            # Never copy launch inputs such as a heartbeat permit or fee authorizations.
+            canonical = json.dumps(fleet, sort_keys=True).encode()
+            public = dict(genesis=fleet['genesis'], sourceCommit=fleet['sourceCommit'],
+                          consensusParamsId=fleet['consensusParamsId'], clock=dict(mode=fleet['clock']['mode']),
+                          workerBinary=dict(path=binary['path'], sha256=binary['sha256']),
+                          workers=[dict(command=w['command']) for w in fleet['workers']],
+                          launchManifestCanonicalSha256=hashlib.sha256(canonical).hexdigest())
+            path = root / 'manifest.json'
+            if os.path.lexists(path):
+                require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 4 << 20
+                        and json.dumps(json.loads(path.read_bytes()), sort_keys=True).encode() in
+                        (canonical, json.dumps(public, sort_keys=True).encode()), 'different worker evidence manifest')
+            else:
+                _save(path, public)
         directory.mkdir(mode=0o700)
         self.directory = directory.resolve()
         self.configs = {}
         self.pids = {}
         self.binary = sha256_file(workers[0][0])
         for index, command in enumerate(workers):
-            if 'mine-paid-series' not in command:
+            miner = fleet['workers'][index]['command'] == 'mine-paid-series' if fleet is not None else 'mine-paid-series' in command
+            if not miner:
                 continue
             node = f'miner-{index}'
             config = self.directory / f'{node}.json'
@@ -28,9 +128,41 @@ class PaidInferenceTiming:
 
     def start(self, index, command, popen):
         config = self.configs[index]
-        proc = popen(command, env=dict(os.environ, PALW_RUNTIME_EVENTS_CONFIG=str(config)))
+        env = dict(os.environ, PALW_RUNTIME_EVENTS_CONFIG=str(config))
+        if self.fleet is None:
+            proc = popen(command, env=env)
+        else:
+            root = self.directory.parent
+            path = root / f'worker-{index}.stdout'
+            output = _exclusive(path.with_suffix('.stdout.partial'))
+            proc = None
+            try:
+                proc = popen(command, env=env, stdout=subprocess.PIPE)
+                _save(root / f'worker-{index}-started.json', dict(index=index, pid=proc.pid, binarySha256=self.binary,
+                      sourceCommit=self.fleet['sourceCommit'], executable=self.fleet['workerBinary']['path'],
+                      timingConfig=str(config)))
+                done = Future()
+                Thread(target=_capture, args=(proc.stdout, output, path, done), daemon=True).start()
+                self.captures.append(done)
+            except BaseException:
+                if proc is not None:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    proc.stdout.close()
+                output.close()
+                raise
         self.pids[config.stem].add(proc.pid)
         return proc
+
+    def check_capture(self, *, stopped=False):
+        for done in self.captures:
+            if stopped or done.done():
+                done.result(timeout=10)
 
     def _observations(self):
         return read_observations(self.directory, self.pids, self.binary)
