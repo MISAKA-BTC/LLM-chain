@@ -253,9 +253,10 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
     native = vesting["native"]
     need(vesting["available"] is True and native["available"] is True,
          "chain-wide reward accounting unavailable")
+    need(type(checkpoint["daa"]) is int and type(native["tipDaa"]) is int
+         and native["tipDaa"] == checkpoint["daa"], "vesting evaluation point differs")
     if expected_next_daa is not None:
-        need(type(native["tipDaa"]) is int and native["tipDaa"] == checkpoint["daa"]
-             and type(native["nextDaa"]) is int and native["nextDaa"] == expected_next_daa,
+        need(type(native["nextDaa"]) is int and native["nextDaa"] == expected_next_daa,
              "vesting evaluation point differs")
     exact_hex(vesting["stateRoot"], 128, "reward accounting state root")
     totals = {}
@@ -269,6 +270,11 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
             need(isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]*", value),
                  f"invalid smallest-unit amount for {key}")
             totals[key] = value
+    # The latched rows are a subset of live vesting, not another debit.
+    accounted = ("movedSompi", "burnedSompi", "liveSompi")
+    need(all(len(totals[k]) <= 39 and int(totals[k]) < 1 << 128 for k in (*accounted, "createdSompi"))
+         and int(totals["createdSompi"]) == sum(int(totals[k]) for k in accounted),
+         "native vesting counters do not conserve assets")
     counts = {}
     for source, fields in (
         (vesting, ("lockedSources", "execRowsTotal")),
@@ -280,11 +286,16 @@ def economic_snapshot(rpc, checkpoint, *, expected_next_daa=None):
             counts[key] = value
     # Query the complete prefix to include pending anchors older than the tip.
     settlement = rpc.call("getPalwSettlement", dict(daaScore=0))
-    need(settlement["available"] is True and settlement["sinkDaa"] == checkpoint["daa"]
+    need(settlement["available"] is True and type(settlement["sinkDaa"]) is int
+         and settlement["sinkDaa"] == checkpoint["daa"] and type(settlement["daaScore"]) is int
          and settlement["daaScore"] == 0, "settlement did not originate at the pinned sink")
     frontier = {key: settlement[key] for key in (
         "safeFrontierDaa", "safeFrontierBlueScore", "settled", "depth", "depthIsLowerBound",
         "pendingAnchors", "uncertifiedFinalAnchors")}
+    need(all(type(frontier[k]) is bool for k in ("settled", "depthIsLowerBound"))
+         and all(type(frontier[k]) is int and 0 <= frontier[k] < 1 << 64 for k in
+                 ("safeFrontierDaa", "safeFrontierBlueScore", "depth", "pendingAnchors", "uncertifiedFinalAnchors"))
+         and frontier["safeFrontierDaa"] <= checkpoint["daa"], "invalid settlement frontier")
     if settlement.get("dnsRetiredAt") is not None:
         snapshot = settlement["nativeSettlement"]
         frontier["dnsRetiredAt"] = settlement["dnsRetiredAt"]

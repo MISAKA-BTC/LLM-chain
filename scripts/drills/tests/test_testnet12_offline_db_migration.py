@@ -12,6 +12,33 @@ from testnet12_migration_copy import prepare
 
 
 class OfflineMigration(unittest.TestCase):
+    def test_snapshot_rejects_stale_and_nonconserving_reads_even_without_next_daa(self):
+        from unittest.mock import Mock
+        native = dict(available=True, tipDaa=42, liveRows=1, latchedRows=0, reporterPendingRows=0,
+                      reporterAwardedRows=0, createdSompi="11", movedSompi="5", burnedSompi="2",
+                      liveSompi="4", latchedSompi="0")
+        vesting = dict(available=True, stateRoot="ab"*64, outstandingSompi="4", lockedSources=0,
+                       execRowsTotal=0, execSliceSompi="0", execKernelFeeSompi="0",
+                       reporterPendingSompiOfQuery="0", reporterAwardedSompiOfQuery="0")
+        settlement = dict(available=True, sinkDaa=42, daaScore=0, safeFrontierDaa=18, safeFrontierBlueScore=98,
+                          settled=True, depth=0, depthIsLowerBound=True, pendingAnchors=2, uncertifiedFinalAnchors=1)
+
+        def read(amounts, frontier):
+            rpc = Mock()
+            rpc.call.side_effect = [dict(vesting, native=native | amounts), settlement | frontier]
+            return migration.economic_snapshot(rpc, {"daa": 42})
+
+        self.assertEqual(read({}, {})["amounts"]["liveSompi"], "4")
+        for change in (dict(tipDaa=41), dict(createdSompi="12"), dict(burnedSompi="1"),
+                       dict(movedSompi="6"), dict(liveSompi="5"),
+                       dict(createdSompi=str(2**128), movedSompi=str(2**128 - 6))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read(change, {})
+        for change in (dict(daaScore=False), dict(sinkDaa=42.0), dict(safeFrontierDaa=43),
+                       dict(pendingAnchors=-1), dict(settled=1), dict(depthIsLowerBound=0)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read({}, change)
+
     def test_archive_preflight_uses_effective_ancestor_and_available_memory(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
