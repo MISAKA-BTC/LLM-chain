@@ -39,7 +39,7 @@
     ]
   },
   "rust": {
-    "status": "in progress",
+    "status": "passed selected Linux tests and type check only",
     "filters": [
       "double_spend",
       "quote_matches_reference_grid_and_conserves_assets",
@@ -55,7 +55,188 @@
       "both_capacity_readers_charge_signed_supply_and_preserve_old_overlaps",
       "public_minimal_funded_original_survives_checkpoint_rollback_and_redo",
       "pq_fence"
+    ],
+    "buildFlags": "locked offline -j 2, no incremental, dev debug=0, EVM, static RocksDB/Snappy archives reused from pinned build",
+    "probeSha256": "f83aab1937459443e112a147495f1a8d229c717cc4ef24654a017968fcbbcecc",
+    "executables": {
+      "kaspa_consensus_core-194b8e4c22ab4f2b": "ea547839684be2438c513772b21e6a88e5186c6d363c931d5133bb71f91d5b03",
+      "kaspa_consensus-ad260ac4211e788f": "5268007f914a977c94dae426a6220b3f35647b5fd5635a8a167efb970ce99f76",
+      "kaspa_mining-15c6bf42fa6109e3": "595ccb6b1d6d3200bc30570e0f1df883cc05907f760dbf8c441725dc0f8c7783"
+    },
+    "main": {
+      "exit": 0,
+      "scriptSha256": "0b096bda58f109e48a75056c2e66bb118f084ea019ae760ceef0c9429d9b6a10",
+      "logSha256": "c2f52891d133603d64ce313be1ef373e34108476049b775c0c5ec78e56aeb7a1",
+      "tests": [
+        "pipeline::virtual_processor::tests::rfc9_redemption_v4::rfc9_c5_v3_is_unchanged_and_a_v3_and_a_v4_spend_of_one_quantum_are_one_double_spend",
+        "config::params::common_role_release_v2::tests::explicit_role_release_changes_only_the_adopted_schedule_and_fork",
+        "config::params::common_role_release_v2::tests::missing_wrong_or_replaced_release_pins_are_not_accepted",
+        "config::params::pq_fence::market::tests::market_close_deferred_refund_must_be_queued_once_for_the_original_payer",
+        "config::params::pq_fence::market::tests::market_close_matches_the_parent_evm_queue_and_committed_system_ops",
+        "config::params::pq_fence::market::tests::market_close_rejects_truncated_acceptance_and_detached_coinbase",
+        "config::params::pq_fence::market::tests::market_close_requires_the_complete_sale_and_fee_prefix_and_its_next_acceptance",
+        "config::params::pq_fence::precut::tests::precut_native_consent_and_frozen_balance",
+        "config::params::pq_fence::tests::compiled_cut_installs_both_fields_atomically_and_binds_the_exact_profile",
+        "config::params::pq_fence::tests::normal_t12_config_refuses_unpinned_pq_even_with_matching_params",
+        "config::params::pq_fence::tests::pq_fence_checks_the_restored_parent_and_never_relabels_unpaid_assets",
+        "config::params::pq_fence::tests::pq_fence_holds_on_missing_or_incomplete_order_reconciliation_even_when_pinned",
+        "config::params::pq_fence::tests::pq_fence_rechecks_parent_on_each_crossing_and_rejects_foreign_receipts",
+        "config::params::pq_fence::tests::pq_fence_rejects_cross_profile_changes_and_incomplete_inventory",
+        "config::params::pq_fence::tests::pq_fence_rejects_rosters_that_cannot_carry_one_block_of_v1_recovery_signatures",
+        "config::params::pq_fence::tests::pq_quorum_cost_uses_real_pair_sizes_and_fails_on_overflow",
+        "palw_fp_admission_v3::tests::item_2_quantum_range_and_double_spend",
+        "palw_model_market_v1::moe3::tests::quote_matches_reference_grid_and_conserves_assets",
+        "palw_state_v2::gc2_certification::tests::gc2_selected_publication_reorg_keeps_observed_head_and_reverts_economic_receipt",
+        "palw_state_v2::gc2_protocol_profile::minimal_activation_tests::public_minimal_funded_original_survives_checkpoint_rollback_and_redo",
+        "palw_state_v2::tests::court_deadline_workspace_v2::actual_court_timeout_capacity_refuses_before_copies_or_verdict_and_retry_keeps_original_outcome",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::a_final_kernel_claim_verifies_its_slice_and_the_root_settles_once_with_capped_legs",
+        "palw_state_v2::tests::exec_v2_fold_v1::amendment_1::common_role_release_v2_keeps_the_original_recovery_and_never_debits_twice",
+        "palw_state_v2::tests::exec_v2_fold_v1::the_root_settles_once_at_final_and_the_allocation_is_conserved_against_a_session_free_twin",
+        "palw_state_v2::tests::paid_claim_trap_v1::past_both_fences_a_release_settles_once_and_never_twice",
+        "palw_state_v2::tests::settlement_liability_v1::ordinary_verifier_fee_deadline_refund_late_verdict_and_replay_conserve_escrow",
+        "palw_tb1::stage_capacity::tests::both_capacity_readers_charge_signed_supply_and_preserve_old_overlaps",
+        "palw_tb1::vss_public::gc2::tests::gc2_vss_deadline_crossings_preserve_repeated_daa_and_semantic_parent",
+        "palw_tb1::winner_capacity::court_packing::tests::mixed_court_group_charges_every_axis_and_rejects_invalid_inputs",
+        "palw_tb1::winner_capacity::gc2_budget::conditional::tests::gc2_conditional_closed_intervals_and_every_resource_limit",
+        "manager_tests::tests::test_double_spend_in_mempool",
+        "manager_tests::tests::test_double_spend_with_block"
+      ],
+      "counts": [
+        {
+          "passed": 1,
+          "filtered": 1645,
+          "seconds": 22.4
+        },
+        {
+          "passed": 29,
+          "filtered": 6958,
+          "seconds": 15.03
+        },
+        {
+          "passed": 2,
+          "filtered": 144,
+          "seconds": 1.92
+        }
+      ]
+    },
+    "additional": {
+      "exit": 0,
+      "scriptSha256": "8c7588622eeef2bba29bb07ba951ba301a4ed7c9dbce8082e687b48a228d538f",
+      "logSha256": "f9588310b7ab6fe7775ee91b69342f1daa1e13d5253c757bc75fffa38fa82d25",
+      "tests": [
+        "config::params::mad2_first::tests::first_enrollment_cannot_share_another_fence",
+        "config::params::mad2_first::tests::first_enrollment_pins_the_predecessor_without_changing_its_identity",
+        "palw_state_v2::gc2_certification::tests::certified_trace_uses_first_threshold_block_across_repost_snapshot_and_reorg",
+        "palw_state_v2::gc2_protocol_profile::tests::public_profile_rows_require_exact_capability_across_restart_and_rollback",
+        "palw_state_v2::mad2_first::tests::first_enrollment_exact_boundary_cold_replay_undo_and_wrong_history",
+        "palw_state_v2::tests::claim_local_rewards_v1::rfc23s2_checkpoint_reorg_reverts_the_row_and_the_frontier",
+        "palw_state_v2::tests::settlement_once_v1::a_free_prompt_receipt_quantum_settles_once_even_if_its_spent_set_is_rewound",
+        "palw_state_v2::tests::settlement_once_v1::every_leg_family_settles_once_across_its_consumers"
+      ],
+      "counts": [
+        {
+          "passed": 8,
+          "filtered": 6979,
+          "seconds": 12.73
+        }
+      ]
+    },
+    "firstRecoveryAttempt": {
+      "exit": 1,
+      "reason": "Wrapper referenced its own missing status instead of extra.exit before running tests",
+      "logSha256": "ab7fd07bfa4da21da81c07382c896d2a6c163afb3cae1624cadf7ad3a78dc1a6"
+    },
+    "recovery": {
+      "exit": 0,
+      "scriptSha256": "e54cff2383fa68280544c777ad079dd093a2f34f24f28b51ab13fbd0729381a2",
+      "logSha256": "c31044aeaa66c1208b34b376085e490c0877d82f6abc467f2959aeade5862e50",
+      "tests": [
+        "palw_positive_court_v2::coordinator::recovery::tests::restart_preserves_all_panel_budgets_paid_once_and_resource_reservations",
+        "palw_state_v2::tests::a_delta_replays_to_the_same_child_and_reverts_to_the_same_parent",
+        "palw_state_v2::tests::a_disputed_claim_round_trips_through_the_snapshot_a_node_restarts_from",
+        "palw_state_v2::tests::a_refuted_claim_finalizes_on_its_own_clock_and_not_a_restarted_one",
+        "palw_state_v2::tests::a_reorg_through_deltas_equals_a_fresh_walk",
+        "palw_state_v2::tests::a_restart_between_every_block_changes_nothing",
+        "palw_state_v2::tests::fp_compute_pricing::audit_a_reorg_and_an_ibd_agree_with_a_fresh_walk_past_the_economic_bundle",
+        "palw_state_v2::tests::fp_reorg_by_delta_equals_building_the_winning_branch_fresh",
+        "palw_state_v2::tests::fp_spend_delta_replays_and_reverts_exactly"
+      ],
+      "counts": [
+        {
+          "passed": 9,
+          "filtered": 6978,
+          "seconds": 1.1
+        }
+      ]
+    },
+    "passed": 49,
+    "typeCheck": "cargo check --locked --offline --tests -p kaspad -p misaka-cli --features kaspad/evm",
+    "metrics": {
+      "peakSampledMemoryBytes": 11070410752,
+      "minSampledMemAvailable": 6059302912,
+      "minSampledDiskFree": 30289858560,
+      "samples": 605,
+      "lastCgroupCounters": {
+        "cpuSeconds": 8631.472034,
+        "io": {
+          "rbytes": 18613493760,
+          "wbytes": 20455751680
+        }
+      },
+      "intervalSeconds": 10,
+      "cacheOffloadFiles": 59,
+      "cacheOffloadBytes": 2152244498
+    },
+    "summary": [
+      "Finished `dev` profile [unoptimized] target(s) in 7.88s",
+      "Finished `test` profile [unoptimized] target(s) in 80m 18s",
+      "Finished `dev` profile [unoptimized] target(s) in 19m 21s"
     ]
   },
-  "initialArchiveSha256": "4a941dcd478002f97f54f98688c613deb0f8f695db45c0e13cf66499f3dd506a"
+  "initialArchiveSha256": "4a941dcd478002f97f54f98688c613deb0f8f695db45c0e13cf66499f3dd506a",
+  "supplementalDrills": {
+    "source": "b51c8f52c307860e0a0f751c00984f76bba24b3d",
+    "modules": [
+      "test_palw_fleet_pin",
+      "test_paid_model_admission_fleet",
+      "test_paid_autonomous_four",
+      "test_testnet12_runtime_imports",
+      "test_paid_model_settlement",
+      "test_testnet12_lifecycle_preflight",
+      "test_testnet12_session_verdict",
+      "test_testnet12_offline_db_migration",
+      "test_paid_inference_timing",
+      "test_paid_fleet_slots",
+      "test_paid_cycle_capacity"
+    ],
+    "attempts": [
+      {
+        "run": "drill01",
+        "archiveSha256": "bf8aa563b406ca7656437eb25cefcdbc984b7dd743a2f780e25bec673eb29065",
+        "logSha256": "908eebfaed35b178d14a4f472ac8cb8c269aa414d89bd3064ea898a9139ecbc1",
+        "exit": 1,
+        "tests": 163,
+        "result": "incomplete package: missing test_testnet12_dag_miner fixture and testnet12-cycle-capacity-qwen8b.json"
+      },
+      {
+        "run": "drill02",
+        "archiveSha256": "d556ce0e87e2a530b8a960acffbd8016865cd5b413fff5fe0626bf8ac1c2a7a5",
+        "logSha256": "d1f5375b6ac468ac394a16447f315c42b7b77c90f99308f2b904f44360073d49",
+        "exit": 0,
+        "tests": 171,
+        "result": "OK with both dependencies from the same source"
+      }
+    ]
+  },
+  "finalArchiveSha256": "e43ed084723f76a5da41f027cf61a2f2f51f99318a19883223a6e2855de619d6",
+  "scratchRelocation": {
+    "exit": 0,
+    "bytes": 3250127608,
+    "logSha256": "32658b628987f113a6fabb8b32efe9a57d6ee76284488e6503f07846b9405791",
+    "tmpfsFreeBefore": 5627400192,
+    "tmpfsFreeAfter": 8902819840,
+    "volumeFreeAfter": 205901533184,
+    "location": "same seat5 host, build cache only",
+    "verifiedBinaries": 3
+  }
 }
