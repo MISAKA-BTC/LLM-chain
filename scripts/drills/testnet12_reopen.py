@@ -79,7 +79,7 @@ def boundary(rpc):
 
 
 def snapshot(node, control, expected, claim_ids):
-    from testnet12_reopen_claims import snapshot as claims_snapshot
+    from testnet12_reopen_claims import compare_current, snapshot as claims_snapshot
 
     rpc = node.rpc
     cut = boundary(rpc)
@@ -97,10 +97,11 @@ def snapshot(node, control, expected, claim_ids):
     parent = dict(tip, parentStateRoot=tip["palwCommitment"])
     court = obligation_snapshot(control.read_committed_court_rows(rpc, parent))
     claims = claims_snapshot(rpc, tip, claim_ids)
+    inventory_views = compare_current(rpc, tip, claims)
     need(claims["virtualDaa"] == cut["virtualDaa"] and claims["nowDaa"] == now, "claim evaluation changed")
     need(node.tip(control) == tip and boundary(rpc) == cut, "changed observation cut")
     return dict(cut=cut, tip=tip, kernel=inventory, supply=supply, accounting=accounting,
-                parentCourt=court, claims=claims)
+                parentCourt=court, claims=claims, inventoryViews=inventory_views)
 
 
 def shutdown_trace(log):
@@ -197,7 +198,7 @@ def summarize(directory, labels, expected, original_claims):
                 kernelRows=state["kernel"]["totalRows"], kernelRowsSha256=state["kernel"]["rowsSha256"],
                 ledgerRoot=state["kernel"]["ledgerRoot"], auxRoot=state["kernel"]["auxRoot"],
                 historicalClaims=len(history["originals"]), historicalFinals=len(history["finals"]),
-                liveClaimReadsComplete=state["claims"]["complete"],
+                liveClaimReadsComplete=state["claims"]["complete"] and not state["inventoryViews"]["missing"],
                 safeFrontierDaa=state["accounting"]["settlement"]["safeFrontierDaa"],
                 supply=state["supply"], importState=state["cut"]["importState"],
                 allProcessWorkerTimingVerified=False, initialSyncVerified=False, liveQualification=False)

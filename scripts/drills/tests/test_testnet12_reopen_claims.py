@@ -199,3 +199,58 @@ class ReopenClaims(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExecutorInventory(unittest.TestCase):
+    def fixture(self):
+        class Live(Reader):
+            def reply(self, method, p):
+                if method == "getPalwClaims":
+                    assert p["includeTerminal"] and p["role"] == "executor"
+                    data = self.reply("getPalwClaimDetail", {"claimHex": h(3)})
+                    row = json.loads(data["viewJson"])["claim"]
+                    return dict(available=True, role=p["role"], bond=p["bond"], tipDaa=2120, truncated=False,
+                                vestingOnlyTruncated=False, claims=[row], vestingOnlyRows=[])
+                result = super().reply(method, p)
+                if method in ("getPalwClaimDetail", "getPalwCourtState"):
+                    doc = json.loads(result["viewJson"])
+                    doc.update(accusationPending=False, daSessions=[], courtSessions=[], dispute=None)
+                    if method == "getPalwClaimDetail":
+                        doc["claim"].update(openCourts=0, phaseDaa=2100, acceptedDaa=1800,
+                                            acceptedBlock=h(11), reservedSompi="9")
+                    else:
+                        doc["openCourts"] = 0
+                    result["viewJson"] = json.dumps(doc)
+                return result
+        rpc = Live()
+        return rpc, snapshot(rpc, rpc.tip, [h(3)])
+
+    def test_unchanged_executor_and_one_sided_inventory(self):
+        from testnet12_reopen_claims import compare_current
+        rpc, report = self.fixture()
+        output = compare_current(rpc, rpc.tip, report)
+        self.assertEqual(output["originalInCurrent"], [h(3)])
+        self.assertEqual(output["left"], [])
+        self.assertEqual(output["entered"], [])
+        report["parentCollections"]["claims"]["rowSha256"].clear()
+        self.assertEqual(compare_current(rpc, rpc.tip, report)["entered"], [h(3)])
+
+    def test_hidden_obligations_and_truncated_lists_are_not_complete(self):
+        from testnet12_reopen_claims import compare_current
+        for field in ("claim", "truncated", "vestingOnlyTruncated", "wrongPhase", "court"):
+            rpc, report = self.fixture()
+
+            def mutate(method, row):
+                if method == "getPalwClaims":
+                    if field == "claim":
+                        row["claims"].clear()
+                    elif field == "wrongPhase":
+                        row["claims"][0]["phase"] = "voided"
+                    elif field != "court":
+                        row[field] = True
+                if method == "getPalwCourtState" and field == "court":
+                    row["viewJson"] = json.dumps(dict(json.loads(row["viewJson"]), openCourts=1))
+
+            rpc.change = mutate
+            with self.subTest(field=field), self.assertRaises((RuntimeError, ValueError)):
+                compare_current(rpc, rpc.tip, report)

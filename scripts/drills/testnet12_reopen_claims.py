@@ -102,6 +102,8 @@ def snapshot(rpc, tip, claim_ids):
             registry = {k[:64].hex() + ":" + str(int.from_bytes(k[64:], "little")): v for k, v in rows.items()}
         else:
             parent[name]["originalRowSha256"] = {cid: rows.get(bytes.fromhex(cid)) for cid in ids}
+            if name == "claims":
+                parent[name]["rowSha256"] = {k.hex(): v for k, v in rows.items()}
             if name == "pending-payouts-v32":
                 # palw_vesting_payout_key_v1 queues the R-core+ Final producer
                 # leg separately. Neither lookup determines settlement.
@@ -150,3 +152,37 @@ def snapshot(rpc, tip, claim_ids):
     return dict(block=block, parentBlock=tip["parent"], virtualDaa=virtual, nowDaa=now,
                 parentCollections=parent, claims=claims, bonds=details, reserveBalances=reserve,
                 complete=not missing, missing=missing)
+
+
+def compare_current(rpc, tip, report):
+    """Compare both sides of the selected block without assuming they have the same IDs."""
+    current, vesting = {}, {}
+    for bond in sorted(report["bonds"]):
+        listing = rpc.call("getPalwClaims", dict(bond=bond, role="executor", includeTerminal=True, limit=0))
+        require(listing["available"] is True and listing["role"] == "executor" and listing["bond"] == bond
+                and unsigned(listing["tipDaa"]) == tip["daa"] and listing["truncated"] is False
+                and listing["vestingOnlyTruncated"] is False, "incomplete or moved executor inventory")
+        for field, target in (("claims", current), ("vestingOnlyRows", vesting)):
+            for row in listing[field]:
+                cid = hash64(row["claimId"])
+                require(row["executorBond"] == bond and cid not in current and cid not in vesting, "ambiguous executor claim")
+                target[cid] = row
+    parent_ids = set(report["parentCollections"]["claims"]["rowSha256"])
+    details, missing = {}, {}
+    for cid in sorted(parent_ids | current.keys()):
+        view = _claim(rpc, tip, cid, report["nowDaa"], missing)
+        details[cid] = view
+        if view["detail"] is None:
+            require(cid not in current, "executor inventory contains missing claim")
+            continue
+        row = view["detail"]["claim"]
+        require(cid in current and all(current[cid][field] == row[field] for field in
+                ("classId", "executorBond", "phase", "phaseDaa", "acceptedBlock", "acceptedDaa", "seats", "reservedSompi")),
+                "claim detail differs from executor inventory")
+        if view["court"]:
+            require(row["openCourts"] == view["court"]["openCourts"] and all(
+                view["detail"][field] == view["court"][field] for field in
+                ("accusationPending", "courtSessions", "daSessions", "dispute")), "different claim and Court obligations")
+    return dict(executors=current, vestingOnly=vesting, details=details, missing=missing,
+                entered=sorted(current.keys() - parent_ids), left=sorted(parent_ids - current.keys()),
+                originalInCurrent=sorted(report["claims"].keys() & current.keys()))

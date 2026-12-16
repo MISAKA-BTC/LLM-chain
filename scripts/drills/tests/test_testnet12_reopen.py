@@ -135,7 +135,7 @@ class ReopenEvidence(unittest.TestCase):
                               datadirIdentity=[1, 2])
                 state = dict(tip=tip, cut=dict(sink=tip["block"], importState=dict(importSessionEpoch=0)),
                              kernel=dict(totalRows=1, rowsSha256="c"*64, ledgerRoot="d"*128, auxRoot="e"*128),
-                             supply=dict(circulatingSompi=123), claims=dict(complete=False),
+                             supply=dict(circulatingSompi=123), claims=dict(complete=False), inventoryViews=dict(missing={}),
                              accounting=dict(settlement=dict(safeFrontierDaa=42)))
                 for key, value in {"-start": dict(pid=pid), "-ready": dict(pid=pid, sink=tip["block"]), "-exit": record,
                                    "-parent": parent, "-state": state, "-samples": {"sample": 2}, "-exec": [3],
