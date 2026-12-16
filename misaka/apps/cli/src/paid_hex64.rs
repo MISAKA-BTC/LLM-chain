@@ -634,7 +634,7 @@ fn prepare_offline(
     // No online reviewer means no suspension. Preserve the synchronous API even
     // inside a runtime, and fail closed if an offline path ever starts waiting.
     use std::task::{Context, Poll, Waker};
-    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None));
+    let mut preparation = Box::pin(prepare_with_tip(params, state, path, Request::load(path)?, pinned_block, clock, None, None, None, None));
     match preparation.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
         Poll::Pending => Err("offline HEX64 preparation unexpectedly requires asynchronous work".into()),
@@ -669,6 +669,60 @@ impl std::fmt::Display for MiningTemporarilyPaused {
 }
 impl std::error::Error for MiningTemporarilyPaused {}
 
+/// Merge parents can push a template across PANEL close before the selected
+/// tip rules out every child. Only the latter can expire the saved job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelClockWait {
+    first_blue: u64,
+    daa: u64,
+}
+impl std::fmt::Display for PanelClockWait {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("candidate reached PANEL close before the selected tip")
+    }
+}
+impl std::error::Error for PanelClockWait {}
+
+impl PanelClockWait {
+    pub fn new(tip_blue: u64, (blue, daa): (u64, u64), close: u64) -> Option<Self> {
+        let first_blue = tip_blue.checked_add(1)?;
+        (first_blue < close && blue >= close).then_some(Self { first_blue, daa })
+    }
+
+    // Only the slot check uses the lower bound. Never admit a packet or
+    // substitute an earlier DAA for any contract or funding check.
+    fn check(self, window: std::ops::Range<u64>, slot: impl FnOnce(u64) -> Result<(), &'static str>,
+        review: impl FnOnce(u64) -> Result<(), &'static str>) -> Result<(), &'static str> {
+        slot(self.first_blue)?;
+        if !window.contains(&self.daa) { return Err("Original intake closed"); }
+        review(self.daa)
+    }
+
+    pub fn review_winner(self, params: &Params, state: &PalwChainStateV2, registration: &ExecRegistration<'_>,
+        reference: Moe2AwardReference, close_daa: u64, producer: impl FnOnce() -> Result<PalwBondKeyV2, &'static str>,
+    ) -> Result<(), &'static str> {
+        let ExecRegistrationProfile::RegisteredPaidHex64 { accepted, descriptor, .. } = registration.profile else {
+            return Err("winner requires a registered HEX64 decoder");
+        };
+        if !registration.ticket_qualified_panel || state.tb1_hex64_descriptor(reference.close, accepted) != Some(descriptor) {
+            return Err("registration differs from the certified winner descriptor");
+        }
+        self.check(registration.open_daa..registration.deadline_exclusive_daa,
+            |blue| Qf1OriginalAdmission::check_certified_slot_open(state, reference.close, reference.slot, blue),
+            |daa| {
+                check_winner_funding(reference, state, daa, registration, close_daa)?;
+                let key = producer()?;
+                if paused_winner(params, state, registration, reference.close, daa, || Ok(key))? { return Ok(()); }
+                check_winner_horizons(registration, daa)?;
+                let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
+                    return Err("winner mining requires native state rules");
+                };
+                check_winner_intake_authority(state, &bundle.state, params.palw_current_protocol_cut(), daa,
+                    (registration.class_id, accepted, descriptor), key)
+            })
+    }
+}
+
 fn paused_window(winner: bool, window: std::ops::Range<u64>, daa: u64, paused: impl FnOnce() -> bool) -> bool {
     winner && window.contains(&daa) && paused()
 }
@@ -689,11 +743,7 @@ pub fn paused_winner(
     }) {
         return Ok(false);
     }
-    if let Some(policy) = registration.court_policy {
-        let quote = registration.quote.ok_or("missing winner funding quote")?;
-        policy.deadlines(daa, registration.deadline_exclusive_daa, quote.deadline)
-            .ok_or("Original too late for signed Court horizons")?;
-    }
+    check_winner_horizons(registration, daa)?;
     let kaspa_consensus_core::palw_mode_v2::PalwConsensusMode::ConsensusV2(bundle) = &params.palw_consensus_mode else {
         return Err("winner mining requires native state rules");
     };
@@ -703,6 +753,29 @@ pub fn paused_winner(
         return Err("paused winner producer cannot take this work");
     }
     Ok(true)
+}
+
+fn check_winner_horizons(registration: &ExecRegistration<'_>, daa: u64) -> Result<(), &'static str> {
+    if let Some(policy) = registration.court_policy {
+        let quote = registration.quote.ok_or("missing winner funding quote")?;
+        policy.deadlines(daa, registration.deadline_exclusive_daa, quote.deadline)
+            .ok_or("Original too late for signed Court horizons")?;
+    }
+    Ok(())
+}
+
+fn original_signing_bond<'a>(
+    state: &'a PalwChainStateV2, registration: &ExecRegistration<'_>, key: PalwBondKeyV2,
+    owner: &ml_dsa_87::MLDSA87KeyPair, producer: &ml_dsa_87::MLDSA87KeyPair,
+) -> Result<&'a kaspa_consensus_core::palw_state_v2::PalwBondStateV2, &'static str> {
+    let bond = state.bond(&key).ok_or("missing producer bond")?;
+    if owner.verification_key.as_slice() != registration.owner
+        || producer.verification_key.as_slice() != bond.pubkey.as_slice()
+        || bonded_beneficiary(&key, bond.payout_payload) != registration.beneficiary
+    {
+        return Err("Original signing authority differs");
+    }
+    Ok(bond)
 }
 
 fn check_candidate_sink(expected: Hash64, observed: Hash64) -> Result<(), Box<dyn std::error::Error>> {
@@ -1141,14 +1214,25 @@ async fn prepare_online_request(
     } else {
         InclusionClock::after(header.blue_score, header.daa_score)
     };
+    let mut panel_wait = None;
     let gc2_proposal = if matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. }) {
         let close = request.close_block.clone().open(state)?;
         let receipt = state.tb1_exec_close_receipt(close.hash()).ok_or("missing selected EXEC close")?;
         let (_, registration, _) = ExecCloseCarrier::read_accepted_registration(&close, &receipt, request.slot)
             .map_err(|_| "invalid selected EXEC registration")?;
+        // Check before requesting a GC2 proposal, which may already be
+        // unavailable for this template. Never defer a consumed slot.
+        if matches!(&request.operation, Operation::Mine { .. }) && registration.ticket_qualified_panel
+            && let Some(blue) = clock.earliest_blue
+            && blue > header.blue_score.saturating_add(1)
+            && let Some(point) = state.last_point()
+            && let Some(pair) = state.tb1_prepared_mining_pair(receipt.preparation, point.block)?
+        {
+            panel_wait = PanelClockWait::new(header.blue_score, (blue, clock.daa), pair.panel().close_blue_score);
+        }
         // A stopped model has no new work to propose. The certified
         // intake below still distinguishes a reversible hold from a refusal.
-        if registration.gc2_terms.is_some()
+        if panel_wait.is_none() && registration.gc2_terms.is_some()
             && state.model_mining_authorized_at_cut(registration.class_id, clock.daa, params.palw_current_protocol_cut())
         {
             use kaspa_rpc_core::api::rpc::RpcApi;
@@ -1169,7 +1253,7 @@ async fn prepare_online_request(
         } else { None }
     } else { None };
     Box::pin(prepare_with_tip(params, state, path, request, Some(header.hash), Some(clock), tip_body.as_ref(),
-        gc2_proposal.as_ref(), Some((client, header)))).await
+        gc2_proposal.as_ref(), Some((client, header)), panel_wait)).await
 }
 
 pub fn gc2_tip_mentions_slot(tip: &kaspa_consensus_core::block::Block, close: Hash64, slot: u64) -> bool {
@@ -1205,6 +1289,7 @@ async fn prepare_with_tip(
     clock: Option<InclusionClock>, tip_body: Option<&kaspa_consensus_core::block::Block>,
     gc2_proposal: Option<&kaspa_consensus_core::palw_gc2::runtime::WorkProposalV1>,
     online: Option<(&kaspa_wrpc_client::KaspaRpcClient, &kaspa_rpc_core::RpcHeader)>,
+    panel_wait: Option<PanelClockWait>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let point = state.last_point().ok_or("missing selected chain point")?;
     let chain = palw_network_domain_v2_for(params.net.to_string().as_bytes(), Some(params.genesis.hash)).as_bytes();
@@ -1221,7 +1306,7 @@ async fn prepare_with_tip(
     let clock = clock.unwrap_or_else(|| InclusionClock::after(point.blue_score, point.daa_score));
     let intake_daa = clock.daa;
     let preparing_original = matches!(&request.operation, Operation::Mine { .. } | Operation::Original { .. });
-    if preparing_original {
+    if preparing_original && panel_wait.is_none() {
         let earliest_blue = clock.earliest_blue.ok_or("no possible child blue score")?;
         Qf1OriginalAdmission::check_certified_slot_open(state, close.hash(), request.slot, earliest_blue)?;
     }
@@ -1263,6 +1348,20 @@ async fn prepare_with_tip(
                 || (gc2_profile.is_some() && gc2_tip_mentions_slot(tip, close.hash(), request.slot)))
         {
             return Err("selected tip already carries an Original for this EXEC slot; recheck its receipt on the next selected block".into());
+        }
+        if let Some(wait) = panel_wait {
+            let Operation::Mine { producer_bond, owner_seed, producer_seed, .. } = &request.operation else {
+                return Err("PANEL wait requires a certified mining request".into());
+            };
+            // Like a paused model, this is a reservation lookup only. No
+            // proposed attempt, inference, signature or packet is produced.
+            let reserved = Moe2AwardReference::for_slot(Hash64::default(), [0; 32], &slot);
+            let key = PalwBondKeyV2(*producer_bond);
+            wait.review_winner(params, state, &registration, reserved, close.header.daa_score, || Ok(key))?;
+            let owner = ml_dsa_87::generate_key_pair(seed(owner_seed)?);
+            let producer = ml_dsa_87::generate_key_pair(seed(producer_seed)?);
+            original_signing_bond(state, &registration, key, &owner, &producer)?;
+            return Err(wait.into());
         }
         if !(registration.open_daa..registration.deadline_exclusive_daa).contains(&intake_daa)
             || !state.model_mining_authorized_at_cut(registration.class_id, intake_daa, params.palw_current_protocol_cut())
@@ -1633,13 +1732,7 @@ async fn prepare_with_tip(
                 check_winner_intake_authority(state, &bundle.state, params.palw_current_protocol_cut(), intake_daa,
                     (registration.class_id, accepted, descriptor), key)?;
             }
-            let bond = state.bond(&key).ok_or("missing producer bond")?;
-            if owner.verification_key.as_slice() != registration.owner
-                || producer.verification_key.as_slice() != bond.pubkey.as_slice()
-                || bonded_beneficiary(&key, bond.payout_payload) != registration.beneficiary
-            {
-                return Err("Original signing authority differs".into());
-            }
+            let bond = original_signing_bond(state, &registration, key, &owner, &producer)?;
             let attribution = params.palw_qf1_supplier_attribution.filter(|p| close.header.daa_score >= p.from_daa && registration.court_policy.is_some());
             if supplier.is_some() != attribution.is_some() || (registration.local_evidence_policy.is_some() && supplier.is_none()) {
                 return Err("funded supplier offer differs from the registered Court policy".into());
@@ -2432,6 +2525,36 @@ pub fn hex(bytes: &[u8]) -> String {
 mod miner_funding_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn merge_candidate_alone_cannot_expire_a_paid_original() {
+        assert!(PanelClockWait::new(98, (99, 30), 100).is_none());
+        let wait = PanelClockWait::new(98, (100, 30), 100).unwrap();
+        assert!(PanelClockWait::new(98, (104, 30), 100).is_some());
+        assert!(PanelClockWait::new(99, (100, 30), 100).is_none());
+        assert!(PanelClockWait::new(u64::MAX, (u64::MAX, 30), u64::MAX).is_none());
+        let reason: Box<dyn std::error::Error> = wait.into();
+        assert!(reason.is::<PanelClockWait>());
+        assert!(!reason.is::<MiningTemporarilyPaused>());
+    }
+
+    #[test]
+    fn panel_clock_wait_preserves_used_slot_expiry_and_funding_errors() {
+        let wait = PanelClockWait::new(98, (100, 30), 100).unwrap();
+        assert_eq!(wait.check(29..31, |blue| {
+            assert_eq!(blue, 99);
+            Err("QF1 PANEL slot already has an Original")
+        }, |_| panic!("used slot")), Err("QF1 PANEL slot already has an Original"));
+        assert_eq!(wait.check(29..30, |_| Ok(()), |_| panic!("expired DAA")), Err("Original intake closed"));
+        assert_eq!(wait.check(31..32, |_| Ok(()), |_| panic!("before DAA opening")), Err("Original intake closed"));
+        for error in ["missing producer consent", "wrong winner funding", "inactive model"] {
+            assert_eq!(wait.check(29..31, |_| Ok(()), |daa| {
+                assert_eq!(daa, 30);
+                Err(error)
+            }), Err(error));
+        }
+        assert_eq!(wait.check(29..31, |_| Ok(()), |_| Ok(())), Ok(()));
+    }
 
     #[test]
     fn mining_pause_is_rechecked_only_inside_the_original_winner_window() {

@@ -30,6 +30,7 @@ pub(crate) mod gc2_panel;
 use crate::{CliError, CliResult, node::Ctx, exit, wallet};
 use kaspa_consensus_core::{Hash64, hashing::tx::hash, tx::Transaction};
 use kaspa_rpc_core::{RpcTransaction, api::rpc::RpcApi};
+use misaka_cli::paid_hex64::PanelClockWait;
 use misaka_palw_sdk::state_carriage_rpc::read_with_transport_retry;
 use serde::{Deserialize, Serialize};
 use std::{fs::File, path::Path};
@@ -2351,7 +2352,7 @@ async fn follow_registration_stage(ctx: &Ctx, stage: SignedStage, registration: 
             let packet = match mine_selected_registration(&node.client, &node.params, &view.state, authorization.clone(), &header, body).await {
                 Ok(packet) => packet,
                 Err(e) if e.is::<misaka_cli::paid_hex64::CandidateTipChanged>() => continue 'selected,
-                Err(e) if e.is::<misaka_cli::paid_hex64::MiningTemporarilyPaused>() => {
+                Err(e) if e.is::<misaka_cli::paid_hex64::MiningTemporarilyPaused>() || e.is::<PanelClockWait>() => {
                     waiting_attempt = Some(binding);
                     // Keep the certified binding. The template clock can move
                     // even while the selected sink remains unchanged.
@@ -2431,6 +2432,7 @@ async fn claim_service_ready(node: &wallet::NodeView, header: &kaspa_rpc_core::R
         "g14" => Gc2FenceView::G14 { claim: subject },
         _ => return Err(error("unknown conditional claim service")),
     };
+    if worker_sink(node).await? != header.hash { return Ok(false); }
     let response = gc2_fence_view(&node.client, header.hash, view).await.map_err(error)?;
     if !response.available { return Ok(false); }
     if response.view_json.len() > 2048 || response.now_daa != header.daa_score {
@@ -2448,10 +2450,17 @@ async fn claim_service_ready(node: &wallet::NodeView, header: &kaspa_rpc_core::R
     }
     let _: Hash64 = row["reservation"].as_str().ok_or_else(|| error("missing conditional reservation"))?.parse().map_err(error)?;
     if !row["open"].as_bool().ok_or_else(|| error("missing conditional claim status"))? {
-        return Err(CliError::new(exit::PAID_WINDOW_EXPIRED,
-            format!("conditional {kind} reservation closed before receipt on selected tip {}", header.hash)));
+        return closed_claim_service(kind, header.hash, worker_sink(node).await?);
     }
     row["free"].as_bool().ok_or_else(|| error("missing conditional claim capacity"))
+}
+
+// A stale close must not persist expired.json. All three followers re-read
+// the selected receipt on Ok(false), including G14 and saved Originals.
+fn closed_claim_service(kind: &str, reviewed: Hash64, observed: Hash64) -> Result<bool, CliError> {
+    if reviewed != observed { return Ok(false); }
+    Err(CliError::new(exit::PAID_WINDOW_EXPIRED,
+        format!("conditional {kind} reservation closed before receipt on selected tip {reviewed}")))
 }
 
 fn paused_original_producer(
@@ -2462,13 +2471,14 @@ fn paused_original_producer(
         .ok_or("missing winner producer consent")
 }
 
-// Only run this review for a possible pause, after checking the receipt and
-// current tip body. A negative result still needs the full submission review.
+// The selected receipt and current tip body were checked by the follower.
+// A negative result still needs the full submission review.
 fn paused_original(
     params: &kaspa_consensus_core::config::params::Params, state: &kaspa_consensus_core::palw_state_v2::PalwChainStateV2,
     registration: &kaspa_consensus_core::palw_tb1::exec_registration::ExecRegistration<'_>,
     job: kaspa_consensus_core::palw_model_market_v1::moe2::award_reference::Moe2AwardReference,
     close_daa: u64, chain: &[u8; 64], native: &[Transaction], original: &Transaction, clock: (u64, u64),
+    panel_wait: Option<PanelClockWait>,
 ) -> Result<bool, &'static str> {
     use kaspa_consensus_core::palw_model_market_v1::moe2::settlement::Moe2ExecSlot;
     use kaspa_consensus_core::palw_tb1::{
@@ -2476,16 +2486,27 @@ fn paused_original(
         qf1_original_carrier::{Qf1OriginalAdmission, Qf1OriginalCarrier, check_winner_funding, signing_id},
     };
     let (blue, daa) = clock;
-    Qf1OriginalAdmission::check_certified_slot_open(state, job.close, job.slot, blue)?;
-    misaka_cli::paid_hex64::paused_winner(params, state, registration, job.close, daa, || {
+    let producer = || {
         let carrier = Qf1OriginalCarrier::decode(&original.payload).map_err(|_| "invalid saved Original")?;
         let claim = signing_id(chain, &registration.key, job.slot, &job.attempt, carrier.body);
         let slot = Moe2ExecSlot { registration: registration.key, slot: job.slot, close: job.close,
             close_daa, quote: registration.quote.ok_or("missing Original funding quote")? };
         job.check_execution_slot(claim, job.attempt, &slot)?;
-        check_winner_funding(job, state, daa, registration, close_daa)?;
         let consent = producer_consent_message(chain, &registration.key, job.slot);
         paused_original_producer(native, state, registration.beneficiary, &consent)
+    };
+    if let Some(wait) = panel_wait {
+        let terms = kaspa_consensus_core::palw_tb1::qf1_original_carrier::winner_packet_terms(chain, native)?;
+        if terms != (job.claim, registration.deadline_exclusive_daa) {
+            return Err("saved winner differs from its signed claim or deadline");
+        }
+        wait.review_winner(params, state, registration, job, close_daa, producer)?;
+        return Ok(true);
+    }
+    Qf1OriginalAdmission::check_certified_slot_open(state, job.close, job.slot, blue)?;
+    misaka_cli::paid_hex64::paused_winner(params, state, registration, job.close, daa, || {
+        check_winner_funding(job, state, daa, registration, close_daa)?;
+        producer()
     })
 }
 
@@ -2562,7 +2583,7 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
         let body = qf1_source_body(&node, &live.state, tip).await?;
         if !(Qf1OriginalAdmission::tip_carries_slot(&chain.as_bytes(), &live.state, &close, job.slot, &body)
             || (gc2 && misaka_cli::paid_hex64::gc2_tip_mentions_slot(&body, job.close, job.slot))) {
-            if needs_panel_intake {
+            let panel_close = if needs_panel_intake {
                 let rounds = live.state.tb1_prepared_mining_pair(live_receipt.preparation, live.parent).map_err(error)?
                     .ok_or_else(|| error("missing Original intake schedule"))?;
                 if header.blue_score.saturating_add(1) >= rounds.panel().close_blue_score {
@@ -2574,18 +2595,25 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                     return Err(expired_mining_window("signed_original", serde_json::json!({"claim":job.claim,"close":job.close,"slot":job.slot}),
                         &header, live.parent, Some(rounds.panel().close_blue_score), None));
                 }
-            }
+                Some(rounds.panel().close_blue_score)
+            } else { None };
             Qf1OriginalAdmission::check_certified_slot_open(&live.state, job.close, job.slot, header.blue_score.saturating_add(1))
                 .map_err(error)?;
             // A closed GC2 service reservation remains terminal even during a pause.
             let service_ready = !gc2 || claim_service_ready(&node, &header, "original", registered_slot).await?;
+            let review_pause = |clock, panel_wait: Option<PanelClockWait>| {
+                if panel_wait.is_some() { check_reserved_supplier_spends(&live.state, &native)?; }
+                let original = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing Original"))?;
+                paused_original(&node.params, &live.state, &registration, job, close.header.daa_score,
+                    &chain.as_bytes(), &native, original, clock, panel_wait).map_err(error)
+            };
             let paused = if needs_panel_intake && (live.state.common_model_stopped(registration.class_id)
                 || live.state.retirement_review(registration.class_id).is_some_and(|review| review.active(header.daa_score))) {
                 let original = native.iter().find(|tx| tx.payload.starts_with(TAG)).ok_or_else(|| error("missing Original"))?;
                 let clock = lifecycle_inclusion_clock(&node, &header, original).await;
                 if worker_sink(&node).await? != tip { continue; }
-                paused_original(&node.params, &live.state, &registration, job, close.header.daa_score,
-                    &chain.as_bytes(), &native, original, clock?).map_err(error)?
+                let clock = clock?;
+                review_pause(clock, panel_close.and_then(|close| PanelClockWait::new(header.blue_score, clock, close)))?
             } else { false };
             if paused || !service_ready {
                 // Keep the original packet, certificate and acceptance pin.
@@ -2595,9 +2623,21 @@ async fn follow_original_stage(ctx: &Ctx, stage: SignedStage, registered_certifi
                 continue;
             }
             // The regular submission path checks current UTXOs and accepts exact mempool duplicates.
-            if let Err(e) = submit_selected_claim(ctx, &stage, tip, live.parent).await {
-                if worker_sink(&node).await? != tip { continue; }
-                return Err(e);
+            match submit_selected_packet(ctx, &stage, tip, live.parent, panel_close).await {
+                Ok(Submission::Complete) => (),
+                Ok(Submission::ReviewPanelClock(clock)) => {
+                    if worker_sink(&node).await? != tip { continue; }
+                    let wait = panel_close.and_then(|close| PanelClockWait::new(header.blue_score, clock, close))
+                        .ok_or_else(|| error("candidate differs from the reviewed PANEL window"))?;
+                    review_pause(clock, Some(wait))?;
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    last_tip = None;
+                    continue;
+                }
+                Err(e) => {
+                    if worker_sink(&node).await? != tip { continue; }
+                    return Err(e);
+                }
             }
         }
         last_tip = Some(tip);
@@ -2609,15 +2649,36 @@ pub async fn submit(ctx: &Ctx, path: &Path) -> CliResult {
     submit_stage(ctx, stage, false).await
 }
 
-// Callers bind the saved claim and stage-specific signed terms to this live
-// view before submission. All native acceptance checks run on the same bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum Submission {
+    Complete,
+    ReviewPanelClock((u64, u64)),
+}
+
+impl Submission {
+    fn require_complete(self) -> CliResult {
+        match self {
+            Self::Complete => Ok(()),
+            Self::ReviewPanelClock(_) => Err(CliError::new(exit::NOT_READY, "candidate reached PANEL close")),
+        }
+    }
+}
+
 async fn submit_selected_claim(ctx: &Ctx, stage: &SignedStage, tip: Hash64, parent: Hash64) -> CliResult {
+    submit_selected_packet(ctx, stage, tip, parent, None).await?.require_complete()
+}
+
+// Only an Original follower provides the PANEL close from this selected
+// parent. Other stages retain the ordinary bounded submission policy.
+async fn submit_selected_packet(
+    ctx: &Ctx, stage: &SignedStage, tip: Hash64, parent: Hash64, panel_close: Option<u64>,
+) -> Result<Submission, CliError> {
     let mut current = stage.clone();
     current.pinned_block = tip;
     current.source_parent = parent;
     // Revalidate against the live tip, but search acceptance from the original
     // signature review. Replacing both pins loses already accepted carriers.
-    submit_saved_from(ctx, &current, None, stage.pinned_block).await
+    submit_saved_from(ctx, &current, None, stage.pinned_block, panel_close).await
 }
 
 async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
@@ -2625,21 +2686,22 @@ async fn submit_saved_stage(ctx: &Ctx, stage: &SignedStage) -> CliResult {
 }
 
 async fn submit_saved_using(ctx: &Ctx, stage: &SignedStage, first: Option<&wallet::NodeView>) -> CliResult {
-    submit_saved_from(ctx, stage, first, stage.pinned_block).await
+    submit_saved_from(ctx, stage, first, stage.pinned_block, None).await?.require_complete()
 }
 
 async fn submit_saved_from(
     ctx: &Ctx, stage: &SignedStage, mut first: Option<&wallet::NodeView>, acceptance_pin: Hash64,
-) -> CliResult {
+    panel_close: Option<u64>,
+) -> Result<Submission, CliError> {
     let mut delays = [250, 500, 1000].into_iter();
     loop {
         // First send may share the authenticated connection. Transport retries
         // still reconnect, revalidate the profile and submit exactly the saved bytes.
         let result = match first.take() {
-            Some(node) => submit_connected(node, stage.clone(), true, acceptance_pin).await,
+            Some(node) => submit_connected(node, stage.clone(), true, acceptance_pin, panel_close).await,
             None => {
                 let node = wallet::connect(ctx).await?;
-                submit_connected(&node, stage.clone(), true, acceptance_pin).await
+                submit_connected(&node, stage.clone(), true, acceptance_pin, panel_close).await
             }
         };
         match result {
@@ -2655,7 +2717,7 @@ async fn submit_saved_from(
 async fn submit_stage(ctx: &Ctx, stage: SignedStage, require_pinned_tip: bool) -> CliResult {
     let node = wallet::connect(ctx).await?;
     let pin = stage.pinned_block;
-    submit_connected(&node, stage, require_pinned_tip, pin).await
+    submit_connected(&node, stage, require_pinned_tip, pin, None).await?.require_complete()
 }
 
 // A node can evict a carrier from its mempool before the accepting child
@@ -2848,6 +2910,12 @@ fn submission_report(group: &[Transaction], recovered_by_follower: bool) -> Opti
     (!recovered_by_follower).then(|| serde_json::json!({"transactionIds":group.iter().map(Transaction::id).collect::<Vec<_>>() }))
 }
 
+fn await_panel_clock(
+    reviewed_tip: Hash64, sink: Hash64, tip_blue: u64, clock: (u64, u64), panel_close: Option<u64>,
+) -> bool {
+    reviewed_tip == sink && panel_close.and_then(|close| PanelClockWait::new(tip_blue, clock, close)).is_some()
+}
+
 fn check_original_send_clock(
     reviewed_tip: Hash64, reviewed_clock: (u64, u64), sink: Hash64, clock: (u64, u64),
 ) -> CliResult {
@@ -2864,7 +2932,8 @@ fn check_original_send_clock(
 
 async fn submit_connected(
     node: &wallet::NodeView, stage: SignedStage, require_pinned_tip: bool, acceptance_pin: Hash64,
-) -> CliResult {
+    panel_close: Option<u64>,
+) -> Result<Submission, CliError> {
     check_paid_profile(node).await?;
     if stage.genesis != node.params.genesis.hash {
         return Err(error("signed stage belongs to another genesis"));
@@ -3061,6 +3130,12 @@ async fn submit_connected(
         let (live, header) = selected_carriage(&node, tip).await?;
         let close = qf1_source_body(&node, &live.state, reference.close).await?;
         let (blue, daa) = lifecycle_inclusion_clock(&node, &header, original_tx).await?;
+        if panel_close.is_some() && tip != stage.pinned_block {
+            return Err(error("selected tip changed before Original review; recheck the signed packet"));
+        }
+        if await_panel_clock(stage.pinned_block, tip, header.blue_score, (blue, daa), panel_close) {
+            return Ok(Submission::ReviewPanelClock((blue, daa)));
+        }
         let receipt = live.state.tb1_exec_close_receipt(reference.close).ok_or_else(|| error("missing selected EXEC close"))?;
         let (_, registration, _) = kaspa_consensus_core::palw_tb1::exec_close_carrier::ExecCloseCarrier::read_accepted_registration(
             &close, &receipt, reference.slot).map_err(|_| error("invalid selected EXEC registration"))?;
@@ -3403,7 +3478,7 @@ async fn submit_connected(
         if let Some(value) = submission_report(&native, recovered && require_pinned_tip) {
             println!("{value}");
         }
-        Ok(())
+        Ok(Submission::Complete)
     };
     if atomic_group {
         if selected_carrier_accepted(node, acceptance_pin, &native).await? {
@@ -3433,7 +3508,11 @@ async fn submit_connected(
             // Every carrier, including fee/support carriers, relies on the
             // Original's reviewed candidate. Reconciliation may have taken time.
             let clock = lifecycle_inclusion_clock(node, header, original_tx).await?;
-            check_original_send_clock(header.hash, *reviewed_clock, worker_sink(node).await?, clock)?;
+            let sink = worker_sink(node).await?;
+            if await_panel_clock(header.hash, sink, header.blue_score, clock, panel_close) {
+                return Ok(Submission::ReviewPanelClock(clock));
+            }
+            check_original_send_clock(header.hash, *reviewed_clock, sink, clock)?;
         }
         match node.client.submit_transaction(wire, false).await {
             Ok(actual) if actual == id => (),
@@ -3482,6 +3561,34 @@ async fn submit_connected(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn conditional_close_expires_only_on_the_reviewed_sink() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let other = Hash64::from_bytes([2; 64]);
+        for kind in ["original", "g14"] {
+            assert!(!closed_claim_service(kind, tip, other).unwrap());
+            assert_eq!(closed_claim_service(kind, tip, tip).unwrap_err().code, exit::PAID_WINDOW_EXPIRED);
+        }
+    }
+
+    #[test]
+    fn signed_original_revisits_candidate_close_without_reporting_a_send() {
+        let tip = Hash64::from_bytes([1; 64]);
+        let moved = Hash64::from_bytes([2; 64]);
+        let close = Some(100);
+        // A later carrier can encounter a different candidate under the same tip.
+        assert!(!await_panel_clock(tip, tip, 98, (99, 1), close));
+        assert!(await_panel_clock(tip, tip, 98, (100, 2), close));
+        assert_eq!(Submission::ReviewPanelClock((100, 2)).require_complete().unwrap_err().code, exit::NOT_READY);
+        assert!(!await_panel_clock(tip, tip, 98, (99, 2), close));
+        assert!(!await_panel_clock(tip, tip, 99, (100, 2), close));
+        assert!(!await_panel_clock(tip, tip, 98, (100, 2), None));
+        assert!(!await_panel_clock(tip, moved, 98, (100, 2), close));
+        assert_eq!(check_original_send_clock(tip, (99, 1), moved, (100, 1)).unwrap_err().code, exit::GENERIC);
+        assert_eq!(check_original_send_clock(tip, (99, 1), tip, (99, 2)).unwrap_err().code,
+            exit::PAID_SUBMISSION_UNCONFIRMED);
+    }
 
     #[test]
     fn paused_original_requires_one_valid_producer_consent() {
