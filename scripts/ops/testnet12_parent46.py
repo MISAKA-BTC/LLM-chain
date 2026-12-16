@@ -54,9 +54,12 @@ def sized(raw):
     return len(raw).to_bytes(8, "little") + raw
 
 
-def header_bytes(h, pre_pow):
-    # consensus/core/src/hashing/header.rs, expanded v2 RPC parents and algo 6.
-    require(h["version"] == 2 and h["powAlgoId"] == 6 and h["palwStateRoot"] != "0"*128, "unexpected header format")
+def header_bytes(h, pre_pow, *, heartbeat=False):
+    # Hash the expanded v2 RPC parents. The heartbeat fixture has no commitment bytes.
+    algo = 8 if heartbeat else 6
+    require(h["version"] == 2 and h["powAlgoId"] == algo and h["palwStateRoot"] != "0"*128, "unexpected header format")
+    if heartbeat:
+        require(not pre_pow and h["palwCommitment"] == [], "unexpected heartbeat commitment")
     levels = h["parentsByLevel"]
     raw = struct.pack("<HQ", 2, len(levels))
     for parents in levels:
@@ -64,11 +67,11 @@ def header_bytes(h, pre_pow):
         raw += struct.pack("<Q", len(parents)) + bytes.fromhex("".join(parents))
     raw += bytes.fromhex(h["hashMerkleRoot"] + h["acceptedIdMerkleRoot"] + h["utxoCommitment"])
     raw += struct.pack("<QIQBQQ", 0 if pre_pow else h["timestamp"], h["bits"], 0 if pre_pow else h["nonce"],
-                       6, h["daaScore"], h["blueScore"])
+                       algo, h["daaScore"], h["blueScore"])
     raw += sized(bytes.fromhex(h["blueWork"]).lstrip(b"\0"))
     raw += bytes.fromhex(h["pruningPoint"] + h["evmPayloadHash"] + h["evmCommitmentRoot"]
                          + h["overlayCommitmentRoot"] + h["palwStateRoot"])
-    return raw if pre_pow else raw + sized(bytes(h["palwCommitment"]))
+    return raw if pre_pow or heartbeat else raw + sized(bytes(h["palwCommitment"]))
 
 
 def job_ticket(h):
