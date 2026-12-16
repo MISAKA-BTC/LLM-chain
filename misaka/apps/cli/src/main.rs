@@ -1107,6 +1107,9 @@ enum MiningCmd {
         /// Review this outbox's selected reward receipts without signing or submitting.
         #[arg(long, conflicts_with = "inspect_authority", requires = "checkpoint")]
         inspect_rewards: bool,
+        /// Bind a four-peer read to the P2P identity observed on the matching JSON endpoint.
+        #[arg(long, requires = "inspect_rewards")]
+        expected_reward_peer: Option<String>,
         /// Inspect public prerequisites and the actual native close quote without keys or signatures.
         #[arg(long, conflicts_with_all = ["inspect_authority", "inspect_rewards"])]
         quote: bool,
@@ -4704,8 +4707,8 @@ async fn run_cli() -> std::process::ExitCode {
             paid_submission::panel_directions::sign(ctx, &authority).await
         }),
         #[cfg(unix)]
-        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, quote, checkpoint }) => Box::pin(async move {
-            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, quote, checkpoint).await
+        Command::Mining(MiningCmd::MinePaidSeries { manifest, outbox, inspect_authority, inspect_rewards, expected_reward_peer, quote, checkpoint }) => Box::pin(async move {
+            paid_submission::miner_series::run(ctx, &manifest, &outbox, inspect_authority, inspect_rewards, expected_reward_peer.as_deref(), quote, checkpoint).await
         }),
         #[cfg(unix)]
         Command::Mining(MiningCmd::MinePaidAssignment { assignment, request, mine_request, registration_output, original_output, panel_signers }) => Box::pin(async move {

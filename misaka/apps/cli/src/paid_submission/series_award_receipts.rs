@@ -12,6 +12,7 @@ use kaspa_consensus_core::{
     palw_tb1::qf1_original_carrier::TAG, tx::Transaction,
 };
 use serde_json::{Value, json};
+use kaspa_rpc_core::api::rpc::RpcApi;
 use std::{collections::HashSet, os::unix::fs::MetadataExt, path::Path};
 
 fn check_authority(saved: &Value, genesis: Hash64, manifest: Hash64, count: usize) -> CliResult {
@@ -122,6 +123,15 @@ fn missing_status(miss: bool, expired: bool, archive_pending: bool) -> Result<&'
     Ok(if miss { "missRecorded" } else if expired { "expiryRecorded" } else { "missingOriginal" })
 }
 
+async fn check_reward_peer(node: &wallet::NodeView, expected: Option<&str>) -> CliResult {
+    if let Some(peer) = expected {
+        if peer.is_empty() || node.client.get_info().await.map_err(error)?.p2p_id != peer {
+            return Err(error("paid reward endpoint differs from the reviewed observer"));
+        }
+    }
+    Ok(())
+}
+
 /// Re-read every local signed Original at a stable selected point. Missing
 /// receipts stay pending so a previous positive observation cannot hide a reorg.
 pub(super) async fn inspect(
@@ -131,6 +141,7 @@ pub(super) async fn inspect(
     manifest: Hash64,
     outbox: &Path,
     checkpoint: PaidCheckpointPin,
+    expected_peer: Option<&str>,
 ) -> CliResult {
     let authority = signing_journal::read::<Value>(&outbox.join("miner-series-authority.json"), 1 << 20)?;
     if let Some(saved) = &authority {
@@ -138,6 +149,7 @@ pub(super) async fn inspect(
     }
     let node = wallet::connect(ctx).await?;
     check_paid_profile(&node).await?;
+    check_reward_peer(&node, expected_peer).await?;
     if node.params.genesis.hash != series.genesis {
         return Err(error(
             "paid reward view differs from the authorized genesis",
@@ -236,7 +248,14 @@ pub(super) async fn inspect(
         let proposed = ExecCloseCarrier::decode(&tx.payload, usize::from(u16::MAX), limit)
             .map_err(|e| error(format!("invalid reward EXEC registration: {e:?}")))?;
         let slot_id = registration_resume::slot_attempt_id(&proposed, job.slot)?;
-        registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt }.check_recorded(&registration)?;
+        let slot_attempt = registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt };
+        if expected_peer.is_some() {
+            attempt.require_recorded(&registration)?;
+            slot_attempt.require_recorded(&registration)?;
+        } else {
+            // Historical single-series diagnostics predate the slot guard.
+            slot_attempt.check_recorded(&registration)?;
+        }
         let mut observation = json!({"index":index,"selector":authorization.assignment,"assignment":assignment,
             "originalSha256":digest,"claim":job.claim,"reservation":job.reservation,"close":job.close,
             "slot":job.slot,"registrationTxHash":registration_tx,"certificate":attempt.certificate,"expiryRecorded":expired});
@@ -354,6 +373,7 @@ pub(super) async fn inspect(
         }));
     }
     anchor.check(&node).await?;
+    check_reward_peer(&node, expected_peer).await?;
     if worker_sink(&node).await? != tip {
         return Err(error(
             "selected tip changed during paid reward confirmation",

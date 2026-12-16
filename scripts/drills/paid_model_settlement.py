@@ -1,0 +1,194 @@
+"""Read-only reward inspection of a named paid Devnet award pair per model.
+
+Call at a stable four-peer point. The existing native inspector authenticates
+signed jobs and selected receipts. The award report nominates claim IDs only.
+A matched settlement cannot attest to other jobs or to unattended operation.
+"""
+import argparse
+from contextlib import ExitStack, closing
+import json
+from pathlib import Path
+import subprocess
+
+from misaka_wrpc_json import PaidPeerRpc
+from paid_autonomous_four import checked_file, journal_digest, prepare, publish_review, read, required_pairs
+from paid_model_admission_fleet import BASE, pin
+from palw_fleet_pin import selected
+from protected_claim_observation import hash64, require, unsigned
+
+
+def amount(raw, bits=128):
+    require(isinstance(raw, str) and 0 < len(raw) <= 39 and raw.isascii() and raw.isdecimal()
+            and str(int(raw)) == raw, 'expected canonical decimal amount')
+    return unsigned(int(raw), bits)
+
+
+def compare_award(job, claim, award, parent_daa):
+    """Check continuity through economic maturity, preserving pending statuses."""
+    key = hash64(award['claim'])
+    require(job['claim'] == claim['claim'] == key and job['status'] == claim['status'],
+            'selected Claim or worker status differs')
+    require(unsigned(job['slot']) == unsigned(award['slot']) and all(
+        hash64(job[a]) == hash64(award[b]) for a, b in (
+            ('close', 'execClose'), ('reservation', 'reservation'), ('certificate', 'execCertificate'))),
+        'different selected EXEC, slot, certificate or reservation')
+    if claim['status'] != 'awarded':
+        return dict(claim=key, status=claim['status'], settled=False)
+    execution = claim['gc2Execution']
+    require(isinstance(execution, dict) and hash64(claim['originalBlock']) == hash64(award['original'])
+            and hash64(claim['awardBlock']) == hash64(award['award'])
+            and amount(execution['finalDaa'], 64) == unsigned(award['finalDaa'])
+            and all(hash64(execution[a]) == hash64(award[b]) for a, b in (
+                ('modelClass', 'model'), ('canonicalAttempt', 'canonicalAttempt'), ('g14Block', 'approval'),
+                ('finalMarker', 'finalMarker'), ('modelRoot', 'inventory'), ('decoder', 'descriptor'))),
+            'award differs from the original GC2 model, attempt, G14 or Final')
+    hash64(execution['executionContext'])
+    hash64(execution['workKey'])
+    reward = claim['gc2Reward']
+    status = reward['status']
+    report = dict(claim=key, status=status, settled=False, final=execution['finalMarker'],
+                  original=claim['originalBlock'], award=claim['awardBlock'])
+    if status != 'marketFilled':
+        return report
+    settlement = claim['gc2Settlement']
+    require(settlement['ticketConsumed'] is True and hash64(settlement['sourceBlock']) == hash64(award['source'])
+            and hash64(settlement['marketTerminalBlock']) == hash64(claim['marketTerminal'])
+            and unsigned(award['awardDaa']) <= amount(settlement['maturityDaa'], 64) <= parent_daa
+            and amount(claim['awardSompi'], 64) == unsigned(award['economics']['coinbase']) > 0,
+            'missing consumption or inconsistent maturity, source or award')
+    hash64(reward['certificateId'])
+    hash64(settlement['maturityBlock'])
+    economics = award['economics']
+    market = unsigned(economics['purchase']) + unsigned(economics['lpCash'])
+    require(amount(settlement['marketReserveDebitSompi'], 64) == market > 0,
+            'reserve debit differs from selected market legs')
+    if settlement['serviceDebitSompi'] is not None:
+        require(amount(settlement['serviceDebitSompi'], 64) > 0, 'empty service debit')
+    position = settlement['position']
+    atoms = amount(settlement['minerAtoms'])
+    require(atoms == amount(claim['positionAtoms']) > 0
+            and atoms + amount(settlement['lpAtoms']) == amount(settlement['grossAtoms']),
+            'POSITION allocation differs from selected credit')
+    # The native custody reader verifies the original service plan and
+    # debits. An observed balance may include earlier credits and later trades.
+    if position is not None:
+        require(amount(position['ownerAtoms']) <= amount(position['holderAtoms'])
+                and amount(position['issuedAtoms']) == sum(amount(position[k]) for k in
+                                                           ('inventoryAtoms', 'holderAtoms', 'retiredAtoms')),
+                'current POSITION supply differs')
+    return dict(report, settled=True, certificate=reward['certificateId'], settlement=settlement,
+                currentHoldings='OBSERVED' if position is not None else 'UNOBSERVED',
+                payout=claim['payout'], positionAtoms=atoms)
+
+
+def reconcile(snapshot, runs, reviews):
+    """runs contains (journal digest, authorized model sequence, four native quotes)."""
+    cp = snapshot['checkpoint']
+    peers = {n['peer'] for n in snapshot['nodes']}
+    require(len(peers) == len(snapshot['nodes']) == 4 and reviews and BASE not in reviews,
+            'expected four observers and named paid models')
+    retained, manifests = {}, set()
+    for digest, models, quotes in runs:
+        require(hash64(digest) not in manifests and len(quotes) == 4
+                and len({json.dumps(q, sort_keys=True, allow_nan=False) for q in quotes}) == 1,
+                'repeated series or different four-peer reward views')
+        manifests.add(digest)
+        q = quotes[0]
+        require(q['profileChecked'] is True and q['seriesAuthorityPresent'] is True and q['seriesManifest'] == digest
+                and all(hash64(q[a]) == hash64(cp[b]) for a, b in (
+                    ('genesis', 'genesis'), ('sink', 'block'), ('stateRoot', 'palwCommitment'),
+                    ('innerStateRoot', 'parentStateRoot'), ('stateParent', 'parent'))),
+                'reward read differs from pinned state or series')
+        require(len(q['seriesJobs']) == len(models), 'incomplete series job inventory')
+        by_id = {hash64(c['claim']): c for c in q['claims']}
+        require(len(by_id) == len(q['claims']), 'duplicate Claim within one series')
+        for index, job in enumerate(q['seriesJobs']):
+            require(unsigned(job['index']) == index, 'missing or reordered series job')
+            if 'claim' not in job:
+                require(job['status'] in ('missingOriginal', 'missRecorded', 'expiryRecorded'), 'missing series Claim')
+                continue
+            key = hash64(job['claim'])
+            require(key in by_id and key not in retained, 'repeated or missing authorized Claim')
+            retained[key] = models[index], job, by_id.pop(key), amount(q['stateParentDaa'], 64)
+        require(not by_id, 'unassigned Claim in reward view')
+    result, review_peers = {}, {}
+    seen = set()
+    for model, review in reviews.items():
+        e = review['evidence']
+        prior = {p['node'] for p in review['peers']}
+        require(review['outcome'] == 'four_node_award_overlap' and e['genesis'] == cp['genesis']
+                and len(review['peers']) == len(prior) == 4 and all(isinstance(k, str) and k for k in prior),
+                'award review belongs to another ledger or lacks four distinct observers')
+        review_peers[model] = dict(peerIds=sorted(prior), samePeerSet=prior == peers)
+        pair = []
+        for name in ('first', 'second'):
+            a = e[name]
+            key = hash64(a['claim'])
+            require(key not in seen and key in retained and retained[key][0] == a['model'] == hash64(model),
+                    'award not bound to a distinct authorized job of this model')
+            seen.add(key)
+            _, job, claim, parent_daa = retained[key]
+            pair.append(compare_award(job, claim, a, parent_daa))
+        require(e['first']['execClose'] != e['second']['execClose']
+                and unsigned(e['first']['awardBlue']) < unsigned(e['second']['awardBlue']),
+                'expected successive award blocks and distinct EXECs')
+        result[model] = pair
+    return dict(scope='REVIEWED_GC2_AWARD_SETTLEMENTS_ONLY', qualification=False, checkpoint=cp,
+                peerIds=sorted(peers), awardObservers=review_peers, models=result, recoveryOnly=BASE,
+                settledClaims=sum(c['settled'] for pair in result.values() for c in pair),
+                additionalClaims=sorted(retained.keys()-seen), unattended='NOT_CHECKED', utxoSpendability='NOT_CHECKED')
+
+
+def inspect(manifest, report, block):
+    profile, nodes, _, commands, _, _ = prepare(manifest)
+    models = required_pairs(profile)
+    require(models, 'settlement requires explicit modelIds')
+    reviews = report['reviews'] if 'reviews' in report else {report['evidence']['first']['model']: report}
+    require(models == set(reviews), 'missing or foreign model award pair')
+    observers = [nodes[i] for i in profile['observationNodes']]
+    with ExitStack() as stack:
+        peers = [stack.enter_context(closing(PaidPeerRpc('127.0.0.1', n['ports']['json'], timeout=10))) for n in observers]
+        before = pin(peers, block, profile)
+        checkpoint = str(before['checkpoint']['daa']) + ':' + block
+        for r in reviews.values():
+            e = r['evidence']
+            require(all(selected(peer, hash64(e['tip']))['palwCommitment'] == hash64(e['tipRoot']) for peer in peers),
+                    'award review checkpoint left selected branch')
+            for name in ('first', 'second'):
+                award = e[name]
+                headers = [selected(peer, hash64(award['award'])) for peer in peers]
+                require(all(h == headers[0] and unsigned(h['blue']) == unsigned(award['awardBlue'])
+                            and unsigned(h['daa']) == unsigned(award['awardDaa']) for h in headers),
+                        'award is no longer selected at its recorded blue score and DAA')
+        runs = []
+        for worker, cmd in zip(manifest['workers'], commands, strict=True):
+            if worker['command'] != 'mine-paid-series':
+                continue
+            source = checked_file(worker['manifest'])
+            digest = journal_digest(source.read_bytes())
+            quotes = []
+            for n, node in zip(observers, before['nodes'], strict=True):
+                argv = list(cmd)
+                argv[argv.index('--rpc')+1] = f"127.0.0.1:{n['ports']['borsh']}"
+                argv += ['--inspect-rewards', '--expected-reward-peer', node['peer'], '--checkpoint', checkpoint]
+                quotes.append(json.loads(subprocess.check_output(argv, timeout=120, stdin=subprocess.DEVNULL)))
+            runs.append((digest, worker['modelIds'], quotes))
+        after = pin(peers, block, profile)
+        require(before['nodes'] == after['nodes'] and before['checkpoint'] == after['checkpoint'],
+                'selected point changed during settlement review')
+        result = reconcile(before, runs, reviews)
+        result['nativeReadings'] = [dict(series=digest, quote=quotes[0]) for digest, _, quotes in runs]
+        return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('manifest', type=Path)
+    parser.add_argument('awards', type=Path)
+    parser.add_argument('--block', required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    result = inspect(read(args.manifest), read(args.awards), hash64(args.block))
+    publish_review(args.output, result)
+    print(json.dumps({k: result[k] for k in ('scope', 'settledClaims', 'qualification')}))
+    raise SystemExit(0 if result['settledClaims'] == 2 * len(result['models']) else 2)

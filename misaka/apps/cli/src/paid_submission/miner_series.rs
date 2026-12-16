@@ -395,7 +395,7 @@ fn prepare_job_directory(path: &Path) -> CliResult {
 }
 
 pub(crate) async fn run(
-    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, quote_only: bool,
+    ctx: &Ctx, manifest: &Path, outbox: &Path, inspect_authority: bool, inspect_rewards: bool, expected_reward_peer: Option<&str>, quote_only: bool,
     checkpoint: Option<PaidCheckpointPin>,
 ) -> CliResult {
     let bytes = misaka_cli::paid_hex64::read(manifest, 4 << 20).map_err(error)?;
@@ -405,7 +405,7 @@ pub(crate) async fn run(
     let base = manifest.parent().unwrap_or(Path::new("."));
     if inspect_rewards {
         let checkpoint = checkpoint.ok_or_else(|| error("reward review requires an authorized checkpoint"))?;
-        return award_receipts::inspect(ctx, &series, base, signing_journal::digest(&bytes)?, outbox, checkpoint).await;
+        return award_receipts::inspect(ctx, &series, base, signing_journal::digest(&bytes)?, outbox, checkpoint, expected_reward_peer).await;
     }
     let root = outbox.canonicalize().map_err(error)?;
     if series.assignments.iter().any(|job| matches!(job.assignment, SeriesAssignment::Prior { .. })) {

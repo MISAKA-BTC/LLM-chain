@@ -1,0 +1,96 @@
+"""Only verifies the diagnostic reader. Synthetic rows never qualify a run."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paid_model_settlement import reconcile
+
+
+def h(i):
+    return f'{i:0128x}'
+
+
+class Settlement(unittest.TestCase):
+    def setUp(self):
+        nodes = [dict(peer=str(i)) for i in range(4)]
+        cp = dict(genesis=h(1), block=h(2), parent=h(3), palwCommitment=h(4), parentStateRoot=h(5))
+        self.view = dict(checkpoint=cp, nodes=nodes)
+        self.model = h(8)
+        self.q = dict(genesis=h(1), sink=h(2), stateParent=h(3), stateRoot=h(4), innerStateRoot=h(5),
+                      stateParentDaa='210', profileChecked=True, seriesAuthorityPresent=True,
+                      seriesManifest=h(6), claims=[], seriesJobs=[])
+        proof = dict(genesis=h(1))
+        self.reviews = {self.model: dict(peers=[dict(node=n['peer']) for n in nodes],
+                                        outcome='four_node_award_overlap', evidence=proof)}
+        for i, name in enumerate(('first', 'second')):
+            a = dict(claim=h(10+i), model=h(8), execClose=h(20+i), reservation=h(30+i), slot=i,
+                     execCertificate=h(40+i), canonicalAttempt=h(50+i), approval=h(60+i), finalMarker=h(70+i),
+                     inventory=h(80), descriptor=h(81), finalDaa=60+i, award=h(90+i), awardDaa=78+i,
+                     original=h(100+i), source=h(110+i), awardBlue=160+i, economics=dict(coinbase=99, purchase=8, lpCash=2))
+            proof[name] = a
+            self.q['seriesJobs'].append(dict(index=i, claim=a['claim'], slot=i, reservation=a['reservation'],
+                close=a['execClose'], certificate=a['execCertificate'], status='awarded'))
+            position = dict(issuedAtoms='60', inventoryAtoms='30', holderAtoms='28', retiredAtoms='2', ownerAtoms='22')
+            settlement = dict(ticketConsumed=True, sourceBlock=a['source'], marketTerminalBlock=h(120+i),
+                              maturityDaa='200', maturityBlock=h(130+i), minerAtoms='11', lpAtoms='3', grossAtoms='14',
+                              position=position, serviceDebitSompi='8', marketReserveDebitSompi='10')
+            execution = dict(modelClass=h(8), modelRoot=h(80), decoder=h(81), g14Block=a['approval'],
+                             finalMarker=a['finalMarker'], finalDaa=str(a['finalDaa']), canonicalAttempt=a['canonicalAttempt'],
+                             executionContext=h(140+i), workKey=h(150+i))
+            self.q['claims'].append(dict(claim=a['claim'], gc2Execution=execution, gc2Settlement=settlement,
+                gc2Reward=dict(status='marketFilled', certificateId=h(160+i)), awardSompi='99', positionAtoms='11',
+                marketTerminal=h(120+i), awardBlock=a['award'], originalBlock=a['original'], status='awarded', payout=h(180)))
+
+    def check(self, other=None):
+        run = (h(6), [self.model]*2, [self.q]*3+[self.q if other is None else other])
+        return reconcile(self.view, [run], self.reviews)
+
+    def test_two_accounted_claims_do_not_qualify_the_run(self):
+        result = self.check()
+        self.assertEqual(result['settledClaims'], 2)
+        self.assertFalse(result['qualification'])
+        self.assertEqual(result['utxoSpendability'], 'NOT_CHECKED')
+
+    def test_pending_or_failed_claims_remain_visible(self):
+        for state in ('certifiedImmature', 'courtRefuted', 'workerForfeited', 'marketExpired', 'matured'):
+            self.q['claims'][0]['gc2Reward']['status'] = state
+            result = self.check()
+            self.assertEqual(result['settledClaims'], 1)
+            self.assertEqual(result['models'][self.model][0]['status'], state)
+
+    def test_every_observer_and_both_state_roots_must_agree(self):
+        changed = deepcopy(self.q)
+        changed['claims'][0]['gc2Settlement']['position']['ownerAtoms'] = '21'
+        with self.assertRaises(ValueError):
+            self.check(changed)
+        for field in ('sink', 'stateParent', 'stateRoot', 'innerStateRoot', 'seriesManifest'):
+            saved, self.q[field] = self.q[field], h(1000)
+            with self.assertRaises(ValueError):
+                self.check()
+            self.q[field] = saved
+
+    def test_cross_claim_borrowing_and_bad_position_are_rejected(self):
+        c = self.q['claims'][1]
+        e, s = c['gc2Execution'], c['gc2Settlement']
+        for row, key, wrong in ((e, 'g14Block', h(60)), (e, 'canonicalAttempt', h(50)), (e, 'modelClass', h(88)),
+                                (c, 'awardBlock', h(90)), (c, 'claim', h(10)), (s, 'grossAtoms', '15'),
+                                (s, 'serviceDebitSompi', '0'), (s, 'marketReserveDebitSompi', '9'), (s, 'ticketConsumed', 1), (s, 'maturityDaa', '211'),
+                                (s['position'], 'issuedAtoms', '61'), (s['position'], 'ownerAtoms', '29')):
+            old, row[key] = row[key], wrong
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                self.check()
+            row[key] = old
+
+    def test_current_holdings_and_observers_can_change_after_settlement(self):
+        self.reviews[self.model]['peers'][2]['node'] = 'retired-id'
+        self.q['claims'][0]['gc2Settlement']['position']['ownerAtoms'] = '0'
+        self.q['claims'][1]['gc2Settlement']['position'] = None
+        result = self.check()
+        self.assertFalse(result['awardObservers'][self.model]['samePeerSet'])
+        self.assertEqual(result['settledClaims'], 2)
+        self.assertEqual(result['models'][self.model][1]['currentHoldings'], 'UNOBSERVED')
+        self.reviews[self.model]['peers'][1]['node'] = 'retired-id'
+        with self.assertRaises(ValueError):
+            self.check()

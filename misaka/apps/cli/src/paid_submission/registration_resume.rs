@@ -119,6 +119,18 @@ impl CertifiedAttempt {
         Ok(Some(saved))
     }
 
+    // A selected Original must already have both guards. The general
+    // check_recorded() also runs before the first reservation, so absence is
+    // allowed there but is not evidence of a completed mining attempt.
+    pub(super) fn require_recorded(&self, registration: &Path) -> CliResult {
+        let path = attempt_path(registration, self.genesis, self.registration_tx, self.slot);
+        let saved = super::signing_journal::read::<Self>(&path, 4096)?;
+        if saved.as_ref() != Some(self) {
+            return Err(error("missing or different certified attempt for selected Original"));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_recorded(&self, registration: &Path) -> CliResult {
         let path = attempt_path(registration, self.genesis, self.registration_tx, self.slot);
         match File::open(path) {
@@ -283,6 +295,24 @@ pub(super) fn ensure_unattempted(registration: &Path, genesis: Hash64, signed_tx
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_attempt_requires_its_own_bounded_regular_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("registration.json");
+        let id = Hash64::from_u64_word;
+        let mut attempt = CertifiedAttempt { genesis: id(1), registration_tx: id(2), slot: 3, close: id(4), certificate: id(5) };
+        assert!(attempt.require_recorded(&path).is_err());
+        attempt.reserve(&path).unwrap();
+        assert!(attempt.require_recorded(&path).is_ok());
+        attempt.certificate = id(6);
+        assert!(attempt.require_recorded(&path).is_err());
+        let file = attempt_path(&path, id(1), id(2), 3);
+        std::fs::rename(&file, tmp.path().join("other")).unwrap();
+        std::os::unix::fs::symlink("other", file).unwrap();
+        attempt.certificate = id(5);
+        assert!(attempt.require_recorded(&path).is_err());
+    }
 
     #[test]
     fn reorg_cannot_start_a_second_draw_for_the_same_registration() {

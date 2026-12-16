@@ -185,7 +185,8 @@ impl Selector {
             return Err(error("relative follower registration differs from certified EXEC"));
         }
         let slot_id = registration_resume::slot_attempt_id(&proposed, slot)?;
-        registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt }.check_recorded(&registration)?;
+        attempt.require_recorded(&registration)?;
+        registration_resume::CertifiedAttempt { registration_tx: slot_id, ..attempt }.require_recorded(&registration)?;
         let body = super::super::qf1_source_body(node, &view.state, close).await?;
         if !super::super::contains_signed_group(&body.transactions, &native) {
             return Err(error("selected close lacks the relative miner registration"));
