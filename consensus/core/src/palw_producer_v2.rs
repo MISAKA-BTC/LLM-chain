@@ -381,12 +381,26 @@ impl PalwProducerFactsV2 {
         Ok(())
     }
 
+    /// Recheck the signer and its backing independently of class and attempt
+    /// capacity. A binder may legitimately run at the exposure ceiling.
+    pub fn check_producer_bond_v3(&self, local_pubkey: &[u8], rcore_plus: bool) -> Result<&PalwProducerBondFactsV2, &'static str> {
+        self.ready_to_spend_receipts(local_pubkey)?;
+        let bond = self.bond.as_ref().ok_or(PALW_NOT_READY_BOND_UNKNOWN_V2)?;
+        if rcore_plus && bond.producer_floor_shortfall.is_some() {
+            return Err(PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2);
+        }
+        // ADR-0160 lane liab (AG-3): admission refuses a frozen bond after the floor (`ProducerFrozen`).
+        if rcore_plus && bond.frozen {
+            return Err(PALW_NOT_READY_BOND_FROZEN_V1);
+        }
+        Ok(bond)
+    }
+
     /// Every stateful precondition a producer can check BEFORE running an inference, in one
     /// answer. `Ok(())` is not a promise the block lands — the chain can move underneath it —
     /// but each `Err` is a reason it certainly would not have.
     pub fn ready_to_produce(&self, local_pubkey: &[u8]) -> Result<(), &'static str> {
-        self.ready_to_spend_receipts(local_pubkey)?;
-        let bond = self.bond.as_ref().ok_or(PALW_NOT_READY_BOND_UNKNOWN_V2)?;
+        let bond = self.check_producer_bond_v3(local_pubkey, false)?;
         if self.class_admission_refusal.is_some() {
             return Err(PALW_NOT_READY_CLASS_NOT_ADMITTING_V2);
         }
@@ -413,15 +427,7 @@ impl PalwProducerFactsV2 {
         if !rcore_plus {
             return self.ready_to_produce(local_pubkey);
         }
-        self.ready_to_spend_receipts(local_pubkey)?;
-        let bond = self.bond.as_ref().ok_or(PALW_NOT_READY_BOND_UNKNOWN_V2)?;
-        if bond.producer_floor_shortfall.is_some() {
-            return Err(PALW_NOT_READY_BELOW_PRODUCER_FLOOR_V2);
-        }
-        // ADR-0160 lane liab (AG-3): admission refuses a frozen bond after the floor (`ProducerFrozen`).
-        if bond.frozen {
-            return Err(PALW_NOT_READY_BOND_FROZEN_V1);
-        }
+        let bond = self.check_producer_bond_v3(local_pubkey, true)?;
         if self.class_admission_refusal.is_some() {
             return Err(PALW_NOT_READY_CLASS_NOT_ADMITTING_V2);
         }
