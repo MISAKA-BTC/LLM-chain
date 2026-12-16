@@ -2,6 +2,8 @@
 
 **2026-12-16　目標改訂　最小ディスクでの Testnet12 公開前検証**　[必須条件・公開後の一覧](docs/maintenance/testnet12-release-checks-1216.md#最小構成での公開前判定)。旧目標の6有償モデル同時実動、大規模負荷・Archival IBD・長期保持・24時間・7日運転は公開後に移す。実走は1モデルの連続2新規Claim、4台Final、自然受賞、報酬拘束・決済と無人後継に限定。Linux型検査・回帰、4台起動条件、資産保存・二重支払い防止、Fence、最小復旧、Court・GC2・TB1は必須。既往の例外やDAA到達を合格に数えない。現行RFCの公開条件との未解決事項も同表で管理。未配備。
 
+**2026-12-17　06:10 JST　Testnet12**　[分割転送の計測と未達項目](docs/maintenance/testnet12-sessions-1216.md)。a78eeff31のMac合成P2P試験で圧縮後507,228,536 Bの送受信と544件の予約返却を確認。72c77186eのMac・Linux各58件成功。実履歴の同期再開、同一候補回帰、未起動の有償会期は保留。
+
 **2026-12-17　06:00 JST　T12-IBD-001　計測追加の試験計画**　[公開前検証](docs/maintenance/testnet12-sessions-1216.md)。分割要求を発行するpull_pruning_proof → ProofReceiver::feedの受信後に、復号成功したページのstream、位置、内側の正規protobuf長をtransport debugログに残す。通常IBDの開始と全体受領の間だけを対象に、送信側の順序・容量・予約返還と照合。途中放棄・不正ページは完了に含めない。合成再開試験と保存ログ互換を先行し、実機のヘッダー同期、本文復帰、同一DB再起動、選択点一致は別判定。既存候補は変更しない。
 
 **2026-12-17　05:53 JST　Testnet12**　[公開前検証の進捗](docs/maintenance/testnet12-sessions-1216.md)。旧RC1の決済・Court等32件成功。8dcf31d76の追試は待機。公開4台は選択DAA 31,122一致、採掘認可0/7。Macはメモリ不足、隔離会期の新規有償Claim 0/2、公開保留。
