@@ -1,5 +1,6 @@
 """Offline launch wiring for the normal producer and the two independently authorized jobs."""
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -61,7 +62,7 @@ class PaidFourFixture(unittest.TestCase):
         path.write_text(json.dumps(value))
         return dict(path=str(path), sha256=launch.sha256_file(path))
 
-    def prepare(self, **options):
+    def prepare(self, *, inspect_jobs=None, inspect_relative=None, **options):
         opening = dict(tokenRoot="a"*128, source="b"*128, tokenizer="c"*128)
         def output(cmd, **_):
             if '--print-paid-devnet-genesis' in cmd:
@@ -76,15 +77,190 @@ class PaidFourFixture(unittest.TestCase):
             self.assertEqual(cmd[-1], '--inspect-authority')
             if 'mine-paid-series' in cmd:
                 jobs = launch.read(cmd[cmd.index('--manifest') + 1])['assignments']
+                if inspect_jobs:
+                    inspect_jobs(jobs)
                 return json.dumps(dict(genesis=self.pin['genesis'], jobs=[
                     dict(assignment=j['assignment'], slot=0, jobOpening=opening, eligibleReplayActors=['c'*128], fundingInputs=[dict(transactionId='a'*128, index=i)])
                     for i, j in enumerate(jobs)]))
             request = cmd[cmd.index('--request') + 1]
             auth = launch.read(request)
-            return json.dumps(dict(assignment=cmd[cmd.index('--assignment') + 1], slot=auth['slot'],
+            assignment = cmd[cmd.index('--assignment') + 1]
+            report = dict(assignment=assignment)
+            if '--series-sha256' in cmd:
+                report.update(assignment={'successor_of_job': int(assignment.split(':')[1])},
+                              seriesManifestSha256=cmd[cmd.index('--series-sha256') + 1])
+                if inspect_relative:
+                    inspect_relative(report)
+            return json.dumps(dict(report, slot=auth['slot'],
                                    stage=auth['operation']['stage'], jobOpening=auth.get('fixtureOpening', opening), actor=auth.get('fixtureActor', 'c'*128), fundingInputs=[dict(transactionId='b'*128, index=int(request.stem))]))
         with patch.object(launch.subprocess, 'check_output', side_effect=output):
             return launch.prepare(self.manifest, **options)
+
+    def relative_series(self, selectors=None):
+        selectors = selectors or ['4' * 128, {'successor_of_job': 0}]
+        genesis = self.pin['genesis']
+        self.file('registration', dict(accepted='9' * 128))
+        def role(i):
+            return dict(owner_grant=f'owner-{i}', panel_specs=[f'panel-{i}'], plan_draft=f'draft-{i}',
+                        policy='policy', service_funding=[f'service-{i}'], plan_funding=f'plan-fee-{i}',
+                        deal_funding=f'deal-fee-{i}', plan_packet=f'plan-packet-{i}', deal_packet=f'deal-packet-{i}',
+                        ordinary_c1_funding=f'c1-{i}', dealer_bonds=[
+                            dict(transactionId='a' * 128, index=i * 4 + k) for k in range(4)])
+        entries = [dict(assignment=s, request='registration', mine_request='mine', role_inputs=role(i))
+                   for i, s in enumerate(selectors)]
+        doc = dict(genesis=genesis, follow_on=dict(claim='8' * 128, original='original', until_daa=500),
+                   assignments=entries)
+        manifest = self.file('series', doc)
+        self.manifest['workers'][0].update(manifest=manifest, modelIds=['f' * 128] * len(entries))
+        for follower in self.manifest['workers'][-3:]:
+            follower['assignment'] = 'successor-of-job:0'
+        target = dict(genesis=genesis, claim='8' * 128, untilDaa=500, requireExecCredit=False,
+                      originalSha256=self.file('original', dict(genesis=genesis))['sha256'])
+        self.file('.follow-on-series.json', dict(genesis=genesis, manifestSha256=manifest['sha256'],
+                                                 target=target, workingDirectory=str(Path.cwd())))
+
+        def digest(name):
+            payload = ('[' + ','.join(map(str, (self.root / name).read_bytes())) + ']').encode()
+            return hashlib.blake2b(b'MISAKA/local-signing-journal/v1' + len(payload).to_bytes(8, 'big') + payload).hexdigest()
+
+        jobs = [dict(assignment=s, registration=digest('registration'), miner=digest('mine')) for s in selectors]
+        self.file('miner-series-authority.json', dict(version=1, genesis=genesis, manifest=digest('series'),
+                                                      cwd=str(Path.cwd()), jobs=jobs))
+        directory = self.root / ('4' * 128)
+        directory.mkdir(exist_ok=True)
+        self.file(directory / '.follow-on-assignment.json', dict(genesis=genesis, assignment='4' * 128, authority='5' * 128))
+        return doc
+
+    def test_relative_job_keeps_native_selector_and_binds_followers_to_recorded_authority(self):
+        self.relative_series()
+        reports = []
+        _, _, _, workers, _, _ = self.prepare(authority_inspections=reports)
+        self.assertEqual(reports[0]['jobs'][1]['assignment'], {'successor_of_job': 0})
+        for cmd in workers[-3:]:
+            self.assertEqual(cmd[cmd.index('--assignment') + 1], 'successor-of-job:0')
+            self.assertEqual(cmd[cmd.index('--series-manifest') + 1], self.root / 'series')
+            self.assertEqual(cmd[cmd.index('--series-outbox') + 1], self.root)
+            self.assertEqual(cmd[cmd.index('--series-sha256') + 1], launch.sha256_file(self.root / 'series'))
+        with self.assertRaisesRegex(ValueError, 'inspected miner series'):
+            self.prepare(inspect_jobs=lambda jobs: jobs.reverse())
+        with self.assertRaisesRegex(ValueError, 'inspected miner series'):
+            self.prepare(inspect_jobs=lambda jobs: jobs[1].update(assignment=dict(successor_of_job=False)))
+
+    def test_empty_outbox_and_unresolved_assignment_defer_to_native_follower(self):
+        doc = self.relative_series()
+        empty = self.root / 'empty'
+        empty.mkdir()
+        miner = self.manifest['workers'].pop(0)
+        miner['outbox'] = str(empty)
+        self.manifest['workers'].append(miner)
+        pin, _, _, workers, _, _ = self.prepare()
+        self.assertEqual(pin['awardJobs']['3'], dict(slot=0, model='f' * 128))
+        self.assertEqual(list(empty.iterdir()), [])
+        for cmd in workers[3:6]:
+            self.assertEqual(cmd[cmd.index('--series-outbox') + 1], empty)
+        for cmd in workers[:3]:
+            self.assertNotIn('--series-manifest', cmd)
+        for wrong in [dict(assignment=dict(successor_of_job=False)), dict(seriesManifestSha256='1' * 64)]:
+            with self.assertRaises(ValueError):
+                self.prepare(inspect_relative=lambda row: row.update(wrong))
+        self.manifest['workers'][3]['seriesManifestSha256'] = '1' * 64
+        with self.assertRaisesRegex(ValueError, 'matching miner series'):
+            self.prepare()
+        del doc['assignments'][0]['role_inputs']
+        with self.assertRaisesRegex(ValueError, 'role inputs'):
+            launch.series_selectors(self.root / 'series', doc, empty)
+
+    def test_model_scope_excludes_base_and_rejects_reused_decision(self):
+        from paid_model_admission_fleet import BASE
+        self.relative_series()
+        miner = self.manifest['workers'][0]
+        miner['modelIds'] = [BASE, BASE]
+        with self.assertRaisesRegex(ValueError, 'BASE'):
+            self.prepare()
+        miner['modelIds'] = ['a' * 128, 'b' * 128]
+        with self.assertRaisesRegex(ValueError, 'accepted decision'):
+            self.prepare()
+
+    def test_no_partial_fleet_or_duplicate_builder_grant_to_finish_early(self):
+        from paid_model_admission_fleet import BASE
+        self.relative_series()
+        pin, *_ = self.prepare()
+        self.assertEqual(launch.required_pairs(pin), {'f' * 128})
+        pin['modelJobCounts']['f' * 128] = 1
+        with self.assertRaisesRegex(ValueError, 'two distinct'):
+            launch.required_pairs(pin)
+        models = [f'{i:0128x}' for i in range(1, 7)]
+        rows = [dict(classId=m, artifactRoot='9' * 128) for m in models + [BASE]]
+        self.manifest['fleetRegistry'] = self.file('registry', dict(classes=rows))
+        with self.assertRaisesRegex(ValueError, 'exactly the six'):
+            self.prepare()
+        receipts = [dict(expectedModel=m) for m in models for _ in range(2)]
+        for i in range(7):
+            self.assertEqual(launch.pending_receipts(receipts, set(models[:i])), receipts[2*i:])
+
+    def test_relative_requires_model_scope(self):
+        self.relative_series()
+        miner = self.manifest['workers'][0]
+        del miner['modelIds']
+        with self.assertRaisesRegex(ValueError, 'modelIds'):
+            self.prepare()
+        for bad in [[], ['a' * 128], ['a' * 128, False], ['1' * 128, '0' * 128]]:
+            miner['modelIds'] = bad
+            with self.assertRaises(ValueError):
+                self.prepare()
+
+    def test_relative_job_rejects_cycles_types_duplicates_and_ordinary_series(self):
+        relative = dict(successor_of_job=0)
+        invalid = [[relative, '4' * 128], [dict(successor_of_job=1), relative],
+                   ['4' * 128, relative, relative], ['4' * 128, dict(relative, successor_of='5' * 128)]]
+        invalid.extend(['4' * 128, dict(successor_of_job=i)] for i in (1, 2, -1, False, 0.0, '0', None))
+        for selectors in invalid:
+            with self.subTest(selectors=selectors), self.assertRaises(ValueError):
+                self.relative_series(selectors)
+                self.prepare()
+        doc = self.relative_series()
+        del doc['follow_on']
+        with self.assertRaisesRegex(ValueError, 'follow-on goal'):
+            launch.series_selectors(self.root / 'series', doc, self.root)
+        self.relative_series(['4' * 128, relative, dict(successor_of='5' * 128)])
+        with self.assertRaisesRegex(ValueError, 'duplicate resolved'):
+            self.prepare()
+
+    def test_relative_job_cannot_borrow_another_series_or_infer_missing_authority(self):
+        self.relative_series()
+        path = self.root / ('4' * 128) / '.follow-on-assignment.json'
+        original = launch.read(path)
+        path.unlink()
+        self.prepare()  # authority is retained, selection still pending
+        for changed in [dict(genesis='2' * 128), dict(assignment='6' * 128), dict(authority='0' * 128)]:
+            self.file(path, dict(original, **changed))
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.prepare()
+        self.relative_series()
+        self.file('registration', dict(accepted='8' * 128))
+        with self.assertRaisesRegex(ValueError, 'job inputs differ'):
+            self.prepare()
+        self.relative_series()
+        self.file('original', dict(genesis='7' * 128))
+        with self.assertRaisesRegex(ValueError, 'target or working directory'):
+            self.prepare()
+        self.relative_series()
+        self.file('.follow-on-series.json', dict(genesis=self.pin['genesis'], manifestSha256='1' * 64))
+        with self.assertRaisesRegex(ValueError, 'another series'):
+            self.prepare()
+
+    def test_chained_successor_requires_native_registration_binding(self):
+        doc = self.relative_series(['4' * 128, dict(successor_of_job=0), dict(successor_of_job=1)])
+        directory = self.root / 'successor-of-job-0'
+        directory.mkdir()
+        pin = dict(genesis=self.pin['genesis'], assignment='6' * 128, authority='7' * 128)
+        self.file(directory / '.follow-on-assignment.json', pin)
+        path = directory / ('.palw-successor-' + hashlib.blake2b(b'registration.json').hexdigest() + '.json')
+        self.file(path, dict(pin, predecessor='5' * 128))
+        self.assertEqual(launch.series_selectors(self.root / 'series', doc, self.root)[2], 'successor-of-job:1')
+        self.file(path, dict(pin, predecessor='8' * 128))
+        with self.assertRaisesRegex(ValueError, 'selected successor'):
+            launch.series_selectors(self.root / 'series', doc, self.root)
 
     def role_release_fixture(self):
         descriptor = dict(genesis=self.pin['genesis'], prior_params_id='4'*64,
@@ -352,6 +528,23 @@ class PaidFourFixture(unittest.TestCase):
             for key in ('award', 'original', 'execClose', 'source', 'work', 'reservation', 'finalMarker'):
                 self.assertFalse(first.matches(dict(proof, **{key: 'e' * 128})))
             self.assertEqual(claims(rows), (a['claim'], b['claim']))
+            scoped = [dict(a, expectedModel='d' * 128), dict(b, expectedModel='e' * 128)]
+            self.assertIsNone(launch.award_pair({}, scoped))
+            scoped.append(dict(c, expectedModel='d' * 128))
+            scoped_first, scoped_second = launch.award_pair({}, scoped)
+            self.assertEqual(scoped_second.claim, c['claim'])
+            self.assertFalse(scoped_first.matches(proof))
+            self.assertFalse(scoped_first.matches(dict(proof, model='e' * 128)))
+            self.assertTrue(scoped_first.matches(dict(proof, model='d' * 128)))
+            rejected = launch.award_pair({}, rows)
+            other = dict(claim=b['claim'], award=b['awardBlock'], original=b['originalBlock'], execClose=b['execClose'],
+                         slot=2, awardBlue=23, awardDaa=23, registrationBlue=13, liabilityUntil=30, source=b['sourceBlock'],
+                         work=b['work'], reservation=b['reservation'], finalMarker=b['finalMarker'], model='e' * 128)
+            review = dict(first=dict(proof, model='d' * 128), second=other)
+            self.assertFalse(launch.same_reviewed_model(rejected, review))
+            other['model'] = 'd' * 128
+            self.assertTrue(launch.same_reviewed_model(rejected, review))
+            self.assertEqual(launch.award_pair({}, rows, excluded={rejected})[1].claim, c['claim'])
             fresh_rows = [a, dict(b, liabilityUntil=40), c]
             fresh = launch.award_pair({}, fresh_rows, baseline=a['execClose'])
             self.assertEqual((fresh[0].claim, fresh[1].claim), (b['claim'], c['claim']))

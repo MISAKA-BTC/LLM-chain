@@ -16,7 +16,7 @@ import time
 from misaka_wrpc_json import WsRpc
 from paid_rpc_delay import BuilderRpcDelay
 from paid_inference_timing import PaidInferenceTiming
-from protected_claim_observation import hash64, require
+from protected_claim_observation import hash64, require, unsigned
 from rfc12_acceptance_observe import sha256_file
 
 
@@ -105,7 +105,129 @@ def verify_source_fee(observers, tip, entry):
 
 
 def job_selector(value):
-    return 'successor-of:' + value['successor_of'] if isinstance(value, dict) else value
+    """Normalize the follower CLI and its inspected JSON representation."""
+    if isinstance(value, dict) and set(value) == {'successor_of_job'}:
+        return 'successor-of-job:' + str(unsigned(value['successor_of_job']))
+    if isinstance(value, str) and re.fullmatch(r'successor-of-job:(0|[1-9][0-9]?)', value):
+        return value
+    if isinstance(value, dict):
+        require(set(value) == {'successor_of'}, 'expected one explicit predecessor authority')
+        return 'successor-of:' + hash64(value['successor_of'])
+    if isinstance(value, str) and value.startswith('successor-of:'):
+        return 'successor-of:' + hash64(value.split(':', 1)[1])
+    return hash64(value)
+
+
+def retained_record(path, limit):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= limit,
+            f'missing or invalid retained series record: {path.name}')
+    record = read(path)
+    require(isinstance(record, dict), 'invalid retained series record')
+    return record
+
+
+def journal_digest(data):
+    # signing_journal::digest serializes Vec<u8> as a compact JSON integer array.
+    payload = json.dumps(list(data), separators=(',', ':')).encode()
+    return hashlib.blake2b(b'MISAKA/local-signing-journal/v1' + len(payload).to_bytes(8, 'big') + payload).hexdigest()
+
+
+def check_retained_target(series, jobs, path):
+    binding = retained_record(path, 16 << 10)
+    require(binding.get('manifestSha256') == sha256_file(series) and binding.get('genesis') == jobs['genesis'],
+            'retained follow-on belongs to another series or genesis')
+    goal = jobs['follow_on']
+    target = dict(genesis=jobs['genesis'], claim=hash64(goal['claim']), untilDaa=unsigned(goal['until_daa']),
+                  requireExecCredit=goal.get('require_exec_credit', False),
+                  originalSha256=sha256_file(series.parent / goal['original']))
+    require(binding.get('target') == target and binding.get('workingDirectory') == str(Path.cwd()),
+            'retained follow-on target or working directory differs')
+
+
+def check_retained_jobs(series, jobs, path):
+    entries = jobs['assignments']
+    # The series manifest contains paths, not the registration or miner bytes.
+    journal = retained_record(path, 1 << 20)
+    require(journal.get('version') == 1 and journal.get('genesis') == jobs['genesis'] and journal.get('cwd') == str(Path.cwd())
+            and journal.get('manifest') == journal_digest(series.read_bytes())
+            and isinstance(journal.get('jobs'), list) and len(journal['jobs']) == len(entries),
+            'retained miner authority differs from series')
+    for entry, saved in zip(entries, journal['jobs']):
+        require(isinstance(saved, dict) and json.dumps(saved.get('assignment')) == json.dumps(entry['assignment']),
+                'retained miner assignment differs')
+        for field, name in [('request', 'registration'), ('mine_request', 'miner')]:
+            path = series.parent / entry[field]
+            require(path.is_file() and path.stat().st_size <= 64 << 10
+                    and saved.get(name) == journal_digest(path.read_bytes()), 'retained miner job inputs differ')
+
+
+def series_selectors(series, jobs, outbox):
+    """Keep references relative until the CLI observes the selected predecessor."""
+    entries = jobs['assignments']
+    require(isinstance(entries, list) and entries, 'expected a nonempty miner series')
+    selectors, directories, references = [], [], set()
+    for index, entry in enumerate(entries):
+        require(isinstance(entry, dict) and 'assignment' in entry, 'missing miner assignment')
+        raw = entry['assignment']
+        if isinstance(raw, dict) and 'successor_of_job' in raw:
+            prior = raw['successor_of_job']
+            require(set(raw) == {'successor_of_job'} and type(prior) is int and 0 <= prior < index,
+                    'successor_of_job must name a strictly earlier job in this series')
+            require(isinstance(jobs.get('follow_on'), dict) and not entry.get('shared_exec', False),
+                    'relative successor requires an Individual follow-on goal')
+            require(prior not in references, 'duplicate relative successor assignment')
+            references.add(prior)
+            selectors.append(job_selector(raw))
+            directories.append(f'successor-of-job-{prior}')
+        else:
+            selector = hash64(raw) if isinstance(raw, str) else job_selector(raw)
+            selectors.append(selector)
+            directories.append(selector.replace(':', '-'))
+    if references:
+        require(len(entries) <= 64 and series.stat().st_size <= 4 << 20
+                and all(entry.get('shared_exec', False) is False for entry in entries),
+                'relative successor requires a bounded Individual series')
+        require(all(isinstance(j.get('role_inputs'), dict) for j in entries), 'missing follow-on role inputs')
+        binding = outbox / '.follow-on-series.json'
+        journal = outbox / 'miner-series-authority.json'
+        # Native startup writes these in order. An empty or interrupted outbox
+        # may lack both, or have only the target. Never synthesize a pin.
+        if os.path.lexists(binding):
+            check_retained_target(series, jobs, binding)
+        if os.path.lexists(journal):
+            require(binding.exists(), 'missing retained follow-on target')
+            check_retained_jobs(series, jobs, journal)
+        concrete = selectors.copy()
+        resolved = set()
+        for index, selector in enumerate(selectors):
+            if not selector.startswith('successor-of-job:'):
+                continue
+            prior = entries[index]['assignment']['successor_of_job']
+            directory = outbox / directories[prior]
+            require(not directory.is_symlink(), 'predecessor directory escapes miner series')
+            path = directory / '.follow-on-assignment.json'
+            if not os.path.lexists(path):
+                continue
+            require(journal.exists(), 'retained assignment lacks miner series authority')
+            pin = retained_record(path, 2048)
+            require(set(pin) == {'genesis', 'assignment', 'authority'} and pin['genesis'] == jobs['genesis'],
+                    'invalid retained predecessor scope')
+            assignment, authority = hash64(pin['assignment']), hash64(pin['authority'])
+            require(assignment not in resolved, 'duplicate retained assignment')
+            resolved.add(assignment)
+            previous = concrete[prior]
+            if previous.startswith('successor-of:'):
+                # assignment.rs pins the selected successor beside registration.json.
+                suffix = hashlib.blake2b(b'registration.json').hexdigest()
+                saved = retained_record(directory / f'.palw-successor-{suffix}.json', 1024)
+                require(saved == dict(pin, predecessor=previous.split(':', 1)[1]),
+                        'retained predecessor differs from selected successor')
+            else:
+                require(assignment == previous, 'retained predecessor differs from exact assignment')
+            concrete[index] = 'successor-of:' + authority
+        require(len(set(concrete)) == len(concrete), 'duplicate resolved miner assignment')
+    require(len(set(selectors)) == len(selectors), 'duplicate miner assignment')
+    return selectors
 
 
 def independent_worker_funding(grants, reserved):
@@ -221,38 +343,84 @@ def prepare(manifest, *, authority_inspections=None):
     require('--paid-devnet-profile' in help_text and (not role_args or ROLE_RELEASE_FLAG in help_text),
             'worker lacks the pinned paid-devnet profile options')
     workers = []
-    award_workers = set()
+    award_jobs = {}
     miner_jobs = set()
+    worker_jobs = []
     stages = {}
     outputs = set()
-    for worker in manifest['workers']:
+    models = {}
+    decisions = {}
+    relative = {}
+    # Followers may precede the miner in the process list. Resolve their
+    # manifest scope first without changing startup order.
+    series_workers = {}
+    for i, worker in enumerate(manifest['workers']):
+        if worker['command'] != 'mine-paid-series':
+            continue
+        series = checked_file(worker['manifest'])
+        digest = worker['manifest']['sha256']
+        jobs = read(series)
+        require(jobs['genesis'] == pin['genesis'], 'miner series belongs to another genesis')
+        output = Path(worker['outbox']).resolve(strict=True)
+        require(output.is_dir(), 'missing miner outbox')
+        selectors = series_selectors(series, jobs, output)
+        expected = []
+        model_ids = worker.get('modelIds')
+        if 'modelIds' in worker or any(s.startswith('successor-of-job:') for s in selectors):
+            require(isinstance(model_ids, list) and len(model_ids) == len(selectors),
+                    'modelIds must identify each authorized job')
+            model_ids = [hash64(model) for model in model_ids]
+        for index, (entry, selector) in enumerate(zip(jobs['assignments'], selectors)):
+            mine = read(series.parent / entry['mine_request'])
+            require(mine['operation']['stage'] == 'mine', 'expected initial miner authorization')
+            slot = unsigned(mine['slot'])
+            scope = None
+            if selector.startswith('successor-of-job:'):
+                scope = digest
+                relative.setdefault((selector, slot), []).append((digest, series, output))
+            job = (selector, slot, scope)
+            require(job not in miner_jobs, 'duplicate miner assignment and slot')
+            miner_jobs.add(job)
+            models[job] = model_ids[index] if model_ids else None
+            if model_ids:
+                from paid_model_admission_fleet import BASE
+                model = models[job]
+                require(model != BASE, 'BASE is recovery only')
+                accepted = hash64(read(series.parent / entry['request'])['accepted'])
+                require(decisions.setdefault(model, accepted) == accepted and
+                        len(set(decisions.values())) == len(decisions), 'model and accepted decision disagree')
+            expected.append((entry['assignment'], job))
+        series_workers[i] = series, output, expected
+    for i, worker in enumerate(manifest['workers']):
         seat = worker['node']
         require(type(seat) is int and 0 <= seat < len(nodes), 'worker needs a local node index')
         command = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[seat]['ports']['borsh']}",
                    '--paid-devnet-profile', *profile[1:], *role_args, 'mining']
         if worker['command'] == 'mine-paid-series':
-            series = checked_file(worker['manifest'])
-            jobs = read(series)
-            require(jobs['genesis'] == pin['genesis'], 'miner series belongs to another genesis')
-            for entry in jobs['assignments']:
-                selector = job_selector(entry['assignment'])
-                mine = read(series.parent / entry['mine_request'])
-                require(mine['operation']['stage'] == 'mine', 'expected initial miner authorization')
-                job = (selector, mine['slot'])
-                require(job not in miner_jobs, 'duplicate miner assignment and slot')
-                miner_jobs.add(job)
-            output = Path(worker['outbox']).resolve(strict=True)
-            require(output.is_dir(), 'missing miner outbox')
+            series, output, expected = series_workers[i]
+            worker_jobs.append(expected)
             command += ['mine-paid-series', '--manifest', series, '--outbox', output]
         else:
             require(worker['command'] == 'follow-paid-claim', 'expected a normal paid worker')
             request = checked_file(worker['request'])
             grant = read(request)
             operation = grant['operation']
-            job = (worker['assignment'], grant['slot'])
+            require(isinstance(worker['assignment'], str), 'follower requires a CLI assignment')
+            selector, slot = job_selector(worker['assignment']), unsigned(grant['slot'])
+            scope = None
+            if selector.startswith('successor-of-job:'):
+                candidates = relative.get((selector, slot), [])
+                if 'seriesManifestSha256' in worker:
+                    candidates = [c for c in candidates if c[0] == worker['seriesManifestSha256']]
+                require(len(candidates) == 1, 'relative follower needs one matching miner series')
+                scope, series, outbox = candidates[0]
+            else:
+                require('seriesManifestSha256' not in worker, 'unexpected series scope for concrete follower')
+            job = (selector, slot, scope)
+            worker_jobs.append([(None, job)])
             stages.setdefault(job, set()).add(operation['stage'])
             if operation['stage'] == 'award':
-                award_workers.add(len(workers))
+                award_jobs[len(workers)] = job
                 authority = operation['source_authority']
                 path = Path(authority['directory'])
                 require(path.is_absolute() and path.resolve(strict=True) == directory
@@ -261,6 +429,8 @@ def prepare(manifest, *, authority_inspections=None):
             require(output.parent.is_dir(), 'missing signed packet directory')
             command += ['follow-paid-claim', '--assignment', worker['assignment'], '--request', request,
                         '--output-packet', output, '--watch-until-daa', str(worker['watchUntilDaa'])]
+            if scope is not None:
+                command += ['--series-manifest', series, '--series-sha256', scope, '--series-outbox', outbox]
         require(output not in outputs, 'workers share a signed packet output')
         outputs.add(output)
         workers.append(command)
@@ -269,7 +439,7 @@ def prepare(manifest, *, authority_inspections=None):
     grants = {job: {stage: [] for stage in ('mine', 'replay', 'final', 'award')} for job in miner_jobs}
     eligible = {}
     openings = {}
-    for worker, command in zip(manifest['workers'], workers):
+    for worker, command, expected in zip(manifest['workers'], workers, worker_jobs):
         inspected = json.loads(subprocess.check_output([*command, '--inspect-authority'], timeout=60))
         inspected_authorities.append(inspected)
         if worker['command'] == 'mine-paid-series':
@@ -277,8 +447,17 @@ def prepare(manifest, *, authority_inspections=None):
             stage, records = 'mine', inspected['jobs']
         else:
             stage, records = inspected['stage'], [inspected]
-        for record in records:
-            job = (job_selector(record['assignment']), record['slot'])
+        require(len(records) == len(expected), 'inspected worker job count differs')
+        for record, (raw, job) in zip(records, expected):
+            if raw is not None:
+                # JSON comparison keeps false, 0 and 0.0 distinct across CLI inspection.
+                require(json.dumps(record['assignment']) == json.dumps(raw), 'inspected miner series assignment differs')
+            elif job[2] is not None:
+                require(isinstance(record['assignment'], dict) and job_selector(record['assignment']) == job[0]
+                        and record.get('seriesManifestSha256') == job[2], 'inspected relative follower scope differs')
+            else:
+                require(job_selector(record['assignment']) == job[0], 'inspected follower assignment differs')
+            require(unsigned(record['slot']) == job[1], 'inspected worker slot differs')
             require(job in grants, 'inspected worker differs from authorized assignment or slot')
             points = {(p['transactionId'], p['index']) for p in record['fundingInputs']}
             require(points, 'worker has no carrier funding inputs')
@@ -312,11 +491,23 @@ def prepare(manifest, *, authority_inspections=None):
     review = [cli, '--network', network, '--rpc', f"127.0.0.1:{nodes[observers[0]]['ports']['borsh']}",
               '--paid-devnet-profile', *profile[1:], *role_args, 'mining', 'review-continuous-awards', '--peers',
               *(f"127.0.0.1:{nodes[index]['ports']['borsh']}" for index in observers[1:])]
+    pin['awardJobs'] = {str(i): dict(slot=job[1], model=models[job]) for i, job in award_jobs.items()}
+    if decisions:
+        require(all(models.values()), 'cannot mix identified and unidentified award jobs')
+        pin['modelDecisions'] = decisions
+        pin['modelJobCounts'] = {m: list(models.values()).count(m) for m in decisions}
+    if 'fleetRegistry' in manifest:
+        from paid_model_admission_fleet import BASE, expected_ids
+        registry = read(checked_file(manifest['fleetRegistry']))['classes']
+        registered = expected_ids([r['classId'] for r in registry])
+        require(set(decisions) == set(registered) - {BASE}, 'fleet requires exactly the six registered paid models')
+        pin['fleetRoots'] = {r['classId']: hash64(r['artifactRoot']) for r in registry}
+        required_pairs(pin)
     pin['observationNodes'] = observers
     pin['chainClockMode'] = clock['mode']
     if authority_inspections is not None:
         authority_inspections.extend(inspected_authorities)
-    return pin, nodes, specs, workers, award_workers, review
+    return pin, nodes, specs, workers, set(award_jobs), review
 
 
 def rpc(node, method, args=None):
@@ -417,8 +608,11 @@ class ObservedAward:
     work: str
     reservation: str
     final_marker: str
+    model: str | None = None
 
     def matches(self, evidence):
+        if self.model is not None and evidence.get('model') != self.model:
+            return False
         return (self.claim, self.block, self.original, self.close, self.slot, self.award_blue, self.award_daa,
                 self.close_blue, self.liability_until, self.source, self.work, self.reservation, self.final_marker) == (
             evidence['claim'], evidence['award'], evidence['original'], evidence['execClose'], evidence['slot'],
@@ -426,7 +620,14 @@ class ObservedAward:
             evidence['source'], evidence['work'], evidence['reservation'], evidence['finalMarker'])
 
 
-def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=None, baseline=None):
+def same_reviewed_model(pair, evidence):
+    first, second = evidence['first'], evidence['second']
+    require(pair[0].matches(first) and pair[1].matches(second),
+            'review output does not match both observed awards')
+    return hash64(first['model']) == hash64(second['model'])
+
+
+def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=None, baseline=None, excluded=()):
     # Builder observations nominate pairs. The Rust reviewer reconstructs the
     # chosen pair independently at the historical state on all four peers.
     headers = {}
@@ -460,7 +661,7 @@ def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=No
         row = ObservedAward(claim, record['awardBlock'], record['originalBlock'], record['execClose'], record['slot'],
                             int(award['blueScore']), int(award['daaScore']), int(original['blueScore']),
                             int(close['blueScore']), until, record['sourceBlock'], record['work'],
-                            record['reservation'], record['finalMarker'])
+                            record['reservation'], record['finalMarker'], record.get('expectedModel'))
         require(confirmed.setdefault(claim, row) == row, 'builders observed different awards for one claim')
     ordered = sorted(confirmed, key=lambda claim: confirmed[claim].award_blue)
     for later, second in enumerate(ordered):
@@ -468,6 +669,8 @@ def award_pair(node, records, restart_binding=None, builder_claim=None, reorg=No
         for earlier in range(later - 1, -1, -1):
             first = ordered[earlier]
             a = confirmed[first]
+            if (a, b) in excluded or (a.model is not None and b.model is not None and a.model != b.model):
+                continue
             if reorg is not None and reorg.between(a, b) is None:
                 continue
             if builder_claim is not None and builder_claim not in (first, second):
@@ -558,6 +761,70 @@ class MinerRestart:
         return dict(record, claim=matches[0]['claim'], originalSha256=digest)
 
 
+def required_pairs(pin):
+    """Count distinct authorized miner jobs, not duplicate builder grants."""
+    decisions = pin.get('modelDecisions', {})
+    if not decisions:
+        return set()
+    counts = pin['modelJobCounts']
+    require(set(counts) == set(decisions) and all(unsigned(n) >= 2 for n in counts.values()),
+            'need at least two distinct authorized jobs per award model')
+    return set(decisions)
+
+
+def confirm_decisions(peers, baseline, pin):
+    """Check each accepted *decision block* at the common selected parent."""
+    from paid_model_admission_fleet import pin as check_pin, read_admission, read_classes, registration, verdict
+    before = check_pin(peers, baseline, pin)
+    daa = before['checkpoint']['daa']
+    virtual = before['nodes'][0]['virtualDaa']
+    point = dict(block=baseline, daa=daa, virtualDaa=virtual, nowDaa=max(virtual, min(daa + 1, 2**64 - 1)))
+    expected = {}
+    roots = pin.get('fleetRoots', {})
+    for peer in peers:
+        table = read_classes(peer, point)
+        committee = read_admission(peer, '', point)
+        for model, accepted in pin['modelDecisions'].items():
+            reg = registration(table, model, point)
+            result = read_admission(peer, model, point)
+            require(verdict(reg, result, committee) == 'authorized' and reg['classStatus'] == 'Active',
+                    'model not active and authorized at worker start')
+            row = result['model']
+            require(row['effectiveAdmissionBlock'] == accepted and row['containerBinding'] is not None
+                    and row['registeredTirInventoryRoot'] == reg['artifactRoot']
+                    and (not roots or roots[model] == reg['artifactRoot']), 'wrong model decision, binding or root')
+            require(expected.setdefault(model, (reg, result)) == (reg, result), 'different model views at worker start')
+    after = check_pin(peers, baseline, pin)
+    require(before['checkpoint'] == after['checkpoint'] and before['nodes'] == after['nodes'],
+            'checkpoint or peer changed before worker start')
+    return dict(point=point, models=expected, nodes=before['nodes'])
+
+
+def pending_receipts(receipts, reviewed):
+    return [r for r in receipts if r.get('expectedModel') not in reviewed]
+
+
+def current_reviews(observers, reviewed):
+    # Distinct reviews can be at different tips. Recheck selection of every
+    # reviewed tip on all four observers. Do not claim common-tip settlement.
+    from palw_fleet_pin import identity, selected
+    with ExitStack() as stack:
+        peers = [stack.enter_context(closing(WsRpc(port=n['ports']['json'], timeout=10))) for n in observers]
+        identities = [identity(p) for p in peers]
+        require(len({n['peer'] for n in identities}) == 4, 'award observers not distinct')
+        for review in reviewed.values():
+            evidence = review['evidence']
+            require({p['node'] for p in review['peers']} == {n['peer'] for n in identities}
+                    and all(n['genesis'] == evidence['genesis'] for n in identities),
+                    'award reviewer identity changed')
+            headers = [selected(p, evidence['tip']) for p in peers]
+            require(all(h == headers[0] and h['palwCommitment'] == evidence['tipRoot'] for h in headers),
+                    'earlier award review no longer selected')
+        require([identity(p) for p in peers] == identities, 'import changed after award reviews')
+    return dict(outcome='four_node_model_award_pairs', reviews=reviewed, qualification=False,
+                settlement='NOT_CHECKED', successor='NOT_CHECKED', cadence='NOT_CHECKED')
+
+
 def supervise(pin, nodes, specs, workers, award_workers, review, report, restart=None, delay=None, reorg=None, fresh=False, timing=None):
     observer_indices = observation_indices({'observation_nodes': pin.get('observationNodes', list(range(4)))}, len(nodes))
     observers = [nodes[index] for index in observer_indices]
@@ -565,6 +832,15 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
     roles = []
     observed = {}
     receipts = []
+    mixed_pairs = set()
+    reviewed = {}
+    required = required_pairs(pin) if report is not None else set()
+    multiple = len(required) > 1
+    if multiple:
+        require(restart is None and delay is None and reorg is None,
+                'single-pair fault drills require a dedicated report')
+        fresh = True
+    admission = None
     delayed_claim = None
     resources = ExitStack()
     last_review_tip = None
@@ -574,6 +850,9 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
     pair = None
     if report is not None:
         require(report.parent.is_dir() and not os.path.lexists(report), 'award report needs a new output path')
+        if multiple:
+            require(all(not os.path.lexists(report.with_name(report.name + '.' + m + '.json')) for m in required),
+                    'per-model award reports need new output paths')
 
     def healthy():
         for child in children:
@@ -633,13 +912,25 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
             require(time.monotonic() < deadline, 'nodes did not synchronize before worker startup')
             time.sleep(.5)
         baseline = None
-        if fresh:
+        if fresh or pin.get('modelDecisions'):
             deadline = time.monotonic() + 300
             while True:
                 healthy()
                 tips = {hash64(rpc(node, 'getBlockDagInfo')['sink']) for node in observers}
                 if len(tips) == 1:
-                    baseline = tips.pop()
+                    tip = tips.pop()
+                    if pin.get('modelDecisions'):
+                        with ExitStack() as stack:
+                            peers = [stack.enter_context(closing(WsRpc(port=n['ports']['json'], timeout=10)))
+                                     for n in observers]
+                            try:
+                                admission = confirm_decisions(peers, tip, pin)
+                            except ValueError:
+                                if time.monotonic() < deadline and any(rpc(n, 'getBlockDagInfo')['sink'] != tip for n in observers):
+                                    continue
+                                raise
+                    if fresh:
+                        baseline = tip
                     break
                 require(time.monotonic() < deadline, 'no common worker-start checkpoint')
                 time.sleep(.5)
@@ -681,7 +972,9 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                                 'target builder did not report an award after a delivered binary frame delay')
                         delayed_claim = hash64(outcome['claim'])
                     if outcome['outcome'] == 'palw_awarded':
-                        receipts.append(outcome)
+                        job = pin['awardJobs'][str(index)]
+                        require(unsigned(outcome['slot']) == job['slot'], 'award worker reported another slot')
+                        receipts.append(dict(outcome, expectedModel=job['model']))
             if report is not None and not observed:
                 require(len({r['claim'] for r in receipts}) >= 2, 'authorized jobs ended with fewer than two distinct awards')
             if verifier is not None and verifier.poll() is not None:
@@ -689,9 +982,15 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                     review_output.seek(0)
                     result = json.load(review_output)
                     evidence = result['evidence']
-                    require(result['outcome'] == 'four_node_award_overlap' and evidence['genesis'] == pin['genesis']
-                            and pair[0].matches(evidence['first']) and pair[1].matches(evidence['second']),
-                            'review output does not match both observed awards')
+                    require(result['outcome'] == 'four_node_award_overlap' and evidence['genesis'] == pin['genesis'],
+                            'unexpected four-node award outcome or genesis')
+                    # Legacy manifests may omit modelIds. In that case only the
+                    # four-node review can distinguish mixed-model nominations.
+                    if not same_reviewed_model(pair, evidence):
+                        mixed_pairs.add(pair)
+                        verifier = None
+                        last_review_tip = None
+                        continue
                     if restart is not None:
                         result['minerRestart'] = restart.verify(evidence)
                     if delay is not None:
@@ -714,6 +1013,18 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         result['workerStartBlock'] = baseline
                     if timing:
                         result['paidInferenceTiming'] = timing.report(evidence, pin['chainClockMode'])
+                    if admission is not None:
+                        result['workerStartAdmission'] = admission
+                    if multiple:
+                        model = evidence['first']['model']
+                        require(model in required and model not in reviewed, 'unexpected or repeated award model')
+                        reviewed[model] = result
+                        publish_review(report.with_name(report.name + '.' + model + '.json'), result)
+                        if set(reviewed) != required:
+                            verifier = None
+                            last_review_tip = None
+                            continue
+                        result = current_reviews(observers, reviewed)
                     publish_review(report, result)
                     return
                 require(verifier.returncode == 7, f'four-node award review failed with exit {verifier.returncode}')
@@ -727,7 +1038,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         time.sleep(.05)
                         continue
                     try:
-                        pair = award_pair(observers[0], receipts, restart.record['binding'] if restart else None, delayed_claim, reorg, baseline)
+                        pair = award_pair(observers[0], pending_receipts(receipts, reviewed), restart.record['binding'] if restart else None, delayed_claim, reorg, baseline, mixed_pairs)
                     except (ValueError, RuntimeError):
                         if {rpc(node, 'getBlockDagInfo')['sink'] for node in observers} != tips:
                             continue
@@ -738,7 +1049,7 @@ def supervise(pin, nodes, specs, workers, award_workers, review, report, restart
                         if not observed and {rpc(node, 'getBlockDagInfo')['sink'] for node in observers} == tips:
                             if reorg is not None:
                                 raise ValueError('no verified award pair spans an observed selected branch replacement')
-                            raise ValueError('authorized builders ended without a selected pair within the first liability window')
+                            raise ValueError('authorized builders ended without a same-model selected pair within the first liability window')
                         time.sleep(.5)
                         continue
                     if review_output is None:
@@ -767,7 +1078,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('inspect', 'run'))
     parser.add_argument('manifest', type=Path)
-    parser.add_argument('--award-report', type=Path, help='finish run after the first verified pair and save the four-node evidence')
+    parser.add_argument('--award-report', type=Path, help='save four-node evidence after one verified pair per named model (one pair for legacy manifests)')
     parser.add_argument('--inference-timing', type=Path, metavar='NEW_DIR',
                         help='measure two fresh awarded jobs on the local monotonic clock (no duration limit)')
     parser.add_argument('--fresh-awards', action='store_true',

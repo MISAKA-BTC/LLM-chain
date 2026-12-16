@@ -84,6 +84,41 @@ class FleetTests(unittest.TestCase):
     def inspect(self):
         return inspect_fleet(self.peers, h(2), IDS, MANIFEST)
 
+    def test_worker_start_checks_accepted_block_and_every_peer(self):
+        from paid_autonomous_four import confirm_decisions
+        pin = dict(MANIFEST, modelDecisions={m: h(60+i) for i, m in enumerate(IDS[:-1])},
+                   fleetRoots={m: h(30+i) for i, m in enumerate(IDS)})
+        self.assertEqual(len(confirm_decisions(self.peers, h(2), pin)['models']), 6)
+        row = self.peers[-1].responses[IDS[2]]['model']
+        for field, wrong in [('effectiveAdmissionBlock', row['effectiveAdmissionAnchor']),
+                             ('containerBinding', None), ('effectiveAdmissionYes', False), ('stopped', True),
+                             ('miningAuthorized', False), ('registeredTirInventoryRoot', h(889))]:
+            old, row[field] = row[field], wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                confirm_decisions(self.peers, h(2), pin)
+            row[field] = old
+        pin['fleetRoots'][IDS[1]] = h(1001)
+        with self.assertRaises(ValueError):
+            confirm_decisions(self.peers, h(2), pin)
+
+    def test_fleet_award_check_rechecks_all_historical_tips(self):
+        from paid_autonomous_four import current_reviews
+        from unittest.mock import patch
+        nodes = [dict(ports=dict(json=i)) for i in range(4)]
+        def peer(port, timeout):
+            p = self.peers[port]
+            p.close = lambda: None
+            return p
+        reviews = {k: dict(peers=[dict(node=str(i)) for i in range(4)],
+                           evidence=dict(genesis=h(1), tip=h(2), tipRoot=h(3))) for k in IDS[:-1]}
+        with patch('paid_autonomous_four.WsRpc', side_effect=peer):
+            summary = current_reviews(nodes, reviews)
+            self.assertFalse(summary['qualification'])
+            self.assertEqual(summary['settlement'], 'NOT_CHECKED')
+            reviews[IDS[0]]['evidence']['tipRoot'] = h(55)
+            with self.assertRaises(ValueError):
+                current_reviews(nodes, reviews)
+
     def test_seven_with_distinct_selected_virtual_and_intake_clocks(self):
         for p in self.peers:
             p.responses[IDS[0]]["model"]["latestProposal"] = dict(
