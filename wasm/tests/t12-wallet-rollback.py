@@ -61,14 +61,14 @@ def main():
     results = []
     for target, assets in targets.items():
         try:
-            status = browser["compare"](args.chrome, assets, data, driver, success="pass:3:28", extra_stages=stages)
+            status = browser["compare"](args.chrome, assets, data, driver, success="pass:3:34:21", extra_stages=stages)
         except subprocess.TimeoutExpired:
             status = "timeout"
         except Exception:
             status = "runner"
         row = dict(target=target, status=status)
         if status == "pass":
-            row.update(outputs=3, notifications=28, lockModes=["clear", "unknown", "reserved", "clear"])
+            row.update(outputs=3, notifications=34, invalidated=21, lockModes=["clear", "unknown", "reserved", "clear"])
         results.append(row)
     print(json.dumps(dict(results=results)))
     return 0 if all(r["status"] == "pass" for r in results) else 1

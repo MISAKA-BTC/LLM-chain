@@ -26,7 +26,8 @@ let addressRemovals = 0;
 let lastMethod;
 const networkId = 'testnet-12';
 const endpoint = 'ws://127.0.0.1:1';
-const sink = () => score.toString(16).padStart(128, '0');
+let branch = 0;
+const sink = () => branch.toString(16).padStart(8, '0') + score.toString(16).padStart(120, '0');
 const key = p => p.transactionId + ':' + p.index;
 
 function fixture() {
@@ -224,7 +225,7 @@ async function connect(inputs, initialScore, onEvent = () => {}, entriesPerScan 
     await processor.start();
     await rpc.connect({strategy: api.ConnectStrategy.Fallback, url: endpoint, timeoutDuration: 3000});
     await until(() => connected);
-    return {processor, accounts};
+    return {processor, accounts, api};
 }
 
 function counters() {
@@ -241,11 +242,78 @@ async function advance(next) {
     return previous;
 }
 
+// Drive the wallet iterator, not an exported array of previously mature coins.
+// The destination and change both belong to the fixture. No signer or submission.
+function payment(api, ctx, input) {
+    const address = new api.Address(input.address);
+    return {entries: ctx, networkId, outputs: [{address, amount: 100_000_000n}],
+        changeAddress: address, priorityFee: 0n};
+}
+
+async function refused(action, expected) {
+    try {
+        await action();
+    } catch (error) {
+        assert.equal(error, expected);
+        return;
+    }
+    throw new Error('unavailable input did not prevent generation');
+}
+
+async function checkGeneration(api, ctx, input, age, previousGenerator) {
+    const params = payment(api, ctx, input);
+    if (previousGenerator) {
+        // A previously valid iterator must read the new maturity and lock state.
+        assert(age === 99 || mode !== 'clear');
+        await refused(() => previousGenerator.next(), 'Insufficient funds');
+        await refused(() => previousGenerator.next(), 'generator failed; create a new generator');
+    }
+    if (age < 100 || mode !== 'clear') {
+        const reason = mode === 'unknown'
+            ? 'PALW collateral status is unavailable for the selected ledger' : 'Insufficient funds';
+        await refused(() => api.estimateTransactions(params), reason);
+        await refused(() => api.createTransactions(params), reason);
+        await refused(() => new api.Generator(params).next(), reason);
+    } else {
+        const estimate = await api.estimateTransactions(params);
+        const batch = await api.createTransactions(params);
+        assert.equal(estimate.transactions, 1);
+        assert.equal(batch.transactions.length, 1);
+        const generator = new api.Generator(params);
+        for (const pending of [batch.transactions[0], await generator.next()]) {
+            assert.equal(pending.id, batch.transactions[0].id);
+            assert.equal(pending.minimumSignatures, 1);
+            assert.equal(pending.aggregateInputAmount, BigInt(input.utxoEntry.amount));
+            assert.equal(pending.aggregateOutputAmount, params.outputs[0].amount + pending.changeAmount);
+            assert.equal(pending.aggregateInputAmount, pending.aggregateOutputAmount + pending.feeAmount);
+            assert.equal(pending.feeAmount, estimate.fees);
+            assert.equal(pending.mass, estimate.mass);
+            assert(pending.feeAmount > 0n && pending.mass > 0n);
+            const tx = pending.transaction;
+            assert.equal(tx.inputs.length, 1);
+            const spent = tx.inputs[0];
+            assert.equal(key(spent.previousOutpoint), key(input.outpoint));
+            assert.equal(spent.signatureScript?.length ?? 0, 0);
+            assert.equal(spent.sigOpCount, 1);
+            const outputs = tx.outputs;
+            assert.equal(outputs.length, 2);
+            assert.equal(outputs[0].value, params.outputs[0].amount);
+            assert.equal(outputs[1].value, pending.changeAmount);
+            for (const output of outputs) {
+                assert.equal(api.addressFromScriptPublicKey(output.scriptPublicKey, networkId)?.toString(), input.address);
+            }
+        }
+        assert.equal(await generator.next(), null);
+    }
+    // Planning alone must not reserve, debit, or reclassify the input.
+    check(ctx, input, age);
+}
+
 async function run() {
     const inputs = browser ? await (await fetch('./cases.json')).json() : fixture();
     assert.equal(inputs.length, 3);
     assert.equal(new Set(inputs.map(row => key(row.outpoint))).size, 3);
-    const {accounts} = await connect(inputs, score);
+    const {accounts, api} = await connect(inputs, score);
     phase = 'initial-99';
     for (const [i, context] of accounts.entries()) {
         await context.trackAddresses([inputs[i].address], BigInt(score));
@@ -253,31 +321,46 @@ async function run() {
     }
     assert.equal(scans, 3);
     const modes = legacy ? ['clear'] : ['clear', 'unknown', 'reserved', 'clear'];
-    for (const state of modes) {
-        mode = state;
-        for (const age of [100, 100, 99, 99, 100, 100, 99]) {
-            phase = mode + '-' + age;
-            const previous = await advance(30623 + age);
-            // The DAA event precedes pending promotion and asynchronous lock refresh.
-            // Require the complete view, then repeat after another turn to catch double credit.
-            let failed = [];
-            await until(() => {
-                failed = [];
-                accounts.forEach((ctx, i) => {
-                    try { check(ctx, inputs[i], age); } catch (err) { failed.push(err); }
-                });
-                return !failed.length;
-            }).catch(() => {
-                phase += '-mismatches-' + failed.length;
-                throw failed[0];
-            });
-            await delay(25);
-            accounts.forEach((ctx, i) => check(ctx, inputs[i], age));
-            assert.equal(daaEvents, previous.daaEvents + 1);
-            assert.equal(scans, 3);
-        }
+    const transitions = modes.flatMap(state => [100, 100, 99, 99, 100, 100, 99].map(age => [state, age]));
+    if (!legacy) {
+        // Keep age 100 while the selected branch changes under a prepared generator.
+        transitions.push(['clear', 100], ['unknown', 100], ['clear', 100],
+            ['reserved', 100], ['clear', 100], ['clear', 99]);
     }
-    return {outputs: inputs.length, notifications: daaEvents, factsReads, modes, legacy};
+    let invalidated = 0;
+    for (const [state, age] of transitions) {
+        const stale = !legacy && mode === 'clear' && score === 30723 && (age < 100 || state !== 'clear')
+            ? accounts.map((ctx, i) => new api.Generator(payment(api, ctx, inputs[i]))) : [];
+        if (state !== mode) branch++;
+        mode = state;
+        phase = mode + '-' + age;
+        const previous = await advance(30623 + age);
+        // The DAA event precedes pending promotion and asynchronous lock refresh.
+        // Require the complete view, then repeat after another turn to catch double credit.
+        let failed = [];
+        await until(() => {
+            failed = [];
+            accounts.forEach((ctx, i) => {
+                try { check(ctx, inputs[i], age); } catch (err) { failed.push(err); }
+            });
+            return !failed.length;
+        }).catch(() => {
+            phase += '-mismatches-' + failed.length;
+            throw failed[0];
+        });
+        await delay(25);
+        accounts.forEach((ctx, i) => check(ctx, inputs[i], age));
+        if (!legacy) {
+            for (const [i, ctx] of accounts.entries()) {
+                await checkGeneration(api, ctx, inputs[i], age, stale[i]);
+            }
+        }
+        assert.equal(daaEvents, previous.daaEvents + 1);
+        assert.equal(scans, 3);
+        invalidated += stale.length;
+    }
+    assert.equal(invalidated, legacy ? 0 : 21);
+    return {outputs: inputs.length, notifications: daaEvents, factsReads, modes, legacy, invalidated};
 }
 
 function fail(error) {
@@ -310,10 +393,10 @@ if (!browser && require.main !== module) {
     addEventListener('unhandledrejection', event => reject(event.reason));
     setTimeout(() => finish('fail:timeout'), 25000);
     run().then(async summary => {
-        assert.equal(summary.notifications, 28);
+        assert.equal(summary.notifications, 34);
         assert.equal(summary.outputs, 3);
-        assert(summary.factsReads >= 29);
+        assert(summary.factsReads >= 35);
         await delay(0);
-        finish('pass:3:28');
+        finish('pass:3:34:21');
     }).catch(reject);
 }
