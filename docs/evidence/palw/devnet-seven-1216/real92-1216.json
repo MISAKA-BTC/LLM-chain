@@ -1,0 +1,203 @@
+{
+  "observedJst": "2026-12-16T21:48:24+09:00",
+  "publicOldVersion": "2b67d21d6",
+  "public": {
+    "checkpoint": {
+      "block": "8748364f32875c524c9e49e01a2d1f0408e1ea1b095b457e799e6de204aaa0dc8afae7ff5166aab1d5e2c653357874ebb320b1dc87db0da2212a260fc74ed86d",
+      "parent": "44a5251ac5022cbac67a63cd7148f9da2b6be461a00d10ce3b6e4da0f87275dc4cabd96729b9c5f9947005787c5d759e7855b9aa262dbea3244574597543f7be",
+      "daa": 30937,
+      "blue": 126700,
+      "palwCommitment": "3ccd719699b260ca16abae546e5d6d01dbdf808ae04fa95d303415edb00cf9e9f42c4995aff888f59b5eef5b3c6f21a69b45178e6c7c66e95f11f0d8aaec9c62",
+      "utxoCommitment": "580b7f62ff5706225fdbaa273387d3e800b74c7bf121a5b52f5404792982b85f541780648ee22d80cb5b4d1df486fa704317074b98da66e3ea21b980de75ffe1",
+      "genesis": "a27f8f44fe4d91a5bed940be9dbd6d260ccb95cc00d948b1c08ddb6bd1a5f02542a6cf35c7a4d959ba4863ac1557861671763e5cc22937c697870283a8ca1f23",
+      "params": "448983ffa0f2894f09516b529a3734fdaeea071d888859185d5a0ef7d146623d",
+      "schedule": "771fa22b4d09b7c2d1de5065a973bf7c68645aaa81a38d879cbb9f4eeb551669",
+      "parentStateRoot": "3ccd719699b260ca16abae546e5d6d01dbdf808ae04fa95d303415edb00cf9e9f42c4995aff888f59b5eef5b3c6f21a69b45178e6c7c66e95f11f0d8aaec9c62",
+      "parentDaa": 30936
+    },
+    "parent": {
+      "block": "44a5251ac5022cbac67a63cd7148f9da2b6be461a00d10ce3b6e4da0f87275dc4cabd96729b9c5f9947005787c5d759e7855b9aa262dbea3244574597543f7be",
+      "parent": "d8a98170f323363eec85e1dfb4166ff1eb3df3cd0368abab727923ea07232da66ffd64575d4f9a61864e94fdb52327bc102f4576cc1920b361a9be9c2b150e3b",
+      "daa": 30936,
+      "blue": 126697,
+      "palwCommitment": "d480f511354fa45a2ba4083f70f50b4299cd4e4a9eb2f4cff634be65474a189ce6b99fa2833dffbb2a9a5a5e98be888de03c19bea76e6a72f0d12b3acf166a2c",
+      "utxoCommitment": "580b7f62ff5706225fdbaa273387d3e800b74c7bf121a5b52f5404792982b85f541780648ee22d80cb5b4d1df486fa704317074b98da66e3ea21b980de75ffe1"
+    },
+    "observers": 4,
+    "beforeUtc": "2026-12-16T12:40:03.340095+00:00",
+    "afterUtc": "2026-12-16T12:40:07.533299+00:00",
+    "sameEpochs": true,
+    "settlementVerified": false
+  },
+  "audit": {
+    "count": 26,
+    "fixesSha256": "da59aa6073f11da12eb05b51280061a7019c86ea7c3f6afbd2fd16bc2b63226d",
+    "nextSha256": "86ed425e82badc2f25ac500f869819f608691820249fd729eecb8de07c2b40f0"
+  },
+  "candidate": "176b03e0dafb4ec181b101b3e1aadf09db517da3",
+  "tree": "f1c9fb41019506e8b92f95734482c485fecb83cc",
+  "offlinePython": {
+    "drills/isolated-resident-controller/timing": {
+      "ran": 52,
+      "complete": true,
+      "skipped": [],
+      "failed": []
+    },
+    "drills/tests": {
+      "ran": 402,
+      "complete": true,
+      "skipped": [],
+      "failed": []
+    },
+    "ops": {
+      "ran": 336,
+      "complete": true,
+      "skipped": [],
+      "failed": []
+    }
+  },
+  "linux": {
+    "host": "seat5",
+    "prior": "ff754436fe0f40db15243a1bac017cbd08fcc67b",
+    "priorExit": 254,
+    "priorCargoExit": -2,
+    "priorInterrupted": "contention-stop.json",
+    "memoryHighEvents": 75557,
+    "priorReadBytes": 19237867520,
+    "priorAvailableBytes": 8744660992,
+    "newUnit": "t12-offline-176b03e0d",
+    "probe": true,
+    "build": "WAITING_FOR_PEER04_AND_MEMORY",
+    "rustChecksPassed": null,
+    "regressionPassed": null,
+    "ibd": {
+      "source": "d423c70c4",
+      "path": "peer02/decl-receiver.log",
+      "clock": "2026-12-16T13:48:16+01:00",
+      "bodiesProcessed": 45342,
+      "daaProgressPercent": 21,
+      "restartVerified": null,
+      "aboveOldLimitLiveVerified": false
+    }
+  },
+  "mac": {
+    "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+    "plan": "plan32",
+    "stage": "08",
+    "capacity": {
+      "peakNodesBytes": 9328541696,
+      "largestDrawdownBytes": 3441618944,
+      "laneBytes": 2483027968,
+      "lanes": 4,
+      "requiredMemoryBytes": 27801159936,
+      "estimatedMemoryBytes": 27144193310,
+      "memoryMarginBytes": -656966626,
+      "requiredDiskBytes": 32177635910,
+      "freeDiskBytes": 38566219776,
+      "diskMarginBytes": 6388583866,
+      "belowMinimum": true
+    },
+    "priorFailed": 13,
+    "confirmed": {
+      "0": {
+        "receiptSha256": "7246db37afcf1f581cba980cbed5575a49d785768cdd32f4e42703a705e89f5b",
+        "logSha256": "c2509cb15fc80c8b42151b488c718471627fdee5574303dba792e0a74340761d",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 0.17852633306756616,
+        "test": "palw_panel::p2_6_da_accusation_policy::the_tick_runs_every_carrier_site_through_the_one_scheduler_in_tick_order"
+      },
+      "1": {
+        "receiptSha256": "f609944ea6fa9e5bc13ab88a180bdccd9639982f0b23d0681136c0f1de012bee",
+        "logSha256": "8c12d84c18de03f9084a3b3a9ace9feb74f9eaa3e5a224b6d3ceddc40a139363",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 486.8966270830715,
+        "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_native_public_prefix_inherited_convicts_all_custodians"
+      },
+      "3": {
+        "receiptSha256": "65241e28b88f47175257b4ac321839cf716e167aeef1f03bae6a7e36aac5b444",
+        "logSha256": "9ef62822f518bf6f0365c33213bafc8ccd745883ab5552b0cb5f344c333a582c",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 168.4102856250247,
+        "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_prefix_inherited_after_pruned_import"
+      },
+      "4": {
+        "receiptSha256": "b3418687e345cbc7496fba820b0b77436e66b875c25488af728fb61aac80b720",
+        "logSha256": "645850f3835f820de59ebd18007b5a62bc492f8838b976f829a7ece20069204b",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 167.16504358302336,
+        "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_prefix_initial_after_pruned_import"
+      },
+      "5": {
+        "receiptSha256": "6110d34b0b1ea5744b188bc72b23eb9a3591701251475748e587c9d94fcb254a",
+        "logSha256": "67040f50dfa799e4988434e4ddb16d50c543a47a31cb2204f3e1d789a0d6ee69",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 141.88215674995445,
+        "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_tiled_constraint_beaten_across_tiles"
+      },
+      "6": {
+        "receiptSha256": "3744c9edf357ae0ba77539c8dc22b022630188f5a0e0de9f995d990c217280bc",
+        "logSha256": "4013605e647b8e41bbf3d97f002e1b75c670412b7b1dfd7b6b533f0480630f59",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 133.43468362500425,
+        "test": "palw_panel::palw_service_public_e2e::fresh_public_bond_service_registered_tiled_constraint_premature_stop"
+      },
+      "7": {
+        "receiptSha256": "23eed6f5d0f50f63862e8fbee4356f8d2621cee85a43f619ca0eaff71bb7f100",
+        "logSha256": "9744c35f3e7f4049721e9cf436e312381e2a0cc5b28789f2eefcb2005ea68b14",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 497.03250262502115,
+        "test": "palw_panel::palw_service_public_e2e::recovery::fpcp_public_prefix_inherited_conviction_survives_a_reorg"
+      },
+      "10": {
+        "receiptSha256": "09406dcef8ab2200497b361020ce243f6289bd6682b17dafceb28245eb6844de",
+        "logSha256": "4045dc102cca084d0ddbfb85fe209795a0479e38364afe85b24e240d24e69710",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 3657.6295705831144,
+        "test": "palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_an_honest_framed_claim_is_final_with_its_payment_right"
+      },
+      "11": {
+        "receiptSha256": "a021fe9b9e764a38fdabeb09f7940d00b805312b0c878b20b7b0843580ebf773",
+        "logSha256": "3ca14de57416a1a68a64037e210ddc27c6511559c79e0f2ea22968762f8232ba",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 2103.969914749963,
+        "test": "palw_panel::palw_service_public_e2e::tir_frame::tir_frame_node_tn1_default_semantics_spends_an_actual_honest_quantum",
+        "nestedValidated7880": 2,
+        "identicalReopens": true
+      },
+      "12": {
+        "receiptSha256": "ed59f723e5ef581d8655f0d2da88bda0a589b1e94cade51087309d4f869758cb",
+        "logSha256": "3e2d846de62b4bf954e301e456b562dc459ad98b721a0b85cb4324ad2bc05d48",
+        "selected": 1,
+        "passed": 1,
+        "seconds": 0.7945095000322908,
+        "test": "palw_panel::q7_sampled_and_collector_tests::the_collector_follows_the_licences_and_sampled_precedes_the_memory_check"
+      }
+    },
+    "missing": [
+      2,
+      8,
+      9
+    ],
+    "newSessionStarted": false,
+    "newClaims": 0
+  },
+  "externalSha256": {
+    "offline-51.json": "2eb64026f828fd303e25aa21fb67875791c1eca650b0ee11e99d58dd78d3ce5a",
+    "offline-51.log": "684ad74f24e3c14f97ffec4189342225ba06329384870ba475fa927ac7e8bef2",
+    "fence-1235/parent07.json": "bd8c8a1490b9dde79d26cfb295fc5b731ba732ae9b13bd2eef726b0040bfabd8",
+    "devnet7/macRecent04.json": "77aa7ced089d66622ad29202f55deaf3209b49e305aebcf4af774a766d53f6e2",
+    "devnet7/real92.pack": "58772638aef4b7cd05d7ddc095fb944ac78a5d3e06c48e56cbf8f7b44524dcfc",
+    "devnet7/after08.py": "7e5fe0b7b0b1d74d394b80efc2e9a8ebf43bc4cfb56d6a79ea48401fc33c0e15",
+    "devnet7/envelope22.json": "04e4aa1f78121f7390c48db16b5fb7e6ba8cf3839804fac3615c0cdf15c47aa5"
+  },
+  "publicQualification": false
+}
