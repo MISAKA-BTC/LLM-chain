@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**2026-12-16 16:43 JST　[Mac空きと単一モデル試験の位置付け](docs/devnet/seven-model-autonomy.md#単一モデルと同時負荷の判定)**　整理後の実空き31,569,899,520 B。旧1モデル2 Jobの見積もりを600,659,770 B上回る。新会期の署名・原資・起動審査は未実施。通常経路で1モデルの決済・無人後継を先に検証する。TX-09の複数モデル負荷と全6件同時試験の判定は個別管理。d0d1e63d6のMac回帰540件、Linux通常版の隔離DB移行成功を実動に加算しない。
+
 **2026-12-16 16:12 JST　[オフライン実行と残件](docs/devnet/seven-model-autonomy.md)**　Rust 106253615は対象32＋5件、保存済み1.7B再実行1件、Python b59c82f98は212件を確認。DAA 30,804の選択hashを固定入力にしてBASEとSmolLM2 2件をSDKで実行。Qwen 8K・2Mは原本照合と短い整数比較、2Kは再生成診断、LlamaはGGUFまで。新会期の有償決済0/12、BASE実復旧未達。[検証記録](docs/evidence/palw/devnet-seven-1216/verification.json)。
 
 **2026-12-16 15:47 JST　[6モデルの計時・BASE分離](docs/devnet/seven-model-autonomy.md)**　755b5410eまで、Python回帰168件成功。公開4台の選択DAA 30,804までの追加42ブロックは全てHeartbeatで、登録7件の採掘認可なし。BASE復旧は未実証。有償決済0/12、同時稼働、無人後継、障害分離は未達。通常版RC1にはこれらの差分を含めない。
