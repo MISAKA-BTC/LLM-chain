@@ -1,6 +1,6 @@
 # 実装計画と進捗
 
-2026-12-16 JST　[公開監査25件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。分岐復元、配布SDK、実ノードを検証中。実推論開始間隔617.038304秒で600秒未達。Fence・公開は保留。
+2026-12-16 JST　[公開監査26件と隔離候補の検証記録](docs/maintenance/testnet12-feedback-1216.md)。固定版573fed011は保全。別worktreeの候補4b6bd224dで停止・IBD・RPC・Walletの対象回帰を通過。分岐復元、配布SDK、実ノードを検証中。実推論開始間隔617.038304秒で600秒未達。Fence・公開は保留。
 
 12月12日18:07 JST、公開4台の選択先端 DAA 28,701／Blue 118,581 で未成熟報酬68行、未払18,852,985,889,712 sompi、pending anchors 15、決済済みfrontier DAA 18,348 が一致した。旧版DB・候補・再起動・旧版復帰の照合に同じ会計読取を追加した。12月4日の停止DBにはその採取時点の値を使う。[公開会計の照合記録](docs/evidence/palw/testnet12-public-accounting-28701.json)
 
