@@ -116,6 +116,72 @@ class MinerEvidence(unittest.TestCase):
             outcome[k] = old
         self.assertFalse(result['qualification'])
 
+    def test_replay_six_separate_observations_without_inventing_a_common_tip(self):
+        from paid_inference_timing import match_paid_starts
+        from paid_fleet_slots import BASE, check_fleet_slots, network_domain
+        peers = [dict(node=f'peer-{k}', rpc=f'127.0.0.1:{5000+k}') for k in range(4)]
+        packet = dict(outcome='four_node_model_award_pairs', qualification=False, reviews={})
+        domain = network_domain('devnet-1', h(1)).hex()
+        plan = dict(genesis=h(1), network=domain, registered=[BASE], bootId='boot', reviews=[],
+                    sourceCommit='e'*40, workerSha256='1'*64, clockMode='accelerated')
+        phases, self.events, self.packet = self.events, [], {}
+        for i in range(6):
+            model = h(100+i)
+            plan['registered'].append(model)
+            review = dict(model=model, bootId='boot', nodeId='miner-0', network=domain, clock='CLOCK_MONOTONIC',
+                          genesis=h(1), inventory=h(120+i), owner=h(140+i), miner=h(160+i), jobs=[])
+            plan['reviews'].append(review)
+            evidence = dict(genesis=h(1), tip=h(200+i), tipParent=h(199+i), tipRoot=h(220+i))
+            for j, which in enumerate(('first', 'second')):
+                n = 2*i+j
+                job = dict(execClose=h(300+n), slot=0, reservation=h(400+n), registration=h(500+n), descriptor=h(600+n))
+                review['jobs'].append(job)
+                evidence[which] = dict(job, model=model, claim=h(700+n), award=h(800+n), finalMarker=h(900+n),
+                    attempt='a'*64, original=h(1000+n), work=h(1100+n), registrationTx=h(1200+n),
+                    execCertificate=h(1300+n), registrationBlue=100+n, registrationKey=job['registration'],
+                    identityScope='selected_awarded_slot_only', owner=review['owner'], producer=review['miner'],
+                    inventory=review['inventory'])
+                for k, phase in enumerate(phases):
+                    row = dict(phase, observation_seq=str(len(self.events)+1), attempt_id=f'10-ab:{n+1}',
+                               model_id=model, inventory_root=review['inventory'], owner_id=review['owner'],
+                               producer_id=review['miner'], network_id=domain, descriptor=job['descriptor'],
+                               registration_id=job['registration'], job_id=job['reservation'],
+                               execution_anchor=job['execClose'], canonical_attempt=None,
+                               host_monotonic_ns=str(n*100+int(phase['host_monotonic_ns'])))
+                    if k == 2:
+                        row.update(details=dict(qualified=True), claim_id=h(700+n))
+                    self.events.append(row)
+            timing = match_paid_starts(self.events, evidence, 'accelerated')
+            raw = ''.join(json.dumps(r)+chr(10) for r in self.events).encode()
+            timing['telemetryFiles'] = [dict(path=self.log, observedBytes=len(raw), lastSequence=len(self.events),
+                                             prefixSha256=hashlib.sha256(raw).hexdigest())]
+            pair = dict(outcome='four_node_award_overlap', clockMode='accelerated', timingSourceCommit='e'*40,
+                        evidence=evidence, paidInferenceTiming=timing, workerStartBlock=h(99),
+                        peers=peers, finalObservedSink=h(210+i))
+            packet['reviews'][model] = pair
+            self.write('award-report.json.'+model+'.json', pair)
+        self.write('award-report.json', packet)
+        result = self.collect()
+        self.assertEqual(len(result['replayedPairs']), 6)
+        self.assertNotIn('replayedPair', result)
+        summary = check_fleet_slots(plan, result, [packet])
+        self.assertEqual(len(summary['byModel']), 6)
+        self.assertFalse(summary['commonCheckpointVerified'] or summary['qualification'])
+        with self.assertRaises(ValueError):
+            check_fleet_slots(plan, result, list(packet['reviews'].values()))
+        for target, key, wrong in [(pair, 'workerStartBlock', h(999)), (pair, 'finalObservedSink', h(999)),
+                (pair['evidence'], 'tip', h(200)), (pair['evidence']['first'], 'model', BASE),
+                (packet, 'outcome', 'incomplete_model_award_pairs')]:
+            saved, target[key] = target[key], wrong
+            self.write('award-report.json', packet)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.collect()
+            target[key] = saved
+        self.write('award-report.json', packet)
+        self.events[0]['model_id'] = h(999)
+        with self.assertRaises(ValueError):
+            self.collect()
+
     def test_archived_pair_replays_only_distinct_execs_and_exact_prefix(self):
         from paid_inference_timing import match_paid_starts
         self.packet = {}

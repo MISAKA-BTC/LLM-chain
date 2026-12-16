@@ -148,7 +148,7 @@ def inference_overlap(records):
     return observations
 
 
-def replay_pair(award, manifest, files, events, read):
+def replay_pair(award, manifest, files, events, read, *, fleet=False):
     """Rebuild the exact award-time prefix, then cross-check the stopped log."""
     timing = dict(award['paidInferenceTiming'])
     evidence = award['evidence']
@@ -173,9 +173,15 @@ def replay_pair(award, manifest, files, events, read):
                 and hashlib.sha256(raw[:size]).hexdigest() == snapshot['prefixSha256'],
                 'award telemetry prefix changed')
         cut[name] = seq
-    require(cut.keys() == local.keys(), 'missing award telemetry session')
-    prefix = [r for r in events if int(r['observation_seq']) <= cut[r['output_basename']]]
+    # Other fleet miners may open their first session after this pair.
+    # Never omit a session of the measured miner or change a legacy replay.
+    if not fleet:
+        require(cut.keys() == local.keys(), 'missing award telemetry session')
+    prefix = [r for r in events if int(r['observation_seq']) <= cut.get(r['output_basename'], 0)]
     actual = match_paid_starts(prefix, evidence, mode)
+    if fleet:
+        require(all(r['output_basename'] in cut for r in events if r['node_id'] == actual['nodeId']),
+                'missing award miner session')
     require(actual == match_paid_starts(events, evidence, mode), 'later observations change award timing')
     # Earlier reports lack these fields. Both identities must still be derived
     # from occurrences and the original ledger references, even on legacy runs.
@@ -281,7 +287,21 @@ def stopped_miners(directory, cycle=None, *, fleet_plan=None):
                   attempts=records, clocks=clocks, inferenceOverlap=inference_overlap(records), inputs=inputs)
     award = directory/'award-report.json'
     if award.exists() or award.is_symlink():
-        report['replayedPair'] = replay_pair(load('award-report.json'), manifest, files, events, read)
+        summary = load('award-report.json')
+        if 'reviews' in summary:
+            from paid_fleet_slots import fleet_reviews
+            pairs = fleet_reviews(summary, report)
+            replayed = {}
+            for model, pair in pairs.items():
+                require(load('award-report.json.' + model + '.json') == pair, 'individual award report differs')
+                replayed[model] = replay_pair(pair, manifest, files, events, read, fleet=True)
+                for job in replayed[model]['jobs']:
+                    winners = [r for r in records if r.get('claim') == job['claim']]
+                    require(winners and all(r['model'] == model and r['reservation'] == job['job']
+                                            for r in winners), 'award model differs from miner')
+            report['replayedPairs'] = replayed
+        else:
+            report['replayedPair'] = replay_pair(summary, manifest, files, events, read)
     if cycle is not None:
         require(cycle['genesis'] == genesis and cycle['params'] == manifest['consensusParamsId'], 'different miner ledger')
         report['selectedSlots'] = join_slots(records, cycle)

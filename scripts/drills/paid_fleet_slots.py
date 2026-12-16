@@ -83,6 +83,31 @@ def _awards(report, genesis):
         yield scope, row, attempt
 
 
+def fleet_reviews(summary, miner):
+    """Validate the supervisor envelope. Distinct selected tips stay distinct."""
+    require(summary['outcome'] == 'four_node_model_award_pairs' and summary['qualification'] is False
+            and not summary.get('workerFailures'), 'incomplete or failed fleet awards')
+    pairs = summary['reviews']
+    require(isinstance(pairs, dict) and len(pairs) == 6 and BASE not in pairs, 'need six paid pairs')
+    cohort, tips, claims, slots = None, {}, set(), set()
+    for model, pair in pairs.items():
+        digest(model)
+        require(pair['timingSourceCommit'] == miner['sourceCommit'] and pair['clockMode'] == miner['clockMode']
+                and pair['outcome'] == 'four_node_award_overlap', 'wrong fleet timing scope')
+        for point, row, _ in _awards(pair, miner['genesis']):
+            peers, _, tip, parent, root = point
+            key = (peers, digest(pair['workerStartBlock']))
+            require(cohort in (None, key) and tips.setdefault(tip, (parent, root)) == (parent, root),
+                    'different observers, start block or conflicting reviewed tip')
+            cohort = key
+            slot = digest(row['execClose']), number(row['slot'])
+            require(row['model'] == model and digest(row['claim']) not in claims and slot not in slots,
+                    'different model or repeated awarded Claim or slot')
+            claims.add(row['claim'])
+            slots.add(slot)
+    return pairs
+
+
 def _minimal(report, plan, observed):
     require(report['diagnosticOnly'] is True and report['qualification'] is False
             and report['genesis'] == plan['genesis'] and digest(report['params'], 64) == plan['consensusParamsId']
@@ -114,6 +139,21 @@ def _minimal(report, plan, observed):
 def check_fleet_slots(plan, miner, captures):
     """Compare only observed projections. Reject contradictions and list uncovered reservations."""
     expected, observed = _inventory(plan, miner)
+    if len(captures) == 1 and 'reviews' in captures[0]:
+        pairs = fleet_reviews(captures[0], miner)
+        require(set(pairs) == {r['model'] for r in plan['reviews']}, 'unexpected reviewed model')
+        # These observations may span many tips. Keep the single-checkpoint
+        # invariant of the flat capture format, including its duplicate checks.
+        per_model = {}
+        for model, pair in pairs.items():
+            part = check_fleet_slots(plan, miner, [pair])
+            require(all(v['selectedIdentityChecked'] for v in part['reviewed'].values()),
+                    'fleet awards need selected slot identities')
+            per_model[model] = dict(tip=pair['evidence']['tip'], root=pair['evidence']['tipRoot'],
+                                    finalObservedSink=pair['finalObservedSink'], reviewed=part['reviewed'])
+        return dict(scope='PER_MODEL_AWARD_PAIRS', diagnosticOnly=True, qualification=False,
+                    publicQualification=False, complete=False, recoveryOnly=BASE, byModel=per_model,
+                    commonCheckpointVerified=False, settlement='NOT_CHECKED')
     scope = kind = None
     links, claims, closes = {}, set(), {}
     for report in captures:

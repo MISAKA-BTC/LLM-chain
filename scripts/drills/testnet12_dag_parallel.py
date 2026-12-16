@@ -1374,7 +1374,7 @@ def main():
     parser.add_argument('--fleet-review', type=Path,
                         help='measure six paid models from the same local miner recording')
     parser.add_argument('--fleet-capture', type=Path, action='append',
-                        help='repeat for distinct four-peer award pairs or minimal cycle captures at a common point')
+                        help='one six-model award summary, or repeat for four-peer pairs or minimal captures at one point')
     args = parser.parse_args()
     try:
         require(sum(x is not None for x in (args.file, args.capture_path, args.capture_cycle or args.capture_miners)) == 1,
@@ -1408,6 +1408,10 @@ def main():
                     captures.append(json.loads(raw, object_pairs_hook=distinct))
                     digests.append(hashlib.sha256(raw).hexdigest())
                 if captures:
+                    if any('reviews' in c for c in captures):
+                        require(len(captures) == 1 and 'replayedPairs' in report
+                                and report['inputs'].get('award-report.json') == digests[0],
+                                'fleet summary must match the replayed award report')
                     report['fleetSlots'] = check_fleet_slots(fleet_plan, report, captures)
                 else:
                     report['fleetSlots'] = dict(scope='UNOBSERVED', qualification=False, complete=False)
