@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import testnet12_ordinary_launcher as launch
+import testnet12_ordinary_service as service
 
 
 def digest(data):
@@ -51,6 +52,7 @@ class OrdinaryLauncher(unittest.TestCase):
             manifest += f"{digest(path.read_bytes())}  {path.name}\n".encode()
         (declarations / "SHA256SUMS").write_bytes(manifest)
         stack.enter_context(patch.object(launch, "MANIFEST", digest(manifest)))
+        self.observe = stack.enter_context(patch.object(service, "observation", return_value={}))
         self.live = stack.enter_context(patch.object(launch, "live_arguments"))
 
     def fixture(self, unit, extra=()):
@@ -138,7 +140,7 @@ class OrdinaryLauncher(unittest.TestCase):
             launch.inspect_running(launch.RELAY, launch.ORIGINAL, launch.previous.NODE)
 
     def test_reset_checkpoint_duplicates_and_live_drift_refused(self):
-        for bad in ("--configfile=/other", "-C", "-C/other", "-aC/other", "--reset-db", "--reset-db=true", "--yes", launch.previous.NEW_CHECKPOINT,
+        for bad in ("--rocksdb-wal-dir=/external", "--configfile=/other", "-C", "-C/other", "-aC/other", "--reset-db", "--reset-db=true", "--yes", launch.previous.NEW_CHECKPOINT,
                     "--override-params-file=/other", "--palw-class-carriage=wrong"):
             self.fixture(launch.RELAY, [bad])
             with self.assertRaises(ValueError):
@@ -167,6 +169,38 @@ class OrdinaryLauncher(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "service changed"):
             launch.stage(launch.RELAY, self.sha)
         self.assertFalse((self.new / "start-candidate").exists())
+
+    def test_inherited_relay_checkpoint_is_rebound_for_upgrade_and_recovery(self):
+        self.fixture(launch.RELAY)
+        for is_recovery in (False, True):
+            launch.stage(launch.RELAY, self.sha, recovery=is_recovery)
+            text = (self.new / ("recover-v8" if is_recovery else "start-candidate")).read_text()
+            # Replace the final exec with a read of the effective exported value.
+            command = launch.previous.replace_once(text, launch.previous.FINAL_EXEC,
+                                                   "printenv " + launch.ENV_CHECKPOINT)
+            for value in (launch.STALE_CHECKPOINT, launch.CURRENT_CHECKPOINT, "unknown"):
+                with patch.dict(os.environ, {launch.ENV_CHECKPOINT: value}):
+                    result = subprocess.run(["bash", "-s"], input=command, text=True, capture_output=True)
+                if value == "unknown":
+                    self.assertEqual(result.returncode, 78)
+                else:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout.strip(), launch.CURRENT_CHECKPOINT)
+                    self.assertEqual(value.split(":")[:2], result.stdout.strip().split(":")[:2])
+
+    def test_effective_environment_and_process_generation(self):
+        for folder, value in [(self.old, launch.STALE_CHECKPOINT), (self.new, launch.CURRENT_CHECKPOINT)]:
+            env = f"{launch.ENV_CHECKPOINT}={value}".encode()
+            launch.check_environment(launch.RELAY, folder, env)
+            for bad in (b"", env+b"x", env+b"\0"+env, env+b"\0KASPAD_ROCKSDB_WAL_DIR=/other"):
+                with self.assertRaises(ValueError):
+                    launch.check_environment(launch.RELAY, folder, bad)
+            with self.assertRaises(ValueError):
+                launch.check_environment(launch.IBM, folder, env)
+        self.fixture(launch.IBM)
+        self.observe.side_effect = [{"generationSha256": "a"*64}, {"generationSha256": "b"*64}]
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            launch.inspect_running(launch.IBM, launch.ORIGINAL, launch.previous.NODE)
 
     def test_recovery_guards_include_config_file(self):
         for unit in launch.TEMPLATES:

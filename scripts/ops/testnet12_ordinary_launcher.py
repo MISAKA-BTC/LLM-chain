@@ -62,6 +62,20 @@ def pinned_inputs():
     return inputs
 
 
+ENV_CHECKPOINT = "KASPAD_TRUSTED_CHECKPOINT"
+STALE_CHECKPOINT = previous.OLD_CHECKPOINT.partition("=")[2]
+CURRENT_CHECKPOINT = previous.NEW_CHECKPOINT.partition("=")[2]
+
+
+def check_environment(unit, bundle, raw):
+    # Only the relay inherits a checkpoint from its unit. Other KASPAD_ overrides
+    # (including an external WAL directory) are not in this release profile.
+    supplied = [item for item in raw.split(b"\0") if item.startswith(b"KASPAD_")]
+    expected = STALE_CHECKPOINT if bundle == OLD else CURRENT_CHECKPOINT
+    require(supplied == ([f"{ENV_CHECKPOINT}={expected}".encode()] if unit == RELAY else []),
+            "unrecognized effective node environment")
+
+
 def live_arguments(unit, bundle):
     def show(key):
         return subprocess.check_output(["systemctl", "show", unit, "-p", key, "--value"],
@@ -73,6 +87,7 @@ def live_arguments(unit, bundle):
     pid = int(show("MainPID"))
     proc = Path("/proc") / str(pid)
     require(pid > 1 and (proc / "exe").samefile(bundle / "kaspad"), "wrong running binary")
+    check_environment(unit, bundle, (proc / "environ").read_bytes())
     argv = (proc / "cmdline").read_bytes()
     require(argv.endswith(b"\0") and int(show("MainPID")) == pid, "unit changed")
     return pid, argv[:-1].split(b"\0")[1:]
@@ -104,6 +119,16 @@ def transform(unit, template, digest, live, inputs):
     new = previous.replace_once(new, previous.NODE, digest)
     new, n = re.subn(r"""(?<![^\s(])(?:'--yes'|"--yes"|--yes)(?=[\s)])""", "", new)
     require(n == 1, "unexpected confirmation flag")
+    # The installed relay unit still exports the previous params ID. Preserve
+    # its DAA and hash on both the upgrade and the restored-v8 launcher.
+    if unit == RELAY:
+        new = previous.replace_once(new, previous.FINAL_EXEC,
+                                    f'[[ -z ${{{ENV_CHECKPOINT}+x}} || ${{{ENV_CHECKPOINT}:-}} == {STALE_CHECKPOINT} '
+                                    f'|| ${{{ENV_CHECKPOINT}:-}} == {CURRENT_CHECKPOINT} ]] || exit 78\n'
+                                    f'export {ENV_CHECKPOINT}={CURRENT_CHECKPOINT}\n' + previous.FINAL_EXEC)
+    else:
+        new = previous.replace_once(new, previous.FINAL_EXEC,
+                                    '[[ -z ${KASPAD_TRUSTED_CHECKPOINT+x} ]] || exit 78\n' + previous.FINAL_EXEC)
     # The relay does not have the seat launchers' environment guard.
     new = previous.replace_once(new, previous.FINAL_EXEC,
                                 '[[ -z ${KASPAD_RESET_DB+x} && -z ${KASPAD_NONINTERACTIVE+x} && -z ${KASPAD_CONFIGFILE+x} ]] || exit 78\n'
@@ -111,6 +136,7 @@ def transform(unit, template, digest, live, inputs):
     flags = [arg.partition(b"=")[0] for arg in live]
     require(flags.count(b"--yes") == live.count(b"--yes") == 1 and b"--reset-db" not in flags,
             "unsafe database flags")
+    require(b"--rocksdb-wal-dir" not in flags, "external WAL not covered by this release")
     require(b"--configfile" not in flags and not any(re.match(rb"^-(?!-)[^=]*C", f) for f in flags),
             "configuration file can override database guards")
     require([a for a, f in zip(live, flags) if f in (b"--override-params-file", b"--palw-class-carriage")] == inputs,
@@ -151,6 +177,8 @@ def inspect_running(unit, commit, digest):
     bundle = OLD if commit == ORIGINAL else NEW
     template, inputs = source_inputs(unit, commit, digest)
     pid, live = live_arguments(unit, bundle)
+    from testnet12_ordinary_service import observation
+    first = observation(unit, pid, live)
     expected = template
     original = capture(template)
     if commit == CANDIDATE:
@@ -160,7 +188,11 @@ def inspect_running(unit, commit, digest):
     require(live == (original if commit == ORIGINAL else [a for a in original if a != b"--yes"]),
             "running arguments differ from launcher")
     require(live_arguments(unit, bundle) == (pid, live), "running service changed")
+    last = observation(unit, pid, live)
+    require(first == last, "service identity changed")
+    stale = unit == RELAY and commit == ORIGINAL
     return dict(unit=unit, sourceCommit=commit, binarySha256=digest, launcherSha256=launcher_sha,
+                service=first, inheritedCheckpointMismatch=stale,
                 profileSha256=previous.PROFILE, declarationsSha256=MANIFEST, argumentsMatched=True,
                 diagnosticOnly=True, deploymentAuthorized=False, activationAllowed=False)
 
@@ -192,12 +224,13 @@ def main():
     args = parser.parse_args()
     try:
         if args.inspect_running:
-            print(json.dumps(inspect_running(args.unit, args.commit, args.sha256), sort_keys=True))
-            return 0
+            report = inspect_running(args.unit, args.commit, args.sha256)
+            print(json.dumps(report, sort_keys=True))
+            return int(report["inheritedCheckpointMismatch"])
         require(args.commit == CANDIDATE, "staging requires the integrated source")
         stage(args.unit, args.sha256, args.recovery)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
+        reason = type(exc).__name__
         print("launcher check refused:", reason, file=sys.stderr)
         return 1
     print("Ordinary launcher staged, service unchanged.")
