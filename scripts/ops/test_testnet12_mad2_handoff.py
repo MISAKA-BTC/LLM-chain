@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import test_testnet12_ordinary_launcher as fixtures
 from test_testnet12_public_fence_preflight import snapshot
+from testnet12_ordinary_service import PORTS
 from testnet12_mad2_handoff import check_local_sample, check_tip, first, gate, launch, review, tip_reader
 
 
@@ -64,7 +65,9 @@ echo '{output.strip()}'
 
     def install_fixture(self, unit):
         guard = f'[[ $(sha256sum "{self.prior}" | cut -d" " -f1) == {gate.PROFILE_SHA256} ]] || exit 78\n'
-        script = self.fixture.fixture(unit).replace("ARGS=(", guard + "ARGS=(")
+        port = PORTS[unit]
+        listeners = [f"--rpclisten-json=127.0.0.1:{port}", f"--rpclisten-borsh=127.0.0.1:{port-1}"]
+        script = self.fixture.fixture(unit, listeners).replace("ARGS=(", guard + "ARGS=(")
         launch.TEMPLATES[unit] = fixtures.digest(script.encode())
         (launch.OLD / "start-candidate").write_text(script)
         launch.stage(unit, self.fixture.sha)
@@ -145,3 +148,92 @@ echo '{output.strip()}'
         (launch.NEW / "start-candidate").write_bytes(b"exit 0")
         with self.assertRaises(ValueError):
             self.inspect(launch.IBM)
+
+    def fleet(self):
+        from testnet12_mad2_fleet import compare
+        import test_testnet12_ordinary_service as services
+        fixture = services.TestServices()
+        fixture.setUp()
+        before = fixture.rows
+        previews = []
+        tip = json.dumps(self.tip).encode()
+        for unit, row in before.items():
+            row["binarySha256"] = self.fixture.sha
+            self.local["service"] = row["service"]
+            self.local["service"]["generationSha256"] = fixtures.digest(unit.encode())
+            self.install_fixture(unit)
+            previews.append(dict(self.inspect(unit), tipSha256=fixtures.digest(tip)))
+            (launch.NEW / "start-candidate").unlink()
+        native = (json.dumps(self.native) + "\n").encode()
+        inputs = dict(original=self.prior.read_bytes(), profile=self.path.read_bytes(), native=native, tip=tip,
+                      pins=dict(node=self.fixture.sha, seeder=self.seeder, profile=self.digest, native=self.receipt,
+                                tip=fixtures.digest(tip)))
+        after = deepcopy(before)
+        return lambda: compare(before, previews, after, **inputs), previews, after, inputs
+
+    def test_compare_four_local_previews(self):
+        check, previews, after, inputs = self.fleet()
+        previews.reverse()
+        result = check()
+        self.assertEqual((result["matchedUnits"], result["activationDaa"]), (4, 31004))
+        for key in ("deploymentAuthorized", "activationAllowed", "signingAuthorized", "crossingVerified"):
+            self.assertIs(result[key], False)
+        after[launch.IBM]["service"]["generationSha256"] = "8"*64
+        with self.assertRaisesRegex(ValueError, "service set changed"):
+            check()
+
+    def test_mixed_previews(self):
+        check, previews, after, inputs = self.fleet()
+        original = previews[0]
+        for change in (dict(unit=previews[1]["unit"]), dict(localSample=previews[1]["localSample"]),
+                       dict(launcherPreviewSha256=previews[1]["launcherPreviewSha256"]),
+                       dict(localSample=original["localSample"] | dict(importEpoch=False)),
+                       dict(activationDaa=31005), dict(activationAllowed=0), dict(binarySha256="4"*64),
+                       dict(nativeSha256="5"*64), dict(launcherPreviewSha256="0"*64), dict(tipSha256="6"*64)):
+            previews[0] = original | change
+            with self.subTest(fields=list(change)), self.assertRaises(ValueError):
+                check()
+        previews.pop()
+        with self.assertRaises(ValueError):
+            check()
+
+    def test_detached_receipts(self):
+        check, previews, after, inputs = self.fleet()
+        for name in ("original", "tip", "profile", "native"):
+            inputs[name] += b" "
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                check()
+            inputs[name] = inputs[name][:-1]
+        self.tip["peerViews"][1]["courtRows"] += 1
+        inputs["tip"] = json.dumps(self.tip).encode()
+        inputs["pins"]["tip"] = fixtures.digest(inputs["tip"])
+        for row in previews:
+            row["tipSha256"] = inputs["pins"]["tip"]
+        with self.assertRaisesRegex(ValueError, "individual_tip_views"):
+            check()
+
+    def test_fleet_cli(self):
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import testnet12_mad2_fleet as fleet
+        check, previews, rows, inputs = self.fleet()
+        with TemporaryDirectory() as tmp:
+            cmd = [fleet.__file__]
+            for name, value in inputs["pins"].items():
+                cmd.extend([f"--{name}-sha256", value])
+            for name in ("original", "profile", "native", "tip", "before", "after"):
+                path = Path(tmp) / name
+                path.write_bytes(inputs.get(name, json.dumps(rows).encode()))
+                cmd.extend([f"--{name}", str(path)])
+            cmd.append("--previews")
+            for i, row in enumerate(previews):
+                path = Path(tmp) / str(i)
+                path.write_text(json.dumps(row))
+                cmd.append(str(path))
+            # The synthetic original pin exists in this test process only.
+            with patch.object(sys, "argv", cmd), patch("builtins.print") as out:
+                self.assertEqual(fleet.main(), 0)
+                self.assertEqual(json.loads(out.call_args.args[0]), check())
+                path.write_text('{"unit":"a","unit":"b"}')
+                self.assertEqual(fleet.main(), 1)

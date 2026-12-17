@@ -35,18 +35,24 @@ def check_tip(report, stage):
             "missing_or_used_history")
 
 
+def same(a, b):
+    return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
+
+
+def check_views(report):
+    expected = {k: report[k] for k in ("nativePostStateRoot", "history", "courtRows", "kernel")}
+    nodes = report["before"]["nodes"]
+    wanted = [dict(peer=n["peer"], importEpoch=n["importEpoch"], **expected) for n in nodes]
+    require(same(report["peerViews"], wanted), "individual_tip_views_differ")
+    return expected
+
+
 def check_local_sample(unit, node_sha, report):
     """Bracket a fresh local post-state and Kernel read with process and RPC ownership checks."""
     local = launch.inspect_running(unit, launch.CANDIDATE, node_sha)
     service = local["service"]
-    expected = {k: report[k] for k in ("nativePostStateRoot", "history", "courtRows", "kernel")}
+    expected = check_views(report)
     nodes = report["before"]["nodes"]
-    wanted = [dict(peer=n["peer"], importEpoch=n["importEpoch"], **expected) for n in nodes]
-
-    def same(a, b):
-        return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
-
-    require(same(report["peerViews"], wanted), "individual_tip_views_differ")
     matches = [n for n in nodes if n["peer"] == service["peer"] and n["importEpoch"] == service["importEpoch"]]
     require(len(matches) == 1, "unknown_peer_or_changed_import")
     with closing(tip_reader.WsRpc(port=PORTS[unit], timeout=120)) as rpc:
