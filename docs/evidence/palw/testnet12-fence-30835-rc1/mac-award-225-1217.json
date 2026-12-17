@@ -1,0 +1,88 @@
+{
+  "args": [
+    "--config",
+    "profile.dev.package.misaka-palw-tir-exec.opt-level=3",
+    "--config",
+    "profile.test.package.misaka-palw-tir-exec.opt-level=3",
+    "--config",
+    "profile.dev.package.libcrux-ml-dsa.opt-level=3",
+    "--config",
+    "profile.dev.package.\"libcrux-sha3@0.0.10\".opt-level=3",
+    "test",
+    "--no-fail-fast",
+    "--locked",
+    "--offline",
+    "-j2",
+    "--timings",
+    "-p",
+    "misaka-cli",
+    "--bin",
+    "misaka",
+    "--features",
+    "kaspa-consensus-core/evm,paid-devnet",
+    "--",
+    "--test-threads=1",
+    "paid_submission::"
+  ],
+  "embeddedCommitVerified": true,
+  "failed": 0,
+  "filtered": 346,
+  "gate": 225,
+  "minimumDiskFreeBytes": 34109616128,
+  "newPaidRun": false,
+  "os": "macOS",
+  "passed": 138,
+  "priorFailures": [
+    {
+      "cargoExit": 101,
+      "error": "E0063",
+      "gate": 222,
+      "source": "054df2a73"
+    },
+    {
+      "cargoExit": 101,
+      "error": "E0502",
+      "gate": 223,
+      "source": "5e85d1a7d"
+    }
+  ],
+  "publicActivity": false,
+  "pythonExit": 0,
+  "pythonModules": [
+    "paid_autonomous_four",
+    "testnet12_control_profile",
+    "testnet12_cycle_waits",
+    "testnet12_dag_miner",
+    "testnet12_lifecycle_preflight",
+    "testnet12_runtime_imports",
+    "testnet12_session_verdict"
+  ],
+  "pythonPassed": 157,
+  "releaseBinary": false,
+  "sha256": {
+    "actual.log": "729d17b36077c9eb864b5258c2053fb1de67347f70ffda257552e88847aad9c5",
+    "check.log": "b5fa9951453cb65b5f14ac95223de883bb085b5b01ce69cd521325f0c76fc1c2",
+    "git-fixtures.log": "8bbf803427a6ff7cfee4278b98dbb6e6f475ed9a39e7a0e024ce72286415ff2e",
+    "git-pin.log": "ba1ddd3cf42b85e549e5b8a43171f863ba2853f4f8d432b73d8a99d54d651985",
+    "python.log": "3fbf192c99a96d9bd95e73ed180e4d62bccfa66580baaa35ddb9a1736b0f0059",
+    "tests.log": "a8540bd8781d496b763b3d38582e66abe8d544d2bc7d47fbd879815b7b2f06a5"
+  },
+  "source": "7ad4e4638f3aba175d4fbdded8594f1297669093",
+  "sourceGrantTests": [
+    "paid_submission::selected_award::source_grant_tests::competing_builders_keep_the_losing_jobs_allowance",
+    "paid_submission::selected_award::source_grant_tests::cooldown_moved_parent_and_replaced_peer_consume_no_grant",
+    "paid_submission::selected_award::source_grant_tests::funded_award_requires_same_synced_producer_even_during_cooldown",
+    "paid_submission::selected_award::source_grant_tests::occupied_grants_preserve_contents_and_stop_at_the_first_invalid_record",
+    "paid_submission::selected_award::source_grant_tests::producer_wait_precedes_parent_reservation",
+    "paid_submission::selected_award::source_grant_tests::resumed_offer_honours_parent_and_shared_allowance",
+    "paid_submission::selected_award::source_grant_tests::saved_award_retains_producer_across_reconnect_and_reads_old_packets",
+    "paid_submission::selected_award::source_grant_tests::source_peer_pin_keeps_old_grants_readable",
+    "paid_submission::selected_award::source_grant_tests::two_jobs_share_a_durable_session_limit"
+  ],
+  "testBinary": "misaka-b20f873bea52b032",
+  "testBinarySha256": "7b1b12baaac36bc19eebe9cb15b22efc7f054a9461a77d572e0907599ef2aa18",
+  "testsExit": 0,
+  "tree": "5913f647f711ab08b7c095b5660f68e0425adddc",
+  "typecheckExit": 0,
+  "version": "rustc 1.93.0 (254b59607 2026-01-19)\nbinary: rustc\ncommit-hash: 254b59607d4417e9dffbc307138ae5c86280fe4c\ncommit-date: 2026-01-19\nhost: aarch64-apple-darwin\nrelease: 1.93.0\nLLVM version: 21.1.8\n"
+}
