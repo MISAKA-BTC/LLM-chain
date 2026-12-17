@@ -15,6 +15,32 @@ from testnet12_linux_regression_follow import CHILD
 SCOPE_SHA = "11c650e22e84ee7fd5f7b468b9db8a9ae69bfcbe739249a7609f5caf007793de"
 PARENT = CHILD.rsplit("::", 1)[0] + "::rfc12_reserve_drip_reorg_and_cold_restart_conserve_actual_coinbase_utxos"
 LOOPBACK = "T12 loopback pages=65 response_protobuf_bytes=542265870 grpc_body_bytes=507228535"
+LOOP_CASE = "t12_proof_pages_cross_loopback_with_the_normal_router_and_frame_limit"
+TARGETS = {
+    "kaspa_consensus": ("model", "pipeline"),
+    "kaspa_consensus_core": ("palw_native_resource_v1",),
+    "kaspa_p2p_flows": ("flowcontext", "v8", "flow_context"),
+    "kaspa_p2p_lib": (),
+    "registration_recheck": ("registration_rechecks_after_ready_on_inbound_and_outbound",
+                             "registration_retains_the_live_peer_on_a_duplicate_key"),
+    "testnet12_large_proof": ("large_t12_proof_restarts_at_zero_and_round_trips_above_the_old_frame_cap",),
+    "testnet12_proof_loopback": (LOOP_CASE,),
+    "kaspa_rpc_service": ("service",),
+    "kaspa_wallet_core": (),
+    "kaspad_lib": ("palw_producer",),
+    "misaka_cli": ("paid_hex64", "mad2_enrollment"),
+    "misaka": ("public_gc2", "paid_submission", "wallet"),
+    "misaka_dnsseeder": ("tests",),
+}
+CARGO = re.compile(r"\s*Running (.+) \((?:[^()]+/)?([a-zA-Z_0-9]+)-[a-f0-9]{16}\)")
+
+
+def target_label(name):
+    if name in ("testnet12_proof_loopback", "testnet12_large_proof", "registration_recheck"):
+        return f"tests/{name}.rs"
+    return "unittests src/main.rs" if name in ("misaka", "misaka_dnsseeder") else "unittests src/lib.rs"
+
+
 SUMMARY = re.compile(r"test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; (\d+) filtered out; finished in [0-9.]+s")
 
 
@@ -25,7 +51,10 @@ class Group:
     passed: list[str] = field(default_factory=list)
 
 
-def validate(text, expected, *, wallet=False):
+def validate(text, expected, *, wallet=False, cargo=False):
+    targets = set()
+    target = None
+    measured = False
     groups = []
     main = Counter()
     children = 0
@@ -33,7 +62,23 @@ def validate(text, expected, *, wallet=False):
     for number, line in enumerate(text.splitlines(), 1):
         start = re.fullmatch(r"running (\d+) tests?", line)
         case = re.fullmatch(r"test ([a-zA-Z_0-9:]+) \.\.\. (.*)", line)
+        if line.lstrip().startswith("Running "):
+            label = CARGO.fullmatch(line)
+            if not cargo or groups or target or not label or label[2] not in TARGETS or label[2] in targets:
+                raise ValueError(f"unexpected executable at {number}")
+            target = label[2]
+            if label[1] != target_label(target):
+                raise ValueError(f"unexpected target source at {number}")
+            targets.add(target)
+        if "T12 loopback pages=" in line:
+            owner = case[1] if case else groups[-1].pending if groups else None
+            payload = case[2] if case else line
+            if wallet or measured or len(groups) != 1 or owner != LOOP_CASE or payload != LOOPBACK:
+                raise ValueError(f"unexpected loopback measurement at {number}")
+            measured = True
         if start:
+            if cargo and not target:
+                raise ValueError(f"unattributed test group at {number}")
             if groups and (len(groups) != 1 or groups[-1].pending != PARENT or start[1] != "1"):
                 raise ValueError(f"unexpected nested run at {number}")
             groups.append(Group(int(start[1])))
@@ -49,6 +94,9 @@ def validate(text, expected, *, wallet=False):
                     raise ValueError("unexpected subprocess test")
                 children += 1
             else:
+                if cargo and any(name.split("::", 1)[0] not in TARGETS[target] for name in group.passed):
+                    raise ValueError(f"case outside executable {target}")
+                target = None
                 summaries += 1
                 main.update(group.passed)
         elif case or line == "ok":
@@ -72,7 +120,9 @@ def validate(text, expected, *, wallet=False):
         raise ValueError(f"scope mismatch missing={wanted-main} extra={main-wanted}")
     if children != (0 if wallet else 2):
         raise ValueError("subprocess count mismatch")
-    if not wallet and text.splitlines().count(LOOPBACK) != 1:
+    if cargo and (target or targets != TARGETS.keys() or summaries != len(TARGETS)):
+        raise ValueError("missing or extra regression executable")
+    if not wallet and not measured:
         raise ValueError("loopback count or payload mismatch")
     return dict(distinct=len(main), subprocesses=children, groups=summaries)
 
@@ -80,7 +130,7 @@ def validate(text, expected, *, wallet=False):
 def verify(scope, kind, log):
     if sha256(scope).hexdigest() != SCOPE_SHA:
         raise ValueError("unrecognized test inventory")
-    result = validate(log.decode(), json.loads(scope)[kind], wallet=kind == "wallet")
+    result = validate(log.decode(), json.loads(scope)[kind], wallet=kind == "wallet", cargo=kind == "regression")
     return dict(result, kind=kind, sha256=sha256(log).hexdigest())
 
 
