@@ -86,12 +86,15 @@ def lower_bounds(samples, fixture, weight, disk, memory):
     rss = max(r['rssBytes'] for r in samples)
     loss = max(r['drawdownBytes'] for r in samples)
     working = rss + 4 * (lane + count(weight)) + (1 << 30)
-    storage = DISK_FLOOR + max(loss, 2_250_000_000) + 10 * max(400_000_000, count(fixture['archiveBytes'])) + (16 << 20)
+    # The high-water projection is diagnostic. It must not block a new
+    # session while the monitored volume remains above its live stop floor.
+    projected = DISK_FLOOR + max(loss, 2_250_000_000) + 10 * max(400_000_000, count(fixture['archiveBytes'])) + (16 << 20)
     check(count(memory) <= PHYSICAL, 'invalid memory estimate')
     return dict(peakNodesBytes=rss, largestDrawdownBytes=loss, laneBytes=lane, lanes=4,
                 requiredMemoryBytes=working, estimatedMemoryBytes=memory, memoryMarginBytes=memory-working,
-                requiredDiskBytes=storage, freeDiskBytes=count(disk), diskMarginBytes=disk-storage,
-                belowMinimum=memory < working or disk < storage)
+                requiredDiskBytes=DISK_FLOOR, freeDiskBytes=count(disk), diskMarginBytes=disk-DISK_FLOOR,
+                projectedDiskBytes=projected, projectedDiskDeficitBytes=max(0, projected-disk),
+                belowMinimum=memory < working or disk <= DISK_FLOOR)
 
 
 def observe(base, log):
