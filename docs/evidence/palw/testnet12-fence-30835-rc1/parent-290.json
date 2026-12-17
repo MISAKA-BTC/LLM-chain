@@ -1,0 +1,152 @@
+{
+  "units": [
+    "misaka-t12-node0.service",
+    "misaka-t12-seat7.service",
+    "kaspad-t12.service"
+  ],
+  "edges": [
+    {
+      "parent": {
+        "block": "4950fe55247623517a683ea1de736a48c6184789701270d4551493e8417fdd3f7caa3ebb73061e92cf5dc2ab08a9da0a3062fc8d54a130faa53192a76f45639e",
+        "parent": "e80d3cd24fc2090e608e3034380ea4ff6445441d646bff2b61998d33a45f9c0a7b4964f8b40a462fa0eda9959688db554297be77491fc0155f45628cbbcccf89",
+        "daa": 31705,
+        "blue": 129678,
+        "palwCommitment": "2b50941850b4c4ac60d4b092be46add6a93082c4f86d9ea313358dfb6d2b528375bda9fd9cfd4e389f1b0403ed8df3ca1acc7646293f12dd19102f5d2083db81",
+        "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+      },
+      "child": {
+        "block": "8ef2163a421a00258101a3e509bd1de8fa1a99f49bee8b8c9772b2ca5aac4b97347e37e5ae874cb0a381c3e271fa2ce0fcac0377a74acfbb21924145cffaeacc",
+        "parent": "4950fe55247623517a683ea1de736a48c6184789701270d4551493e8417fdd3f7caa3ebb73061e92cf5dc2ab08a9da0a3062fc8d54a130faa53192a76f45639e",
+        "daa": 31705,
+        "blue": 129679,
+        "palwCommitment": "2e2482305cda145bbc9229b83d877dde73650537235599cebaa78c84b7404884dec2cc7476799cc7ae5ef3b3d7cd1b7a4936aaae18ba7490604efe603fc266f4",
+        "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+      },
+      "postRoot": "2e2482305cda145bbc9229b83d877dde73650537235599cebaa78c84b7404884dec2cc7476799cc7ae5ef3b3d7cd1b7a4936aaae18ba7490604efe603fc266f4",
+      "virtualDaa": 31705,
+      "admissionDaa": 31706,
+      "rows": 125,
+      "courtRows": 91,
+      "history": {
+        "authority": 0,
+        "registration": 0,
+        "boundary": 0,
+        "generation": 0,
+        "opening": 0,
+        "seat": 0,
+        "due": 0,
+        "activity": 0
+      },
+      "rowsSha256": "9800ca816852716edae548ec4286bfe27f4eb4591b9224bdaa6cf18fdcf87ece",
+      "headerIntervalMs": 140011
+    },
+    {
+      "parent": {
+        "block": "8ef2163a421a00258101a3e509bd1de8fa1a99f49bee8b8c9772b2ca5aac4b97347e37e5ae874cb0a381c3e271fa2ce0fcac0377a74acfbb21924145cffaeacc",
+        "parent": "4950fe55247623517a683ea1de736a48c6184789701270d4551493e8417fdd3f7caa3ebb73061e92cf5dc2ab08a9da0a3062fc8d54a130faa53192a76f45639e",
+        "daa": 31705,
+        "blue": 129679,
+        "palwCommitment": "2e2482305cda145bbc9229b83d877dde73650537235599cebaa78c84b7404884dec2cc7476799cc7ae5ef3b3d7cd1b7a4936aaae18ba7490604efe603fc266f4",
+        "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+      },
+      "child": {
+        "block": "bc0928f119df8aa5c1f6f871a9a81a911818c312fc053eee14f00b35d390edad6771098f2422139a0945ca8435de5afc772161045b8ec9dabecacbfddac66dda",
+        "parent": "8ef2163a421a00258101a3e509bd1de8fa1a99f49bee8b8c9772b2ca5aac4b97347e37e5ae874cb0a381c3e271fa2ce0fcac0377a74acfbb21924145cffaeacc",
+        "daa": 31706,
+        "blue": 129681,
+        "palwCommitment": "f43c4b507e4337473871880443a3f2fdafb10654ad6d113a9caf2eb3355d0c8fcaa3146200755c3c486107bc51a64cb6d481667fd9f9afda077b25df546da305",
+        "utxoCommitment": "edf3c127d4a939c16544ffbbcc18002c4c6494eb72fd989e3032d5bde60bfac38f7789df81b1e310333ca2c6cc830e86839bd5329b806ab05bd07d992a31beac"
+      },
+      "postRoot": "f43c4b507e4337473871880443a3f2fdafb10654ad6d113a9caf2eb3355d0c8fcaa3146200755c3c486107bc51a64cb6d481667fd9f9afda077b25df546da305",
+      "virtualDaa": 31706,
+      "admissionDaa": 31706,
+      "rows": 125,
+      "courtRows": 91,
+      "history": {
+        "authority": 0,
+        "registration": 0,
+        "boundary": 0,
+        "generation": 0,
+        "opening": 0,
+        "seat": 0,
+        "due": 0,
+        "activity": 0
+      },
+      "rowsSha256": "9800ca816852716edae548ec4286bfe27f4eb4591b9224bdaa6cf18fdcf87ece",
+      "headerIntervalMs": 14584
+    }
+  ],
+  "supersededParentRejected": true,
+  "diagnosticOnly": true,
+  "activationAuthorized": false,
+  "enrollmentEligibilityProven": false,
+  "models": [
+    {
+      "model": "74c67e63d9c03daa05880c5d8a47b354ca20e952b1a2d49c107abe14f890a9c50790371bb715c7cea33ae8ac9213a3a63da409070cb2c98b8e861598db902f7a",
+      "name": "Qwen2.5-1.5B A16 2M",
+      "recoveryOnly": false,
+      "hasTir": false,
+      "bound": false,
+      "activeRegistrant": false,
+      "miningAuthorized": false
+    },
+    {
+      "model": "7a2616b4b132946d21b1d396c0a82f69a144fb7f692394314efb35e3f8bff1f231b857f174e1165ad92c65ce742e1bcc57dfb11e1e5eab02b67b8cf87436c625",
+      "name": "SmolLM2-135M",
+      "recoveryOnly": false,
+      "hasTir": true,
+      "bound": true,
+      "activeRegistrant": true,
+      "miningAuthorized": false
+    },
+    {
+      "model": "7d7e3d052324669acce24dc9d9316d791c71523414e899249dc040cd0ad1fafd705eb1e5b3a4ce7e54050734e6dbc7df62e6cfff849ce2c7e1f735df3b2922fc",
+      "name": "Qwen2.5-1.5B family A16 2K",
+      "recoveryOnly": false,
+      "hasTir": false,
+      "bound": false,
+      "activeRegistrant": true,
+      "miningAuthorized": false
+    },
+    {
+      "model": "b4a2ba784ae3d2680b7770a01fac46bbcde51ff401248e5b44c55fdc24f65f4c8f585edad1ce442b7d4e524159d318a0e8415f1a1a4f9a5ed27a2969fa67c97b",
+      "name": "Llama-3.2-3B-Instruct Uncensored",
+      "recoveryOnly": false,
+      "hasTir": true,
+      "bound": false,
+      "activeRegistrant": true,
+      "miningAuthorized": false
+    },
+    {
+      "model": "ebf44d0aa09ff7d1310a7855ab4005c275cdce557e32c269b0f3a984ea80ca73ad1ea0c9b1c0539c8ae04abb5fe24399e67e05bb0895a3dee82253e772246d01",
+      "name": "Qwen2.5-1.5B A16 8K",
+      "recoveryOnly": false,
+      "hasTir": false,
+      "bound": false,
+      "activeRegistrant": false,
+      "miningAuthorized": false
+    },
+    {
+      "model": "f1c5635c6e47e96e7af864789c94523335dc56584af297cb8cc19021c228b897bee1a50145597e45f8ca2727349bf4aa352a98cc05274b7f059a176642f623c8",
+      "name": "PALW-BASE-0",
+      "recoveryOnly": true,
+      "hasTir": false,
+      "bound": false,
+      "activeRegistrant": false,
+      "miningAuthorized": false
+    },
+    {
+      "model": "f7e457115a244e9f0cfa795817197e6c03198d823824c4e37b6d90253d1f35386d71854af75523c6fa97660a999f8996451eb9bedc07de93e0467e7a27b74370",
+      "name": "SmolLM2-1.7B-Instruct",
+      "recoveryOnly": false,
+      "hasTir": true,
+      "bound": false,
+      "activeRegistrant": true,
+      "miningAuthorized": false
+    }
+  ],
+  "selectedDaa": 31706,
+  "admissionDigest": "dd61cbcdfc5884f9c3f51e860c609d7332bc980f4dd6ab0c33ce862c60ef8f35",
+  "authorityEnrolled": false,
+  "priorRegistryDaa": 30783
+}
