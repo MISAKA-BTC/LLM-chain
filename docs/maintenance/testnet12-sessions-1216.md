@@ -1,5 +1,11 @@
 # Testnet12 公開までの作業計画と実測
 
+<a id="t12-1217-253"></a>
+## 12月17日 19:03 JST　固定候補7ad4e4638でのT-N1途中結果
+
+- gate230/node-rest.log の [tir_frame_node_tn1_an_honest_framed_claim_is_final_with_its_payment_right](../../kaspad/src/palw_service_tir_frame_e2e.rs) は18:02:55〜19:02:24のログを含み、次の試験直前で ok。バイト区間 [2715641,3861123) のSHA256は adc4baec65977beca127d8ab6b35c1308c448a990b7c8ff9a5e3d14f7e709eea。外側のノード残試験は成功775・ignore 2、通常設定の支払い試験を実行中。隔離35は別判定で未開始。
+- 隔離35の再観測では空き29,605,576,704 Bで通過。予測不足2,572,059,206 Bによる整理・停止なし。seat5は通常release継続。cli247成功後の既存保存点との読取比較を t12-read252-7ad4e4638 に登録した。carriage252/inputs.sha256 のSHA256は 8ba0b5a2e2e54a7ef6497de172dfd98641df804eb082a99c45106100522b8bba。実行前後にCLI・候補・旧サービスを照合し、completeと照合結果の両方を確認する。
+
 <a id="t12-1217-252"></a>
 ## 12月17日 18:29 JST　Mac候補のBorsh復元とJSON保存点の比較
 

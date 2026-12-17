@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 19:03 JST　公開保留**　[MacのT-N1支払権とFinalの検査が成功](docs/maintenance/testnet12-sessions-1216.md#t12-1217-253)。通常設定での支払い試験とLinux releaseを継続中。
+
 **12月17日 18:29 JST　公開保留**　[Mac候補CLIで旧4台からDAA 31,400の親状態を復元](docs/maintenance/testnet12-sessions-1216.md#t12-1217-252)。保存済みの671,889 Bと一致。誤ったrootでファイル生成を拒否。Linuxの実行物は未確認。
 
 **12月17日 18:20 JST　公開保留**　[旧公開4台で過去の親状態を再取得、選択DAA 31,401で報酬会計を再照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-251)。Mac・Linux各16件成功。更新後の照合は未実施。
