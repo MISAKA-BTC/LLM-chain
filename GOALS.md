@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月18日 07:07 JST**　[Linux統合候補の開始と履歴復元](docs/maintenance/testnet12-public-cycles-1217.md#linux286)。26398fcac8でseat5を計画停止し型検査開始。残る3台は31,684で一致。Chromeの移行と復元は合成記録で確認。未配備。
+
 **12月18日 07:02 JST**　[履歴保存と公開4台の照合](docs/maintenance/testnet12-public-cycles-1217.md#storage285)。通常版7ad4e4638は配備済み。DAA 31,682で4台の読取一致。MAD2未登録・認可0/7。Wallet 26398fcac8はMac 72件、WASM 13工程、Node保存とChromeの履歴移行成功。実口座移行・次候補配備は未実施。
 
 **12月18日 06:15 JST**　[公開4台復帰、Linux回帰とWallet実測](docs/maintenance/testnet12-public-cycles-1217.md#recovery283)。7ad4e4638で4台一致。Linux 59e2243f3eは追加分込み101件、Wallet 58496a119bはMac 70件・WASM 13工程成功。4台で報酬5件がWalletの選択対象。次回統合候補は未配備、公開支出とMAD2は未実施。

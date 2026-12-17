@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月18日 07:07 JST**　[Linux統合候補の開始と履歴復元](docs/maintenance/testnet12-public-cycles-1217.md#linux286)。26398fcac8でseat5を計画停止し型検査開始。残る3台は31,684で一致。Chromeの移行と復元は合成記録で確認。未配備。
+
 **12月18日 07:02 JST**　[履歴保存と公開4台の照合](docs/maintenance/testnet12-public-cycles-1217.md#storage285)。通常版7ad4e4638は配備済み。DAA 31,682で4台の読取一致。MAD2未登録・認可0/7。Wallet 26398fcac8はMac 72件、WASM 13工程、Node保存とChromeの履歴移行成功。実口座移行・次候補配備は未実施。
 
 **12月18日 06:34 JST**　7c2c74e069のMac 70＋専用2件・Node保存成功。Chromeで同時刻の別ID追加が失敗。次候補ではIndexedDB v3で時刻だけ非一意化。新規とv1/v2からの移行、保存バイト、メモ、時刻、重複、一覧をwasm/tests/t12-history-storeで確認。旧SDKのv2指定ではv3を開けないため実口座への適用は保留。
