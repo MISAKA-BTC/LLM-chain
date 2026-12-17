@@ -143,3 +143,9 @@ python3 -B testnet12_pq_prepare.py --directory data1 --post-directory post \
 ## 12月17日　旧報酬の照合
 
 `--from-ledger` は `post-vesting.json` がある場合に各行の原順序と全支払先キーを検査し、`nativeVestingReview` に内訳を返す。欠落時はnull。支払キーはPALWの現行実装に合わせ、producerはClaim ID、seatは支払先payloadを各専用domainでBLAKE2b-512に入力し、先頭バイトをそれぞれ00・feとする。同じ受取先への複数席を別々に数え、キーの種類数と区別する。0額の履歴と受取人のない準備金も照合する。既に移動したキューは別集計。エクスポート自体の真正性・所有者の確認・精算・全目録の確定は別途必要。[実履歴の照合結果](../evidence/palw/testnet12-fence-30835-rc1/native-vesting-1217.json)
+
+### 12月17日　同一台帳からの明細の再出力
+
+DAA 31,195で保存した `post.borsh` と選択子の認証した親PALW rootを使い、Linux 95の既存ツールで `--vesting` を再実行。Macの保存済み明細と全バイト一致。[対象版と各SHA256](../evidence/palw/testnet12-fence-30835-rc1/vesting-replay-1217.json)。同一台帳からの再計算で、別系統の台帳取得ではない。
+
+`testnet12_pq_prepare.py` の `--vesting-replay-sha256` には、別に復元した生出力のSHA256を渡す。既存の報酬行がある場合、`--check-independent` はこの照合がないと不成立。`--from-ledger` だけで読む場合も、指定すれば一致を確認し、不一致なら停止する。未指定での診断は `nativeVestingReplayDigestMatched=false`。同じ明細から作った自己申告値では独立確認にならない。元の実行ファイルと台帳の取得経路、保有者との対応は別に確認する。

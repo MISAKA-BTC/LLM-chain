@@ -1,0 +1,57 @@
+{
+  "acceptancePassed": false,
+  "assignmentCount": 2,
+  "clock": "accelerated",
+  "diagnosticOnly": true,
+  "genesis": "e4840605a501bdd26aed8d4b9c128b623dda643c3f1a74fa61fd9bea9044f517d1ed3bc721c61f281b91bd8942913fce8535383ea7d836df7015d2ca2ca25aaf",
+  "inferenceStartNs": 938741346607000,
+  "job": "d413e0b9daf90e6ca0922379a98d241a37a82afb476accf52be1e780dc3e304c25ec921a8265bdfe91d5e742fe88399190cb9a2874ac12b9c67e83d25c8407ce",
+  "preflight": {
+    "conditional": 1,
+    "deferred": 8,
+    "passed": 16
+  },
+  "receipt": {
+    "attempt": "d3c1eb2dd5817100d312599907b350c45755cbb84c75647ed7774d766cd388d1",
+    "close": "fa7dcdd1b8bca6960cbb60adc3ebeb1bdb16c60e1454ec6cd9ec2c52bc2a079de3e841fc49de52a6fd3c7f8b766d6d20b12c6e866177dfbe7536f34396c2de08",
+    "descriptor": "daeaf10f59652bf9c8445483119fcb8cbebecd59568d6a7971c3769ac23b1dd6c38a03fbb9076b8f3d74ce778230d36264c5a7bd89040061feedd24c5fe94ec8",
+    "registrationKey": "e1aa2f4c397fd15d19b3d989cad237dc5b53219ded8a3389242c8f41c577f2ba89baa337d7805b383b9c5a3c2e6807f0f4d05c803feae8ee2ed05732806fa011",
+    "result": {
+      "outcome": "ticket_misses_target",
+      "target": "008000000000000000000000000000000000000000000000000000000000000000",
+      "ticket": "d4c2ad8fca4f5d13112ad9e90b8e683aa645f81f206152e4b6d788d1c637daea",
+      "transactions": []
+    },
+    "slot": 0,
+    "targetHex": "008000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "receiptMatchesRetainedMiss": true,
+  "receiptSha256": "af00e2874238ba4bde8d4be9d4b49c4e3159a8993a43f0bba055ea09472da5b1",
+  "setup": {
+    "excludedSeasoningSeconds": 3021.83824000007,
+    "maximumSetupSeconds": 3000,
+    "paidStarted": 1797469600415619000,
+    "setupSeconds": 1198.1324879999302,
+    "started": 1797465380444891000
+  },
+  "sha256": {
+    "../lifecycle-admitted.json": "46c5ab0d4337c86178f3d6ec18cd54652e13bc32b89bdd384906ebc623d4bada",
+    "../setup-timing.json": "d233a83a093c4c4d846560d7ea37e14fc5cd36bfa447277b403690e979307193",
+    "manifest.json": "210c6dfd602f694741c6cc38a8e5fada06a05f56caff0cf79a9eb5d19b402fe6",
+    "observed-starts-1.json": "d06103ccc01dbf7489bc4180b6ce41a4535fe1d5f8161eb904f2a58d0486c48d"
+  },
+  "source": "106253615bacc8d4abfb557402ccb54e910f9b7e",
+  "stageTimes": {
+    "before-nodes": 1797465380891040000,
+    "bind-eight-holder-and-source": 1797466412213729000,
+    "finite-initial-setup": 1797465443870145000,
+    "initial-eight-nodes": 1797465384629243000,
+    "live-preflight-passed": 1797469598278321000,
+    "ordinary-workers-started": 1797469600567508000,
+    "original-holder-services": 1797466417872517000,
+    "post-setup-native-epoch-wait": 1797466535696738000,
+    "preflight-and-unattended-two-fresh-claims": 1797469557550973000,
+    "unsigned-worker-preparation": 1797466474206023000
+  },
+  "workerBinarySha256": "cdd6380423e4cd16bb4cefbd380eefb9770aeeddb2b9b4e186ac5926134c23be"
+}

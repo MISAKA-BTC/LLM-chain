@@ -405,6 +405,16 @@ class PreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "live native rewards differ"):
                 prep.review(origin, packet)
 
+    def test_replay_required_only_for_independent_review_of_nonempty_vesting(self):
+        origin, _ = setup_packet()
+        self.assertFalse(prep.check_vesting_replay(origin, None, independent=True))
+        with self.assertRaises(ValueError):
+            prep.check_vesting_replay(origin, "ab"*32)
+        origin["liveRows"] = 2
+        self.assertFalse(prep.check_vesting_replay(origin, None))
+        with self.assertRaisesRegex(ValueError, "missing native vesting replay"):
+            prep.check_vesting_replay(origin, None, independent=True)
+
     def test_verified_native_legs_exclude_reserve_and_preserve_zero_rows(self):
         origin, packet = setup_packet()
         origin.update(vestingRoot=digest(31), liveRows=2, liveSompi="202")
@@ -424,6 +434,13 @@ class PreparationTests(unittest.TestCase):
                 return prep.attach_vesting(origin, Path(tmp))
 
             full = attach(report)
+            pin = sha256(json.dumps(report).encode()).hexdigest()
+            self.assertTrue(prep.check_vesting_replay(full, pin, independent=True))
+            for fields in (dict(payout=digest(74)), dict(bond=digest(76)+":1")):
+                changed = dict(row, legs=[dict(producer, **fields), reserve])
+                altered = attach(dict(report, nativeVesting=[changed, zero]))
+                with self.assertRaisesRegex(ValueError, "replay mismatch"):
+                    prep.check_vesting_replay(altered, pin, independent=True)
             self.assertEqual(full["nativeVesting"]["zeroRows"], 1)
             self.assertEqual(full["nativeVesting"]["reserveSompi"], "2")
             self.assertEqual(len(full["nativeVesting"]["payees"]), 1)

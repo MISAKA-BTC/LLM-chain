@@ -1,0 +1,38 @@
+{
+  "activationAllowed": false,
+  "byteComparisonExit": 0,
+  "daa": 31195,
+  "exporterSha256": "3dc9f88141ad14bbb2bbdba7ce5b3a9e7fbfedd82150927256a0c6d88f9a409c",
+  "independentChainAcquisition": false,
+  "nativeReplayExit": 0,
+  "nativeVestingReplayDigestMatched": true,
+  "nativeVestingReview": {
+    "distinctPositiveQueueKeys": 72,
+    "liveRows": 68,
+    "liveSompi": "18852985889712",
+    "ownershipVerified": false,
+    "positivePayeeLegs": 372,
+    "producerSompi": "16967687300778",
+    "reportSha256": "8c02126898036dccd78958a8759cec0ddb84704af129d08a2070786103b500cd",
+    "reserveSompi": "124",
+    "seatSompi": "1885298588810",
+    "settlementVerified": false,
+    "zeroRows": 6
+  },
+  "replayJST": "2026-12-17T10:10:10+09:00",
+  "replaySource": "4b105812551bbbc2fbfae3ef1831d93bf53cded5",
+  "root": "845460ad1a91dc0342e8fdd10abe6083fc13cb2097d29d88185f0ccd2c583488ee2a523dda6f873973aa993c082bc9d23d42208d9e9d1107c1140efd7c608183",
+  "sha256": {
+    "check171/diff.tgz": "39ef2ebdb74bdc2791a9c2a5ea2bd89ae863b40f36195cd838ee3ad17953aa81",
+    "check171/ledger.json": "9185ccd5529ec84f8cacb0aa65e29b7170a1eb2149904f0d3474078b2d723840",
+    "check171/linux.log": "75068ba2e096f4c1d3d5b9496bb1329eedd393126c168cb561aac9a71235f35b",
+    "check171/mac.log": "6322fbcc1eb410a28d95693303742e217ed1e579029bce9ea9c57dd1f267ae25",
+    "pq144/child/post-vesting.json": "8c02126898036dccd78958a8759cec0ddb84704af129d08a2070786103b500cd",
+    "pq144/child/post.borsh": "473da569ef6d9bb2853f4a944c8298ce1ab4116a404ea99c0b330ed564b69b6a",
+    "pq144/child/post.json": "be0e1ae87826afab534531b7771e57963ce7776175910188e508befea4fa105d"
+  },
+  "tests": {
+    "linux": 32,
+    "mac": 32
+  }
+}

@@ -362,6 +362,16 @@ def vesting_summary(origin):
                 ownershipVerified=False, settlementVerified=False)
 
 
+def check_vesting_replay(origin, expected, *, independent=False):
+    """Compare the complete native exporter output to a separately obtained SHA-256."""
+    if expected is None:
+        gate.require(not independent or origin["liveRows"] == 0, "missing native vesting replay digest")
+        return False
+    view = origin.get("nativeVesting")
+    gate.require(view is not None and view["reportSha256"] == expected, "native vesting replay mismatch")
+    return True
+
+
 def attach_vesting(origin, directory):
     """Join separately authenticated native legs, keeping zero rows and reserves out of owner rights."""
     report, digest = load(directory / "post-vesting.json")
@@ -678,6 +688,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--post-directory", type=Path)
+    parser.add_argument("--vesting-replay-sha256",
+                        help="SHA-256 of a separate native --vesting replay at the same committed root")
     parser.add_argument("--independent-inventory", type=Path,
                         help="separate JSON with pin, inventory (coverage, rights, obligations), payoutLinks and rewardLinks")
     parser.add_argument("--recorded-market-history", type=Path, help="same-pin t12-market-close JSON")
@@ -708,6 +720,8 @@ def main():
                   independentEnrollmentCompared=False,
                   marketSettlementVerified=False)
     try:
+        if args.capture or args.capture_post:
+            gate.require(args.vesting_replay_sha256 is None, "vesting replay requires an existing capture")
         if args.capture:
             capture_local(args.capture, args.directory)
         origin = source(args.directory)
@@ -721,6 +735,8 @@ def main():
             origin = attach_post_inventory(origin, args.post_directory)
             if (args.post_directory / "post-vesting.json").exists():
                 origin = attach_vesting(origin, args.post_directory)
+        result["nativeVestingReplayDigestMatched"] = check_vesting_replay(
+            origin, args.vesting_replay_sha256, independent=args.check_independent is not None)
         if args.from_ledger:
             gate.require(not any((args.independent_inventory, args.recorded_market_history,
                                  args.independent_market_history, args.independent_enrollment,
