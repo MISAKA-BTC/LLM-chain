@@ -94,7 +94,7 @@ def preview(unit, ordinary, args, profile, digest, params):
     return script
 
 
-def review(unit, node_sha, seeder_sha, digest, native_sha, tip):
+def reviewed_script(unit, node_sha, seeder_sha, digest, native_sha):
     require(all(re.fullmatch("[0-9a-f]{64}", v) and int(v, 16)
                 for v in (node_sha, seeder_sha, digest, native_sha)), "invalid_digest")
     template, inputs = launch.source_inputs(unit, launch.CANDIDATE, node_sha)
@@ -113,13 +113,18 @@ def review(unit, node_sha, seeder_sha, digest, native_sha, tip):
                             env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     identity, stage = check_inputs(old, native, native_sha, raw, digest)
-    check_tip(tip, stage)
     script = preview(unit, ordinary, [a for a in args if a != b"--yes"], profile, digest, identity["params"])
     launch.check_file(profile, digest)
     launch.check_file(seeder, seeder_sha, launch.CANDIDATE)
+    return script, identity, stage
+
+
+def review(unit, node_sha, seeder_sha, digest, native_sha, tip):
+    script, identity, stage = reviewed_script(unit, node_sha, seeder_sha, digest, native_sha)
+    check_tip(tip, stage)
     current = check_local_sample(unit, node_sha, tip)
     return dict(unit=unit, localSample=current, sourceCommit=launch.CANDIDATE, binarySha256=node_sha, seederSha256=seeder_sha,
-                profileSha256=digest, nativeSha256=sha256(native).hexdigest(), **identity,
+                profileSha256=digest, nativeSha256=native_sha, **identity,
                 launcherPreviewSha256=sha256(script.encode()).hexdigest(), activationDaa=stage["activation_daa"],
                 diagnosticOnly=True, deploymentAuthorized=False, activationAllowed=False, crossingVerified=False)
 

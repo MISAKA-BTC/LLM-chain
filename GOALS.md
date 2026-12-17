@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 16:48 JST　公開保留**　[MAD2切替後の稼働確認](docs/maintenance/testnet12-sessions-1216.md#t12-1217-240)。模擬回帰はMac・Linux各38件成功。配備・発効・実登録は未実施。
+
 **12月17日 16:39 JST　公開保留**　[Walletと4台の同時照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-238)。旧版の選択DAA 31,364で16接続成功。候補への更新後に再実施。
 
 **12月17日 16:35 JST　公開保留**　[Linux残り54件の試験準備](docs/maintenance/testnet12-sessions-1216.md#t12-1217-237)。先行回帰の合格後に実行。隔離35はMacのノード回帰待ち。

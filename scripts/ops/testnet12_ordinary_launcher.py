@@ -68,27 +68,36 @@ CURRENT_CHECKPOINT = previous.NEW_CHECKPOINT.partition("=")[2]
 
 
 def check_environment(unit, bundle, raw):
+    expected = STALE_CHECKPOINT if bundle == OLD else CURRENT_CHECKPOINT
+    _check_environment(unit, expected, raw)
+
+
+def _check_environment(unit, expected, raw):
     # Only the relay inherits a checkpoint from its unit. Other KASPAD_ overrides
     # (including an external WAL directory) are not in this release profile.
     supplied = [item for item in raw.split(b"\0") if item.startswith(b"KASPAD_")]
-    expected = STALE_CHECKPOINT if bundle == OLD else CURRENT_CHECKPOINT
     require(supplied == ([f"{ENV_CHECKPOINT}={expected}".encode()] if unit == RELAY else []),
             "unrecognized effective node environment")
 
 
 def live_arguments(unit, bundle, *, recovered=False):
+    launcher = NEW / "recover-v8" if recovered else bundle / "start-candidate"
+    checkpoint = STALE_CHECKPOINT if bundle == OLD and not recovered else CURRENT_CHECKPOINT
+    return _live_arguments(unit, bundle, launcher, checkpoint)
+
+
+def _live_arguments(unit, bundle, launcher, checkpoint):
     def show(key):
         return subprocess.check_output(["systemctl", "show", unit, "-p", key, "--value"],
                                        stderr=subprocess.DEVNULL, text=True).strip()
 
     require(show("ActiveState") == "active", "service is not active")
     paths = re.findall(r"\bpath=([^ ;]+)", show("ExecStart"))
-    launcher = NEW / "recover-v8" if recovered else bundle / "start-candidate"
     require(paths == [str(launcher)], "wrong active launcher")
     pid = int(show("MainPID"))
     proc = Path("/proc") / str(pid)
     require(pid > 1 and (proc / "exe").samefile(bundle / "kaspad"), "wrong running binary")
-    check_environment(unit, NEW if recovered else bundle, (proc / "environ").read_bytes())
+    _check_environment(unit, checkpoint, (proc / "environ").read_bytes())
     argv = (proc / "cmdline").read_bytes()
     require(argv.endswith(b"\0") and int(show("MainPID")) == pid, "unit changed")
     return pid, argv[:-1].split(b"\0")[1:]

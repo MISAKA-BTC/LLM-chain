@@ -1,5 +1,7 @@
 # 実装計画と進捗
 
+**12月17日 16:48 JST　公開保留**　[MAD2切替後の稼働確認](docs/maintenance/testnet12-sessions-1216.md#t12-1217-240)。模擬回帰はMac・Linux各38件成功。配備・発効・実登録は未実施。
+
 **12月17日 16:44 JST　公開保留**　[報酬読取の異常分類](docs/maintenance/testnet12-sessions-1216.md#t12-1217-239)。隔離35の実行前にCLIの権限不一致検出を確認。実決済は未確認。
 
 **12月17日 16:39 JST　公開保留**　[Walletと4台の同時照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-238)。旧版の選択DAA 31,364で16接続成功。候補への更新後に再実施。

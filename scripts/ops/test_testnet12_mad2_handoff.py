@@ -237,3 +237,70 @@ echo '{output.strip()}'
                 self.assertEqual(json.loads(out.call_args.args[0]), check())
                 path.write_text('{"unit":"a","unit":"b"}')
                 self.assertEqual(fleet.main(), 1)
+
+    def test_successor_process_and_fleet(self):
+        import testnet12_mad2_running as running
+        _, previews, ordinary, inputs = self.fleet()
+        live = {}
+        for preview in previews:
+            unit = preview["unit"]
+            self.install_fixture(unit)
+            pins = {k: v for k, v in inputs["pins"].items() if k != "tip"}
+            script, identity, _ = running.reviewed_script(unit, **dict(
+                node_sha=pins["node"], seeder_sha=pins["seeder"], digest=pins["profile"], native_sha=pins["native"]))
+            path = launch.NEW / "start-mad2"
+            path.write_text(script)
+            args = launch.capture(script)
+            svc = deepcopy(ordinary[unit]["service"])
+            svc["generationSha256"] = fixtures.digest(("new/" + unit).encode())
+            with patch.object(launch, "_live_arguments", return_value=(123, args)) as proc, \
+                    patch.object(running, "profile_observation", return_value=svc) as rpc:
+                def inspect():
+                    return running.inspect(unit, **pins, launcher=preview["launcherPreviewSha256"])
+                live[unit] = inspect()
+                checkpoint = (launch.previous.CHECKPOINT + self.native["params"]).split("=")[1]
+                proc.assert_called_with(unit, launch.NEW, path, checkpoint)
+                rpc.assert_called_with(unit, 123, args, identity)
+                if unit == launch.RELAY:
+                    launch._check_environment(unit, checkpoint, f"KASPAD_TRUSTED_CHECKPOINT={checkpoint}".encode())
+                    with self.assertRaises(ValueError):
+                        launch._check_environment(unit, checkpoint, f"KASPAD_TRUSTED_CHECKPOINT={launch.CURRENT_CHECKPOINT}".encode())
+                    proc.return_value = (123, args + [b"--yes"])
+                    with self.assertRaisesRegex(ValueError, "arguments changed"):
+                        inspect()
+                    proc.side_effect = [(123, args), (124, args)]
+                    with self.assertRaisesRegex(ValueError, "service changed"):
+                        inspect()
+                    path.write_text(script + "# drift")
+                    with self.assertRaisesRegex(ValueError, "file digest"):
+                        inspect()
+            path.unlink()
+            (launch.NEW / "start-candidate").unlink()
+
+        snap = deepcopy(self.tip["before"])
+        for row in [snap["checkpoint"], *snap["nodes"]]:
+            row.update(identity)
+        report = dict(before=snap, after=deepcopy(snap), miningAuthorized=0, signingAuthorized=False,
+                      diagnosticOnly=True, activationAllowed=False)
+
+        def collect(first, last):
+            with patch.object(running.follow, "collect", return_value=report):
+                return running.collect([], [], Mock(side_effect=[first, last]), previews,
+                                       ordinary_before=ordinary, ordinary_after=deepcopy(ordinary), **inputs)
+
+        result = collect(live, deepcopy(live))
+        self.assertEqual(result["matchedServices"], 4)
+        self.assertEqual(result["miningAuthorized"], 0)
+        self.assertFalse(result["deploymentAuthorized"] or result["activationAllowed"])
+        for key, value in (("appdirSha256", "f"*64), ("archivalFlag", True), ("importEpoch", 1),
+                           ("generationSha256", ordinary[launch.IBM]["service"]["generationSha256"]),
+                           ("peer", "unrelated")):
+            bad = deepcopy(live)
+            bad[launch.IBM]["service"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                collect(bad, bad)
+        with self.assertRaisesRegex(ValueError, "changed during"):
+            collect(live, bad)
+        report["after"]["nodes"][0]["importEpoch"] = 2
+        with self.assertRaisesRegex(ValueError, "different successor RPC"):
+            collect(live, live)

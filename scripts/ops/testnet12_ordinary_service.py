@@ -31,6 +31,12 @@ def listener(proc, port):
 
 
 def observation(unit, pid, args):
+    return profile_observation(unit, pid, args, gate.IDENTITY)
+
+
+def profile_observation(unit, pid, args, expected):
+    gate.require(set(expected) == set(gate.IDENTITY) and expected["genesis"] == gate.IDENTITY["genesis"],
+                 "unexpected chain")
     proc = Path("/proc") / str(pid)
     port = PORTS[unit]
     for mode, n in (("json", port), ("borsh", port-1)):
@@ -48,8 +54,8 @@ def observation(unit, pid, args):
     with closing(WsRpc(port=port)) as rpc:
         peer = identity(rpc)
         server = rpc.call("getServerInfo")
-    gate.require(all(peer[k] == v for k, v in gate.IDENTITY.items()) and gate.uint(peer["importEpoch"])
-                 and server["networkId"] == "testnet-12" and server["isSynced"] is True, "wrong ordinary profile")
+    gate.require(all(peer[k] == v for k, v in expected.items()) and gate.uint(peer["importEpoch"])
+                 and server["networkId"] == "testnet-12" and server["isSynced"] is True, "wrong service profile")
     epoch = ":".join([boot, str(pid), start, *sockets])
     return dict(peer=peer["peer"], importEpoch=peer["importEpoch"], generationSha256=sha256(epoch.encode()).hexdigest(),
                 appdirSha256=sha256(os.fsencode(root)).hexdigest(), externalWalOverride=False,
