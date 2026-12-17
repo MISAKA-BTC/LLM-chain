@@ -1,5 +1,7 @@
 # 開発目標
 
+**12月17日 18:07 JST　公開保留**　[隔離会期の32.18 GB開始条件を撤廃](docs/maintenance/testnet12-sessions-1216.md#t12-1217-249)。空き29.66 GBで事前容量検査成功。予測不足による整理を停止。回帰合格待ち。
+
 **12月17日 17:53 JST　公開保留**　[Macの共有領域と隔離35の開始余力](docs/maintenance/testnet12-sessions-1216.md#t12-1217-248)。当初の候補だけでは約2.15 GB不足見込み。追加候補110件の参照検査完了。回帰中、未削除。
 
 **12月17日 17:36 JST　公開保留**　[現行設定と合成FirstEnrollmentのCLI照合](docs/maintenance/testnet12-sessions-1216.md#t12-1217-247)。Mac 26件成功。Linuxは入力照合済み、通常release待ち。オフラインの旧期限表示から登録可否を判定しない。
