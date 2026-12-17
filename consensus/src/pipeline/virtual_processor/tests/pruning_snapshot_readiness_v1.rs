@@ -704,3 +704,72 @@ async fn check_periodic_prefix_gc(wait_for_worker: bool) {
     assert!(store.prefix_history_record_v1(&boundary.unwrap()).unwrap().is_some());
     assert_eq!(store.tip_record().unwrap().unwrap().state_root, before);
 }
+
+/// Exercise both capacity refusals in a separate process so the pressure
+/// reservation cannot affect another consensus test running in parallel.
+#[tokio::test]
+async fn pruning_capture_native_pressure_retries_tip_before_delete() {
+    use kaspa_core::memory_budget::{MemoryClass, global_memory_budget};
+    use std::cell::Cell;
+    const CHILD: &str = "MISAKA_PRUNING_PRESSURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("pruning_capture_native_pressure_retries_tip_before_delete")
+            .arg("--nocapture")
+            .env(CHILD, "1")
+            .env("MISAKA_MEMORY_BUDGET_BYTES", (512u64 << 20).to_string())
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+        assert!(String::from_utf8_lossy(&child.stdout).contains("pruning pressure replay verified"));
+        return;
+    }
+    let mut ctx = context();
+    let mut points = Vec::new();
+    for _ in 0..6 {
+        ctx.build_block_template_row(0..1).validate_and_insert_row().await.assert_valid_utxo_tip();
+        points.push(ctx.consensus.get_sink());
+    }
+    let vp = ctx.consensus.virtual_processor();
+    let params = vp.palw_state_params_v2.as_ref().unwrap();
+    let target = points[1];
+    vp.capture_pruning_point_palw_state(points[0]).unwrap();
+    let store = vp.palw_state_v2_store.read().clone();
+    let expected_root = {
+        let (block, state) = store.load_pruning_snapshot_retained_v1(params).unwrap().unwrap();
+        let path = vp.dag_traversal_manager.calculate_chain_path(block, target, None);
+        crate::processes::palw_state_walk::walk_chain_path_retained_v1(&store, params, state, &path.removed, &path.added)
+            .unwrap()
+            .state_root()
+    };
+    let budget = global_memory_budget();
+    let available = budget.try_reserve_retained(MemoryClass::Native, u64::MAX).err().unwrap().available_bytes;
+    let pressure = Cell::new(Some(budget.try_reserve_retained(MemoryClass::Native, available - (1 << 20)).unwrap()));
+    let entered = Cell::new(false);
+    let attempt = vp.with_pruning_snapshots_before_delete_v1(target, || entered.set(true));
+    assert!(matches!(attempt, Err(PalwPruningCaptureFaultV1::NativeResource(_))));
+    assert!(!entered.get());
+    assert_eq!(store.pruning_snapshot_key().unwrap().unwrap().0, points[0]);
+    let checks = Cell::new(0);
+    let before = store.tip_bytes_decoded();
+    vp.with_pruning_snapshots_before_delete_while_v1(
+        target,
+        || {
+            checks.set(checks.get() + 1);
+            // The second check occurs after checkpoint refusal, before tip admission.
+            if checks.get() == 2 {
+                drop(pressure.take());
+            }
+            true
+        },
+        || entered.set(true),
+    )
+    .unwrap();
+    assert!(entered.get());
+    assert!(store.tip_bytes_decoded() > before);
+    assert_eq!(store.pruning_snapshot_key().unwrap(), Some((target, expected_root)));
+    let cold = store.clone_with_new_cache(CachePolicy::Empty);
+    let (point, restored) = cold.load_pruning_snapshot_retained_v1(params).unwrap().unwrap();
+    assert_eq!((point, restored.state_root()), (target, expected_root));
+    println!("pruning pressure replay verified");
+}
