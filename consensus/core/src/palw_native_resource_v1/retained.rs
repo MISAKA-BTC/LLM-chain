@@ -599,6 +599,25 @@ impl NativeRetainedV1<crate::palw_state_v2::PalwChainStateV2> {
     }
 }
 
+/// One outer entry in the delta Vec represents one swap in these fixed
+/// tables. Mirror PalwBondBudgetStateV1::apply_row, including both deferred
+/// indexes even for a claim which carries no debt. Charge both generations
+/// in the caller. Other tables retain the general transition envelope.
+fn budget_swap_nodes_v1(table: u8) -> Option<u64> {
+    use super::btree_node_envelope_bytes_v1 as node;
+    use crate::palw_bond_budget_v1 as b;
+    use crate::{Hash64, palw_state_v2::PalwBondKeyV2};
+    Some(match table {
+        b::PALW_BUDGET_TABLE_BONDS_V1 => node::<PalwBondKeyV2, b::PalwBudgetBondRowV1>(),
+        b::PALW_BUDGET_TABLE_CLAIMS_V1 => {
+            node::<Hash64, b::PalwBudgetClaimRowV1>() + node::<Hash64, ()>() + node::<PalwBondKeyV2, usize>()
+        }
+        b::PALW_BUDGET_TABLE_RELEASES_V1 => node::<(u64, Hash64), ()>(),
+        b::PALW_BUDGET_TABLE_LIABILITY_RELEASES_V1 => node::<(u64, PalwBondKeyV2), ()>(),
+        _ => return None,
+    } as u64)
+}
+
 pub fn native_delta_replay_requests_v1(
     state: &crate::palw_state_v2::PalwChainStateV2,
     delta: &crate::palw_state_v2::PalwStateDeltaV2,
@@ -613,12 +632,22 @@ pub fn native_delta_replay_requests_v1(
     let component = "native delta replay allocation requests";
     let bad = |why: io::Error| NativeCoverageV1::unsupported::<s::PalwStateDeltaV2>(component, &why.to_string());
     let mut decoded = NativeWireShapeV1::default();
+    let mut swap_count = 0u64;
+    let mut swap_bytes = 0u64;
+    let overflow = || NativeCoverageV1::overflow::<s::PalwStateDeltaV2>(component);
     for entry in &delta.entries {
         let row = match entry {
             E::VertexRow { table, key, old, new } => s::scan_vertex_delta_row_v1(state, *table, key, old, new),
             E::ImprovementRow { table, key, old, new } => s::scan_improvement_delta_row_v1(state, *table, key, old, new),
             E::ExecV2Row { table, key, old, new } => s::scan_exec_delta_row_v1(state, *table, key, old, new),
-            E::BondBudgetRow { table, key, old, new } => s::scan_budget_delta_row_v1(*table, key, old, new),
+            E::BondBudgetRow { table, key, old, new } => {
+                let shape = s::scan_budget_delta_row_v1(*table, key, old, new).map_err(bad)?;
+                if let Some(bytes) = budget_swap_nodes_v1(*table) {
+                    swap_count = swap_count.checked_add(1).ok_or_else(overflow)?;
+                    swap_bytes = swap_bytes.checked_add(bytes).ok_or_else(overflow)?;
+                }
+                Ok(shape)
+            }
             E::PrivateMoe2AttemptSettlement { .. } => Ok(NativeWireShapeV1 { collection_entries: 2, ..Default::default() }),
             E::PrivateMoe2ExecSettlement { .. } | E::PrivateMoe2ExecWorkSettlement { .. } => {
                 Ok(NativeWireShapeV1 { collection_entries: 1, ..Default::default() })
@@ -656,8 +685,11 @@ pub fn native_delta_replay_requests_v1(
             )
             .map_err(bad)?;
     }
+    // Replace only the Vec's one outer membership per typed swap. All
+    // nested members and decoded collections still pay the general rate.
     let members = delta
         .native_members_v1()
+        .and_then(|n| n.checked_sub(swap_count))
         .and_then(|n| n.checked_add(decoded.collection_entries))
         .ok_or_else(|| NativeCoverageV1::overflow::<s::PalwStateDeltaV2>(component))?;
     // Every rebuilt membership belongs to one of the concrete primary/index
@@ -666,6 +698,7 @@ pub fn native_delta_replay_requests_v1(
     let existing = s::transition_existing_index_shape_v1(state).map_err(bad)?;
     let trees = members
         .checked_mul(s::transition_node_unit_v1())
+        .and_then(|n| n.checked_add(swap_bytes))
         .and_then(|n| n.checked_add(existing.heap))
         .and_then(|n| n.checked_mul(2))
         .ok_or_else(|| NativeCoverageV1::overflow::<s::PalwChainStateV2>(component))?;
@@ -743,6 +776,29 @@ mod replay_tests {
         let malformed = delta(vec![PalwDeltaEntryV2::VertexRow { table: 1, key: vec![], old: None, new: Some(vec![0xff; 4]) }]);
         assert!(native_delta_replay_requests_v1(&state, &malformed).is_err());
         assert_eq!(state.state_root(), root);
+    }
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn budget_swap_quote_preserves_both_generations_and_rejects_bad_rows() {
+        use crate::palw_native_resource_v1::btree_node_envelope_bytes_v1 as node;
+        use crate::{Hash64, palw_bond_budget_v1::PalwBudgetClaimRowV1, palw_state_v2::PalwBondKeyV2};
+        let state = PalwChainStateV2::genesis();
+        let base = native_delta_replay_requests_v1(&state, &delta(vec![])).unwrap();
+        let release = PalwDeltaEntryV2::BondBudgetRow { table: 3, key: vec![0; 72], old: Some(vec![]), new: None };
+        let rows = delta(vec![release; 128]);
+        let heap = rows.native_heap_v1("release rows").bytes().unwrap();
+        let nodes = 128 * node::<(u64, Hash64), ()>() as u64;
+        assert_eq!(native_delta_replay_requests_v1(&state, &rows).unwrap(), base + 2 * (heap + nodes));
+        assert!(nodes < 128 * crate::palw_state_v2::transition_node_unit_v1());
+        assert_eq!(
+            budget_swap_nodes_v1(2),
+            Some((node::<Hash64, PalwBudgetClaimRowV1>() + node::<Hash64, ()>() + node::<PalwBondKeyV2, usize>()) as u64)
+        );
+        assert_eq!(budget_swap_nodes_v1(4), None);
+        for table in [1, 2, 3, 6, 255] {
+            let bad = delta(vec![PalwDeltaEntryV2::BondBudgetRow { table, key: vec![], old: None, new: Some(vec![1]) }]);
+            assert!(native_delta_replay_requests_v1(&state, &bad).is_err());
+        }
     }
     #[test]
     fn opaque_restore_membership_overflow_is_not_saturated() {
