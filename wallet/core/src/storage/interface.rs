@@ -136,6 +136,12 @@ pub trait TransactionRecordStore: Send + Sync {
         ids: &[TransactionId],
     ) -> Result<Vec<Arc<TransactionRecord>>>;
 
+    /// Insert a newly discovered record without replacing any current value.
+    /// False means another scan or a wallet event already stored this transaction.
+    async fn store_discovered(&self, _record: &TransactionRecord) -> Result<bool> {
+        Err(Error::Custom("This store does not support exclusive discovery insertion".into()))
+    }
+
     async fn store(&self, transaction_records: &[&TransactionRecord]) -> Result<()>;
     async fn remove(&self, binding: &Binding, network_id: &NetworkId, ids: &[&TransactionId]) -> Result<()>;
 

@@ -98,6 +98,7 @@ impl<T: AsRef<[u8]>> MultisigWalletFileV1<'_, T> {
 #[derive(Clone)]
 pub enum WalletBusMessage {
     Discovery { record: TransactionRecord },
+    ScanDiscovery { record: TransactionRecord, generation: u64 },
 }
 
 /// Internal wallet state.
@@ -1176,24 +1177,32 @@ impl Wallet {
         // Drain only already queued discoveries. A lone discovery never waits
         // for another message and the event loop regains control each batch.
         let messages = std::iter::once(message).chain(std::iter::from_fn(|| self.wallet_bus().receiver.try_recv().ok()));
-        for WalletBusMessage::Discovery { record } in messages.take(UtxoProcessor::DISCOVERY_BATCH) {
-            if record.network_id() == &network && transaction_store.load_single(record.binding(), &network, record.id()).await.is_err() {
-                missing.push(record);
+        for message in messages.take(UtxoProcessor::DISCOVERY_BATCH) {
+            let record = match message {
+                WalletBusMessage::Discovery { record } => record,
+                WalletBusMessage::ScanDiscovery { generation: observed, record } if observed == generation => record,
+                WalletBusMessage::ScanDiscovery { .. } => continue,
+            };
+            if record.network_id() != &network {
+                continue;
+            }
+            match transaction_store.load_single(record.binding(), &network, record.id()).await {
+                Ok(_) => {}
+                Err(Error::NoRecordsFound) => missing.push(record),
+                Err(err) => self.notify(Events::Error { message: format!("Wallet discovery read failed: {err}") }).await?,
             }
         }
         let records = self.utxo_processor().resolve_discovery_times(missing, generation).await?;
         for record in records {
-            // A repeated scan can queue the same record twice. Never overwrite
-            // an earlier discovery or metadata written while the RPC was in flight.
-            if transaction_store.load_single(record.binding(), &network, record.id()).await.is_ok() {
-                continue;
-            }
             self.utxo_processor().with_utxo_observation_generation(generation, || Ok(()))?;
-            if let Err(err) = transaction_store.store(&[&record]).await {
-                log_error!("Wallet discovery store error: {err}");
-                continue;
-            }
-            self.utxo_processor().with_utxo_observation_generation(generation, || self.utxo_processor().try_notify(Events::Discovery { record }))?;
+            // A scan or a wallet event may have populated this key during the RPC.
+            // Only the storage backend can decide atomically which writer won.
+            let event = match transaction_store.store_discovered(&record).await {
+                Ok(true) => Events::Discovery { record },
+                Ok(false) => continue,
+                Err(err) => Events::Error { message: format!("Wallet discovery store failed: {err}") },
+            };
+            self.utxo_processor().with_utxo_observation_generation(generation, || self.utxo_processor().try_notify(event))?;
         }
         Ok(())
     }

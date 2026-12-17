@@ -105,7 +105,14 @@ impl TransactionRecordStore for TransactionStore {
     async fn load_single(&self, binding: &Binding, network_id: &NetworkId, id: &TransactionId) -> Result<Arc<TransactionRecord>> {
         let folder = self.make_folder(binding, network_id);
         let path = folder.join(id.to_hex());
-        Ok(Arc::new(read(&path, None).await?))
+        match read(&path, None).await {
+            Err(Error::WorkflowStore(err)) if err.code() == Some("ENOENT")
+                || matches!(&err, workflow_store::error::Error::IoError(e) if e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Err(Error::NoRecordsFound)
+            }
+            result => result.map(Arc::new),
+        }
     }
 
     async fn load_multiple(
@@ -185,6 +192,12 @@ impl TransactionRecordStore for TransactionStore {
         };
 
         Ok(TransactionRangeResult { transactions, total: total as u64 })
+    }
+
+    async fn store_discovered(&self, record: &TransactionRecord) -> Result<bool> {
+        let folder = self.ensure_folder(record.binding(), record.network_id()).await?;
+        let data = borsh::to_vec(&Encryptable::from(record.clone()))?;
+        insert_new(&folder.join(record.id().to_hex()), &data)
     }
 
     async fn store(&self, transaction_records: &[&TransactionRecord]) -> Result<()> {
@@ -320,4 +333,115 @@ async fn write(path: &Path, record: &TransactionRecord, secret: Option<&Secret>,
     };
     fs::write(path, &borsh::to_vec(&data)?).await?;
     Ok(())
+}
+
+// Publish a complete record with a no-replace link. Staging outside the network
+// directory keeps unfinished data out of the transaction enumerator.
+#[cfg(not(target_arch = "wasm32"))]
+fn insert_new(path: &Path, bytes: &[u8]) -> Result<bool> {
+    use std::{fs, io::Write};
+    let parent = path.parent().and_then(Path::parent).ok_or_else(|| Error::Custom("Missing transaction directory".into()))?;
+    let temp = parent.join(format!(".discovery-{}-{}", std::process::id(), rand::random::<u64>()));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = (|| -> Result<bool> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        match fs::hard_link(&temp, path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    })();
+    if let Err(err) = fs::remove_file(&temp) {
+        log_error!("Unable to remove staged discovery: {err}");
+    }
+    result
+}
+
+// Node/NW uses the filesystem. Browser wallets use IndexedDB.
+#[cfg(target_arch = "wasm32")]
+fn insert_new(path: &Path, bytes: &[u8]) -> Result<bool> {
+    use workflow_store::fs::ToPlatform;
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(&options, &"flag".into(), &"wx".into())?;
+    let data = js_sys::Uint8Array::from(bytes);
+    match workflow_node::fs::write_file_sync(&path.to_platform_string(), data.into(), options) {
+        Ok(()) => Ok(true),
+        Err(e) if js_sys::Reflect::get(&e, &"code".into()).ok().and_then(|v| v.as_string()).as_deref() == Some("EEXIST") => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod discovery_tests {
+    use super::*;
+    use crate::{storage::TransactionData, utxo::UtxoContextId};
+    use std::fs;
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("wallet-discovery-{}", rand::random::<u64>()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_preserves_notes_and_unreadable_records() {
+        let root = Scratch::new();
+        let store = TransactionStore::new(&root.0, "probe");
+        let record = TransactionRecord {
+            id: TransactionId::from_bytes([1; 64]),
+            unixtime_msec: Some(123456),
+            value: 0,
+            binding: Binding::Custom(UtxoContextId::default()),
+            block_daa_score: 30664,
+            network_id: NetworkId::with_suffix(NetworkType::Testnet, 12),
+            transaction_data: TransactionData::External { utxo_entries: vec![], aggregate_input_value: 0 },
+            note: None,
+            metadata: None,
+        };
+        let (binding, network, id) = (record.binding(), record.network_id(), record.id());
+        assert!(matches!(store.load_single(binding, network, id).await, Err(Error::NoRecordsFound)));
+        assert!(store.store_discovered(&record).await.unwrap());
+        let mut edited = record.clone();
+        edited.note = Some("keep".into());
+        store.store(&[&edited]).await.unwrap();
+        let path = store.make_folder(binding, network).join(id.to_hex());
+        let before = fs::read(&path).unwrap();
+        assert!(!store.store_discovered(&record).await.unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let reopened = TransactionStore::new(&root.0, "probe");
+        assert_eq!(reopened.load_single(binding, network, id).await.unwrap().note.as_deref(), Some("keep"));
+        fs::write(&path, [255]).unwrap();
+        assert!(matches!(reopened.load_single(binding, network, id).await, Err(e) if !matches!(e, Error::NoRecordsFound)));
+        assert!(!reopened.store_discovered(&record).await.unwrap());
+        assert_eq!(fs::read(&path).unwrap(), [255]);
+    }
+
+    #[test]
+    fn concurrent_discovery_publishes_one_complete_record() {
+        let root = Scratch::new();
+        let folder = root.0.join("network");
+        fs::create_dir(&folder).unwrap();
+        let path = &folder.join("entry");
+        let barrier = &std::sync::Barrier::new(8);
+        let winners = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8u8).map(|i| scope.spawn(move || {
+                barrier.wait();
+                insert_new(path, &[i; 4096]).unwrap().then_some(i)
+            })).collect();
+            handles.into_iter().filter_map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(winners.len(), 1);
+        assert_eq!(fs::read(path).unwrap(), vec![winners[0]; 4096]);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
 }

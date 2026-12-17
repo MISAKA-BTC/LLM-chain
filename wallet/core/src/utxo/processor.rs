@@ -671,7 +671,7 @@ impl UtxoProcessor {
             // The wallet checks its store before querying timestamps.
             for record in records {
                 self.with_utxo_observation_generation(generation, || Ok(()))?;
-                wallet_bus.sender.send(WalletBusMessage::Discovery { record }).await?;
+                wallet_bus.sender.send(WalletBusMessage::ScanDiscovery { record, generation }).await?;
             }
         } else {
             let records = self.resolve_discovery_times(records, generation).await?;

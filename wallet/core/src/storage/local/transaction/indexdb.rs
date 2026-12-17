@@ -226,7 +226,7 @@ impl TransactionRecordStore for TransactionStore {
                 .map_err(|err| Error::Custom(format!("Failed to get transaction record from indexdb {:?}", err)))?
                 .await
                 .map_err(|err| Error::Custom(format!("Failed to get transaction record from indexdb {:?}", err)))?
-                .ok_or_else(|| Error::Custom("Transaction record not found in indexdb".to_string()))?;
+                .ok_or(Error::NoRecordsFound)?;
 
             let transaction_record = transaction_record_from_js_value(&js_value, None)
                 .map_err(|err| Error::Custom(format!("Failed to deserialize transaction record from indexdb {:?}", err)))?;
@@ -359,6 +359,30 @@ impl TransactionRecordStore for TransactionStore {
                 .collect::<Vec<_>>();
 
             Ok(TransactionRangeResult { transactions, total: total.into() })
+        })
+    }
+
+    async fn store_discovered(&self, record: &TransactionRecord) -> Result<bool> {
+        let db_name = self.make_db_name(&record.binding.to_hex(), &record.network_id.to_string());
+        let inner = self.inner().clone();
+        let record = record.clone();
+        call_async_no_send!(async move {
+            let db = inner.open_db(db_name).await?;
+            let id = record.id.to_string();
+            let value = transaction_record_to_js_value(&record, None, ENCRYPTION_KIND)?;
+            let tx = db.transaction_on_one_with_mode(TRANSACTIONS_STORE_NAME, IdbTransactionMode::Readwrite)
+                .map_err(|e| Error::Custom(format!("Discovery transaction failed: {e:?}")))?;
+            let store = tx.object_store(TRANSACTIONS_STORE_NAME)
+                .map_err(|e| Error::Custom(format!("Discovery store failed: {e:?}")))?;
+            let present = store.get_owned(&id)
+                .map_err(|e| Error::Custom(format!("Discovery lookup failed: {e:?}")))?
+                .await.map_err(|e| Error::Custom(format!("Discovery lookup failed: {e:?}")))?.is_some();
+            if !present {
+                store.add_key_val_owned(id.as_str(), &value)
+                    .map_err(|e| Error::Custom(format!("Discovery insert failed: {e:?}")))?;
+            }
+            tx.await.into_result().map_err(|e| Error::Custom(format!("Discovery commit failed: {e:?}")))?;
+            Ok(!present)
         })
     }
 
