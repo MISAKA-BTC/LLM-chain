@@ -1,0 +1,139 @@
+{
+  "elapsed": 92.06811620108783,
+  "forward": {
+    "bytes": 431536049,
+    "examples": [],
+    "firstDaaBlue": [
+      6612,
+      31801
+    ],
+    "last": 47737,
+    "lastDaaBlue": [
+      15721,
+      54000
+    ],
+    "maxBytes": 8515037,
+    "maxIndex": 31708,
+    "missing": 0,
+    "rows": 18803,
+    "sha256": "c44e434a2ebe10f6b32b73e88f0a250b7644acec28a85ffad9ac6b854a6f62f6",
+    "start": 28935
+  },
+  "memoryFailure": {
+    "blue": 60709,
+    "bondBudgetRows": 110172,
+    "completedReverseSteps": 60839,
+    "daa": 18400,
+    "entries": 110269,
+    "index": 53482,
+    "installedOnRelay": false,
+    "logicalLimit": 8779016596,
+    "os": "macOS",
+    "outstanding": 1257050640,
+    "request": 10185182616,
+    "serializedRecordBytes": 23728839,
+    "source": "96b0b3f67c"
+  },
+  "prior": "3e778e5ac5bd5bc613eee0d98ccef4db1284f3dafdd0bff6bb4a75ca5067defb3c42dd1b859d9931ceed4922aca4233d9c6ad3e6df8bb3ba5a7c2fadc0812674",
+  "priorBytes": 75256408,
+  "priorCheck": {
+    "bytes": 32888,
+    "examples": [],
+    "firstDaaBlue": [
+      6612,
+      31800
+    ],
+    "last": 28934,
+    "lastDaaBlue": [
+      6612,
+      31800
+    ],
+    "maxBytes": 32888,
+    "maxIndex": 28934,
+    "missing": 0,
+    "rows": 1,
+    "sha256": "43a12827a314b590baf190dd54f95e177973a8ccc65756f7789c6cc530cbe6b1",
+    "start": 28934
+  },
+  "reverse": {
+    "bytes": 212581850,
+    "examples": [],
+    "firstDaaBlue": [
+      31562,
+      129200
+    ],
+    "last": 47738,
+    "lastDaaBlue": [
+      15721,
+      54002
+    ],
+    "maxBytes": 23728839,
+    "maxIndex": 53482,
+    "missing": 0,
+    "rows": 66584,
+    "sha256": "2c0d11af4890f6365ce0c1bcc43713d7ff5bc2b0047d6dd0945af2e94d59640f",
+    "start": 114321
+  },
+  "sha256": {
+    "export.py": "0b8f631e4ed0331938efe9512cb03277d5726300405ac22a281658cff6f07397",
+    "located": "f2e2d45dfccf1cb4fe7f24b417361b89e9a1b4fd9cf1aedefc4ac4b4b26efd90",
+    "path.gz": "c9e987a90c68de450cab27bc0128e5c512ccc9bf5c4e78fe030e75bf879cc0e8",
+    "replay.rs": "3b386bba024227709bfd26847e24d1dc0e1da4cd55518559d964e780973b6cd1",
+    "run1/run.log": "5e339d6116124aab00ded25aa9ff2385b473676d096cd14514ed7765bcc40927",
+    "scan.py": "3497b371879550ef964c79b89256c8f85dd09c871d287b87b777587024438216",
+    "shape2.log": "f5a6c5e6a61cda82d870f8083a56f7b1b1d6a367e2c82cc2c5b83c16776ad159"
+  },
+  "target": "5bb93c1c2ddfaa7cbdfff85450f584188cf62c3919e3c71a08785403aff042ee9344ff33ca54faeda67aafb0761d17c20ecf3f55f571fe4f7d061f324e40bfe6",
+  "tip": "e7deccfd898a74317193927ae48318cbc4282f1a979ff247335010f31ded83579a34892492feae2a766c367c44d272db3e200e11a4b0335672ad0c4f5a4b9b14",
+  "tipBytes": 671889,
+  "verifiedHeaders": {
+    "checkedAt": "2026-12-17T18:03:54.100335+00:00",
+    "directMatch": {
+      "47737": true,
+      "53482": true
+    },
+    "peers": 4,
+    "selected": {
+      "114321": {
+        "block": "e7deccfd898a74317193927ae48318cbc4282f1a979ff247335010f31ded83579a34892492feae2a766c367c44d272db3e200e11a4b0335672ad0c4f5a4b9b14",
+        "blue": 129200,
+        "daa": 31562,
+        "palwCommitment": "5a48ebb95fd872b7480ccc9da714b42f7ea527237a3965620d5b9240f89a7508dd2cd31c9ed0b2495f0fd4b6b70dae32cec40251b6fc001064c6a1a0ac528211",
+        "parent": "d8db2e3f979a29ab7346d22b4c51051656cc9bf4bdb0d09550ccb455399ef8ee90caae75005da412398a1c6714ec9c1b8ef133ea073ca20ee1554fb26a40b62d",
+        "utxoCommitment": "4dea7b1b3a737f63a08a6f35a0c792eb14ab3567e8332599347cf4a474753967cddab3e4ee1bef21ceadbd62cce7f8ba40b17ee4d760da3326c7d532e5b9f733"
+      },
+      "47737": {
+        "block": "5bb93c1c2ddfaa7cbdfff85450f584188cf62c3919e3c71a08785403aff042ee9344ff33ca54faeda67aafb0761d17c20ecf3f55f571fe4f7d061f324e40bfe6",
+        "blue": 54000,
+        "daa": 15721,
+        "palwCommitment": "87c9601c1515c0b2ccef626316d750d8dde6da89ff9e4dcd16f5cb0bde5b8f0b77effd11512e46789b20909cf979097589fb20089668a597dc228efaba72b236",
+        "parent": "afc2c2ef601459a0f71ecff213686517aabfffcd41e2e215d213e8cb427a07f81e2bd869442740a1116fb543510dc81c0196d498d335fc98591a643b185b5a89",
+        "utxoCommitment": "f8da7c28fbafadb0b969b4879585097792df3ec002ca21d3ea1118ef9508f5f603f2337d197328bcfa5fffde246cfe958c1efd0f24ad29f39bf11e294ad4d8e1"
+      },
+      "47738": {
+        "block": "84ed214da04d17ca3df68cffb4ac62d0e859e300eef735b1994c96cd8c303934df90b7ae9f44b41f347374af2d108d87c30ad897bbd7d8a37f4e9fa13a5e76b9",
+        "blue": 54002,
+        "daa": 15721,
+        "palwCommitment": "31aad642c801b0e854fc388fc04bb15288c67b44056b65154d7e335b36c9af29e5ccacf6fe4d143de8373c2a3f547a9ebdcaf877ce2c18e54d1ff866d19e74ee",
+        "parent": "5bb93c1c2ddfaa7cbdfff85450f584188cf62c3919e3c71a08785403aff042ee9344ff33ca54faeda67aafb0761d17c20ecf3f55f571fe4f7d061f324e40bfe6",
+        "utxoCommitment": "383f496984f0d625e4648a834deee6014a14eb6a7e9d46a76b09a27e4baeb5e8193c3ad94d49180157d49746953f5436f122cfd6c6c6de6f5d9bc687ec576e61"
+      },
+      "53482": {
+        "block": "a6bec166210b735dc63b64730ac14c79d8cc540503cd847e4b83e0d28d7e0b25c15a4580011465fbb6c9dc23ad7d5ba061e17ba89417989649aee5c678230ccf",
+        "blue": 60709,
+        "daa": 18400,
+        "palwCommitment": "c25cab776d2af1a0ca686a59499409c46c21bd61c6bbde1d4208e5c611b206533a468455b02f87bc3eb65135ba4dfb760fac545509606548d3b9f7c20602c9ba",
+        "parent": "17274959fe134b0ec8ae6f83a66d801216750e68e6e94f9d9e727995b307ca651a1073d55f67dcbeebbdacec3bf26d0105fae5f5a36fa6e5fbcdd93ca48beec1",
+        "utxoCommitment": "22c5ec924cb5405a00245710ac1deff6a89fa8092f9b870a4ead55cff576e797d120d131914d19a11be1ffe25c07e7816bedbae52a0520b20135cf3054ccdf8a"
+      },
+      "53483": {
+        "block": "fa4d741329abc9e4701d8f7e4aa61b9bd953e57de90106d1f900f1f1c79d86cdd70576675563f2f48d5d862904da6f9ae8d4cd0350bc2b88891a90119a6e7daa",
+        "blue": 60711,
+        "daa": 18400,
+        "palwCommitment": "defd7beb6229b9f3cb16c21347622a0efca6254385b31210b53349bada7f555aa6bdd46e2d9414f05339b23847a68a4db30a9f1c316c12eb504d0fafdaccc4a6",
+        "parent": "a6bec166210b735dc63b64730ac14c79d8cc540503cd847e4b83e0d28d7e0b25c15a4580011465fbb6c9dc23ad7d5ba061e17ba89417989649aee5c678230ccf",
+        "utxoCommitment": "6b17a23e8ea0f271758afc020e88dec94fab352db6ecca5f239585d9805d9a2c4c7fe6db5a16a3ce3df7558a935b08146f291a78197a4504928460afca783d84"
+      }
+    }
+  }
+}

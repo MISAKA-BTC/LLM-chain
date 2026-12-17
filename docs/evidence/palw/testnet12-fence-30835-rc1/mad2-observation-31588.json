@@ -1,0 +1,43 @@
+{
+  "activeRegistrantBondMatches": true,
+  "block": "ba2ad4d6e7274d32ed76dbf930842263021f23ccca78f6cb134aadeaa0e44ba87d48a3cb60ac1626dfd51b1e72bb119a800275a8b7d4d6c802660dfc48ce2f5a",
+  "daa": 31588,
+  "distinctOperators": 4,
+  "enrollmentEligibilityProven": false,
+  "feeCandidates": [
+    {
+      "amountSompi": 6081608351,
+      "blockDaa": 14267,
+      "role": "registration_candidate"
+    },
+    {
+      "amountSompi": 243264334061,
+      "blockDaa": 7742,
+      "role": "registration_candidate"
+    },
+    {
+      "amountSompi": 6081608351,
+      "blockDaa": 19852,
+      "role": "consent"
+    }
+  ],
+  "feeFrom": "2026-12-17T17:47:11.883570+00:00",
+  "feeUntil": "2026-12-17T17:47:19.254730+00:00",
+  "freezeVerified": false,
+  "matchingPeers": 4,
+  "miningAuthorized": 0,
+  "models": 7,
+  "observedFrom": "2026-12-17T17:47:12.330022+00:00",
+  "observedUntil": "2026-12-17T17:47:22.444177+00:00",
+  "ownerIndependenceProven": false,
+  "rawSha256": {
+    "bonds": "8b2ef3dc0b6ea44ff565b5651343bfdaa786f1ea2a215eff9d40a268cef9cf78",
+    "small": "d231889edbf5be12a5ef7cca276502c8328aaa5044c635e3ecac97ac61018d5a"
+  },
+  "requiredTotalSompi": 80661332052,
+  "reservationMadeByProbe": false,
+  "serviceBondSompi": 20165333013,
+  "smolContainer": "unbound",
+  "smolInventoryMatches": true,
+  "spendabilityProven": false
+}
