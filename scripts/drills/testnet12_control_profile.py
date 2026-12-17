@@ -10,7 +10,10 @@ REVIEW = ('paid_autonomous_four', 'testnet12_lifecycle_preflight', 'paid_inferen
 
 GENERATORS = ('testnet12_role_observer', 'testnet12_runtime_imports', 'testnet12_supplier_authority',
               'testnet12_control_profile')
-DRILLS = tuple(m + '.py' for m in REVIEW + GENERATORS) + ('testnet12_session_capacity.py',) + tuple(
+# Offline readers used by the pinned test suite must travel with the control
+# scripts even when the native checkout predates those readers.
+OFFLINE = ('testnet12_session_capacity.py', 'testnet12_stopped_rewards.py')
+DRILLS = tuple(m + '.py' for m in REVIEW + GENERATORS) + OFFLINE + tuple(
     'tests/test_' + m + '.py' for m in (*REVIEW, 'testnet12_funding', 'testnet12_control_profile',
                                        'testnet12_runtime_imports', 'testnet12_session_capacity') if m != 'paid_session_rewards')
 

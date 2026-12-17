@@ -22,6 +22,7 @@ class ControlProfile(unittest.TestCase):
     def test_fixed_drills_include_review_and_reject_mixed_cache(self):
         files = {'scripts/drills/' + name: digest(ROOT / name) for name in profile.DRILLS}
         self.assertEqual(len(files),len(profile.DRILLS))
+        self.assertIn('scripts/drills/testnet12_stopped_rewards.py', files)
         policy = SimpleNamespace(FIXED_DRILLS=ROOT, digest=digest, check_drills=lambda:dict(files=files))
         with patch.object(sys,'path',sys.path.copy()), patch.dict(sys.modules):
             profile.bind_review(policy,ROOT.parents[1])
