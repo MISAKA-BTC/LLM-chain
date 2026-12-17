@@ -31,7 +31,7 @@ def network_domain(genesis):
                    key=b"misaka-palw/attempt-v2/network-domain/v1").hexdigest()
 
 
-def check_overlay(prior, candidate, tip):
+def validate_overlay(prior, candidate):
     """Only the standalone addition to the pinned old override is in scope."""
     gate.require(set(candidate) == set(prior) | {STAGE}, "expected_only_first_enrollment_addition")
     old = {k: candidate[k] for k in prior}
@@ -61,6 +61,13 @@ def check_overlay(prior, candidate, tip):
     gate.require(gate.uint(daa) and gate.uint(parent)
                  and governance["service_until_exclusive"] <= parent < daa
                  and daa + SERVICE_DURATION + EVIDENCE_WINDOW < MAX, "invalid_first_enrollment_window")
+
+
+def check_overlay(prior, candidate, tip):
+    validate_overlay(prior, candidate)
+    stage = candidate[STAGE]
+    anchor, daa = stage["adoption_anchor"], stage["activation_daa"]
+    parent = anchor["daa_score"]
     # The selected header authenticates the state of its parent, not its own
     # post-state. Even matching the tip coordinates cannot verify the anchor.
     if daa <= tip["daa"]:

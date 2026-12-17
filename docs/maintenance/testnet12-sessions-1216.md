@@ -512,3 +512,7 @@ ae5f127e5で `verify-binding` と `verify-budget` の指定profileを保持す�
 
 - Macは手数料・履歴40件と観測・事前検査36件成功。Linuxは同じ76件成功、いずれも終了0。`check161.log` SHA256 `079b42a8107f14a93c960d74f940b6abb38d5ee6bf0595e02c0b09167e8b85cd`、`check161/mac.log` は `1056fb4424870352990f4bc307818946b842efd8e51d835abefb40bf205d33ba`、`check161/linux.log` は `5bd2311a68ca0c3d73a55df42d1885803e6daca7ff455b3f3dff94d7a4642f95`。
 - 公開4台からDAA 31,195の親子2ブロックのclassesとstaged_public_courtsを再取得。Flat V22のヘッダー、class原票と状態root照合が8回すべて成功し、前後の両rootも一致した。`open162.json` SHA256 `c204c4a01792fda6c5d9da2ff5db58adafac6f7987dc69c8d721b3ba5af52317`、終了0。同DAAで変化のない記録であり、コンテナ紐付けの受理実証には含めない。
+
+### 12月17日 09:34 JST　通常版と二つの合意発効
+
+[今回の範囲と順序](testnet12-pq-execution-1217.md)。[4台の読取証跡](../evidence/palw/testnet12-fence-30835-rc1/follow-1217.json)。DAA 31,195の2ブロックのclassesとstagedCourtsを4台で再照合。09:24の公開旧版4台の実行ファイル・起動宣言・DB論理量と実空きを確認。想定退避量と余裕を引いた最小残は87,591,661,534 B。実際の停止・退避は未実施。09:30:32〜38の選択点31,203は前後一致。旧版は初回登録なし、採掘認可0/7。観測スクリプトの初回試験の構文誤りを修正し、nullableな配賦と委員行・importEpochを追加確認してMac・Linux各17件成功。隔離は321/321、予定再起動後に8台復帰、09:32のDAA 776、無人Claim 0/2。Linuxは72c77186eの型検査継続。未配備。
